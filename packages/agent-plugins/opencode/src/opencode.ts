@@ -217,6 +217,20 @@ function makeCore(input: BroCoreInput) {
   const directory = input.directory;
   const options = input.options;
   const log = input.log;
+  const pendingChildren = new Set<Promise<unknown>>();
+  const trackChild = <T>(promise: Promise<T>): Promise<T> => {
+    pendingChildren.add(promise);
+    void promise.finally(() => pendingChildren.delete(promise)).catch(() => {});
+    return promise;
+  };
+  // Teardown waits for every child regardless of outcome — a rejected
+  // hook/command child must not abort the wait for its siblings, so
+  // settle-all instead of all-or-first-rejection.
+  const waitForChildren = async (): Promise<void> => {
+    while (pendingChildren.size > 0) {
+      await Promise.allSettled(pendingChildren);
+    }
+  };
   // resolved on first use, not at load — the PATH tier costs a spawn probe
   // and opencode loads plugins even in repos where bro is inert. The
   // shared resolver owns the ladder (pin → sibling → checkout → PATH →
@@ -233,36 +247,39 @@ function makeCore(input: BroCoreInput) {
   };
   let lastStopWarning = 0;
 
-  const probe = async (
+  const probe = (
     event: string,
     payload: unknown,
     timeoutMs = HOOK_TIMEOUT_MS
-  ): Promise<HookControl | null> => {
-    const resolved = await getCommand();
-    if (!resolved) {
-      notify('debug', `bro probe skipped (no cli) for event=${event}`);
-      return null;
-    }
-    const result = await callHookDetailed(resolved, {
-      event,
-      payload,
-      cwd: directory,
-      timeoutMs,
-      extraEnv: HOOK_ENV,
-    });
-    if (result.failure !== null) {
-      const message = hookFailureText(result.failure);
-      if (event === 'stop' && Date.now() - lastStopWarning >= 15 * 60_000) {
-        lastStopWarning = Date.now();
-        notify('warn', `stop gate did not run (${message})`);
-      } else {
-        notify('debug', `probe failed (${message})`);
-      }
-    } else if (result.control === null) {
-      notify('debug', `bro probe returned null for event=${event}`);
-    }
-    return result.control;
-  };
+  ): Promise<HookControl | null> =>
+    trackChild(
+      (async () => {
+        const resolved = await getCommand();
+        if (!resolved) {
+          notify('debug', `bro probe skipped (no cli) for event=${event}`);
+          return null;
+        }
+        const result = await callHookDetailed(resolved, {
+          event,
+          payload,
+          cwd: directory,
+          timeoutMs,
+          extraEnv: HOOK_ENV,
+        });
+        if (result.failure !== null) {
+          const message = hookFailureText(result.failure);
+          if (event === 'stop' && Date.now() - lastStopWarning >= 15 * 60_000) {
+            lastStopWarning = Date.now();
+            notify('warn', `stop gate did not run (${message})`);
+          } else {
+            notify('debug', `probe failed (${message})`);
+          }
+        } else if (result.control === null) {
+          notify('debug', `bro probe returned null for event=${event}`);
+        }
+        return result.control;
+      })()
+    );
 
   /** Spawn `<bro> args` and capture stdout — the read-verb path tool
    * executions and commands share. Never rejects: no resolved CLI,
@@ -270,7 +287,7 @@ function makeCore(input: BroCoreInput) {
    * travels in the result because a nonzero exit IS the answer for
    * gate verbs like `act status`. */
   const exec = (args: string[]): Promise<{ code: number; out: string; err: string }> =>
-    getCommand().then(async resolved => {
+    trackChild(getCommand().then(async resolved => {
       if (resolved === null) {
         return { code: 127, out: '', err: 'no bro command resolved' };
       }
@@ -285,7 +302,7 @@ function makeCore(input: BroCoreInput) {
         out: result.stdout.trim(),
         err: (result.stderr !== '' ? result.stderr : (result.error ?? '')).trim(),
       };
-    });
+    }));
 
   /** Rehydration is per session, not per turn: the context hook runs on every
    * request, so the probe runs once and the answer is re-pushed each turn —
@@ -482,7 +499,7 @@ function makeCore(input: BroCoreInput) {
     }
   };
 
-  return { probe, hydrate, onEvent, exec };
+  return { probe, hydrate, onEvent, exec, waitForChildren };
 }
 
 /* Plugin context (structural — tolerant of runtime drift)             */
@@ -1288,6 +1305,7 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
 
   return async () => {
     controller.abort();
+    await core.waitForChildren();
     for (const pending of registrations) {
       try {
         const registration = await pending;
