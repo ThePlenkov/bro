@@ -348,6 +348,28 @@ const waitForCall = async (
   return callsOf(log).find(predicate) ?? [];
 };
 
+/** Poll until the observed call log satisfies a condition. The detached
+ * advisory children can append out of order, so waiting for one matching
+ * row is not enough when the assertion depends on the terminal report. */
+const waitForCalls = async (
+  log: string,
+  predicate: (calls: string[][]) => boolean
+): Promise<string[][]> => {
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      const calls = callsOf(log);
+      if (predicate(calls)) return calls;
+    } catch {
+      // The detached advisory child has not created or finished the log yet.
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const calls = callsOf(log);
+  assert.ok(predicate(calls), 'condition did not hold within budget');
+  return calls;
+};
+
 /** A fixture: temp worktree + fake herdr + a captured render stream
  *  (the `out` seam — patching process.stdout would eat the TAP
  *  reporter's own output mid-run). */
@@ -542,17 +564,17 @@ describe('runSessionView --once', () => {
     assert.match(text, /⚠ permission ‹rm -rf \/› — denied/, 'the ask surfaces with its verdict');
     // `bro: status` folds in — the projector's status string prints once
     assert.match(text, /── working·#7 ──/);
-    const calls = callsOf(f.log);
+    // Reports are advisory child processes; wait until the terminal report
+    // is the latest observed report before inspecting the fire-and-forget
+    // log. Waiting for any blocked row still permits a later idle child to
+    // win the race under CI load.
+    const calls = await waitForCalls(f.log, observed => {
+      const terminal = latestReport(observed);
+      return terminal?.[terminal.indexOf('--state') + 1] === 'blocked';
+    });
     const reports = calls.filter(c => c[1] === 'report-agent');
-    // Reports are advisory child processes; wait for the terminal report
-    // before inspecting the fire-and-forget log. Otherwise a busy runner
-    // can observe the earlier working report while the blocked report is
-    // still being written.
-    const terminal = await waitForCall(
-      f.log,
-      c => c[1] === 'report-agent' && c[c.indexOf('--state') + 1] === 'blocked'
-    );
-    assert.equal(terminal[terminal.indexOf('--state') + 1], 'blocked');
+    const terminal = latestReport(calls);
+    assert.equal(terminal?.[terminal.indexOf('--state') + 1], 'blocked');
     // The archive verdict moved through the stream: working while the
     // turn ran, idle at the stop, blocked at the permission row.
     // Detached advisory calls can finish out of order, so terminal
