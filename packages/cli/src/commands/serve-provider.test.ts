@@ -219,6 +219,55 @@ describe('serve /v1/* provider plane — guards and wiring', () => {
   });
 });
 
+describe('mounted provider surfaces', () => {
+  test('rejects cross-dialect endpoints, forwards same-dialect endpoints, and shares models', async () => {
+    const forwarded: string[] = [];
+    const { url, close } = await listen(
+      deps({
+        provider: async (req, res) => {
+          forwarded.push(req.url ?? '');
+          res.end('ok');
+        },
+      })
+    );
+    try {
+      const crossDialect = await fetch(`${url}/anthropic/v1/responses`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(crossDialect.status, 404);
+
+      const anthropic = await fetch(`${url}/anthropic/v1/messages`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(anthropic.status, 200);
+
+      const openai = await fetch(`${url}/openai/v1/responses`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(openai.status, 200);
+
+      for (const mount of ['anthropic', 'openai']) {
+        const models = await fetch(`${url}/${mount}/v1/models`, { headers: auth });
+        assert.equal(models.status, 200, mount);
+      }
+      assert.deepEqual(forwarded, [
+        '/anthropic/v1/messages',
+        '/openai/v1/responses',
+        '/anthropic/v1/models',
+        '/openai/v1/models',
+      ]);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('providerProxy — byte proxy to the upstream', () => {
   async function fakeUpstream(
     handler: (req: IncomingMessage, res: ServerResponse) => void
