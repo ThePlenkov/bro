@@ -926,6 +926,15 @@ function makeCore(input) {
 	const directory = input.directory;
 	const options = input.options;
 	const log = input.log;
+	const pendingChildren = /* @__PURE__ */ new Set();
+	const trackChild = (promise) => {
+		pendingChildren.add(promise);
+		promise.finally(() => pendingChildren.delete(promise)).catch(() => {});
+		return promise;
+	};
+	const waitForChildren = async () => {
+		while (pendingChildren.size > 0) await Promise.all([...pendingChildren]);
+	};
 	const getCommand = createCommandResolver({
 		command: options?.command,
 		npxSpecs: NPX_SPECS
@@ -934,7 +943,7 @@ function makeCore(input) {
 		log(level, message).catch(() => {});
 	};
 	let lastStopWarning = 0;
-	const probe = async (event, payload, timeoutMs = HOOK_TIMEOUT_MS) => {
+	const probe = (event, payload, timeoutMs = HOOK_TIMEOUT_MS) => trackChild((async () => {
 		const resolved = await getCommand();
 		if (!resolved) {
 			notify("debug", `bro probe skipped (no cli) for event=${event}`);
@@ -955,13 +964,13 @@ function makeCore(input) {
 			} else notify("debug", `probe failed (${message})`);
 		} else if (result.control === null) notify("debug", `bro probe returned null for event=${event}`);
 		return result.control;
-	};
+	})());
 	/** Spawn `<bro> args` and capture stdout — the read-verb path tool
 	* executions and commands share. Never rejects: no resolved CLI,
 	* a spawn error, or a timeout resolves with what printed. The code
 	* travels in the result because a nonzero exit IS the answer for
 	* gate verbs like `act status`. */
-	const exec = (args) => getCommand().then(async (resolved) => {
+	const exec = (args) => trackChild(getCommand().then(async (resolved) => {
 		if (resolved === null) return {
 			code: 127,
 			out: "",
@@ -976,7 +985,7 @@ function makeCore(input) {
 			out: result.stdout.trim(),
 			err: (result.stderr !== "" ? result.stderr : result.error ?? "").trim()
 		};
-	});
+	}));
 	/** Rehydration is per session, not per turn: the context hook runs on every
 	* request, so the probe runs once and the answer is re-pushed each turn —
 	* which is also what carries it across compaction. The cache holds the
@@ -1116,7 +1125,8 @@ function makeCore(input) {
 		probe,
 		hydrate,
 		onEvent,
-		exec
+		exec,
+		waitForChildren
 	};
 }
 /**
@@ -1600,6 +1610,7 @@ async function BroSetup(ctx) {
 	await log("info", `plugin ready — ${skills.length} bro skill(s), RPC 'bro' registered`);
 	return async () => {
 		controller.abort();
+		await core.waitForChildren();
 		for (const pending of registrations) try {
 			const registration = await pending;
 			if (registration?.dispose) await registration.dispose();
