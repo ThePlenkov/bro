@@ -177,24 +177,28 @@ function closeDead(
   }
 }
 
-/** The earliest `t > now` where projected spend drops below budget —
- *  the refusal's wait. Projection assumes every open segment freezes
- *  at `now` (the reconcile does exactly that on a spent lane), so
- *  spend is nonincreasing in `t` and the first decay breakpoint below
- *  budget is the answer — conservative by at most one breakpoint. */
-function retryAfterSec(ledger: LaneBudgetLedger, cfg: LaneWorkBudget, now: number): number {
-  const W = windowMs(cfg);
-  const B = budgetMs(cfg);
-  const spendAt = (t: number): number => {
-    let spent = 0;
-    for (const w of Object.values(ledger.workers)) {
-      for (const seg of w.segments) {
-        const end = segEnd(seg, now, W); // frozen at now for the projection
-        spent += Math.max(0, end - Math.max(seg.s, t - W));
-      }
+/** Projected spend at a future `t` with every open segment frozen at
+ *  `now` — the reconcile freezes a spent lane exactly so, which makes
+ *  the projection spend nonincreasing in `t`. Unlike `contribution`
+ *  the frozen end is not capped at `now`: a zombie segment's capped
+ *  end (now + W) is still decaying spend inside the projection
+ *  window. */
+function projectedSpendAt(ledger: LaneBudgetLedger, t: number, now: number, W: number): number {
+  let spent = 0;
+  for (const w of Object.values(ledger.workers)) {
+    for (const seg of w.segments) {
+      const end = segEnd(seg, now, W); // frozen at now for the projection
+      spent += Math.max(0, end - Math.max(seg.s, t - W));
     }
-    return spent;
-  };
+  }
+  return spent;
+}
+
+/** The candidate decay breakpoints — every segment edge shifted one
+ *  window forward, for segments still inside the trailing window at
+ *  `now`. Spend only drops when a segment boundary slides out of the
+ *  window, so these are the only `t` worth testing. */
+function decayBreakpoints(ledger: LaneBudgetLedger, now: number, W: number): number[] {
   const points = new Set<number>();
   for (const w of Object.values(ledger.workers)) {
     for (const seg of w.segments) {
@@ -205,8 +209,19 @@ function retryAfterSec(ledger: LaneBudgetLedger, cfg: LaneWorkBudget, now: numbe
       }
     }
   }
-  for (const t of [...points].filter(t => t > now).sort((a, b) => a - b)) {
-    if (spendAt(t) < B) {
+  return [...points].filter(t => t > now).sort((a, b) => a - b);
+}
+
+/** The earliest `t > now` where projected spend drops below budget —
+ *  the refusal's wait. Projection assumes every open segment freezes
+ *  at `now` (the reconcile does exactly that on a spent lane), so
+ *  spend is nonincreasing in `t` and the first decay breakpoint below
+ *  budget is the answer — conservative by at most one breakpoint. */
+function retryAfterSec(ledger: LaneBudgetLedger, cfg: LaneWorkBudget, now: number): number {
+  const W = windowMs(cfg);
+  const B = budgetMs(cfg);
+  for (const t of decayBreakpoints(ledger, now, W)) {
+    if (projectedSpendAt(ledger, t, now, W) < B) {
       return Math.max(1, Math.ceil((t - now) / 1000));
     }
   }
