@@ -515,6 +515,32 @@ export async function acpProxy(
     writeDown(injected.m);
   };
 
+  const handleOverlayPrompt = async (held: {
+    id: JsonRpcId;
+    own: PendingRequest;
+    params: Record<string, unknown>;
+    sessionId: string;
+    ses: ProxySession;
+  }): Promise<boolean> => {
+    const overlay =
+      opts.agent === undefined
+        ? undefined
+        : (Reflect.get(opts.agent, 'prompt') as AcpAgentOverlay['prompt']);
+    if (overlay === undefined) return false;
+
+    const { id, own, params, sessionId, ses } = held;
+    const outcome = await runOverlay({ overlay, id, own, sessionId, ses, params });
+    if (outcome.kind === 'failed') {
+      await settleOverlayFailure(id, own, ses, outcome.failure);
+      return true;
+    }
+    if (outcome.kind === 'answered') {
+      await settleOverlayResult(id, own, ses, outcome.result);
+      return true;
+    }
+    return !crossable(id, own);
+  };
+
   /** The held write, run inside the session's writeQ: "first prompt" =
    *  first to actually CROSS, decided here under the serialized queue —
    *  a cancelled held prompt never claims the slot, and two queued
@@ -534,33 +560,11 @@ export async function acpProxy(
       if (!crossable(id, own)) {
         return;
       }
-      // agent mode (spec bro-tegz2): the overlay's local turn handler
-      // gets the prompt before the injection/forward path — inside the
-      // session's writeQ, so local work serializes with crossed prompts
-      // exactly like a downstream turn. A non-undefined return answers
-      // upstream and nothing crosses; undefined falls through. A local
-      // turn never claims the first-prompt slot, never feeds the gate —
-      // it produces no downstream response to hold.
-      const overlay =
-        opts.agent === undefined
-          ? undefined
-          : (Reflect.get(opts.agent, 'prompt') as AcpAgentOverlay['prompt']);
-      if (overlay !== undefined) {
-        const outcome = await runOverlay({ overlay, id, own, sessionId, ses, params });
-        if (outcome.kind === 'failed') {
-          await settleOverlayFailure(id, own, ses, outcome.failure);
-          return;
-        }
-        if (outcome.kind === 'answered') {
-          await settleOverlayResult(id, own, ses, outcome.result);
-          return;
-        }
-        // the overlay declined — the verbatim path resumes; the await
-        // was a cancel window, so re-check before the seam collection
-        if (!crossable(id, own)) {
-          return;
-        }
-      }
+      // The overlay's local turn handler gets the prompt before the
+      // injection/forward path. A handled turn answers upstream and
+      // stops here; a declined turn resumes the verbatim path after
+      // its cancellation window.
+      if (await handleOverlayPrompt({ id, own, sessionId, ses, params })) return;
       await forwardPrompt({ m, id, own, params, sessionId, ses });
     } finally {
       // the charged slot frees with the write attempt — a crossed
@@ -1447,6 +1451,65 @@ export async function acpProxy(
     return wire(candidate.message).error === undefined;
   };
 
+  const rewriteInitializeResponse = (m: AnyMessage, req: PendingRequest): AnyMessage => {
+    const overlayInfo = opts.agent?.agentInfo;
+    if (overlayInfo === undefined || req.method !== 'initialize' || wire(m).error !== undefined) {
+      return m;
+    }
+    const result = wire(m).result;
+    if (!isRecord(result)) return m;
+    const meta = isRecord(result['_meta']) ? result['_meta'] : {};
+    const bro = isRecord(meta['bro']) ? meta['bro'] : {};
+    return {
+      ...m,
+      result: {
+        ...result,
+        agentInfo: overlayInfo,
+        _meta: {
+          ...meta,
+          bro: { ...bro, downstreamAgent: result['agentInfo'] },
+        },
+      },
+    } as AnyMessage;
+  };
+
+  const handleGateResponse = (req: PendingRequest, m: AnyMessage): boolean => {
+    if (req.gateFor === undefined) return false;
+    const clientReq = pending.get(req.gateFor);
+    pending.delete(req.gateFor);
+    finishTurn(req, m);
+    req.gateDone?.();
+    if (clientReq !== undefined) {
+      writeUp({ ...m, id: req.gateFor } as AnyMessage);
+    }
+    return true;
+  };
+
+  const finishAgentResponse = (id: JsonRpcId, req: PendingRequest, m: AnyMessage): void => {
+    let stamped: string | undefined;
+    if (wire(m).error === undefined) {
+      stamped = stampSession(req.bind, wire(m).result);
+      releaseOnClose(req.close);
+    }
+    const ses = req.prompt === undefined ? undefined : sessions.get(req.prompt.sessionId);
+    const gateCandidate: StopGateCandidate = { request: req, session: ses, message: m };
+    if (isStopGateCandidate(gateCandidate)) {
+      finishTurn(req, m);
+      req.heldResponse = m;
+      pending.set(id, req);
+      evalStopGate(id, gateCandidate.session, gateCandidate.request.prompt.sessionId);
+      return;
+    }
+    finishTurn(req, m);
+    writeUp(m);
+    if (stamped !== undefined && opts.agent?.commands !== undefined) {
+      const stampedSession = sessions.get(stamped);
+      if (stampedSession !== undefined) {
+        writeUp(commandsUpdate(stamped, mergedCommands(stampedSession)));
+      }
+    }
+  };
+
   /** a2c response — route verbatim; the bookkeeping it lands (session
    *  bind, turn span) rides on the pending entry it discharges. The
    *  two exceptions (spec bro-u2eps §2): a gate re-prompt's response
@@ -1465,79 +1528,10 @@ export async function acpProxy(
       return;
     }
     pending.delete(id);
-    // a gate turn ended — its response answers the held client
-    // request under the client's own id (the held original never
-    // crosses — the client's request resolves once). Never re-gated:
-    // the second end-of-turn passes unconditionally.
-    if (req.gateFor !== undefined) {
-      const clientReq = pending.get(req.gateFor);
-      pending.delete(req.gateFor);
-      finishTurn(req, m);
-      req.gateDone?.();
-      if (clientReq !== undefined) {
-        writeUp({ ...m, id: req.gateFor } as AnyMessage);
-      }
-      return;
-    }
-    // agent mode (spec bro-tegz2): initialize answers with bro's own
-    // identity — bro IS the agent here. The downstream's original
-    // agentInfo survives under _meta.bro.downstreamAgent; capabilities,
-    // auth methods, and the protocol version stay verbatim — the
-    // downstream negotiates what prompts can do.
-    const overlayInfo = opts.agent?.agentInfo;
-    if (overlayInfo !== undefined && req.method === 'initialize' && wire(m).error === undefined) {
-      const result = wire(m).result;
-      if (isRecord(result)) {
-        const meta = isRecord(result['_meta']) ? result['_meta'] : {};
-        const bro = isRecord(meta['bro']) ? meta['bro'] : {};
-        m = {
-          ...m,
-          result: {
-            ...result,
-            agentInfo: overlayInfo,
-            _meta: {
-              ...meta,
-              bro: { ...bro, downstreamAgent: result['agentInfo'] },
-            },
-          },
-        } as AnyMessage;
-      }
-    }
-    let stamped: string | undefined;
-    if (wire(m).error === undefined) {
-      // an error response stamps nothing — a failed open must not
-      // register a session the next attempt would collide with, and a
-      // failed close never ran
-      stamped = stampSession(req.bind, wire(m).result);
-      releaseOnClose(req.close);
-    }
-    const ses = req.prompt === undefined ? undefined : sessions.get(req.prompt.sessionId);
-    const gateCandidate: StopGateCandidate = { request: req, session: ses, message: m };
-    if (isStopGateCandidate(gateCandidate)) {
-      // hold the response for the gate verdict — the turn's own
-      // span/plane bookkeeping still closes on THIS response: the
-      // client's turn really did end here, and the gate re-prompt
-      // opens its own turn span rather than extending a closed one
-      finishTurn(gateCandidate.request, gateCandidate.message);
-      gateCandidate.request.heldResponse = gateCandidate.message;
-      pending.set(id, req);
-      evalStopGate(id, gateCandidate.session, gateCandidate.request.prompt.sessionId);
-      return;
-    }
-    finishTurn(req, m);
-    writeUp(m);
-    // agent mode: a newly stamped session announces bro's command
-    // surface — ONE available_commands_update written AFTER the open
-    // response crossed (the client must know the session before its
-    // commands arrive), never before and never twice per session id.
-    // The announced list is the merge — a downstream announce that
-    // landed first composes rather than being clobbered.
-    if (stamped !== undefined && opts.agent?.commands !== undefined) {
-      const ses = sessions.get(stamped);
-      if (ses !== undefined) {
-        writeUp(commandsUpdate(stamped, mergedCommands(ses)));
-      }
-    }
+    // Gate re-prompts answer the original client request and never re-enter
+    // the normal response path.
+    if (handleGateResponse(req, m)) return;
+    finishAgentResponse(id, req, rewriteInitializeResponse(m, req));
   };
 
   /** c2a routing — a malformed message is dropped, never answered:
