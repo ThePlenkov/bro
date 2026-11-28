@@ -140,6 +140,20 @@ export function bdActor(dir: string): string {
   return actor;
 }
 
+/** A git/user actor is shared by every checkout on a machine. Claims that
+ * cross the sync edge need the addressed local replica in their identity when
+ * a session identity is available. Keep the normal bd actor unchanged when
+ * it is not: existing local stores and older bd installations publish that
+ * actor in the merged row, and changing it would make their claims appear
+ * raced. */
+function replicaActor(actor: string): string {
+  const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || '';
+  if (session !== '') {
+    return session;
+  }
+  return actor;
+}
+
 /** The `config get actor` output line → actor name — 'actor = name'
  *  takes the value side; '(not set)'/empty lines fall through. */
 function parseActorLine(line: string): string {
@@ -847,6 +861,10 @@ function makeStore(x: StoreExec): TaskStore {
     },
     claim: id => {
       x.run(['update', id, '--claim']);
+      // `--claim` uses bd's ambient actor. Rebind immediately to the
+      // replica-qualified identity used by wonRow; otherwise two stores
+      // sharing git user.name both verify the same merged assignee.
+      x.run(['update', id, '--assignee', x.actor()]);
     },
     // `bd update --claim` is a single-winner write against the
     // ADDRESSED store — two workers pinned to one store get a real
@@ -1048,12 +1066,13 @@ function wonRow(ts: TaskStore, row: TaskRow | undefined): boolean {
  *  callers that need the global store resolve it themselves
  *  (`resolveGlobalDir` lives in the cli layer). */
 export function taskStore(dir?: string): TaskStore {
+  const storeDir = join(dir ?? process.cwd(), '.beads');
   return makeStore({
     run: args => bd(args, dir),
     json: args => bdJson(args, dir),
     probe: (args, ms) => bdTry(args, ms, dir),
-    actor: () => bdActor(dir ?? process.cwd()),
-    storeDir: join(dir ?? process.cwd(), '.beads'),
+    actor: () => replicaActor(bdActor(dir ?? process.cwd())),
+    storeDir,
   });
 }
 
@@ -1095,7 +1114,7 @@ export function taskStoreAt(beadsDir: string): TaskStore {
       }
     },
     probe: (args, ms) => bdAt(beadsDir, args, ms),
-    actor: () => bdActorAt(beadsDir),
+    actor: () => replicaActor(bdActorAt(beadsDir)),
     storeDir: beadsDir,
   });
 }

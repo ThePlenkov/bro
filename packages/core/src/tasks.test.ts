@@ -600,6 +600,27 @@ describe('claimRemote', { skip: WIN32 }, () => {
     });
   });
 
+  test('replicas sharing a git actor do not both verify the merged claim', () => {
+    withFakeBd(
+      { ...SYNC_ENV, BEADS_ACTOR: '', BD_ACTOR: '', FAKE_BD_ASSIGNEE: 'replica-a' },
+      log => {
+        try {
+          process.env.BRO_SESSION_ID = 'replica-a';
+          const first = claimRemote(taskStore(), 't1');
+          process.env.BRO_SESSION_ID = 'replica-b';
+          const second = claimRemote(taskStore(), 't1');
+          assert.equal(first, true);
+          assert.equal(second, false);
+          const claims = logLines(log).filter(line => line.includes('--assignee'));
+          assert.equal(claims.length, 2);
+          assert.notEqual(claims[0], claims[1]);
+        } finally {
+          delete process.env.BRO_SESSION_ID;
+        }
+      }
+    );
+  });
+
   test('unprovable — sync failure undoes the local draft and rethrows', () => {
     withFakeBd({ ...SYNC_ENV, FAKE_BD_SYNC_FAIL: '1' }, log => {
       assert.throws(() => claimRemote(taskStore(), 't1'), /sync failed/);

@@ -3390,6 +3390,17 @@ function bdActor(dir) {
 	}
 	return actor;
 }
+/** A git/user actor is shared by every checkout on a machine. Claims that
+* cross the sync edge need the addressed local replica in their identity when
+* a session identity is available. Keep the normal bd actor unchanged when
+* it is not: existing local stores and older bd installations publish that
+* actor in the merged row, and changing it would make their claims appear
+* raced. */
+function replicaActor(actor) {
+	const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || "";
+	if (session !== "") return session;
+	return actor;
+}
 /** The `config get actor` output line → actor name — 'actor = name'
 *  takes the value side; '(not set)'/empty lines fall through. */
 function parseActorLine(line) {
@@ -3748,6 +3759,12 @@ function makeStore(x) {
 				id,
 				"--claim"
 			]);
+			x.run([
+				"update",
+				id,
+				"--assignee",
+				x.actor()
+			]);
 		},
 		claimCapability: () => ({
 			strength: "exclusive",
@@ -3934,7 +3951,7 @@ function taskStore(dir) {
 		run: (args) => bd(args, dir),
 		json: (args) => bdJson(args, dir),
 		probe: (args, ms) => bdTry(args, ms, dir),
-		actor: () => bdActor(dir ?? process.cwd()),
+		actor: () => replicaActor(bdActor(dir ?? process.cwd())),
 		storeDir: join(dir ?? process.cwd(), ".beads")
 	});
 }
