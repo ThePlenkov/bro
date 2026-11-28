@@ -38,7 +38,7 @@ export interface CollectPrResult {
 type SkipReason = 'outdated' | 'thread_author' | 'config' | 'no_comment';
 type ThreadAction =
   | { kind: 'skip'; reason: SkipReason }
-  | { kind: 'harvest'; author: string; classification: ReturnType<typeof classifyThread> };
+  | { kind: 'harvest'; author: string; classification: ReturnType<typeof classifyThread>; resolvedInHost: boolean };
 
 function authorMatchesFilter(author: string, threadAuthor: string | null): boolean {
   const needle = threadAuthor?.toLowerCase();
@@ -50,8 +50,8 @@ function classifyThreadAction(opts: {
   threadAuthor: string | null;
   config: AuthorPolicy;
 }): ThreadAction | null {
-  if (opts.thread.resolved || opts.thread.outdated) {
-    return opts.thread.outdated ? { kind: 'skip', reason: 'outdated' } : null;
+  if (opts.thread.outdated) {
+    return { kind: 'skip', reason: 'outdated' };
   }
   const comment = opts.thread.comment;
   // A comment-less thread (deleted/minimized) harvests into an empty
@@ -71,7 +71,7 @@ function classifyThreadAction(opts: {
   if (!classification.harvest) {
     return { kind: 'skip', reason: 'config' };
   }
-  return { kind: 'harvest', author, classification };
+  return { kind: 'harvest', author, classification, resolvedInHost: opts.thread.resolved };
 }
 
 function toDebtRecord(opts: {
@@ -81,18 +81,24 @@ function toDebtRecord(opts: {
   runId: string;
   harvestedAt: string;
   classification: ReturnType<typeof classifyThread>;
+  resolvedInHost?: boolean;
 }): DebtRecord {
   const comment = opts.thread.comment;
   const author = comment?.author ?? 'unknown';
   const path = comment?.path ?? '';
   const body = comment?.body ?? '';
 
+  // A thread resolved in the review host is not debt — it is audit
+  // trail, carried as a kind:'note' row in the harvest archive. The
+  // consumer ledger never sees it (readDebtRecords filters notes), so
+  // stats, trend and projections need no per-consumer decision.
+  const note = opts.resolvedInHost === true;
   return {
     thread_id: opts.thread.id,
     thread_url: `${opts.meta.url}#${opts.thread.id}`,
-    status: 'open',
+    status: note ? 'done' : 'open',
     priority: opts.classification.priority,
-    needs: opts.classification.needs,
+    needs: note ? 'skip' : opts.classification.needs,
     source_pr: opts.pr,
     source_pr_url: opts.meta.url,
     source_pr_title: opts.meta.title,
@@ -111,6 +117,7 @@ function toDebtRecord(opts: {
     fix_pr: null,
     fixed_at: null,
     notes: null,
+    ...(note ? { kind: 'note' as const } : {}),
   };
 }
 
@@ -161,6 +168,7 @@ export function collectThreads(opts: {
         runId: opts.runId,
         harvestedAt,
         classification: action.classification,
+        resolvedInHost: action.resolvedInHost,
       })
     );
   }

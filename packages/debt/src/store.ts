@@ -396,7 +396,11 @@ export function readDebtRecords(cwd?: string): DebtRecord[] {
 
   let merged: DebtRecord[] = [];
   for (const file of sources) {
-    merged = upsertRecords(merged, readJsonlLines<DebtRecord>(file));
+    // Audit notes live in the harvest archive only — they never enter
+    // the merge, so they cannot reopen terminal rows, distort stats or
+    // trend, or project into beads.
+    const rows = readJsonlLines<DebtRecord>(file).filter(r => r.kind !== 'note');
+    merged = upsertRecords(merged, rows);
   }
   return applyLedgerOverlays(merged, cwd);
 }

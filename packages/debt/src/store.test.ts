@@ -184,4 +184,21 @@ describe('open intervals (store side)', () => {
     assert.equal(merged!.fix_pr, null)
     assert.equal(merged!.times_seen, 2)
   })
+
+  test('kind:note rows stay in the harvest archive but never reach the consumer ledger', () => {
+    const dir = tmpDir('bro-debt-note-')
+    writeHarvestFile({
+      pr: 1,
+      runId: 'r',
+      harvestedAt: '2026-09-01T00:00:00Z',
+      records: [
+        rec({ thread_id: 'live' }),
+        rec({ thread_id: 'noted', status: 'done', needs: 'skip', kind: 'note' }),
+      ],
+      cwd: dir,
+    })
+    const rows = readDebtRecords(dir)
+    assert.ok(rows.some(r => r.thread_id === 'live'), 'debt rows merge through')
+    assert.ok(!rows.some(r => r.thread_id === 'noted'), 'note rows are archive-only')
+  })
 })
