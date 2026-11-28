@@ -7917,6 +7917,12 @@ const beadName = (b) => b.title ? `${b.id ?? "?"} (${untrusted(b.title)})` : b.i
 function significantWords(text) {
 	return new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4));
 }
+function objectiveDivergenceContext(board, objective) {
+	const claims = board?.beads?.inProgress ?? [];
+	const objWords = significantWords(objective);
+	const matches = claims.filter((b) => [...significantWords(b.title ?? "")].some((w) => objWords.has(w)));
+	return claims.length > 0 && objWords.size > 0 && matches.length === 0 ? "bro: WARNING — no claimed bead shares a significant word with this objective; goal and bead may have diverged. Claim the bead this objective is actually about or correct the goal before the exit gate judges the wrong work. " : "";
+}
 /** The goal_updated context line — drill scope, the beads the objective
 *  belongs to, and the claim advice, assembled flat. The objective
 *  itself rides along as the claim hint (bro-4tj8z): a claimed bead
@@ -7928,10 +7934,7 @@ function goalScopeContext(board, objective) {
 	const scope = drill ? `bro scope: drill frame ${drill.id ?? "?"} — ${drill.title ? untrusted(drill.title) : "(untitled)"}. ` : "";
 	const claims = board?.beads?.inProgress ?? [];
 	const named = claims.map(beadName).join(", ");
-	const objWords = significantWords(objective);
-	const matches = claims.filter((b) => [...significantWords(b.title ?? "")].some((w) => objWords.has(w)));
-	const divergent = claims.length > 0 && objWords.size > 0 && matches.length === 0;
-	return `${scope}${claims.length === 0 ? "" : `bro scope: this objective belongs to the bead(s) in flight — ${named}. `}${divergent ? "bro: WARNING — no claimed bead shares a significant word with this objective; goal and bead may have diverged. Claim the bead this objective is actually about or correct the goal before the exit gate judges the wrong work. " : ""}${claims.length === 0 ? "bro: claim the bead this objective belongs to (`bro flow next` — verify the pick matches the objective before accepting it) so the exit gate can judge it;" : "bro: the exit gate judges this objective against that bead;"} \`bro work goal\` carries the condition across sessions.`;
+	return `${scope}${claims.length === 0 ? "" : `bro scope: this objective belongs to the bead(s) in flight — ${named}. `}${objectiveDivergenceContext(board, objective)}${claims.length === 0 ? "bro: claim the bead this objective belongs to (`bro flow next` — verify the pick matches the objective before accepting it) so the exit gate can judge it;" : "bro: the exit gate judges this objective against that bead;"} \`bro work goal\` carries the condition across sessions.`;
 }
 /** Void bridge events cannot hand context back through a result —
 *  omp 18.12.6 types plan_review_requested/goal_updated/
@@ -7947,6 +7950,7 @@ function inject(pi, content) {
 	}, { deliverAs: "nextTurn" });
 }
 function installModeBridges(pi, source) {
+	let activeObjective = "";
 	/**
 	* **Plan mode.** omp's Plan Review is the user's decision point; bro
 	* answers the question the reviewer would otherwise have to guess:
@@ -7962,7 +7966,7 @@ function installModeBridges(pi, source) {
 		const claims = board.beads?.inProgress ?? [];
 		if (claims.length === 0) return;
 		const named = claims.map(beadName).join(", ");
-		inject(pi, `${UNTRUSTED_NOTE}bro: ${claims.length} bead(s) in flight — ${named}. The plan must answer the claimed bead's spec; check it with \`bro spec check\`.`);
+		inject(pi, `${UNTRUSTED_NOTE}bro: ${claims.length} bead(s) in flight — ${named}. The plan must answer the claimed bead's spec; check it with \`bro spec check\`. ${activeObjective === "" ? "" : objectiveDivergenceContext(board, activeObjective)}`);
 	});
 	/**
 	* **Goal mode.** bro's goal is a *judged* condition; omp's is a
@@ -7972,9 +7976,16 @@ function installModeBridges(pi, source) {
 	*/
 	pi.on("goal_updated", (event) => {
 		const update = event;
-		if (update.goal === null) return;
+		if (update.goal === null) {
+			activeObjective = "";
+			return;
+		}
 		const objective = update.goal.objective ?? update.goal.text ?? "";
-		if (objective === "") return;
+		if (objective === "") {
+			activeObjective = "";
+			return;
+		}
+		activeObjective = objective;
 		const board = source.board();
 		if (board === null) return;
 		inject(pi, `${UNTRUSTED_NOTE}${goalScopeContext(board, objective)}`);
