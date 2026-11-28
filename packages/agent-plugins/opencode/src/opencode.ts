@@ -225,7 +225,7 @@ function makeCore(input: BroCoreInput) {
   };
   const waitForChildren = async (): Promise<void> => {
     while (pendingChildren.size > 0) {
-      await Promise.all([...pendingChildren]);
+      await Promise.all(pendingChildren);
     }
   };
   // resolved on first use, not at load — the PATH tier costs a spawn probe

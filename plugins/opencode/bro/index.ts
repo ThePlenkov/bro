@@ -933,7 +933,7 @@ function makeCore(input) {
 		return promise;
 	};
 	const waitForChildren = async () => {
-		while (pendingChildren.size > 0) await Promise.all([...pendingChildren]);
+		while (pendingChildren.size > 0) await Promise.all(pendingChildren);
 	};
 	const getCommand = createCommandResolver({
 		command: options?.command,
