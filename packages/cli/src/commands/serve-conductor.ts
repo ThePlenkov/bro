@@ -2451,6 +2451,30 @@ async function admitProviderOnlyLane(
   });
 }
 
+/** Admit the provider-only lane when the kind planes did not refuse it. */
+async function admitProviderOnlyLaneIfNeeded(args: {
+  planes: SessionPlane[];
+  providerCap: ProviderCapLane | undefined;
+  claimKey: string;
+  refusal: string | undefined;
+}): Promise<LaneAdmissionResult> {
+  if (
+    args.refusal !== undefined ||
+    args.planes.length !== 0 ||
+    args.providerCap === undefined
+  ) {
+    return { admissions: [] };
+  }
+  const admission = await admitProviderOnlyLane(args.providerCap, args.claimKey);
+  if (admission === undefined) {
+    return { admissions: [] };
+  }
+  if (admission.refusal !== undefined) {
+    return { admissions: [], refusal: admission.refusal, capCause: admission.capCause };
+  }
+  return { admissions: [admission] };
+}
+
 /** The lane's full session admission — every capped plane the entry's
  *  command claims PLUS the provider lane cap (spec bro-x601l), under
  *  the same host-wide mutexes the spawn's admission takes. Shared by
@@ -2502,16 +2526,16 @@ export async function admitLaneCap(
     // a provider NO plane counts still gates (spec bro-x601l): the claim
     // ledger is its whole census — the lane's held claims are already
     // inside it, so the caller's own count adds nothing
-    if (refusal === undefined && planes.length === 0 && providerCap !== undefined) {
-      const admission = await admitProviderOnlyLane(providerCap, claimKey);
-      if (admission !== undefined) {
-        if (admission.refusal !== undefined) {
-          refusal = admission.refusal;
-          capCause = admission.capCause;
-        } else {
-          admissions.push(admission);
-        }
-      }
+    const providerResult = await admitProviderOnlyLaneIfNeeded({
+      planes,
+      providerCap,
+      claimKey,
+      refusal,
+    });
+    admissions.push(...providerResult.admissions);
+    if (providerResult.refusal !== undefined) {
+      refusal = providerResult.refusal;
+      capCause = providerResult.capCause;
     }
   } catch (err) {
     // a later plane's throw (the lock outliving the wait, an
