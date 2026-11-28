@@ -24,7 +24,6 @@
  * Those keep calling bd() until they get doc types.
  */
 import { type Dirent, readdirSync, statSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import {
   bd,
@@ -141,21 +140,18 @@ export function bdActor(dir: string): string {
   return actor;
 }
 
-/** A git/user actor is shared by every checkout on a machine.  Claims that
- * cross the sync edge need the addressed local replica in their identity, or
- * two replicas can both accept the merged row as theirs.  Explicit beads
- * actors remain authoritative (workers normally provide one); the fallback
- * is stable for this replica and does not expose its path in the assignee. */
-function replicaActor(actor: string, storeDir: string): string {
+/** A git/user actor is shared by every checkout on a machine. Claims that
+ * cross the sync edge need the addressed local replica in their identity when
+ * a session identity is available. Keep the normal bd actor unchanged when
+ * it is not: existing local stores and older bd installations publish that
+ * actor in the merged row, and changing it would make their claims appear
+ * raced. */
+function replicaActor(actor: string): string {
   const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || '';
   if (session !== '') {
     return session;
   }
-  if (process.env.BEADS_ACTOR?.trim() || process.env.BD_ACTOR?.trim()) {
-    return actor;
-  }
-  const suffix = createHash('sha256').update(resolve(storeDir)).digest('hex').slice(0, 12);
-  return actor === '' ? `replica-${suffix}` : `${actor}@${suffix}`;
+  return actor;
 }
 
 /** The `config get actor` output line → actor name — 'actor = name'
@@ -1075,7 +1071,7 @@ export function taskStore(dir?: string): TaskStore {
     run: args => bd(args, dir),
     json: args => bdJson(args, dir),
     probe: (args, ms) => bdTry(args, ms, dir),
-    actor: () => replicaActor(bdActor(dir ?? process.cwd()), storeDir),
+    actor: () => replicaActor(bdActor(dir ?? process.cwd())),
     storeDir,
   });
 }
@@ -1118,7 +1114,7 @@ export function taskStoreAt(beadsDir: string): TaskStore {
       }
     },
     probe: (args, ms) => bdAt(beadsDir, args, ms),
-    actor: () => replicaActor(bdActorAt(beadsDir), beadsDir),
+    actor: () => replicaActor(bdActorAt(beadsDir)),
     storeDir: beadsDir,
   });
 }

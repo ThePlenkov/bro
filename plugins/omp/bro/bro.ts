@@ -3390,17 +3390,16 @@ function bdActor(dir) {
 	}
 	return actor;
 }
-/** A git/user actor is shared by every checkout on a machine.  Claims that
-* cross the sync edge need the addressed local replica in their identity, or
-* two replicas can both accept the merged row as theirs.  Explicit beads
-* actors remain authoritative (workers normally provide one); the fallback
-* is stable for this replica and does not expose its path in the assignee. */
-function replicaActor(actor, storeDir) {
+/** A git/user actor is shared by every checkout on a machine. Claims that
+* cross the sync edge need the addressed local replica in their identity when
+* a session identity is available. Keep the normal bd actor unchanged when
+* it is not: existing local stores and older bd installations publish that
+* actor in the merged row, and changing it would make their claims appear
+* raced. */
+function replicaActor(actor) {
 	const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || "";
 	if (session !== "") return session;
-	if (process.env.BEADS_ACTOR?.trim() || process.env.BD_ACTOR?.trim()) return actor;
-	const suffix = createHash("sha256").update(resolve(storeDir)).digest("hex").slice(0, 12);
-	return actor === "" ? `replica-${suffix}` : `${actor}@${suffix}`;
+	return actor;
 }
 /** The `config get actor` output line → actor name — 'actor = name'
 *  takes the value side; '(not set)'/empty lines fall through. */
@@ -3948,13 +3947,12 @@ function wonRow(ts, row) {
 *  callers that need the global store resolve it themselves
 *  (`resolveGlobalDir` lives in the cli layer). */
 function taskStore(dir) {
-	const storeDir = join(dir ?? process.cwd(), ".beads");
 	return makeStore({
 		run: (args) => bd(args, dir),
 		json: (args) => bdJson(args, dir),
 		probe: (args, ms) => bdTry(args, ms, dir),
-		actor: () => replicaActor(bdActor(dir ?? process.cwd()), storeDir),
-		storeDir
+		actor: () => replicaActor(bdActor(dir ?? process.cwd())),
+		storeDir: join(dir ?? process.cwd(), ".beads")
 	});
 }
 /** Async twin of taskStore — reads only. Every call lands on
