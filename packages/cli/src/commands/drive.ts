@@ -49,7 +49,7 @@
  *
  * Occupancy is the guard bro-pywx hardens: never spawn into a worktree
  * a live session works in. Planes: the agents facade, a live foreign
- * watch marker on the PR (a `bro loop` heartbeat, `act wait`, convoy —
+ * watch marker on the PR (a `bro loop` coverage marker, `act wait`, convoy —
  * bro-0aa87's mutual exclusion: the gate already has a supervisor),
  * the worktree's own claim marker, fresh .work markers, and a /proc cwd
  * scan that follows a process's ancestry to an agent-shaped root —
@@ -59,7 +59,7 @@
  * one that ages them — a stale occupant is adopted, not obeyed.
  *
  * One drive per repo: `bro/drive.lock` in the git common dir is held
- * heartbeated for the process lifetime — a second `bro drive` (a
+ * renewed for the process lifetime — a second `bro drive` (a
  * respawn wrapper's duplicate) stands by behind the incumbent and
  * takes over when it exits, never runs concurrently (spec bro-2duu9).
  *
@@ -433,7 +433,7 @@ interface Ctx {
    *  orphan (bro-ihnlv). */
   occTtlMs: number;
   /** --every interval in seconds — defined only in loop mode, which is
-   *  also what turns on watch heartbeats; a --once pass is a report,
+   *  also what turns on watch coverage markers; a --once pass is a report,
    *  not supervision. */
   everySec?: number;
   /** The loop-litter sweep state (bro-7dgu3) — the pass reaps

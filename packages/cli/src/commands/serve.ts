@@ -65,7 +65,7 @@
  *                               the read happens at start, this is the
  *                               operator's refresh. A client reading
  *                               /v1/models never triggers one.
- *   GET    /api/v1/ticks        supervision — the watch heartbeat file,
+ *   GET    /api/v1/ticks        supervision — the watch last-state file,
  *                               the drive singleton lock, pending watch
  *                               markers (armed waits: live pid or stale)
  *   GET    /api/v1/mailbox      {drops} — the notify tail: pending drops,
@@ -346,7 +346,7 @@ export interface ServeDeps {
   agents(): Promise<AgentsBoard>;
   /** The beads queue — claimed (in-progress) + ready depth. */
   queue(): Promise<unknown>;
-  /** Supervision — heartbeat, drive lock, pending watches. */
+  /** Supervision — last-state file, drive lock hold, coverage markers. */
   ticks(): Promise<unknown>;
   /** The notify tail — pending drops, newest first. */
   mailbox(): Promise<unknown>;
@@ -1800,7 +1800,7 @@ export interface TickWatch {
   link: string;
   pid: number;
   /** 'wait' for an `act wait` marker, the supervisor's kind word
-   *  ('drive') for a heartbeat marker. */
+ *  ('drive') for a coverage marker. */
   kind: string;
   merge?: boolean;
   cleanup?: boolean;
@@ -1820,10 +1820,10 @@ export interface TickWatch {
 }
 
 /** The supervision board the /fleet ticks section renders:
- *  - `heartbeat` — heartbeat.json's last-tick summary; null = no watch
+ *  - `heartbeat` — heartbeat.json's last-state summary; null = no watch
  *    has ever ticked here (ordinary state, not an error)
  *  - `drive` — the drive supervisor's singleton lock: pid + liveness +
- *    lock age (the hold is heartbeated, so a stale mtime IS a stale
+ *    lock age (the hold is renewed, so a stale mtime IS a stale
  *    supervisor); no lock = no supervisor running
  *  - `watches` — pending watch markers, each with pid liveness and the
  *    kind the filename records — an unreported dead marker is the
@@ -1851,7 +1851,7 @@ export function collectTicks(dir: string, now = Date.now()): TickBoard {
     drive: {
       pid: drivePid,
       // the contender's steal rule bounds liveness — a recycled pid on
-      // an un-heartbeated lock is a dead supervisor, not a live one
+      // an unrenewed lock hold is a dead supervisor, not a live one
       alive: drivePid !== null && pidAlive(drivePid) && lock !== null && !staleLock(lock),
       ...(driveAgeMs === undefined ? {} : { ageMs: driveAgeMs }),
     },

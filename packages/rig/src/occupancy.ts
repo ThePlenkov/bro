@@ -72,7 +72,7 @@ export interface OccupancyCtx {
   watches?: ListedWatch[];
 }
 
-/** A live watch marker from a non-drive watcher (a `loop` heartbeat, an
+/** A live coverage marker from a non-drive watcher (a `loop` coverage marker, an
  *  `act wait`, a convoy supervisor) means the PR's gate already has an
  *  owner — drive exists for UNSUPERVISED PRs, so these are occupants.
  *  Drive-kind markers self-exclude: a second `bro drive` shares the

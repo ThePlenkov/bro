@@ -56,9 +56,9 @@ now": one call instead of `bd list` + `bro fleet agents status` +
   slower cadence than the local board.
 - **Absent state is empty, not an error.** Bead-less checkout → empty
   arrays; no registry → `agents: []`; no open PR → `act: null`; no
-  heartbeat file → `watch: null`.
-- **`watch` is the rig's heartbeat freshness** — read from
-  `<git-common>/bro/heartbeat.json` (rewritten by every `bro review watch`
+  last-state file → `watch: null`.
+- **`watch` is the rig's last-state freshness** — read from
+  `<git-common>/bro/heartbeat.json` last-state file (rewritten by every `bro review watch`
   tick, a manual `--once` included). `ageMs` is the signal: fresh = a
   watch ran recently, stale = none did — it attests the last tick, not
   which invocation wrote it. `attention` is the last snapshot's

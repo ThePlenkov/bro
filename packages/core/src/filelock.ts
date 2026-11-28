@@ -41,8 +41,8 @@ import { pidAlive } from './proc.ts';
 
 /** Lock paths → the holds this process owns — makes acquireFileLock
  *  re-entrant (a locked section can call a helper that locks the same
- *  file without deadlocking on itself) and gives release/heartbeat/
- *  the exit hook the ownership proof they need. */
+ *  file without deadlocking on itself) and gives release, lock-hold
+ *  renewal, and the exit hook the ownership proof they need. */
 interface Hold {
   /** `h-<pid>` — the entry name inside the lock dir. */
   entry: string;
@@ -50,7 +50,7 @@ interface Hold {
    *  instance: a dir at the same path with a different id is a
    *  foreign instance, never to be touched. */
   dirId: string;
-  /** `pid:hex` — the entry's content, for heartbeat re-publish. */
+  /** `pid:hex` — the entry's content, for lock-hold renewal. */
   token: string;
 }
 const heldLocks = new Map<string, Hold>();
@@ -249,7 +249,7 @@ const dropPinnedEntries = (
  *  `lock` still naming that instance, so a successor that lands
  *  mid-steal (a different instance at the same path) is never touched,
  *  and each entry is dropped only while its inode still matches the
- *  scan — a heartbeat re-publish is a new inode under the same name
+ *  scan — a lock-hold renewal is a new inode under the same name
  *  and gets a pass instead of being stripped under its live owner.
  *
  *  The EMPTY and non-empty cases end in the same conditional rmdir —
@@ -658,7 +658,7 @@ export function withFileLock<T>(lock: string, fn: () => T, opts: FileLockOptions
  *  lifetime. */
 const LOCK_HEARTBEAT_MS = Math.floor(LOCK_ABANDONED_MS / 5);
 
-/** The holder pid inside a lock DIR — first hold entry in sorted
+/** The holder pid inside a lock DIR — first lock hold entry in sorted
  *  order, or null when it's empty or raced away. */
 const dirHolderPid = (lock: string): number | null => {
   try {
@@ -699,13 +699,13 @@ export function lockHolderPid(lock: string): number | null {
 }
 
 export interface HeldLockOptions extends FileLockOptions {
-  /** Heartbeat period — tests inject a small value; the default sits
+  /** Lock-hold renewal period — tests inject a small value; the default sits
    *  far under the abandoned bound. */
   heartbeatMs?: number;
 }
 
-/** Acquire `lock` and keep it heartbeated for the hold's whole
- *  lifetime — a supervisor's singleton hold (spec bro-2duu9). A plain
+/** Acquire `lock` and keep its lock hold renewed for the hold's whole
+ *  lifetime — a supervisor's singleton lock hold (spec bro-2duu9). A plain
  *  acquireFileLock held past the abandoned bound is robbed even while
  *  its holder lives (mtime age is the steal signal), so the beat
  *  rewrites the dir's mtime on an unref'd interval: a live hold never

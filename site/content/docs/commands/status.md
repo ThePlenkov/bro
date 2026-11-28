@@ -20,9 +20,9 @@ answer, with the absent sections empty or null.
 
 Sources: `bd` (in-progress + ready, capped), the shared agent registry
 (`<git-common>/bro/agents.json` — shared across linked worktrees), the
-drill stack, git porcelain, and the heartbeat file
+drill stack, git porcelain, and the last-state file
 (`<git-common>/bro/heartbeat.json` — rewritten by every `bro review watch`
-tick; the `watch:` row is the rig's liveness read).
+tick; the `watch:` row is the rig's last-state read).
 
 ## `bro fleet serve`
 
