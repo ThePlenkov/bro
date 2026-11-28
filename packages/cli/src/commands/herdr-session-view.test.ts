@@ -365,7 +365,14 @@ const waitForCalls = async (
     }
     await new Promise(resolve => setTimeout(resolve, 10));
   }
-  const calls = callsOf(log);
+  // A log that never appeared is the same unmet condition, not a bare
+  // ENOENT crash — report it through the assertion like any other miss.
+  let calls: string[][] = [];
+  try {
+    calls = callsOf(log);
+  } catch {
+    // fall through to the assertion with no rows
+  }
   assert.ok(predicate(calls), 'condition did not hold within budget');
   return calls;
 };
