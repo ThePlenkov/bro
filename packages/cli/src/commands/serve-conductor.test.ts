@@ -3653,6 +3653,30 @@ describe('the provider lane cap (spec bro-x601l)', () => {
       }
     }));
 
+  test('a plane with no refusal still attempts provider-cap admission', () =>
+    withXdg(async () => {
+      const prior = sessionPlanes();
+      registerSessionPlane({
+        kind: 'dv',
+        detectsCli: cli => cli === 'dv',
+        countLive: () => 0,
+        startsSessions: cmd => (commandCliName(cmd) === 'dv' ? 1 : 0),
+      });
+      try {
+        const cfg: ConductorConfig = { ...CFG, providerCaps: { 'dv-acp': 3 } };
+        const release = await admitLaneCap(cfg, 'req-1');
+        // The plane and provider admissions use distinct ledgers. The
+        // provider claim proves the provider path was reached even though
+        // the plane itself returned no refusal.
+        assert.equal(countSessionReservations(providerSlotsDir('dv-acp')), 1);
+        release();
+        assert.equal(countSessionReservations(providerSlotsDir('dv-acp')), 0);
+      } finally {
+        clearSessionPlanes();
+        for (const plane of prior) registerSessionPlane(plane);
+      }
+    }));
+
   test("the lane's own shared peer is never charged for its lock row", () =>
     withXdg(async () => {
       // the coderabbit scenario: a pooled `dv acp` peer drops one lock
