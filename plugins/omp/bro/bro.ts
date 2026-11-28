@@ -3390,6 +3390,18 @@ function bdActor(dir) {
 	}
 	return actor;
 }
+/** A git/user actor is shared by every checkout on a machine.  Claims that
+* cross the sync edge need the addressed local replica in their identity, or
+* two replicas can both accept the merged row as theirs.  Explicit beads
+* actors remain authoritative (workers normally provide one); the fallback
+* is stable for this replica and does not expose its path in the assignee. */
+function replicaActor(actor, storeDir) {
+	const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || "";
+	if (session !== "") return session;
+	if (process.env.BEADS_ACTOR?.trim() || process.env.BD_ACTOR?.trim()) return actor;
+	const suffix = createHash("sha256").update(resolve(storeDir)).digest("hex").slice(0, 12);
+	return actor === "" ? `replica-${suffix}` : `${actor}@${suffix}`;
+}
 /** The `config get actor` output line → actor name — 'actor = name'
 *  takes the value side; '(not set)'/empty lines fall through. */
 function parseActorLine(line) {
@@ -3748,6 +3760,12 @@ function makeStore(x) {
 				id,
 				"--claim"
 			]);
+			x.run([
+				"update",
+				id,
+				"--assignee",
+				x.actor()
+			]);
 		},
 		claimCapability: () => ({
 			strength: "exclusive",
@@ -3930,12 +3948,13 @@ function wonRow(ts, row) {
 *  callers that need the global store resolve it themselves
 *  (`resolveGlobalDir` lives in the cli layer). */
 function taskStore(dir) {
+	const storeDir = join(dir ?? process.cwd(), ".beads");
 	return makeStore({
 		run: (args) => bd(args, dir),
 		json: (args) => bdJson(args, dir),
 		probe: (args, ms) => bdTry(args, ms, dir),
-		actor: () => bdActor(dir ?? process.cwd()),
-		storeDir: join(dir ?? process.cwd(), ".beads")
+		actor: () => replicaActor(bdActor(dir ?? process.cwd()), storeDir),
+		storeDir
 	});
 }
 /** Async twin of taskStore — reads only. Every call lands on

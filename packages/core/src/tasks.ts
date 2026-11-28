@@ -24,6 +24,7 @@
  * Those keep calling bd() until they get doc types.
  */
 import { type Dirent, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import {
   bd,
@@ -138,6 +139,23 @@ export function bdActor(dir: string): string {
     actorCache.set(dir, actor);
   }
   return actor;
+}
+
+/** A git/user actor is shared by every checkout on a machine.  Claims that
+ * cross the sync edge need the addressed local replica in their identity, or
+ * two replicas can both accept the merged row as theirs.  Explicit beads
+ * actors remain authoritative (workers normally provide one); the fallback
+ * is stable for this replica and does not expose its path in the assignee. */
+function replicaActor(actor: string, storeDir: string): string {
+  const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || '';
+  if (session !== '') {
+    return session;
+  }
+  if (process.env.BEADS_ACTOR?.trim() || process.env.BD_ACTOR?.trim()) {
+    return actor;
+  }
+  const suffix = createHash('sha256').update(resolve(storeDir)).digest('hex').slice(0, 12);
+  return actor === '' ? `replica-${suffix}` : `${actor}@${suffix}`;
 }
 
 /** The `config get actor` output line → actor name — 'actor = name'
@@ -847,6 +865,10 @@ function makeStore(x: StoreExec): TaskStore {
     },
     claim: id => {
       x.run(['update', id, '--claim']);
+      // `--claim` uses bd's ambient actor. Rebind immediately to the
+      // replica-qualified identity used by wonRow; otherwise two stores
+      // sharing git user.name both verify the same merged assignee.
+      x.run(['update', id, '--assignee', x.actor()]);
     },
     // `bd update --claim` is a single-winner write against the
     // ADDRESSED store — two workers pinned to one store get a real
@@ -1048,12 +1070,13 @@ function wonRow(ts: TaskStore, row: TaskRow | undefined): boolean {
  *  callers that need the global store resolve it themselves
  *  (`resolveGlobalDir` lives in the cli layer). */
 export function taskStore(dir?: string): TaskStore {
+  const storeDir = join(dir ?? process.cwd(), '.beads');
   return makeStore({
     run: args => bd(args, dir),
     json: args => bdJson(args, dir),
     probe: (args, ms) => bdTry(args, ms, dir),
-    actor: () => bdActor(dir ?? process.cwd()),
-    storeDir: join(dir ?? process.cwd(), '.beads'),
+    actor: () => replicaActor(bdActor(dir ?? process.cwd()), storeDir),
+    storeDir,
   });
 }
 
@@ -1095,7 +1118,7 @@ export function taskStoreAt(beadsDir: string): TaskStore {
       }
     },
     probe: (args, ms) => bdAt(beadsDir, args, ms),
-    actor: () => bdActorAt(beadsDir),
+    actor: () => replicaActor(bdActorAt(beadsDir), beadsDir),
     storeDir: beadsDir,
   });
 }
