@@ -51,13 +51,25 @@ export const SURFACE_ENDPOINTS: Record<ApiSurface, readonly string[]> = {
   systemone: [],
 };
 
-/** Is this path a provider-plane path? The flat '/v1/…' and every
- *  mounted '/<surface>/v1/…' are. */
+/** Is this path a provider-plane path?
+ *
+ * The flat '/v1/…' address is the legacy, dialect-selected path and stays
+ * open because the endpoint itself names the wire. A mounted address is
+ * different: the mount has already selected the wire, so only endpoints in
+ * that wire's catalog may reach the provider. In particular, this prevents
+ * forwarding `/anthropic/v1/responses` (or
+ * `/openai/v1/messages`) after `forwardUpstream` removes the mount.
+ */
 export function isProviderPath(pathname: string): boolean {
   const { surface, path } = resolveSurface(pathname);
-  return (
-    path.startsWith('/v1/') &&
-    (surface === undefined || surface === 'anthropic' || surface === 'openai')
+  if (!path.startsWith('/v1/')) {
+    return false;
+  }
+  if (surface === undefined) {
+    return true;
+  }
+  return SURFACE_ENDPOINTS[surface].some(
+    endpoint => endpoint.slice(endpoint.indexOf(' ') + 1) === path
   );
 }
 
