@@ -159,11 +159,15 @@ describe('rigNext — the verdict ladder', () => {
       const bro = join(f.dir, '.git', 'bro', 'watches');
       mkdirSync(bro, { recursive: true });
       writeFileSync(
-        join(bro, '7-4242-nonce.json'),
+        // PID 0 is rejected as a live process by pidAlive. A conventional
+        // fixture PID (for example 4242) can be reused by another process
+        // on a busy CI runner, turning this dead-marker assertion into a
+        // timing-dependent deep-equal failure.
+        join(bro, '7-0-nonce.json'),
         JSON.stringify({
           pr: 7,
           link: '[#7](https://github.com/o/r/pull/7)',
-          pid: 4242,
+          pid: 0,
           merge: false,
           startedAt: Date.now(),
           timeoutMin: 10,
