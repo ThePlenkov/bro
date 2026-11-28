@@ -223,9 +223,12 @@ function makeCore(input: BroCoreInput) {
     void promise.finally(() => pendingChildren.delete(promise)).catch(() => {});
     return promise;
   };
+  // Teardown waits for every child regardless of outcome — a rejected
+  // hook/command child must not abort the wait for its siblings, so
+  // settle-all instead of all-or-first-rejection.
   const waitForChildren = async (): Promise<void> => {
     while (pendingChildren.size > 0) {
-      await Promise.all(pendingChildren);
+      await Promise.allSettled(pendingChildren);
     }
   };
   // resolved on first use, not at load — the PATH tier costs a spawn probe
