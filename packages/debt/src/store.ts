@@ -409,6 +409,13 @@ export function upsertRecords(existing: DebtRecord[], incoming: DebtRecord[]): D
       byId.set(row.thread_id, row);
       continue;
     }
+    // Audit-note rows (threads resolved in the review host) never mutate
+    // an existing row: they are additive trail, not a re-harvest signal —
+    // merging one would reopen terminal rows or reclose live ones on a
+    // verdict the ledger did not make.
+    if (row.notes === 'resolved-in-host') {
+      continue;
+    }
     if (prev.status === 'done' || prev.status === 'wontfix') {
       // Re-harvest means the thread is still unresolved on GitHub — reopen.
       byId.set(row.thread_id, {

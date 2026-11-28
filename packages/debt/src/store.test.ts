@@ -184,4 +184,37 @@ describe('open intervals (store side)', () => {
     assert.equal(merged!.fix_pr, null)
     assert.equal(merged!.times_seen, 2)
   })
+
+  test('a resolved-in-host note row never mutates an existing row', () => {
+    const terminal = rec({
+      thread_id: 't',
+      status: 'wontfix',
+      fixed_at: '2026-09-05T00:00:00Z',
+    })
+    const note = rec({
+      thread_id: 't',
+      status: 'done',
+      needs: 'skip',
+      notes: 'resolved-in-host',
+      harvested_at: '2026-09-20T00:00:00Z',
+    })
+    const [kept] = upsertRecords([terminal], [note])
+    assert.equal(kept!.status, 'wontfix')
+    assert.equal(kept!.times_seen, 1)
+
+    const openRow = rec({ thread_id: 'o', status: 'open' })
+    const note2 = rec({
+      thread_id: 'o',
+      status: 'done',
+      needs: 'skip',
+      notes: 'resolved-in-host',
+      harvested_at: '2026-09-20T00:00:00Z',
+    })
+    const [keptOpen] = upsertRecords([openRow], [note2])
+    assert.equal(keptOpen!.status, 'open')
+
+    const [fresh] = upsertRecords([], [note])
+    assert.equal(fresh!.status, 'done')
+    assert.equal(fresh!.notes, 'resolved-in-host')
+  })
 })

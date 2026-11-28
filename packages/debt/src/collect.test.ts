@@ -56,7 +56,7 @@ describe('collectThreads', () => {
     }
   })
 
-  test('resolved threads drop silently; outdated count as skipped', () => {
+  test('resolved threads harvest as terminal-inert note rows; outdated count as skipped', () => {
     const res = collectThreads({
       meta: META,
       threads: [
@@ -68,8 +68,16 @@ describe('collectThreads', () => {
       runId: 'test',
       cwd: bareDir(),
     })
-    assert.equal(res.incoming.length, 1)
+    assert.equal(res.incoming.length, 2)
     assert.equal(res.skippedOutdated, 1)
+    const note = res.incoming.find(r => r.thread_id === 'THR_1')
+    assert.ok(note, 'the resolved thread leaves an audit row')
+    assert.equal(note!.status, 'done')
+    assert.equal(note!.needs, 'skip')
+    assert.equal(note!.notes, 'resolved-in-host')
+    const live = res.incoming.find(r => r.thread_id === 'THR_3')
+    assert.equal(live!.status, 'open')
+    assert.equal(live!.notes, null)
   })
 
   test('threadAuthor filter keeps only matching comments', () => {
