@@ -89,9 +89,9 @@ function toDebtRecord(opts: {
   const body = comment?.body ?? '';
 
   // A thread resolved in the review host is not debt — it is audit
-  // trail. The row is terminal-inert by construction (done + skip), so
-  // stats/next/summary consumers need no schema decision: they only
-  // ever count open rows.
+  // trail, carried as a kind:'note' row in the harvest archive. The
+  // consumer ledger never sees it (readDebtRecords filters notes), so
+  // stats, trend and projections need no per-consumer decision.
   const note = opts.resolvedInHost === true;
   return {
     thread_id: opts.thread.id,
@@ -116,7 +116,8 @@ function toDebtRecord(opts: {
     times_seen: 1,
     fix_pr: null,
     fixed_at: null,
-    notes: note ? 'resolved-in-host' : null,
+    notes: null,
+    ...(note ? { kind: 'note' as const } : {}),
   };
 }
 

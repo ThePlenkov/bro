@@ -185,36 +185,20 @@ describe('open intervals (store side)', () => {
     assert.equal(merged!.times_seen, 2)
   })
 
-  test('a resolved-in-host note row never mutates an existing row', () => {
-    const terminal = rec({
-      thread_id: 't',
-      status: 'wontfix',
-      fixed_at: '2026-09-05T00:00:00Z',
+  test('kind:note rows stay in the harvest archive but never reach the consumer ledger', () => {
+    const dir = tmpDir('bro-debt-note-')
+    writeHarvestFile({
+      pr: 1,
+      runId: 'r',
+      harvestedAt: '2026-09-01T00:00:00Z',
+      records: [
+        rec({ thread_id: 'live' }),
+        rec({ thread_id: 'noted', status: 'done', needs: 'skip', kind: 'note' }),
+      ],
+      cwd: dir,
     })
-    const note = rec({
-      thread_id: 't',
-      status: 'done',
-      needs: 'skip',
-      notes: 'resolved-in-host',
-      harvested_at: '2026-09-20T00:00:00Z',
-    })
-    const [kept] = upsertRecords([terminal], [note])
-    assert.equal(kept!.status, 'wontfix')
-    assert.equal(kept!.times_seen, 1)
-
-    const openRow = rec({ thread_id: 'o', status: 'open' })
-    const note2 = rec({
-      thread_id: 'o',
-      status: 'done',
-      needs: 'skip',
-      notes: 'resolved-in-host',
-      harvested_at: '2026-09-20T00:00:00Z',
-    })
-    const [keptOpen] = upsertRecords([openRow], [note2])
-    assert.equal(keptOpen!.status, 'open')
-
-    const [fresh] = upsertRecords([], [note])
-    assert.equal(fresh!.status, 'done')
-    assert.equal(fresh!.notes, 'resolved-in-host')
+    const rows = readDebtRecords(dir)
+    assert.ok(rows.some(r => r.thread_id === 'live'), 'debt rows merge through')
+    assert.ok(!rows.some(r => r.thread_id === 'noted'), 'note rows are archive-only')
   })
 })

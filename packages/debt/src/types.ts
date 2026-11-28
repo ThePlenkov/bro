@@ -34,6 +34,12 @@ export interface DebtRecord {
   /** Collector feed the row came from — absent on review-thread rows
    *  (back-compat with pre-multi-source ledgers). */
   source?: string;
+  /** 'note' rows are audit trail, not debt: a thread resolved in the
+   *  review host harvests as a note so the answered/resolved history is
+   *  retained in the harvest archive. They never reach the consumer
+   *  ledger — readDebtRecords filters them out, so stats, trend, next
+   *  and the beads projection are unaffected by construction. */
+  kind?: 'note';
   /** SARIF artifact the row was imported from (sverka source) — the
    *  resolve-scope key: only a complete re-read of this artifact may
    *  close the row. */

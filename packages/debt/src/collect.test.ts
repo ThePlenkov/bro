@@ -57,6 +57,8 @@ describe('collectThreads', () => {
   })
 
   test('resolved threads harvest as terminal-inert note rows; outdated count as skipped', () => {
+    const cwd = bareDir()
+    try {
     const res = collectThreads({
       meta: META,
       threads: [
@@ -66,7 +68,7 @@ describe('collectThreads', () => {
       ],
       pr: 42,
       runId: 'test',
-      cwd: bareDir(),
+      cwd,
     })
     assert.equal(res.incoming.length, 2)
     assert.equal(res.skippedOutdated, 1)
@@ -74,13 +76,19 @@ describe('collectThreads', () => {
     assert.ok(note, 'the resolved thread leaves an audit row')
     assert.equal(note!.status, 'done')
     assert.equal(note!.needs, 'skip')
-    assert.equal(note!.notes, 'resolved-in-host')
+    assert.equal(note!.kind, 'note')
+    assert.equal(note!.notes, null)
     const live = res.incoming.find(r => r.thread_id === 'THR_3')
     assert.equal(live!.status, 'open')
     assert.equal(live!.notes, null)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 
   test('threadAuthor filter keeps only matching comments', () => {
+    const cwd = bareDir()
+    try {
     const res = collectThreads({
       meta: META,
       threads: [
@@ -90,10 +98,13 @@ describe('collectThreads', () => {
       pr: 42,
       runId: 'test',
       threadAuthor: 'alice',
-      cwd: bareDir(),
+      cwd,
     })
     assert.equal(res.incoming.length, 1)
     assert.equal(res.incoming[0]!.author, 'alice')
     assert.equal(res.skippedThreadAuthor, 1)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 })

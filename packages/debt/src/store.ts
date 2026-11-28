@@ -396,7 +396,11 @@ export function readDebtRecords(cwd?: string): DebtRecord[] {
 
   let merged: DebtRecord[] = [];
   for (const file of sources) {
-    merged = upsertRecords(merged, readJsonlLines<DebtRecord>(file));
+    // Audit notes live in the harvest archive only — they never enter
+    // the merge, so they cannot reopen terminal rows, distort stats or
+    // trend, or project into beads.
+    const rows = readJsonlLines<DebtRecord>(file).filter(r => r.kind !== 'note');
+    merged = upsertRecords(merged, rows);
   }
   return applyLedgerOverlays(merged, cwd);
 }
@@ -407,13 +411,6 @@ export function upsertRecords(existing: DebtRecord[], incoming: DebtRecord[]): D
     const prev = byId.get(row.thread_id);
     if (!prev) {
       byId.set(row.thread_id, row);
-      continue;
-    }
-    // Audit-note rows (threads resolved in the review host) never mutate
-    // an existing row: they are additive trail, not a re-harvest signal —
-    // merging one would reopen terminal rows or reclose live ones on a
-    // verdict the ledger did not make.
-    if (row.notes === 'resolved-in-host') {
       continue;
     }
     if (prev.status === 'done' || prev.status === 'wontfix') {
