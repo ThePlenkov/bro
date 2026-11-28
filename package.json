@@ -83,10 +83,15 @@
     "effect": "^4.1.5",
     "seroval": "^1.8.2",
     "seroval-plugins": "1.7.8",
-    "glob": "^14.0.2"
+    "glob": "^14.0.2",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@opencode/util": {
+      "minimatch": "^11.0.1",
+      "glob": "^14.0.2"
+    }
   },
   "allowScripts": {
-    "nx@23.2.1": true,
+    "nx@24.1.0": true,
     "esbuild@0.28.2": true
   }
 }
