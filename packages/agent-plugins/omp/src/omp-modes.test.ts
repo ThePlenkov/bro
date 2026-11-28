@@ -92,6 +92,44 @@ describe('omp mode bridges', () => {
     assert.match(content, /bro work goal/);
   });
 
+  test('a later claim diverging from the standing objective names the drift', async () => {
+    const { handlers, sent } = bridge({
+      board: () => ({
+        beads: { inProgress: [{ id: 'bro-claim', title: 'Repair the router catalog' }] },
+      }),
+    });
+    const goalHandler = handlers.get('goal_updated');
+    const claimHandler = handlers.get('plan_review_requested');
+    assert.ok(goalHandler);
+    assert.ok(claimHandler);
+
+    await goalHandler({ goal: { objective: 'finish the goal wiring' } }, context());
+    sent.length = 0;
+    await claimHandler({}, context());
+
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].message.content, /diverged/);
+  });
+
+  test('a later claim aligned with the standing objective stays quiet', async () => {
+    const { handlers, sent } = bridge({
+      board: () => ({
+        beads: { inProgress: [{ id: 'bro-claim', title: 'Finish the goal wiring' }] },
+      }),
+    });
+    const goalHandler = handlers.get('goal_updated');
+    const claimHandler = handlers.get('plan_review_requested');
+    assert.ok(goalHandler);
+    assert.ok(claimHandler);
+
+    await goalHandler({ goal: { objective: 'finish the goal wiring' } }, context());
+    sent.length = 0;
+    await claimHandler({}, context());
+
+    assert.equal(sent.length, 1);
+    assert.ok(!sent[0].message.content.includes('diverged'));
+  });
+
   test('a divergent objective names the drift; a matching one stays quiet', async () => {
     const { handlers, sent } = bridge({
       board: () => ({

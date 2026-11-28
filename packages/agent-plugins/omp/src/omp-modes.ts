@@ -123,6 +123,22 @@ function significantWords(text: string): Set<string> {
   );
 }
 
+function objectiveDivergenceContext(
+  board: ReturnType<ModeBridgeSource['board']>,
+  objective: string
+): string {
+  const claims = board?.beads?.inProgress ?? [];
+  const objWords = significantWords(objective);
+  const matches = claims.filter(b =>
+    [...significantWords(b.title ?? '')].some(w => objWords.has(w))
+  );
+  return claims.length > 0 && objWords.size > 0 && matches.length === 0
+    ? 'bro: WARNING — no claimed bead shares a significant word with this objective; ' +
+        'goal and bead may have diverged. Claim the bead this objective is actually about ' +
+        'or correct the goal before the exit gate judges the wrong work. '
+    : '';
+}
+
 /** The goal_updated context line — drill scope, the beads the objective
  *  belongs to, and the claim advice, assembled flat. The objective
  *  itself rides along as the claim hint (bro-4tj8z): a claimed bead
@@ -139,20 +155,11 @@ function goalScopeContext(board: ReturnType<ModeBridgeSource['board']>, objectiv
   // this objective is about, and the exit gate judges the claim.
   const claims = board?.beads?.inProgress ?? [];
   const named = claims.map(beadName).join(', ');
-  const objWords = significantWords(objective);
-  const matches = claims.filter(b =>
-    [...significantWords(b.title ?? '')].some(w => objWords.has(w))
-  );
-  const divergent = claims.length > 0 && objWords.size > 0 && matches.length === 0;
   const bead =
     claims.length === 0
       ? ''
       : `bro scope: this objective belongs to the bead(s) in flight — ${named}. `;
-  const divergence = divergent
-    ? 'bro: WARNING — no claimed bead shares a significant word with this objective; ' +
-      'goal and bead may have diverged. Claim the bead this objective is actually about ' +
-      'or correct the goal before the exit gate judges the wrong work. '
-    : '';
+  const divergence = objectiveDivergenceContext(board, objective);
   const advice =
     claims.length === 0
       ? `bro: claim the bead this objective belongs to (\`bro flow next\` — verify the pick matches ` +
@@ -176,6 +183,7 @@ function inject(pi: OmpApi, content: string): undefined {
 }
 
 export function installModeBridges(pi: OmpApi, source: ModeBridgeSource): void {
+  let activeObjective = '';
   /**
    * **Plan mode.** omp's Plan Review is the user's decision point; bro
    * answers the question the reviewer would otherwise have to guess:
@@ -197,7 +205,9 @@ export function installModeBridges(pi: OmpApi, source: ModeBridgeSource): void {
     const named = claims.map(beadName).join(', ');
     inject(
       pi,
-      `${UNTRUSTED_NOTE}bro: ${claims.length} bead(s) in flight — ${named}. The plan must answer the claimed bead's spec; check it with \`bro spec check\`.`
+      `${UNTRUSTED_NOTE}bro: ${claims.length} bead(s) in flight — ${named}. The plan must answer the claimed bead's spec; check it with \`bro spec check\`. ${
+        activeObjective === '' ? '' : objectiveDivergenceContext(board, activeObjective)
+      }`
     );
   });
 
@@ -210,12 +220,15 @@ export function installModeBridges(pi: OmpApi, source: ModeBridgeSource): void {
   pi.on('goal_updated', (event: unknown) => {
     const update = event as GoalUpdatedEvent;
     if (update.goal === null) {
+      activeObjective = '';
       return undefined;
     }
     const objective = update.goal.objective ?? update.goal.text ?? '';
     if (objective === '') {
+      activeObjective = '';
       return undefined;
     }
+    activeObjective = objective;
     const board = source.board();
     if (board === null) {
       return undefined;
