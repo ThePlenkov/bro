@@ -2451,7 +2451,10 @@ async function admitProviderOnlyLane(
   });
 }
 
-/** Admit the provider-only lane when the kind planes did not refuse it. */
+/** Admit the provider lane when the kind planes did not refuse it. The
+ * provider admission is intentionally attempted even when a kind plane
+ * already admitted the command; this preserves the original nested
+ * admission sequence and its shared provider-cap accounting. */
 async function admitProviderOnlyLaneIfNeeded(args: {
   planes: SessionPlane[];
   providerCap: ProviderCapLane | undefined;
@@ -2460,7 +2463,6 @@ async function admitProviderOnlyLaneIfNeeded(args: {
 }): Promise<LaneAdmissionResult> {
   if (
     args.refusal !== undefined ||
-    args.planes.length !== 0 ||
     args.providerCap === undefined
   ) {
     return { admissions: [] };
