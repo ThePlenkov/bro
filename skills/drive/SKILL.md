@@ -32,7 +32,7 @@ For every open PR on a fleet branch (worktree branches + local
 | PR merged/closed          | —                        | close a dangling fixer bead                                                                                                                                                  |
 
 Occupancy = the agents facade + a live foreign watch marker on the PR
-(a `bro flow loop` heartbeat, `act wait`, convoy — drive only owns
+(a `bro flow loop` coverage marker, `act wait`, convoy — drive only owns
 _unsupervised_ PRs, so a live supervisor is an occupant) + the
 worktree's own fresh claim marker (`<gitdir>/bro/work`, stamped by
 `bro work enter`) + fresh `.work` markers + a `/proc` cwd scan that

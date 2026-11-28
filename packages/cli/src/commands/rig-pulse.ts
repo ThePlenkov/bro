@@ -141,8 +141,8 @@ export function disarmRigPulse(dir: string): DisarmRigState {
  *  bounded by the contender's steal rule is the answer: `pidAlive`
  *  alone is reuse-blind (the token is `pid:hex`, no start time — a
  *  recycled pid would mask a dead pulse forever), so a hold whose
- *  heartbeat aged past the abandoned bound doesn't count even while
- *  its pid lives. A real holder heartbeats far under the bound. */
+ *  lock hold aged past the abandoned bound doesn't count even while
+ *  its pid lives. A real holder renews its lock hold far under the bound. */
 export function rigPulseLive(dir: string): { live: boolean; pid?: number } {
   const lock = rigPulseLockPath(dir);
   if (lock === null || !existsSync(lock) || staleLock(lock)) {

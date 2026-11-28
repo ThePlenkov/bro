@@ -321,7 +321,7 @@ mergeable=<paste the exact line from `bro review act status`>
   The stop gate enforces this: an armed session ending with an open,
   unwatched current-branch PR is blocked once and pointed at the detached
   `act wait` form — a running `bro review drive --every` counts as coverage via
-  its per-PR heartbeat markers. `bro review act status` prints `watch=` so the
+  its per-PR coverage markers. `bro review act status` prints `watch=` so the
   coverage is visible before you stop.
 - **Report with links, not text.** Every status reply or thread verdict
   that names the PR cites it as `[#N](https://github.com/<owner>/<repo>/pull/N)`

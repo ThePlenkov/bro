@@ -57,7 +57,7 @@ in-flight agents, and killing a watch window never touches either.
   AND the supervisor restarted; `bro doctor`'s `daemon` row compares
   the running entry against the repo.
 - `daemon run` inherits drive's own guard, `drive.lock` hold, and
-  heartbeat emission — the watchdog reads supervisor liveness through
+  lock-hold renewal and coverage-marker emission — the watchdog reads supervisor liveness through
   them, and `bro review watch` renders it in the `daemon` section. A
   recorded-but-dead daemon lands in `attention` — the pulse's job is
   noticing, `up` is the fix.

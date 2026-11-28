@@ -189,11 +189,11 @@ export function watchEnd(path: string | null): void {
   }
 }
 
-/** A heartbeat marker for a long-lived supervisor (`bro drive --every`)
+/** A coverage marker for a long-lived supervisor (`bro drive --every`)
  *  that can't bracket its coverage with begin/end — it polls forever, so
  *  the marker's name is deterministic per (pr, kind, pid) and each sweep
  *  rewrites the same file. Coverage lives exactly as long as the
- *  supervisor's pid: a dead drive leaves a dead marker, which is exactly
+ *  supervisor's pid: a dead drive leaves a dead coverage marker, which is exactly
  *  the stale-supervision flag the session-start hook reports. */
 export function watchHeartbeat(
   dir: string,
@@ -448,12 +448,12 @@ function listWatchesAt(wd: string): ListedWatch[] {
 /** Who a dead marker's resurrection belongs to, read off the filename.
  *  A plain wait marker is `<pr>-<pid>[-nonce].json` — the recorded pid
  *  sits in the second '-'-separated segment (watchBegin's nonce is a
- *  third; pre-nonce markers have none). A supervisor heartbeat is
+ *  third; pre-nonce markers have none). A supervisor coverage marker is
  *  `<pr>-<kind>-<pid>.json` — a kind word ('drive') where the pid would
  *  sit. The `.retired` suffix a report claim adds is stripped first, so
  *  a flagged-but-still-dead marker classifies the same. Returns 'wait'
  *  or the recorded kind — a 'blocked' verdict classifies like a
- *  supervisor heartbeat: it is a finding, not a promise to resurrect. */
+ *  supervisor coverage marker: it is a finding, not a promise to resurrect. */
 export function watchMarkerKind(file: string, w: PendingWatch): string {
   const second = basename(file)
     .replace(/\.json(\.retired)?$/, '')
@@ -505,7 +505,7 @@ function deadWatchPlanFrom(listed: ListedWatch[]): RearmPlan[] {
     if (l.alive) {
       continue;
     }
-    // only wait-shaped markers resurrect — a dead supervisor heartbeat
+    // only wait-shaped markers resurrect — a dead supervisor coverage marker
     // (<pr>-<kind>-<pid>.json) belongs to the supervisor's own restart
     // story; respawning it as a bare wait would degrade the coverage it
     // recorded

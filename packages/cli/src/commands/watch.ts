@@ -1,11 +1,11 @@
 /**
- * `bro watch` — the deterministic orchestrator heartbeat: one snapshot of
+ * `bro watch` — the deterministic observer: one last-state snapshot of
  * every read plane a supervisor glues together by hand today — open
  * molecules (nextStep), act exit gates for fleet PRs, the fleet itself,
  * and in-flight loop agents (spec bro-9lpn3 — silence is advisory, never
  * a kill). Spec: specs/sessions/bro-f4ot/bro-vf1j.md.
  *
- *   bro watch [--once]      one snapshot (default — the heartbeat call)
+ *   bro watch [--once]      one snapshot (default — the last-state read)
  *   bro watch --every N --for S   tick the snapshot every N seconds;
  *         --for bounds the loop — required for the session pulse, the
  *         exit is the event a session waits on (omitted = unbounded,
@@ -24,7 +24,7 @@
  * `--every` is the pulse — the orchestrator session's bounded watcher
  * window; on its end the session runs one `bro drive` pass, digests,
  * and re-arms. Never claims, never mutates beads; the three writes are
- * `--notify`'s mailbox drop, the heartbeat file (`<git-common>/bro/
+ * `--notify`'s mailbox drop, the last-state file (`<git-common>/bro/
  * heartbeat.json` — the durable last-known-state read by `bro status`
  * and session-start context; bro-dxoa5), and the janitor — `runJanitor`
  * (bro-f6zp) reaps dead session/agent state under `<git-common>/bro/`
@@ -33,7 +33,7 @@
  * Mailbox — `<git-common-dir>/bro/notify/`, the contract the notify
  * connector (bro-d8zo) drains. One atomic file per emission
  * (`watch-<epoch_ms>-<rand>.txt`, tmp+rename). In `--every` mode an
- * unchanged snapshot is not re-emitted — a heartbeat reports
+ * unchanged snapshot is not re-emitted — an observer reports
  * transitions, not noise.
  */
 import {
@@ -116,7 +116,7 @@ export interface WatchPrGate {
   alerts?: string[];
   error?: string;
   /** Structured gate detail for board renders (the /fleet PR board
-   *  shows mergeable/threads/CI columns); the text heartbeat stays on
+ *  shows mergeable/threads/CI columns); the text observer stays on
    *  the blockers prose. Populated only on a successful probe. */
   mergeable?: string;
   mergeState?: string;
@@ -229,7 +229,7 @@ export interface WatchDaemon {
   error?: string;
 }
 
-/** The heartbeat's answer: ready human gates, lost agents, walled
+/** The observer's answer: ready human gates, lost agents, walled
  *  providers, blocked and unprobeable PR exit gates. Empty = the fleet
  *  is quiet. */
 export function attentionOf(
@@ -405,7 +405,7 @@ function emitRunSilent(
 }
 
 /** The notify dedup key — the snapshot minus its timestamp. --every
- *  re-emits only on transitions; a heartbeat reports change, not noise.
+ *  re-emits only on transitions; an observer reports change, not noise.
  *  The clock's readings (local/remote/skewMs) move every tick — the key
  *  keeps the verdict fields so only a skew/unverified transition mails,
  *  never the routine re-read. */
@@ -765,7 +765,7 @@ async function gatesPlane(dir: string, host: ResolvedHost, rows: FleetRow[]): Pr
 
 /** daemon — `drive.lock` holder + `daemon.json` armer record. Pure fs +
  *  pid reads; a throwing plane degrades its section, never the
- *  heartbeat. */
+ *  observer. */
 function daemonPlane(dir: string): WatchDaemon {
   try {
     const probe = daemonProbe(dir);
@@ -781,7 +781,7 @@ function daemonPlane(dir: string): WatchDaemon {
 }
 
 /** loop — run records under <git-common>/bro/loop/. Pure fs + pid
- *  reads; a throwing plane degrades its section, never the heartbeat. */
+ *  reads; a throwing plane degrades its section, never the observer. */
 function loopPlane(dir: string): WatchLoop {
   try {
     const cfg = loadBroConfig(dir) as Record<string, unknown>;
@@ -793,7 +793,7 @@ function loopPlane(dir: string): WatchLoop {
 
 /** The snapshot — pure reads across all planes. Every plane is
  *  best-effort on its own: a throwing plane degrades its section, never
- *  kills the heartbeat. */
+ *  kills the observer. */
 export async function collectSnapshot(dir: string): Promise<WatchSnapshot> {
   const molsPlane_ = molsPlane();
   const host = hostPlane(dir);
@@ -1126,7 +1126,7 @@ export function watchArgs(argv: string[]): {
 }
 
 /** One reap for one tick — the report when it did work plus the
- *  attention line. Housekeeping must never kill the heartbeat: a
+ *  attention line. Housekeeping must never kill the observer: a
  *  throwing janitor surfaces as an attention line, not a dead watch
  *  (bro-f6zp — a silent janitor is indistinguishable from a broken one). */
 /** The orphan-sweep half of the tick as one note string — extraction
@@ -1205,10 +1205,10 @@ function runWatchSched(argv: string[]): void {
   }
 }
 
-/** One heartbeat tick, collected: the janitor's reap (the cadence a
+/** One observer tick, collected: the janitor's reap (the cadence a
  *  reaper survives on — one reap per tick, before the snapshot so the
  *  planes read post-reap state, bro-f6zp), the snapshot, the rendered
- *  text. Printing, the heartbeat file, and the notify drop stay with
+ *  text. Printing, the last-state file, and the notify drop stay with
  *  the caller — `watch --notify` dedups transitions in-process, `bro
  *  pulse` mails every beat (silence must mean dead, not unchanged). */
 export async function tickOnce(dir: string): Promise<{ snap: WatchSnapshot; text: string }> {
@@ -1228,7 +1228,7 @@ export async function tickOnce(dir: string): Promise<{ snap: WatchSnapshot; text
 /**
  * Closed PRs do not appear in the gates plane, so a PR closed outside
  * `act wait` could otherwise bypass review-debt harvesting forever. The
- * heartbeat is already the repository's periodic poll; use the debt
+ * observer is already the repository's periodic poll; use the debt
  * label (the collector's durable idempotency marker) rather than adding
  * another state file or daemon.
  */
@@ -1244,7 +1244,7 @@ async function sweepClosedPrs(dir: string): Promise<string | undefined> {
       return undefined;
     }
     // The foreground collect path reports scan failures through
-    // process.exitCode; the heartbeat handles them as attention notes
+    // process.exitCode; the observer handles them as attention notes
     // instead, so the sweep must not leak a nonzero exit into one-shot
     // watch/pulse runs — snapshot and restore around the collect.
     const priorExitCode = process.exitCode;
@@ -1311,7 +1311,7 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
   }
 
   // The dedup key is the snapshot minus its timestamp — --notify re-emits
-  // only on transitions, a heartbeat reports change not noise.
+  // only on transitions, an observer reports change not noise.
   let lastNotified = '';
   // beadIds already reported silent this process — the transition edge
   // for worker.silent (cleared when a run goes loud or settles)
@@ -1321,12 +1321,12 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
     publishSilentTransitions(dir, snap, silentSeen);
     console.log(json ? JSON.stringify(snap, null, 2) : text);
     try {
-      // the durable heartbeat file — mailbox drops expire in an hour,
+      // the durable last-state file — mailbox drops expire in an hour,
       // this is what overnight state reads from (bro-dxoa5)
       writeHeartbeat(dir, snap);
     } catch (err) {
       console.error(
-        `warning: heartbeat file write failed — ${err instanceof Error ? err.message : String(err)}`
+        `warning: last-state file write failed — ${err instanceof Error ? err.message : String(err)}`
       );
     }
     if (notify) {
@@ -1399,7 +1399,7 @@ export async function runWatchPulse(
   // bound past its elapsed budget.
   const deadline =
     forSec === undefined ? Number.POSITIVE_INFINITY : performance.now() + forSec * 1000;
-  // One pulse per repo: `bro/pulse.lock` is held heartbeated for the
+  // One pulse per repo: `bro/pulse.lock` is held as a renewed lock hold for the
   // process lifetime — a duplicate stands by behind the incumbent and
   // takes over when it exits, never ticks concurrently (spec bro-2duu9).
   // The lock's holder pid is also the session-start liveness read.
