@@ -526,7 +526,7 @@ export async function acpProxy(
       opts.agent === undefined
         ? undefined
         : (Reflect.get(opts.agent, 'prompt') as AcpAgentOverlay['prompt']);
-    if (overlay === undefined) return true;
+    if (overlay === undefined) return false;
 
     const { id, own, params, sessionId, ses } = held;
     const outcome = await runOverlay({ overlay, id, own, sessionId, ses, params });
@@ -538,7 +538,7 @@ export async function acpProxy(
       await settleOverlayResult(id, own, ses, outcome.result);
       return true;
     }
-    return crossable(id, own);
+    return !crossable(id, own);
   };
 
   /** The held write, run inside the session's writeQ: "first prompt" =
@@ -561,9 +561,10 @@ export async function acpProxy(
         return;
       }
       // The overlay's local turn handler gets the prompt before the
-      // injection/forward path. A handled turn answers upstream; a declined
-      // turn resumes the verbatim path after its cancellation window.
-      if (!(await handleOverlayPrompt({ id, own, sessionId, ses, params }))) return;
+      // injection/forward path. A handled turn answers upstream and
+      // stops here; a declined turn resumes the verbatim path after
+      // its cancellation window.
+      if (await handleOverlayPrompt({ id, own, sessionId, ses, params })) return;
       await forwardPrompt({ m, id, own, params, sessionId, ses });
     } finally {
       // the charged slot frees with the write attempt — a crossed

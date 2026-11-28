@@ -1539,20 +1539,36 @@ describe('acpProxy — agent overlay (bro-tegz2)', () => {
 
   test('a handled prompt answers upstream with streamed updates — the downstream never sees it', async () => {
     const seen: string[] = [];
-    const r = rig({ replyText: 'DOWNSTREAM' }, undefined, () => {}, {
-      prompt: async turn => {
-        seen.push(turn.text);
-        turn.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'LOCAL-1 ' },
-        });
-        turn.emit({
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'LOCAL-2' },
-        });
-        return { stopReason: 'end_turn' };
+    let sessionContextCalls = 0;
+    let promptContextCalls = 0;
+    const r = rig(
+      { replyText: 'DOWNSTREAM' },
+      {
+        sessionContext: async () => {
+          sessionContextCalls++;
+          return { text: 'SHOULD NOT BE USED', settled: true };
+        },
+        promptContext: async () => {
+          promptContextCalls++;
+          return 'SHOULD NOT BE USED';
+        },
       },
-    });
+      () => {},
+      {
+        prompt: async turn => {
+          seen.push(turn.text);
+          turn.emit({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'LOCAL-1 ' },
+          });
+          turn.emit({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'LOCAL-2' },
+          });
+          return { stopReason: 'end_turn' };
+        },
+      }
+    );
     try {
       const sessionId = await openSession(r.acp);
       const res = await r.acp.request<{ stopReason: string }>('session/prompt', {
@@ -1563,6 +1579,8 @@ describe('acpProxy — agent overlay (bro-tegz2)', () => {
       assert.deepEqual(seen, ['/act status']);
       assert.deepEqual(r.fake.prompts, []);
       assert.deepEqual(chunks(r.updates), ['LOCAL-1 ', 'LOCAL-2']);
+      assert.equal(sessionContextCalls, 0);
+      assert.equal(promptContextCalls, 0);
     } finally {
       assert.equal(await close(r), 0);
     }
