@@ -121,6 +121,22 @@ function assertServed(table: RouteTable, file: string, served: ServedDeclaration
   throw new SpawnError(`route table ${file} — routes.${first.route}: ${first.reason}`, 'config');
 }
 
+/** The compatibility projection keeps `default` as the route-table
+ * catch-all, but fleet.routing's default is only selected when no class was
+ * requested. Validate the class before handing the projected table to the
+ * general resolver so an unknown class cannot fall through to that catch-all.
+ */
+function assertLegacyClass(routing: RoutingTable, cls: string | undefined): void {
+  const resolved = cls ?? 'default';
+  if (Object.hasOwn(routing, resolved)) {
+    return;
+  }
+  throw new SpawnError(
+    `fleet.routing has no class "${resolved}" — declare fleet.routing.${resolved}.chain`,
+    'config'
+  );
+}
+
 /** The route a bead lands on — undefined when no table is declared. The
  *  spawn decision journals under a fresh UUID BEFORE the lane returns:
  *  the replayable inputs (task shape, candidates, table snapshot) and
@@ -157,6 +173,7 @@ export async function routeTableLane(opts: {
   }
   let table: RouteTable;
   if (legacy) {
+    assertLegacyClass(opts.legacyRouting!, opts.class ?? opts.label);
     table = fleetRoutingTable(opts.legacyRouting!);
   } else {
     try {
