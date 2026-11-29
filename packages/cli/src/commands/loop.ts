@@ -1526,12 +1526,14 @@ async function endAudit(
     // reap before the report — a landed bead's leftover tree is not a
     // tail; the audit describes what survived the sweep
     const reap = sweepLoopLitter(ctx, parkedClaims, sessionClaims);
+    let captureLine: string[] = [];
     try {
       const captured = captureLessons({
         sources: ['drill', 'retro', 'act'],
         dir: ctx.root,
+        beads: seen,
       });
-      say(ctx, `loop: captured ${captured.plan.write.length + captured.plan.merge.length} lessons`);
+      captureLine = [String(captured.plan.write.length + captured.plan.merge.length)];
     } catch (err) {
       say(
         ctx,
@@ -1559,6 +1561,7 @@ async function endAudit(
       ['claimed beads', claimed.own],
       ['in_progress elsewhere', claimed.other],
       ['learn misses', learnMissTails(ctx.root, seen)],
+      ['captured lessons', captureLine],
       ['audit errors', errors],
       ['cleanup errors', ctx.tails],
     ]);
