@@ -186,7 +186,7 @@ export interface DriveDeps {
   claims?: () => Promise<ClaimRow[]>;
   /** The shadow judge's per-run decide() budget — fresh each pass. */
   judgeBudget: () => { remaining: number };
-  /** The devin lane's telemetry emit — advisory, never stalls. */
+  /** The provider lane's telemetry emit — advisory, never stalls. */
   laneUsage: () => Promise<void>;
   /** The wall pause reconcile — freeze/thaw walled providers. */
   lanePause: () => void;

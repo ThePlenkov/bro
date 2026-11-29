@@ -3781,9 +3781,8 @@ export function readLogTail(log: unknown, from?: unknown): string {
  *  (pre-taxonomy runs, or a harvested entry whose patch failed). The
  *  registry write is advisory — the entry object is updated either way
  *  so callers decide on THIS read's verdict, not the store's health. */
-/** The provider's wall — an ACCOUNT fact, not this agent's: every lane
- *  member shares the budget, so the fleet must see it (spec bro-g0izo).
- *  Only the devin lane — another provider's wall is not this lane's. */
+/** A provider wall — an ACCOUNT fact, not this agent's: every lane
+ *  member shares the budget, so the fleet must see it (spec bro-g0izo). */
 export function emitProviderWall(
   entry: AgentRegistryEntry,
   molStep: string,
@@ -3797,8 +3796,10 @@ export function emitProviderWall(
     return;
   }
   try {
-    otelEvent('lane.devin.wall', {
+    otelEvent('lane.wall', {
       provider: typeof entry.provider === 'string' ? entry.provider : 'unknown',
+      account: typeof entry.account === 'string' ? entry.account : 'unknown',
+      lane: entry.sessionKind,
       cause,
       until: resetAt ?? '',
       agent: entry.agentId,
