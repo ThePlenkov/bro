@@ -669,6 +669,7 @@ export {
   writeAgentRegistry,
 } from './agents.ts';
 export type {
+  AgentProviderModule,
   AgentCapabilities,
   AgentCause,
   AgentConnector,
@@ -682,6 +683,20 @@ export type {
   SpawnErrorKind,
   SpawnSpec,
   SpawnWorker,
+  ProviderSession,
+  ProviderSessionClient,
+  ProviderSessionCreateInput,
+  ProviderSessionErrorCategory,
+  ProviderSessionListInput,
+  ProviderSessionStatusInput,
+  ProviderSessionStopInput,
+} from './agents.ts';
+export {
+  agentProviderModule,
+  agentProviderModules,
+  clearAgentProviderModules,
+  ProviderSessionError,
+  registerAgentProviderModule,
 } from './agents.ts';
 export {
   admitSessionSlot,
