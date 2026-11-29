@@ -357,7 +357,7 @@ function decisionModel(raw: unknown): BrouterRouter | undefined {
   const mode = o.mode === undefined ? 'shadow' : o.mode;
   if (provider === '' || !isRouterMode(mode)) {
     console.error(
-      'bro.config: brouter.router requires provider and mode shadow|enforce|off — section dropped'
+      'bro.config: brouter.router requires provider; mode must be shadow|enforce|off (defaults to shadow) — section dropped'
     );
     return undefined;
   }
