@@ -3,7 +3,9 @@
  *
  * The route table maps a task to a (provider, model) chain; this picks
  * WHICH route fits a task, among the routes the table and the health
- * already left standing. The pattern is `routeClass` (router.ts) turned
+ * already left standing. Unknown health remains eligible for fail-open
+ * exploration; proven walls are removed upstream. The pattern is
+ * `routeClass` (router.ts) turned
  * on the route table: a typed choice over the candidate routes, shadow →
  * enforce, fail-open at the caller, and the verdict always journaled so
  * the stats can score the model against what actually routed.

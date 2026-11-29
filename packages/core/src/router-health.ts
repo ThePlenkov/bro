@@ -12,8 +12,13 @@
  */
 export type HealthReason = 'rate-limited' | 'quota' | 'session-cap' | 'lane-busy';
 
-/** One model's verdict. `available` is the answer; the rest explains it. */
+export type HealthStatus = 'unknown' | 'healthy' | 'degraded' | 'down';
+
+/** One model's verdict. `unknown` is absent evidence, not proven healthy:
+ * callers may fail open for it, but must keep that distinction observable. */
 export interface HealthVerdict {
+  /** evidence state; absent on older caller-created snapshots only */
+  status?: HealthStatus;
   /** can this (provider, model) serve right now */
   available: boolean;
   /** why not — absent when it can */
@@ -33,6 +38,13 @@ export interface HealthVerdict {
 
 /** provider/model → verdict. The snapshot is a point-in-time read. */
 export type HealthSnapshot = Record<string, HealthVerdict>;
+
+/** Classify an entry, including the explicit fail-open answer for no data. */
+export function healthStatus(verdict: HealthVerdict | undefined): HealthStatus {
+  if (verdict?.status !== undefined) return verdict.status;
+  if (verdict === undefined) return 'unknown';
+  return verdict.available ? 'healthy' : 'down';
+}
 
 /** The honest id the snapshot is keyed by — `<provider>/<model>`, or the
  *  bare provider for a lane that serves no model of its own. */

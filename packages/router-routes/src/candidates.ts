@@ -6,7 +6,7 @@
  * standing. What survives is a candidate, ordered by how much of the
  * task the route actually pins.
  */
-import { healthKey, type ChainEntry, type HealthSnapshot } from '@broject/core';
+import { healthKey, healthStatus, type ChainEntry, type HealthSnapshot } from '@broject/core';
 import { matchGlob } from './glob.ts';
 import type { FeatureMatch, FeatureValue, Route, RouteTable } from './types.ts';
 
@@ -309,7 +309,9 @@ export function survivingChain(
   const dropped: { entry: ChainEntry; reason: string }[] = [];
   for (const entry of route.chain) {
     const verdict = health[healthKey(entry.provider, entry.model)];
-    if (verdict !== undefined && !verdict.available) {
+    // Unknown is deliberately fail-open for cold start; only a proven wall
+    // is removed. Healthy and unknown remain distinct for later scoring.
+    if (healthStatus(verdict) === 'down' || healthStatus(verdict) === 'degraded') {
       dropped.push({ entry, reason: verdict.reason ?? 'unavailable' });
       continue;
     }

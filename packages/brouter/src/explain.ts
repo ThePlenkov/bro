@@ -11,7 +11,7 @@
  * different facts, and a zero would be a lie the operator bills against.
  */
 import { healthKey, unknownFact } from '@broject/core';
-import type { ExplainFact, HealthSnapshot } from '@broject/core';
+import { healthStatus, type ExplainFact, type HealthSnapshot } from '@broject/core';
 import type { FormulaTrace, RouteDecision } from '@broject/router-routes';
 import { formatCacheAge } from './decision-cache.ts';
 
@@ -360,15 +360,18 @@ export function healthFacts(snapshot: HealthSnapshot, keys: string[]): ExplainFa
     if (verdict === undefined) {
       facts.push({
         label: key,
-        value: 'available',
-        because: 'the router holds no limit for it',
+        value: 'unknown (fail-open)',
+        because: 'the router has no evidence for it; unknown is eligible but not proven healthy',
         source: 'the ledger',
       });
       continue;
     }
     facts.push({
       label: key,
-      value: verdict.available ? 'available' : `walled — ${verdict.reason ?? 'unavailable'}`,
+      value:
+        healthStatus(verdict) === 'healthy'
+          ? 'healthy'
+          : `${healthStatus(verdict)} — ${verdict.reason ?? 'unavailable'}`,
       because: verdict.detail ?? 'the router holds no limit for it',
       source: 'the ledger',
     });

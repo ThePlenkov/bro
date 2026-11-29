@@ -227,8 +227,8 @@ export type {
   RouterInvoke,
   RouterRecall,
 } from './brouter.ts';
-export { healthKey } from './router-health.ts';
-export type { HealthReason, HealthSnapshot, HealthVerdict } from './router-health.ts';
+export { healthKey, healthStatus } from './router-health.ts';
+export type { HealthReason, HealthSnapshot, HealthStatus, HealthVerdict } from './router-health.ts';
 export {
   EXPLAIN_SLICES,
   explainFlag,

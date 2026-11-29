@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { healthSnapshot } from './health.ts';
+import { healthStatus } from '@broject/core';
 import { migrateStore } from './migrations.ts';
 import { openSession, openStore, recordLimit, recordUsage } from './store.ts';
 
@@ -32,6 +33,7 @@ test('a wall makes the model unavailable, with the reason and the reset', async 
   const snapshot = await healthSnapshot(s.db, 500);
   const verdict = snapshot['devin-acp/swe-2-max'];
   assert.equal(verdict?.available, false);
+  assert.equal(verdict?.status, 'down');
   assert.equal(verdict?.reason, 'rate-limited');
   assert.equal(verdict?.until, 900);
   s.close();
@@ -41,6 +43,7 @@ test('a wall the ledger never heard of is not a wall', async () => {
   const s = await store('silent');
   const snapshot = await healthSnapshot(s.db, 500);
   assert.deepEqual(Object.keys(snapshot), []);
+  assert.equal(healthStatus(snapshot['new/provider']), 'unknown');
   s.close();
 });
 
@@ -72,6 +75,7 @@ test('the open sessions ride along as a fact, not a verdict', async () => {
   const snapshot = await healthSnapshot(s.db, 500);
   const verdict = snapshot['p/m'];
   assert.equal(verdict?.available, true);
+  assert.equal(verdict?.status, 'healthy');
   assert.equal(verdict?.openSessions, 2);
   s.close();
 });
