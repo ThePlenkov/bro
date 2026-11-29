@@ -17,6 +17,7 @@ import {
   postJson,
   runKeyCommand,
   type HttpResult,
+  rateLimitSignal,
 } from './http.ts';
 import type { ProviderChat, ProviderChatResult } from './registry.ts';
 import type { ApiTarget, ProviderWireOpts } from './systemone.ts';
@@ -91,11 +92,7 @@ function replyContent(body: unknown): string {
   return content;
 }
 
-function recordUsage(
-  usage: ProviderChatResult['usage'],
-  model: string,
-  provider: string
-): void {
+function recordUsage(usage: ProviderChatResult['usage'], model: string, provider: string): void {
   const bead = process.env.BRO_BEAD_ID;
   if (usage === undefined || bead === undefined || bead === '') return;
   // telemetry never fails the call — a ledger write/validation error
@@ -141,6 +138,7 @@ export function openaiCompatChat(
       opts.fetch
     );
     if (res.status !== 200) {
+      await recordRateLimit(res, opts, model);
       throwForStatus(res);
     }
     const body = objOr(res.body);
@@ -153,4 +151,14 @@ export function openaiCompatChat(
       usage,
     };
   };
+}
+
+async function recordRateLimit(
+  res: HttpResult,
+  opts: ProviderWireOpts,
+  model: string
+): Promise<void> {
+  const provider = opts.provider ?? 'openai-compat';
+  const signal = rateLimitSignal(res, provider, model);
+  if (signal !== undefined) await opts.onRateLimit?.(signal);
 }

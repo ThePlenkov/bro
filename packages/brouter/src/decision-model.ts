@@ -16,6 +16,7 @@
 import { isSystemoneFamily, loadConfig } from '@broject/core';
 import type { FleetRouter, JudgeFacade, ProviderEntry } from '@broject/core';
 import { readRouterEndpoint } from './gateway.ts';
+import { recordProviderLimit } from './ledger.ts';
 
 /** Where the decision model's provider points. */
 export type DecisionProvider =
@@ -113,6 +114,7 @@ export async function decisionJudge(dir: string, router: FleetRouter): Promise<J
         provider.kind === 'lane'
           ? `providers.${provider.name}.apiKeyEnv`
           : 'brouter.router.provider',
+      onRateLimit: recordProviderLimit,
     }),
     undefined,
     { confidence: jcfg.confidence, timeoutMs: jcfg.timeoutMs }

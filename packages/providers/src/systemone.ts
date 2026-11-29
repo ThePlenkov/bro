@@ -25,6 +25,8 @@ import {
   stripTrailingSlashes,
   type FetchFn,
   type HttpResult,
+  rateLimitSignal,
+  type RateLimitSignal,
 } from './http.ts';
 import type { AcpSeam, ProviderCall } from './registry.ts';
 import { mapTypedAnswers } from './typed.ts';
@@ -60,6 +62,8 @@ export interface ProviderWireOpts {
   keyField?: string;
   /** Fleet identity for recording provider-reported usage. */
   provider?: string;
+  /** Receives provider 429s after the final retry response. */
+  onRateLimit?: (signal: RateLimitSignal) => void | Promise<void>;
   /** acp-kind session seam (spec bro-ribc.1 §acp) — `peer` replaces the
    *  spawned `command` with an in-process AgentApp (tests), `cwd` is
    *  the session's working directory (default: process.cwd()). */
@@ -162,6 +166,7 @@ export function systemoneCall(
       opts.fetch
     );
     if (res.status !== 200) {
+      await recordRateLimit(res, opts, model, by);
       throwForStatus(res);
     }
     const body = objOr(res.body);
@@ -191,4 +196,15 @@ export function systemoneCall(
       lowConfidence: [],
     };
   };
+}
+
+async function recordRateLimit(
+  res: HttpResult,
+  opts: ProviderWireOpts,
+  model: string,
+  by: string
+): Promise<void> {
+  const provider = opts.provider ?? by.replace(/^provider:/, '');
+  const signal = rateLimitSignal(res, provider, model);
+  if (signal !== undefined) await opts.onRateLimit?.(signal);
 }

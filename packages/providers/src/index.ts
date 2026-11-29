@@ -104,7 +104,8 @@ export {
   mapUsage,
   objOr,
   postJson,
+  rateLimitSignal,
   remaining,
   stripTrailingSlashes,
 } from './http.ts';
-export type { FetchFn, HttpResult, RetryWhen } from './http.ts';
+export type { FetchFn, HttpResult, RateLimitSignal, RetryWhen } from './http.ts';
