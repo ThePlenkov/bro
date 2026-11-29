@@ -24,7 +24,7 @@ const pieces = [
   {
     name: 'plugins',
     what: 'every agent',
-    gloss: 'Claude, Codex, Cursor, Devin, OpenCode, Kilo, pi — same bro inside.',
+    gloss: 'Claude, Codex, Cursor, provider-a, OpenCode, Kilo, pi — same bro inside.',
   },
   {
     name: 'hooks',

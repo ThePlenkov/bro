@@ -5,7 +5,7 @@ description: bro on the ACP wire — bro-as-agent with CLI slash commands and a 
 ---
 
 `bro acp` puts bro on the [ACP](https://agentclientprotocol.com) wire so
-any ACP client — Zed, JetBrains, Neovim, `devin acp`, any `* acp` agent
+any ACP client — Zed, JetBrains, Neovim, `provider-a acp`, any `* acp` agent
 binary — reaches bro's surface without a client-side plugin.
 
 ## Agent mode — `bro acp`

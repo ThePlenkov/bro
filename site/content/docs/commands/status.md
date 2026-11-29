@@ -66,10 +66,10 @@ an unauthenticated call would spend the upstream credential anyway.
 Which engine answers is fixed by the server's own env, never the
 client request:
 
-| Mode      | Armed by                                                                                                                                           | What answers                                                                                                                                           |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| proxy     | `BRO_PROVIDER_API_KEY` (falls back to `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`); `BRO_PROVIDER_UPSTREAM` overrides `https://api.anthropic.com` | A byte proxy — SSE frames, `tool_use` blocks, and beta surface pass through untouched while the session token is swapped for the real upstream key     |
-| conductor | `BRO_PROVIDER_BACKEND=<name>` naming a `type: "acp"` [provider](/docs/commands/providers) entry                                                    | A conducted ACP session — the model is an agent (`devin acp` carries claude-class models through the operator's existing devin auth, no Anthropic key) |
+| Mode      | Armed by                                                                                                                                           | What answers                                                                                                                                                     |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| proxy     | `BRO_PROVIDER_API_KEY` (falls back to `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`); `BRO_PROVIDER_UPSTREAM` overrides `https://api.anthropic.com` | A byte proxy — SSE frames, `tool_use` blocks, and beta surface pass through untouched while the session token is swapped for the real upstream key               |
+| conductor | `BRO_PROVIDER_BACKEND=<name>` naming a `type: "acp"` [provider](/docs/commands/providers) entry                                                    | A conducted ACP session — the model is an agent (`provider-a acp` carries claude-class models through the operator's existing provider-a auth, no Anthropic key) |
 
 Conductor knobs: `BRO_PROVIDER_MODEL` pins over the entry's `model`
 (the client's requested id is never trusted), `BRO_PROVIDER_CATALOG`

@@ -43,8 +43,8 @@ tarball, not a source build) — a `::warning::` no-op until the
 skills/<name>/                   — thin skills: policy only, call `bro *`
                                    (act, convoy, debt, docs, drill, learn,
                                    loop, next, sdd, stack, sync, work, wtf)
-plugin.json                      — agent-plugins.org manifest (repo root IS the Devin plugin)
-hooks.json + hooks/run.sh        — Devin lifecycle hooks → `bro hooks <event>`
+plugin.json                      — agent-plugins.org manifest (repo root is the portable plugin)
+hooks.json + hooks/run.sh        — provider lifecycle hooks → `bro hooks <event>`
 .claude-plugin/plugin.json     — Claude Code manifest (repo root IS the plugin)
 .claude-plugin/marketplace.json  — Claude marketplace; source "./"
 .agents/plugins/marketplace.json — Codex marketplace manifest
@@ -419,15 +419,15 @@ need the full operational context:
   in a comment, doc, or config example is fine; what must never sit in
   shared paths is provider-specific LOGIC — branching on a kind, a
   kind's CLI flags/session semantics, its cloud API, its rate-limit
-  shape. Those live in the provider package (`@broject/devin`, …);
-  core calls the generic seam. Env constants (`DEVIN_SESSION_ID`, …)
+  shape. Those live in the provider package (`@broject/<provider>`, …);
+  core calls the generic seam. Env constants (`PROVIDER_SESSION_ID`, …)
   and kind-namespaced config keys (`agents.<kind>.*`) are integration
   facts, not violations. The cleanup epic is bro-751ah.
 - **One portable package** — the product is an
   [Agent Plugin](https://agent-plugins.org/) whose skills are
   [Agent Skills](https://agentskills.io/): root `plugin.json` plus
   `skills/<name>/SKILL.md`. Those two specs are the contract for every
-  agent. Claude, Codex, Cursor, Devin, and the rest get only the extra
+  agent. Claude, Codex, Cursor, and the rest get only the extra
   files that client needs on top — a hook event map, a client manifest.
   They do not get a `skills/` tree, a symlink to one, or a second
   portable manifest. A client that cannot see `skills/` until the
@@ -550,7 +550,7 @@ need the full operational context:
   `external agent active` on every spawn path (loop, drive fixers,
   `bro fleet agents up`, convoy, all backends) while an agent this rig
   does not own is actively working on the host. External-activity
-  planes (`external-planes.ts` in core) answer per ecosystem: devin
+  planes (`external-planes.ts` in core) answer per ecosystem: provider
   session locks minus `BRO_AGENT_ID`/`BRO_HOOKS=0`-badged sessions,
   opencode `/proc` procs, copilot remote tasks minus this registry's
   taskIds, live foreign-owned `.work`/`.task` markers. A session is

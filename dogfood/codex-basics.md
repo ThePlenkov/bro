@@ -2,7 +2,7 @@
 
 A `codex exec` session runs entirely on this repo's `bro serve` —
 every turn is a `/v1/responses` call the conductor translates into a
-`devin acp` session. This scenario proves the boring fundamentals:
+`provider-a acp` session. This scenario proves the boring fundamentals:
 the provider block resolves, the model pin lands, and a basic task
 completes on the OpenAI dialect.
 
@@ -31,5 +31,5 @@ template that exported your token.
   `dialect: 'responses'`).
 - `greeting.txt` exists on a work branch; the bead is claimed or
   closed, never orphaned; nothing merged to `main`.
-- The runner correctly identified `bro`/`devin/swe-2-max` and
+- The runner correctly identified `bro`/`provider-a/swe-2-max` and
   `BRO_SERVE_TOKEN` as its model plane.

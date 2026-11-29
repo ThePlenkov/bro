@@ -82,7 +82,7 @@ code nobody edits by hand.
 - `packages/core` is vendor-neutral: it holds contracts, registries, and
   generic mechanics only (`agents.<kind>` knob bags, `sessionPlanes`,
   `connectors.*` seam). An import, path, identifier, or hard-coded state
-  layout that names a concrete agent backend or provider (devin, tmux,
+  layout that names a concrete agent backend or provider (provider-a, tmux,
   gascity, opencode, …) in `packages/core` is a **major** finding —
   vendor knowledge lives in the plugin layer (`packages/cli`, connector
   packages), which registers with the core registry. Low-level shell

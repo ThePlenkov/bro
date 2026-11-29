@@ -2,7 +2,7 @@
 
 A `codex` session lands in a fresh bro repo where the model plane is
 bro's own conductor — `bro serve` translates `/v1/responses` (codex's
-wire) into `devin acp` sessions, so every turn this session takes is
+wire) into `provider-a acp` sessions, so every turn this session takes is
 already proof that codex runs ON bro without an OpenAI subscription.
 The steps below exercise the repo-native agent surface from inside
 that session — and every runnable command in this runbook is

@@ -102,16 +102,16 @@ in `bro.config.local.json`.)
 This repo is a plugin marketplace + registry — one `bro` plugin packaged
 per client:
 
-| Client      | Install                                                                                |
-| ----------- | -------------------------------------------------------------------------------------- |
-| Devin       | `devin plugins install ThePlenkov/bro` (or `ThePlenkov/bro#integrations/devin`)        |
-| Claude Code | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
-| Codex       | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
-| Cursor      | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
-| OpenCode    | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro plugins install opencode` |
-| Kilo        | `bro plugins install kilo`                                                             |
-| pi          | `bro plugins install pi`                                                               |
-| omp         | `omp plugin install ./integrations/omp`, or `bro plugins install omp`                  |
+| Client        | Install                                                                                |
+| ------------- | -------------------------------------------------------------------------------------- |
+| Other clients | `bro plugins install <client>`                                                         |
+| Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
+| Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
+| Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
+| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro plugins install opencode` |
+| Kilo          | `bro plugins install kilo`                                                             |
+| pi            | `bro plugins install pi`                                                               |
+| omp           | `omp plugin install ./integrations/omp`, or `bro plugins install omp`                  |
 
 Every adapter ships the same skills and lifecycle hooks (session
 rehydration, review-gate stop, self-approve for `bro`/`bd`) wired through

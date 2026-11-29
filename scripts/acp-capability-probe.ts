@@ -11,11 +11,11 @@
  *
  * It speaks the wire by hand — one NDJSON JSON-RPC frame on stdin, one
  * on stdout — because the answer must not depend on bro's SDK version
- * or on the provider config: the probe asks the AGENT, not our own
+ * or on the provider configuration: the probe asks the AGENT, not our own
  * assumptions about it.
  *
  *   node scripts/acp-capability-probe.ts                 # probe the known set
- *   node scripts/acp-capability-probe.ts --cmd 'devin acp' --cmd 'kilo acp'
+ *   node scripts/acp-capability-probe.ts --cmd 'provider-a acp' --cmd 'kilo acp'
  *
  * Exit code: 0 when every probe ran (a refusal is a RESULT, not a
  * failure — the answer is "this agent does not advertise X"), 1 when
@@ -29,7 +29,7 @@ const PROTOCOL_VERSION = 1;
 
 /** The agents worth asking. A missing binary is a skip, not a failure. */
 const DEFAULT_COMMANDS = [
-  'devin acp',
+  'provider-a acp',
   'kilo acp',
   'opencode acp',
   'claude-code-acp',
@@ -49,7 +49,7 @@ interface RpcMessage {
 
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** argv words — no shell, no expansion. Same discipline as the providers. */
+/** argv words — no shell, no expansion. Same discipline as provider adapters. */
 function shellWords(command: string): string[] {
   const out: string[] = [];
   let cur = '';

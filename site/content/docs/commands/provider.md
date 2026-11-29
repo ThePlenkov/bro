@@ -130,7 +130,7 @@ live under [`bro fleet serve`](/docs/commands/status#provider-plane--proxy-and-c
   agent sessions; their history lands in the hosted agent CLI's own
   session storage and their disposal is governed by the lane's TTLs and
   dead-loop budgets. For fleet `acp` spawn entries, `sessionRm` names
-  the cleanup template (e.g. `devin rm {sessionId} --force`).
+  the cleanup template (e.g. `provider-a rm {sessionId} --force`).
 
 ## Approval boundary
 
