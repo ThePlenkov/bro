@@ -33,6 +33,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isMode, MODES, type Mode } from './ledger.ts';
+import { sessionEnvNames } from './session-env.ts';
 
 // --- state dir -----------------------------------------------------------------
 
@@ -186,7 +187,6 @@ function statSyncSafe(path: string): number {
  *  goal.ts and the hook spool recognize. First non-empty wins. */
 export const SESSION_ENV_VARS = [
   'BRO_SESSION_ID',
-  'DEVIN_SESSION_ID',
   'CLAUDE_CODE_SESSION_ID',
   'CLAUDE_SESSION_ID',
   'CODEX_SESSION_ID',
@@ -195,7 +195,7 @@ export const SESSION_ENV_VARS = [
 
 /** Session id from the process env — CLI `bro mode` resolution. */
 export function sessionIdFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  for (const key of SESSION_ENV_VARS) {
+  for (const key of [...SESSION_ENV_VARS, ...sessionEnvNames()]) {
     const v = env[key];
     if (typeof v === 'string' && v.trim() !== '') {
       return v;

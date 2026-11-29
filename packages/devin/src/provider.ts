@@ -16,6 +16,7 @@ import {
   ProviderSessionError,
   type ConnectorCtx,
   registerAgentProviderModule,
+  registerSessionEnv,
   readAgentRegistry,
   SpawnError,
   type ListResult,
@@ -33,6 +34,9 @@ export interface DevinConnectorEnv {
   agents: Record<string, Record<string, unknown>>;
   connectors?: Record<string, string>;
 }
+
+// Native environment markers belong to this provider, not shared resolution.
+registerSessionEnv('DEVIN_SESSION_ID');
 
 export function devinSessionInfo(
   s: { pid: number; name?: string; agentId?: string },

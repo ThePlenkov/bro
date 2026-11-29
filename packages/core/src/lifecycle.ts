@@ -31,6 +31,7 @@ import { GIT_SYNC_PROBE_TIMEOUT_MS, stateCommonDir } from './git.ts';
 import { withFileLock } from './filelock.ts';
 import { publishLifecycleBusEvent } from './lifecycle-bus.ts';
 import { bdActor } from './tasks.ts';
+import { sessionEnvNames } from './session-env.ts';
 
 /** The transition verbs the lifecycle covers (specs/telemetry/
  *  bro-ub91h.md). A closed union for writers — readers treat `kind` as
@@ -107,7 +108,6 @@ export function lifecyclePath(dir: string): string | null {
  *  else resolves undefined and the row records 'shell'. */
 const SESSION_ENV = [
   'BRO_SESSION_ID',
-  'DEVIN_SESSION_ID',
   'CLAUDE_CODE_SESSION_ID',
   'CLAUDE_SESSION_ID',
   'CODEX_SESSION_ID',
@@ -115,7 +115,7 @@ const SESSION_ENV = [
 ] as const;
 
 function sessionEnv(): string | undefined {
-  for (const k of SESSION_ENV) {
+  for (const k of [...SESSION_ENV, ...sessionEnvNames()]) {
     const v = process.env[k]?.trim();
     if (v !== undefined && v !== '') {
       return v;
