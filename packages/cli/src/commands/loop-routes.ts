@@ -13,9 +13,10 @@
  */
 import { SpawnError } from '@broject/core';
 import type { HealthSnapshot, ResolvedClass } from '@broject/core';
-import { journalDecision } from '@broject/brouter';
+import { decideRoute, journalDecision } from '@broject/brouter';
 import { healthSnapshot, migrateStore, openStore, routerStorePath } from '@broject/router-store';
 import { readRouteTable, resolveRoute, unservedChains } from '@broject/router-routes';
+import type { BrouterRouter } from '@broject/core';
 import type { RouteDecision, RouteTable, ServedDeclaration } from '@broject/router-routes';
 
 /** The route a bead lands on — the lane, and the verdict behind it. The
@@ -138,6 +139,9 @@ export async function routeTableLane(opts: {
   beadId?: string;
   /** the task text the decision reads — the bead's title/description */
   text?: string;
+  /** the optional spawn decision model. A missing model preserves the
+   * table's static compatibility face exactly. */
+  router?: BrouterRouter;
 }): Promise<RouteTableLane | undefined> {
   const file = opts.table;
   if (file === undefined) {
@@ -153,9 +157,32 @@ export async function routeTableLane(opts: {
     );
   }
   assertServed(table, file, opts.served ?? {});
-  const snapshot = await routingHealth();
   const shape = taskShape(opts);
-  const decision = resolveRoute(table, shape, snapshot);
+  const snapshot = await routingHealth();
+  let decisionResult: Awaited<ReturnType<typeof decideRoute>> | undefined;
+  if (opts.router !== undefined) {
+    try {
+      decisionResult = await decideRoute({
+        dir: opts.dir ?? process.cwd(),
+        table,
+        ...(opts.table === undefined ? {} : { tablePath: opts.table }),
+        task: shape,
+        text: opts.text ?? `${opts.class ?? opts.label ?? 'task'}`,
+        // A spawn is an explicit decision-model consultation. The general
+        // brouter surface defaults to ambiguity gating, but that would
+        // silently skip the model for a one-candidate table.
+        router: { ...opts.router, invoke: opts.router.invoke ?? 'always' },
+        kind: 'spawn',
+        ...(opts.beadId === undefined ? {} : { links: { beadId: opts.beadId } }),
+      });
+    } catch (err) {
+      console.error(
+        `warning: brouter.router.provider "${opts.router.provider}" — ` +
+          `${err instanceof Error ? err.message : String(err)}; the table's own order stands`
+      );
+    }
+  }
+  const decision = decisionResult?.decision ?? resolveRoute(table, shape, snapshot);
   const route = decision.route;
   if (route === undefined) {
     return undefined;
@@ -171,7 +198,11 @@ export async function routeTableLane(opts: {
   let decisionId: string | undefined;
   let contextId: string | undefined;
   let journaled: boolean | undefined;
-  if (opts.dir !== undefined) {
+  if (decisionResult !== undefined) {
+    decisionId = decisionResult.decisionId;
+    contextId = decisionResult.contextId;
+    journaled = decisionResult.journaled;
+  } else if (opts.dir !== undefined) {
     const journal = await journalDecision({
       dir: opts.dir,
       kind: 'spawn',
