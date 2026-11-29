@@ -88,8 +88,7 @@ import {
   gitCommonDir,
   gitTry,
   holdRoleLease,
-  localLeaseStore,
-  projectId,
+  leaseStoreFor,
   reviewHost,
   sessionProject,
   type BusSubscription,
@@ -1063,7 +1062,7 @@ async function runSupervisedDrive(
   // (retro bro-l63ji). Taken before auth/facade planes so a standby
   // stays a cheap local wait.
   const env = loadAgentEnv(main.path);
-  const store = localLeaseStore(projectId(main.path));
+  const store = leaseStoreFor(main.path);
   const abort = new AbortController();
   let roleLease: { release: () => void } | undefined;
   let releaseSupervisor = () => {};

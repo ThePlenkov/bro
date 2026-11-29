@@ -66,10 +66,9 @@ import {
   gitCommonDir,
   hasHelpFlag,
   isBatchSpawn,
-  localLeaseStore,
+  leaseStoreFor,
   mintAdhocStep,
   printUsage,
-  projectId,
   readAgentRegistry,
   SESSION_SLOT_TTL_MS,
   removeAgentRegistryEntries,
@@ -1729,7 +1728,7 @@ function releaseEntryLease(
   fallbackKey?: string
 ): void {
   try {
-    const store = localLeaseStore(projectId(dir));
+    const store = leaseStoreFor(dir);
     const lease = recordedLease(entry) ?? tokenKeyedLease(store, entry);
     if (lease !== undefined) {
       store.release(lease);

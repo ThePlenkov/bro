@@ -49,6 +49,10 @@ export const DEFAULT_FLEET_WALL_TTLS: FleetWallTtls = {
 export interface FleetLeaseTtls {
   roleTtlSeconds: number;
   workTtlMinutes: number;
+  /** which store backs lease reads/writes — 'local' is the per-host
+   *  default (today's behavior); 'git' pins every op to the origin ref
+   *  store so leases serialize across hosts. Absent = local. */
+  store?: 'local' | 'git';
 }
 
 export const DEFAULT_FLEET_LEASE_TTLS: FleetLeaseTtls = {
@@ -73,7 +77,14 @@ export function fleetLeases(raw: unknown): FleetLeaseTtls {
     console.error('bro.config: fleet.leases must be an object — section dropped');
     return out;
   }
-  const obj = raw as { roleTtlSeconds?: unknown; workTtlMinutes?: unknown };
+  const obj = raw as { roleTtlSeconds?: unknown; workTtlMinutes?: unknown; store?: unknown };
+  if (obj.store !== undefined) {
+    if (obj.store === 'local' || obj.store === 'git') {
+      out.store = obj.store;
+    } else {
+      console.error("bro.config: fleet.leases.store must be 'local' or 'git' — field dropped");
+    }
+  }
   if (obj.roleTtlSeconds !== undefined) {
     if (positiveNumber(obj.roleTtlSeconds)) {
       out.roleTtlSeconds = obj.roleTtlSeconds;

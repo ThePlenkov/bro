@@ -17,7 +17,7 @@ import {
   stackSection,
   type ConnectorCtx,
 } from '@broject/core';
-import { git, initRepo, inside } from './testrepo.ts';
+import { git, initRepo, inside, installFakeBd } from './testrepo.ts';
 import {
   claimWorktree,
   finishWorktreeEnter,
@@ -482,4 +482,124 @@ test('work connector hook probes bound the git lookups', { skip: WIN32 }, async 
     process.env.PATH = prevPath;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('claimBead soft leases (bro-r8y77.5 item 2)', () => {
+  /** The fixture env dance, minimal: fake bd on PATH, scrubbed ambient
+   *  pins, restored after. Returns the cleanup plus the beads dir the
+   *  facade resolves. */
+  function bdFixture(rows: Array<Record<string, unknown>>): {
+    root: string;
+    main: string;
+    restore: () => void;
+  } {
+    const { root, main } = initRepo('bro-softlease-');
+    const beadsDir = join(root, 'beads');
+    mkdirSync(beadsDir, { recursive: true });
+    const { binDir } = installFakeBd(beadsDir, rows);
+    const prevPath = process.env.PATH ?? '';
+    const scrubbed: Record<string, string | undefined> = {};
+    for (const k of Object.keys(process.env)) {
+      if (/^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|BEADS_DIR|BRO_)/.test(k)) {
+        scrubbed[k] = process.env[k];
+        delete process.env[k];
+      }
+    }
+    const prevFakeBdDb = process.env.FAKE_BD_DB;
+    const prevActor = process.env.BEADS_ACTOR;
+    process.env.PATH = `${binDir}:${prevPath}`;
+    process.env.FAKE_BD_DB = join(beadsDir, 'beads.json');
+    process.env.BEADS_ACTOR = 'tester';
+    return {
+      root,
+      main,
+      restore: () => {
+        process.env.PATH = prevPath;
+        if (prevFakeBdDb === undefined) {
+          delete process.env.FAKE_BD_DB;
+        } else {
+          process.env.FAKE_BD_DB = prevFakeBdDb;
+        }
+        if (prevActor === undefined) {
+          delete process.env.BEADS_ACTOR;
+        } else {
+          process.env.BEADS_ACTOR = prevActor;
+        }
+        for (const [k, v] of Object.entries(scrubbed)) {
+          if (v === undefined) {
+            delete process.env[k];
+          } else {
+            process.env[k] = v;
+          }
+        }
+      },
+    };
+  }
+
+  test('a claim acquires a live soft lease the spawn path can read', async () => {
+    const { claimBead } = await import('./work.ts');
+    const f = bdFixture([{ id: 'fx-1', status: 'open' }]);
+    try {
+      const { localLeaseStore, projectId } = await import('@broject/core');
+      // resolved BEFORE the claim dance — the git probes behind
+      // projectId cache per-dir and the claim's own cwd games must not
+      // poison the read-back
+      const pid0 = projectId(f.main);
+      inside(f.main, f.root, () => {
+        const r = claimBead('fx-1');
+        assert.equal(r.claimed, 'fx-1');
+        assert.equal(r.leaseWarning, undefined);
+      });
+      // the lease outlives the claim call: same-host liveness keys on
+      // the PARENT pid (the claim process itself exits immediately)
+      const lease = localLeaseStore(pid0).read('bead/fx-1');
+      assert.ok(lease, 'soft lease must exist after the claim');
+      assert.equal(lease.holder.pid, process.ppid);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test('a foreign live lease warns but never blocks; an own lease stays silent', async () => {
+    const { claimBead } = await import('./work.ts');
+    const f = bdFixture([{ id: 'fx-1', status: 'open' }]);
+    try {
+      const { localLeaseStore, projectId } = await import('@broject/core');
+      const store = localLeaseStore(projectId(f.main));
+      // foreign holder: different host entirely
+      const foreign = store.acquire(
+        'bead/fx-1',
+        { host: 'other-host', pid: 1, rig: 'elsewhere' },
+        600_000
+      );
+      assert.equal(foreign.ok, true);
+      inside(f.main, f.root, () => {
+        const r = claimBead('fx-1');
+        assert.equal(r.claimed, 'fx-1', 'soft lease never blocks the claim');
+        assert.match(r.leaseWarning ?? '', /soft-leased by elsewhere@other-host/);
+      });
+
+      // same host+ppid+session as this process would write — a re-enter,
+      // not a collision
+      const f2 = bdFixture([{ id: 'fx-2', status: 'open' }]);
+      try {
+        const store2 = localLeaseStore(projectId(f2.main));
+        const own = store2.acquire(
+          'bead/fx-2',
+          { host: (await import('node:os')).hostname(), pid: process.ppid, rig: projectId(f2.main), sessionId: undefined as never },
+          600_000
+        );
+        assert.equal(own.ok, true);
+        inside(f2.main, f2.root, () => {
+          const r = claimBead('fx-2');
+          assert.equal(r.claimed, 'fx-2');
+          assert.equal(r.leaseWarning, undefined);
+        });
+      } finally {
+        f2.restore();
+      }
+    } finally {
+      f.restore();
+    }
+  });
 });

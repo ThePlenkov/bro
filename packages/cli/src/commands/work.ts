@@ -29,6 +29,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import {
   existsSync,
   mkdirSync,
@@ -49,6 +50,10 @@ import {
   type ClaimRow,
   type Connector,
   emitLifecycle,
+  type LeaseHolder,
+  type LeaseStore,
+  leaseStoreFor,
+  projectId,
   facade,
   GIT_SYNC_PROBE_TIMEOUT_MS,
   git,
@@ -339,7 +344,13 @@ export function hasSubmodules(worktreePath: string): boolean {
  *  non-bead slugs pass silently; a refused claim (another actor holds the
  *  bead) is reported — the worktree still stands, but the bead isn't ours
  *  and the session's `.task` marker must not read as ownership. */
-export function claimBead(slug: string): { claimed?: string; refused?: boolean } {
+export interface BeadClaimOutcome {
+  claimed?: string;
+  refused?: boolean;
+  leaseWarning?: string;
+}
+
+export function claimBead(slug: string): BeadClaimOutcome {
   // resolve through the configured tasks backend — connectors.tasks
   // pins a non-beads store; the anchor is the git root so a linked
   // worktree or subdirectory resolves the same backend
@@ -357,11 +368,20 @@ export function claimBead(slug: string): { claimed?: string; refused?: boolean }
   } catch {
     return {}; // task-store-less repo or a dead store — nothing to say
   }
+  // the soft lease dance (spec bro-r8y77 §C phase 2): an interactive
+  // claim must be VISIBLE to the fleet spawn path (which skips leased
+  // beads), and a claim over somebody else's live lease warns — never
+  // blocks. Soft means soft: every lease step is best-effort, a store
+  // failure silently degrades to the pre-lease behavior because the
+  // human's checkout is never lease-gated.
+  const leases = softLeaseStore(root);
+  const leaseWarning = leaseCollision(leases, slug);
   try {
     store.claim(slug);
   } catch {
     return { refused: true };
   }
+  acquireSoftLease(leases, root, slug);
   emitLifecycle(root, {
     kind: 'claim',
     bead: slug,
@@ -369,7 +389,75 @@ export function claimBead(slug: string): { claimed?: string; refused?: boolean }
     to: 'in_progress',
     detail: { via: 'work' },
   });
-  return { claimed: slug };
+  return { claimed: slug, ...(leaseWarning === undefined ? {} : { leaseWarning }) };
+}
+
+/** The store behind soft bead leases — the config-selected seam, or
+ *  null when the project resolves none (config failure is advisory,
+ *  never a claim blocker). */
+function softLeaseStore(root: string): LeaseStore | null {
+  try {
+    return leaseStoreFor(root);
+  } catch {
+    return null;
+  }
+}
+
+/** The collision half: a live lease held by a DIFFERENT rig or host or
+ *  session is worth one warning line. Same-holder overlap is the human
+ *  re-entering their own work — silent. */
+function leaseCollision(store: LeaseStore | null, slug: string): string | undefined {
+  if (store === null) {
+    return undefined;
+  }
+  try {
+    const lease = store.read(`bead/${slug}`);
+    if (lease === undefined) {
+      return undefined;
+    }
+    const self = softLeaseHolder();
+    const own =
+      lease.holder.host === self.host &&
+      lease.holder.pid === self.pid &&
+      lease.holder.sessionId === self.sessionId;
+    if (own) {
+      return undefined;
+    }
+    const who = `${lease.holder.rig}@${lease.holder.host}`;
+    return `bead ${slug} is soft-leased by ${who} until ${lease.expiresAt} — proceeding anyway (soft lease, never a block)`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The interactive holder identity. pid is the PARENT process: the
+ *  CLI exits the moment the claim lands, so its own pid would make
+ *  every lease instantly dead on the host that wrote it. The parent
+ *  is the shell or agent host that invoked the claim — the closest
+ *  liveness proxy an interactive session has. SOFT leases tolerate
+ *  the approximation: worst case either way is a wrong warning,
+ *  never a block. */
+function softLeaseHolder(): LeaseHolder {
+  return {
+    host: hostname(),
+    pid: process.ppid,
+    rig: projectId(process.cwd()),
+    ...(sessionIdFromEnv() === undefined ? {} : { sessionId: sessionIdFromEnv() }),
+  };
+}
+
+/** The acquire half — after the claim landed, never before: a refused
+ *  claim must not leak a lease. Best-effort throughout. */
+function acquireSoftLease(store: LeaseStore | null, root: string, slug: string): void {
+  if (store === null) {
+    return;
+  }
+  try {
+    const ttlMs = loadConfig(root).fleet.leases.workTtlMinutes * 60_000;
+    store.acquire(`bead/${slug}`, softLeaseHolder(), ttlMs);
+  } catch {
+    // soft means soft — the claim stands either way
+  }
 }
 
 /** Base ref for a new worktree's branch. `git worktree add` alone would
@@ -578,7 +666,7 @@ export interface EnterWorktreeResult {
   /** base is a real local branch other than main — a stack edge was
    *  recorded for bottom-up merge order */
   stacked: boolean;
-  claim: { claimed?: string; refused?: boolean };
+  claim: BeadClaimOutcome;
   /** the worktree vanished between `worktree add` and the claim stamp —
    *  a `bro drive` retire won the claim lock. Callers must abort rather
    *  than report the dead path as ready */
@@ -777,7 +865,7 @@ export function finishWorktreeEnter(
 ): EnterWorktreeResult {
   const { slug, branch, base } = opts;
   const { path } = created;
-  const claimBeadFor = () => (opts.beadClaim === false ? {} : claimBead(slug));
+  const claimBeadFor = (): BeadClaimOutcome => (opts.beadClaim === false ? {} : claimBead(slug));
   const stamp = claimWorktree(path, slug, {
     waitMs: opts.claimWaitMs,
     preLocked: opts.preLocked,
@@ -908,6 +996,9 @@ note: gitignored dirs (node_modules, dist) are not shared — install deps there
   }
   if (r.claim.claimed) {
     console.log(`claimed bead ${r.claim.claimed} for this session`);
+    if (r.claim.leaseWarning !== undefined) {
+      console.error(`warning: ${r.claim.leaseWarning}`);
+    }
   } else if (r.claim.refused) {
     console.error(`note: could not claim bead ${slug} — another actor may hold it`);
   }
