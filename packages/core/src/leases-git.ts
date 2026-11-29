@@ -84,10 +84,10 @@ function live(lease: Lease, deps: Deps, now: number): boolean {
 function parseLease(raw: string): Lease | undefined {
   try {
     const v = JSON.parse(raw) as Lease;
-    if (typeof v?.key === 'string' && typeof v?.token === 'string' && typeof v?.expiresAt === 'string') {
-      return v;
-    }
-    return undefined;
+    const shaped = ['key', 'token', 'expiresAt'].every(
+      (field) => typeof (v as unknown as Record<string, unknown>)?.[field] === 'string'
+    );
+    return shaped ? v : undefined;
   } catch {
     return undefined;
   }
@@ -131,7 +131,7 @@ function commitLease(deps: Deps, parent: string | null, lease: Lease): string {
   if (parent !== null) {
     args.push('-p', parent);
   }
-  return g(deps.root, [...args, '-m', `bro lease ${lease.key}`], undefined);
+  return g(deps.root, [...args, '-m', `bro lease ${lease.key}`]);
 }
 
 /** Push `sha` to the key's ref. expected null = create semantics: a
@@ -180,6 +180,19 @@ function readLive(deps: Deps, key: string): Lease | undefined {
   return remote.lease;
 }
 
+/** The release gate, one question per line: there is no row to
+ *  release when nothing is committed, when the token is not ours, or
+ *  when the row is already dead — a dead row is nothing to release. */
+function releasable(cur: Lease | undefined, token: string, deps: Deps): cur is Lease {
+  if (cur === undefined) {
+    return false;
+  }
+  if (cur.token !== token) {
+    return false;
+  }
+  return live(cur, deps, deps.now());
+}
+
 /** The origin-backed lease store. `root` is any worktree of the
  *  project — every op resolves through its origin remote. All
  *  operations are network-bound; callers that lease on hot paths
@@ -221,7 +234,7 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
       // is not a lease outcome at all — the remote is unstable, and
       // faking either answer would be a silent lie, so it throws.
       if (!won) {
-        if (outcome !== undefined && !outcome.ok) {
+        if (outcome?.ok === false) {
           return outcome;
         }
         const held = readLive(deps, key);
@@ -238,7 +251,7 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
     renew(lease, ttlMs): Lease | undefined {
       let next: Lease | undefined;
       const won = transactKey(deps, lease.key, (cur) => {
-        if (cur === undefined || cur.token !== lease.token) {
+        if (cur?.token !== lease.token) {
           return undefined;
         }
         next = { ...cur, expiresAt: new Date(deps.now() + ttlMs).toISOString() };
@@ -254,7 +267,7 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
       // and idempotent like every other overwrite. An already-dead
       // row is not re-tombstoned — there is nothing to release.
       transactKey(deps, lease.key, (cur) => {
-        if (cur === undefined || cur.token !== lease.token || !live(cur, deps, deps.now())) {
+        if (!releasable(cur, lease.token, deps)) {
           return undefined;
         }
         return { ...cur, expiresAt: new Date(deps.now()).toISOString() };
@@ -268,7 +281,7 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
     rebind(lease, holderPatch): Lease | undefined {
       let next: Lease | undefined;
       const won = transactKey(deps, lease.key, (cur) => {
-        if (cur === undefined || cur.token !== lease.token) {
+        if (cur?.token !== lease.token) {
           return undefined;
         }
         // same expiry — a rebind annotates the holder, it is not a
@@ -286,7 +299,10 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
       // is nothing to release — same verdict as an absent one.
       let existed = false;
       const won = transactKey(deps, key, (cur) => {
-        if (cur === undefined || !live(cur, deps, deps.now())) {
+        if (cur === undefined) {
+          return undefined;
+        }
+        if (!live(cur, deps, deps.now())) {
           return undefined;
         }
         existed = true;
