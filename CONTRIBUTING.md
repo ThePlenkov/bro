@@ -128,6 +128,32 @@ takes — no submodule, no patch step:
 npm install
 ```
 
+### Linked worktrees
+
+Do not run `npm install` in a worktree whose `node_modules` was made with
+`cp -al`. `cp -al` creates hardlinks, not an independent copy; npm's prune
+and package extraction steps can therefore mutate the source checkout (and
+can leave a partially shared dependency tree). This is particularly easy
+to trigger when the source checkout was installed against a different
+`package-lock.json`.
+
+For an isolated worker checkout, bootstrap dependencies with `npm ci`
+directly. This installs workspace-local dependencies such as
+`packages/router-store/node_modules/drizzle-orm` from the lockfile:
+
+```bash
+git worktree add --detach ../bro-worktrees/<name> origin/main
+cd ../bro-worktrees/<name>
+npm ci --no-audit --no-fund
+npm run build
+npm test
+```
+
+Do not use `cp -al` as a dependency cache. It links only the root
+`node_modules` and omits workspace-local modules; an incremental
+`npm install` can also mutate the source checkout through those hardlinks.
+Do not substitute `npm install` for `npm ci` in this sequence.
+
 ## Commands
 
 ```bash
