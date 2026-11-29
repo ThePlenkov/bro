@@ -36,6 +36,115 @@ import { taskStoreAt } from './tasks.ts';
 
 export type AgentState = 'spawned' | 'running' | 'exited' | 'lost' | 'stopped' | 'blocked';
 
+/**
+ * The normalized session contract shared by provider adapters and the CLI.
+ * Provider-native ids, timestamps, and metadata remain opaque; callers never
+ * need to know how a provider discovered or stopped a session.
+ */
+export interface ProviderSession {
+  readonly id: string;
+  readonly status: 'starting' | 'running' | 'stopped' | 'failed' | 'unknown';
+  readonly provider?: string;
+  readonly nativeId?: string;
+  readonly cwd?: string;
+  readonly pid?: number;
+  readonly startedAt?: string;
+  readonly stoppedAt?: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface ProviderSessionCreateInput {
+  readonly cwd?: string;
+  readonly command?: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface ProviderSessionListInput {
+  readonly cwd?: string;
+  readonly includeStopped?: boolean;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface ProviderSessionStatusInput {
+  readonly id: string;
+}
+
+export interface ProviderSessionStopInput {
+  readonly id: string;
+  readonly force?: boolean;
+}
+
+export type ProviderSessionErrorCategory =
+  | 'auth'
+  | 'conflict'
+  | 'input'
+  | 'not_found'
+  | 'timeout'
+  | 'unavailable'
+  | 'unknown';
+
+export class ProviderSessionError extends Error {
+  override name = 'ProviderSessionError';
+  readonly category: ProviderSessionErrorCategory;
+  readonly provider?: string;
+
+  constructor(
+    message: string,
+    category: ProviderSessionErrorCategory = 'unknown',
+    provider?: string
+  ) {
+    super(message);
+    this.category = category;
+    this.provider = provider;
+  }
+}
+
+export interface ProviderSessionClient {
+  create(input: ProviderSessionCreateInput): ProviderMaybePromise<ProviderSession>;
+  list(input?: ProviderSessionListInput): ProviderMaybePromise<readonly ProviderSession[]>;
+  status(input: ProviderSessionStatusInput): ProviderMaybePromise<ProviderSession>;
+  stop(input: ProviderSessionStopInput): ProviderMaybePromise<void>;
+}
+
+type ProviderMaybePromise<T> = T | Promise<T>;
+
+/**
+ * A provider module is deliberately smaller than an AgentConnector. It is
+ * safe for core and tests to register one without loading a provider package.
+ * Provider packages own authentication, native process discovery, and error
+ * translation; the rest of bro sees only this normalized client.
+ */
+export interface AgentProviderModule {
+  readonly id: string;
+  readonly sessions: ProviderSessionClient;
+}
+
+const providerModules = new Map<string, AgentProviderModule>();
+
+export function registerAgentProviderModule(module: AgentProviderModule): (() => void) | undefined {
+  if (providerModules.has(module.id)) {
+    return undefined;
+  }
+  providerModules.set(module.id, module);
+  return () => {
+    if (providerModules.get(module.id) === module) {
+      providerModules.delete(module.id);
+    }
+  };
+}
+
+export function agentProviderModule(id: string): AgentProviderModule | undefined {
+  return providerModules.get(id);
+}
+
+export function agentProviderModules(): readonly AgentProviderModule[] {
+  return [...providerModules.values()];
+}
+
+export function clearAgentProviderModules(): void {
+  providerModules.clear();
+}
+
 /** Why a recorded exit happened — classified from the agent's log TAIL,
  *  never the exit code: the same rc=1 covers a crash and a provider
  *  budget wall (specs/bro-7xgk.2.md). */
