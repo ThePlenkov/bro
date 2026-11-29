@@ -135,6 +135,55 @@ export function trailingLoop(
   return countTailRun(lines.slice(-SCAN_TAIL), threshold);
 }
 
+/** Trailing run of FAILING entries for one tool at the journal tail,
+ *  regardless of args — the semantic loop the exact signature misses:
+ *  an agent retrying with tweaked params that keeps failing is wedged
+ *  even though every call differs byte-wise. Advisory-only input; the
+ *  veto stays exact-signature because a failure streak does not prove
+ *  the NEXT call repeats anything — it warns, it does not know. */
+export function trailingFailingStreak(
+  t: DeadTarget,
+  threshold = DEAD_LOOP_REPEAT
+): { tool: string; count: number } | null {
+  const path = tracePath(t);
+  if (path === null || !existsSync(path)) {
+    return null;
+  }
+  let lines: string[];
+  try {
+    lines = readFileSync(path, 'utf8')
+      .split('\n')
+      .filter(l => l !== '');
+  } catch {
+    return null;
+  }
+  const tail = lines.slice(-SCAN_TAIL);
+  let tool: string | null = null;
+  let count = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    let entry: TraceEntry;
+    try {
+      entry = JSON.parse(tail[i] as string) as TraceEntry;
+    } catch {
+      break;
+    }
+    const etool = typeof entry.tool === 'string' ? entry.tool : '';
+    if (etool === '' || entry.ok !== false) {
+      break;
+    }
+    if (tool === null) {
+      tool = etool;
+    } else if (etool !== tool) {
+      break;
+    }
+    count++;
+  }
+  if (tool === null || count < threshold) {
+    return null;
+  }
+  return { tool, count };
+}
+
 function countTailRun(
   tail: string[],
   threshold: number
@@ -219,7 +268,7 @@ export function deadLoopPostTool(
 ): string[] {
   const loop = matchingLoop(t, input);
   if (loop === null) {
-    return [];
+    return failingStreakWarning(t, input);
   }
   const prior = readMarker(t);
   const fresh = prior !== null && Date.now() - prior.ts < DEAD_LOOP_TTL_MS;
@@ -248,6 +297,33 @@ function matchingLoop(
   // The journal and live payload must agree: foreign writes cannot arm
   // this session's gate.
   return loop !== null && deadSignature(input) === loop.signature ? loop : null;
+}
+
+/** The failing-streak advisory — fires exactly once per streak, at
+ *  the threshold crossing: the count grows one entry per failed call,
+ *  so count === threshold is the first (and only) detection point. A
+ *  success breaks the run and a later wedge re-detects from scratch.
+ *  Marker-less on purpose — the exact-signature marker is the veto's
+ *  state, and sharing it would couple the two detections. */
+function failingStreakWarning(
+  t: DeadTarget,
+  input: { tool_name?: unknown }
+): string[] {
+  if (t.sessionId === '') {
+    return [];
+  }
+  const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
+  if (tool === '') {
+    return [];
+  }
+  const streak = trailingFailingStreak(t);
+  if (streak === null || streak.tool !== tool || streak.count !== DEAD_LOOP_REPEAT) {
+    return [];
+  }
+  return [
+    `⚠ failing streak: ${streak.count}× ${tool} failed in a row with varying arguments — ` +
+      'retry-with-tweaks is not progress. Re-read the error, change approach, or ask the user.',
+  ];
 }
 
 function loopWarning(loop: { signature: string; count: number; failing: boolean }): string {

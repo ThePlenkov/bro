@@ -8,6 +8,7 @@ import {
   deadLoopPostTool,
   deadLoopPreTool,
   deadSignature,
+  trailingFailingStreak,
   trailingLoop,
 } from './deadloop.ts';
 import { journalTrace } from './hooks.ts';
@@ -50,6 +51,47 @@ describe('deadloop', () => {
       assert.ok(loop);
       assert.equal(loop.count, DEAD_LOOP_REPEAT);
       assert.match(loop.signature, /^Bash\|npm test$/);
+    });
+  });
+
+  test('failing streak: varying failing args warn once at threshold; no veto, no FP on success', async () => {
+    const { root, main } = initRepo('bro-deadloop-streak-');
+    await insideAsync(main, root, async () => {
+      const fail = (cmd: string) => ({
+        tool_name: 'Bash',
+        tool_input: { command: cmd },
+        tool_response: { success: false },
+      });
+      // a mixed-success run never arms — probing is not a wedge
+      journalTrace(fail('try-a'), 's9');
+      journalTrace({ tool_name: 'Bash', tool_input: { command: 'check' }, tool_response: { success: true } }, 's9');
+      assert.equal(trailingFailingStreak({ dir: main, sessionId: 's9' }), null);
+
+      // a failing run with varying args — the semantic loop the exact
+      // signature never matches — arms the advisory
+      for (let i = 0; i < DEAD_LOOP_REPEAT; i++) journalTrace(fail(`try-${i}`), 's9');
+      const streak = trailingFailingStreak({ dir: main, sessionId: 's9' });
+      assert.ok(streak);
+      assert.equal(streak.tool, 'Bash');
+      assert.equal(streak.count, DEAD_LOOP_REPEAT);
+
+      // exactly at the threshold the advisory fires once …
+      const warn = deadLoopPostTool({ dir: main, sessionId: 's9' }, fail('try-3'));
+      assert.equal(warn.length, 1);
+      assert.match(warn[0]!, /failing streak/);
+      // … and the pre-tool gate stays silent: a failure streak proves
+      // nothing about the next call, so nothing is vetoed
+      assert.equal(deadLoopPreTool({ dir: main, sessionId: 's9' }, fail('try-4')), null);
+
+      // past the threshold the same streak does not re-warn
+      journalTrace(fail('try-4'), 's9');
+      assert.deepEqual(deadLoopPostTool({ dir: main, sessionId: 's9' }, fail('try-4')), []);
+
+      // a different tool is untouched
+      assert.deepEqual(
+        deadLoopPostTool({ dir: main, sessionId: 's9' }, { tool_name: 'Read', tool_input: { path: 'x' } }),
+        []
+      );
     });
   });
 
