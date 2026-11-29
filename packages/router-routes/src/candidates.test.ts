@@ -47,6 +47,29 @@ test('labels — every declared label must be carried', () => {
   assert.equal(rejected(set, 'pinned')?.reason, 'the task carries no label bug');
 });
 
+test('a present served catalog is the candidate universe and explains drift', () => {
+  const table = routeTable({
+    kind: 'route',
+    version: 1,
+    routes: {
+      served: { chain: [{ provider: 'p', model: 'm' }] },
+      missing: { chain: [{ provider: 'p', model: 'gone' }] },
+    },
+  });
+  const set = candidates(table, {}, {}, { catalog: { models: [{ id: 'p/m', source: 'p' }] } });
+  assert.deepEqual(names(set), ['served']);
+  assert.match(rejected(set, 'missing')?.reason ?? '', /served catalog does not include p\/gone/);
+});
+
+test('without a served catalog, candidates fail open', () => {
+  const table = routeTable({
+    kind: 'route',
+    version: 1,
+    routes: { route: { chain: [{ provider: 'p', model: 'm' }] } },
+  });
+  assert.deepEqual(names(candidates(table, {}, {})), ['route']);
+});
+
 test('labels — a task with no labels satisfies no label pin', () => {
   const set = candidates(TABLE, { type: 'edit' }, {});
   assert.equal(rejected(set, 'ui')?.reason, 'the task carries no labels');

@@ -39,6 +39,7 @@ import type {
   RouteDecision,
   RouteTable,
   RouteTask,
+  ServedCatalog,
 } from '@broject/router-routes';
 import {
   candidates,
@@ -168,6 +169,9 @@ export async function decideRoute(input: {
   tablePath?: string;
   /** the task's shape */
   task: RouteTask;
+  /** The served catalog snapshot. Absent means catalog data was unavailable
+   * and candidate validation fails open; an empty snapshot is authoritative. */
+  catalog?: ServedCatalog;
   /** the task text the decision model reads */
   text: string;
   /** the feature map the outcome stats bucket by — the task's declared
@@ -223,7 +227,9 @@ export async function decideRoute(input: {
   const verdict: FormulaTaskDecision =
     formula === undefined
       ? await (async (): Promise<FormulaTaskDecision> => {
-          const found = candidates(input.table, input.task, snapshot);
+          const found = candidates(input.table, input.task, snapshot, {
+            catalog: input.catalog,
+          });
           const invoke: InvokeMode = input.router?.invoke ?? 'ambiguous';
           const stages: CascadeStage[] = [];
           // T0 — rules + health over the carried fields
@@ -276,6 +282,7 @@ export async function decideRoute(input: {
             );
             const decision = resolveRoute(input.table, input.task, snapshot, () => t1.decided, {
               set,
+              ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
               picked: 'recall',
               cascade: { stages, decidedBy: 'recall' },
               reason: `outcome recall picked ${t1.decided}`,
@@ -413,6 +420,7 @@ export async function decideRoute(input: {
           }
           const decision = resolveRoute(input.table, input.task, snapshot, () => named, {
             set,
+            ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
             cascade: { stages, decidedBy },
             ...(cache === undefined ? {} : { cache }),
           });
@@ -422,6 +430,7 @@ export async function decideRoute(input: {
           dir: input.dir,
           table: input.table,
           task: input.task,
+          ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
           text: input.text,
           ...(input.router === undefined ? {} : { router: input.router }),
           formula,
