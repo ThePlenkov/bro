@@ -3792,14 +3792,11 @@ export function emitProviderWall(
   if (cause !== 'rate_limited' && cause !== 'quota') {
     return;
   }
-  if (entry.sessionKind !== 'devin') {
-    return;
-  }
   try {
     otelEvent('lane.wall', {
       provider: typeof entry.provider === 'string' ? entry.provider : 'unknown',
       account: typeof entry.account === 'string' ? entry.account : 'unknown',
-      lane: entry.sessionKind,
+      lane: typeof entry.sessionKind === 'string' ? entry.sessionKind : 'unknown',
       cause,
       until: resetAt ?? '',
       agent: entry.agentId,
