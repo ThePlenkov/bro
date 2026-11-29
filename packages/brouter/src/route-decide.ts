@@ -228,7 +228,7 @@ export async function decideRoute(input: {
     formula === undefined
       ? await (async (): Promise<FormulaTaskDecision> => {
           const found = candidates(input.table, input.task, snapshot, {
-            ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
+            catalog: input.catalog,
           });
           const invoke: InvokeMode = input.router?.invoke ?? 'ambiguous';
           const stages: CascadeStage[] = [];

@@ -1092,7 +1092,7 @@ async function decideByQuestions(
   }
 
   const set0 = candidates(table, effective, snapshot, {
-    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
+    catalog: input.catalog,
   });
   const { set: filteredSet, fired } = applyFormulaFilters(set0, formula, effective);
   trace.filtered = fired;
