@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import type { FetchFn } from '@broject/providers';
 
 // the ledger is the router's own state — the test's own state dir
 const scratch = mkdtempSync(join(tmpdir(), 'brouter-ledger-'));
@@ -47,12 +48,12 @@ test('a turn the ledger cannot take costs the numbers, never the run', async () 
 
 test('a provider 429 lands in the ledger health wall with its reset hint', async () => {
   const resetAt = Date.now() + 120_000;
-  const fetch = (async () =>
+  const fetch: FetchFn = async () =>
     ({
       status: 429,
       headers: new Headers({ 'x-ratelimit-reset': String(Math.floor(resetAt / 1000)) }),
       text: async () => '{}',
-    }) as Response) as typeof fetch;
+    }) as Response;
   const call = systemoneCall(
     'provider:typesafe',
     { baseUrl: 'https://provider.example', model: 'jev', apiKey: 'runtime-key' },
