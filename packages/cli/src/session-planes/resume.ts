@@ -23,13 +23,9 @@
  *  `countBatchWorkers` stay absent so boards and worker splits are
  *  untouched.
  *
- *  Importing this module registers the planes (and `@broject/devin`
- *  registers its own) — every `bro sessions`/`bro fleet resume`
- *  surface that renders a resume command imports it for the side
- *  effect, so the registry is populated on the read path. */
+ *  Provider loading is owned by the CLI bootstrap. This resolver only
+ *  registers generic resume-only fallbacks and queries the registry. */
 import { registerSessionPlane, sessionPlane, SpawnError, type SessionPlane } from '@broject/core';
-// side effect: registers devinSessionPlane (quota plane + resumeArgv)
-import '@broject/devin';
 
 /** The argv each host's own CLI documents for reopening a session by
  *  its native id. Verified against current host docs: claude

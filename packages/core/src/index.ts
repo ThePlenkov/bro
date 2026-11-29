@@ -698,6 +698,7 @@ export {
   ProviderSessionError,
   registerAgentProviderModule,
 } from './agents.ts';
+export { registerSessionEnv, sessionEnvNames } from './session-env.ts';
 export {
   admitSessionSlot,
   BATCH_MARKER_ENV,

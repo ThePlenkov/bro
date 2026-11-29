@@ -119,6 +119,20 @@ export interface HostEntry {
   upstream: { doc: string; checked: string };
 }
 
+/** Provider adapters may add or replace a host at startup. Keeping this
+ * registration seam here lets the matrix remain a projection of loaded
+ * provider capabilities instead of a dispatch table in command code. */
+export function registerHostCapability(host: string, entry: HostEntry): void {
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(host)) {
+    throw new Error(`invalid host capability id: ${host}`);
+  }
+  HOOK_MATRIX.hosts[host] = entry;
+}
+
+export function registeredHostCapabilities(): Readonly<Record<string, HostEntry>> {
+  return { ...HOOK_MATRIX.hosts };
+}
+
 /** The three separations the matrix encodes, stated once so docs and
  *  tests cite this source instead of paraphrasing it. Advisory
  *  surfaces are never enforcement; bro's repo-state policy is not the
