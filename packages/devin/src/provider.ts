@@ -69,8 +69,13 @@ export function makeDevinConnector(ctx: ConnectorCtx, env: DevinConnectorEnv): A
       .filter(s => s.agentId === undefined || !claimed.has(s.agentId))
       .map(s => devinSessionInfo(s, logsDir, procDir));
   };
-  const find = (ref: string): AgentInfo | undefined =>
-    rows().find(a => a.id === ref || a.molStep === ref || `devin:${ref}` === a.id);
+  const find = (ref: string): AgentInfo | undefined => {
+    try {
+      return rows().find(a => a.id === ref || a.molStep === ref || `devin:${ref}` === a.id);
+    } catch {
+      return undefined;
+    }
+  };
 
   return {
     name: 'devin',
