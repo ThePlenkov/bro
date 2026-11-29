@@ -76,7 +76,7 @@ interface DevinBatchConnector extends AgentConnector {
   list(): Promise<ListResult>;                 // point-check all pinned IDs
   status(id: string): Promise<AgentInfo>;      // GET session + message tail
   stop(id: string): Promise<void>;             // DELETE; idempotent registry mark
-  capabilities(): AgentCapabilities;           // attach false, workers true,
+  capabilities(): AgentCapabilities;           // attach false, workers false,
                                                // supervisor 'ondemand'
 }
 
@@ -90,6 +90,12 @@ interface DevinRegistryHandle {
   terminalEvidence?: string;
 }
 ```
+
+Here `workers: false` refers specifically to the connector contract's
+provider-resolved `SpawnWorker`: Devin Cloud creates and owns a remote
+session, but it does not honor a locally resolved worker payload. That is
+distinct from the proposed connector's ability to dispatch a remote
+detached batch session through its own API request.
 
 `spawn` must use a credential provider and request body, never command-line
 arguments, and must persist the session ID atomically with the existing
