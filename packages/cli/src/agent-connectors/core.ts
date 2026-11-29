@@ -4098,7 +4098,7 @@ export function ensureExitCause(
 function deferLessonCapture(dir: string, molStep: string): void {
   const capture = (): void => {
     if (agentRegistryLockDepth() > 0) {
-      queueMicrotask(capture);
+      setImmediate(capture);
       return;
     }
     try {

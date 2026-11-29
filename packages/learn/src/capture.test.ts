@@ -430,6 +430,34 @@ describe('capture', { skip: WIN32 }, () => {
     })
   })
 
+  it('scopes a run sweep to its beads and discovered evidence', () => {
+    const seed: Seed = {
+      rows: [
+        row('fx-run', {
+          status: 'closed',
+          labels: ['drill'],
+          title: 'investigate bro convoy next --mol',
+          notes: DRILL_MEMO,
+        }),
+        row('fx-other', {
+          status: 'closed',
+          labels: ['drill'],
+          title: 'investigate bro fleet agents --down',
+          notes: DRILL_MEMO,
+        }),
+      ],
+    }
+    withFakeBd(seed, () => {
+      const { plan } = captureLessons({
+        sources: ['drill'],
+        beads: new Set(['fx-run']),
+        dryRun: true,
+      })
+      assert.equal(plan.write.length, 1)
+      assert.equal(plan.write[0]!.origin, 'fx-run')
+    })
+  })
+
   it('dryRun renders the plan without writing the store', () => {
     withFakeBd(
       {

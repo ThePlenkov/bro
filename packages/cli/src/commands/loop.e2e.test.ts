@@ -233,6 +233,7 @@ describe('bro loop e2e', () => {
       // branch are gone, and the audit reports no tails
       assert.equal(bead(f.db, 'fx-a')?.status, 'closed');
       assert.equal(existsSync(f.worktree), false);
+      assert.match(r.stdout, /captured lessons: 0/);
       assert.match(r.stdout, /clean — no loop tails/);
       assert.match(spawns(f), /work opened pr/);
       // the worker spawned through the agents registry (bro-zpa93) —
@@ -843,6 +844,7 @@ describe('bro loop e2e', () => {
     inside(f.main, f.root, () => {
       const r = f.run();
       assert.match(r.stdout, /0 landed, 0 closed, 0 parked, 0 failed/);
+      assert.match(r.stdout, /captured lessons: 0/);
       assert.match(r.stdout, /clean — no loop tails/);
     });
   });

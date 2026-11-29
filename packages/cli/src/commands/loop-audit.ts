@@ -68,7 +68,7 @@ export function claimedTails(
 }
 
 /** The audit's printed report: what the sweep reaped, then every tail
- *  that survived it — 'clean' only when no section has anything left. */
+ *  that survived it — informational capture counts do not affect 'clean'. */
 export function sayLoopAudit(
   ctx: LoopAuditCtx,
   reap: LitterReap | undefined,
@@ -93,9 +93,12 @@ export function sayLoopAudit(
   for (const e of reap?.errors ?? []) {
     say(ctx, `  reap error: ${e}`);
   }
-  if (sections.every(([, items]) => items.length === 0)) {
+  // Capture is an audit report, not a loop tail. Keep it in the report even
+  // when it is zero (or records lessons), but do not make an informational
+  // count suppress the clean verdict for actual loop litter.
+  const tails = sections.filter(([label]) => label !== 'captured lessons');
+  if (tails.every(([, items]) => items.length === 0)) {
     say(ctx, '  clean — no loop tails');
-    return;
   }
   for (const [label, items] of sections) {
     for (const item of items) {
