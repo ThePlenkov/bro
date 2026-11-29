@@ -282,6 +282,7 @@ export async function decideRoute(input: {
             );
             const decision = resolveRoute(input.table, input.task, snapshot, () => t1.decided, {
               set,
+              ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
               picked: 'recall',
               cascade: { stages, decidedBy: 'recall' },
               reason: `outcome recall picked ${t1.decided}`,
@@ -419,6 +420,7 @@ export async function decideRoute(input: {
           }
           const decision = resolveRoute(input.table, input.task, snapshot, () => named, {
             set,
+            ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
             cascade: { stages, decidedBy },
             ...(cache === undefined ? {} : { cache }),
           });

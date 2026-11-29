@@ -688,6 +688,7 @@ async function pickByFormula(input: {
     );
     const decision = resolveRoute(table, task, snapshot, () => cascade.t1Decided, {
       set: { candidates: cascade.candidates, rejected: cascade.rejected },
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       picked: 'recall',
       formula: trace,
       cascade: { stages, decidedBy: 'recall' },
@@ -717,6 +718,7 @@ async function pickByFormula(input: {
     );
     const decision = resolveRoute(table, task, snapshot, undefined, {
       set,
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       formula: trace,
       cascade: { stages, decidedBy: 'rules' },
     });
@@ -858,6 +860,7 @@ async function pickByFormula(input: {
   const trusted = formulaMode(router) === 'enforce' && named !== undefined;
   const decision = resolveRoute(table, task, snapshot, () => named, {
     set,
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     formula: trace,
     cascade: { stages, decidedBy: trusted ? 'judge' : 'rules' },
     ...(cache === undefined ? {} : { cache }),
@@ -1055,6 +1058,7 @@ async function decideByQuestions(
     };
     const decision = resolveRoute(table, task, snapshot, () => cascade.t1Decided, {
       set,
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       picked: 'recall',
       formula: trace,
       cascade: { stages, decidedBy },
@@ -1130,6 +1134,7 @@ async function decideByQuestions(
   if (formula.shape === 'features') {
     decision = resolveRoute(table, effective, snapshot, undefined, {
       set,
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       formula: trace,
       cascade: cascadeTrace,
       ...(cache === undefined ? {} : { cache }),
@@ -1150,6 +1155,7 @@ async function decideByQuestions(
       // ranking, not the fallback the formula contract names
       decision = resolveRoute(table, effective, snapshot, undefined, {
         set: inTableOrder(set, table),
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         formula: trace,
         cascade: cascadeTrace,
         reason: `the table's own order — ${scoring.skipped}`,
@@ -1158,6 +1164,7 @@ async function decideByQuestions(
     } else if (scoring.winner === undefined) {
       decision = resolveRoute(table, effective, snapshot, undefined, {
         set,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         formula: trace,
         cascade: cascadeTrace,
         ...(cache === undefined ? {} : { cache }),
@@ -1166,6 +1173,7 @@ async function decideByQuestions(
       const winner = scoring.winner;
       decision = resolveRoute(table, effective, snapshot, () => winner, {
         set,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         picked: 'formula',
         formula: trace,
         cascade: cascadeTrace,
@@ -1280,6 +1288,7 @@ export async function decideByFormula(input: FormulaDecisionInput): Promise<Form
       const pick = decidedBy === 'recall' ? () => cascade.t1Decided : undefined;
       const decision = resolveRoute(table, task, snapshot, pick, {
         set,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         picked: decidedBy === 'recall' ? 'recall' : undefined,
         formula: trace,
         cascade: { stages, decidedBy },

@@ -114,3 +114,31 @@ test('no candidate at all says why every route was rejected', () => {
   assert.equal(decision.route, undefined);
   assert.match(decision.reason, /no route fits/);
 });
+
+test('the resolved chain applies the same served catalog filter as candidates', () => {
+  const table = routeTable({
+    kind: 'route',
+    routes: {
+      drifted: {
+        chain: [
+          { provider: 'p', model: 'gone' },
+          { provider: 'p', model: 'm' },
+        ],
+      },
+    },
+  });
+  const decision = resolveRoute(table, {}, {}, undefined, {
+    catalog: { models: [{ id: 'p/m', source: 'p' }] },
+  });
+  assert.deepEqual(decision.chain, [{ provider: 'p', model: 'm' }]);
+  assert.match(decision.dropped[0]?.reason ?? '', /served catalog does not include p\/gone/);
+});
+
+test('the resolved chain fails open when no served catalog is available', () => {
+  const table = routeTable({
+    kind: 'route',
+    routes: { route: { chain: [{ provider: 'p', model: 'm' }] } },
+  });
+  const decision = resolveRoute(table, {}, {});
+  assert.deepEqual(decision.chain, [{ provider: 'p', model: 'm' }]);
+});
