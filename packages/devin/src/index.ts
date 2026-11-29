@@ -43,6 +43,7 @@ export {
   listDevinSessions,
   renderDevinTranscript,
 } from './plane.ts';
+export type { PidAliveProbe } from './plane.ts';
 export { commandCliNames, commandWorkerClis } from './shell.ts';
 export { countDevinSessionStarts } from './starts.ts';
 export {
