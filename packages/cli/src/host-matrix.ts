@@ -130,7 +130,7 @@ export function registerHostCapability(host: string, entry: HostEntry): void {
 }
 
 export function registeredHostCapabilities(): Readonly<Record<string, HostEntry>> {
-  return HOOK_MATRIX.hosts;
+  return { ...HOOK_MATRIX.hosts };
 }
 
 /** The three separations the matrix encodes, stated once so docs and
