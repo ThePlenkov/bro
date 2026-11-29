@@ -48,6 +48,7 @@ import type {
   RouteDecision,
   RouteTable,
   RouteTask,
+  ServedCatalog,
 } from '@broject/router-routes';
 import {
   applyFormulaFilters,
@@ -103,6 +104,8 @@ export interface FormulaDecisionInput {
   table: RouteTable;
   /** the task's shape — caller features merge with the formula's answers */
   task: RouteTask;
+  /** Live served catalog; absent is fail-open catalog uncertainty. */
+  catalog?: ServedCatalog;
   /** the task text the decision model reads */
   text: string;
   /** the decision model — absent means no answers, unresolved inputs */
@@ -193,6 +196,7 @@ function cascadeT0(input: {
   task: RouteTask;
   snapshot: HealthSnapshot;
   formula: Formula;
+  catalog?: ServedCatalog;
 }): {
   set: {
     candidates: RouteCandidate[];
@@ -200,9 +204,12 @@ function cascadeT0(input: {
   };
   pending: PendingRoute[];
 } {
-  const { table, task, snapshot, formula } = input;
+  const { table, task, snapshot, formula, catalog } = input;
   const inferable = new Set(Object.keys(formula.questions));
-  const raw = candidates(table, task, snapshot, { inferable });
+  const raw = candidates(table, task, snapshot, {
+    inferable,
+    ...(catalog === undefined ? {} : { catalog }),
+  });
   const kept: RouteCandidate[] = [];
   const pending: PendingRoute[] = [...(raw.pending ?? [])];
   const rejected: { route: RouteCandidate['route']; reason: string }[] = [...raw.rejected];
@@ -265,6 +272,7 @@ async function cascadePrefix(input: {
   tablePath?: string;
   table: RouteTable;
   task: RouteTask;
+  catalog?: ServedCatalog;
   text: string;
   formula: Formula;
   snapshot: HealthSnapshot;
@@ -285,14 +293,14 @@ async function cascadePrefix(input: {
   askT2: boolean;
   gateReason: string;
 }> {
-  const { table, task, snapshot, formula } = input;
+  const { table, task, snapshot, formula, catalog } = input;
   const stages: CascadeStage[] = [];
   const tuning = recallTuning(input.recall);
   const predicate = input.successPredicate ?? formula.success ?? 'merged_first_round';
 
   // T0 — carried fields only; formula questions inferable
   const t0Start = Date.now();
-  const t0 = cascadeT0({ table, task, snapshot, formula });
+  const t0 = cascadeT0({ table, task, snapshot, formula, catalog });
   const contenderNames = t0.set.candidates.map(c => c.route.name);
   const allNames = [...contenderNames, ...t0.pending.map(p => p.route.name)];
   stages.push(
@@ -607,6 +615,7 @@ async function pickByFormula(input: {
   tablePath?: string;
   table: RouteTable;
   task: RouteTask;
+  catalog?: ServedCatalog;
   text: string;
   router?: FleetRouter;
   formula: Formula;
@@ -648,6 +657,7 @@ async function pickByFormula(input: {
     task,
     text,
     formula,
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     snapshot,
     invoke,
     ...(tablePath === undefined ? {} : { tablePath }),
@@ -1005,6 +1015,7 @@ async function decideByQuestions(
     task,
     text,
     formula,
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     snapshot,
     invoke,
     ...(input.tablePath === undefined ? {} : { tablePath: input.tablePath }),
@@ -1080,7 +1091,9 @@ async function decideByQuestions(
     addNote(trace, unansweredNote(router, mode, cascade));
   }
 
-  const set0 = candidates(table, effective, snapshot);
+  const set0 = candidates(table, effective, snapshot, {
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
+  });
   const { set: filteredSet, fired } = applyFormulaFilters(set0, formula, effective);
   trace.filtered = fired;
   // T1's reorder rides the post-eval set ONLY on the rules fallback —
@@ -1234,6 +1247,7 @@ export async function decideByFormula(input: FormulaDecisionInput): Promise<Form
         task,
         text,
         formula,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         snapshot,
         invoke: input.invoke ?? 'ambiguous',
         ...(input.tablePath === undefined ? {} : { tablePath: input.tablePath }),

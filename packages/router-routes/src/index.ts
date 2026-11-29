@@ -15,6 +15,7 @@
  */
 export {
   candidates,
+  type ServedCatalog,
   inTableOrder,
   survivingChain,
   type CandidateSet,
