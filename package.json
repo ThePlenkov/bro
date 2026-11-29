@@ -34,7 +34,8 @@
     "typecheck": "nx run-many -t typecheck --exclude=skills-*,plugins-*-skills-*,.devin-*",
     "prepare": "husky",
     "format": "biome format --write",
-    "format:check": "biome format"
+    "format:check": "biome format",
+    "check:provider-neutral": "tsx scripts/check-provider-neutral.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.3",
