@@ -2042,9 +2042,9 @@ function decisionModel(raw) {
 	if (raw === void 0) return;
 	const o = rawBag(raw);
 	const provider = str$3(o.provider) ?? "";
-	const mode = o.mode;
+	const mode = o.mode === void 0 ? "shadow" : o.mode;
 	if (provider === "" || !isRouterMode(mode)) {
-		console.error("bro.config: brouter.router requires provider + mode (shadow|enforce|off) — section dropped");
+		console.error("bro.config: brouter.router requires provider and mode shadow|enforce|off — section dropped");
 		return;
 	}
 	const out = {
