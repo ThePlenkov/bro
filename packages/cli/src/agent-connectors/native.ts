@@ -514,8 +514,6 @@ const {
   copilotSessionQuota,
   copilotRefreshCount,
   primeCopilotForExternalGuard,
-  devinSessionInfo,
-  makeDevinConnector,
 } = harness;
 type AgentConnectorEnv = harness.AgentConnectorEnv;
 type AgentConnectorFactory = harness.AgentConnectorFactory;
