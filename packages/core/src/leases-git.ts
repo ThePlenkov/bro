@@ -1,26 +1,28 @@
 /**
- * refs/bro/leases — the cross-host lease store.
+ * refs/bro/leases/<enc(key)> — the cross-host lease store.
  *
  * The local store (leases.ts) is per-host: two machines sharing one
  * origin can double-claim the same key because neither sees the
- * other's lease files. This store persists every lease on ONE git ref
- * at origin, so the CAS push is the single serialization point for
- * every host — an acquire that loses the race is rejected by the
- * remote, not discovered after the fact.
+ * other's lease files. This store persists every lease as ITS OWN ref
+ * at origin — one ref per key, as the spec directs — so git's push
+ * rules are the single serialization point across hosts: a create push
+ * of an existing ref is rejected outright (plain pushes never
+ * fast-forward-create over another writer), and every overwrite goes
+ * through --force-with-lease with the sha the decision was made
+ * against. An acquire that loses the race is rejected by the remote,
+ * not discovered after the fact.
  *
- * Layout deviation from the spec's letter (refs/bro/leases/<enc(key)>
- * per-key refs), kept to its spirit: one ref, one file per key. A
- * per-key ref namespace cannot CAS-create atomically on every git
- * version (empty expect values in --force-with-lease are version-
- * dependent), cannot CAS-delete at all, and costs a remote round-trip
- * per read. Lease ops are rare (spawn/claim events), so contention on
- * the single ref is negligible, while read-your-key becomes one fetch.
+ * Release never deletes: a ref deletion cannot be CAS-checked, so a
+ * release writes the same lease with its expiry moved to now — a
+ * tombstone the liveness rules already honor. Dead refs accumulate
+ * until a sweep; list() filters them either way.
  *
- * All writes are plumbing with a private GIT_INDEX_FILE-free object
- * pipeline (hash-object/mktree/commit-tree) — the worktree and the
- * user's index are never touched. Every mutation is a bounded
- * fetch→check→commit→CAS-push retry loop; a lost race re-reads and
- * re-decides, so a lease a winner took is never clobbered.
+ * All writes are plumbing (hash-object/mktree/commit-tree) — the
+ * worktree and the user's index are never touched. Every mutation is a
+ * bounded fetch→check→commit→CAS-push retry loop; a lost race re-reads
+ * and re-decides, so a lease a winner took is never clobbered. Retry
+ * exhaustion with no honest answer throws — a remote too unstable to
+ * serialize on must not be faked as either held or free.
  */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -28,7 +30,7 @@ import { hostname } from 'node:os';
 import { pidAlive as systemPidAlive } from './proc.ts';
 import type { Lease, LeaseAcquire, LeaseHolder, LeaseStore } from './leases.ts';
 
-export const LEASES_REF = 'refs/bro/leases';
+export const LEASES_REF_PREFIX = 'refs/bro/leases';
 
 function g(root: string, args: string[], input?: string): string {
   return execFileSync('git', ['-C', root, ...args], {
@@ -91,99 +93,79 @@ function parseLease(raw: string): Lease | undefined {
   }
 }
 
-function enc(key: string): string {
-  return encodeURIComponent(key);
+function refOf(key: string): string {
+  return `${LEASES_REF_PREFIX}/${encodeURIComponent(key)}`;
 }
 
-/** Fetch the leases ref into FETCH_HEAD and return its sha, or null
- *  when the remote has no leases ref yet (or is unreachable — the
- *  caller cannot distinguish, so an unreachable remote reads as empty
- *  and writes fail at the CAS push, which is the honest degradation:
- *  no lease is ever faked as taken). */
-function fetchHead(deps: Deps): string | null {
-  const r = gTry(deps.root, ['fetch', '--', deps.remote, LEASES_REF]);
+interface Remote {
+  sha: string | null;
+  lease: Lease | undefined;
+}
+
+/** Fetch one lease ref and read its content. sha null = the remote has
+ *  no such ref (or is unreachable — writes then fail at the push,
+ *  which is the honest degradation: nothing is ever faked as held). A
+ *  sha with an unparseable lease is a torn write — treated as no
+ *  lease, because a torn lease must never masquerade as held, but the
+ *  sha still anchors the overwrite CAS. */
+function fetchLease(deps: Deps, key: string): Remote {
+  const ref = refOf(key);
+  const r = gTry(deps.root, ['fetch', '--', deps.remote, ref]);
   if (r.code !== 0) {
-    return null;
+    return { sha: null, lease: undefined };
   }
   const v = gTry(deps.root, ['rev-parse', '--verify', '--quiet', 'FETCH_HEAD']);
-  return v.code === 0 ? v.out : null;
+  if (v.code !== 0) {
+    return { sha: null, lease: undefined };
+  }
+  const content = gTry(deps.root, ['show', `${v.out}:lease.json`]);
+  return { sha: v.out, lease: content.code === 0 ? parseLease(content.out) : undefined };
 }
 
-/** Read every lease file in the tree at `sha` — empty for a null sha
- *  (no ref yet). Files that fail to parse are dropped: a torn lease
- *  must never masquerade as held, and the next writer overwrites it. */
-function readTree(deps: Deps, sha: string | null): Map<string, Lease> {
-  const out = new Map<string, Lease>();
-  if (sha === null) {
-    return out;
-  }
-  const list = gTry(deps.root, ['ls-tree', '-r', '--name-only', sha]);
-  if (list.code !== 0 || list.out === '') {
-    return out;
-  }
-  for (const path of list.out.split('\n')) {
-    if (path === '') {
-      continue;
-    }
-    const content = gTry(deps.root, ['show', `${sha}:${path}`]);
-    if (content.code !== 0) {
-      continue;
-    }
-    const lease = parseLease(content.out);
-    if (lease !== undefined) {
-      out.set(path, lease);
-    }
-  }
-  return out;
-}
-
-/** Commit a full replacement tree: every lease file in `rows`. The
- *  parent chain is kept (sha) so history accretes — force-with-lease
- *  requires a fast-forward-ish expectation either way, and keeping the
- *  parent makes fetch cheap. Returns the new commit sha. */
-function commitTree(deps: Deps, parent: string | null, rows: Map<string, Lease>): string {
-  const entries: string[] = [];
-  for (const [path, lease] of [...rows.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    const blob = g(deps.root, ['hash-object', '-w', '--stdin'], `${JSON.stringify(lease)}\n`);
-    entries.push(`100644 blob ${blob}\t${path}`);
-  }
-  const treeArgs = entries.length === 0 ? ['mktree'] : ['mktree'];
-  const tree = g(deps.root, treeArgs, entries.length === 0 ? '' : `${entries.join('\n')}\n`);
-  const commitArgs = ['commit-tree', tree];
+/** Build the one-file commit carrying `lease` (or a tombstone-shaped
+ *  row) on top of `parent`. */
+function commitLease(deps: Deps, parent: string | null, lease: Lease): string {
+  const blob = g(deps.root, ['hash-object', '-w', '--stdin'], `${JSON.stringify(lease)}\n`);
+  const tree = g(deps.root, ['mktree'], `100644 blob ${blob}\tlease.json\n`);
+  const args = ['commit-tree', tree];
   if (parent !== null) {
-    commitArgs.push('-p', parent);
+    args.push('-p', parent);
   }
-  return g(deps.root, [...commitArgs, '-m', 'bro leases'], undefined);
+  return g(deps.root, [...args, '-m', `bro lease ${lease.key}`], undefined);
 }
 
-/** CAS-push `sha` to the leases ref expecting `expected` (null = the
- *  ref must not exist — expressed as the zero sha, which git accepts
- *  as the expect value for a create). */
-function casPush(deps: Deps, sha: string, expected: string | null): boolean {
-  const expect = expected ?? '0000000000000000000000000000000000000000';
-  const r = gTry(deps.root, [
-    'push',
-    `--force-with-lease=${LEASES_REF}:${expect}`,
-    '--',
-    deps.remote,
-    `${sha}:${LEASES_REF}`,
-  ]);
-  return r.code === 0;
+/** Push `sha` to the key's ref. expected null = create semantics: a
+ *  plain push, which the remote rejects if the ref already exists —
+ *  no force flag needed, creation is inherently compare-and-set.
+ *  Otherwise force-with-lease pins the sha the decision was made
+ *  against. */
+function pushLease(deps: Deps, key: string, sha: string, expected: string | null): boolean {
+  const ref = refOf(key);
+  const args =
+    expected === null
+      ? ['push', '--', deps.remote, `${sha}:${ref}`]
+      : ['push', `--force-with-lease=${ref}:${expected}`, '--', deps.remote, `${sha}:${ref}`];
+  return gTry(deps.root, args).code === 0;
 }
 
-/** The mutation primitive every op shares: fetch, let `mutate` decide
- *  against the live view, commit and CAS-push, retry a lost race from
- *  a fresh read. `mutate` returns undefined to abort (no write). */
-function transact(deps: Deps, mutate: (rows: Map<string, Lease>, sha: string | null) => Map<string, Lease> | undefined): boolean {
+/** The mutation primitive every single-key op shares: fetch the key,
+ *  let `decide` judge the live view (returning the lease row to write,
+ *  or undefined to abort), commit and push with create-CAS when the
+ *  ref is absent or overwrite-CAS when present, retry a lost race from
+ *  a fresh read. Returns true when a write landed. */
+function transactKey(
+  deps: Deps,
+  key: string,
+  decide: (cur: Lease | undefined, remote: Remote) => Lease | undefined
+): boolean {
   for (let attempt = 0; attempt < deps.retries; attempt++) {
-    const sha = fetchHead(deps);
-    const rows = readTree(deps, sha);
-    const next = mutate(rows, sha);
+    const remote = fetchLease(deps, key);
+    const next = decide(remote.lease, remote);
     if (next === undefined) {
       return false;
     }
-    const commit = commitTree(deps, sha, next);
-    if (casPush(deps, commit, sha)) {
+    const commit = commitLease(deps, remote.sha, next);
+    if (pushLease(deps, key, commit, remote.sha)) {
       return true;
     }
   }
@@ -191,13 +173,11 @@ function transact(deps: Deps, mutate: (rows: Map<string, Lease>, sha: string | n
 }
 
 function readLive(deps: Deps, key: string): Lease | undefined {
-  const sha = fetchHead(deps);
-  const rows = readTree(deps, sha);
-  const lease = rows.get(enc(key));
-  if (lease === undefined || !live(lease, deps, deps.now())) {
+  const remote = fetchLease(deps, key);
+  if (remote.lease === undefined || !live(remote.lease, deps, deps.now())) {
     return undefined;
   }
-  return lease;
+  return remote.lease;
 }
 
 /** The origin-backed lease store. `root` is any worktree of the
@@ -226,17 +206,14 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
     acquire(key, holder, ttlMs): LeaseAcquire {
       let outcome: LeaseAcquire | undefined;
       const token = randomUUID();
-      const won = transact(deps, (rows) => {
-        const path = enc(key);
-        const cur = rows.get(path);
+      const won = transactKey(deps, key, (cur) => {
         if (cur !== undefined && live(cur, deps, deps.now())) {
           outcome = { ok: false, held: cur };
           return undefined;
         }
         const lease = fresh(key, ttlMs, holder, token);
-        rows.set(path, lease);
         outcome = { ok: true, lease };
-        return rows;
+        return lease;
       });
       // A lost CAS race after the decision means the state moved —
       // re-read and answer from what actually won, never from what we
@@ -260,26 +237,27 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
 
     renew(lease, ttlMs): Lease | undefined {
       let next: Lease | undefined;
-      transact(deps, (rows) => {
-        const cur = rows.get(enc(lease.key));
+      const won = transactKey(deps, lease.key, (cur) => {
         if (cur === undefined || cur.token !== lease.token) {
           return undefined;
         }
         next = { ...cur, expiresAt: new Date(deps.now() + ttlMs).toISOString() };
-        rows.set(enc(lease.key), next);
-        return rows;
+        return next;
       });
-      return next;
+      return won ? next : undefined;
     },
 
     release(lease): void {
-      transact(deps, (rows) => {
-        const cur = rows.get(enc(lease.key));
-        if (cur === undefined || cur.token !== lease.token) {
+      // Never delete — a ref deletion cannot be CAS-checked. The
+      // release writes the lease back with its expiry moved to now:
+      // a tombstone the liveness rules already honor, token-checked
+      // and idempotent like every other overwrite. An already-dead
+      // row is not re-tombstoned — there is nothing to release.
+      transactKey(deps, lease.key, (cur) => {
+        if (cur === undefined || cur.token !== lease.token || !live(cur, deps, deps.now())) {
           return undefined;
         }
-        rows.delete(enc(lease.key));
-        return rows;
+        return { ...cur, expiresAt: new Date(deps.now()).toISOString() };
       });
     },
 
@@ -289,34 +267,66 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
 
     rebind(lease, holderPatch): Lease | undefined {
       let next: Lease | undefined;
-      transact(deps, (rows) => {
-        const cur = rows.get(enc(lease.key));
+      const won = transactKey(deps, lease.key, (cur) => {
         if (cur === undefined || cur.token !== lease.token) {
           return undefined;
         }
+        // same expiry — a rebind annotates the holder, it is not a
+        // renew in disguise
         next = { ...cur, holder: { ...cur.holder, ...holderPatch } };
-        rows.set(enc(lease.key), next);
-        return rows;
+        return next;
       });
-      return next;
+      return won ? next : undefined;
     },
 
     forceRelease(key): boolean {
+      // "Whether a row existed" reads as whether a LIVE lease existed:
+      // rows are tombstones, they physically persist forever, so the
+      // literal reading would make every repeat call a lie. A dead row
+      // is nothing to release — same verdict as an absent one.
       let existed = false;
-      const won = transact(deps, (rows) => {
-        if (!rows.delete(enc(key))) {
+      const won = transactKey(deps, key, (cur) => {
+        if (cur === undefined || !live(cur, deps, deps.now())) {
           return undefined;
         }
         existed = true;
-        return rows;
+        return { ...cur, expiresAt: new Date(deps.now()).toISOString() };
       });
       return won && existed;
     },
 
     list(): Lease[] {
-      const sha = fetchHead(deps);
-      const rows = readTree(deps, sha);
-      return [...rows.values()].filter((l) => live(l, deps, deps.now()));
+      // One batch fetch mirrors every lease ref into the local
+      // namespace, then each row reads locally — no per-key round
+      // trips. Refs whose objects fail to parse are skipped: torn
+      // rows never masquerade as held.
+      const mirror = `${LEASES_REF_PREFIX}-mirror`;
+      gTry(deps.root, [
+        'fetch',
+        '--',
+        deps.remote,
+        `+${LEASES_REF_PREFIX}/*:${mirror}/*`,
+      ]);
+      const refs = gTry(deps.root, ['for-each-ref', '--format=%(refname)', mirror]);
+      if (refs.code !== 0 || refs.out === '') {
+        return [];
+      }
+      const now = deps.now();
+      const out: Lease[] = [];
+      for (const ref of refs.out.split('\n')) {
+        if (ref === '') {
+          continue;
+        }
+        const content = gTry(deps.root, ['show', `${ref}:lease.json`]);
+        if (content.code !== 0) {
+          continue;
+        }
+        const lease = parseLease(content.out);
+        if (lease !== undefined && live(lease, deps, now)) {
+          out.push(lease);
+        }
+      }
+      return out;
     },
   };
 }

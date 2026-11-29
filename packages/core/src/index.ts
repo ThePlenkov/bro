@@ -532,7 +532,7 @@ export type {
   ResourceUri,
 } from './claims.ts';
 export { holdRoleLease, localLeaseStore, RoleLeaseAbortedError } from './leases.ts';
-export { gitLeaseStore, LEASES_REF } from './leases-git.ts';
+export { gitLeaseStore, LEASES_REF_PREFIX } from './leases-git.ts';
 export type { GitLeaseStoreOptions } from './leases-git.ts';
 export type {
   HoldRoleLeaseOptions,
