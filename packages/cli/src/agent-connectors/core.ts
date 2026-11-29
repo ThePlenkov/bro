@@ -3403,7 +3403,7 @@ export function rollbackSpawnWrite(
 ): void {
   // the claim — a phantom step carries none, so there is nothing to unbind
   if (!run.phantom) {
-    rollbackSpawnClaim(spec.beadsDir, spec.molStep, run);
+    rollbackSpawnClaim(dir, spec.beadsDir, spec.molStep, run);
   }
   // the registry row this spawn wrote over `existing` — restore the row
   // it replaced (a respawn keeps its predecessor's facts), or drop the
