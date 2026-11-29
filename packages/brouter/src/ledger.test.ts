@@ -10,9 +10,10 @@ process.env['XDG_STATE_HOME'] = join(scratch, 'state');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const { recordTurn } = await import('./ledger.ts');
-const { openSessions, openStore, routerStorePath, storeStats } = await import(
-  '@broject/router-store'
-);
+const { recordProviderLimit } = await import('./ledger.ts');
+const { healthSnapshot, migrateStore, openSessions, openStore, routerStorePath, storeStats } =
+  await import('@broject/router-store');
+const { systemoneCall } = await import('@broject/providers');
 
 /** The ledger as it stands — its own counts and its open sessions. */
 async function ledger(): Promise<{ sessions: number; open: number }> {
@@ -42,4 +43,30 @@ test('a turn the ledger cannot take costs the numbers, never the run', async () 
     now: 1_700_000_000_001,
   });
   assert.equal(recorded, true);
+});
+
+test('a provider 429 lands in the ledger health wall with its reset hint', async () => {
+  const resetAt = Date.now() + 120_000;
+  const fetch = (async () =>
+    ({
+      status: 429,
+      headers: new Headers({ 'x-ratelimit-reset': String(Math.floor(resetAt / 1000)) }),
+      text: async () => '{}',
+    }) as Response) as typeof fetch;
+  const call = systemoneCall(
+    'provider:typesafe',
+    { baseUrl: 'https://provider.example', model: 'jev', apiKey: 'runtime-key' },
+    { fetch, provider: 'typesafe', onRateLimit: recordProviderLimit }
+  );
+
+  await assert.rejects(call({}, {}, Date.now() + 10_000));
+
+  const handle = openStore(routerStorePath());
+  assert.ok(handle.ok);
+  migrateStore(handle.db);
+  const verdict = (await healthSnapshot(handle.db, Date.now()))['typesafe/jev'];
+  assert.equal(verdict?.available, false);
+  assert.equal(verdict?.reason, 'rate-limited');
+  assert.ok(Math.abs((verdict?.until ?? 0) - resetAt) < 2_000);
+  handle.close();
 });
