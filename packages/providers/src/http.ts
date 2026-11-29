@@ -15,7 +15,7 @@ export interface HttpResult {
   /** Parsed JSON body — undefined when the body isn't JSON. */
   body: unknown;
   /** Response headers, retained for provider rate-limit hints. */
-  headers: Headers;
+  headers?: Headers;
 }
 
 export interface RateLimitSignal {
@@ -35,8 +35,12 @@ export function rateLimitSignal(
   now = Date.now()
 ): RateLimitSignal | undefined {
   if (res.status !== 429) return undefined;
-  const retryAfter = res.headers.get('retry-after');
-  const resetHint = res.headers.get('x-ratelimit-reset') ?? res.headers.get('ratelimit-reset');
+  // Fetch implementations and older test seams may omit headers entirely.
+  // Rate-limit accounting is advisory; an absent header uses the default
+  // cooldown rather than turning the provider error into a TypeError.
+  const retryAfter = res.headers?.get('retry-after') ?? null;
+  const resetHint =
+    res.headers?.get('x-ratelimit-reset') ?? res.headers?.get('ratelimit-reset') ?? null;
   const numeric = Number(retryAfter ?? resetHint);
   const resetAt =
     retryAfter !== null && !Number.isFinite(numeric)
