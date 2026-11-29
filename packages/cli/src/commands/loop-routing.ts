@@ -454,12 +454,25 @@ async function routeTableLaneFor(
   matrix?: MatrixLanePick
 ): Promise<{ lane: LoopLane; routed: RouteTableLane } | undefined> {
   const tablePath = ctx.env.brouter?.routes;
-  if (tablePath === undefined) {
+  const legacyRouting =
+    tablePath === undefined &&
+    ctx.env.fleet?.routing !== undefined &&
+    Object.keys(ctx.env.fleet.routing).length > 0
+      ? ctx.env.fleet.routing
+      : undefined;
+  if (tablePath === undefined && legacyRouting === undefined) {
     return undefined;
   }
   const label = beadClassInfo(ctx, bead, false);
   const routed = await routeTableLane({
-    ...routeTableTask(ctx, tablePath, label),
+    ...(tablePath === undefined
+      ? {
+          legacyRouting,
+          class: ctx.sel.class,
+          label: label.label,
+          priority: label.priority,
+        }
+      : routeTableTask(ctx, tablePath, label)),
     dir: ctx.root,
     beadId: bead.id,
     text: `${bead.id}: ${bead.title}`,
