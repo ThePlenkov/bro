@@ -4058,6 +4058,8 @@ function fleetLeases(raw) {
 		return out;
 	}
 	const obj = raw;
+	if (obj.store !== void 0) if (obj.store === "local" || obj.store === "git") out.store = obj.store;
+	else console.error("bro.config: fleet.leases.store must be 'local' or 'git' — field dropped");
 	if (obj.roleTtlSeconds !== void 0) if (positiveNumber(obj.roleTtlSeconds)) out.roleTtlSeconds = obj.roleTtlSeconds;
 	else console.error("bro.config: fleet.leases.roleTtlSeconds must be a positive number — field dropped");
 	if (obj.workTtlMinutes !== void 0) if (positiveNumber(obj.workTtlMinutes)) out.workTtlMinutes = obj.workTtlMinutes;
@@ -5157,6 +5159,10 @@ fleetSection.jsonSchema = js.obj({
 		workTtlMinutes: {
 			type: "number",
 			exclusiveMinimum: 0
+		},
+		store: {
+			type: "string",
+			enum: ["local", "git"]
 		}
 	})
 });

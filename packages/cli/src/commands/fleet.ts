@@ -29,8 +29,7 @@ import {
   hasHelpFlag,
   printUsage,
   clearLedgerWalls,
-  localLeaseStore,
-  projectId,
+  leaseStoreFor,
   reviewHost,
   wallText,
   type AgentInfo,
@@ -747,7 +746,7 @@ function fleetLeasesAction(argv: string[]): FleetLeasesAction {
 
 export function runFleetLeasesCommand(dir: string, argv: string[], stateHome?: string): void {
   const action = fleetLeasesAction(argv);
-  const store = localLeaseStore(projectId(dir), stateHome === undefined ? {} : { stateHome });
+  const store = leaseStoreFor(dir, stateHome === undefined ? {} : { stateHome });
   if (action.kind === 'release') {
     console.log(
       store.forceRelease(action.key) ? `released lease ${action.key}` : `no lease ${action.key}`

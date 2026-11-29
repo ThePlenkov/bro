@@ -1577,6 +1577,7 @@ fleetSection.jsonSchema = js.obj({
   leases: js.obj({
     roleTtlSeconds: { type: 'number', exclusiveMinimum: 0 },
     workTtlMinutes: { type: 'number', exclusiveMinimum: 0 },
+    store: { type: 'string', enum: ['local', 'git'] },
   }),
 });
 

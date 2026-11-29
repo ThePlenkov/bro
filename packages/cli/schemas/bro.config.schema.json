@@ -616,6 +616,13 @@
             "workTtlMinutes": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "store": {
+              "type": "string",
+              "enum": [
+                "local",
+                "git"
+              ]
             }
           },
           "additionalProperties": false

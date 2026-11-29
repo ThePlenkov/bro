@@ -72,7 +72,7 @@ import {
   laneBudgetRefund,
   type Lease,
   type LeaseStore,
-  localLeaseStore,
+  leaseStoreFor,
   type MirrorPolicy,
   mkdirPrivateSync,
   openPrivateAppendSync,
@@ -1021,7 +1021,7 @@ export async function runLoopCommand(
   const cfg = broCfg.loop as LoopConfig;
   const run = await resolveRunLane(root, argv, cfg);
   const ctx = buildCtx({ root, argv, broCfg, cfg, run, backend });
-  const leaseStore = localLeaseStore(projectId(root));
+  const leaseStore = leaseStoreFor(root);
   ctx.leaseStore = leaseStore;
   // the explain slices ride the run — the spawn path prints them when the
   // operator asked for the routing story
