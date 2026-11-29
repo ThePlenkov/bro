@@ -25,7 +25,7 @@
  * serialize on must not be faked as either held or free.
  */
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { hostname } from 'node:os';
 import { pidAlive as systemPidAlive } from './proc.ts';
 import type { Lease, LeaseAcquire, LeaseHolder, LeaseStore } from './leases.ts';
@@ -91,6 +91,26 @@ function parseLease(raw: string): Lease | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Token equality in constant time. Lease tokens are corruption
+ *  guards, not credentials — but the comparison is the only check a
+ *  foreign release/renew has to defeat, and timingSafeEqual costs
+ *  nothing over ===. Length equality first: all tokens are uuid-shaped
+ *  in practice, and a length mismatch leaks nothing a public format
+ *  does not already say. */
+function tokenEq(a: string, b: string): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+/** Does this row carry exactly this attempt's token — the ownership
+ *  question every token-checked op asks, narrowable so the caller's
+ *  post-guard use typechecks. */
+function ownsToken(cur: Lease | undefined, token: string): cur is Lease {
+  return cur !== undefined && tokenEq(cur.token, token);
 }
 
 function refOf(key: string): string {
@@ -184,10 +204,7 @@ function readLive(deps: Deps, key: string): Lease | undefined {
  *  release when nothing is committed, when the token is not ours, or
  *  when the row is already dead — a dead row is nothing to release. */
 function releasable(cur: Lease | undefined, token: string, deps: Deps): cur is Lease {
-  if (cur === undefined) {
-    return false;
-  }
-  if (cur.token !== token) {
+  if (!ownsToken(cur, token)) {
     return false;
   }
   return live(cur, deps, deps.now());
@@ -251,7 +268,7 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
     renew(lease, ttlMs): Lease | undefined {
       let next: Lease | undefined;
       const won = transactKey(deps, lease.key, (cur) => {
-        if (cur?.token !== lease.token) {
+        if (!ownsToken(cur, lease.token)) {
           return undefined;
         }
         next = { ...cur, expiresAt: new Date(deps.now() + ttlMs).toISOString() };
@@ -281,7 +298,7 @@ export function gitLeaseStore(root: string, options: GitLeaseStoreOptions = {}):
     rebind(lease, holderPatch): Lease | undefined {
       let next: Lease | undefined;
       const won = transactKey(deps, lease.key, (cur) => {
-        if (cur?.token !== lease.token) {
+        if (!ownsToken(cur, lease.token)) {
           return undefined;
         }
         // same expiry — a rebind annotates the holder, it is not a
