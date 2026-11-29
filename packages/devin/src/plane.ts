@@ -16,7 +16,7 @@ import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
 import {
   ownedEnviron,
-  pidAlive,
+  pidAlive as processPidAlive,
   psRegroupPaths,
   psTokenize,
   registerExternalPlane,
@@ -104,6 +104,9 @@ function devinSessionDirs(
  *  convention procDir carries: a caller with a scripted ps is never
  *  counted against the real one. spec bro-74y7n. */
 export type PsPidProbe = (pid: number) => string | undefined;
+
+/** Injectable process-liveness probe for filesystem fixtures. */
+export type PidAliveProbe = (pid: number) => boolean;
 
 /** The identity row a ps answer splits into — `present:false` means a
  *  clean run named no such pid (gone); `argv0` is the argv[0] basename
@@ -299,7 +302,11 @@ function isProcessLeader(pid: number, procDir: string): boolean {
     }
     return Number.parseInt(m[1]!, 10) === pid;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && existsSync(procDir) && !existsSync(dir)) {
+    if (
+      (err as NodeJS.ErrnoException).code === 'ENOENT' &&
+      existsSync(procDir) &&
+      !existsSync(dir)
+    ) {
       return false;
     }
     return true;
@@ -321,9 +328,10 @@ function lockIsLiveSession(
   pid: number | undefined,
   lockPath: string,
   procDir: string,
-  ps: PsPidProbe
+  ps: PsPidProbe,
+  isAlive: PidAliveProbe
 ): pid is number {
-  if (pid === undefined || !pidAlive(pid)) {
+  if (pid === undefined || !isAlive(pid)) {
     return false;
   }
   if (!existsSync(procDir)) {
@@ -376,13 +384,14 @@ function lockIsLiveSession(
 function liveDevinLocks(
   dirs: string[],
   procDir = '/proc',
-  ps: PsPidProbe = psPidRow
+  ps: PsPidProbe = psPidRow,
+  isAlive: PidAliveProbe = processPidAlive
 ): Map<number, string[]> {
   const live = new Map<number, string[]>();
   for (const dir of dirs) {
     for (const name of lockNames(dir)) {
       const pid = lockPid(dir, name);
-      if (!lockIsLiveSession(pid, join(dir, name), procDir, ps)) {
+      if (!lockIsLiveSession(pid, join(dir, name), procDir, ps, isAlive)) {
         continue;
       }
       const session = name.slice(0, -'.lock'.length);
@@ -403,9 +412,10 @@ function liveDevinLocks(
 function liveDevinLockPids(
   dirs: string[],
   procDir = '/proc',
-  ps: PsPidProbe = psPidRow
+  ps: PsPidProbe = psPidRow,
+  isAlive: PidAliveProbe = processPidAlive
 ): Set<number> {
-  return new Set(liveDevinLocks(dirs, procDir, ps).keys());
+  return new Set(liveDevinLocks(dirs, procDir, ps, isAlive).keys());
 }
 
 /** A reservation file is `<key>-<8hex>.slot`; for bro spawns the key
@@ -891,10 +901,11 @@ export function devinPidLog(pid: number, logsDir: string): string | undefined {
 export function listDevinSessions(
   dirs: string[],
   procDir = '/proc',
-  psProbe: PsPidProbe = psPidRow
+  psProbe: PsPidProbe = psPidRow,
+  isAlive: PidAliveProbe = processPidAlive
 ): DiscoveredSession[] {
   const out: DiscoveredSession[] = [];
-  for (const [pid, names] of liveDevinLocks(dirs, procDir, psProbe)) {
+  for (const [pid, names] of liveDevinLocks(dirs, procDir, psProbe, isAlive)) {
     out.push(sessionRow(pid, names[0] ?? '', procDir));
   }
   return out;

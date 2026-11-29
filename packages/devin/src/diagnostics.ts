@@ -6,7 +6,13 @@
 import { createReadStream, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { devinLocksDir, devinPidCwd, devinPidIsOwned, listDevinSessions } from './plane.ts';
+import {
+  devinLocksDir,
+  devinPidCwd,
+  devinPidIsOwned,
+  listDevinSessions,
+  type PidAliveProbe,
+} from './plane.ts';
 import { devinStorePath } from './usage.ts';
 
 export interface DevinConsumer {
@@ -57,6 +63,7 @@ export interface DevinDiagnosticOptions {
   storePath?: string;
   serveTurnsPath?: string;
   limit?: number;
+  pidAlive?: PidAliveProbe;
 }
 
 const field = (row: Record<string, unknown>, name: string): unknown =>
@@ -250,7 +257,9 @@ export async function diagnoseDevinRateLimit(
   try {
     activeSessions = listDevinSessions(
       [options.locksDir ?? devinLocksDir({}, options.env)],
-      options.procDir
+      options.procDir,
+      undefined,
+      options.pidAlive
     );
   } catch {
     warnings.push('session locks unavailable');

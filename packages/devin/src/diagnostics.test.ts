@@ -89,6 +89,7 @@ describe('Devin rate-limit reconstruction', () => {
         storePath: fixture.storePath,
         serveTurnsPath: fixture.journal,
         limit: 20,
+        pidAlive: () => false,
       });
       assert.equal(result.ok, true);
       assert.match(result.lastLock?.message ?? '', /Reached free model rate limit/);
@@ -96,11 +97,7 @@ describe('Devin rate-limit reconstruction', () => {
       assert.equal(result.lastLock?.model, 'swe-2-max');
       assert.equal(result.consumers.unmanaged, 1);
       assert.deepEqual(result.serveTurns, { turns: 1, spawns: 1, deadloops: 1, rateLimits: 1 });
-      assert.equal(
-        result.activeSessions.length,
-        0,
-        'lock listing may be unverifiable in the minimal proc fixture'
-      );
+      assert.deepEqual(result.activeSessions, []);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
