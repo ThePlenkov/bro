@@ -27,6 +27,11 @@ export interface SpawnClaimRun {
   actor: string | undefined;
   previousAssignee: string | undefined;
   claimAs: string | undefined;
+  /** the attempt token this spawn wrote into its registry row — the
+   *  CAS identity for the successor cross-check: a same-assignee
+   *  respawn is string-indistinguishable on the step, but its
+   *  committed registry row never carries our runId */
+  runId: string;
 }
 
 type StepProbe = ReturnType<typeof probeStep>;
@@ -76,8 +81,30 @@ function reopenFreshClaim(ctx: ClaimRollbackCtx, run: SpawnClaimRun): void {
  *  rebind restores the pre-spawn assignee, a fresh claim reopens the
  *  step — each compare-and-set against the state its bookkeeping
  *  produced. */
-export function rollbackSpawnClaim(beadsDir: string, molStep: string, run: SpawnClaimRun): void {
+export function rollbackSpawnClaim(
+  dir: string,
+  beadsDir: string,
+  molStep: string,
+  run: SpawnClaimRun
+): void {
   try {
+    // Successor cross-check before anything else: the step's assignee
+    // is a bare string, so a respawn by the same actor writes the SAME
+    // assignee and is indistinguishable on the step itself. What a
+    // successor cannot fake is its committed registry row — it mints
+    // its own runId. If the row for this step carries a foreign runId,
+    // the claim belongs to the successor now, whatever the assignee
+    // string says. A missing row proves nothing (the successor may not
+    // have committed yet), so absence falls through to the assignee
+    // compare-and-set — best-effort, same as every step here.
+    try {
+      const row = readAgentRegistry(dir)[molStep];
+      if (row !== undefined && row.runId !== run.runId) {
+        return;
+      }
+    } catch {
+      // registry unreadable — fall through to the assignee CAS
+    }
     const ctx: ClaimRollbackCtx = {
       store: taskStoreAt(beadsDir),
       molStep,

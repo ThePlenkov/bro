@@ -45,6 +45,7 @@ import {
   procStat,
   readAgentRegistry,
   readLifecycle,
+  writeAgentRegistry,
   rebindStep,
   type ResolvedClass,
   SESSION_SLOT_TTL_MS,
@@ -2584,11 +2585,12 @@ describe('spawn claim rollback', () => {
       // This is the guard/rebind state: the step was already in progress,
       // but carried no assignee before this spawn took ownership.
       rebindStep(f.beadsDir, 'fx-1', 'tester');
-      rollbackSpawnClaim(f.beadsDir, 'fx-1', {
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
         claimed: true,
         actor: 'tester',
         previousAssignee: undefined,
         claimAs: undefined,
+        runId: 'r1',
       });
       assert.equal(f.dbRows()[0]!.status, 'open');
       assert.equal(f.dbRows()[0]!.assignee, '');
@@ -2604,11 +2606,12 @@ describe('spawn claim rollback', () => {
       // rollback must treat that as NO previous assignee and reopen,
       // never restore the empty string and strand the step in_progress.
       rebindStep(f.beadsDir, 'fx-1', 'tester');
-      rollbackSpawnClaim(f.beadsDir, 'fx-1', {
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
         claimed: true,
         actor: 'tester',
         previousAssignee: '',
         claimAs: undefined,
+        runId: 'r1',
       });
       assert.equal(f.dbRows()[0]!.status, 'open');
       assert.equal(f.dbRows()[0]!.assignee, '');
@@ -2623,14 +2626,57 @@ describe('spawn claim rollback', () => {
       rebindStep(f.beadsDir, 'fx-1', 'tester');
       // A successor wins the claim before the failed spawn rolls back.
       rebindStep(f.beadsDir, 'fx-1', 'other-spawn');
-      rollbackSpawnClaim(f.beadsDir, 'fx-1', {
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
         claimed: true,
         actor: 'tester',
         previousAssignee: undefined,
         claimAs: undefined,
+        runId: 'r1',
       });
       assert.equal(f.dbRows()[0]!.status, 'in_progress');
       assert.equal(f.dbRows()[0]!.assignee, 'other-spawn');
+    } finally {
+      cleanup(f);
+    }
+  });
+
+  test('a same-assignee successor is caught by the registry runId cross-check', () => {
+    const f = fixture([{ id: 'fx-1', status: 'in_progress' }]);
+    try {
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      // The hole kody flagged on PR 1463: a respawn by the SAME actor
+      // writes the same assignee string — the bare-string compare-and-set
+      // cannot tell the successor's claim from ours. What it cannot fake
+      // is its committed registry row: a successor mints its own runId.
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      writeAgentRegistry(f.main, {
+        'fx-1': { agentId: 'fx-1-native', backend: 'native', runId: 'r2-successor' } as never,
+      });
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
+        claimed: true,
+        actor: 'tester',
+        previousAssignee: undefined,
+        claimAs: undefined,
+        runId: 'r1',
+      });
+      // the successor's claim survives untouched
+      assert.equal(f.dbRows()[0]!.status, 'in_progress');
+      assert.equal(f.dbRows()[0]!.assignee, 'tester');
+
+      // while the row still carries OUR runId (no successor committed),
+      // the same identical strings roll back as before — the cross-check
+      // only ever widens protection, never narrows the undo
+      writeAgentRegistry(f.main, {
+        'fx-1': { agentId: 'fx-1-native', backend: 'native', runId: 'r1' } as never,
+      });
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
+        claimed: true,
+        actor: 'tester',
+        previousAssignee: undefined,
+        claimAs: undefined,
+        runId: 'r1',
+      });
+      assert.equal(f.dbRows()[0]!.status, 'open');
     } finally {
       cleanup(f);
     }
