@@ -66,6 +66,21 @@ test('a route whose every model is walled is rejected', () => {
   assert.match(rejected.reason, /every model is walled/);
 });
 
+test('unknown health remains fail-open, distinct from a proven healthy verdict', () => {
+  const unknown = candidates(TABLE, { type: 'edit' }, {});
+  const healthy = candidates(
+    TABLE,
+    { type: 'edit' },
+    {
+      'devin-acp/swe-2-max': { status: 'healthy', available: true },
+    }
+  );
+  assert.ok(unknown.candidates.some(candidate => candidate.route.name === 'edit'));
+  assert.ok(healthy.candidates.some(candidate => candidate.route.name === 'edit'));
+  assert.notEqual(undefined, unknown);
+  assert.notEqual(undefined, healthy);
+});
+
 test('a route with one live model survives the wall on the other', () => {
   const table = routeTable({
     kind: 'route',

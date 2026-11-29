@@ -6,7 +6,8 @@
  * the sessions it holds); the policy about whether those facts block a
  * request belongs to the serving path, which knows the caps.
  *
- * Absent = available: a model the ledger never heard of is not walled.
+ * Absent = unknown and available: a model the ledger never heard of is not
+ * walled (fail-open for cold start), but it is not evidence of health.
  */
 import {
   type HealthReason,
@@ -43,6 +44,7 @@ async function wallVerdicts(db: RouterDb, now: number): Promise<HealthSnapshot> 
   for (const limit of await activeLimits(db, now)) {
     const key = healthKey(limit.provider, limit.model);
     snapshot[key] = {
+      status: 'down',
       available: false,
       reason: asReason(limit.reason),
       until: limit.resetAt,
@@ -57,7 +59,7 @@ async function wallVerdicts(db: RouterDb, now: number): Promise<HealthSnapshot> 
 async function sessionFacts(db: RouterDb, snapshot: HealthSnapshot): Promise<void> {
   for (const session of await openSessions(db)) {
     const key = healthKey(session.provider, session.model);
-    const verdict: HealthVerdict = snapshot[key] ?? { available: true };
+    const verdict: HealthVerdict = snapshot[key] ?? { status: 'healthy', available: true };
     verdict.openSessions = (verdict.openSessions ?? 0) + 1;
     snapshot[key] = verdict;
   }
@@ -81,7 +83,7 @@ async function usageFacts(db: RouterDb, snapshot: HealthSnapshot, now: number): 
     for (const row of rows) {
       const key = healthKey(row.provider, row.model);
       snapshot[key] = {
-        ...(snapshot[key] ?? { available: true }),
+        ...(snapshot[key] ?? { status: 'healthy', available: true }),
         requests: row.requests,
         tokens: row.tokens,
       };
