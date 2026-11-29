@@ -142,9 +142,17 @@ directly. This installs workspace-local dependencies such as
 `packages/router-store/node_modules/drizzle-orm` from the lockfile:
 
 ```bash
-git worktree add --detach ../bro-worktrees/<name> origin/main
+BASE_REF=
+for candidate in refs/remotes/origin/HEAD origin/main origin/master main; do
+  if git rev-parse --verify "$candidate" >/dev/null 2>&1; then
+    BASE_REF="$candidate"
+    break
+  fi
+done
+test -n "$BASE_REF" || { echo "no usable main branch ref found" >&2; exit 1; }
+git worktree add --detach ../bro-worktrees/<name> "$BASE_REF"
 cd ../bro-worktrees/<name>
-npm ci --no-audit --no-fund
+npm ci --no-audit --no-fund --ignore-scripts
 npm run build
 npm test
 ```
