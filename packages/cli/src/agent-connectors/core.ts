@@ -139,17 +139,8 @@ import { captureLessons } from '@broject/learn';
 // builtin session planes self-register on import — the connector layer
 // is the plugin host for agent backends, and admission planes ride the
 // same surface
-import {
-  commandCliNames,
-  commandWorkerClis,
-  devinLogsDir,
-  devinPidBead,
-  devinPidCwd,
-  devinPidLog,
-  devinProcDir,
-  devinSessionPlane,
-  listDevinSessions,
-} from '@broject/devin';
+import { commandCliNames, commandWorkerClis, makeDevinConnector } from '@broject/devin';
+export { makeDevinConnector } from '@broject/devin';
 import { expandAgentCmd, LEARN_RETRO_CLOSEOUT, type LoopConfig, loopSection } from '@broject/loop';
 import { type AcpSeam, type FetchFn, otelEvent } from '@broject/providers';
 import { enterWorktree } from '../commands/work.ts';
@@ -5558,9 +5549,7 @@ export function copilotTerminalPatch(
   return copilotBackoffVerdict(entry, c.cause, c.resetAt, stamp);
 }
 
-function copilotIdempotentVerdict(
-  entry: AgentRegistryEntry
-): Record<string, unknown> | undefined {
+function copilotIdempotentVerdict(entry: AgentRegistryEntry): Record<string, unknown> | undefined {
   // Repeated harvests must not stack another backoff streak.
   if (entry.cause === undefined || entry.cause === 'ok') {
     return undefined;
@@ -5824,134 +5813,4 @@ export function primeCopilotForExternalGuard(dir: string, env: AgentConnectorEnv
     }
   }
   copilotRefreshCount(dir, env);
-}
-
-// --- devin (external sessions) ------------------------------------------------------
-
-/** One discovered devin session → an AgentInfo row. The lock-name is
- *  the session's own ref (`devin --resume <name>`); the id prefers the
- *  worker's BRO_AGENT_ID badge — the registry correlation the
- *  discovered-session fold already keys on. `molStep` reads the
- *  worker's BRO_BEAD_ID pin, then the badge, then the session name —
- *  an unbadged interactive session names itself, never a phantom
- *  step. */
-export function devinSessionInfo(
-  s: DiscoveredSession,
-  logsDir: string,
-  procDir: string
-): AgentInfo {
-  return {
-    // `||` not `??` — an empty name ids like a missing one, matching the
-    // board fold's `s.name || s.pid` key
-    id: s.agentId ?? `devin:${s.name || s.pid}`,
-    molStep: devinPidBead(s.pid, procDir) ?? s.agentId ?? (s.name || 'external'),
-    backend: 'devin',
-    state: 'running', // the lock scan only surfaces pid-alive sessions
-    pid: s.pid,
-    worktree: devinPidCwd(s.pid, procDir),
-    log: devinPidLog(s.pid, logsDir),
-  };
-}
-
-/** The devin connector — READ-MOSTLY. Devin sessions the registry
- *  never spawned (user `devin --resume`, MCP-created, legacy paths)
- *  project into AgentInfo rows so `bro agents status` names them with
- *  backend=devin, their session ref, and a real log reach — instead
- *  of existing only as the session plane's bare count. Sessions a
- *  registry entry already claims (by BRO_AGENT_ID badge) fold out:
- *  the owning backend's row represents that work.
- *
- *  spawn() refuses: bro-spawned devin workers ride the native backend
- *  so their claim/log/exit artifacts land in the registry — the one
- *  shape `agents up` must keep producing. */
-
-export function makeDevinConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
-  const dir = ctx.dir;
-  const bag = env.agents['devin'] ?? {};
-  const logsDir = devinLogsDir(bag);
-  const procDir = devinProcDir(bag);
-  const rows = (): AgentInfo[] => {
-    const claimed = new Set(
-      Object.values(readAgentRegistry(dir))
-        // only a live registry row folds a badged session out — a
-        // terminal entry's badge on a still-live session must surface
-        // as its own row, not disappear behind a dead claim
-        .filter(e => e.stopped !== true && e.exitStatus === undefined)
-        .map(e => e.agentId)
-        .filter((id): id is string => typeof id === 'string' && id !== '')
-    );
-    const listLive = devinSessionPlane.listLive;
-    if (listLive === undefined) {
-      // surfaces through list()'s degrade path — a misbuilt plane is a
-      // degraded backend, never a TypeError or a silent empty board
-      throw new SpawnError('devin session plane lacks listLive', 'unavailable');
-    }
-    return listLive(bag)
-      .filter(s => s.agentId === undefined || !claimed.has(s.agentId))
-      .map(s => devinSessionInfo(s, logsDir, procDir));
-  };
-  const find = (ref: string): AgentInfo | undefined =>
-    rows().find(a => a.id === ref || a.molStep === ref || `devin:${ref}` === a.id);
-
-  return {
-    name: 'devin',
-
-    spawn(): Promise<AgentInfo> {
-      // NOSONAR — connector contract is async; the refusal is sync
-      return Promise.reject(
-        new SpawnError(
-          'the devin connector lists host sessions — it does not spawn; ' +
-            '`bro agents up` runs devin workers through the native backend so the registry pins step/log/exit',
-          'config'
-        )
-      );
-    },
-
-    list(): Promise<ListResult> {
-      // NOSONAR — connector contract is async; the scan is sync
-      try {
-        return Promise.resolve({ agents: rows() });
-      } catch (err) {
-        return Promise.resolve({
-          agents: [],
-          degraded: err instanceof Error ? err.message : String(err),
-        });
-      }
-    },
-
-    status(id: string): Promise<AgentInfo> {
-      // NOSONAR — connector contract is async; the scan is sync
-      const hit = find(id);
-      if (hit === undefined) {
-        return Promise.reject(new AgentNotFound(`no devin session ${id}`));
-      }
-      return Promise.resolve(hit);
-    },
-
-    stop(id: string): Promise<void> {
-      // NOSONAR — connector contract is async; the signal is sync
-      const hit = find(id);
-      if (hit === undefined) {
-        return Promise.resolve(); // idempotent — gone is the desired end state
-      }
-      // the session process itself — devin sessions are not detached
-      // group leaders the way native spawns are, so no -pid group signal
-      try {
-        if (hit.pid !== undefined) {
-          process.kill(hit.pid, 'SIGTERM');
-        }
-      } catch (err) {
-        // ESRCH — already dead between the scan and the signal, the
-        // desired end. Anything else (EPERM: alive but not ours to
-        // signal) is a stop that did NOT happen — report it, don't
-        // claim it
-        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
-          return Promise.reject(err as Error);
-        }
-      }
-      return Promise.resolve();
-    },
-
-    capabilities: () => ({ workers: false, supervisor: 'none' }),
-  };
 }

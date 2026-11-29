@@ -45,6 +45,13 @@ export {
 } from './plane.ts';
 export type { PidAliveProbe } from './plane.ts';
 export { commandCliNames, commandWorkerClis } from './shell.ts';
+export {
+  devinProvider,
+  devinSessionInfo,
+  makeDevinConnector,
+  registerDevinProvider,
+  type DevinConnectorEnv,
+} from './provider.ts';
 export { countDevinSessionStarts } from './starts.ts';
 export {
   type DevinMaterializeOptions,
