@@ -146,15 +146,15 @@ explicitly.
 
 ## Agent clients
 
-| Client      | Adapter                                                                                     |
-| ----------- | ------------------------------------------------------------------------------------------- |
-| Devin       | `integrations/devin`                                                                        |
-| Claude Code | repo root (`.claude-plugin/plugin.json` + `skills/`); hooks in `integrations/claude/hooks/` |
-| Codex       | repo root (`plugin.json` + `skills/`); hooks in `integrations/codex/hooks/`                 |
-| Cursor      | `integrations/cursor`                                                                       |
-| OpenCode    | `bro clients install opencode` — native plugin (server + TUI + RPC)                         |
-| Kilo        | `bro clients install kilo` — module + `kilo.json` registration                              |
-| pi          | `bro clients install pi` — extension module                                                 |
+| Client        | Adapter                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| Other clients | `integrations/<client>`                                                                     |
+| Claude Code   | repo root (`.claude-plugin/plugin.json` + `skills/`); hooks in `integrations/claude/hooks/` |
+| Codex         | repo root (`plugin.json` + `skills/`); hooks in `integrations/codex/hooks/`                 |
+| Cursor        | `integrations/cursor`                                                                       |
+| OpenCode      | `bro clients install opencode` — native plugin (server + TUI + RPC)                         |
+| Kilo          | `bro clients install kilo` — module + `kilo.json` registration                              |
+| pi            | `bro clients install pi` — extension module                                                 |
 
 Cursor installs from `.cursor-plugin/marketplace.json`. The adapter's
 `hooks/hooks.json` uses Cursor event names; `bro hooks` _(0.3.0)_ translates that
@@ -218,7 +218,7 @@ adapters by `host-matrix.test.ts`. Bump `HOOK_MATRIX_VERSION` in
 `packages/cli/src/host-matrix.ts` when any cell changes; the table here
 is its rendering.
 
-| bro event       | Claude                                        | Codex                  | Devin                  | Cursor                                         | OpenCode                      | Kilo                      | pi                                | OMP                        |
+| bro event       | Claude                                        | Codex                  | host-a                 | Cursor                                         | OpenCode                      | Kilo                      | pi                                | OMP                        |
 | --------------- | --------------------------------------------- | ---------------------- | ---------------------- | ---------------------------------------------- | ----------------------------- | ------------------------- | --------------------------------- | -------------------------- |
 | session-start   | `SessionStart`                                | `SessionStart`         | `SessionStart`         | `sessionStart`                                 | `session.hook("context")`     | `chat.system.transform`   | `session_start`                   | `session_start`            |
 | post-compaction | —                                             | `PostCompact`          | `PostCompaction`       | —                                              | —                             | —                         | `session_compact`                 | `session_compact`          |
@@ -236,7 +236,7 @@ a stop turn bro's `decision:block` into UX — a follow-up prompt or a
 log line — never enforcement.
 
 **Post-tool outcome** is normalized per host: Claude splits success and
-failure into two events; Devin sends `tool_response.success`; Cursor's
+failure into two events; host-a sends `tool_response.success`; Cursor's
 translator maps its split events; the extension adapters synthesize it
 from `isError`; Codex cannot observe it (`PostToolUse` fires on
 non-zero exits), so Codex arms on the hint and the journal records no

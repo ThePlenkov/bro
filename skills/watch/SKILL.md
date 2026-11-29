@@ -14,14 +14,14 @@ Prereq: `bro` on PATH or `npx -y @broject/bro@0`, `bd` initialized.
 
 ## Commands
 
-| Command | What it does |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bro review watch [--once]` | One snapshot — the observer read: attention list + open molecules + act gates per fleet PR + fleet rows |
-| `bro review watch --every N --for S` | The bounded observer window — also the spawned fallback leg of `bro pulse` (the wake): ticks the snapshot every N seconds under `<git-common>/bro/pulse.lock` (one per repo, a duplicate stands by), refuses under `BRO_AGENT_ID`; `--for` bounds the window — omitting it leaves an unbounded watcher only an external supervisor may own |
-| `bro review watch --notify` | Drop the initial snapshot plus each transition into the mailbox (`<git-common>/bro/notify/`) — a notify connector drains it into the parent session |
-| `bro review watch --json` | Machine-readable `{ts, attention, mols, gates, fleet, janitor?}` |
+| Command                                          | What it does                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bro review watch [--once]`                      | One snapshot — the observer read: attention list + open molecules + act gates per fleet PR + fleet rows                                                                                                                                                                                                                                                                                                       |
+| `bro review watch --every N --for S`             | The bounded observer window — also the spawned fallback leg of `bro pulse` (the wake): ticks the snapshot every N seconds under `<git-common>/bro/pulse.lock` (one per repo, a duplicate stands by), refuses under `BRO_AGENT_ID`; `--for` bounds the window — omitting it leaves an unbounded watcher only an external supervisor may own                                                                    |
+| `bro review watch --notify`                      | Drop the initial snapshot plus each transition into the mailbox (`<git-common>/bro/notify/`) — a notify connector drains it into the parent session                                                                                                                                                                                                                                                           |
+| `bro review watch --json`                        | Machine-readable `{ts, attention, mols, gates, fleet, janitor?}`                                                                                                                                                                                                                                                                                                                                              |
 | `bro review watch install [--every N] [--print]` | **Install contract:** arm the wake want-marker, bring the pulse owner up (or leave the already-live owner in place), and leave the checkpoint rearm path enabled. This is the canonical spelling for arming `<git-common>/bro/pulse.json`; there is no `bro pulse --arm` alias. It strips any legacy systemd/cron entry; cadence is `--every N` or `watch.intervalSec` (default 60). No OS timer is installed |
-| `bro review watch uninstall` | Disarm the marker + strip any legacy timer/cron entry; a live pulse exits on its own |
+| `bro review watch uninstall`                     | Disarm the marker + strip any legacy timer/cron entry; a live pulse exits on its own                                                                                                                                                                                                                                                                                                                          |
 
 Every tick also rewrites `<git-common>/bro/heartbeat.json` — the durable
 last-known-state file. Mailbox drops expire after ~1h; this file does
@@ -155,5 +155,5 @@ a new spawn in the loop log, or the budget. Sleep past a reset to
 boundary + 30 s instead of hopping every minute. Answer: `WAKE|TIMEOUT`,
 lane state, wake reason, PR count (+classification), anomalies — then
 the next tick's plan carrying the new baselines. Cap refusals, foreign
-devin sessions, ETIMEDOUT and store-sync warnings are background — never
+provider-a sessions, ETIMEDOUT and store-sync warnings are background — never
 a wake.

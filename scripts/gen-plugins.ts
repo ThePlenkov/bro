@@ -2,7 +2,7 @@
  * gen-plugins — materialize per-client plugin adapters under plugins/.
  *
  * The repo root is the Agent Plugin (plugin.json + skills/ per
- * agent-plugins.org and agentskills.io) and the Devin plugin. Host
+ * agent-plugins.org and agentskills.io) and the provider plugin. Host
  * directories carry only that client's extras (manifest, hooks). Codex
  * installs the repo root, so it does not get a skills tree of its own.
  *
@@ -23,7 +23,7 @@
  * the event map below. `check:plugins` fails CI when an adapter drifts.
  *
  * `/bro` is the one dispatcher command every client ships: the canonical
- * content is skills/bro/SKILL.md (devin skills ARE slash commands, and
+ * content is skills/bro/SKILL.md (provider skills ARE slash commands, and
  * every skills/-linked client resolves the same file); Claude's native
  * surface is commands/bro.md, generated here from that body so
  * `check:plugins` catches drift.
@@ -47,6 +47,7 @@ import {
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CURSOR_SELF_TOOL_MATCHER } from '../packages/cli/src/cursor-hook.ts';
+import { providerHooksJson } from '../packages/devin/src/plugin.ts';
 import { bundleAdapter } from './bundle-adapter.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -98,7 +99,7 @@ if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)
 }
 
 // agent-plugins 1.0 shape — hand-rolled check (no ajv dep): a malformed
-// manifest currently only fails at `devin plugins install` time
+// manifest currently only fails at the client plugin install step
 const REQUIRED_STRING_FIELDS = ['name', 'version', 'description'];
 const KNOWN_TOP_LEVEL = new Set([
   '$schema',
@@ -294,47 +295,6 @@ function cursorHooksJson() {
       stop: [cursorHook('stop', 25, { loop_limit: 1 })],
       beforeShellExecution: [cursorHook('permission', 10, { matcher: CURSOR_SELF_TOOL_MATCHER })],
     },
-  };
-  return `${JSON.stringify(body, null, 2)}\n`;
-}
-
-/** Devin's hook manifest is generated, not hand-written: the event map,
- * matchers, timeouts, and the command shape live here so check:plugins
- * detects any drift instead of linting a JSON file. Every command is the
- * thin contract the Claude/Codex manifests already ship — one client
- * var, one direct `${DEVIN_PLUGIN_ROOT}/hooks/run.sh` call, fail-fast.
- * The launcher owns plugin-root resolution, the run_bounded watchdog,
- * the Tier-0 mode fast-paths, and every no-CLI answer; a manifest-level
- * `bro hooks` fallback would bypass all of it — unbounded where no
- * watcher wraps it, marginally inside the hook budget where one does —
- * so there is none. */
-function devinHooksJson() {
-  const cmd = event => `"\${DEVIN_PLUGIN_ROOT}/hooks/run.sh" ${event} || true`;
-  // post-tool stays detached (#801): fire-and-forget telemetry must never
-  // block the agent's next turn — stdin is captured to a tempfile first
-  // (a detached child cannot read the parent's pipe once the shell
-  // exits), then run.sh runs in a subshell redirected off the hook's
-  // pipes so a host reading to EOF is not blocked by the detached work.
-  // A mktemp failure drops the event: with no tempfile there is nothing
-  // to detach on, and a synchronous run.sh would block the agent for the
-  // launcher's remaining watchdog budget — the exact stall this contract
-  // exists to prevent (codeant on PR #1025). A cat failure drops it too:
-  // stdin was already consumed, so no fallback can replay the payload.
-  const cmdDetached = event =>
-    `if _f=$(mktemp 2>/dev/null) && [ -n "$_f" ]; then if cat > "$_f"; then ` +
-    `("\${DEVIN_PLUGIN_ROOT}/hooks/run.sh" ${event} < "$_f"; rm -f "$_f") </dev/null >/dev/null 2>&1 & ` +
-    `else rm -f "$_f"; fi; fi; exit 0`;
-  const hook = (event, timeout, matcher = '', command = cmd) => ({
-    matcher,
-    hooks: [{ type: 'command', command: command(event), timeout }],
-  });
-  const body = {
-    SessionStart: [hook('session-start', 20)],
-    PostCompaction: [hook('post-compaction', 20)],
-    UserPromptSubmit: [hook('prompt-submit', 15)],
-    PostToolUse: [hook('post-tool', 10, '^exec$', cmdDetached)],
-    Stop: [hook('stop', 25)],
-    PermissionRequest: [hook('permission', 10, '^exec$')],
   };
   return `${JSON.stringify(body, null, 2)}\n`;
 }
@@ -695,7 +655,7 @@ const ADAPTERS = {
   },
   'plugins/devin/bro': {
     'plugin.json': 'plugin.json',
-    'hooks.json': [devinHooksJson()],
+    'hooks.json': [providerHooksJson()],
   },
   'plugins/claude/bro': {
     // hand-written (Claude event names). Not hooks/hooks.json: that path
@@ -791,10 +751,8 @@ function emit(path, content) {
   writeFileSync(p, content);
 }
 
-// the devin hook manifest is generated like every other artifact — the
-// root file and the adapter copy both emit from devinHooksJson(), so a
-// hand-edit to either surfaces as drift here, not as a separate lint
-emit('hooks.json', devinHooksJson());
+// The provider-owned hook manifest is generated like every other artifact.
+emit('hooks.json', providerHooksJson());
 
 // keep every `@broject/bro@…` npx pin equal to plugin.json's version
 for (const src of VERSIONED_SOURCES) {
@@ -899,7 +857,7 @@ emit(
 );
 
 // `/bro` — one dispatcher command across clients. skills/bro/SKILL.md is
-// the canonical content: devin resolves skills as slash commands, codex
+// the canonical content: the provider client resolves skills as slash commands, codex
 // and every skills/-linked adapter read the same file. Claude's native
 // surface is commands/bro.md; opencode's is .opencode/commands/bro.md —
 // derived from the skill body here so a hand edit on either side surfaces

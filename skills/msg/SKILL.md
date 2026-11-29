@@ -19,7 +19,7 @@ against the machine-wide session ledger, and delivers two ways at
 once:
 
 - **Inbox file** — on hosts bro can prove (claude, codex, cursor,
-  devin) the message lands in `inbox/<host>-<sid>` under the state
+  provider-a) the message lands in `inbox/<host>-<sid>` under the state
   dir. run.sh's Tier-0 `[ -s ]` check wakes Node on that session's
   next hook in EVERY mode — observe included — and the notify
   connector renders it as `[msg <kind> <from> → <host>:<sid>] …`.

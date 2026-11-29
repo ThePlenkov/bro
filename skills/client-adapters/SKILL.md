@@ -9,7 +9,7 @@ description: "Use when a thin client — Claude Code the CLI — must run on the
 **Mechanics live in the `@broject/client-adapters` package.** The router
 (`@broject/brouter`) serves the catalog; the adapters render it in each
 thin client's own vocabulary — Claude Code the CLI running on other
-agents (opencode, Devin, any ACP lane). The dependency points one way:
+agents (opencode, provider-a, any ACP lane). The dependency points one way:
 the adapters read the catalog through brouter's public API, and brouter
 never imports the adapters. The split is deliberate (spec bro-0ykhg.6):
 the adapters break on CLIENT releases (`behavesAs` targets, the
@@ -49,9 +49,9 @@ the standalone `client-adapters client …`) and exits.
   "modelPicker": {
     "options": [
       {
-        "model": "devin-acp/swe-2-high", // the honest id, verbatim
-        "label": "devin-acp/SWE-2", // the catalog's own label
-        "description": "devin-acp", // where it comes from
+        "model": "provider-a-acp/swe-2-high", // the honest id, verbatim
+        "label": "provider-a-acp/SWE-2", // the catalog's own label
+        "description": "provider-a-acp", // where it comes from
         "behavesAs": "claude-sonnet-5-5" // the handling it borrows
       }
     ],

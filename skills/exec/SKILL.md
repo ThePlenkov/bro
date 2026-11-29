@@ -26,9 +26,9 @@ command.
   most one probe budget and never changes the exit code.
 - **Report-back is opt-in per agent kind.** The herdr connector only
   prompts a pane when `agents.herdr.reportBack` names the pane's kind:
-  `"agents": {"herdr": {"reportBack": {"devin": true}}}` — outside a
+  `"agents": {"herdr": {"reportBack": {"provider-a": true}}}` — outside a
   herdr pane (`HERDR_PANE_ID` unset) the probe is a no-op, so the same
   command stays clean in CI and cron.
 - **Prompt the pane, don't poll.** An agent kind whose host wakes on
   task exit natively does not need report-back; enable it only for
-  kinds whose lifecycle misses the event (devin today).
+  kinds whose lifecycle misses the event (provider-a today).

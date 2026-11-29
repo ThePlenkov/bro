@@ -21,7 +21,7 @@ function Plugins() {
       <section className="feature-section">
         <h2>Bring the client you already use.</h2>
         <p>
-          Claude Code, Codex, Cursor, Devin, OpenCode, Kilo and pi. Native plugin manifests or
+          Claude Code, Codex, Cursor, provider-a, OpenCode, Kilo and pi. Native plugin manifests or
           adapter modules carry bro into the client's lifecycle. Shared policy stays in the root
           skills tree; the client gets the hooks and packaging it needs.
         </p>
@@ -41,8 +41,8 @@ function Plugins() {
         <h2>Claude Code, on top of other agents.</h2>
         <p>
           A separate plugin for using Claude Code as a CLI client over agents such as OpenCode and
-          Devin. Keep Claude Code as the client while another configured agent executes the work. It
-          is a separate plugin from the portable bro plugin above.
+          provider-a. Keep Claude Code as the client while another configured agent executes the
+          work. It is a separate plugin from the portable bro plugin above.
         </p>
         <a href="https://github.com/ThePlenkov/bro/blob/main/specs/bro-0ykhg.6.md">
           Read the design →

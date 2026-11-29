@@ -1,13 +1,13 @@
 {
   "serve": {
-    "backend": "devin-acp-max"
+    "backend": "provider-a-acp-max"
   },
   "providers": {
-    "devin-acp-max": {
+    "provider-a-acp-max": {
       "type": "acp",
-      "command": "devin acp --model swe-2-max",
+      "command": "provider-a acp --model swe-2-max",
       "autoApprove": true,
-      "sessionRm": "devin rm {sessionId} --force"
+      "sessionRm": "provider-a rm {sessionId} --force"
     },
     "codex": {
       "type": "cli",

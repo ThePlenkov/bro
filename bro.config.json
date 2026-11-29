@@ -70,7 +70,7 @@
                 "args": {
                   "path": "packages/core/src",
                   "terms": [
-                    "devin",
+                    "provider-a",
                     "opencode",
                     "gascity",
                     "tmux",
@@ -92,13 +92,13 @@
   },
   "agents": {
     "native": {
-      "command": "devin -p --permission-mode dangerous --prompt-file {promptFile}"
+      "command": "provider-a -p --permission-mode dangerous --prompt-file {promptFile}"
     },
-    "devin": {
+    "provider-a": {
       "maxSessions": 6,
       "maxWorkers": 4,
       "type": "cli",
-      "command": "devin -p --permission-mode dangerous --prompt-file {promptFile}"
+      "command": "provider-a -p --permission-mode dangerous --prompt-file {promptFile}"
     }
   },
   "fleet": {
@@ -107,7 +107,8 @@
       "default": {
         "chain": [
           {
-            "provider": "devin"
+            "provider": "provider-a",
+            "model": "provider-a/model"
           }
         ]
       },
@@ -141,16 +142,16 @@
         "typesafe/jev-latest": "systemone"
       }
     },
-    "devin": {
+    "provider-a": {
       "type": "cli",
-      "command": "devin -p --permission-mode dangerous --prompt-file {promptFile}",
-      "models": "devin models list --format json | jq -r '.families[].variants[].model_uid'"
+      "command": "provider-a -p --permission-mode dangerous --prompt-file {promptFile}",
+      "models": "provider-a models list --format json | jq -r '.families[].variants[].model_uid'"
     },
-    "devin-acp": {
+    "provider-a-acp": {
       "type": "acp",
-      "command": "devin acp",
+      "command": "provider-a acp",
       "autoApprove": true,
-      "sessionRm": "devin rm {sessionId} --force"
+      "sessionRm": "provider-a rm {sessionId} --force"
     },
     "opencode-free": {
       "type": "cli",

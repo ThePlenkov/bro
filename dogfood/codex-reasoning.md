@@ -39,7 +39,7 @@ acp backend and the token-exporting spawn template.
 
    `curl -s "$URL/v1/responses" -H "authorization: Bearer $TOKEN"
    -H 'content-type: application/json'
-   -d '{"model":"devin/swe-2-max","reasoning":{"effort":"high"},
+   -d '{"model":"provider-a/swe-2-max","reasoning":{"effort":"high"},
    "input":"ping"}'`
 
    The Response's `model` field should carry the same `-high`

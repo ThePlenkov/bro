@@ -87,7 +87,7 @@ report: WAKE|TIMEOUT / lane / reason / PR / units / anomalies / next-tick plan
 ## PR classification
 
 Our PRs: `loop/*`, `fix/bro-*`, `stack/*`, `work/bro-*`.
-Everything else — `fix/*` without `bro-`, `herdr/*`, `devin/*`, `feat/*`,
+Everything else — `fix/*` without `bro-`, `herdr/*`, `provider-a/*`, `feat/*`,
 `docs/*`, dependabot — is foreign: background, never touched.
 Count with `gh pr list --state open --limit 100 --json number,headRefName`.
 That query is a **capped sample**: exactly 100 rows means the baseline is
@@ -130,7 +130,7 @@ the query paginates.
 
 ## Untouchables
 
-devin environment and its panels · herdr observer panels (w46–w49) ·
+provider-a environment and its panels · herdr observer panels (w46–w49) ·
 the store-drill agent · the e2e fake-agent · worktrees hosting live
 processes or open PRs · anything in another project's tree.
 

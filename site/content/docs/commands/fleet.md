@@ -38,7 +38,7 @@ registry entry and shown by `bro fleet` and `bro fleet agents status`.
 
 Session kinds can carry host-wide admission quotas —
 `agents.<kind>.maxSessions` caps live sessions of that kind across every
-repo on the host (the devin plane is the known instance), and
+repo on the host (the provider-a plane is the known instance), and
 `agents.<kind>.maxWorkers` caps only the _spawned_ subset so the user's
 interactive sessions never consume worker budget; admission claims a
 slot file under a shared lock, and once the child lands its own

@@ -126,11 +126,11 @@ Their keys are defined by the selected backend; there is no universal
 backend option set or schema default. Choose the backend under
 `connectors.agents`, not `agents`. Two cross-backend keys exist:
 
-| Key                         | Default | What                                                                                                                                                                                                                                                         |
-| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `agents.<backend>.provider` | unset   | Named [provider](/docs/commands/providers) the backend's spawns run through                                                                                                                                                                                  |
-| `agents.<kind>.maxSessions` | unset   | Host-wide live-session quota for that session kind (e.g. `agents.devin.maxSessions`), admitted under a shared slot lock                                                                                                                                      |
-| `agents.<kind>.maxWorkers`  | unset   | Host-wide quota counting only _spawned_ sessions of the kind — interactive sessions never consume this budget. The plane must distinguish workers (devin: `BRO_AGENT_ID` env badge or a non-terminal stdin); arming it on a plane that cannot refuses loudly |
+| Key                         | Default | What                                                                                                                                                                                                                                                              |
+| --------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents.<backend>.provider` | unset   | Named [provider](/docs/commands/providers) the backend's spawns run through                                                                                                                                                                                       |
+| `agents.<kind>.maxSessions` | unset   | Host-wide live-session quota for that session kind (e.g. `agents.provider-a.maxSessions`), admitted under a shared slot lock                                                                                                                                      |
+| `agents.<kind>.maxWorkers`  | unset   | Host-wide quota counting only _spawned_ sessions of the kind — interactive sessions never consume this budget. The plane must distinguish workers (provider-a: `BRO_AGENT_ID` env badge or a non-terminal stdin); arming it on a plane that cannot refuses loudly |
 
 The `docker` backend (`connectors.agents: "docker"` or `--connector docker`)
 runs each worker in a container with the worktree, git common dir and

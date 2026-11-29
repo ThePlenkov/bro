@@ -95,7 +95,7 @@ version = 1
 
 [routes.edit]
 match = { type = "edit" }
-chain = [{ provider = "devin-acp", model = "swe-2-max" }]
+chain = [{ provider = "provider-a-acp", model = "swe-2-max" }]
 onWall = "fallthrough"
 ```
 
@@ -103,10 +103,10 @@ onWall = "fallthrough"
   that pins a field needs the task to carry it; a route that pins nothing
   fits every task.
 - `chain` — the models, in order, as the honest `<entry>/<model>` ids the
-  router serves. `devin-acp` serves the swe-2 family: `swe-2-max` is the
-  id devin's model list carries (the ACP lane's own catalog advertises
+  router serves. `provider-a-acp` serves the swe-2 family: `swe-2-max` is the
+  id provider-a's model list carries (the ACP lane's own catalog advertises
   the base id `swe-2-high`, and the `-max` composite pins it with the max
-  thinking level), while `devin-acp/claude-opus-5` is not a model of that
+  thinking level), while `provider-a-acp/claude-opus-5` is not a model of that
   lane at all. A route whose chain contradicts what `brouter.models`
   declares for that provider is a config error (`routes validate` names
   it), never a silently skipped route.
