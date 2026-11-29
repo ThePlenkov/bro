@@ -467,6 +467,18 @@ async function routeTableLaneFor(
     // the repo's canonical id; absent fields satisfy no match pins
     ...(bead.labels === undefined || bead.labels.length === 0 ? {} : { labels: bead.labels }),
     repo: projectId(ctx.root),
+    // Explicit operator pins are resolved below the table and must bypass
+    // the decision model; static table resolution remains the source of
+    // the lane used by resolveLoopLane.
+    ...(ctx.sel.provider === undefined &&
+    ctx.sel.model === undefined &&
+    ctx.sel.profile === undefined &&
+    ctx.sel.agent === undefined &&
+    ctx.sel.class === undefined &&
+    ctx.env.brouter?.router?.mode !== 'off' &&
+    ctx.env.brouter?.router !== undefined
+      ? { router: ctx.env.brouter.router }
+      : {}),
   });
   if (routed === undefined) {
     return undefined;
