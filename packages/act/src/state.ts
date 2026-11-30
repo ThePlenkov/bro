@@ -441,10 +441,10 @@ async function fetchState(
     rev.reviewThreads(target),
     checksP(false),
     checksP(true),
-    // a flaky reviews endpoint degrades to [] — fixRounds just reads low
-    orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target).catch(
-      (): string[] => []
-    ),
+    // A failed reviews endpoint is not an empty review history.  Treating it
+    // as [] makes fixRounds fall to zero and can silently omit the
+    // merge-cycle's classify action.
+    orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target),
     requiredStatusChecks,
   ]);
   const rules = ignoreRules(opts?.ignoreChecks ?? []);
