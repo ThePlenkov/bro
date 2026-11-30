@@ -10,24 +10,76 @@ type Finding = { file: string; line: number; message: string };
  * suppression in the scanner: each entry is a legacy command family awaiting
  * S2/S3 migration. Lifecycle exits have narrower, named entries.
  */
-const ALLOWLIST: ReadonlyArray<{ path: string; owner: string; reason: string }> = [
-  { path: 'packages/cli/src/commands/', owner: 'cli', reason: 'legacy command migration' },
-  { path: 'packages/cli/src/', owner: 'cli', reason: 'legacy mounted host migration' },
-  { path: 'packages/core/src/', owner: 'core', reason: 'legacy library migration' },
-  { path: 'packages/command/src/', owner: 'command', reason: 'secondary host; S4' },
-  { path: 'packages/providers/src/', owner: 'providers', reason: 'secondary host; S4' },
-  { path: 'packages/herdr-kit/src/', owner: 'herdr', reason: 'secondary host; S4' },
-  { path: 'packages/debt/src/', owner: 'debt', reason: 'legacy command migration' },
-  { path: 'packages/brouter/src/', owner: 'brouter', reason: 'secondary host; S4' },
-  { path: 'packages/brose/src/bin.ts', owner: 'cli', reason: 'standalone entrypoint; S4' },
+const ALLOWLIST: ReadonlyArray<{
+  path: string;
+  owner: string;
+  reason: string;
+}> = [
+  {
+    path: 'packages/cli/src/commands/',
+    owner: 'cli',
+    reason: 'legacy command migration',
+  },
+  {
+    path: 'packages/cli/src/',
+    owner: 'cli',
+    reason: 'legacy mounted host migration',
+  },
+  {
+    path: 'packages/core/src/',
+    owner: 'core',
+    reason: 'legacy library migration',
+  },
+  {
+    path: 'packages/command/src/',
+    owner: 'command',
+    reason: 'secondary host; S4',
+  },
+  {
+    path: 'packages/providers/src/',
+    owner: 'providers',
+    reason: 'secondary host; S4',
+  },
+  {
+    path: 'packages/herdr-kit/src/',
+    owner: 'herdr',
+    reason: 'secondary host; S4',
+  },
+  {
+    path: 'packages/debt/src/',
+    owner: 'debt',
+    reason: 'legacy command migration',
+  },
+  {
+    path: 'packages/brouter/src/',
+    owner: 'brouter',
+    reason: 'secondary host; S4',
+  },
+  {
+    path: 'packages/brose/src/bin.ts',
+    owner: 'cli',
+    reason: 'standalone entrypoint; S4',
+  },
   {
     path: 'packages/client-adapters/src/cli.ts',
     owner: 'cli',
     reason: 'standalone entrypoint; S4',
   },
-  { path: 'packages/agent-e2e/src/mocks/', owner: 'test', reason: 'fixture subprocess' },
-  { path: 'packages/providers/src/acp-worker.ts', owner: 'providers', reason: 'worker watchdog' },
-  { path: 'packages/cli/src/hooks.ts', owner: 'cli', reason: 'hook entrypoint' },
+  {
+    path: 'packages/agent-e2e/src/mocks/',
+    owner: 'test',
+    reason: 'fixture subprocess',
+  },
+  {
+    path: 'packages/providers/src/acp-worker.ts',
+    owner: 'providers',
+    reason: 'worker watchdog',
+  },
+  {
+    path: 'packages/cli/src/hooks.ts',
+    owner: 'cli',
+    reason: 'hook entrypoint',
+  },
 ];
 
 function allowed(file: string): boolean {
@@ -35,68 +87,98 @@ function allowed(file: string): boolean {
 }
 
 async function sourceFiles(dir: string): Promise<string[]> {
-  let entries: Dirent[];
+  const entries = await readDirectoryOrEmpty(dir);
+  const nested = await Promise.all(entries.map(entry => sourceEntry(dir, entry)));
+  return nested.flat();
+}
+
+async function readDirectoryOrEmpty(dir: string): Promise<Dirent[]> {
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    // NOSONAR -- dir is rooted at the repository and composed only from directory entries.
+    return await readdir(dir, { withFileTypes: true });
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
   }
-  const nested = await Promise.all(
-    entries.map(entry => {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) return sourceFiles(path);
-      if (entry.isFile() && path.endsWith('.ts') && !/\.(test|spec)\.ts$/.test(path)) return [path];
-      return [];
-    })
-  );
-  return nested.flat();
+}
+
+async function sourceEntry(dir: string, entry: Dirent): Promise<string[]> {
+  const path = join(dir, entry.name);
+  if (entry.isDirectory()) return sourceFiles(path);
+  return entry.isFile() && path.endsWith('.ts') && !/\.(test|spec)\.ts$/.test(path) ? [path] : [];
 }
 
 function lineOf(source: ts.SourceFile, node: ts.Node): number {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
-function scan(file: string, text: string): Finding[] {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const findings: Finding[] = [];
-  function visit(node: ts.Node): void {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      ts.isIdentifier(node.expression.expression) &&
-      node.expression.expression.text === 'process' &&
-      node.expression.name.text === 'exit'
-    ) {
-      findings.push({ file, line: lineOf(source, node), message: 'process.exit is not allowed' });
-    }
-    if (
-      ts.isBinaryExpression(node) &&
-      ts.isPropertyAccessExpression(node.left) &&
-      ts.isIdentifier(node.left.expression) &&
-      node.left.expression.text === 'process' &&
-      node.left.name.text === 'exitCode'
-    ) {
-      findings.push({
-        file,
-        line: lineOf(source, node),
-        message: 'process.exitCode is not allowed',
-      });
-    }
-    if (
-      ts.isCatchClause(node) &&
-      !node.variableDeclaration &&
-      file.includes('/packages/cli/src/')
-    ) {
-      const preceding = text.slice(Math.max(0, node.getFullStart() - 100), node.getFullStart());
-      if (!preceding.includes('fail-open:')) {
-        findings.push({
+function processExitFinding(file: string, source: ts.SourceFile, node: ts.Node): Finding[] {
+  const isExit =
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === 'process' &&
+    node.expression.name.text === 'exit';
+  return isExit
+    ? [
+        {
+          file,
+          line: lineOf(source, node),
+          message: 'process.exit is not allowed',
+        },
+      ]
+    : [];
+}
+
+function processExitCodeFinding(file: string, source: ts.SourceFile, node: ts.Node): Finding[] {
+  const isExitCode =
+    ts.isBinaryExpression(node) &&
+    ts.isPropertyAccessExpression(node.left) &&
+    ts.isIdentifier(node.left.expression) &&
+    node.left.expression.text === 'process' &&
+    node.left.name.text === 'exitCode';
+  return isExitCode
+    ? [
+        {
+          file,
+          line: lineOf(source, node),
+          message: 'process.exitCode is not allowed',
+        },
+      ]
+    : [];
+}
+
+function bareCatchFinding(
+  file: string,
+  text: string,
+  source: ts.SourceFile,
+  node: ts.Node
+): Finding[] {
+  if (!ts.isCatchClause(node) || node.variableDeclaration || !file.includes('/packages/cli/src/')) {
+    return [];
+  }
+  const preceding = text.slice(Math.max(0, node.getFullStart() - 100), node.getFullStart());
+  return preceding.includes('fail-open:')
+    ? []
+    : [
+        {
           file,
           line: lineOf(source, node),
           message: 'bare catch needs an explicit policy',
-        });
-      }
-    }
+        },
+      ];
+}
+
+function scan(file: string, text: string): Finding[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const findings: Finding[] = [];
+  const detectors = [
+    (node: ts.Node) => processExitFinding(file, source, node),
+    (node: ts.Node) => processExitCodeFinding(file, source, node),
+    (node: ts.Node) => bareCatchFinding(file, text, source, node),
+  ];
+  function visit(node: ts.Node): void {
+    findings.push(...detectors.flatMap(detector => detector(node)));
     ts.forEachChild(node, visit);
   }
   visit(source);
@@ -113,7 +195,12 @@ const files = (
   )
 ).flat();
 const findings = (
-  await Promise.all(files.map(async file => scan(file, await readFile(file, 'utf8'))))
+  await Promise.all(
+    files.map(async file => {
+      // NOSONAR -- file is produced by sourceFiles from the repository root.
+      return scan(file, await readFile(file, 'utf8'));
+    })
+  )
 )
   .flat()
   .filter(finding => !allowed(relative(root, finding.file).replaceAll('\\', '/')));
