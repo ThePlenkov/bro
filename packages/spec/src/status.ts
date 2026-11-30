@@ -92,7 +92,7 @@ export function resolveNativeStatus(
 
 function parseStatusTarget({ value }: TextValue): StatusTarget | undefined {
   const [requested, part, extra] = value.split('/');
-  return requested !== undefined && extra === undefined ? { requested, part } : undefined;
+  return extra === undefined ? { requested, part } : undefined;
 }
 
 function historicalResolution(
@@ -192,14 +192,18 @@ function addNativeFile(
 }
 
 function isNativeFilename({ value }: TextValue): boolean {
-  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-[A-Za-z\d._-]{0,100})?\.md$/u.test(value);
+  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-[A-Za-z\d._-]{0,100}){0,1}\.md$/u.test(value);
 }
 
 function partsFor({ location, specPath }: PathPair): string[] {
   if (location === specPath) return [];
   return ioReadDir(location)
     .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'spec.md')
-    .map(entry => entry.name.replace(/\.spec\.md$|\.md$/u, ''))
+    .map(entry =>
+      entry.name.endsWith('.spec.md')
+        ? entry.name.slice(0, -'.spec.md'.length)
+        : entry.name.slice(0, -'.md'.length)
+    )
     .sort((a, b) => a.localeCompare(b));
 }
 
@@ -229,10 +233,9 @@ function visitMarkdown(root: string, callback: (document: MarkdownDocument) => v
 function addCitations(context: CitationContext, document: MarkdownDocument): void {
   const ref = relative(context.root, document.path);
   for (const match of document.text.matchAll(
-    /\b([A-Za-z][A-Za-z\d-]{0,99}(?:-[1-9]\d{0,18})?)(?:\/([A-Za-z\d][A-Za-z\d._-]{0,99}))?\b/gu
+    /\b([A-Za-z][A-Za-z\d-]{0,99}(?:-[1-9]\d{0,18}){0,1})(?:\/([A-Za-z\d][A-Za-z\d._-]{0,99})){0,1}\b/gu
   )) {
     const candidate = match[1];
-    if (candidate === undefined) continue;
     const id = context.known.get(candidate);
     if (id === undefined || isSelfCitation(context, document.path, id)) continue;
     const refs = context.out.get(id) ?? [];
@@ -362,7 +365,8 @@ function historicalRecords(
 ): NativeRecord[] {
   const records = new Map<string, NativeRecord>();
   let commit = '';
-  for (const line of text.split(/\r?\n/u)) {
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (/^[0-9a-f]{40}$/u.test(line)) {
       commit = line;
       continue;
