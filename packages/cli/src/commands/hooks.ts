@@ -3194,22 +3194,18 @@ interface ExternalConnectorRun {
   };
 }
 
-async function runExternalConnector({
-  event,
-  payload,
-  root,
-  connector,
-}: ExternalConnectorRun): Promise<void> {
+function validateExternalConnectorTimeout(connector: ExternalConnectorRun['connector']): void {
   if (!Number.isInteger(connector.timeoutMs) || connector.timeoutMs <= 0) {
     throw new Error(`invalid timeoutMs for hook connector: ${connector.command}`);
   }
-  const startedAt = Date.now();
-  const result = await runExternalCommand({
-    command: connector.command,
-    input: `${JSON.stringify(payload)}\n`,
-    timeoutMs: connector.timeoutMs,
-    cwd: root,
-  });
+}
+
+function reportExternalConnectorRun(
+  event: string,
+  connector: ExternalConnectorRun['connector'],
+  startedAt: number,
+  result: ExternalRun
+): void {
   const failed = result.timedOut || result.code !== 0;
   probeReporter(
     event,
@@ -3222,13 +3218,41 @@ async function runExternalConnector({
       ...(failed && !result.timedOut ? { failed: true as const } : {}),
     },
   ]);
-  if (failed) {
-    if (connector.failOpen) {
-      return;
-    }
-    throw new Error(
-      `${result.timedOut ? 'timed out' : 'failed'} hook connector: ${connector.command}`
-    );
+}
+
+function shouldSkipExternalConnectorOutput(
+  result: ExternalRun,
+  connector: ExternalConnectorRun['connector']
+): boolean {
+  const failed = result.timedOut || result.code !== 0;
+  if (!failed) {
+    return false;
+  }
+  if (connector.failOpen) {
+    return true;
+  }
+  throw new Error(
+    `${result.timedOut ? 'timed out' : 'failed'} hook connector: ${connector.command}`
+  );
+}
+
+async function runExternalConnector({
+  event,
+  payload,
+  root,
+  connector,
+}: ExternalConnectorRun): Promise<void> {
+  validateExternalConnectorTimeout(connector);
+  const startedAt = Date.now();
+  const result = await runExternalCommand({
+    command: connector.command,
+    input: `${JSON.stringify(payload)}\n`,
+    timeoutMs: connector.timeoutMs,
+    cwd: root,
+  });
+  reportExternalConnectorRun(event, connector, startedAt, result);
+  if (shouldSkipExternalConnectorOutput(result, connector)) {
+    return;
   }
   emitExternalConnectorOutput(result.stdout);
 }
