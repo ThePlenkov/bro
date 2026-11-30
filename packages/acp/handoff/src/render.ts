@@ -86,7 +86,9 @@ function filesSection(pkg: SeedPackage): string[] {
 /** Backticks escape — a command like `` echo `date` `` must not break
  *  the inline-code span it renders inside. */
 function escapeBackticks(text: string): string {
-  return text.replace(/`/g, '\\`');
+  // backslashes first — escaping order matters: a pre-existing backslash
+  // must not compose with an escaping one into a false sequence (CodeQL)
+  return text.replace(/\\/g, '\\\\').replace(/`/g, '\\`');
 }
 
 function commandsSection(pkg: SeedPackage): string[] {

@@ -141,7 +141,7 @@ function applyToolUpdate(s: State, upd: NonNullable<RowView['update']>): void {
   // opencode-shaped wires carry the real input (the command, the file
   // path) in the UPDATE's rawInput, not the initial call — merge so
   // extraction sees the full picture.
-  if (upd.rawInput) rec.rawInput = { ...upd.rawInput, ...rec.rawInput };
+  if (upd.rawInput) rec.rawInput = { ...rec.rawInput, ...upd.rawInput };
   if (!rec.locations && upd.locations) rec.locations = upd.locations;
 }
 

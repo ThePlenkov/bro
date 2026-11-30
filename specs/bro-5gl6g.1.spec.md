@@ -130,7 +130,13 @@ heuristic and honest about it:
 
 - a `turn` row with `phase:'start'` and no matching end before EOF →
   `interrupted`; detail from the last error-bearing row if any
-- a turn end carrying `error` or a failure `stopReason` → `failed`
+- the FINAL turn end carrying `error` or a failure `stopReason` →
+  `failed`. Halt describes how the session ENDED, not everything that
+  ever went wrong in it: a turn that failed mid-session and was
+  followed by cleanly completed turns means the work recovered — the
+  consumer (the migration brain, bro-5gl6g.2) decides on the END state,
+  and a recovered session is not a migration candidate. (Semantics
+  pinned after review evidence both ways — the spec owns the ruling.)
 - otherwise → `completed`
 - **in-flight tool calls**: `tool_call` rows whose `toolCallId` never
   reaches completed/failed in any later `tool_call_update`. Their

@@ -205,3 +205,53 @@ test('permissions pair ask with answer verdict', () => {
   ]);
   assert.deepEqual(pkg.digest.permissions, [{ title: 'Run ls', verdict: 'allow_once' }]);
 });
+
+test('update rawInput wins key collisions — it carries the fuller input', () => {
+  const rows = [
+    promptRow('t'),
+    toolCall('c1', { name: 'shell', kind: 'execute', rawInput: { command: 'WRONG', cwd: '/w' } }),
+    {
+      ts: '2026-01-01T10:03:00Z',
+      kind: 'update',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'c1',
+        status: 'completed',
+        rawInput: { command: 'RIGHT' },
+      },
+    },
+  ];
+  const pkg = transcode(rows);
+  assert.deepEqual(pkg.digest.commands, [{ command: 'RIGHT', outcome: 'ok' }]);
+});
+
+test('halt: a recovered session ends clean — failed turn followed by clean turn is not failed', () => {
+  const pkg = transcode([
+    promptRow('t'),
+    turnRow('start'),
+    turnRow('end', { error: 'transient' }),
+    turnRow('start'),
+    turnRow('end'),
+  ]);
+  assert.equal(pkg.halt.state, 'completed');
+});
+
+test('render escaping: backslashes escape before backticks', async () => {
+  const { renderSeed } = await import('../src/render.ts');
+  const pkg = transcode([
+    promptRow('t'),
+    toolCall('c1', {
+      name: 'shell',
+      kind: 'execute',
+      rawInput: { command: 'echo `date` \\path\\x' },
+    }),
+    toolUpdate('c1', 'completed'),
+  ]);
+  const md = renderSeed(pkg);
+  // the command renders inside one intact inline-code span: backslashes
+  // doubled first, backticks escaped — no break-out of the span
+  assert.ok(
+    md.includes('echo \\`date\\` \\\\path\\\\x'),
+    `got: ${md.slice(md.indexOf('echo'), md.indexOf('echo') + 60)}`
+  );
+});
