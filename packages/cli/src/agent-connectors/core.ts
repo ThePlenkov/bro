@@ -4098,6 +4098,9 @@ export function ensureExitCause(
 function deferLessonCapture(dir: string, molStep: string): void {
   const capture = (): void => {
     if (agentRegistryLockDepth() > 0) {
+      // A microtask would run again before the synchronous registry critical
+      // section can return and release its lock, starving the release forever.
+      // Yield to the event loop so the lock's finally block runs first.
       setImmediate(capture);
       return;
     }
