@@ -167,12 +167,14 @@ function referenceFindings(
   return [
     ...(['parent', 'superseded-by'] as const).flatMap(field => {
       const value = item.spec[field];
-      if (value === undefined || (live.has(value) && !removed.has(value))) return [];
-      const removedReference = removed.has(value);
+      if (value === undefined) return [];
+      if (live.has(value) && !removed.has(value)) return [];
+      const code = removed.has(value) ? 'removed-reference' : 'dangling-reference';
+      const kind = removed.has(value) ? 'removed' : 'unknown';
       return [
         {
-          code: removedReference ? 'removed-reference' : 'dangling-reference',
-          message: `${field} references ${removedReference ? 'removed' : 'unknown'} ${value}`,
+          code,
+          message: `${field} references ${kind} ${value}`,
           path: item.path,
           field,
         },
