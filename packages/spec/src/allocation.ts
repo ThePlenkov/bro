@@ -29,19 +29,21 @@ function valuesIn(context: ValueContext): void {
 export function allocateKey(root: string, config: NativeSpecConfig = {}): string {
   const namespace = allocationNamespace(config);
   validateNamespace(namespace);
-  const reservations = prepareReservations(root, namespace);
+  const reservations = prepareReservations({ root, namespace });
   const next = nextAllocationValue(collectAllocationValues({ root, reservations, namespace }));
-  return reserveNextKey(reservations, namespace, next);
+  return reserveNextKey({ reservations, namespace }, next);
 }
 
 function allocationNamespace(config: NativeSpecConfig): string {
   return config.key ?? config.keyNamespace ?? 'BRO';
 }
 
-function reserveNextKey(reservations: string, namespace: string, start: bigint): string {
+type ReservationContext = { reservations: string; namespace: string };
+
+function reserveNextKey(context: ReservationContext, start: bigint): string {
   let next = start;
-  while (!reserveCandidate(reservations, next)) next += 1n;
-  return `${namespace}-${next}`;
+  while (!reserveCandidate(context.reservations, next)) next += 1n;
+  return `${context.namespace}-${next}`;
 }
 
 function reserveCandidate(reservations: string, value: bigint): boolean {
@@ -61,10 +63,10 @@ function isAlreadyReserved(error: unknown): boolean {
   return error.code === 'EEXIST';
 }
 
-function prepareReservations(root: string, namespace: string): string {
-  const reservationRoot = join(root, '.sverka-key-reservations');
+function prepareReservations(input: { root: string; namespace: string }): string {
+  const reservationRoot = join(input.root, '.sverka-key-reservations');
   ioMkdir(reservationRoot, true);
-  const reservations = join(reservationRoot, namespace);
+  const reservations = join(reservationRoot, input.namespace);
   ioMkdir(reservations, true);
   return reservations;
 }
@@ -80,12 +82,16 @@ function collectAllocationValues(input: AllocationInput): Set<bigint> {
       values.add(BigInt(entry.name));
     });
   scanMarkdownTree({ root, namespace, values });
-  valuesFromGitHistory(root, namespace, values);
+  valuesFromGitHistory({ root, namespace, values });
   return values;
 }
 
-function valuesFromGitHistory(root: string, namespace: string, values: Set<bigint>): void {
-  valuesIn({ values, text: gitText(root), namespace });
+function valuesFromGitHistory(input: {
+  root: string;
+  namespace: string;
+  values: Set<bigint>;
+}): void {
+  valuesIn({ values: input.values, text: gitText(input.root), namespace: input.namespace });
 }
 
 function scanMarkdownTree(input: { root: string; namespace: string; values: Set<bigint> }): void {
@@ -101,15 +107,17 @@ function visitDirectory(context: ScanContext): void {
   const dir = dirs.pop();
   if (dir === undefined || !ioExists(dir)) return;
   ioReadDir(dir).forEach(entry => {
-    visitEntry(dir, entry, context);
+    visitEntry({ ...context, dir, entry });
   });
 }
 
-function visitEntry(
-  dir: string,
-  entry: ReturnType<typeof ioReadDir>[number],
-  context: ScanContext
-): void {
+type EntryContext = ScanContext & {
+  dir: string;
+  entry: ReturnType<typeof ioReadDir>[number];
+};
+
+function visitEntry(context: EntryContext): void {
+  const { dir, entry } = context;
   const { dirs, namespace, values } = context;
   const path = join(dir, entry.name);
   if (isSearchDirectory(entry)) dirs.push(path);
