@@ -504,6 +504,7 @@ function usage(exitCode: ExitCode = 2): never {
   Commands:
   status [KEY-N] show lifecycle, conformance, readiness and citations;
                 --json emits one stable object
+  show KEY-N    show one product status (alias of status KEY-N)
   list          list product specs; --json emits stable objects
   check [id…]   spec coverage for in_progress beads (or the given ids);
                 --all also scans open beads. Exit 1 when any MISSING.
@@ -577,13 +578,14 @@ function cmdSpecStatus(dir: string, id: string | undefined, json: boolean): void
   }
   const rows = row === undefined ? (store.list?.() ?? []) : [row];
   if (json) {
-    console.log(JSON.stringify(rows.length === 1 ? rows[0] : rows));
+    console.log(JSON.stringify(id === undefined ? rows : rows[0]));
     return;
   }
   for (const value of rows) {
     console.log(
       `${value.id}\tlifecycle=${value.lifecycle}\tconformance=${value.conformance.assessment}` +
-        `\treadiness=${value.readiness.state}\treachability=${value.reachability.state}`
+        `\treadiness=${value.readiness.state}\treachability=${value.reachability.state}` +
+        `\tcitations=${value.reachability.citations.join(',') || '-'}`
     );
   }
 }
@@ -595,19 +597,14 @@ function cmdSpecList(dir: string, rest: string[]): void {
     process.exit(1);
   }
   const filter = {
-    lifecycle: flag(rest, '--lifecycle') as
-      | 'draft'
-      | 'active'
-      | 'deprecated'
-      | 'removed'
-      | undefined,
-    conformance: flag(rest, '--conformance') as
-      | 'conformant'
-      | 'spec-ahead'
-      | 'code-ahead'
-      | 'unknown'
-      | undefined,
-    readiness: flag(rest, '--readiness') as 'ready' | 'blocked' | 'unknown' | undefined,
+    lifecycle: enumFlag(rest, '--lifecycle', ['draft', 'active', 'deprecated', 'removed']),
+    conformance: enumFlag(rest, '--conformance', [
+      'conformant',
+      'spec-ahead',
+      'code-ahead',
+      'unknown',
+    ]),
+    readiness: enumFlag(rest, '--readiness', ['ready', 'blocked', 'unknown']),
     cited: rest.includes('--cited') ? true : rest.includes('--uncited') ? false : undefined,
   };
   const rows = store
@@ -621,9 +618,23 @@ function cmdSpecList(dir: string, rest: string[]): void {
   rows.forEach(row =>
     console.log(
       `${row.id}\t${row.lifecycle}\t${row.conformance.assessment}\t` +
-        `${row.readiness.state}\t${row.reachability.state}`
+        `${row.readiness.state}\t${row.reachability.state}\t${row.reachability.citations.join(',') || '-'}`
     )
   );
+}
+
+function enumFlag<T extends string>(
+  args: string[],
+  name: string,
+  values: readonly T[]
+): T | undefined {
+  const value = flag(args, name);
+  if (value === undefined) return undefined;
+  if (!values.includes(value as T)) {
+    console.error(`error: invalid ${name} value "${value}"`);
+    process.exit(2);
+  }
+  return value as T;
 }
 
 function cmdCheck(dir: string, ids: string[], all: boolean): void {
@@ -929,6 +940,7 @@ const KNOWN_FLAGS: Record<string, Set<string>> = {
   tree: new Set(),
   init: new Set(['--tool']),
   status: new Set(['--json']),
+  show: new Set(['--json']),
   list: new Set(['--json', '--lifecycle', '--conformance', '--readiness', '--cited', '--uncited']),
 };
 
@@ -978,6 +990,12 @@ export function runSpecCommand(argv: string[]): void {
   if (sub === 'status') {
     const ids = positionals(rest, VALUE_FLAGS);
     if (ids.length > 1) usage();
+    cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+    return;
+  }
+  if (sub === 'show') {
+    const ids = positionals(rest, VALUE_FLAGS);
+    if (ids.length !== 1) usage();
     cmdSpecStatus(dir, ids[0], rest.includes('--json'));
     return;
   }

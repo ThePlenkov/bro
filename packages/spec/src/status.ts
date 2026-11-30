@@ -20,15 +20,23 @@ type NativeRecord = {
 /** Read the native product index. The filename is deliberately not used as
  * identity: a slug rename leaves the frontmatter id authoritative. */
 export function nativeStatuses(root: string, options: NativeStatusOptions = {}): SpecStatus[] {
-  const records = scan(resolve(root), options.config ?? {});
+  const repoRoot = resolve(root);
+  const records = scan(repoRoot, options.config ?? {});
   const aliases = new Map<string, string>();
   registerAliases(records, aliases);
+  const removed = removedIds(repoRoot, records);
+  const historicalAliases = new Map<string, string>();
+  registerAliases(removed, historicalAliases);
+  historicalAliases.forEach((id, alias) => {
+    if (!aliases.has(alias)) aliases.set(alias, id);
+  });
   const citations = citationIndex(
-    resolve(root),
+    options.config?.root ? resolve(options.config.root) : repoRoot,
     aliases,
-    records.map(record => record.spec.id)
+    [...records, ...removed].map(record => record.spec.id),
+    records,
+    repoRoot
   );
-  const removed = removedIds(resolve(root), records);
   const all = [...records, ...removed];
   return all
     .map(record => makeStatus(record, options, citations))
@@ -40,15 +48,22 @@ export function resolveNativeStatus(
   idOrAlias: string,
   options: NativeStatusOptions = {}
 ): SpecResolution | undefined {
-  const records = scan(resolve(root), options.config ?? {});
+  const repoRoot = resolve(root);
+  const records = scan(repoRoot, options.config ?? {});
   const aliases = new Map<string, string>();
   registerAliases(records, aliases);
-  const [requested, part] = idOrAlias.split('/', 2);
+  const removed = removedIds(repoRoot, records);
+  registerHistoricalAliases(removed, aliases);
+  const components = idOrAlias.split('/');
+  if (components.length > 2) return undefined;
+  const [requested, part] = components;
   const id = aliases.get(requested) ?? requested;
   const record = records.find(item => item.spec.id === id);
   if (record === undefined) {
-    const historical = removedIds(resolve(root), records).find(item => item.spec.id === id);
-    return historical === undefined ? undefined : { id, live: false };
+    const historical = removed.find(item => item.spec.id === id);
+    return historical === undefined || (part !== undefined && !historical.parts.includes(part))
+      ? undefined
+      : { id, live: false };
   }
   if (part !== undefined && !record.parts.includes(part)) {
     return undefined;
@@ -62,6 +77,9 @@ function registerAliases(records: readonly NativeRecord[], aliases: Map<string, 
       const owner = aliases.get(alias);
       if (owner !== undefined && owner !== record.spec.id) {
         throw new Error(`native spec: ambiguous alias ${alias}: ${owner}, ${record.spec.id}`);
+      }
+      if (alias === record.spec.id) {
+        throw new Error(`native spec: alias shadows canonical id ${alias}`);
       }
       aliases.set(alias, record.spec.id);
     }
@@ -80,20 +98,28 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
         const index = join(path, 'spec.md');
         if (ioExists(index)) add(index, path);
         visit(path);
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        if (/^[A-Z][A-Z0-9]{0,99}-[1-9][0-9]{0,18}-.+\.md$/.test(entry.name)) add(path, path);
-      }
+      } else if (entry.isFile() && isNativeFilename(entry.name)) add(path, path);
     }
   };
   const add = (path: string, location: string): void => {
     if (seen.has(path)) return;
-    const spec = parseNativeSpec(ioRead(path), config);
-    if (seen.has(spec.id)) throw new Error(`native spec: duplicate product id ${spec.id}`);
+    const content = ioRead(path);
+    // Legacy markdown files can share a configured tree with native specs.
+    // They are not candidates unless they carry native frontmatter.
+    if (!content.startsWith('---')) return;
+    const spec = parseNativeSpec(content, config);
+    if (records.some(record => record.spec.id === spec.id)) {
+      throw new Error(`native spec: duplicate product id ${spec.id}`);
+    }
     seen.add(path);
     records.push({ spec, path: relative(root, path), parts: partsFor(location, path) });
   };
   visit(root);
   return records;
+}
+
+function isNativeFilename(name: string): boolean {
+  return /^[A-Z][A-Z0-9]{0,99}-[1-9][0-9]{0,18}(?:-.+)?\.md$/u.test(name);
 }
 
 function partsFor(location: string, specPath: string): string[] {
@@ -107,44 +133,73 @@ function partsFor(location: string, specPath: string): string[] {
 function citationIndex(
   root: string,
   aliases: Map<string, string>,
-  ids: string[]
+  ids: string[],
+  records: readonly NativeRecord[],
+  specRoot: string
 ): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const known = new Map(ids.map(id => [id, id]));
   aliases.forEach((id, alias) => known.set(alias, id));
-  const visit = (dir: string): void => {
-    if (!ioExists(dir)) return;
-    for (const entry of ioReadDir(dir)) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) visit(path);
-      else if (entry.isFile() && entry.name.endsWith('.md')) {
-        const text = ioRead(path);
-        for (const match of text.matchAll(
-          /\b([A-Za-z][A-Za-z0-9-]{0,99}-[1-9][0-9]{0,18})(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}))?\b/gu
-        )) {
-          const id = known.get(match[1]!);
-          const ref = relative(root, path);
-          if (id !== undefined && !isSelfCitation(ref, id)) {
-            const refs = out.get(id) ?? [];
-            if (!refs.includes(ref)) refs.push(ref);
-            out.set(id, refs);
-          }
-        }
-      }
-    }
-  };
-  visit(root);
+  visitMarkdown(root, (path, text) =>
+    addCitations(out, known, root, path, text, records, specRoot)
+  );
   return out;
 }
 
-function isSelfCitation(path: string, id: string): boolean {
-  const name = path.split('/').pop() ?? path;
+function visitMarkdown(root: string, callback: (path: string, text: string) => void): void {
+  if (!ioExists(root)) return;
+  for (const entry of ioReadDir(root)) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) visitMarkdown(path, callback);
+    else if (entry.isFile() && entry.name.endsWith('.md')) callback(path, ioRead(path));
+  }
+}
+
+function addCitations(
+  out: Map<string, string[]>,
+  known: Map<string, string>,
+  root: string,
+  path: string,
+  text: string,
+  records: readonly NativeRecord[],
+  specRoot: string
+): void {
+  const ref = relative(root, path);
+  for (const match of text.matchAll(
+    /\b([A-Za-z][A-Za-z0-9-]{0,99}(?:-[1-9][0-9]{0,18})?|[A-Za-z][A-Za-z0-9-]{0,99})(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}))?\b/gu
+  )) {
+    const id = known.get(match[1]!);
+    if (id === undefined || isSelfCitation(path, id, records, specRoot)) continue;
+    const refs = out.get(id) ?? [];
+    if (!refs.includes(ref)) refs.push(ref);
+    out.set(id, refs);
+  }
+}
+
+function isSelfCitation(
+  path: string,
+  id: string,
+  records: readonly NativeRecord[],
+  specRoot: string
+): boolean {
+  const record = records.find(item => item.spec.id === id);
+  if (record === undefined) return false;
+  if (record.path === '') return false;
+  const specPath = resolve(join(specRoot, record.path));
   return (
-    name.startsWith(`${id}-`) ||
-    name === `${id}.md` ||
-    path.split('/').some(segment => segment === id || segment.startsWith(`${id}-`))
+    resolve(path) === specPath ||
+    resolve(path).startsWith(`${resolve(dirname(specPath))}${pathSep()}`)
   );
+}
+
+function dirname(path: string): string {
+  const index = path.lastIndexOf('/');
+  return index < 0 ? '.' : path.slice(0, index);
+}
+
+function pathSep(): string {
+  return process.platform === 'win32' ? '\\' : '/';
 }
 
 function makeStatus(
@@ -201,12 +256,25 @@ function readinessOf(
       reason: `linked beads unavailable: ${missing.join(', ')}`,
     };
   }
-  const open = beads.filter(
-    bead => bead.status !== undefined && !['closed', 'done', 'completed'].includes(bead.status)
-  );
+  const open = beads.filter(bead => bead.status === undefined || !isClosed(bead.status));
   return open.length === 0
     ? { state: 'ready', beads: [...beads] }
     : { state: 'blocked', beads: [...beads], reason: 'linked change bead is still open' };
+}
+
+function isClosed(status: string): boolean {
+  return ['closed', 'done', 'completed'].includes(status);
+}
+
+function registerHistoricalAliases(
+  records: readonly NativeRecord[],
+  aliases: Map<string, string>
+): void {
+  for (const record of records) {
+    for (const alias of record.spec.aliases) {
+      if (!aliases.has(alias)) aliases.set(alias, record.spec.id);
+    }
+  }
 }
 
 function removedIds(root: string, current: readonly NativeRecord[]): NativeRecord[] {
@@ -214,29 +282,43 @@ function removedIds(root: string, current: readonly NativeRecord[]): NativeRecor
   try {
     text = execFileSync(
       process.platform === 'win32' ? 'git.exe' : '/usr/bin/git',
-      ['-C', root, 'log', '--all', '--format=', '--name-only'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      ['-C', root, 'log', '--all', '--diff-filter=D', '--format=%H', '--name-only'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500, maxBuffer: 2_000_000 }
     );
-  } catch {
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
     return [];
   }
   const currentIds = new Set(current.map(record => record.spec.id));
-  const ids = new Set<string>();
+  const records = new Map<string, NativeRecord>();
+  let commit = '';
   for (const line of text.split(/\r?\n/u)) {
-    const match = line.match(/(?:^|\/)([A-Z][A-Z0-9]{0,99}-[1-9][0-9]{0,18})-/u);
-    if (match !== null && !currentIds.has(match[1]!)) ids.add(match[1]!);
+    if (/^[0-9a-f]{40}$/u.test(line)) {
+      commit = line;
+      continue;
+    }
+    if (commit === '' || !line.endsWith('.md')) continue;
+    const content = historicalFile(root, commit, line);
+    if (content === undefined) continue;
+    try {
+      const spec = parseNativeSpec(content);
+      if (!currentIds.has(spec.id)) records.set(spec.id, { spec, path: '', parts: [] });
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+    }
   }
-  return [...ids].map(id => ({
-    spec: {
-      id,
-      title: '',
-      status: 'removed',
-      area: '',
-      owns: [],
-      beads: [],
-      aliases: [],
-    },
-    path: '',
-    parts: [],
-  }));
+  return [...records.values()];
+}
+
+function historicalFile(root: string, commit: string, path: string): string | undefined {
+  try {
+    return execFileSync(
+      process.platform === 'win32' ? 'git.exe' : '/usr/bin/git',
+      ['-C', root, 'show', `${commit}^:${path}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 500, maxBuffer: 100_000 }
+    );
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return undefined;
+  }
 }

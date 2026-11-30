@@ -18,7 +18,14 @@
  */
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { loadConfig, type Connector, type SpecNode, type SpecStore } from '@broject/core';
+import {
+  facade,
+  loadConfig,
+  type Connector,
+  type SpecNode,
+  type SpecStore,
+  type TaskStore,
+} from '@broject/core';
 import {
   findSpec,
   hasSpecDoc,
@@ -37,6 +44,25 @@ import {
 function scaffoldBody(id: string, title: string, parent?: string): string {
   const fm = parent ? `---\nparent: ${parent}\n---\n\n` : '';
   return `${fm}# ${id} — ${title || 'spec'}\n\n## Problem\n\n## Design\n\n## Plan\n\n- [ ] …\n`;
+}
+
+function readStatusBeads(store: TaskStore): {
+  rows?: Array<{ id: string; status?: string; title?: string }>;
+  backend?: string;
+} {
+  try {
+    return {
+      rows: store.list({ all: true, limit: 0 }).map(bead => ({
+        id: bead.id,
+        status: bead.status,
+        title: bead.title,
+      })),
+      backend: 'tasks',
+    };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return {};
+  }
 }
 
 // --- native: <sdd.dir>/<bead-id>.md -------------------------------------------
@@ -112,7 +138,14 @@ export const nativeSpecConnector: Connector = {
       },
       resolve: id => resolveNativeStatus(specDirAbs(root, loadConfig(root).sdd.dir) ?? root, id),
       list: filter => {
-        const rows = nativeStatuses(specDirAbs(root, loadConfig(root).sdd.dir) ?? root);
+        const nativeRoot = specDirAbs(root, loadConfig(root).sdd.dir) ?? root;
+        const taskStore = facade('tasks', { dir: root }, { prefer: loadConfig(root).connectors });
+        const beads = readStatusBeads(taskStore);
+        const rows = nativeStatuses(nativeRoot, {
+          config: { root },
+          beads: beads.rows,
+          beadBackend: beads.backend,
+        });
         return rows.filter(
           row =>
             (filter?.lifecycle === undefined || row.lifecycle === filter.lifecycle) &&
