@@ -166,12 +166,29 @@ function visitEntry(
   if (entry.name === '.git' || entry.name === 'node_modules') return;
   const path = join(dir, entry.name);
   if (entry.isDirectory()) {
-    const index = join(path, 'spec.md');
-    if (ioExists(index)) add(index, path);
-    visit(path);
+    visitDirectory(path, add, visit);
     return;
   }
-  if (entry.isFile() && isNativeFilename({ value: entry.name })) add(path, path);
+  if (!entry.isFile()) return;
+  addNativeFile(path, entry.name, add);
+}
+
+function visitDirectory(
+  path: string,
+  add: (path: string, location: string) => void,
+  visit: (dir: string) => void
+): void {
+  const index = join(path, 'spec.md');
+  if (ioExists(index)) add(index, path);
+  visit(path);
+}
+
+function addNativeFile(
+  path: string,
+  name: string,
+  add: (path: string, location: string) => void
+): void {
+  if (isNativeFilename({ value: name })) add(path, path);
 }
 
 function isNativeFilename({ value }: TextValue): boolean {
