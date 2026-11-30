@@ -102,10 +102,14 @@ async function cmdStatus(argv: string[]): Promise<void> {
     }
     return;
   }
+  printStatus(state, gate, stale);
+  // Human status is a contract document too: emit the complete gate and
+  // veto detail before the dispatcher reports the blocked exit. The typed
+  // error only replaces the old process.exitCode assignment; it must not
+  // move the failure before the observable status output.
   if (!gate.ok) {
     throw new CommandError('command failed', { kind: 'runtime' });
   }
-  printStatus(state, gate, stale);
 }
 
 async function cmdThreads(argv: string[]): Promise<void> {
