@@ -16,5 +16,8 @@ function presentCommandError(err: CommandError): void {
 export function dispatchFatal(err: unknown): void {
   const normalized = normalizeCommandError(err);
   presentCommandError(normalized);
-  process.exit(normalized.code);
+  // Command handlers may have emitted a report with console.log before
+  // throwing. Drain stdout before the hard exit, otherwise process.exit can
+  // truncate a piped --json report.
+  process.stdout.write('', () => process.exit(normalized.code));
 }
