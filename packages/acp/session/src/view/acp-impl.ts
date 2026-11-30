@@ -798,6 +798,35 @@ export class AcpImpl implements PaneImpl {
     this.ctx = { ...this.ctx, ...ctx };
   }
 
+  /** The session's self-reported accounting for the header bar —
+   *  model off the config/legacy state, context fill and cumulative
+   *  cost off the agent's own usage_update. Silent agents simply
+   *  yield undefined fields; the bar prints nothing for them. */
+  sessionMeta(): {
+    model?: string;
+    used?: number;
+    size?: number;
+    costAmount?: number;
+    costCurrency?: string;
+  } {
+    const u = (
+      this.session as {
+        usage?: {
+          used?: number;
+          size?: number;
+          cost?: { amount?: number; currency?: string } | null;
+        } | null;
+      }
+    ).usage;
+    return {
+      ...(this.sessionModel() !== undefined ? { model: this.sessionModel() } : {}),
+      ...(typeof u?.used === 'number' ? { used: u.used } : {}),
+      ...(typeof u?.size === 'number' ? { size: u.size } : {}),
+      ...(typeof u?.cost?.amount === 'number' ? { costAmount: u.cost.amount } : {}),
+      ...(typeof u?.cost?.currency === 'string' ? { costCurrency: u.cost.currency } : {}),
+    };
+  }
+
   feed(row: ArchiveRow): void /* NOSONAR typescript:S3776 */ {
     const position = this.feedPosition++;
     this.launchTs ??= row.ts;
@@ -1012,11 +1041,11 @@ export class AcpImpl implements PaneImpl {
     return project(item, ctx);
   }
 
-  /** The session model id — the legacy model state first, then a
-   *  `model` config option (the vendored UI's own preference). */
+  /** The session model id — the `model` config option first (it is
+   *  the user's effective selection and tracks mid-session switches),
+   *  the legacy model state as the fallback for agents that never
+   *  expose config options. */
   private sessionModel(): string | undefined {
-    const s = this.session as { models?: { currentModelId?: string } | null };
-    if (typeof s.models?.currentModelId === 'string') return s.models.currentModelId;
     const opts = (
       this.session as {
         configOptions?: readonly { id?: string; name?: string; currentValue?: unknown }[];
@@ -1024,7 +1053,9 @@ export class AcpImpl implements PaneImpl {
     ).configOptions;
     const m = opts?.find(o => /model/i.test(String(o.id ?? o.name ?? '')));
     const v = m?.currentValue;
-    return typeof v === 'string' && v !== '' ? v : undefined;
+    if (typeof v === 'string' && v !== '') return v;
+    const s = this.session as { models?: { currentModelId?: string } | null };
+    return typeof s.models?.currentModelId === 'string' ? s.models.currentModelId : undefined;
   }
 
   /** The feed header — `▸ agent · provider · model · cwd · launched`.

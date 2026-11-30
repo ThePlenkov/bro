@@ -431,8 +431,13 @@ Every acp-projected item carries its source `Item` on `vi` (opaque
 to the seam — `Item.vi?: unknown`, `Op` unchanged since `append` /
 partial `tool` ops carry it for free). `app.tsx` branches per row:
 `item.vi !== undefined` renders `AcpSegRow` — the `format.ts`
-one-liner painted segment-by-segment — while legacy items keep the
-`ToolCard` chrome. An expanded tool keeps its vendored line and
+one-liner painted segment-by-segment, **wrapped width-aware when it
+overflows** (`wrapSegs`/`wrapPlain`: greedy word breaks, a space-less
+token hard-breaks, the right-aligned `#N` tail exists only in the
+one-line case) — the one-line `…` clip hid command tails and thought
+gists, so overflow is continuation rows, never hidden text — while
+legacy items keep the `ToolCard` chrome (its head wraps the same
+way). An expanded tool keeps its vendored line and
 opens into an `│`-guttered body over the existing `<markdown>` /
 `<code>` / `<diff>` renderables (Option B verbatim: their layout,
 our payload blocks). `permissionLine` links back to its tool via a
@@ -440,6 +445,18 @@ our payload blocks). `permissionLine` links back to its tool via a
 `toolLine`'s right-aligned tail; the running-tool spinner is the
 existing 10 fps `onAnimationTick` frame. `--dump` prints the same
 `lineText` rows so the headless readout matches the pane.
+
+The pane's chrome bar carries the session's self-reported accounting
+— agent, **model**, **context fill**, **cumulative cost** — sourced
+strictly from the agent's own rows: `sessionMeta()` reads the
+vendored session's `usage_update` state and the `model` config
+option (never an estimate; a silent agent prints nothing). Because
+config rows land once at the archive's start — outside any tail
+window the feed replays — the arm scans the whole archive for meta
+rows (`metaScanRows`: config updates + the last usage row) and feeds
+them AFTER the replay; both are replacement state in the reducer, so
+the newest survives window overlap and the replay's row ordering
+stays undisturbed.
 
 Vendored sources now sit on the tsc graph (through `format.ts` →
 `layout/segments` → `live-glyphs`), so `vendor-env.d.ts` declares

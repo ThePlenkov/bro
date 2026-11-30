@@ -45,6 +45,18 @@ export interface PaneImpl {
   /** Shell context for impl-owned surfaces (agent id, worktree) —
    *  the acp impl renders its feed header from this. */
   setContext?(ctx: { worktree?: string; agent?: string }): void;
+  /** The session's self-reported accounting — model, context fill,
+   *  cost — straight off the agent's own updates (config options,
+   *  usage_update). Undefined fields mean the agent is silent:
+   *  never an estimate, never a guess. Impls without a native
+   *  source leave the whole thing undefined. */
+  sessionMeta?(): {
+    model?: string;
+    used?: number;
+    size?: number;
+    costAmount?: number;
+    costCurrency?: string;
+  };
 }
 
 /** `SessionModel` is the seam's reference impl — zero delegation

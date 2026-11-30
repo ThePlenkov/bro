@@ -31,7 +31,16 @@ export function HeaderBar(props: { meta: PaneMeta }) {
       <Show when={props.meta.agent !== ''}>
         <text fg={theme.muted} content={` · ${props.meta.agent}`} />
       </Show>
+      <Show when={(props.meta.model ?? '') !== ''}>
+        <text fg={theme.muted} content={` · ${props.meta.model}`} />
+      </Show>
       <box flexGrow={1} />
+      <Show when={(props.meta.ctx ?? '') !== ''}>
+        <text fg={theme.muted} attributes={TextAttributes.DIM} content={`ctx ${props.meta.ctx} `} />
+      </Show>
+      <Show when={(props.meta.cost ?? '') !== ''}>
+        <text fg={theme.muted} attributes={TextAttributes.DIM} content={`${props.meta.cost} `} />
+      </Show>
       <text fg={ledColor(props.meta.led)} content="● " />
       <text
         fg={theme.muted}
