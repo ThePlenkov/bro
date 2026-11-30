@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 import { ioExists, ioMkdir, ioRead, ioReadDir, ioRemoveDir, ioWrite } from './io.ts';
 import type { NativeSpecConfig } from './native-schema.ts';
@@ -113,7 +113,7 @@ function visitEntry(
     () =>
       entry.isDirectory() &&
       entry.name !== '.git' &&
-      basename(path) !== 'node_modules' &&
+      entry.name !== 'node_modules' &&
       dirs.push(path),
     () =>
       entry.isFile() &&
