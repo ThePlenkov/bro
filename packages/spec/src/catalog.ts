@@ -120,8 +120,16 @@ function assertNoCycle(
     if (visited.has(cursor)) fail(`${relation} cycle includes ${cursor}`);
     visited.add(cursor);
     const item = items.find(candidate => candidate.id === cursor);
-    cursor = relation === 'parent' ? item?.parent : item?.['superseded-by'];
+    cursor = nextRelation(item, relation);
   }
+}
+
+function nextRelation(
+  item: NativeCatalogItem | undefined,
+  relation: 'parent' | 'superseded-by'
+): string | undefined {
+  if (item === undefined) return undefined;
+  return relation === 'parent' ? item.parent : item['superseded-by'];
 }
 
 function fail(message: string): never {

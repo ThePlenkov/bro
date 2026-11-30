@@ -13,8 +13,9 @@ function gitText(root: string): string {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-  } catch {
-    return '';
+  } catch (error: unknown) {
+    if (error instanceof Error) return '';
+    throw error;
   }
 }
 
@@ -26,22 +27,38 @@ function valuesIn(context: ValueContext): void {
 
 /** Allocate max(current tree and complete git history)+1. */
 export function allocateKey(root: string, config: NativeSpecConfig = {}): string {
-  const namespace = config.key ?? config.keyNamespace ?? 'BRO';
+  const namespace = allocationNamespace(config);
   validateNamespace(namespace);
   const reservations = prepareReservations(root, namespace);
-  let next = nextAllocationValue(collectAllocationValues({ root, reservations, namespace }));
-  let allocated: string | undefined;
-  while (allocated === undefined) {
-    try {
-      // mkdir is the compare-and-swap: concurrent allocators may choose the
-      // same candidate, but only one can reserve that directory.
-      ioMkdir(join(reservations, next.toString()));
-      allocated = `${namespace}-${next}`;
-    } catch {
-      next += 1n;
-    }
+  const next = nextAllocationValue(collectAllocationValues({ root, reservations, namespace }));
+  return reserveNextKey(reservations, namespace, next);
+}
+
+function allocationNamespace(config: NativeSpecConfig): string {
+  return config.key ?? config.keyNamespace ?? 'BRO';
+}
+
+function reserveNextKey(reservations: string, namespace: string, start: bigint): string {
+  let next = start;
+  while (!reserveCandidate(reservations, next)) next += 1n;
+  return `${namespace}-${next}`;
+}
+
+function reserveCandidate(reservations: string, value: bigint): boolean {
+  try {
+    // mkdir is the compare-and-swap: only one concurrent allocator can win.
+    ioMkdir(join(reservations, value.toString()));
+    return true;
+  } catch (error: unknown) {
+    if (isAlreadyReserved(error)) return false;
+    throw error;
   }
-  return allocated;
+}
+
+function isAlreadyReserved(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (!('code' in error)) return false;
+  return error.code === 'EEXIST';
 }
 
 function prepareReservations(root: string, namespace: string): string {
@@ -63,8 +80,12 @@ function collectAllocationValues(input: AllocationInput): Set<bigint> {
       values.add(BigInt(entry.name));
     });
   scanMarkdownTree({ root, namespace, values });
-  valuesIn({ values, text: gitText(root), namespace });
+  valuesFromGitHistory(root, namespace, values);
   return values;
+}
+
+function valuesFromGitHistory(root: string, namespace: string, values: Set<bigint>): void {
+  valuesIn({ values, text: gitText(root), namespace });
 }
 
 function scanMarkdownTree(input: { root: string; namespace: string; values: Set<bigint> }): void {
@@ -91,10 +112,18 @@ function visitEntry(
 ): void {
   const { dirs, namespace, values } = context;
   const path = join(dir, entry.name);
-  if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules')
-    dirs.push(path);
-  if (entry.isFile() && entry.name.endsWith('.md'))
-    valuesIn({ values, text: ioRead(path), namespace });
+  if (isSearchDirectory(entry)) dirs.push(path);
+  if (isMarkdownFile(entry)) valuesIn({ values, text: ioRead(path), namespace });
+}
+
+function isSearchDirectory(entry: ReturnType<typeof ioReadDir>[number]): boolean {
+  if (!entry.isDirectory()) return false;
+  return entry.name !== '.git' && entry.name !== 'node_modules';
+}
+
+function isMarkdownFile(entry: ReturnType<typeof ioReadDir>[number]): boolean {
+  if (!entry.isFile()) return false;
+  return entry.name.endsWith('.md');
 }
 
 function nextAllocationValue(values: Set<bigint>): bigint {

@@ -69,7 +69,8 @@ function extensionPlaceholders(config: NativeSpecConfig): string[] {
   const properties = nativeJsonSchema(config).properties as Record<string, { type?: string }>;
   return Object.entries(config.extensions ?? {}).map(([key]) => {
     const property = Object.entries(properties).find(([name]) => name === key)?.[1];
-    return `${key}: ${placeholder(property?.type)}`;
+    const type = property === undefined ? undefined : property.type;
+    return `${key}: ${placeholder(type)}`;
   });
 }
 
