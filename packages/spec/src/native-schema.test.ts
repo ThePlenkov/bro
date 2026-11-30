@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import {
   allocateKey,
+  KEY_ID,
   LEGACY_ID,
   nativeFrontmatterSchema,
   nativeTemplate,
@@ -103,6 +104,13 @@ test('legacy id validation matches the legacy regex at edge cases', () => {
     }).success;
     assert.equal(result, oldSemantics, `legacy id mismatch for ${JSON.stringify(value)}`);
   }
+});
+
+test('key ids keep their bounded practical limits', () => {
+  assert.equal(KEY_ID.test(`A${'B'.repeat(99)}-1`), true);
+  assert.equal(KEY_ID.test(`A${'B'.repeat(100)}-1`), false);
+  assert.equal(KEY_ID.test(`A-1${'2'.repeat(18)}`), true);
+  assert.equal(KEY_ID.test(`A-1${'2'.repeat(19)}`), false);
 });
 
 test('allocation is max plus one and lookup ignores cosmetic slugs', () => {
