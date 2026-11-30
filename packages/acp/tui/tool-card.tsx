@@ -20,6 +20,8 @@ import {
   toolBodyLines,
   toolBodyMd,
   toolTail,
+  wrapPlain,
+  wrapSegs,
 } from '../session/src/index.ts';
 import { FoldBtn, SegText, Spinner } from './widgets.tsx';
 
@@ -37,21 +39,19 @@ export function ToolCard(props: {
 }) {
   const tail = createMemo(() => toolTail(props.item));
   const md = createMemo(() => toolBodyMd(props.item));
-  // the head must END inside the row — an un-budgeted title renders
-  // to the edge and the renderer clips it mid-string (the ragged
-  // `query='   ▸` rows). Truncate with `…` like opencode does so the
-  // row's right edge always lands on the same column as the cards
+  // the head WRAPS to width — the one-line `…` truncation hid the
+  // command's tail and the row read as noise. A multi-line title
+  // still reduces to its first line (the `…` says the expansion
+  // carries the rest); that line then wraps across as many rows as
+  // the width needs
   const head = createMemo(() => {
-    // titles can embed newlines (a graphql query is multi-line) —
-    // the row is height=1, so only the first line may exist in it;
-    // the `…` then says the command itself continues, not just that
-    // the row ran out of cells
     const raw = ` ${props.item.title}${tail().kind}${tail().arg}${tail().tally}`;
     const first = firstLine(raw);
-    const full = first === raw ? first : `${first}…`;
-    const budget = Math.max(8, props.width() - 2 - (md() !== '' ? 2 : 0) - 1);
-    return full.length > budget ? `${full.slice(0, budget - 1)}…` : full;
+    return first === raw ? first : `${first}…`;
   });
+  const headRows = createMemo(() =>
+    wrapPlain(head(), Math.max(8, props.width() - 2 - (md() !== '' ? 2 : 0) - 1))
+  );
   return (
     <box
       flexDirection="column"
@@ -59,7 +59,7 @@ export function ToolCard(props: {
       width="100%"
       backgroundColor={props.selected ? theme.surface : undefined}
     >
-      <box flexDirection="row" height={1} flexShrink={0}>
+      <box flexDirection="row" flexShrink={0}>
         <Show
           when={props.item.status === 'live'}
           fallback={
@@ -71,8 +71,13 @@ export function ToolCard(props: {
         >
           <Spinner fg={theme.warning} />
         </Show>
-        <text fg={theme.muted} attributes={TextAttributes.DIM} content={head()} flexShrink={0} />
-        <box flexGrow={1} />
+        <box flexDirection="column" flexGrow={1} flexShrink={0} minWidth={0}>
+          <For each={headRows()}>
+            {row => (
+              <text fg={theme.muted} attributes={TextAttributes.DIM} content={row} flexShrink={0} />
+            )}
+          </For>
+        </box>
         <Show when={md() !== ''}>
           <FoldBtn open={!props.item.collapsed} onToggle={props.onToggle} compact={true} />
         </Show>
@@ -156,20 +161,34 @@ function ToolBody(props: {
 
 /** A vendored `format.ts` row — the acp impl's own line language.
  *  Each segment paints through `segStyle` (their DEFAULT_THEME);
- *  selection reads as a surface wash, no box chrome. */
-export function AcpSegRow(props: { segs: readonly Segment[]; selected: boolean }) {
+ *  selection reads as a surface wash, no box chrome. Overflow wraps
+ *  to continuation rows (wrapSegs) — the one-line clip hid the
+ *  command's tail behind `…` and the row read as noise. */
+export function AcpSegRow(props: {
+  segs: readonly Segment[];
+  selected: boolean;
+  width?: () => number;
+}) {
+  const rows = createMemo(() =>
+    props.width !== undefined ? wrapSegs(props.segs, props.width()) : [props.segs]
+  );
   return (
     <box
-      flexDirection="row"
+      flexDirection="column"
       width="100%"
-      height={1}
       flexShrink={0}
       backgroundColor={props.selected ? theme.surface : undefined}
     >
-      <For each={props.segs}>
-        {seg => (
-          <box backgroundColor={segStyle(seg).bg} height={1} flexShrink={0}>
-            <SegText seg={seg} />
+      <For each={rows()}>
+        {row => (
+          <box flexDirection="row" width="100%" height={1} flexShrink={0}>
+            <For each={row}>
+              {seg => (
+                <box backgroundColor={segStyle(seg).bg} height={1} flexShrink={0}>
+                  <SegText seg={seg} />
+                </box>
+              )}
+            </For>
           </box>
         )}
       </For>
@@ -280,6 +299,7 @@ function AcpRunMembers(props: {
               findTool: props.findTool,
             })}
             selected={false}
+            width={() => props.width() - 2}
           />
         </box>
       )}

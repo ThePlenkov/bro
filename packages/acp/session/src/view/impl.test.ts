@@ -377,6 +377,38 @@ describe('the pane impl seam', () => {
     assert.match(impl.dump().join('\n'), /6\.0s/);
   });
 
+  test('sessionMeta surfaces the agent-reported usage and cost', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.beginLive();
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.feed({
+      kind: 'update',
+      ts: '2026-01-01T00:00:02Z',
+      update: {
+        sessionUpdate: 'usage_update',
+        used: 38000,
+        size: 200000,
+        cost: { amount: 0.42, currency: 'USD' },
+      } as never,
+    });
+    impl.drain();
+    const meta = impl.sessionMeta?.();
+    assert.equal(meta?.used, 38000);
+    assert.equal(meta?.size, 200000);
+    assert.equal(meta?.costAmount, 0.42);
+    assert.equal(meta?.costCurrency, 'USD');
+  });
+
+  test('sessionMeta stays silent for an agent that never reports', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.beginLive();
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.drain();
+    const meta = impl.sessionMeta?.();
+    assert.equal(meta?.used, undefined);
+    assert.equal(meta?.costAmount, undefined);
+  });
+
   test('folds each turn onto its own tool when turns share a drain', async () => {
     const impl = await pickImpl('acp', {});
     impl.beginLive();

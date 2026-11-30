@@ -25,8 +25,11 @@ import { gitCommonDir, type ProviderEntry } from '@broject/core';
 import {
   type ArchiveRow,
   completePart,
+  configRows,
   eventsFile,
   eventsVerdict,
+  fmtCost,
+  fmtUsage,
   fmtWhen,
   implArg,
   type PaneImpl,
@@ -387,6 +390,16 @@ function createFeed(getImpl: () => PaneImpl): Feed {
     }
     if (rows !== undefined) {
       cur.seeded = true;
+      // the bar's model state lands once at the session's START —
+      // megabytes outside any tail window. Pre-feed the archive's
+      // config rows before the replay: replacement state, so the
+      // overlap with the window is idempotent (usage needs no such
+      // scan — its updates repeat every turn and the latest always
+      // sits at EOF, inside the window)
+      const whole = readTailSlice(path, 0);
+      if (whole !== undefined) {
+        for (const row of configRows(whole.buf.toString('utf8'))) getImpl().feed(row);
+      }
       feedArchive(getImpl(), path, rows);
     }
     // the tail window is replayed history; appends after this are the
@@ -448,16 +461,33 @@ function createReporter(
   paneId: string
 ): (target: SessionTarget | undefined, armed: boolean) => void {
   let lastReport = '';
+  let lastMeta = '';
   return (target, armed) => {
     const impl = getImpl();
     const v = paneVerdict(target, armed, impl.verdict);
     const agent = sessionAgentOf(target);
+    impl.setContext?.({ agent });
+    // the local bar rides every refresh — a usage tick is a meta
+    // change, not an LED move, so it must not wait for the verdict
+    // to change; the upstream report stays deduped on the LED mark
+    const sm = impl.sessionMeta?.() ?? {};
+    const meta = {
+      agent,
+      led: v.led.state,
+      mode: v.mode,
+      model: sm.model ?? '',
+      ctx: sm.used !== undefined ? fmtUsage(sm.used, sm.size ?? 0) : '',
+      cost: sm.costAmount !== undefined ? fmtCost(sm.costAmount, sm.costCurrency) : '',
+    };
+    const metaMark = JSON.stringify(meta);
+    if (metaMark !== lastMeta) {
+      lastMeta = metaMark;
+      pane.writer.setMeta(meta);
+    }
     const mark = `${v.led.state}|${v.mode}|${agent}`;
     if (mark === lastReport) return;
     lastReport = mark;
     paneReport(paneId, agent, v.led, v.mode, SESSION_IDENTITY);
-    impl.setContext?.({ agent });
-    pane.writer.setMeta({ agent, led: v.led.state, mode: v.mode });
   };
 }
 

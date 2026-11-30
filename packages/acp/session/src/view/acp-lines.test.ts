@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { ToolCallItem } from '@broject/acp-model';
-import { acpCardRows, acpLine, lineText } from './acp-lines.ts';
+import { acpCardRows, acpLine, lineText, wrapPlain, wrapSegs } from './acp-lines.ts';
 
 const toolWithDiff = (oldText: string, newText: string): ToolCallItem =>
   ({
@@ -48,4 +48,52 @@ test('clipped tool rows retain the status glyph', () => {
   const row = acpLine(tool(), { width: 20, frame: 0, findTool: () => undefined });
   assert.equal(row[0]?.text, '✓ ');
   assert.equal(lineText(row).startsWith('✓ '), true);
+});
+
+describe('width-aware wrapping', () => {
+  test('wrapPlain splits overflow into width-sized rows', () => {
+    assert.deepEqual(wrapPlain('abcdefghijklmnop', 8), ['abcdefgh', 'ijklmnop']);
+  });
+
+  test('wrapPlain never drops a character', () => {
+    const text = 'x'.repeat(103);
+    assert.equal(wrapPlain(text, 10).join(''), text);
+  });
+
+  test('wrapSegs preserves tokens across the split', () => {
+    const rows = wrapSegs([{ text: 'abcdefghij', token: 'arg' }], 8);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.[0]?.token, 'arg');
+    assert.equal(rows[1]?.[0]?.text, 'ij');
+  });
+
+  test('overflow breaks at spaces — words survive whole', () => {
+    assert.deepEqual(wrapPlain('aa bb cc dd ee', 8), ['aa bb', 'cc dd ee']);
+  });
+
+  test('a token longer than the width hard-breaks mid-token', () => {
+    assert.deepEqual(wrapPlain('abcdefghij zzz', 8), ['abcdefgh', 'ij zzz']);
+  });
+
+  test('word wrap never drops a non-space character', () => {
+    const text = 'the quick brown fox jumps over the lazy dog repeatedly';
+    const joined = wrapPlain(text, 12).join(' ').replace(/ +/g, ' ');
+    assert.equal(joined, text);
+  });
+
+  test('an overflowing tool row keeps its full text — no clip', () => {
+    const longTitle = 'git commit -m ' + 'x'.repeat(100);
+    const row = acpLine(tool({ title: longTitle }), {
+      width: 30,
+      frame: 0,
+      findTool: () => undefined,
+    });
+    assert.equal(lineText(row).includes(longTitle.slice(0, 60)), true);
+    assert.equal(lineText(row).endsWith('…'), false);
+  });
+
+  test('a one-line tool row keeps its right-aligned index', () => {
+    const row = acpLine(tool({ title: 'ls' }), { width: 80, frame: 0, findTool: () => undefined });
+    assert.equal(lineText(row).endsWith('#1'), true);
+  });
 });

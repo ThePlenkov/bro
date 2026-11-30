@@ -60,16 +60,14 @@ export function rowVerdict(row: ArchiveRow): PaneVerdict | undefined {
  *  state: a crash or silence mid-turn must not pass for live work),
  *  the last row's verdict rides on top, and a fresh archive inherits
  *  the worker's posture (spec bro-l8wqu LED contract). */
-export function eventsVerdict(
-  workerLed: PaneLed,
-  row: PaneVerdict | undefined
-): PaneVerdict {
+export function eventsVerdict(workerLed: PaneLed, row: PaneVerdict | undefined): PaneVerdict {
   if (workerLed.state === 'blocked') {
     // a blocked row keeps its own reason (permission — denied); a
     // working/idle row's mode must not dress the worker's stop
     return {
       led: { state: 'blocked' },
-      mode: row?.led.state === 'blocked' ? paintedMode(row) : (workerLed.message ?? 'worker exited'),
+      mode:
+        row?.led.state === 'blocked' ? paintedMode(row) : (workerLed.message ?? 'worker exited'),
       ...(row?.since === undefined ? {} : { since: row.since }),
     };
   }
@@ -94,5 +92,9 @@ export function paintedMode(verdict: PaneVerdict): string {
   const when = fmtWhen(verdict.since);
   if (when === '') return verdict.mode;
   const base = verdict.mode.split(' · since ', 1)[0] ?? verdict.mode;
+  // a mode that IS the since-clause (the idle verdict's terse
+  // 'since 12:00') re-paints to itself — splitting on ' · since '
+  // never matches it, so without this the clause doubles
+  if (base.startsWith('since ')) return `since ${when}`;
   return `${base} · since ${when}`;
 }

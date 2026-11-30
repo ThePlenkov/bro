@@ -22,6 +22,7 @@ import {
   type ToolItem,
   type VerdictView,
   verdictOf,
+  wrapPlain,
 } from '../session/src/index.ts';
 import { PermissionRow, PromptRow, VerdictRow } from './cards.tsx';
 import { AcpRunRow, AcpSegRow, AcpToolBody, ToolCard } from './tool-card.tsx';
@@ -113,20 +114,25 @@ function MessageRow(props: RowProps) {
 }
 
 /** `+ Thought` — their amber collapsed thought row (capture rows
- *  3/11/23); open it shows the body as markdown. */
+ *  3/11/23); open it shows the body as markdown. The gist WRAPS to
+ *  width — a one-line overflow hid everything past the edge. */
 function ThoughtRow(props: RowProps) {
   const open = () => textOpen(props.item, props.selected);
+  const gistRows = createMemo(() =>
+    wrapPlain(` · ${foldSummary(props.item)}`, Math.max(8, props.width() - '+ Thought'.length - 2))
+  );
   return (
     <box flexDirection="column" flexShrink={0}>
       <box flexDirection="row" flexShrink={0} width="100%">
         <text fg={theme.amber} content="+ " />
         <text fg={theme.amber} content="Thought" />
-        <text
-          fg={theme.muted}
-          attributes={TextAttributes.DIM}
-          content={` · ${foldSummary(props.item)}`}
-          flexGrow={1}
-        />
+        <box flexDirection="column" flexGrow={1} flexShrink={0} minWidth={0}>
+          <For each={gistRows()}>
+            {row => (
+              <text fg={theme.muted} attributes={TextAttributes.DIM} content={row} flexShrink={0} />
+            )}
+          </For>
+        </box>
         <Show when={isFoldable(props.item)}>
           <FoldBtn
             open={props.item.collapsed !== true}
@@ -251,7 +257,7 @@ function AcpLineBlock(props: RowProps & { tool?: ToolItem; segs: readonly Segmen
     <box flexDirection="column" flexShrink={0}>
       <box flexDirection="row" width="100%" flexShrink={0}>
         <box flexGrow={1} minWidth={0}>
-          <AcpSegRow segs={props.segs} selected={props.selected} />
+          <AcpSegRow segs={props.segs} selected={props.selected} width={props.width} />
         </box>
         <Show when={props.tool !== undefined}>
           <FoldBtn

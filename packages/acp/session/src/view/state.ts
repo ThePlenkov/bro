@@ -26,6 +26,14 @@ export interface PaneMeta {
   led: string;
   /** The verdict's detail — 'turn', 'streaming', 'waiting…'. */
   mode: string;
+  /** The session's effective model — only when the agent reports one
+   *  (a config option or the legacy model state); '' while unknown. */
+  model?: string;
+  /** The formatted context fill ('69k/262k · 26%') — only while the
+   *  agent natively reports usage; '' means silent, never an estimate. */
+  ctx?: string;
+  /** The formatted session cost ('$0.42') — same native-report rule. */
+  cost?: string;
 }
 
 /** The pane's state — items by id, plus their order. */

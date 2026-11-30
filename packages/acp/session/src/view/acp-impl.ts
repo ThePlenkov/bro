@@ -798,6 +798,35 @@ export class AcpImpl implements PaneImpl {
     this.ctx = { ...this.ctx, ...ctx };
   }
 
+  /** The session's self-reported accounting for the header bar —
+   *  model off the config/legacy state, context fill and cumulative
+   *  cost off the agent's own usage_update. Silent agents simply
+   *  yield undefined fields; the bar prints nothing for them. */
+  sessionMeta(): {
+    model?: string;
+    used?: number;
+    size?: number;
+    costAmount?: number;
+    costCurrency?: string;
+  } {
+    const u = (
+      this.session as {
+        usage?: {
+          used?: number;
+          size?: number;
+          cost?: { amount?: number; currency?: string } | null;
+        } | null;
+      }
+    ).usage;
+    return {
+      ...(this.sessionModel() !== undefined ? { model: this.sessionModel() } : {}),
+      ...(typeof u?.used === 'number' ? { used: u.used } : {}),
+      ...(typeof u?.size === 'number' ? { size: u.size } : {}),
+      ...(typeof u?.cost?.amount === 'number' ? { costAmount: u.cost.amount } : {}),
+      ...(typeof u?.cost?.currency === 'string' ? { costCurrency: u.cost.currency } : {}),
+    };
+  }
+
   feed(row: ArchiveRow): void /* NOSONAR typescript:S3776 */ {
     const position = this.feedPosition++;
     this.launchTs ??= row.ts;

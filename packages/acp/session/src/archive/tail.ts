@@ -63,6 +63,36 @@ export function readTailPart(
   };
 }
 
+/** The config rows of a whole archive, in file order — the
+ *  `config_option_update`/`config_options_replaced` updates that name
+ *  the session's model. They land once at the session's START, so a
+ *  tail-windowed replay never carries them, yet the header bar reads
+ *  exactly that state. They are replacement state in the reducer —
+ *  never deltas, never item annotations — so pre-feeding them before
+ *  the tail window is idempotent and ordering-safe. Lines pre-filter
+ *  by substring: a megabyte archive costs a scan, not a full parse. */
+export function configRows(text: string): ArchiveRow[] {
+  const rows: ArchiveRow[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.includes('config_option')) continue;
+    try {
+      const row: unknown = JSON.parse(line);
+      if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+      const r = row as ArchiveRow;
+      const kind = (r.update as { sessionUpdate?: string } | undefined)?.sessionUpdate;
+      if (
+        r.kind === 'update' &&
+        (kind === 'config_option_update' || kind === 'config_options_replaced')
+      ) {
+        rows.push(r);
+      }
+    } catch {
+      // partial line — the live tail picks it up once complete
+    }
+  }
+  return rows;
+}
+
 /** Every complete JSONL row in a slice — blank lines skip, a torn
  *  tail row (still being written) drops and the next complete read
  *  picks it up. Non-record values (a stray `null` or `[...]` line)

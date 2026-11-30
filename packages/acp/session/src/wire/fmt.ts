@@ -90,6 +90,21 @@ export const fmtUsage = (used: number, size: number): string => {
   return `${fmtK(used)}/${fmtK(size)} · ${pct === 0 && used > 0 ? '<1' : pct}%`;
 };
 
+/** A cost amount + currency → `$0.42` / `0.42 EUR` — the bar's
+ *  cumulative session cost. USD-family currencies read as the
+ *  symbol prefix; anything else suffixes the code so no currency
+ *  is ever mistaken for dollars. Sub-cent amounts print four
+ *  digits (`$0.0042`) — rounding a cheap session to $0.00 would
+ *  read as free. */
+export const fmtCost = (amount: number, currency: string | undefined): string => {
+  const digits = amount !== 0 && Math.abs(amount) < 0.01 ? 4 : 2;
+  const v = amount.toFixed(digits);
+  if (currency === undefined || currency === '' || currency === 'USD' || currency === '$') {
+    return `$${v}`;
+  }
+  return `${v} ${currency}`;
+};
+
 /** The separator layer — time as ROWS, not a column (addendum 25).
  *  `start()` records the turn's origin; `tick(ts)` runs before every
  *  item birth and returns the separator lines to emit first. Heads

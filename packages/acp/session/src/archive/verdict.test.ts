@@ -70,6 +70,19 @@ test('painting a carried stamp re-qualifies the date after midnight', () => {
   }
 });
 
+test('a since-only mode re-paints without doubling the clause', () => {
+  // the idle verdict's terse mode is the bare clause 'since 19:00' —
+  // splitting it on ' · since ' never matches, so a naive re-paint
+  // yields 'since 19:00 · since 19:00'
+  const out = paintedMode({
+    led: { state: 'idle' },
+    mode: 'since 19:00',
+    since: '2026-01-01T19:00:00.000Z',
+  });
+  assert.equal(out.startsWith('since '), true);
+  assert.equal(out.split('since').length - 1, 1);
+});
+
 test('an archive with no row preserves an unknown worker verdict', () => {
   assert.deepEqual(eventsVerdict({ state: 'unknown' }, undefined), {
     led: { state: 'unknown' },
