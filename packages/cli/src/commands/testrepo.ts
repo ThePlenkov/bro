@@ -2023,6 +2023,19 @@ export function exitRecorded(main: string): boolean {
   return existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.exit'));
 }
 
+/** A detached fixture worker completed successfully, rather than merely
+ * publishing a prompt/log marker. The count lets tests distinguish a later
+ * worker from an earlier attempt in the same fixture. */
+export function successfulExitRecords(main: string, count = 1): boolean {
+  const agentsDir = join(main, '.git', 'bro', 'agents');
+  if (!existsSync(agentsDir)) return false;
+  const exits = readdirSync(agentsDir).filter(n => n.endsWith('.exit'));
+  return (
+    exits.length >= count &&
+    exits.every(name => readFileSync(join(agentsDir, name), 'utf8').trim() === '0')
+  );
+}
+
 export function spawnLog(main: string): string {
   const log = join(main, 'spawns.log');
   return existsSync(log) ? readFileSync(log, 'utf8') : '';

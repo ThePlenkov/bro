@@ -15,12 +15,12 @@ import {
   assertNoSpawn,
   assertOrphanMerged,
   driveFixture,
-  exitRecorded,
   fixerRows,
   git,
   insideAsync,
   occupyBranch,
   readHostState,
+  successfulExitRecords,
   driveVerdict as verdict,
   waitForCondition,
   writeHostState,
@@ -60,7 +60,10 @@ describe('bro drive — conflicted orphan PRs (bro-glkes)', () => {
         () => events(f.hostState).some(e => e.rebase !== undefined),
         'rebase fixer execution marker'
       );
-      await waitForCondition(() => exitRecorded(f.main), 'rebase fixer exit record');
+      await waitForCondition(
+        () => successfulExitRecords(f.main),
+        'rebase fixer successful exit record'
+      );
       assert.match(readFileSync(join(f.main, 'spawns.log'), 'utf8'), /rebase rebased onto base/);
 
       // the fixer bead — the label + external_ref handle drive sweeps by
@@ -98,8 +101,11 @@ describe('bro drive — conflicted orphan PRs (bro-glkes)', () => {
 
       const agentsDir = join(f.main, '.git', 'bro', 'agents');
       await waitForCondition(
-        () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')),
-        'rebase fixer prompt marker'
+        () =>
+          existsSync(agentsDir) &&
+          readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')) &&
+          successfulExitRecords(f.main),
+        'rebase fixer successful exit and prompt marker'
       );
       const pf = readdirSync(agentsDir).find(n => n.endsWith('.prompt.md'));
       assert.ok(pf !== undefined, 'the spawned fixer left no work order behind');
@@ -164,8 +170,11 @@ describe('bro drive — conflicted orphan PRs (bro-glkes)', () => {
       // the spawned prompt is the thread work order, not the rebase one
       const agentsDir = join(f.main, '.git', 'bro', 'agents');
       await waitForCondition(
-        () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')),
-        'thread fixer prompt marker'
+        () =>
+          existsSync(agentsDir) &&
+          readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')) &&
+          successfulExitRecords(f.main),
+        'thread fixer successful exit and prompt marker'
       );
       const pf = readdirSync(agentsDir).find(n => n.endsWith('.prompt.md'))!;
       const prompt = readFileSync(join(agentsDir, pf), 'utf8');

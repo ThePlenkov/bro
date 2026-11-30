@@ -17,13 +17,13 @@ import {
   assertNoSpawn,
   assertOrphanMerged,
   driveFixture,
-  exitRecorded,
   fixerRows,
   git,
   insideAsync,
   occupyBranch,
   readHostState,
   spawnLog,
+  successfulExitRecords,
   driveVerdict as verdict,
   waitForCondition,
   writeBeads,
@@ -75,7 +75,7 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       // the fixer is detached — wait for its exit record before the
       // next pass reads occupancy + cause off the registry
       await waitForCondition(
-        () => exitRecorded(f.main) && /ci cleared checks/.test(spawnLog(f.main)),
+        () => successfulExitRecords(f.main) && /ci cleared checks/.test(spawnLog(f.main)),
         'CI fixer exit and completion marker'
       );
 
@@ -101,7 +101,7 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       assert.match(first.detail ?? '', /sast fx-/);
 
       await waitForCondition(
-        () => exitRecorded(f.main) && /sast cleared annotations/.test(spawnLog(f.main)),
+        () => successfulExitRecords(f.main) && /sast cleared annotations/.test(spawnLog(f.main)),
         'SAST fixer exit and completion marker'
       );
 
@@ -121,7 +121,7 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       const first = verdict(f.run(['--once', '--json']));
       assert.equal(first.verdict, 'spawned', String(first.detail));
       await waitForCondition(
-        () => exitRecorded(f.main) && /ci left failing \(noop\)/.test(spawnLog(f.main)),
+        () => successfulExitRecords(f.main) && /ci left failing \(noop\)/.test(spawnLog(f.main)),
         'no-op CI fixer exit and completion marker'
       );
 
@@ -269,14 +269,18 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       const first = verdict(f.run(['--once', '--json']));
       assert.equal(first.verdict, 'spawned', String(first.detail));
       assert.match(first.detail ?? '', /ci fx-/);
-      await waitForCondition(() => exitRecorded(f.main), 'spent CI fixer exit record');
+      await waitForCondition(
+        () => successfulExitRecords(f.main),
+        'spent CI fixer successful exit record'
+      );
 
       const second = verdict(f.run(['--once', '--json']));
       assert.equal(second.verdict, 'spawned', String(second.detail));
       assert.match(second.detail ?? '', /sast fx-/);
       await waitForCondition(
-        () => /sast left findings \(noop\)/.test(spawnLog(f.main)),
-        'SAST no-op fixer completion marker'
+        () =>
+          successfulExitRecords(f.main, 2) && /sast left findings \(noop\)/.test(spawnLog(f.main)),
+        'SAST no-op fixer exit and completion marker'
       );
     });
   });
@@ -335,8 +339,11 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       assert.equal(v.verdict, 'spawned', String(v.detail));
       const agentsDir = join(f.main, '.git', 'bro', 'agents');
       await waitForCondition(
-        () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')),
-        'thread fixer prompt marker'
+        () =>
+          existsSync(agentsDir) &&
+          readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')) &&
+          successfulExitRecords(f.main),
+        'thread fixer successful exit and prompt marker'
       );
       const pf = readdirSync(agentsDir).find(n => n.endsWith('.prompt.md'))!;
       const prompt = readFileSync(join(agentsDir, pf), 'utf8');
