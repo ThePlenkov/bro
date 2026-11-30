@@ -21,6 +21,14 @@ import {
   routerStorePath,
 } from '@broject/router-store';
 import type { DecisionInput } from '@broject/router-store';
+import { CommandError, EXIT, type ExitCode } from '@broject/command';
+
+export function commandFailure(code: ExitCode): never {
+  throw new CommandError('brouter command failed', {
+    kind: code === EXIT.usage ? 'usage' : 'runtime',
+    code,
+  });
+}
 
 /** sha256-16 — the same digest shape projectId uses for paths. */
 function digest(path: string): string {

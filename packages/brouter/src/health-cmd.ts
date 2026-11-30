@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter health` — the read-model the route decision reads: can this
  * model serve right now, and if not, why and until when.
@@ -28,7 +29,7 @@ export async function runHealthCommand(argv: string[]): Promise<void> {
   const handle = openStore(path);
   if (!handle.ok) {
     console.error(`brouter health: the ledger is unavailable — ${handle.reason}`);
-    process.exit(1);
+    commandFailure(1);
   }
   try {
     // a fresh machine must still answer — the tables are what the read needs

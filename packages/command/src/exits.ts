@@ -36,6 +36,56 @@ export const EXIT = {
 
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 
+export type CommandErrorKind = 'config' | 'usage' | 'runtime' | 'io' | 'external';
+
+export interface CommandErrorOptions {
+  kind: CommandErrorKind;
+  code?: ExitCode;
+  usage?: string;
+  hint?: string;
+  details?: unknown;
+  cause?: unknown;
+}
+
+/** A command failure that must be rendered by the process host. */
+export class CommandError extends Error {
+  readonly code: ExitCode;
+  readonly kind: CommandErrorKind;
+  readonly usage?: string;
+  readonly hint?: string;
+  readonly details?: unknown;
+  readonly cause?: unknown;
+
+  constructor(message: string, options: CommandErrorOptions) {
+    super(message);
+    this.name = 'CommandError';
+    this.kind = options.kind;
+    this.code = options.code ?? (options.kind === 'usage' ? EXIT.usage : EXIT.error);
+    this.usage = options.usage;
+    this.hint = options.hint;
+    this.details = options.details;
+    this.cause = options.cause;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isCommandError(error: unknown): error is CommandError {
+  return (
+    error instanceof CommandError ||
+    (error !== null &&
+      typeof error === 'object' &&
+      (error as { name?: unknown }).name === 'CommandError')
+  );
+}
+
+export function normalizeCommandError(error: unknown): CommandError {
+  if (isCommandError(error)) return error;
+  return new CommandError(error instanceof Error ? error.message : String(error), {
+    kind: 'runtime',
+    cause: error,
+  });
+}
+
 /** Where the usage text goes — stdout for `--help`, stderr for a usage
  *  error. Injectable so a host can capture it in a test. */
 export interface UsageWriter {
@@ -59,10 +109,22 @@ export function setUsageWriter(writer: UsageWriter): void {
   usageWriter = writer;
 }
 
-/** Print the usage text and exit. */
+/** Turn usage output into a host-rendered command result. */
 export function printUsage(text: string, code: ExitCode): never {
-  usageWriter.write(code, text);
-  process.exit(code);
+  throw new CommandError('', {
+    kind: code === EXIT.usage ? 'usage' : 'runtime',
+    code,
+    usage: text,
+  });
+}
+
+/** Render exactly once at a standalone host boundary. */
+export function renderCommandError(error: unknown): ExitCode {
+  const normalized = normalizeCommandError(error);
+  if (normalized.message !== '') usageWriter.write(normalized.code, normalized.message);
+  if (normalized.hint !== undefined) usageWriter.write(normalized.code, normalized.hint);
+  if (normalized.usage !== undefined) usageWriter.write(normalized.code, normalized.usage);
+  return normalized.code;
 }
 
 /** Warn about a deprecated spelling — the same one-shot discipline the

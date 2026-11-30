@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * The router's policy — where the answers come from.
  *
@@ -46,7 +47,7 @@ export function defaultEndpoint(argv: string[]): RouterEndpoint {
   const found = readRouterEndpoint(process.cwd());
   if (found === undefined) {
     console.error('brouter: no router found — start one (bro serve) or pass --url and --token');
-    process.exit(1);
+    commandFailure(1);
   }
   return found;
 }

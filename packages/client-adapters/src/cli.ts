@@ -6,7 +6,7 @@
  * dispatch lives in @broject/command. The same plugin is mounted under
  * `bro router client` — one implementation, two spellings.
  */
-import { defineCommand, runCommand } from '@broject/command';
+import { defineCommand, renderCommandError, runCommand } from '@broject/command';
 import { clientAdapterPlugins } from './plugins.ts';
 
 const cli = defineCommand({
@@ -22,6 +22,5 @@ const cli = defineCommand({
 });
 
 runCommand(cli, process.argv.slice(2), { mounted: true }).catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
+  process.exit(renderCommandError(err));
 });

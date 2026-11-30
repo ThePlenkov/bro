@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter stats outcomes` — P(success | route, features) over the
  * verified terminal outcomes (spec bro-0ykhg.4).
@@ -50,7 +51,7 @@ export async function runStatsOutcomesCommand(argv: string[]): Promise<void> {
   const handle = openStore(path);
   if (!handle.ok) {
     console.error(`brouter stats: the ledger is unavailable — ${handle.reason}`);
-    process.exit(1);
+    commandFailure(1);
   }
   try {
     migrateStore(handle.db);
@@ -65,7 +66,7 @@ export async function runStatsOutcomesCommand(argv: string[]): Promise<void> {
     if (successRaw !== undefined) {
       if (!(SUCCESS_PREDICATES as readonly string[]).includes(successRaw)) {
         console.error(`brouter stats: --success must be one of ${SUCCESS_PREDICATES.join('|')}`);
-        process.exit(2);
+        commandFailure(2);
       }
       success = successRaw as SuccessPredicate;
     }
@@ -75,7 +76,7 @@ export async function runStatsOutcomesCommand(argv: string[]): Promise<void> {
       console.error(
         `brouter stats: --days must be a positive number — got ${JSON.stringify(daysRaw)}`
       );
-      process.exit(2);
+      commandFailure(2);
     }
     const now = Date.now();
     const query: OutcomeStatsQuery = {

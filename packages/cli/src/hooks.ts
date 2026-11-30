@@ -24,6 +24,7 @@
  * delivery happens on the hook path.
  */
 import { otelSpan, setAmbient } from '@broject/providers';
+import { renderCommandError } from '@broject/command';
 import './connectors.ts';
 import { runHooksCommand } from './commands/hooks.ts';
 import { installLogTimestamps } from './log-timestamps.ts';
@@ -57,6 +58,5 @@ process.on('exit', code => {
 try {
   await runHooksCommand(process.argv.slice(2));
 } catch (err) {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
+  process.exit(renderCommandError(err));
 }
