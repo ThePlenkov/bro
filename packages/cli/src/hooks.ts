@@ -24,8 +24,6 @@
  * delivery happens on the hook path.
  */
 import { otelSpan, setAmbient } from '@broject/providers';
-import './connectors.ts';
-import { runHooksCommand } from './commands/hooks.ts';
 import { installLogTimestamps } from './log-timestamps.ts';
 
 // Same env-gated console wrap index.ts installs — shared module so the
@@ -55,7 +53,18 @@ process.on('exit', code => {
 // rejection here is a bug, reported and exited nonzero like
 // index.ts's dispatchFatal tail.
 try {
-  await runHooksCommand(process.argv.slice(2));
+  // Keep the launcher itself independent from the hook command and connector
+  // graphs.  In particular, a capability probe and a malformed/failing
+  // invocation must not evaluate the command registry just because this
+  // entrypoint was selected.  A bare capability probe still goes through the
+  // command for its spool contract, but avoids loading the connector plane;
+  // real events load both graphs as runtime chunks.
+  const argv = process.argv.slice(2);
+  const { runHooksCommand } = await import('./commands/hooks.ts');
+  if (argv.length > 0) {
+    await import('./connectors.ts');
+  }
+  await runHooksCommand(argv);
 } catch (err) {
   console.error(err instanceof Error ? err.message : err);
   process.exit(1);
