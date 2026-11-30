@@ -342,53 +342,25 @@ function globMatch(path: string, pattern: string): boolean {
   const normalized = pattern.replace(/\/$/u, '');
   const patternParts = normalized.split('/');
   if (pattern.endsWith('/')) patternParts.push('**');
-  return matchParts(pathParts, patternParts, 0, 0);
+  return matchParts(pathParts, patternParts);
 }
 
-function matchParts(
-  path: readonly string[],
-  pattern: readonly string[],
-  pi: number,
-  si: number
-): boolean {
+function matchParts(path: readonly string[], pattern: readonly string[]): boolean {
   const memo = new Map<string, boolean>();
-  return matchMemo(path, pattern, pi, si, memo);
-}
-
-function matchMemo(
-  path: readonly string[],
-  pattern: readonly string[],
-  pi: number,
-  si: number,
-  memo: Map<string, boolean>
-): boolean {
-  const key = `${pi}:${si}`;
-  const cached = memo.get(key);
-  if (cached !== undefined) return cached;
-  const result = matchPartsUncached(path, pattern, pi, si, memo);
-  memo.set(key, result);
-  return result;
-}
-
-function matchPartsUncached(
-  path: readonly string[],
-  pattern: readonly string[],
-  pi: number,
-  si: number,
-  memo: Map<string, boolean>
-): boolean {
-  if (pi === pattern.length) return si === path.length;
-  const part = pattern[pi];
-  if (part === '**')
-    return (
-      matchMemo(path, pattern, pi + 1, si, memo) ||
-      (si < path.length && matchMemo(path, pattern, pi, si + 1, memo))
-    );
-  return (
-    si < path.length &&
-    segmentMatch(path[si] ?? '', part ?? '') &&
-    matchMemo(path, pattern, pi + 1, si + 1, memo)
-  );
+  const match = (pi: number, si: number): boolean => {
+    const key = `${pi}:${si}`;
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+    if (pi === pattern.length) return si === path.length;
+    const part = pattern[pi];
+    const result =
+      part === '**'
+        ? match(pi + 1, si) || (si < path.length && match(pi, si + 1))
+        : si < path.length && segmentMatch(path[si] ?? '', part ?? '') && match(pi + 1, si + 1);
+    memo.set(key, result);
+    return result;
+  };
+  return match(0, 0);
 }
 
 function ownershipFindings(file: string, matches: readonly LoadedSpec[]): SpecLintFinding[] {

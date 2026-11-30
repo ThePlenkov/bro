@@ -537,10 +537,15 @@ function cmdLint(dir: string, options: { base?: string; head?: string; json: boo
     base: options.base,
     head: options.head,
   });
+  printLintResult(result, options.json);
+  if (result.findings.length > 0) process.exit(1);
+}
+
+function printLintResult(result: ReturnType<typeof lintNativeSpecs>, json: boolean): void {
   const findings = [...result.findings].sort((a, b) =>
     `${a.path ?? ''}:${a.code}:${a.message}`.localeCompare(`${b.path ?? ''}:${b.code}:${b.message}`)
   );
-  if (options.json) {
+  if (json) {
     console.log(JSON.stringify({ findings }));
   } else if (findings.length > 0) {
     findings.forEach(finding => {
@@ -552,7 +557,6 @@ function cmdLint(dir: string, options: { base?: string; head?: string; json: boo
   } else {
     console.log(`spec lint: ${result.specs.length} specs valid`);
   }
-  if (findings.length > 0) process.exit(1);
 }
 
 function cmdNew(dir: string, id: string | undefined, parent: string | undefined): void {
