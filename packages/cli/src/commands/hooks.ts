@@ -3511,6 +3511,7 @@ async function dispatchWithSpan(
   event: string,
   raw: unknown,
   input: HookInput,
+  root: string,
   spanState: { evSpan: any; evSpanEnded: boolean; evSpanError: any }
 ): Promise<boolean> {
   try {
@@ -3640,7 +3641,7 @@ async function dispatchHookEvent(context: HookEventContext): Promise<void> {
     evSpanError: undefined,
   };
   startHookSpan(event, input, spanState);
-  const ok = await dispatchWithSpan(event, raw, input, spanState);
+  const ok = await dispatchWithSpan(event, raw, input, root, spanState);
   clearTimeout(deadlineTimer);
   if (!ok) {
     emit.mark('error');
