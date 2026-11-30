@@ -179,25 +179,32 @@ function outcomeOf(status: string): 'ok' | 'failed' | 'unknown' {
   return 'unknown';
 }
 
-function digestTools(s: State, filesBudget: number, commandsBudget: number) {
-  const writeCounts = new Map<string, number>();
-  const commands: { command: string; outcome: 'ok' | 'failed' | 'unknown' }[] = [];
-  const inFlight: string[] = [];
-  for (const id of s.toolOrder) {
-    const rec = s.tools.get(id);
-    if (!rec) continue;
-    const outcome = outcomeOf(rec.status);
-    if (outcome === 'unknown') inFlight.push(rec.title);
-    if (isWriteishTool(rec.name, rec.kind)) {
-      for (const p of extractFiles(rec.rawInput, rec.locations)) {
-        writeCounts.set(p, (writeCounts.get(p) ?? 0) + 1);
-      }
-    }
-    if (isExecuteTool(rec.kind, rec.name)) {
-      const cmd = extractCommand(rec.rawInput);
-      if (cmd) commands.push({ command: cmd, outcome });
+interface DigestAcc {
+  writeCounts: Map<string, number>;
+  commands: { command: string; outcome: 'ok' | 'failed' | 'unknown' }[];
+  inFlight: string[];
+}
+
+function digestOneTool(acc: DigestAcc, rec: ToolRecord): void {
+  const outcome = outcomeOf(rec.status);
+  if (outcome === 'unknown') acc.inFlight.push(rec.title);
+  if (isWriteishTool(rec.name, rec.kind)) {
+    for (const p of extractFiles(rec.rawInput, rec.locations)) {
+      acc.writeCounts.set(p, (acc.writeCounts.get(p) ?? 0) + 1);
     }
   }
+  if (!isExecuteTool(rec.kind, rec.name)) return;
+  const cmd = extractCommand(rec.rawInput);
+  if (cmd) acc.commands.push({ command: cmd, outcome });
+}
+
+function digestTools(s: State, filesBudget: number, commandsBudget: number) {
+  const acc: DigestAcc = { writeCounts: new Map(), commands: [], inFlight: [] };
+  for (const id of s.toolOrder) {
+    const rec = s.tools.get(id);
+    if (rec) digestOneTool(acc, rec);
+  }
+  const { writeCounts, commands, inFlight } = acc;
   const filesTouched = [...writeCounts.entries()]
     .map(([path, writes]) => ({ path, writes }))
     .sort((a, b) => b.writes - a.writes || a.path.localeCompare(b.path))
