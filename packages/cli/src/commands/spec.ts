@@ -952,7 +952,7 @@ const VALUE_FLAGS = new Set(['--parent', '--tool', '--lifecycle', '--conformance
 /** drift's own value flag — kept out of the shared set so a stray
  *  `--ref` on another subcommand stays an unknown flag, not a swallowed
  *  positional. */
-const DRIFT_VALUE_FLAGS = new Set([...VALUE_FLAGS, '--ref']);
+const DRIFT_VALUE_FLAGS = new Set([...VALUE_FLAGS, '--ref', '--base', '--head']);
 
 /** Per-subcommand option allowlist — a misspelled or misplaced option
  *  must fail loudly. Without it `--jso` runs a TSV audit the caller
@@ -1019,53 +1019,43 @@ function dispatchSpecCommand(
   positional: string[],
   mode: string
 ): void {
-  switch (sub) {
-    case 'new':
-      cmdNew(dir, positional[0], flag(rest, '--parent'));
-      return;
-    case 'status': {
+  const handlers: Record<string, () => void> = {
+    new: () => cmdNew(dir, positional[0], flag(rest, '--parent')),
+    status: () => {
       const ids = positionals(rest, VALUE_FLAGS);
       if (ids.length > 1) usage();
       cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-      return;
-    }
-    case 'show': {
+    },
+    show: () => {
       const ids = positionals(rest, VALUE_FLAGS);
       if (ids.length !== 1) usage();
       cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-      return;
-    }
-    case 'list':
-      cmdSpecList(dir, rest);
-      return;
-    case 'check':
-    case undefined:
+    },
+    list: () => cmdSpecList(dir, rest),
+    check: () => {
       if (mode === 'off') {
         console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
       }
       cmdCheck(dir, positional, rest.includes('--all'));
-      return;
-    case 'drift':
+    },
+    drift: () => {
       cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
         all: rest.includes('--all'),
         json: rest.includes('--json'),
         ref: flag(rest, '--ref'),
       });
-      return;
-    case 'lint':
+    },
+    lint: () => {
       cmdLint(dir, {
         base: flag(rest, '--base'),
         head: flag(rest, '--head'),
         json: rest.includes('--json'),
       });
-      return;
-    case 'tree':
-      cmdTree(dir);
-      return;
-    case 'init':
-      cmdInit(dir, flag(rest, '--tool'));
-      return;
-    default:
-      usage();
-  }
+    },
+    tree: () => cmdTree(dir),
+    init: () => cmdInit(dir, flag(rest, '--tool')),
+  };
+  const handler = handlers[sub ?? 'check'];
+  if (handler === undefined) usage();
+  handler();
 }

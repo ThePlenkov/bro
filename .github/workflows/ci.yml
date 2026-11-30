@@ -60,7 +60,7 @@ jobs:
         if: ${{ hashFiles('bro.config.json') != '' }}
         run: |
           if node -e "const c=require('./bro.config.json'); process.exit(c.sdd?.lint === true ? 0 : 1)"; then
-            node packages/cli/dist/index.js spec lint --base origin/main --head HEAD
+            node packages/cli/dist/index.js spec lint --base "$(git merge-base origin/main HEAD)" --head HEAD
           else
             echo "spec lint: not opted in"
           fi

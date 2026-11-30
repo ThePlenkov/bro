@@ -10,6 +10,7 @@ function isLegacyId(value: string): boolean {
 }
 
 export const base = {
+  template: z.string().optional(),
   id: z.string().regex(KEY_ID, 'must be a KEY-N product id'),
   title: z.string().min(1),
   status: z.enum(['draft', 'active', 'deprecated', 'removed']),

@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { parseFrontmatter } from '@broject/brose';
 
-import { ioExists, ioRead, ioReadDir } from './io.ts';
+import { ioExists, ioRead, ioReadDir, ioRealPath } from './io.ts';
 import { type NativeSpec, type NativeSpecConfig, parseNativeSpec } from './native-schema.ts';
 import { KEY_ID } from './schema.ts';
 
@@ -28,11 +28,19 @@ export type SpecLintResult = {
   specs: readonly { path: string; spec: NativeSpec }[];
 };
 
-type LoadedSpec = { path: string; spec: NativeSpec; body: string };
+type LoadedSpec = { path: string; spec: NativeSpec; body: string; parts: string[] };
 
 /** Validate the native spec tree and its ownership contract. */
 export function lintNativeSpecs(root: string, options: SpecLintOptions = {}): SpecLintResult {
   const findings: SpecLintFinding[] = [];
+  const configuredRoot = resolve(root, options.root ?? 'specs');
+  if (!isInside(root, configuredRoot)) {
+    findings.push({
+      code: 'invalid-spec-root',
+      message: 'sdd.dir must remain inside the repository',
+    });
+    return { findings, specs: [] };
+  }
   const specs = readSpecs(root, options, findings);
   checkUniqueIds(specs, findings);
   checkReferences(specs, findings);
@@ -57,10 +65,9 @@ function readSpecs(
     try {
       const body = ioRead(path);
       const document = parseFrontmatter(body);
-      const declared = typeof document.data.id === 'string' ? document.data.id : '';
-      if (!path.endsWith('.spec.md') && !KEY_ID.test(declared)) continue;
+      if (!isNativeCandidate(path, document.data)) continue;
       const spec = parseNativeSpec(body, options);
-      result.push({ path: relativePath, spec, body: document.body });
+      result.push({ path: relativePath, spec, body: document.body, parts: partsFor(path) });
     } catch (error: unknown) {
       findings.push({
         code: 'invalid-spec',
@@ -70,6 +77,35 @@ function readSpecs(
     }
   }
   return result;
+}
+
+function isInside(root: string, child: string): boolean {
+  const rootReal = ioRealPath(resolve(root));
+  const childReal = ioExists(child) ? ioRealPath(child) : resolve(child);
+  return childReal === rootReal || childReal.startsWith(`${rootReal}${sep}`);
+}
+
+function isNativeCandidate(path: string, data: Record<string, unknown>): boolean {
+  const template = data.template;
+  if (typeof template === 'string' && template.startsWith('brotocol/spec@')) return true;
+  if (path.endsWith(`${sep}spec.md`)) return true;
+  const name = path.slice(path.lastIndexOf(sep) + 1);
+  if (!name.endsWith('.md')) return false;
+  const stem = name.slice(0, -3);
+  const firstDash = stem.indexOf('-');
+  const secondDash = firstDash < 0 ? -1 : stem.indexOf('-', firstDash + 1);
+  const id = secondDash < 0 ? stem : stem.slice(0, secondDash);
+  return KEY_ID.test(id);
+}
+
+function partsFor(path: string): string[] {
+  const directory = dirname(path);
+  if (path.endsWith(`${sep}spec.md`)) {
+    return ioReadDir(directory)
+      .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'spec.md')
+      .map(entry => entry.name.replace(/\.spec\.md$|\.md$/u, ''));
+  }
+  return [];
 }
 
 function collectMarkdown(dir: string, root: string, paths: string[]): void {
@@ -83,41 +119,40 @@ function collectMarkdown(dir: string, root: string, paths: string[]): void {
 
 function checkUniqueIds(specs: readonly LoadedSpec[], findings: SpecLintFinding[]): void {
   const seen = new Map<string, string>();
-  for (const item of specs) {
-    const previous = seen.get(item.spec.id);
-    if (previous !== undefined) {
-      findings.push({
-        code: 'duplicate-id',
-        message: `${item.spec.id} is also declared by ${previous}`,
-        path: item.path,
-        field: 'id',
-      });
-    } else {
-      seen.set(item.spec.id, item.path);
-    }
-    for (const alias of item.spec.aliases) {
-      const owner = seen.get(alias);
-      if (owner !== undefined && owner !== item.spec.id) {
-        findings.push({
-          code: 'alias-collision',
-          message: `${alias} is used by ${owner} and ${item.spec.id}`,
-          path: item.path,
-          field: 'aliases',
-        });
-      } else {
-        seen.set(alias, item.spec.id);
-      }
-    }
+  specs.forEach(item => {
+    registerKey(item.spec.id, item, seen, findings, 'duplicate-id');
+    item.spec.aliases.forEach(alias => {
+      registerKey(alias, item, seen, findings, 'alias-collision');
+    });
+  });
+}
+
+function registerKey(
+  key: string,
+  item: LoadedSpec,
+  seen: Map<string, string>,
+  findings: SpecLintFinding[],
+  code: string
+): void {
+  const previous = seen.get(key);
+  if (previous !== undefined && previous !== item.spec.id) {
+    findings.push({
+      code,
+      message:
+        code === 'duplicate-id'
+          ? `${key} is also declared by ${previous}`
+          : `${key} is used by ${previous} and ${item.spec.id}`,
+      path: item.path,
+      field: code === 'duplicate-id' ? 'id' : 'aliases',
+    });
+    return;
   }
+  seen.set(key, item.spec.id);
 }
 
 function checkReferences(specs: readonly LoadedSpec[], findings: SpecLintFinding[]): void {
-  const live = new Set(
-    specs.filter(item => item.spec.status !== 'removed').map(item => item.spec.id)
-  );
-  const removed = new Set(
-    specs.filter(item => item.spec.status === 'removed').map(item => item.spec.id)
-  );
+  const live = referenceKeys(specs, false);
+  const removed = referenceKeys(specs, true);
   for (const item of specs) {
     for (const field of ['parent', 'superseded-by'] as const) {
       const value = item.spec[field];
@@ -139,13 +174,14 @@ function checkReferences(specs: readonly LoadedSpec[], findings: SpecLintFinding
     }
     for (const reference of keyReferences(item.body)) {
       const target = reference.split('/', 1)[0] ?? reference;
+      if (target === item.spec.id) continue;
       if (removed.has(target))
         findings.push({
           code: 'removed-reference',
           message: `body references removed ${reference}`,
           path: item.path,
         });
-      else if (!live.has(target))
+      else if (!live.has(target) || !validPart(target, reference, specs))
         findings.push({
           code: 'dangling-reference',
           message: `body references unknown ${reference}`,
@@ -155,6 +191,21 @@ function checkReferences(specs: readonly LoadedSpec[], findings: SpecLintFinding
   }
   checkCycles(specs, 'parent', findings);
   checkCycles(specs, 'superseded-by', findings);
+}
+
+function referenceKeys(specs: readonly LoadedSpec[], removed: boolean): Set<string> {
+  return new Set(
+    specs
+      .filter(item => (item.spec.status === 'removed') === removed)
+      .flatMap(item => [item.spec.id, ...item.spec.aliases])
+  );
+}
+
+function validPart(target: string, reference: string, specs: readonly LoadedSpec[]): boolean {
+  const part = reference.slice(target.length + 1);
+  if (!reference.includes('/') || part.length === 0) return true;
+  const owner = specs.find(item => item.spec.id === target || item.spec.aliases.includes(target));
+  return owner?.parts.includes(part) ?? false;
 }
 
 function checkCycles(
@@ -185,21 +236,26 @@ function checkCycles(
 function keyReferences(text: string): string[] {
   const found: string[] = [];
   for (let index = 0; index < text.length; index += 1) {
-    if (!isUpper(text[index] ?? '')) continue;
-    let end = index;
-    while (end < text.length && isKeyChar(text[end] ?? '')) end += 1;
-    if (text[end] !== '-') continue;
-    let number = end + 1;
-    while (number < text.length && isDigit(text[number] ?? '')) number += 1;
-    if (number === end + 1) continue;
-    const value = text.slice(index, number);
-    if (KEY_ID.test(value)) {
-      const slash = text[number] === '/' ? partEnd(text, number + 1) : number;
-      found.push(text.slice(index, slash));
+    const reference = readReference(text, index);
+    if (reference !== undefined) {
+      found.push(reference.value);
+      index = reference.end;
     }
-    index = number;
   }
   return found;
+}
+
+function readReference(text: string, index: number): { value: string; end: number } | undefined {
+  if (!isUpper(text[index] ?? '')) return undefined;
+  let end = index;
+  while (end < text.length && isKeyChar(text[end] ?? '')) end += 1;
+  if (text[end] !== '-') return undefined;
+  let number = end + 1;
+  while (number < text.length && isDigit(text[number] ?? '')) number += 1;
+  const value = text.slice(index, number);
+  if (number === end + 1 || !KEY_ID.test(value)) return undefined;
+  const slash = text[number] === '/' ? partEnd(text, number + 1) : number;
+  return { value: text.slice(index, slash), end: number };
 }
 
 function partEnd(text: string, start: number): number {
@@ -219,24 +275,25 @@ function checkOwnership(
   options: SpecLintOptions,
   findings: SpecLintFinding[]
 ): void {
-  const files = options.sourceFiles ?? gitFiles(root);
-  for (const file of files) {
-    const matches = specs.filter(item => item.spec.owns.some(pattern => globMatch(file, pattern)));
-    if (matches.length === 0)
-      findings.push({
-        code: 'unowned-path',
-        message: `no spec owns ${file}`,
-        path: file,
-        field: 'owns',
-      });
-    if (matches.length > 1)
-      findings.push({
-        code: 'overlapping-ownership',
-        message: `${file} is owned by ${matches.map(item => item.spec.id).join(', ')}`,
-        path: file,
-        field: 'owns',
-      });
+  let files: readonly string[];
+  try {
+    files = options.sourceFiles ?? gitFiles(root);
+  } catch (error: unknown) {
+    findings.push({
+      code: 'source-files-unavailable',
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return;
   }
+  files = files.filter(file => !file.endsWith('.md'));
+  findings.push(
+    ...files.flatMap(file =>
+      ownershipFindings(
+        file,
+        specs.filter(item => item.spec.status !== 'removed')
+      )
+    )
+  );
 }
 
 function gitFiles(root: string): string[] {
@@ -244,14 +301,18 @@ function gitFiles(root: string): string[] {
     return execFileSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8' })
       .split('\0')
       .filter(Boolean);
-  } catch {
-    return [];
+  } catch (error: unknown) {
+    throw new Error(
+      `cannot inspect tracked files: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
 function globMatch(path: string, pattern: string): boolean {
   const pathParts = path.split('/');
-  const patternParts = pattern.split('/');
+  const normalized = pattern.replace(/\/$/u, '');
+  const patternParts = normalized.split('/');
+  if (pattern.endsWith('/')) patternParts.push('**');
   return matchParts(pathParts, patternParts, 0, 0);
 }
 
@@ -261,18 +322,63 @@ function matchParts(
   pi: number,
   si: number
 ): boolean {
+  const memo = new Map<string, boolean>();
+  return matchMemo(path, pattern, pi, si, memo);
+}
+
+function matchMemo(
+  path: readonly string[],
+  pattern: readonly string[],
+  pi: number,
+  si: number,
+  memo: Map<string, boolean>
+): boolean {
+  const key = `${pi}:${si}`;
+  const cached = memo.get(key);
+  if (cached !== undefined) return cached;
+  const result = matchPartsUncached(path, pattern, pi, si, memo);
+  memo.set(key, result);
+  return result;
+}
+
+function matchPartsUncached(
+  path: readonly string[],
+  pattern: readonly string[],
+  pi: number,
+  si: number,
+  memo: Map<string, boolean>
+): boolean {
   if (pi === pattern.length) return si === path.length;
   const part = pattern[pi];
   if (part === '**')
     return (
-      matchParts(path, pattern, pi + 1, si) ||
-      (si < path.length && matchParts(path, pattern, pi, si + 1))
+      matchMemo(path, pattern, pi + 1, si, memo) ||
+      (si < path.length && matchMemo(path, pattern, pi, si + 1, memo))
     );
   return (
     si < path.length &&
     segmentMatch(path[si] ?? '', part ?? '') &&
-    matchParts(path, pattern, pi + 1, si + 1)
+    matchMemo(path, pattern, pi + 1, si + 1, memo)
   );
+}
+
+function ownershipFindings(file: string, matches: readonly LoadedSpec[]): SpecLintFinding[] {
+  const owners = matches.filter(item => item.spec.owns.some(pattern => globMatch(file, pattern)));
+  return [
+    ...(owners.length === 0
+      ? [{ code: 'unowned-path', message: `no spec owns ${file}`, path: file, field: 'owns' }]
+      : []),
+    ...(owners.length > 1
+      ? [
+          {
+            code: 'overlapping-ownership',
+            message: `${file} is owned by ${owners.map(item => item.spec.id).join(', ')}`,
+            path: file,
+            field: 'owns',
+          },
+        ]
+      : []),
+  ];
 }
 
 function segmentMatch(value: string, pattern: string): boolean {
@@ -304,33 +410,44 @@ function checkDiff(
   const base = options.base ?? 'HEAD^';
   const head = options.head ?? 'HEAD';
   let changed: string[] = [];
-  let diffText = options.diffText ?? '';
   try {
     changed = execFileSync('git', ['-C', root, 'diff', '--name-only', '-M', `${base}...${head}`], {
       encoding: 'utf8',
     })
       .split('\n')
       .filter(Boolean);
-    if (diffText === '') {
-      diffText = execFileSync('git', ['-C', root, 'diff', `${base}...${head}`], {
-        encoding: 'utf8',
-      });
-    }
   } catch {
     findings.push({ code: 'diff-unavailable', message: `cannot inspect diff ${base}...${head}` });
     return;
   }
-  const touched = new Set(changed.filter(path => specs.some(spec => path === spec.path)));
-  const exception = diffText.toLowerCase().includes('spec unchanged:');
-  for (const file of changed.filter(path => !touched.has(path))) {
-    const owner = specs.find(spec => spec.spec.owns.some(pattern => globMatch(file, pattern)));
-    if (owner !== undefined && !exception)
-      findings.push({
-        code: 'missing-spec-touch',
-        message: `${file} changed without touching ${owner.spec.id}`,
-        path: file,
-      });
-  }
+  const specPaths = new Set(specs.flatMap(spec => [spec.path, ...partPaths(spec)]));
+  const touched = new Set(changed.filter(path => specPaths.has(path)));
+  const exception = (options.diffText ?? '').toLowerCase().includes('spec unchanged:');
+  findings.push(
+    ...changed
+      .filter(file => !touched.has(file) && !file.endsWith('.md'))
+      .flatMap(file => {
+        const owner = specs.find(
+          item =>
+            item.spec.status !== 'removed' &&
+            item.spec.owns.some(pattern => globMatch(file, pattern))
+        );
+        return owner !== undefined && !exception
+          ? [
+              {
+                code: 'missing-spec-touch',
+                message: `${file} changed without touching ${owner.spec.id}`,
+                path: file,
+              },
+            ]
+          : [];
+      })
+  );
+}
+
+function partPaths(spec: LoadedSpec): string[] {
+  if (!spec.path.endsWith('/spec.md')) return [];
+  return spec.parts.map(part => `${spec.path.slice(0, -'spec.md'.length)}${part}.md`);
 }
 
 export const lintSpecs = lintNativeSpecs;

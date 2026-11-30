@@ -898,10 +898,11 @@ export type SddMode = (typeof SDD_MODES)[number];
  *  once while an own claim lacks a spec. `dir` is where
  *  `specs/<id>.spec.md` lives; a `spec:` link in the bead description
  *  counts too. */
-export const sddSection: ConfigSection<{ mode: SddMode; dir: string }> = raw => {
+export const sddSection: ConfigSection<{ mode: SddMode; dir: string; lint: boolean }> = raw => {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
     mode?: unknown;
     dir?: unknown;
+    lint?: unknown;
   };
   if (obj.mode !== undefined && !(SDD_MODES as readonly unknown[]).includes(obj.mode)) {
     console.error(
@@ -919,10 +920,11 @@ export const sddSection: ConfigSection<{ mode: SddMode; dir: string }> = raw => 
       typeof obj.dir === 'string' && obj.dir.trim() !== ''
         ? obj.dir.trim()
         : DEFAULT_CONFIG.sdd.dir,
+    lint: obj.lint === true,
   };
 };
 
-sddSection.jsonSchema = js.obj({ mode: { enum: SDD_MODES }, dir: js.str });
+sddSection.jsonSchema = js.obj({ mode: { enum: SDD_MODES }, dir: js.str, lint: js.bool });
 
 /** bro.config.json `modes` section — the project-wide session-mode
  *  default (specs/bro-izpyk.2.md). `default` names the mode a session
@@ -1948,7 +1950,7 @@ export interface BroConfig {
    *  context; `gate` also lets the stop gate block once. `dir` holds
    *  `specs/<id>.spec.md` files; a `spec:` link in the description
    *  counts. */
-  sdd: { mode: SddMode; dir: string };
+  sdd: { mode: SddMode; dir: string; lint: boolean };
   /** Session-mode project policy (specs/bro-izpyk.2.md) — `default`
    *  names the mode sessions without a mode file resolve to; absent
    *  means `observe` and no mode file is ever materialized. */
@@ -2085,7 +2087,7 @@ export const DEFAULT_CONFIG: BroConfig = {
   hooks: { connectors: [] },
   providers: {},
   brouter: { models: {} },
-  sdd: { mode: 'off', dir: 'specs' },
+  sdd: { mode: 'off', dir: 'specs', lint: false },
   modes: {},
   claims: { conflicts: 'warn' },
   fleet: {
