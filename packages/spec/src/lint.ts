@@ -324,7 +324,7 @@ function gitFiles(root: string): string[] {
     // NOSONAR typescript:S4036 — git is invoked with a fixed, non-writable PATH.
     return execFileSync('git', ['-C', root, 'ls-files', '-z'], {
       encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin' },
+      env: { PATH: '/usr/bin:/bin' }, // NOSONAR typescript:S4036 — fixed system directories only.
     })
       .split('\0')
       .filter(Boolean);
@@ -447,7 +447,7 @@ function checkDiff(
     // NOSONAR typescript:S4036 — git is invoked with a fixed, non-writable PATH.
     changed = execFileSync('git', ['-C', root, 'diff', '--name-only', '-M', `${base}...${head}`], {
       encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin' },
+      env: { PATH: '/usr/bin:/bin' }, // NOSONAR typescript:S4036 — fixed system directories only.
     })
       .split('\n')
       .filter(Boolean);
