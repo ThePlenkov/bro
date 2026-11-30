@@ -16,6 +16,10 @@ describe('fmtCost', () => {
     assert.equal(fmtCost(1.5, 'EUR'), '1.50 EUR');
   });
 
+  test('a nonzero amount below the precision floor admits a bound — never zero', () => {
+    assert.equal(fmtCost(0.00001, 'USD'), '$<0.0001');
+  });
+
   test('zero prints as zero, not four-digit noise', () => {
     assert.equal(fmtCost(0, 'USD'), '$0.00');
   });

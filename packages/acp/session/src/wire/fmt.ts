@@ -98,7 +98,12 @@ export const fmtUsage = (used: number, size: number): string => {
  *  read as free. */
 export const fmtCost = (amount: number, currency: string | undefined): string => {
   const digits = amount !== 0 && Math.abs(amount) < 0.01 ? 4 : 2;
-  const v = amount.toFixed(digits);
+  let v = amount.toFixed(digits);
+  // a nonzero amount must never print as zero — below the precision's
+  // floor the readout admits a bound instead of lying 'free'
+  if (amount !== 0 && Number.parseFloat(v) === 0) {
+    v = amount > 0 ? '<0.0001' : '>-0.0001';
+  }
   if (currency === undefined || currency === '' || currency === 'USD' || currency === '$') {
     return `$${v}`;
   }

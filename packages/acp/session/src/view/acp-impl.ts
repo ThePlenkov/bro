@@ -1041,11 +1041,11 @@ export class AcpImpl implements PaneImpl {
     return project(item, ctx);
   }
 
-  /** The session model id — the legacy model state first, then a
-   *  `model` config option (the vendored UI's own preference). */
+  /** The session model id — the `model` config option first (it is
+   *  the user's effective selection and tracks mid-session switches),
+   *  the legacy model state as the fallback for agents that never
+   *  expose config options. */
   private sessionModel(): string | undefined {
-    const s = this.session as { models?: { currentModelId?: string } | null };
-    if (typeof s.models?.currentModelId === 'string') return s.models.currentModelId;
     const opts = (
       this.session as {
         configOptions?: readonly { id?: string; name?: string; currentValue?: unknown }[];
@@ -1053,7 +1053,9 @@ export class AcpImpl implements PaneImpl {
     ).configOptions;
     const m = opts?.find(o => /model/i.test(String(o.id ?? o.name ?? '')));
     const v = m?.currentValue;
-    return typeof v === 'string' && v !== '' ? v : undefined;
+    if (typeof v === 'string' && v !== '') return v;
+    const s = this.session as { models?: { currentModelId?: string } | null };
+    return typeof s.models?.currentModelId === 'string' ? s.models.currentModelId : undefined;
   }
 
   /** The feed header — `▸ agent · provider · model · cwd · launched`.

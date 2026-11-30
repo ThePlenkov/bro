@@ -25,7 +25,7 @@ import { gitCommonDir, type ProviderEntry } from '@broject/core';
 import {
   type ArchiveRow,
   completePart,
-  configRows,
+  metaScanRows,
   eventsFile,
   eventsVerdict,
   fmtCost,
@@ -390,17 +390,17 @@ function createFeed(getImpl: () => PaneImpl): Feed {
     }
     if (rows !== undefined) {
       cur.seeded = true;
-      // the bar's model state lands once at the session's START —
-      // megabytes outside any tail window. Pre-feed the archive's
-      // config rows before the replay: replacement state, so the
-      // overlap with the window is idempotent (usage needs no such
-      // scan — its updates repeat every turn and the latest always
-      // sits at EOF, inside the window)
+      feedArchive(getImpl(), path, rows);
+      // the bar's accounting state lands outside any tail window: the
+      // model config once at the session's START, the latest usage
+      // whenever 64KB of non-update rows follow it. Feed the scan
+      // AFTER the replay — replacement state, so the newest survives
+      // regardless of window overlap, and the replay's own rows keep
+      // their launch-ts/annotation ordering undisturbed
       const whole = readTailSlice(path, 0);
       if (whole !== undefined) {
-        for (const row of configRows(whole.buf.toString('utf8'))) getImpl().feed(row);
+        for (const row of metaScanRows(whole.buf.toString('utf8'))) getImpl().feed(row);
       }
-      feedArchive(getImpl(), path, rows);
     }
     // the tail window is replayed history; appends after this are the
     // live tail — the impl's replay/live boundary

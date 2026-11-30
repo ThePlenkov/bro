@@ -65,6 +65,7 @@ describe('width-aware wrapping', () => {
     assert.equal(rows.length, 2);
     assert.equal(rows[0]?.[0]?.token, 'arg');
     assert.equal(rows[1]?.[0]?.text, 'ij');
+    assert.equal(rows[1]?.[0]?.token, 'arg');
   });
 
   test('overflow breaks at spaces — words survive whole', () => {
@@ -88,12 +89,17 @@ describe('width-aware wrapping', () => {
       frame: 0,
       findTool: () => undefined,
     });
-    assert.equal(lineText(row).includes(longTitle.slice(0, 60)), true);
+    assert.equal(lineText(row).includes(longTitle), true);
     assert.equal(lineText(row).endsWith('…'), false);
   });
 
   test('a one-line tool row keeps its right-aligned index', () => {
     const row = acpLine(tool({ title: 'ls' }), { width: 80, frame: 0, findTool: () => undefined });
-    assert.equal(lineText(row).endsWith('#1'), true);
+    const text = lineText(row);
+    assert.equal(text.endsWith('#1'), true);
+    // right-aligned means the tail lands at the width's edge, padded —
+    // not glued to the title
+    assert.equal(text.length, 80);
+    assert.equal(text.includes('ls') && text.indexOf('#1') > 10, true);
   });
 });

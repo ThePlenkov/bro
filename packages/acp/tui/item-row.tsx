@@ -119,7 +119,12 @@ function MessageRow(props: RowProps) {
 function ThoughtRow(props: RowProps) {
   const open = () => textOpen(props.item, props.selected);
   const gistRows = createMemo(() =>
-    wrapPlain(` · ${foldSummary(props.item)}`, Math.max(8, props.width() - '+ Thought'.length - 2))
+    wrapPlain(
+      ` · ${foldSummary(props.item)}`,
+      // the fold button rides the row's right edge — its 3 cells come
+      // off the wrap budget or the gist's tail slides underneath it
+      Math.max(8, props.width() - '+ Thought'.length - 2 - (isFoldable(props.item) ? 3 : 0))
+    )
   );
   return (
     <box flexDirection="column" flexShrink={0}>

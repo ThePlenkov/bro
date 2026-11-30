@@ -81,6 +81,15 @@ test('a since-only mode re-paints without doubling the clause', () => {
   });
   assert.equal(out.startsWith('since '), true);
   assert.equal(out.split('since').length - 1, 1);
+  // a STALE clause must be repainted, not passed through: the mode's
+  // painted time differs from the stamp, and the stamp must win
+  const repainted = paintedMode({
+    led: { state: 'idle' },
+    mode: 'since 00:00',
+    since: '2026-01-01T19:00:00.000Z',
+  });
+  assert.equal(repainted.includes('00:00'), false);
+  assert.equal(repainted.split('since').length - 1, 1);
 });
 
 test('an archive with no row preserves an unknown worker verdict', () => {

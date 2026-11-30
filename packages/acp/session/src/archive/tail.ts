@@ -63,33 +63,47 @@ export function readTailPart(
   };
 }
 
-/** The config rows of a whole archive, in file order — the
- *  `config_option_update`/`config_options_replaced` updates that name
- *  the session's model. They land once at the session's START, so a
- *  tail-windowed replay never carries them, yet the header bar reads
- *  exactly that state. They are replacement state in the reducer —
- *  never deltas, never item annotations — so pre-feeding them before
- *  the tail window is idempotent and ordering-safe. Lines pre-filter
- *  by substring: a megabyte archive costs a scan, not a full parse. */
-export function configRows(text: string): ArchiveRow[] {
+/** The arm-time meta scan — the rows a tail-windowed replay never
+ *  carries, in file order: every `config_option_update` (the model
+ *  lands once at the session's START, megabytes before the window)
+ *  plus the archive's LAST `usage_update` (the bar's current ctx/cost
+ *  when no usage row survives inside the window). Both are replacement
+ *  state in the reducer — never deltas, never item annotations — so
+ *  feeding them after the replay is idempotent and ordering-safe.
+ *  `config_options_replaced` is deliberately absent: the session-update
+ *  dispatch never reduces it, so the row would be inert weight. Rows
+ *  whose configOptions payload is not an array are malformed and drop
+ *  here — the reducer would throw the whole feed over them. Lines
+ *  pre-filter by substring: a megabyte archive costs a scan, not a
+ *  full parse. */
+export function metaScanRows(text: string): ArchiveRow[] {
   const rows: ArchiveRow[] = [];
+  let lastUsage: ArchiveRow | undefined;
   for (const line of text.split('\n')) {
-    if (!line.includes('config_option')) continue;
+    const isConfig = line.includes('config_option_update');
+    const isUsage = !isConfig && line.includes('usage_update');
+    if (!isConfig && !isUsage) continue;
+    let row: unknown;
     try {
-      const row: unknown = JSON.parse(line);
-      if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
-      const r = row as ArchiveRow;
-      const kind = (r.update as { sessionUpdate?: string } | undefined)?.sessionUpdate;
-      if (
-        r.kind === 'update' &&
-        (kind === 'config_option_update' || kind === 'config_options_replaced')
-      ) {
-        rows.push(r);
-      }
+      row = JSON.parse(line);
     } catch {
-      // partial line — the live tail picks it up once complete
+      continue; // partial line — the live tail picks it up once complete
+    }
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const r = row as ArchiveRow;
+    if (r.kind !== 'update') continue;
+    const upd = r.update as { sessionUpdate?: string; configOptions?: unknown } | undefined;
+    if (
+      isConfig &&
+      upd?.sessionUpdate === 'config_option_update' &&
+      Array.isArray(upd.configOptions)
+    ) {
+      rows.push(r);
+    } else if (isUsage && upd?.sessionUpdate === 'usage_update') {
+      lastUsage = r;
     }
   }
+  if (lastUsage !== undefined) rows.push(lastUsage);
   return rows;
 }
 
