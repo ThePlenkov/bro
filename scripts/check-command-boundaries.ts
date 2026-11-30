@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
+import { opendir, readFile, readdir } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
 
@@ -35,13 +35,12 @@ function allowed(file: string): boolean {
 }
 
 async function sourceFiles(segments: string[]): Promise<string[]> {
-  let entries: Dirent[];
+  const entries: Dirent[] = [];
   try {
     // The repository root and source-tree anchor stay visible at this fs call
     // site. Remaining segments come only from this anchored directory walk.
-    entries = await readdir(resolve(root, 'packages', ...segments), {
-      withFileTypes: true,
-    });
+    const directory = await opendir(resolve(root, 'packages', ...segments));
+    for await (const entry of directory) entries.push(entry);
   } catch (error) {
     if (isMissingDirectory(error)) return [];
     throw error;
