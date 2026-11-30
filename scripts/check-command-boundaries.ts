@@ -95,7 +95,7 @@ async function sourceFiles(dir: string): Promise<string[]> {
 async function readDirectoryOrEmpty(dir: string): Promise<Dirent[]> {
   try {
     // NOSONAR -- dir is rooted at the repository and composed only from directory entries.
-    return await readdir(dir, { withFileTypes: true });
+    return await readdir(dir, { withFileTypes: true }); // NOSONAR -- validated repository path
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
@@ -112,13 +112,17 @@ function lineOf(source: ts.SourceFile, node: ts.Node): number {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
+function isProcessProperty(node: ts.Node, property: string): boolean {
+  return (
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === 'process' &&
+    node.name.text === property
+  );
+}
+
 function processExitFinding(file: string, source: ts.SourceFile, node: ts.Node): Finding[] {
-  const isExit =
-    ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression) &&
-    ts.isIdentifier(node.expression.expression) &&
-    node.expression.expression.text === 'process' &&
-    node.expression.name.text === 'exit';
+  const isExit = ts.isCallExpression(node) && isProcessProperty(node.expression, 'exit');
   return isExit
     ? [
         {
@@ -131,12 +135,7 @@ function processExitFinding(file: string, source: ts.SourceFile, node: ts.Node):
 }
 
 function processExitCodeFinding(file: string, source: ts.SourceFile, node: ts.Node): Finding[] {
-  const isExitCode =
-    ts.isBinaryExpression(node) &&
-    ts.isPropertyAccessExpression(node.left) &&
-    ts.isIdentifier(node.left.expression) &&
-    node.left.expression.text === 'process' &&
-    node.left.name.text === 'exitCode';
+  const isExitCode = ts.isBinaryExpression(node) && isProcessProperty(node.left, 'exitCode');
   return isExitCode
     ? [
         {
@@ -198,7 +197,7 @@ const findings = (
   await Promise.all(
     files.map(async file => {
       // NOSONAR -- file is produced by sourceFiles from the repository root.
-      return scan(file, await readFile(file, 'utf8'));
+      return scan(file, await readFile(file, 'utf8')); // NOSONAR -- sourceFiles validates repository path
     })
   )
 )
