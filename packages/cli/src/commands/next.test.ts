@@ -106,6 +106,82 @@ const MIXED = [
 
 const GATED = [MIXED[0], MIXED[1], MIXED[2]];
 
+/** Unblocking-leverage ordering (spec bro-fgmf5): same-priority beads
+ *  rank by dependent_count before age — `bd ready --json` carries the
+ *  counts already; a row that omits the field reads as zero leverage.
+ *  Input order is deliberately shuffled so sort stability can't mask a
+ *  wrong comparator. */
+const LEVERAGE = [
+  {
+    id: 'b-zero',
+    title: 'explicit zero leverage, newest of the tier',
+    status: 'open',
+    priority: 2,
+    issue_type: 'task',
+    created_at: '2026-01-04T00:00:00Z',
+    dependent_count: 0,
+  },
+  {
+    id: 'b-deep',
+    title: 'unblocks many but low priority',
+    status: 'open',
+    priority: 4,
+    issue_type: 'task',
+    created_at: '2026-01-02T00:00:00Z',
+    dependent_count: 9,
+  },
+  {
+    id: 'b-old',
+    title: 'oldest, dependent_count absent — reads as zero',
+    status: 'open',
+    priority: 2,
+    issue_type: 'task',
+    created_at: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 'b-leveraged',
+    title: 'unblocks three waiting beads',
+    status: 'open',
+    priority: 2,
+    issue_type: 'task',
+    created_at: '2026-01-03T00:00:00Z',
+    dependent_count: 3,
+  },
+];
+
+/** Malformed counts read as zero leverage — bd's JSON is untyped at the
+ *  boundary, so a string or fractional `dependent_count` must never NaN
+ *  the comparator or outrank a real count. */
+const MALFORMED = [
+  {
+    id: 'b-str',
+    title: 'string count, oldest',
+    status: 'open',
+    priority: 1,
+    issue_type: 'task',
+    created_at: '2026-01-01T00:00:00Z',
+    dependent_count: 'many',
+  },
+  {
+    id: 'b-frac',
+    title: 'fractional count',
+    status: 'open',
+    priority: 1,
+    issue_type: 'task',
+    created_at: '2026-01-02T00:00:00Z',
+    dependent_count: 2.9,
+  },
+  {
+    id: 'b-real',
+    title: 'one real dependent, newest',
+    status: 'open',
+    priority: 1,
+    issue_type: 'task',
+    created_at: '2026-01-03T00:00:00Z',
+    dependent_count: 1,
+  },
+];
+
 interface Captured {
   lines: string[];
   claims: string;
@@ -209,6 +285,16 @@ describe('bro next', () => {
       await runNextCommand(['--list']);
       assert.match(c.lines[0], /→ b-older/);
       assert.doesNotMatch(c.lines[0], /claimed/);
+      assert.equal(c.claims, '');
+    })
+  );
+
+  it(
+    'surfaces unblocking leverage on the pick line',
+    withFakeBd(LEVERAGE, async c => {
+      await runNextCommand(['--list']);
+      assert.match(c.lines[0], /→ b-leveraged/);
+      assert.match(c.lines[0], /unblocks 3/);
       assert.equal(c.claims, '');
     })
   );
@@ -603,6 +689,43 @@ describe('bro next plans', () => {
       applyNextPlan(plan({ order: 'newest', claim: false }));
       const r = JSON.parse(c.lines.join('\n'));
       assert.equal(r.bead.id, 'b-bug'); // newest claimable by created_at
+    })
+  );
+
+  it(
+    'priority order ranks unblocking leverage above age — and below priority',
+    withFakeBd(LEVERAGE, async c => {
+      applyNextPlan(plan({ limit: 4, claim: false }));
+      const r = JSON.parse(c.lines.join('\n'));
+      assert.deepEqual(
+        r.beads.map((b: { id: string }) => b.id),
+        // b-leveraged (dc 3) beats the older b-old inside P2; an absent
+        // dependent_count sorts in the same zero tier as an explicit 0
+        // (b-old before b-zero on age alone); b-deep's dc 9 can never
+        // outrank its P4 — priority still dominates
+        ['b-leveraged', 'b-old', 'b-zero', 'b-deep']
+      );
+      // the pick's leverage rides the JSON result for agents to read
+      assert.equal(r.bead.dependent_count, 3);
+    })
+  );
+
+  it(
+    'a malformed dependent_count reads as zero leverage, never NaN',
+    withFakeBd(MALFORMED, async c => {
+      applyNextPlan(plan({ limit: 3, claim: false }));
+      const r = JSON.parse(c.lines.join('\n'));
+      assert.deepEqual(
+        r.beads.map((b: { id: string }) => b.id),
+        // the real count wins despite newest age; 'many' and 2.9 both
+        // collapse to the zero tier and fall back to age between them
+        ['b-real', 'b-str', 'b-frac']
+      );
+      // emitted rows stay schema-valid: a malformed count is dropped on
+      // read, never serialized where a nonnegative integer was declared
+      assert.equal(r.beads[1].dependent_count, undefined);
+      assert.equal(r.beads[2].dependent_count, undefined);
+      assert.equal(r.bead.dependent_count, 1);
     })
   );
 
