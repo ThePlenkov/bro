@@ -8,15 +8,15 @@
  *  between the gate and the spawn), the fixRounds cap, and the
  *  same-head dedup — a clean-exit fixer on an unmoved head is spent,
  *  a moved head earns a fresh round. */
-import { describe, test } from 'node:test';
+
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { describe, test } from 'node:test';
 import {
   assertNoSpawn,
   assertOrphanMerged,
   driveFixture,
-  driveVerdict as verdict,
   exitRecorded,
   fixerRows,
   git,
@@ -24,7 +24,8 @@ import {
   occupyBranch,
   readHostState,
   spawnLog,
-  waitFor,
+  driveVerdict as verdict,
+  waitForCondition,
   writeBeads,
   writeHostState,
 } from './testrepo.ts';
@@ -73,8 +74,10 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
 
       // the fixer is detached — wait for its exit record before the
       // next pass reads occupancy + cause off the registry
-      assert.equal(await waitFor(() => exitRecorded(f.main)), true);
-      assert.match(spawnLog(f.main), /ci cleared checks/);
+      await waitForCondition(
+        () => exitRecorded(f.main) && /ci cleared checks/.test(spawnLog(f.main)),
+        'CI fixer exit and completion marker'
+      );
 
       const fixer = fixerRows(f.db)[0];
       assert.equal(fixer?.external_ref, 'drive:pr:7');
@@ -97,8 +100,10 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       assert.equal(first.verdict, 'spawned', String(first.detail));
       assert.match(first.detail ?? '', /sast fx-/);
 
-      assert.equal(await waitFor(() => exitRecorded(f.main)), true);
-      assert.match(spawnLog(f.main), /sast cleared annotations/);
+      await waitForCondition(
+        () => exitRecorded(f.main) && /sast cleared annotations/.test(spawnLog(f.main)),
+        'SAST fixer exit and completion marker'
+      );
 
       assertOrphanMerged(f, f.run(['--once', '--json']), fixerRows(f.db)[0]?.id);
     });
@@ -115,8 +120,10 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
 
       const first = verdict(f.run(['--once', '--json']));
       assert.equal(first.verdict, 'spawned', String(first.detail));
-      assert.equal(await waitFor(() => exitRecorded(f.main)), true);
-      assert.match(spawnLog(f.main), /ci left failing \(noop\)/);
+      await waitForCondition(
+        () => exitRecorded(f.main) && /ci left failing \(noop\)/.test(spawnLog(f.main)),
+        'no-op CI fixer exit and completion marker'
+      );
 
       const second = verdict(f.run(['--once', '--json']));
       assert.equal(second.verdict, 'fixer-spent', String(second.detail));
@@ -262,13 +269,15 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       const first = verdict(f.run(['--once', '--json']));
       assert.equal(first.verdict, 'spawned', String(first.detail));
       assert.match(first.detail ?? '', /ci fx-/);
-      assert.equal(await waitFor(() => exitRecorded(f.main)), true);
+      await waitForCondition(() => exitRecorded(f.main), 'spent CI fixer exit record');
 
       const second = verdict(f.run(['--once', '--json']));
       assert.equal(second.verdict, 'spawned', String(second.detail));
       assert.match(second.detail ?? '', /sast fx-/);
-      assert.equal(await waitFor(() => spawnLog(f.main).includes('sast')), true);
-      assert.match(spawnLog(f.main), /sast left findings \(noop\)/);
+      await waitForCondition(
+        () => /sast left findings \(noop\)/.test(spawnLog(f.main)),
+        'SAST no-op fixer completion marker'
+      );
     });
   });
 
@@ -325,11 +334,9 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
       const v = verdict(f.run(['--once', '--json']));
       assert.equal(v.verdict, 'spawned', String(v.detail));
       const agentsDir = join(f.main, '.git', 'bro', 'agents');
-      assert.equal(
-        await waitFor(
-          () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md'))
-        ),
-        true
+      await waitForCondition(
+        () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')),
+        'thread fixer prompt marker'
       );
       const pf = readdirSync(agentsDir).find(n => n.endsWith('.prompt.md'))!;
       const prompt = readFileSync(join(agentsDir, pf), 'utf8');

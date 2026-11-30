@@ -1998,6 +1998,19 @@ export async function waitFor(cond: () => boolean, ms = 15_000): Promise<boolean
   return false;
 }
 
+/** Wait for a detached fixture worker's observable condition rather than
+ * guessing how long its spawn chain needs. The generous ceiling protects
+ * loaded runners, while the condition lets the test continue immediately
+ * when the worker publishes its marker. */
+export async function waitForCondition(
+  cond: () => boolean,
+  description: string,
+  ms = 30_000
+): Promise<void> {
+  if (await waitFor(cond, ms)) return;
+  throw new Error(`condition not observed within ${ms}ms: ${description}`);
+}
+
 /** Bead rows labelled 'fixer' — the drive sweep's work-order ledger. */
 export function fixerRows(db: string): Array<Record<string, unknown>> {
   return readBeads(db).filter(r => ((r.labels as string[] | undefined) ?? []).includes('fixer'));
