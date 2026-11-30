@@ -245,6 +245,9 @@ skipped: a plugin cannot shadow a built-in.
 
 - **Node-native only.** The published CLI runs on `node >= 22.18` — no
   `Bun.*` APIs anywhere in `packages/`.
+- **Preserve lock-boundary yields.** In portable CLI paths, use the tested
+  macrotask yield (`setImmediate`) when deferring work out of an
+  `agents.json` registry lock; a microtask can starve the lock's `finally`.
 - **The review host's CLI is a runtime dep of that connector** — GitHub
   shells out to `gh`, GitLab to `glab`. Domain code and skills call the
   facade, never the CLI. Don't add an HTTP client for either forge.

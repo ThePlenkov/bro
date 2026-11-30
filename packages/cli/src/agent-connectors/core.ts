@@ -4095,7 +4095,11 @@ export function ensureExitCause(
   if (c.cause === 'ok') deferLessonCapture(dir, molStep);
 }
 
-function deferLessonCapture(dir: string, molStep: string): void {
+export function deferLessonCapture(
+  dir: string,
+  molStep: string,
+  captureLessonsFn: typeof captureLessons = captureLessons
+): void {
   const capture = (): void => {
     if (agentRegistryLockDepth() > 0) {
       // A microtask would run again before the synchronous registry critical
@@ -4105,7 +4109,7 @@ function deferLessonCapture(dir: string, molStep: string): void {
       return;
     }
     try {
-      captureLessons({ sources: ['drill', 'retro', 'act'], dir });
+      captureLessonsFn({ sources: ['drill', 'retro', 'act'], dir });
     } catch (err) {
       console.error(
         `warning: learn capture failed after ${molStep} exit — ${
