@@ -290,7 +290,7 @@ function readinessOf(
   if (backend === undefined && beads.length === 0) {
     return { state: 'unknown', beads: [], reason: 'linked-bead backend is inaccessible' };
   }
-  const missing = ids.filter(id => !beads.some(bead => bead.id === id));
+  const missing = missingBeads(ids, beads);
   if (missing.length > 0) {
     return {
       state: 'unknown',
@@ -302,6 +302,10 @@ function readinessOf(
   return open.length === 0
     ? { state: 'ready', beads: [...beads] }
     : { state: 'blocked', beads: [...beads], reason: 'linked change bead is still open' };
+}
+
+function missingBeads(ids: readonly string[], beads: readonly NativeStatusBead[]): string[] {
+  return ids.filter(id => !beads.some(bead => bead.id === id));
 }
 
 function isClosed({ value }: TextValue): boolean {
