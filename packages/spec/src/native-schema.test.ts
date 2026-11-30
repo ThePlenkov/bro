@@ -69,6 +69,7 @@ test('allocation is max plus one and lookup ignores cosmetic slugs', () => {
     path: 'BRO-12-old-name.md',
     kind: 'spec',
   });
+  assert.throws(() => resolveNativeSpec(root, 'BRO-12/../secret'), /invalid subfile name/);
 });
 
 test('lifecycle, aliases, and parent validation fail loudly', () => {
@@ -109,4 +110,15 @@ test('catalog uses configured parsing and rejects alias and supersession collisi
     { ...parseNativeSpec(content.replaceAll('SPEC-1', 'SPEC-2'), config), path: second },
   ];
   assert.throws(() => validateNativeCatalog(items, config), /duplicate product id|alias collision/);
+});
+
+test('catalog rejects paths outside its configured root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-catalog-root-'));
+  const outside = mkdtempSync(join(tmpdir(), 'native-catalog-outside-'));
+  const path = join(outside, 'BRO-12.md');
+  writeFileSync(path, doc());
+  assert.throws(
+    () => validateNativeCatalog([{ ...parseNativeSpec(doc()), path }], { root }),
+    /catalog path escapes root/
+  );
 });
