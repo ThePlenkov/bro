@@ -40,6 +40,15 @@ type TextValue = { value: string };
 type PathPair = { location: string; specPath: string };
 type ResolutionInput = { id: string; part?: string };
 
+const STATUS_TEXT = {
+  conformanceUnavailable: 'conformance evidence provider is unavailable',
+  beadsUnavailable: 'linked-bead backend is inaccessible',
+  missingBeads: 'linked beads unavailable',
+  openBead: 'linked change bead is still open',
+} as const;
+const CLOSED_BEAD_STATUSES = new Set(['closed', 'done', 'completed']);
+const IGNORED_DIRECTORY_NAMES = new Set(['.git', 'node_modules']);
+
 /** Read the native product index. The filename is deliberately not used as
  * identity: a slug rename leaves the frontmatter id authoritative. */
 export function nativeStatuses(root: string, options: NativeStatusOptions = {}): SpecStatus[] {
@@ -48,11 +57,7 @@ export function nativeStatuses(root: string, options: NativeStatusOptions = {}):
   const aliases = new Map<string, string>();
   registerAliases(records, aliases);
   const removed = removedIds(repoRoot, records);
-  const historicalAliases = new Map<string, string>();
-  registerAliases(removed, historicalAliases);
-  historicalAliases.forEach((id, alias) => {
-    if (!aliases.has(alias)) aliases.set(alias, id);
-  });
+  registerHistoricalAliases(removed, aliases);
   const citations = citationIndex({
     root: options.config?.root ? resolve(options.config.root) : repoRoot,
     aliases,
@@ -86,10 +91,8 @@ export function resolveNativeStatus(
 }
 
 function parseStatusTarget({ value }: TextValue): StatusTarget | undefined {
-  const components = value.split('/');
-  if (components.length > 2) return undefined;
-  const requested = components.shift();
-  return requested === undefined ? undefined : { requested, part: components.pop() };
+  const [requested, part, extra] = value.split('/');
+  return requested !== undefined && extra === undefined ? { requested, part } : undefined;
 }
 
 function historicalResolution(
@@ -129,7 +132,6 @@ function registerAliases(records: readonly NativeRecord[], aliases: Map<string, 
 
 function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
   const records: NativeRecord[] = [];
-  const seen = new Set<string>();
   const visit = (dir: string): void => {
     if (!ioExists(dir)) return;
     for (const entry of ioReadDir(dir)) {
@@ -137,7 +139,6 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
     }
   };
   const add = (path: string, location: string): void => {
-    if (seen.has(path)) return;
     const content = ioRead(path);
     // Legacy markdown files can share a configured tree with native specs.
     // They are not candidates unless they carry native frontmatter.
@@ -146,7 +147,6 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
     if (records.some(record => record.spec.id === spec.id)) {
       throw new Error(`native spec: duplicate product id ${spec.id}`);
     }
-    seen.add(path);
     records.push({
       spec,
       path: relative(root, path),
@@ -163,7 +163,7 @@ function visitEntry(
   add: (path: string, location: string) => void,
   visit: (dir: string) => void
 ): void {
-  if (entry.name === '.git' || entry.name === 'node_modules') return;
+  if (IGNORED_DIRECTORY_NAMES.has(entry.name)) return;
   const path = join(dir, entry.name);
   if (entry.isDirectory()) {
     visitDirectory(path, add, visit);
@@ -219,7 +219,7 @@ function citationIndex(options: CitationIndexOptions): Map<string, string[]> {
 function visitMarkdown(root: string, callback: (document: MarkdownDocument) => void): void {
   if (!ioExists(root)) return;
   for (const entry of ioReadDir(root)) {
-    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (IGNORED_DIRECTORY_NAMES.has(entry.name)) continue;
     const path = join(root, entry.name);
     if (entry.isDirectory()) visitMarkdown(path, callback);
     else if (entry.isFile() && entry.name.endsWith('.md')) callback({ path, text: ioRead(path) });
@@ -281,7 +281,7 @@ function makeStatus(
     lifecycle: record.spec.status as SpecLifecycle,
     conformance: {
       assessment: 'unknown' as SpecAssessment,
-      evidence: ['conformance evidence provider is unavailable'],
+      evidence: [STATUS_TEXT.conformanceUnavailable],
     },
     readiness,
     reachability: cited.length
@@ -292,7 +292,7 @@ function makeStatus(
       conformance: { available: false, reason: 'connector does not provide conformance evidence' },
       beads: options.beads
         ? { available: true }
-        : { available: false, reason: 'linked-bead backend is inaccessible' },
+        : { available: false, reason: STATUS_TEXT.beadsUnavailable },
       reachability: { available: true },
     },
   };
@@ -305,20 +305,20 @@ function readinessOf(
 ): SpecStatus['readiness'] {
   if (ids.length === 0) return { state: 'ready', beads: [] };
   if (backend === undefined && beads.length === 0) {
-    return { state: 'unknown', beads: [], reason: 'linked-bead backend is inaccessible' };
+    return { state: 'unknown', beads: [], reason: STATUS_TEXT.beadsUnavailable };
   }
   const missing = missingBeads(ids, beads);
   if (missing.length > 0) {
     return {
       state: 'unknown',
       beads: [...beads],
-      reason: `linked beads unavailable: ${missing.join(', ')}`,
+      reason: `${STATUS_TEXT.missingBeads}: ${missing.join(', ')}`,
     };
   }
   const open = beads.filter(bead => bead.status === undefined || !isClosed({ value: bead.status }));
   return open.length === 0
     ? { state: 'ready', beads: [...beads] }
-    : { state: 'blocked', beads: [...beads], reason: 'linked change bead is still open' };
+    : { state: 'blocked', beads: [...beads], reason: STATUS_TEXT.openBead };
 }
 
 function missingBeads(ids: readonly string[], beads: readonly NativeStatusBead[]): string[] {
@@ -326,7 +326,7 @@ function missingBeads(ids: readonly string[], beads: readonly NativeStatusBead[]
 }
 
 function isClosed({ value }: TextValue): boolean {
-  return ['closed', 'done', 'completed'].includes(value);
+  return CLOSED_BEAD_STATUSES.has(value);
 }
 
 function registerHistoricalAliases(
