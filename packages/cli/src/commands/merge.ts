@@ -645,7 +645,7 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
   // structured record — markdown form, never terminal escapes (review #1254)
   const link = ctx.rev.prLink(ctx.t.repo, ctx.t.pr);
   const minutes = Math.round((Date.now() - started) / 60_000);
-  const slot = acquireMergeSlot();
+  const slot = acquireRetroSlot();
   try {
     const classifyAlreadyFiled = hasOpenClassifyBeadForPr(
       taskStore().list({ all: true, limit: 0 }),
@@ -673,7 +673,7 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
         link,
         threadsAtStart.length,
         state.fixRounds,
-        classifyAlreadyFiled || slot.kind === 'held',
+        classifyAlreadyFiled,
         ctx.repeatedFindingClass.value
       ),
     });
@@ -685,4 +685,15 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
   } finally {
     if (slot.kind === 'acquired') releaseMergeSlot();
   }
+}
+
+/** Wait for the rig-global slot rather than treating unrelated contention as
+ *  evidence that this PR already has a classify bead. */
+function acquireRetroSlot(): ReturnType<typeof acquireMergeSlot> {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const slot = acquireMergeSlot();
+    if (slot.kind !== 'held') return slot;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
+  return acquireMergeSlot();
 }
