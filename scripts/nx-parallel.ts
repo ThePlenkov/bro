@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { availableParallelism, freemem } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MEMORY_PER_TASK = 512 * 1024 * 1024;
@@ -20,9 +20,13 @@ export function parallelismFor(availableMemoryBytes: number, cpuCount: number): 
 
 function linuxAvailableMemory(): number | undefined {
   if (process.platform !== 'linux') return undefined;
-  const meminfo = readFileSync('/proc/meminfo', 'utf8');
-  const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
-  return match ? Number(match[1]) * 1024 : undefined;
+  try {
+    const meminfo = readFileSync('/proc/meminfo', 'utf8');
+    const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
+    return match ? Number(match[1]) * 1024 : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function availableMemory(): number {
@@ -43,7 +47,8 @@ function main(): void {
     stdio: 'inherit',
   });
   child.once('error', error => {
-    throw error;
+    console.error(error);
+    process.exit(1);
   });
   child.once('exit', (code, signal) => {
     if (signal) {
@@ -54,4 +59,4 @@ function main(): void {
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (resolve(process.argv[1] ?? '') === resolve(fileURLToPath(import.meta.url))) main();
