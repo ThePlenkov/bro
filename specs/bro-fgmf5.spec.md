@@ -11,7 +11,7 @@ template: brotocol/spec@2
 Related: bro-0ykhg (brouter routes a *chosen* task to a lane — orthogonal,
 verified), bro-nspj7 (loop `--batch` affinity clumping — the machinery this
 spec extends), bro-7d5nb (pipeline classify stage — judge-based dup/clump),
-bro-oa47g (codescene re-scope instance), bro-pj2g.1 (`bro work sweep` —
+bro-oa47g (codescene re-scope instance), bro-pj2g.1 (`bro sweep` —
 closed-bead lifecycle, the surface this spec's hygiene leg joins).
 
 v2 incorporates the hostile-review verdict "flawed in a load-bearing way":
@@ -50,9 +50,9 @@ Two passes, strict separation: **the sweep writes the graph, selection
 reads it.** Everything composes bd's shipped verbs + bro's existing
 clumping — nothing re-derives what exists.
 
-### The hygiene leg — joins `bro work sweep`, does not mint a fourth sweep
+### The hygiene leg — joins `bro sweep`, does not mint a fourth sweep
 
-New subcommand `bro work sweep open` — the open-bead counterpart of the
+New subcommand `bro sweep open` — the open-bead counterpart of the
 existing closed-bead lifecycle sweep; its close-as-landed output feeds
 the existing harvest→prune pipeline. Cadence: pre-loop *invocation*
 (never per-iteration — spawn floor ~0.65s × per-bead commands × 200-bead
@@ -112,7 +112,7 @@ Proposed decomposition (children filed after spec review):
 
 | child | concern |
 | --- | --- |
-| .1 | `bro work sweep open`: staleness leg — `bd orphans` composition + dead-file check, claim-aware, foreign-excluded |
+| .1 | `bro sweep open`: staleness leg — `bd orphans` composition + dead-file check, claim-aware, foreign-excluded |
 | .2 | sweep dedup leg — mechanical Jaccard + `bd duplicate` elimination, JudgeFacade for the ambiguous tier |
 | .3 | sweep prose-extraction leg — ordering-language classifier → `blocks` edges + cycle validation + bulk writes |
 | .4 | selection: `dependent_count` leverage ordering (cheapest — declare fields, extend comparator) |
@@ -134,7 +134,7 @@ today), .2/.3 the sweep core, .5 the prize, .6 threaded through all.
 
 ## Verify
 
-- `bro work sweep open` on a fixture store closes a seeded orphan and
+- `bro sweep open` on a fixture store closes a seeded orphan and
   never touches a claimed or foreign-prefix bead.
 - A prose mention without ordering language produces no edge; "after X
   lands" produces a `blocks` edge; `bd dep cycles` stays clean.
@@ -149,5 +149,5 @@ today), .2/.3 the sweep core, .5 the prize, .6 threaded through all.
 - 2026-11-30 — v2 rewrite after hostile subagent review: reframed
   against bro-nspj7 affinity clumping + bro-7d5nb classify + bd hygiene
   primitives (all pre-existing, v1 ignored them); edge-type split fixes
-  the false fail-open claim; sweep joins `bro work sweep` instead of
+  the false fail-open claim; sweep joins `bro sweep` instead of
   minting a fourth sweep; extraction/prefix/bulk/cadence/locking fixed.
