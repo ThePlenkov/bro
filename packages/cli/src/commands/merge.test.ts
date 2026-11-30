@@ -6,14 +6,18 @@ test('clean merge cycles do not file a classify-findings chore', () => {
   assert.deepEqual(mergeCycleActions('[#42](https://example.test/pull/42)', 0, 0), []);
 });
 
-test('merge cycles with threads file the classify-findings chore', () => {
+test('one-off thread findings do not file the classify-findings chore', () => {
   const actions = mergeCycleActions('[#42](https://example.test/pull/42)', 1, 0);
-  assert.equal(actions.length, 1);
-  assert.equal(actions[0]?.sink, 'backlog');
+  assert.deepEqual(actions, []);
 });
 
-test('merge cycles with fix rounds file the classify-findings chore', () => {
+test('one fix round does not file the classify-findings chore', () => {
   const actions = mergeCycleActions('[#42](https://example.test/pull/42)', 0, 1);
+  assert.deepEqual(actions, []);
+});
+
+test('repeated fix rounds file the classify-findings chore', () => {
+  const actions = mergeCycleActions('[#42](https://example.test/pull/42)', 1, 2);
   assert.equal(actions.length, 1);
   assert.equal(actions[0]?.sink, 'backlog');
 });

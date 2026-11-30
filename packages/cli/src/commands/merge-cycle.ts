@@ -2,6 +2,9 @@ import type { TaskRow } from '@broject/core';
 import type { RetroAction } from '@broject/retro';
 
 const CLASSIFY_TITLE = /^classify merge-cycle findings for \[#(\d+)\]\(/;
+/** One fix round is commonly a bot finding fixed before merge. Two rounds
+ * indicate the cycle itself needed repeated intervention and merits triage. */
+export const CLASSIFY_FIX_ROUND_THRESHOLD = 1;
 
 /** An open classify action is keyed by PR number, not by its generated bead
  * id or the current retro run. */
@@ -25,7 +28,7 @@ export function mergeCycleActions(
   fixRounds: number,
   classifyAlreadyFiled = false
 ): RetroAction[] {
-  if ((threadCount === 0 && fixRounds === 0) || classifyAlreadyFiled) return [];
+  if (fixRounds <= CLASSIFY_FIX_ROUND_THRESHOLD || classifyAlreadyFiled) return [];
   return [
     {
       title: `classify merge-cycle findings for ${link} into prevention actions`,
