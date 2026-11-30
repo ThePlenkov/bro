@@ -1024,7 +1024,9 @@ function dispatchSpecCommand(
   positional: string[],
   mode: string
 ): void {
-  const handler = SPEC_COMMANDS[sub ?? 'check'];
+  const command = sub ?? 'check';
+  if (!isSpecCommandName(command)) usage();
+  const handler = SPEC_COMMANDS.get(command);
   if (handler === undefined) usage();
   handler({ dir, rest, positional, mode });
 }
@@ -1038,37 +1040,69 @@ type SpecDispatchContext = {
 
 type SpecCommandHandler = (context: SpecDispatchContext) => void;
 
-const SPEC_COMMANDS: Record<string, SpecCommandHandler> = {
-  new: ({ dir, rest, positional }) => cmdNew(dir, positional[0], flag(rest, '--parent')),
-  status: ({ dir, rest }) => {
-    const ids = positionals(rest, VALUE_FLAGS);
-    if (ids.length > 1) usage();
-    cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-  },
-  show: ({ dir, rest }) => {
-    const ids = positionals(rest, VALUE_FLAGS);
-    if (ids.length !== 1) usage();
-    cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-  },
-  list: ({ dir, rest }) => cmdSpecList(dir, rest),
-  check: ({ dir, rest, positional, mode }) => {
-    if (mode === 'off') {
-      console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
-    }
-    cmdCheck(dir, positional, rest.includes('--all'));
-  },
-  drift: ({ dir, rest }) =>
-    cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
-      all: rest.includes('--all'),
-      json: rest.includes('--json'),
-      ref: flag(rest, '--ref'),
-    }),
-  lint: ({ dir, rest }) =>
-    cmdLint(dir, {
-      base: flag(rest, '--base'),
-      head: flag(rest, '--head'),
-      json: rest.includes('--json'),
-    }),
-  tree: ({ dir }) => cmdTree(dir),
-  init: ({ dir, rest }) => cmdInit(dir, flag(rest, '--tool')),
-};
+const SPEC_COMMAND_NAMES = [
+  'new',
+  'status',
+  'show',
+  'list',
+  'check',
+  'drift',
+  'lint',
+  'tree',
+  'init',
+] as const;
+type SpecCommandName = (typeof SPEC_COMMAND_NAMES)[number];
+
+function isSpecCommandName(value: string): value is SpecCommandName {
+  return SPEC_COMMAND_NAMES.some(name => name === value);
+}
+
+const SPEC_COMMANDS = new Map<SpecCommandName, SpecCommandHandler>([
+  ['new', ({ dir, rest, positional }) => cmdNew(dir, positional[0], flag(rest, '--parent'))],
+  [
+    'status',
+    ({ dir, rest }) => {
+      const ids = positionals(rest, VALUE_FLAGS);
+      if (ids.length > 1) usage();
+      cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+    },
+  ],
+  [
+    'show',
+    ({ dir, rest }) => {
+      const ids = positionals(rest, VALUE_FLAGS);
+      if (ids.length !== 1) usage();
+      cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+    },
+  ],
+  ['list', ({ dir, rest }) => cmdSpecList(dir, rest)],
+  [
+    'check',
+    ({ dir, rest, positional, mode }) => {
+      if (mode === 'off') {
+        console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
+      }
+      cmdCheck(dir, positional, rest.includes('--all'));
+    },
+  ],
+  [
+    'drift',
+    ({ dir, rest }) =>
+      cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
+        all: rest.includes('--all'),
+        json: rest.includes('--json'),
+        ref: flag(rest, '--ref'),
+      }),
+  ],
+  [
+    'lint',
+    ({ dir, rest }) =>
+      cmdLint(dir, {
+        base: flag(rest, '--base'),
+        head: flag(rest, '--head'),
+        json: rest.includes('--json'),
+      }),
+  ],
+  ['tree', ({ dir }) => cmdTree(dir)],
+  ['init', ({ dir, rest }) => cmdInit(dir, flag(rest, '--tool'))],
+]);
