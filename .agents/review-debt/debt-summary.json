@@ -1,12 +1,12 @@
 {
-  "generated_at": "2026-10-25T14:00:43.699Z",
-  "open_count": 96,
+  "generated_at": "2026-11-09T14:40:29.525Z",
+  "open_count": 108,
   "by_area": {
     "specs/sessions": 4,
     "nx.json": 1,
     "packages/providers": 2,
     "specs/bro-ribc.1.md": 6,
-    "packages/cli": 21,
+    "packages/cli": 22,
     "packages/judge": 1,
     "packages/core": 6,
     "packages/guard": 1,
@@ -20,17 +20,18 @@
     "site/content": 5,
     "site/src": 1,
     "specs/bro-rs8sp.md": 1,
-    "site/package-lock.json": 1,
-    "package-lock.json": 9,
-    "(root)": 13
+    "packages/devin": 1,
+    "package-lock.json": 4,
+    "(root)": 29
   },
   "by_author": {
-    "kilo-code-bot": 15,
-    "codeant-ai": 55,
+    "kilo-code-bot": 16,
+    "codeant-ai": 56,
     "coderabbitai": 2,
-    "dependabot[bot]": 10,
+    "dependabot[bot]": 4,
     "github-code-scanning": 1,
-    "ThePlenkov": 13
+    "ThePlenkov": 28,
+    "app/dependabot": 1
   },
   "duplicate_fingerprints": [],
   "oldest_open": "2026-10-04T10:54:12.041Z"
