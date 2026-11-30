@@ -22,6 +22,7 @@
  * stack, and every CLI above it may differ in everything but the
  * dispatch.
  */
+import { writeSync } from 'node:fs';
 
 /** The exit codes a CLI reports — the shared taxonomy every bro-family
  *  CLI uses, and the generic half of it. */
@@ -94,11 +95,8 @@ export interface UsageWriter {
 
 const defaultWriter: UsageWriter = {
   write(code, text) {
-    if (code === EXIT.ok) {
-      process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
-    } else {
-      process.stderr.write(text.endsWith('\n') ? text : `${text}\n`);
-    }
+    const fd = code === EXIT.ok ? 1 : 2;
+    writeSync(fd, text.endsWith('\n') ? text : `${text}\n`);
   },
 };
 
