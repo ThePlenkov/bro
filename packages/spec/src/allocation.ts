@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
-import { ioExists, ioMkdir, ioRead, ioReadDir, ioRemoveDir, ioStat, ioWrite } from './io.ts';
+import { ioExists, ioMkdir, ioRead, ioReadDir } from './io.ts';
 import type { NativeSpecConfig } from './native-schema.ts';
 import { idsInText, validateNamespace } from './schema.ts';
 
@@ -28,78 +28,26 @@ function valuesIn(context: ValueContext): void {
 export function allocateKey(root: string, config: NativeSpecConfig = {}): string {
   const namespace = config.key ?? config.keyNamespace ?? 'BRO';
   validateNamespace(namespace);
-  return withAllocationLock(join(root, '.sverka-key-allocation.lock'), () => {
-    const reservations = prepareReservations({ root, namespace });
-    const values = collectAllocationValues({ root, reservations, namespace });
-    const next = nextAllocationValue(values);
-    ioWrite(join(reservations, next.toString()), '');
-    return `${namespace}-${next}`;
-  });
-}
-
-function withAllocationLock<T>(lock: string, action: () => T): T {
-  acquireLock(lock);
-  try {
-    return action();
-  } finally {
-    ioRemoveDir(lock);
-  }
-}
-
-function acquireLock(lock: string): void {
-  const deadline = Date.now() + ALLOCATION_LOCK_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const reservations = prepareReservations(root, namespace);
+  let next = nextAllocationValue(collectAllocationValues({ root, reservations, namespace }));
+  while (true) {
     try {
-      ioMkdir(lock);
-      return;
+      // mkdir is the compare-and-swap: concurrent allocators may choose the
+      // same candidate, but only one can reserve that directory.
+      ioMkdir(join(reservations, next.toString()));
+      return `${namespace}-${next}`;
     } catch {
-      // A lock with no heartbeat cannot distinguish a slow holder from a
-      // crashed one. Allocation sections are deliberately tiny, so an old
-      // directory is treated as abandoned and removed before retrying.
-      if (isStaleLock(lock)) {
-        try {
-          ioRemoveDir(lock);
-        } catch {
-          // The holder may have released it, or another contender may have
-          // won the race. The next mkdir/stat attempt decides.
-        }
-      }
-      sleepSynchronously(Math.min(ALLOCATION_LOCK_BACKOFF_MS, deadline - Date.now()));
+      next += 1n;
     }
   }
-  throw new Error(
-    `spec key allocation lock held too long (${ALLOCATION_LOCK_TIMEOUT_MS}ms): ${lock}`
-  );
 }
 
-const ALLOCATION_LOCK_TIMEOUT_MS = 2_000;
-const ALLOCATION_LOCK_BACKOFF_MS = 10;
-const ALLOCATION_LOCK_STALE_MS = 30_000;
-const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
-
-function isStaleLock(lock: string): boolean {
-  try {
-    return Date.now() - ioStat(lock).mtimeMs > ALLOCATION_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
-function sleepSynchronously(milliseconds: number): void {
-  if (milliseconds > 0) Atomics.wait(SLEEP_BUFFER, 0, 0, milliseconds);
-}
-
-function prepareReservations(input: { root: string; namespace: string }): string {
-  const { root, namespace } = input;
+function prepareReservations(root: string, namespace: string): string {
   const reservationRoot = join(root, '.sverka-key-reservations');
-  ensureDirectory(reservationRoot);
+  ioMkdir(reservationRoot, true);
   const reservations = join(reservationRoot, namespace);
-  ensureDirectory(reservations);
+  ioMkdir(reservations, true);
   return reservations;
-}
-
-function ensureDirectory(path: string): void {
-  if (!ioExists(path)) ioMkdir(path);
 }
 
 type AllocationInput = { root: string; reservations: string; namespace: string };
@@ -108,7 +56,7 @@ function collectAllocationValues(input: AllocationInput): Set<bigint> {
   const { root, reservations, namespace } = input;
   const values = new Set<bigint>();
   ioReadDir(reservations)
-    .filter(entry => entry.isFile())
+    .filter(entry => /^\d+$/.test(entry.name))
     .forEach(entry => {
       values.add(BigInt(entry.name));
     });
@@ -141,20 +89,10 @@ function visitEntry(
 ): void {
   const { dirs, namespace, values } = context;
   const path = join(dir, entry.name);
-  const handlers = [
-    () =>
-      entry.isDirectory() &&
-      entry.name !== '.git' &&
-      entry.name !== 'node_modules' &&
-      dirs.push(path),
-    () =>
-      entry.isFile() &&
-      entry.name.endsWith('.md') &&
-      valuesIn({ values, text: ioRead(path), namespace }),
-  ];
-  handlers.forEach(handle => {
-    handle();
-  });
+  if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules')
+    dirs.push(path);
+  if (entry.isFile() && entry.name.endsWith('.md'))
+    valuesIn({ values, text: ioRead(path), namespace });
 }
 
 function nextAllocationValue(values: Set<bigint>): bigint {

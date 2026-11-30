@@ -12,9 +12,9 @@ export function resolveNativeSpec(
   aliases: Map<string, string> = new Map()
 ): NativeLocation | undefined {
   const [requested, part] = idOrAlias.split('/', 2);
-  if (part !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part))
+  if (part && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part))
     throw new Error('native spec: invalid subfile name');
-  const id = aliases.get(requested ?? '') ?? requested;
+  const id = aliases.get(requested) ?? requested;
   if (!KEY_ID.test(id)) return undefined;
   const found: NativeLocation[] = [];
   walk(resolve(root), { root, id, part, found });

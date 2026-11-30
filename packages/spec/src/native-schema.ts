@@ -67,9 +67,10 @@ export const renderNativeTemplate = nativeTemplate;
 
 function extensionPlaceholders(config: NativeSpecConfig): string[] {
   const properties = nativeJsonSchema(config).properties as Record<string, { type?: string }>;
-  return Object.keys(config.extensions ?? {}).map(
-    key => `${key}: ${placeholder(properties[key]?.type)}`
-  );
+  return Object.entries(config.extensions ?? {}).map(([key]) => {
+    const property = Object.entries(properties).find(([name]) => name === key)?.[1];
+    return `${key}: ${placeholder(property?.type)}`;
+  });
 }
 
 function placeholder(type?: string): string {
@@ -112,13 +113,13 @@ export function transitionNativeLifecycle(
   from: NativeLifecycle,
   to: NativeLifecycle
 ): NativeLifecycle {
-  const allowed: Record<NativeLifecycle, NativeLifecycle[]> = {
-    draft: ['draft', 'active', 'removed'],
-    active: ['active', 'deprecated', 'removed'],
-    deprecated: ['deprecated', 'removed'],
-    removed: ['removed'],
-  };
-  if (!allowed[from].includes(to)) fail(`invalid lifecycle transition ${from} -> ${to}`);
+  const allowed = new Map<NativeLifecycle, NativeLifecycle[]>([
+    ['draft', ['draft', 'active', 'removed']],
+    ['active', ['active', 'deprecated', 'removed']],
+    ['deprecated', ['deprecated', 'removed']],
+    ['removed', ['removed']],
+  ]);
+  if (!allowed.get(from)?.includes(to)) fail(`invalid lifecycle transition ${from} -> ${to}`);
   return to;
 }
 

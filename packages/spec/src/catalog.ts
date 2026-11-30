@@ -119,7 +119,8 @@ function assertNoCycle(
   while (cursor !== undefined) {
     if (visited.has(cursor)) fail(`${relation} cycle includes ${cursor}`);
     visited.add(cursor);
-    cursor = items.find(item => item.id === cursor)?.[relation];
+    const item = items.find(candidate => candidate.id === cursor);
+    cursor = relation === 'parent' ? item?.parent : item?.['superseded-by'];
   }
 }
 

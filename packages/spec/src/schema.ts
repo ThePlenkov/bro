@@ -5,7 +5,7 @@ import type { NativeSpec, NativeSpecConfig } from './native-schema.ts';
 export const KEY_ID = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
 // Keep the numeric suffix bounded so the regex engine cannot backtrack through
 // two unbounded quantifiers on hostile input.
-export const LEGACY_ID = /^[A-Za-z][A-Za-z0-9-]*(?:\.[0-9]{1,20})?$/;
+export const LEGACY_ID = /^[A-Za-z][A-Za-z0-9-]{0,4095}(?:\.[0-9]{1,20})?$/;
 
 export const base = {
   id: z.string().regex(KEY_ID, 'must be a KEY-N product id'),
