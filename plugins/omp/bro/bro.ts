@@ -3742,6 +3742,29 @@ function makeStore(x) {
 				throw err;
 			}
 		},
+		getManyWithTimeout: (ids, ms) => {
+			if (ids.length === 0) return [];
+			const r = x.probe([
+				"show",
+				...ids,
+				"--json"
+			], Math.max(1, Math.floor(ms)));
+			if (r.code !== 0) {
+				if (isBdNotFound({
+					message: r.err,
+					stderr: r.err,
+					stdout: r.out
+				})) return [];
+				throw new Error(`bd show failed (${r.code}): ${r.err}`);
+			}
+			let parsed;
+			try {
+				parsed = JSON.parse(r.out);
+			} catch (err) {
+				throw new Error(`bd returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`);
+			}
+			return showRows(parsed);
+		},
 		create: (i) => {
 			const r = x.json(createArgs(i));
 			const row = taskRow(Array.isArray(r) ? r[0] : r, "create");

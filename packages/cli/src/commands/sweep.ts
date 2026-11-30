@@ -5,6 +5,8 @@
  *
  *   status   read-only report — harvested vs unharvested closed beads,
  *            age vs sweep.olderThanDays, the would-burn set
+ *   open     close stale open beads (landed work or dead debt files) so
+ *            they enter the same harvest pipeline instead of rotting open
  *   distill  materialize harvest work — learn-cited beads auto-mark
  *            `sweep=distilled`; the rest pour as an agent molecule
  *   run      the gated pipeline: gate → archive → sync-verify →
@@ -13,23 +15,27 @@
  *            feature; --force overrides explicitly, never silently.
  */
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
   bdJson,
+  bdTry,
   checkBeads,
   dataRefCommit,
   dataRefPush,
   dataRefRoot,
+  getTasks,
   gitTry,
   hasHelpFlag,
   printUsage,
   taskStore,
+  BdCompatError,
   CommandError,
   EXIT,
   type ExitCode,
   type TaskRow,
+  type TaskStore,
 } from '@broject/core';
 import { beadsDir, inlineFormulaDoc, pourFormula } from '@broject/convoy';
 import { listLessons } from '@broject/learn';
@@ -39,9 +45,256 @@ import { loadBroConfig } from '../plugins.ts';
 
 const DAY_MS = 86_400_000;
 const MARK = 'sweep:distilled';
+const SWEEP_USAGE =
+  'usage: bro sweep status | open [--dry-run] | distill [--dry-run] | run [--dry-run] [--force] [--no-flatten]';
+/** argv-bound bulk close chunks — same count ceiling as bulk `bd show`,
+ *  plus a conservative serialized-argv budget. Reasons are per-id text,
+ *  so count alone can otherwise cross win32's ~32k command-line cap. */
+const CLOSE_CHUNK = 500;
+const CLOSE_ARGV_BUDGET = 24_000;
+const CLOSE_TIMEOUT_MS = 120_000;
+/** Sweep reads are pre-loop batch operations, not hook-path probes:
+ *  `bd orphans` scans commit history and a large debt list can exceed
+ *  the 15s interactive default on a loaded host. Give batch reads their
+ *  own budget instead of reading a slow store as an outage. */
+const SWEEP_READ_TIMEOUT_MS = 120_000;
+
+interface OrphanRef {
+  id: string;
+  commit?: string;
+}
+
+interface OpenCandidate {
+  id: string;
+  facts: string[];
+}
 
 function fail(msg: string, code: ExitCode = EXIT.usage): never {
   throw new CommandError(`error: ${msg}`, code);
+}
+
+/** Read the detector with the sweep's batch budget: a nonzero exit is
+ *  the store's real failure, malformed JSON is contract drift. */
+function readOrphans(dir: string): unknown {
+  const r = bdTry(['orphans', '--json'], SWEEP_READ_TIMEOUT_MS, dir);
+  if (r.code !== 0) {
+    fail(`bd orphans failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
+  }
+  try {
+    return JSON.parse(r.out) as unknown;
+  } catch (err) {
+    throw new BdCompatError(
+      `bd orphans returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+/** `bd orphans --json` is the landed-work detector — bro composes the
+ *  verdict rows, never re-scans commit history. `--fix` is confirmation-
+ *  interactive and cannot apply the claim/prefix write filter, so the
+ *  close itself is bro's verified bulk write. Shape drift is compat
+ *  failure, not an empty sweep. */
+function parseOrphanRefs(payload: unknown): OrphanRef[] {
+  if (!Array.isArray(payload)) {
+    throw new BdCompatError(
+      `bd orphans --json returned ${payload === null ? 'null' : typeof payload} — expected an array`
+    );
+  }
+  return payload.map(row => {
+    if (typeof row !== 'object' || row === null) {
+      throw new BdCompatError('bd orphans --json rows are non-objects — output shape drifted');
+    }
+    const r = row as Record<string, unknown>;
+    if (typeof r.issue_id !== 'string' || r.issue_id === '') {
+      throw new BdCompatError(
+        'bd orphans --json rows lack a string `issue_id` — output shape drifted'
+      );
+    }
+    return {
+      id: r.issue_id,
+      commit:
+        typeof r.latest_commit === 'string' && r.latest_commit !== '' ? r.latest_commit : undefined,
+    };
+  });
+}
+
+const inPrefix = (id: string, prefix: string | undefined): boolean =>
+  prefix === undefined || id.startsWith(`${prefix}-`);
+
+/** The write filter is part of every leg, not only the final close:
+ *  foreign-prefix rows are never even write candidates, and claim-aware
+ *  means exactly open + no assignee pin. */
+const writableOpen = (row: TaskRow, prefix: string | undefined): boolean =>
+  inPrefix(row.id, prefix) &&
+  (row.status ?? '').toLowerCase() === 'open' &&
+  (row.assignee ?? '').trim() === '';
+
+function addFact(candidates: Map<string, OpenCandidate>, row: TaskRow, fact: string): void {
+  const existing = candidates.get(row.id);
+  if (existing !== undefined) {
+    if (!existing.facts.includes(fact)) {
+      existing.facts.push(fact);
+    }
+    return;
+  }
+  candidates.set(row.id, { id: row.id, facts: [fact] });
+}
+
+const landedFact = (ref: OrphanRef): string =>
+  ref.commit === undefined
+    ? 'landed work referenced by bd orphans'
+    : `landed work referenced in commit ${ref.commit}`;
+
+/** Landed leg — one `bd orphans` scan plus one bounded-chunk bulk
+ *  `bd show` read for claim/status/prefix verification. */
+function addLandedCandidates(
+  dir: string,
+  store: TaskStore,
+  prefix: string | undefined,
+  candidates: Map<string, OpenCandidate>
+): void {
+  const refs = new Map<string, OrphanRef>();
+  for (const ref of parseOrphanRefs(readOrphans(dir))) {
+    if (inPrefix(ref.id, prefix) && !refs.has(ref.id)) {
+      refs.set(ref.id, ref);
+    }
+  }
+  const rows = new Map(
+    getTasks(store, [...refs.keys()], SWEEP_READ_TIMEOUT_MS).map(row => [row.id, row])
+  );
+  for (const ref of refs.values()) {
+    const row = rows.get(ref.id);
+    if (row !== undefined && writableOpen(row, prefix)) {
+      addFact(candidates, row, landedFact(ref));
+    }
+  }
+}
+
+/** Structured debt metadata is repo-relative by contract. Anything
+ *  absolute or escaping the root is reported and skipped — never a write
+ *  candidate, never a silent drop. */
+function repoRelative(root: string, path: string): string | undefined {
+  if (isAbsolute(path)) {
+    return undefined;
+  }
+  const rel = relative(root, resolve(root, path));
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return undefined;
+  }
+  return rel;
+}
+
+/** Dead-file leg — one bulk open debt-bead read; the filesystem check is
+ *  existsSync on metadata.path alone (never prose extraction). */
+function addDeadFileCandidates(
+  root: string,
+  store: TaskStore,
+  prefix: string | undefined,
+  candidates: Map<string, OpenCandidate>
+): void {
+  const filter = { status: 'open', labels: ['debt'], limit: 0 };
+  const rows = store.listWithTimeout?.(filter, SWEEP_READ_TIMEOUT_MS) ?? store.list(filter);
+  for (const row of rows) {
+    if (!writableOpen(row, prefix)) {
+      continue;
+    }
+    const path = row.metadata?.path;
+    // Non-file debt rows (stale-PR sweep debt, thread-level findings)
+    // carry no path or an empty one — absence is not a dead-file signal.
+    if (typeof path !== 'string' || path.trim() === '') {
+      continue;
+    }
+    const rel = repoRelative(root, path);
+    if (rel === undefined) {
+      console.log(`skipped\t${row.id}\tmetadata.path is not repo-relative: ${path}`);
+      continue;
+    }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root
+    if (!existsSync(resolve(root, rel))) {
+      addFact(candidates, row, `dead file ${path}`);
+    }
+  }
+}
+
+function staleOpenCandidates(dir: string): OpenCandidate[] {
+  const store = taskStore(dir);
+  const prefix = store.prefix();
+  const candidates = new Map<string, OpenCandidate>();
+  addLandedCandidates(dir, store, prefix, candidates);
+  const root = dataRefRoot(dir);
+  if (root === null) {
+    fail('not inside a git worktree — the dead-file check needs the repo root', EXIT.error);
+  }
+  addDeadFileCandidates(root, store, prefix, candidates);
+  return [...candidates.values()];
+}
+
+const closeReason = (c: OpenCandidate): string => `sweep open: ${c.facts.join('; ')}`;
+
+/** One candidate's conservative argv cost: id + one `--reason` token
+ *  pair, with slack for separators and quoting. */
+const closeArgvCost = (c: OpenCandidate): number => c.id.length + closeReason(c).length + 24;
+
+function closeChunks(candidates: OpenCandidate[]): OpenCandidate[][] {
+  const out: OpenCandidate[][] = [];
+  let chunk: OpenCandidate[] = [];
+  let cost = 0;
+  for (const c of candidates) {
+    const added = closeArgvCost(c);
+    if (chunk.length > 0 && (chunk.length >= CLOSE_CHUNK || cost + added > CLOSE_ARGV_BUDGET)) {
+      out.push(chunk);
+      chunk = [];
+      cost = 0;
+    }
+    chunk.push(c);
+    cost += added;
+  }
+  if (chunk.length > 0) {
+    out.push(chunk);
+  }
+  return out;
+}
+
+/** The write shape is bulk even when a huge queue chunks argv: each
+ *  `bd close` carries many ids plus one positionally-mapped --reason per
+ *  id — never a per-bead shell-out loop. */
+function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
+  for (const chunk of closeChunks(candidates)) {
+    const args = ['close', ...chunk.map(c => c.id)];
+    for (const c of chunk) {
+      args.push('--reason', closeReason(c));
+    }
+    const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
+    if (r.code !== 0) {
+      fail(`bd close failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
+    }
+  }
+}
+
+function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void {
+  console.log(
+    `sweep open${dryRun ? ' --dry-run' : ''}: ${candidates.length} stale bead(s)` +
+      `${dryRun ? ' — no writes' : ''}`
+  );
+  for (const c of candidates) {
+    console.log(`${dryRun ? 'candidate' : 'closed'}\t${c.id}\t${c.facts.join('; ')}`);
+  }
+}
+
+/** `bro sweep open` — close stale open beads so they enter the existing
+ *  closed-bead harvest→prune pipeline instead of bypassing it. */
+function cmdOpen(dir: string, dryRun: boolean): void {
+  const candidates = staleOpenCandidates(dir);
+  if (dryRun) {
+    printOpenCandidates(candidates, true);
+    return;
+  }
+  if (candidates.length === 0) {
+    console.log('sweep open: nothing stale');
+    return;
+  }
+  closeOpenCandidates(dir, candidates);
+  printOpenCandidates(candidates, false);
 }
 
 interface SweepCfg {
@@ -399,10 +652,7 @@ function cmdRun(dir: string, dryRun: boolean, force: boolean, flatten: boolean):
 
 export function runSweepCommand(argv: string[]): void {
   if (hasHelpFlag(argv)) {
-    printUsage(
-      'usage: bro sweep status | distill [--dry-run] | run [--dry-run] [--force] [--no-flatten]',
-      0
-    );
+    printUsage(SWEEP_USAGE, 0);
   }
   const [sub, ...rest] = positionals(argv, new Set());
   if (rest.length > 0) {
@@ -413,6 +663,10 @@ export function runSweepCommand(argv: string[]): void {
   switch (sub) {
     case 'status':
       cmdStatus(dir, sweepCfg(dir));
+      return;
+    case 'open':
+      checkBeads(dir);
+      cmdOpen(dir, dryRun);
       return;
     case 'distill':
       checkBeads(dir);
@@ -428,8 +682,6 @@ export function runSweepCommand(argv: string[]): void {
       );
       return;
     default:
-      fail(
-        'usage: bro sweep status | distill [--dry-run] | run [--dry-run] [--force] [--no-flatten]'
-      );
+      fail(SWEEP_USAGE);
   }
 }

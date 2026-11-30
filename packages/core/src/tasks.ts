@@ -420,6 +420,10 @@ export interface TaskStore {
    *  Optional capability — a backend that can't batch omits it and
    *  callers degrade to serial `get` via getTasks. */
   getMany?<T extends TaskRow = TaskRow>(ids: string[]): T[];
+  /** Bounded variant of getMany for callers with a batch deadline —
+   *  same rows/miss semantics, never a fake bound. OPTIONAL capability;
+   *  callers fall back to the plain batched read when it is absent. */
+  getManyWithTimeout?<T extends TaskRow = TaskRow>(ids: string[], timeoutMs: number): T[];
   create<T extends TaskRow = TaskRow>(input: TaskInput): T;
   /** field patch — keys map to `--<key> <value>` on the backend */
   update(id: string, patch: Record<string, string | number>): void;
@@ -842,6 +846,27 @@ function makeStore(x: StoreExec): TaskStore {
         throw err;
       }
     },
+    getManyWithTimeout: (ids, ms) => {
+      if (ids.length === 0) {
+        return [] as never;
+      }
+      const r = x.probe(['show', ...ids, '--json'], Math.max(1, Math.floor(ms)));
+      if (r.code !== 0) {
+        if (isBdNotFound({ message: r.err, stderr: r.err, stdout: r.out })) {
+          return [] as never;
+        }
+        throw new Error(`bd show failed (${r.code}): ${r.err}`);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(r.out);
+      } catch (err) {
+        throw new Error(
+          `bd returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      return showRows(parsed) as never;
+    },
     create: i => {
       const r = x.json<TaskRow | TaskRow[]>(createArgs(i));
       const row = taskRow(Array.isArray(r) ? r[0] : r, 'create');
@@ -1219,8 +1244,21 @@ function chunks<T>(items: T[], size: number): T[][] {
  *  serial `get` where it can't. Kept in the port so a caller never
  *  hand-rolls the fallback (nor pays one `bd show` per id by
  *  accident). Backend failures propagate — miss semantics cover
- *  absent ids, not a dead store. */
-export function getTasks<T extends TaskRow = TaskRow>(store: TaskStore, ids: string[]): T[] {
+ *  absent ids, not a dead store. `timeoutMs` selects the store's
+ *  bounded batch capability when it exists; stores without one keep
+ *  their plain contract rather than faking a bound. */
+export function getTasks<T extends TaskRow = TaskRow>(
+  store: TaskStore,
+  ids: string[],
+  timeoutMs?: number
+): T[] {
+  if (timeoutMs !== undefined && store.getManyWithTimeout !== undefined) {
+    const out: T[] = [];
+    for (const chunk of chunks(ids, GET_MANY_CHUNK)) {
+      out.push(...store.getManyWithTimeout<T>(chunk, timeoutMs));
+    }
+    return out;
+  }
   if (store.getMany !== undefined) {
     const out: T[] = [];
     for (const chunk of chunks(ids, GET_MANY_CHUNK)) {
