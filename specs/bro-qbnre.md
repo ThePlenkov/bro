@@ -51,14 +51,13 @@ different session.
 
 ### Budget
 
-`--enforce` compares each budgeted row's p50 to the measured `noop:<event>`
-twin from the same run plus a hook-work margin. The margin is derived
-from the existing absolute budget as `max(0, budget - 10 ms)`: 10 ms is
-the quiet-runner noop floor recorded by the original baseline. Thus the
-old absolute budgets remain the source of the allowance, but the machine
-floor is measured rather than charged again. A budgeted row with no noop
-twin falls back to its absolute budget. Errors still fail independently
-of latency.
+`--enforce` compares each budgeted row's p50 directly with its absolute
+budget. The measured `noop:<event>` twin remains in the report as
+diagnostic context, but is not subtracted from either side of the
+comparison. This keeps the budget meaningful: a 2 ms process floor must
+not make a 294 ms measurement fail a 300 ms budget. A budgeted row with
+no noop twin uses the same absolute comparison. Errors still fail
+independently of latency.
 
 The defaults below live in the script; `--budget <file>` overrides:
 
@@ -69,13 +68,11 @@ The defaults below live in the script; `--budget <file>` overrides:
 | runsh session-start   | 600 ms |
 | runsh stop            | 600 ms |
 
-These are the existing absolute reference budgets; enforcement now
-subtracts each run's noop twin before applying their derived margins.
-Live session-start/stop sit inside 600 ms on ubuntu-latest. Live
-post-tool/prompt-submit are recorded but not yet gated — bro-arm83's
-fast-path and bro-9wv18's probe caching are the work that brings them
-under budget; they add their rows' budgets when they land (the
-"tightened by E2/E3" half of the bead's design).
+These are absolute p50 reference budgets. Live session-start/stop sit
+inside 600 ms on ubuntu-latest. Live post-tool/prompt-submit are recorded
+but not yet gated — bro-arm83's fast-path and bro-9wv18's probe caching
+are the work that brings them under budget; they add their rows' budgets
+when they land (the "tightened by E2/E3" half of the bead's design).
 
 ### CI
 
