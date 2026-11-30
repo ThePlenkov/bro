@@ -4,12 +4,29 @@ import { CommandError, isCommandError } from './errors.ts';
 import { EXIT } from './exits.ts';
 
 test('CommandError carries its classification and exit contract', () => {
-  const error = new CommandError('invalid config', EXIT.error, undefined, undefined, 'config');
+  const cause = new Error('underlying failure');
+  const error = new CommandError('invalid config', {
+    kind: 'config',
+    code: EXIT.error,
+    hint: 'check bro.config.json',
+    details: { section: 'act' },
+    cause,
+  });
 
   assert.equal(error.name, 'CommandError');
   assert.equal(error.code, EXIT.error);
+  assert.equal(error.kind, 'config');
   assert.equal(error.classification, 'config');
+  assert.equal(error.hint, 'check bro.config.json');
+  assert.deepEqual(error.details, { section: 'act' });
+  assert.equal(error.cause, cause);
   assert.equal(isCommandError(error), true);
+});
+
+test('usage errors default to the usage exit code', () => {
+  const error = new CommandError('missing command', { kind: 'usage', usage: 'bro <command>' });
+  assert.equal(error.code, EXIT.usage);
+  assert.equal(error.usage, 'bro <command>');
 });
 
 test('isCommandError recognizes errors from a duplicate package copy', () => {

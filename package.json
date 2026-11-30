@@ -35,7 +35,8 @@
     "prepare": "husky",
     "format": "biome format --write",
     "format:check": "biome format",
-    "check:provider-neutral": "tsx scripts/check-provider-neutral.ts"
+    "check:provider-neutral": "tsx scripts/check-provider-neutral.ts",
+    "check:command-boundaries": "tsx scripts/check-command-boundaries.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.3",
