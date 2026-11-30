@@ -42,10 +42,13 @@ export class CommandError extends Error {
     optionsOrCode: CommandErrorOptions | ExitCode = { kind: 'runtime' },
     usage?: string,
     details?: unknown,
-    classification: CommandErrorClassification = 'runtime'
+    classification: CommandErrorClassification = typeof optionsOrCode === 'number' &&
+    optionsOrCode === EXIT.usage
+      ? 'usage'
+      : 'runtime'
   ) {
     const options: CommandErrorOptions =
-      typeof optionsOrCode === 'object'
+      optionsOrCode !== null && typeof optionsOrCode === 'object'
         ? optionsOrCode
         : { kind: classification, code: optionsOrCode, usage, details };
     const code = options.code ?? (options.kind === 'usage' ? EXIT.usage : EXIT.error);

@@ -1,10 +1,15 @@
-import { type CommandError, EXIT, normalizeCommandError } from '@broject/core';
+import { type CommandError, EXIT, normalizeCommandError, usageWriter } from '@broject/core';
 
 function presentCommandError(err: CommandError): void {
-  const out = err.code === EXIT.ok ? console.log : console.error;
-  if (err.message) out(err.message);
-  if (err.hint) out(`hint: ${err.hint}`);
-  if (err.usage && err.usage !== err.message) out(err.usage);
+  const fd = err.code === EXIT.ok ? 1 : 2;
+  const lines = [
+    err.message,
+    err.hint ? `hint: ${err.hint}` : undefined,
+    err.usage && err.usage !== err.message ? err.usage : undefined,
+  ];
+  for (const line of lines) {
+    if (line) usageWriter.write(fd, `${line}\n`);
+  }
 }
 
 /** The one process boundary for command failures (spec bro-fl5o5). */

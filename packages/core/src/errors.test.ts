@@ -29,6 +29,12 @@ test('usage errors default to the usage exit code', () => {
   assert.equal(error.usage, 'bro <command>');
 });
 
+test('deprecated positional usage errors retain usage classification', () => {
+  const error = new CommandError('missing command', EXIT.usage);
+  assert.equal(error.kind, 'usage');
+  assert.equal(error.classification, 'usage');
+});
+
 test('isCommandError recognizes errors from a duplicate package copy', () => {
   assert.equal(isCommandError({ name: 'CommandError', message: 'failed', code: EXIT.error }), true);
   assert.equal(isCommandError(new Error('failed')), false);

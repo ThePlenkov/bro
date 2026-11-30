@@ -1,23 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CommandError } from '@broject/core';
+import { CommandError, usageWriter } from '@broject/core';
 import { dispatchFatal } from './dispatch-error.ts';
 
 function captureExit(run: () => void): { code: number; errors: string[] } {
   const originalExit = process.exit;
-  const originalError = console.error;
   const errors: string[] = [];
   let code = -1;
+  const originalWrite = usageWriter.write;
   process.exit = ((value?: number) => {
     code = value ?? 0;
     throw new Error('exit intercepted');
   }) as typeof process.exit;
-  console.error = (...args: unknown[]) => errors.push(args.join(' '));
+  usageWriter.write = (fd, text) => {
+    if (fd === 2) errors.push(text.replace(/\n$/, ''));
+  };
   try {
     assert.throws(run, /exit intercepted/);
   } finally {
     process.exit = originalExit;
-    console.error = originalError;
+    usageWriter.write = originalWrite;
   }
   return { code, errors };
 }
