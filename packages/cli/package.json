@@ -59,6 +59,9 @@
         ],
         "inputs": [
           "default",
+          {
+            "runtime": "node -p process.platform"
+          },
           "envGates",
           "pluginSurface",
           {

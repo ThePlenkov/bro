@@ -8,11 +8,6 @@ on:
 permissions:
   contents: read
 
-# Pushes to main write the shared cache; PRs only read it. Forked PRs do not
-# receive secrets, so the Nx steps below explicitly fall back to local cache.
-env:
-  NX_CLOUD_ACCESS_TOKEN: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RW || secrets.NX_CLOUD_ACCESS_TOKEN_RO }}
-
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -39,8 +34,11 @@ jobs:
         run: npm run check:docs
 
       - name: Build
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
-          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          source scripts/nx-ci-env.sh
           npm run build
 
       - name: Check embedded snapshot is fresh
@@ -58,8 +56,11 @@ jobs:
       # one task graph — typecheck tasks interleave with test tasks
       # across projects instead of serializing per target
       - name: Typecheck + Test
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
-          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          source scripts/nx-ci-env.sh
           node scripts/nx-parallel.ts run-many -t typecheck test --exclude='skills-*,plugins-*-skills-*,.devin-*'
           npm run test:scripts
 
@@ -80,8 +81,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
 
       - name: Core + CLI typecheck and unit tests
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
-          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          source scripts/nx-ci-env.sh
           node scripts/nx-parallel.ts run-many -t typecheck test --projects=@broject/core,@broject/bro
 
   # the 4.8m e2e suite is the tail of the critical path — it needs only
@@ -105,8 +109,11 @@ jobs:
         run: node scripts/gen-plugins.ts
 
       - name: Test E2E
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
-          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          source scripts/nx-ci-env.sh
           node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
 
       - name: Hook latency baseline

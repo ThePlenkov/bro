@@ -21,6 +21,9 @@
       "inputs": [
         "default",
         {
+          "runtime": "node -p process.platform"
+        },
+        {
           "dependentTasksOutputFiles": "**/*"
         }
       ]
@@ -31,6 +34,9 @@
       "inputs": [
         "default",
         "envGates",
+        {
+          "runtime": "node -p process.platform"
+        },
         {
           "dependentTasksOutputFiles": "**/*"
         }
