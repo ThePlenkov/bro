@@ -3540,13 +3540,21 @@ async function loadHookExternalPlugins(root: string): Promise<void> {
   }
 }
 
-async function dispatchWithSpan(
-  event: string,
-  raw: unknown,
-  input: HookInput,
-  root: string,
-  spanState: { evSpan: any; evSpanEnded: boolean; evSpanError: any }
-): Promise<boolean> {
+interface DispatchWithSpanOptions {
+  event: string;
+  raw: unknown;
+  input: HookInput;
+  root: string;
+  spanState: { evSpan: any; evSpanEnded: boolean; evSpanError: any };
+}
+
+async function dispatchWithSpan({
+  event,
+  raw,
+  input,
+  root,
+  spanState,
+}: DispatchWithSpanOptions): Promise<boolean> {
   try {
     await dispatchHook(event, raw, input, root);
     try {
@@ -3674,7 +3682,7 @@ async function dispatchHookEvent(context: HookEventContext): Promise<void> {
     evSpanError: undefined,
   };
   startHookSpan(event, input, spanState);
-  const ok = await dispatchWithSpan(event, raw, input, root, spanState);
+  const ok = await dispatchWithSpan({ event, raw, input, root, spanState });
   clearTimeout(deadlineTimer);
   if (!ok) {
     emit.mark('error');
