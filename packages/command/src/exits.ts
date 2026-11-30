@@ -96,7 +96,21 @@ export interface UsageWriter {
 const defaultWriter: UsageWriter = {
   write(code, text) {
     const fd = code === EXIT.ok ? 1 : 2;
-    writeSync(fd, text.endsWith('\n') ? text : `${text}\n`);
+    try {
+      writeSync(fd, text.endsWith('\n') ? text : `${text}\n`);
+    } catch (error: unknown) {
+      // A consumer closing a pipe is a normal termination condition for a
+      // CLI (for example, `bro --help | head -n 0`). Node's synchronous
+      // write surfaces EPIPE as a throw, so do not turn it into an
+      // unhandled error while preserving all other I/O failures.
+      if (
+        error === null ||
+        typeof error !== 'object' ||
+        (error as { code?: unknown }).code !== 'EPIPE'
+      ) {
+        throw error;
+      }
+    }
   },
 };
 
