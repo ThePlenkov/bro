@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import ts from 'typescript';
 
 type Finding = { file: string; line: number; message: string };
+type ScanContext = { file: string; text: string; source: ts.SourceFile };
 
 /**
  * S1 baseline. These are deliberately path-scoped, rather than a pattern
@@ -88,7 +89,7 @@ function allowed(file: string): boolean {
 
 async function sourceFiles(dir: string): Promise<string[]> {
   const entries = await readDirectoryOrEmpty(dir);
-  const nested = await Promise.all(entries.map(entry => sourceEntry(dir, entry)));
+  const nested = await Promise.all(entries.map(entry => sourceEntry({ dir, entry })));
   return nested.flat();
 }
 
@@ -102,13 +103,13 @@ async function readDirectoryOrEmpty(dir: string): Promise<Dirent[]> {
   }
 }
 
-async function sourceEntry(dir: string, entry: Dirent): Promise<string[]> {
+async function sourceEntry({ dir, entry }: { dir: string; entry: Dirent }): Promise<string[]> {
   const path = join(dir, entry.name);
   if (entry.isDirectory()) return sourceFiles(path);
   return entry.isFile() && path.endsWith('.ts') && !/\.(test|spec)\.ts$/.test(path) ? [path] : [];
 }
 
-function lineOf(source: ts.SourceFile, node: ts.Node): number {
+function lineOf({ source, node }: { source: ts.SourceFile; node: ts.Node }): number {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
@@ -121,60 +122,42 @@ function isProcessProperty(node: ts.Node, property: string): boolean {
   );
 }
 
-function processExitFinding(file: string, source: ts.SourceFile, node: ts.Node): Finding[] {
+function processExitFinding(context: ScanContext, node: ts.Node): Finding[] {
   const isExit = ts.isCallExpression(node) && isProcessProperty(node.expression, 'exit');
-  return isExit
-    ? [
-        {
-          file,
-          line: lineOf(source, node),
-          message: 'process.exit is not allowed',
-        },
-      ]
-    : [];
+  return isExit ? [finding(context, node, 'process.exit is not allowed')] : [];
 }
 
-function processExitCodeFinding(file: string, source: ts.SourceFile, node: ts.Node): Finding[] {
+function processExitCodeFinding(context: ScanContext, node: ts.Node): Finding[] {
   const isExitCode = ts.isBinaryExpression(node) && isProcessProperty(node.left, 'exitCode');
-  return isExitCode
-    ? [
-        {
-          file,
-          line: lineOf(source, node),
-          message: 'process.exitCode is not allowed',
-        },
-      ]
-    : [];
+  return isExitCode ? [finding(context, node, 'process.exitCode is not allowed')] : [];
 }
 
-function bareCatchFinding(
-  file: string,
-  text: string,
-  source: ts.SourceFile,
-  node: ts.Node
-): Finding[] {
-  if (!ts.isCatchClause(node) || node.variableDeclaration || !file.includes('/packages/cli/src/')) {
+function bareCatchFinding(context: ScanContext, node: ts.Node): Finding[] {
+  if (
+    !ts.isCatchClause(node) ||
+    node.variableDeclaration ||
+    !context.file.includes('/packages/cli/src/')
+  ) {
     return [];
   }
-  const preceding = text.slice(Math.max(0, node.getFullStart() - 100), node.getFullStart());
+  const preceding = context.text.slice(Math.max(0, node.getFullStart() - 100), node.getFullStart());
   return preceding.includes('fail-open:')
     ? []
-    : [
-        {
-          file,
-          line: lineOf(source, node),
-          message: 'bare catch needs an explicit policy',
-        },
-      ];
+    : [finding(context, node, 'bare catch needs an explicit policy')];
+}
+
+function finding(context: ScanContext, node: ts.Node, message: string): Finding {
+  return { file: context.file, line: lineOf({ source: context.source, node }), message };
 }
 
 function scan(file: string, text: string): Finding[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const context = { file, text, source };
   const findings: Finding[] = [];
   const detectors = [
-    (node: ts.Node) => processExitFinding(file, source, node),
-    (node: ts.Node) => processExitCodeFinding(file, source, node),
-    (node: ts.Node) => bareCatchFinding(file, text, source, node),
+    (node: ts.Node) => processExitFinding(context, node),
+    (node: ts.Node) => processExitCodeFinding(context, node),
+    (node: ts.Node) => bareCatchFinding(context, node),
   ];
   function visit(node: ts.Node): void {
     findings.push(...detectors.flatMap(detector => detector(node)));
