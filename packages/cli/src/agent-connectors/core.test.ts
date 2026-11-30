@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { withAgentRegistryLock } from '@broject/core';
-import { deferLessonCapture } from './agent-connectors/core.ts';
+import { deferLessonCapture } from './core.ts';
 
 test('lesson capture yields past the registry lock before running', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bro-lock-yield-'));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
   const events: string[] = [];
   const setImmediateOriginal = globalThis.setImmediate;
   globalThis.setImmediate = ((callback: () => void) => {

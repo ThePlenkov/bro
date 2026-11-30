@@ -4098,7 +4098,7 @@ export function ensureExitCause(
 export function deferLessonCapture(
   dir: string,
   molStep: string,
-  captureLessonsFn: typeof captureLessons = captureLessons
+  captureLessonsFn: (opts: Parameters<typeof captureLessons>[0]) => void = captureLessons
 ): void {
   const capture = (): void => {
     if (agentRegistryLockDepth() > 0) {
