@@ -10,6 +10,8 @@ export {
   validBeadId,
 } from './legacy.ts';
 export type { ResolvedSpec } from './legacy.ts';
+export { nativeStatuses, resolveNativeStatus } from './status.ts';
+export type { NativeStatusBead, NativeStatusOptions } from './status.ts';
 export {
   KEY_ID,
   LEGACY_ID,

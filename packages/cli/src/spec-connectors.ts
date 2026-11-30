@@ -29,6 +29,8 @@ import {
   specFilePath,
   specScope,
   validBeadId,
+  nativeStatuses,
+  resolveNativeStatus,
 } from '@broject/spec';
 
 /** Scaffold body — optional parent edge for spec-of-specs trees. */
@@ -107,6 +109,23 @@ export const nativeSpecConnector: Connector = {
         }
         const entries = specScope(node.abs);
         return entries.length === 0 ? null : entries;
+      },
+      resolve: id => resolveNativeStatus(specDirAbs(root, loadConfig(root).sdd.dir) ?? root, id),
+      list: filter => {
+        const rows = nativeStatuses(specDirAbs(root, loadConfig(root).sdd.dir) ?? root);
+        return rows.filter(
+          row =>
+            (filter?.lifecycle === undefined || row.lifecycle === filter.lifecycle) &&
+            (filter?.conformance === undefined ||
+              row.conformance.assessment === filter.conformance) &&
+            (filter?.readiness === undefined || row.readiness.state === filter.readiness) &&
+            (filter?.cited === undefined || (row.reachability.state === 'cited') === filter.cited)
+        );
+      },
+      status: id => {
+        const nativeRoot = specDirAbs(root, loadConfig(root).sdd.dir) ?? root;
+        const resolved = resolveNativeStatus(nativeRoot, id);
+        return nativeStatuses(nativeRoot).find(row => row.id === resolved?.id);
       },
       tree() {
         const base = specDirAbs(root, specDir);
