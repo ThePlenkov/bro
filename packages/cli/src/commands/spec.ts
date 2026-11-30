@@ -278,20 +278,16 @@ function scanDelegatedMarkers(
     if (!file.endsWith('.task')) continue;
     const marker = claimMarker(join(hooks, file));
     if (marker === null) continue;
-    const side = claimMarkerSide(
-      file,
-      marker.lines[0] ?? '',
-      marker.mtime,
-      safe,
-      owner,
-      now
-    );
+    const side = claimMarkerSide(file, marker.lines[0] ?? '', marker.mtime, safe, owner, now);
     if (side === 'own') {
       foldMarkerStamps(result.own, marker.lines.slice(1), marker.stamp);
     } else if (side === 'foreign') {
       foldMarkerStamps(result.foreign, marker.lines.slice(1), marker.stamp);
       const session = file.slice(0, -'.task'.length);
-      for (const id of marker.lines.slice(1).map(line => line.trim()).filter(Boolean)) {
+      for (const id of marker.lines
+        .slice(1)
+        .map(line => line.trim())
+        .filter(Boolean)) {
         const sessions = result.owners.get(id) ?? new Set<string>();
         sessions.add(session);
         result.owners.set(id, sessions);
@@ -505,7 +501,11 @@ function usage(exitCode: ExitCode = 2): never {
   printUsage(
     `Usage: bro spec <command> [args…]
 
-Commands:
+  Commands:
+  status [KEY-N] show lifecycle, conformance, readiness and citations;
+                --json emits one stable object
+  show KEY-N    show one product status (alias of status KEY-N)
+  list          list product specs; --json emits stable objects
   check [id…]   spec coverage for in_progress beads (or the given ids);
                 --all also scans open beads. Exit 1 when any MISSING.
                 verdicts spec | link | exempt | MISSING — a declared
@@ -561,6 +561,80 @@ function cmdNew(dir: string, id: string | undefined, parent: string | undefined)
     console.error(`error: ${err instanceof Error ? err.message : err}`);
     process.exit(1);
   }
+}
+
+function cmdSpecStatus(dir: string, id: string | undefined, json: boolean): void {
+  const store = specs(dir);
+  if (store.status === undefined) {
+    console.error(`error: status is unavailable — ${store.policy()}`);
+    process.exit(1);
+  }
+  const row = id === undefined ? undefined : store.status(id);
+  if (id !== undefined && row === undefined) {
+    console.error(
+      `error: spec "${id}" was not found (aliases and parts are resolved by the connector)`
+    );
+    process.exit(2);
+  }
+  const rows = row === undefined ? (store.list?.() ?? []) : [row];
+  if (json) {
+    console.log(JSON.stringify(id === undefined ? rows : rows[0]));
+    return;
+  }
+  for (const value of rows) {
+    console.log(
+      `${value.id}\tlifecycle=${value.lifecycle}\tconformance=${value.conformance.assessment}` +
+        `\treadiness=${value.readiness.state}\treachability=${value.reachability.state}` +
+        `\tcitations=${value.reachability.citations.join(',') || '-'}`
+    );
+  }
+}
+
+function cmdSpecList(dir: string, rest: string[]): void {
+  const store = specs(dir);
+  if (store.list === undefined) {
+    console.error(`error: list is unavailable — ${store.policy()}`);
+    process.exit(1);
+  }
+  const filter = {
+    lifecycle: enumFlag(rest, '--lifecycle', ['draft', 'active', 'deprecated', 'removed']),
+    conformance: enumFlag(rest, '--conformance', [
+      'conformant',
+      'spec-ahead',
+      'code-ahead',
+      'unknown',
+    ]),
+    readiness: enumFlag(rest, '--readiness', ['ready', 'blocked', 'unknown']),
+    cited: rest.includes('--cited') ? true : rest.includes('--uncited') ? false : undefined,
+  };
+  const rows = store
+    .list(filter)
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  if (rest.includes('--json')) {
+    console.log(JSON.stringify(rows));
+    return;
+  }
+  for (const row of rows) {
+    console.log(
+      `${row.id}\t${row.lifecycle}\t${row.conformance.assessment}\t` +
+        `${row.readiness.state}\t${row.reachability.state}\t${row.reachability.citations.join(',') || '-'}`
+    );
+  }
+}
+
+function enumFlag<T extends string>(
+  args: string[],
+  name: string,
+  values: readonly T[]
+): T | undefined {
+  const value = flag(args, name);
+  if (value === undefined) return undefined;
+  if (!values.includes(value as T)) {
+    console.error(`error: invalid ${name} value "${value}"`);
+    process.exit(2);
+  }
+  return value as T;
 }
 
 function cmdCheck(dir: string, ids: string[], all: boolean): void {
@@ -848,7 +922,7 @@ function cmdInit(dir: string, tool: string | undefined): void {
   console.log(`spec init: ${detected} — sdd.mode=remind written to ${cfgPath}${note}`);
 }
 
-const VALUE_FLAGS = new Set(['--parent', '--tool']);
+const VALUE_FLAGS = new Set(['--parent', '--tool', '--lifecycle', '--conformance', '--readiness']);
 
 /** drift's own value flag — kept out of the shared set so a stray
  *  `--ref` on another subcommand stays an unknown flag, not a swallowed
@@ -865,6 +939,9 @@ const KNOWN_FLAGS: Record<string, Set<string>> = {
   drift: new Set([...DRIFT_VALUE_FLAGS, '--all', '--json']),
   tree: new Set(),
   init: new Set(['--tool']),
+  status: new Set(['--json']),
+  show: new Set(['--json']),
+  list: new Set(['--json', '--lifecycle', '--conformance', '--readiness', '--cited', '--uncited']),
 };
 
 /** Reject options the subcommand doesn't serve — unknown names, and
@@ -906,32 +983,56 @@ export function runSpecCommand(argv: string[]): void {
   }
   assertSpecFlags(key, known, rest);
   const positional = positionals(rest, VALUE_FLAGS);
-  if (sub === 'new') {
-    cmdNew(dir, positional[0], flag(rest, '--parent'));
-    return;
-  }
-  if (sub === 'check' || sub === undefined) {
-    if (mode === 'off') {
-      console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
+  dispatchSpecCommand(sub, dir, rest, positional, mode);
+}
+
+function dispatchSpecCommand(
+  sub: string | undefined,
+  dir: string,
+  rest: string[],
+  positional: string[],
+  mode: string
+): void {
+  switch (sub) {
+    case 'new':
+      cmdNew(dir, positional[0], flag(rest, '--parent'));
+      return;
+    case 'status': {
+      const ids = positionals(rest, VALUE_FLAGS);
+      if (ids.length > 1) usage();
+      cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+      return;
     }
-    cmdCheck(dir, positional, rest.includes('--all'));
-    return;
+    case 'show': {
+      const ids = positionals(rest, VALUE_FLAGS);
+      if (ids.length !== 1) usage();
+      cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+      return;
+    }
+    case 'list':
+      cmdSpecList(dir, rest);
+      return;
+    case 'check':
+    case undefined:
+      if (mode === 'off') {
+        console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
+      }
+      cmdCheck(dir, positional, rest.includes('--all'));
+      return;
+    case 'drift':
+      cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
+        all: rest.includes('--all'),
+        json: rest.includes('--json'),
+        ref: flag(rest, '--ref'),
+      });
+      return;
+    case 'tree':
+      cmdTree(dir);
+      return;
+    case 'init':
+      cmdInit(dir, flag(rest, '--tool'));
+      return;
+    default:
+      usage();
   }
-  if (sub === 'drift') {
-    cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
-      all: rest.includes('--all'),
-      json: rest.includes('--json'),
-      ref: flag(rest, '--ref'),
-    });
-    return;
-  }
-  if (sub === 'tree') {
-    cmdTree(dir);
-    return;
-  }
-  if (sub === 'init') {
-    cmdInit(dir, flag(rest, '--tool'));
-    return;
-  }
-  usage();
 }

@@ -827,7 +827,15 @@ export {
   runJanitor,
 } from './janitor.ts';
 export type { JanitorDeps, JanitorOpts, JanitorReaped, JanitorReport } from './janitor.ts';
-export type { SpecNode, SpecStore } from './specs.ts';
+export type {
+  SpecAssessment,
+  SpecLifecycle,
+  SpecListFilter,
+  SpecNode,
+  SpecResolution,
+  SpecStatus,
+  SpecStore,
+} from './specs.ts';
 export { warnDeprecated } from './deprecation.ts';
 export {
   EXIT,
@@ -840,7 +848,11 @@ export {
 export { deprecatedFlag, flag, flagAll, flagValue, flagZone, positionals } from './cli-args.ts';
 export type { ExitCode, ExitCodeRow } from './exits.ts';
 export { CommandError, isCommandError, normalizeCommandError } from './errors.ts';
-export type { CommandErrorClassification, CommandErrorKind, CommandErrorOptions } from './errors.ts';
+export type {
+  CommandErrorClassification,
+  CommandErrorKind,
+  CommandErrorOptions,
+} from './errors.ts';
 export {
   groupMemberAlive,
   handleOwner,

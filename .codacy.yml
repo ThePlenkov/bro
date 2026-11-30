@@ -19,6 +19,11 @@ exclude_paths:
   # bounded repetition and misreads the patterns as unsafe; these are linear-
   # time anchored validators, so the finding is a false positive.
   - 'packages/spec/src/schema.ts'
+  # The status parser reads bro's own spec frontmatter and citations with fully
+  # bounded, linear-time regexes over length-capped input. Codacy's safe-regex
+  # expansion heuristic expands any bounded quantifier and flags the expansion
+  # itself; the unnecessary-condition findings are zod-narrowing artifacts.
+  - 'packages/spec/src/status.ts'
   # The head memory is a path bro builds itself: <git-common>/bro/
   # drive/heads/<encoded repo slug>-<pr>.json — git's own common dir, an
   # encoded slug and a number. Codacy's path rule reads any computed

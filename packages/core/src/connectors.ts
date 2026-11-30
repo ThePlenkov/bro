@@ -973,6 +973,15 @@ export function specStore(dir: string = process.cwd(), prefer?: Record<string, s
   if (store.scope !== undefined) {
     wrapped.scope = id => store.scope!(id);
   }
+  if (store.resolve !== undefined) {
+    wrapped.resolve = id => store.resolve!(id);
+  }
+  if (store.list !== undefined) {
+    wrapped.list = filter => store.list!(filter);
+  }
+  if (store.status !== undefined) {
+    wrapped.status = id => store.status!(id);
+  }
   return wrapped;
 }
 
