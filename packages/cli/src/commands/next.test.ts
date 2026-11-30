@@ -149,6 +149,39 @@ const LEVERAGE = [
   },
 ];
 
+/** Malformed counts read as zero leverage — bd's JSON is untyped at the
+ *  boundary, so a string or fractional `dependent_count` must never NaN
+ *  the comparator or outrank a real count. */
+const MALFORMED = [
+  {
+    id: 'b-str',
+    title: 'string count, oldest',
+    status: 'open',
+    priority: 1,
+    issue_type: 'task',
+    created_at: '2026-01-01T00:00:00Z',
+    dependent_count: 'many',
+  },
+  {
+    id: 'b-frac',
+    title: 'fractional count',
+    status: 'open',
+    priority: 1,
+    issue_type: 'task',
+    created_at: '2026-01-02T00:00:00Z',
+    dependent_count: 2.9,
+  },
+  {
+    id: 'b-real',
+    title: 'one real dependent, newest',
+    status: 'open',
+    priority: 1,
+    issue_type: 'task',
+    created_at: '2026-01-03T00:00:00Z',
+    dependent_count: 1,
+  },
+];
+
 interface Captured {
   lines: string[];
   claims: string;
@@ -674,6 +707,20 @@ describe('bro next plans', () => {
       );
       // the pick's leverage rides the JSON result for agents to read
       assert.equal(r.bead.dependent_count, 3);
+    })
+  );
+
+  it(
+    'a malformed dependent_count reads as zero leverage, never NaN',
+    withFakeBd(MALFORMED, async c => {
+      applyNextPlan(plan({ limit: 3, claim: false }));
+      const r = JSON.parse(c.lines.join('\n'));
+      assert.deepEqual(
+        r.beads.map((b: { id: string }) => b.id),
+        // the real count wins despite newest age; 'many' and 2.9 both
+        // collapse to the zero tier and fall back to age between them
+        ['b-real', 'b-str', 'b-frac']
+      );
     })
   );
 

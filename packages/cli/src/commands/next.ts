@@ -175,13 +175,23 @@ function applyFilters(queue: ReadyBead[], f: NextFilters): ReadyBead[] {
   return q;
 }
 
+/** External count → ordering weight. bd's JSON is untyped at the
+ *  boundary — a missing, malformed, or fractional `dependent_count`
+ *  reads as zero leverage, never NaN inside the comparator
+ *  (CONTRIBUTING: an external numeric field gets `Number.isInteger`
+ *  plus a defined fallback). */
+const leverage = (b: ReadyBead): number => {
+  const n = b.dependent_count;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : 0;
+};
+
 const ORDERERS: Record<NextOrder, (a: ReadyBead, b: ReadyBead) => number> = {
   // priority, then unblocking leverage (dependent_count — a bead whose
   // dependents are waiting frees more work than an older bead that frees
   // nothing; absent = 0), then age (spec bro-fgmf5)
   priority: (a, b) =>
     a.priority - b.priority ||
-    (b.dependent_count ?? 0) - (a.dependent_count ?? 0) ||
+    leverage(b) - leverage(a) ||
     a.created_at.localeCompare(b.created_at),
   oldest: (a, b) => a.created_at.localeCompare(b.created_at),
   newest: (a, b) => b.created_at.localeCompare(a.created_at),
@@ -355,8 +365,9 @@ export function claimUpTo(
 function printPick(b: ReadyBead, list: boolean, backend: string): void {
   // leverage ordering is audible (spec bro-fgmf5): a pick that unblocks
   // waiting work says so — silent when the field is absent or zero
-  const leverage = (b.dependent_count ?? 0) > 0 ? ` — unblocks ${b.dependent_count}` : '';
-  console.log(`→ ${b.id}${list ? '' : ' (claimed)'} P${b.priority} ${b.issue_type}${leverage}`);
+  const weight = leverage(b);
+  const tag = weight > 0 ? ` — unblocks ${weight}` : '';
+  console.log(`→ ${b.id}${list ? '' : ' (claimed)'} P${b.priority} ${b.issue_type}${tag}`);
   console.log(`  ${b.title}`);
   if (b.description?.trim()) {
     console.log(`  ${b.description.trim().split('\n')[0]}`);
