@@ -79,7 +79,7 @@ import {
   withFileLock,
 } from '@broject/core';
 import type { ExitCode } from '@broject/core';
-import { hasSpecDoc, repoRoot, specDirAbs, validBeadId } from '@broject/spec';
+import { hasSpecDoc, lintNativeSpecs, repoRoot, specDirAbs, validBeadId } from '@broject/spec';
 import { driftEnv, driftRow, specLinkPath, SPEC_LINK } from '../spec-drift.ts';
 import { flag, flagZone, positionals } from './args.ts';
 
@@ -516,6 +516,8 @@ function usage(exitCode: ExitCode = 2): never {
                 --all scans every spec'd bead, --json emits rows as
                 objects, --ref overrides the comparison ref. Exit 1 on
                 any STALE.
+  lint           validate native metadata, references, ownership and diffs;
+                --base/--head select revisions, --json emits findings.
   new <id>      scaffold a spec from the bead title (refuses to
                 overwrite). --parent <id> nests inside a dir spec, or
                 links a flat parent via frontmatter (native connector).
@@ -527,6 +529,29 @@ function usage(exitCode: ExitCode = 2): never {
                 native specs/ root spec-of-specs.`,
     exitCode
   );
+}
+
+function cmdLint(dir: string, options: { base?: string; head?: string; json: boolean }): void {
+  const result = lintNativeSpecs(dir, {
+    root: loadConfig(dir).sdd.dir,
+    base: options.base,
+    head: options.head,
+  });
+  const findings = [...result.findings].sort((a, b) =>
+    `${a.path ?? ''}:${a.code}:${a.message}`.localeCompare(`${b.path ?? ''}:${b.code}:${b.message}`)
+  );
+  if (options.json) {
+    console.log(JSON.stringify({ findings }));
+  } else if (findings.length > 0) {
+    findings.forEach(finding =>
+      console.error(
+        `spec lint ${finding.code}: ${finding.path ?? '<repository>'}${finding.field ? ` (${finding.field})` : ''}: ${finding.message}`
+      )
+    );
+  } else {
+    console.log(`spec lint: ${result.specs.length} specs valid`);
+  }
+  if (findings.length > 0) process.exit(1);
 }
 
 function cmdNew(dir: string, id: string | undefined, parent: string | undefined): void {
@@ -942,6 +967,7 @@ const KNOWN_FLAGS: Record<string, Set<string>> = {
   status: new Set(['--json']),
   show: new Set(['--json']),
   list: new Set(['--json', '--lifecycle', '--conformance', '--readiness', '--cited', '--uncited']),
+  lint: new Set(['--base', '--head', '--json']),
 };
 
 /** Reject options the subcommand doesn't serve — unknown names, and
@@ -1024,6 +1050,13 @@ function dispatchSpecCommand(
         all: rest.includes('--all'),
         json: rest.includes('--json'),
         ref: flag(rest, '--ref'),
+      });
+      return;
+    case 'lint':
+      cmdLint(dir, {
+        base: flag(rest, '--base'),
+        head: flag(rest, '--head'),
+        json: rest.includes('--json'),
       });
       return;
     case 'tree':

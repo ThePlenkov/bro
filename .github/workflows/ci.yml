@@ -53,6 +53,18 @@ jobs:
       - name: Check config schema is fresh
         run: npm run check:config-schema
 
+      # Projects opt in by setting `sdd.lint: true` in bro.config.json.
+      # Keep this gate separate from the generic build so legacy projects
+      # can adopt native ownership metadata incrementally.
+      - name: Lint native specs
+        if: ${{ hashFiles('bro.config.json') != '' }}
+        run: |
+          if node -e "const c=require('./bro.config.json'); process.exit(c.sdd?.lint === true ? 0 : 1)"; then
+            node packages/cli/dist/index.js spec lint --base origin/main --head HEAD
+          else
+            echo "spec lint: not opted in"
+          fi
+
       # one task graph — typecheck tasks interleave with test tasks
       # across projects instead of serializing per target
       - name: Typecheck + Test
