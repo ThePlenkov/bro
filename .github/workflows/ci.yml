@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Pushes to main write the shared cache; PRs only read it. Forked PRs do not
+# receive secrets, so the Nx steps below explicitly fall back to local cache.
+env:
+  NX_CLOUD_ACCESS_TOKEN: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RW || secrets.NX_CLOUD_ACCESS_TOKEN_RO }}
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -52,6 +57,7 @@ jobs:
       # across projects instead of serializing per target
       - name: Typecheck + Test
         run: |
+          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
           node scripts/nx-parallel.ts run-many -t typecheck test --exclude='skills-*,plugins-*-skills-*,.devin-*'
           npm run test:scripts
 
@@ -72,7 +78,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
 
       - name: Core + CLI typecheck and unit tests
-        run: node scripts/nx-parallel.ts run-many -t typecheck test --projects=@broject/core,@broject/bro
+        run: |
+          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          node scripts/nx-parallel.ts run-many -t typecheck test --projects=@broject/core,@broject/bro
 
   # the 4.8m e2e suite is the tail of the critical path — it needs only
   # cli's dep-tree builds (dependsOn pulls them; Nx Cloud serves the rest)
@@ -95,7 +103,9 @@ jobs:
         run: node scripts/gen-plugins.ts
 
       - name: Test E2E
-        run: node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
+        run: |
+          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
 
       - name: Hook latency baseline
         # earlier steps may fail after the build — run anyway when the
