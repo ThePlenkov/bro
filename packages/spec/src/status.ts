@@ -37,6 +37,8 @@ type StatusTarget = { requested: string; part?: string };
 type MarkdownDocument = { path: string; text: string };
 type HistoricalFileInput = { root: string; commit: string; path: string };
 type TextValue = { value: string };
+type PathPair = { location: string; specPath: string };
+type ResolutionInput = { id: string; part?: string };
 
 /** Read the native product index. The filename is deliberately not used as
  * identity: a slug rename leaves the frontmatter id authoritative. */
@@ -79,8 +81,8 @@ export function resolveNativeStatus(
   const id = aliases.get(target.requested) ?? target.requested;
   const record = records.find(item => item.spec.id === id);
   return record === undefined
-    ? historicalResolution(removed, id, target.part)
-    : liveResolution(record, id, target.part);
+    ? historicalResolution(removed, { id, part: target.part })
+    : liveResolution(record, { id, part: target.part });
 }
 
 function parseStatusTarget({ value }: TextValue): StatusTarget | undefined {
@@ -92,22 +94,22 @@ function parseStatusTarget({ value }: TextValue): StatusTarget | undefined {
 
 function historicalResolution(
   records: readonly NativeRecord[],
-  id: string,
-  part: string | undefined
+  input: ResolutionInput
 ): SpecResolution | undefined {
-  const record = records.find(item => item.spec.id === id);
-  return record === undefined || (part !== undefined && !record.parts.includes(part))
+  const record = records.find(item => item.spec.id === input.id);
+  return record === undefined || (input.part !== undefined && !record.parts.includes(input.part))
     ? undefined
-    : { id, live: false };
+    : { id: input.id, live: false };
 }
 
-function liveResolution(
-  record: NativeRecord,
-  id: string,
-  part: string | undefined
-): SpecResolution | undefined {
-  if (part !== undefined && !record.parts.includes(part)) return undefined;
-  return { id, path: record.path, part, live: record.spec.status !== 'removed' };
+function liveResolution(record: NativeRecord, input: ResolutionInput): SpecResolution | undefined {
+  if (input.part !== undefined && !record.parts.includes(input.part)) return undefined;
+  return {
+    id: input.id,
+    path: record.path,
+    part: input.part,
+    live: record.spec.status !== 'removed',
+  };
 }
 
 function registerAliases(records: readonly NativeRecord[], aliases: Map<string, string>): void {
@@ -145,7 +147,11 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
       throw new Error(`native spec: duplicate product id ${spec.id}`);
     }
     seen.add(path);
-    records.push({ spec, path: relative(root, path), parts: partsFor(location, path) });
+    records.push({
+      spec,
+      path: relative(root, path),
+      parts: partsFor({ location, specPath: path }),
+    });
   };
   visit(root);
   return records;
@@ -172,7 +178,7 @@ function isNativeFilename({ value }: TextValue): boolean {
   return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-[A-Za-z\d._-]{0,100})?\.md$/u.test(value);
 }
 
-function partsFor(location: string, specPath: string): string[] {
+function partsFor({ location, specPath }: PathPair): string[] {
   if (location === specPath) return [];
   return ioReadDir(location)
     .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'spec.md')
@@ -225,13 +231,13 @@ function isSelfCitation(context: CitationContext, path: string, id: string): boo
   const specPath = resolve(join(context.specRoot, record.path));
   return (
     resolve(path) === specPath ||
-    resolve(path).startsWith(`${resolve(dirname(specPath))}${pathSep()}`)
+    resolve(path).startsWith(`${resolve(dirname({ value: specPath }))}${pathSep()}`)
   );
 }
 
-function dirname(path: string): string {
-  const index = path.lastIndexOf('/');
-  return index < 0 ? '.' : path.slice(0, index);
+function dirname({ value }: TextValue): string {
+  const index = value.lastIndexOf('/');
+  return index < 0 ? '.' : value.slice(0, index);
 }
 
 function pathSep(): string {
