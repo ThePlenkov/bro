@@ -33,6 +33,8 @@ type CitationContext = {
   specRoot: string;
 };
 
+type StatusTarget = { requested: string; part?: string };
+
 /** Read the native product index. The filename is deliberately not used as
  * identity: a slug rename leaves the frontmatter id authoritative. */
 export function nativeStatuses(root: string, options: NativeStatusOptions = {}): SpecStatus[] {
@@ -69,22 +71,39 @@ export function resolveNativeStatus(
   registerAliases(records, aliases);
   const removed = removedIds(repoRoot, records);
   registerHistoricalAliases(removed, aliases);
-  const components = idOrAlias.split('/');
+  const target = parseStatusTarget(idOrAlias);
+  if (target === undefined) return undefined;
+  const id = aliases.get(target.requested) ?? target.requested;
+  const record = records.find(item => item.spec.id === id);
+  return record === undefined
+    ? historicalResolution(removed, id, target.part)
+    : liveResolution(record, id, target.part);
+}
+
+function parseStatusTarget(value: string): StatusTarget | undefined {
+  const components = value.split('/');
   if (components.length > 2) return undefined;
   const requested = components.shift();
-  if (requested === undefined) return undefined;
-  const part = components.pop();
-  const id = aliases.get(requested) ?? requested;
+  return requested === undefined ? undefined : { requested, part: components.pop() };
+}
+
+function historicalResolution(
+  records: readonly NativeRecord[],
+  id: string,
+  part: string | undefined
+): SpecResolution | undefined {
   const record = records.find(item => item.spec.id === id);
-  if (record === undefined) {
-    const historical = removed.find(item => item.spec.id === id);
-    return historical === undefined || (part !== undefined && !historical.parts.includes(part))
-      ? undefined
-      : { id, live: false };
-  }
-  if (part !== undefined && !record.parts.includes(part)) {
-    return undefined;
-  }
+  return record === undefined || (part !== undefined && !record.parts.includes(part))
+    ? undefined
+    : { id, live: false };
+}
+
+function liveResolution(
+  record: NativeRecord,
+  id: string,
+  part: string | undefined
+): SpecResolution | undefined {
+  if (part !== undefined && !record.parts.includes(part)) return undefined;
   return { id, path: record.path, part, live: record.spec.status !== 'removed' };
 }
 
@@ -109,13 +128,7 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
   const visit = (dir: string): void => {
     if (!ioExists(dir)) return;
     for (const entry of ioReadDir(dir)) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        const index = join(path, 'spec.md');
-        if (ioExists(index)) add(index, path);
-        visit(path);
-      } else if (entry.isFile() && isNativeFilename(entry.name)) add(path, path);
+      visitEntry(dir, entry, add, visit);
     }
   };
   const add = (path: string, location: string): void => {
@@ -133,6 +146,23 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
   };
   visit(root);
   return records;
+}
+
+function visitEntry(
+  dir: string,
+  entry: ReturnType<typeof ioReadDir>[number],
+  add: (path: string, location: string) => void,
+  visit: (dir: string) => void
+): void {
+  if (entry.name === '.git' || entry.name === 'node_modules') return;
+  const path = join(dir, entry.name);
+  if (entry.isDirectory()) {
+    const index = join(path, 'spec.md');
+    if (ioExists(index)) add(index, path);
+    visit(path);
+    return;
+  }
+  if (entry.isFile() && isNativeFilename(entry.name)) add(path, path);
 }
 
 function isNativeFilename(name: string): boolean {
