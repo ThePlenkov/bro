@@ -3131,12 +3131,19 @@ async function dispatchHook(
 
 type ExternalRun = { stdout: string; code: number | null; timedOut: boolean };
 
-function runExternalCommand(
-  command: string,
-  input: string,
-  timeoutMs: number,
-  cwd: string
-): Promise<ExternalRun> {
+interface ExternalCommandOptions {
+  command: string;
+  input: string;
+  timeoutMs: number;
+  cwd: string;
+}
+
+function runExternalCommand({
+  command,
+  input,
+  timeoutMs,
+  cwd,
+}: ExternalCommandOptions): Promise<ExternalRun> {
   const shell =
     process.platform === 'win32'
       ? (process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe')
@@ -3176,6 +3183,63 @@ function runExternalCommand(
   });
 }
 
+interface ExternalConnectorRun {
+  event: string;
+  payload: unknown;
+  root: string;
+  connector: {
+    command: string;
+    timeoutMs: number;
+    failOpen: boolean;
+  };
+}
+
+async function runExternalConnector({
+  event,
+  payload,
+  root,
+  connector,
+}: ExternalConnectorRun): Promise<void> {
+  const startedAt = Date.now();
+  const result = await runExternalCommand({
+    command: connector.command,
+    input: `${JSON.stringify(payload)}\n`,
+    timeoutMs: connector.timeoutMs,
+    cwd: root,
+  });
+  const failed = result.timedOut || result.code !== 0;
+  probeReporter(
+    event,
+    connector.command
+  )([
+    {
+      connector: connector.command,
+      ms: Date.now() - startedAt,
+      ...(result.timedOut ? { timedOut: true as const } : {}),
+      ...(failed && !result.timedOut ? { failed: true as const } : {}),
+    },
+  ]);
+  if (failed) {
+    if (connector.failOpen) {
+      return;
+    }
+    throw new Error(
+      `${result.timedOut ? 'timed out' : 'failed'} hook connector: ${connector.command}`
+    );
+  }
+  emitExternalConnectorOutput(result.stdout);
+}
+
+function emitExternalConnectorOutput(stdout: string): void {
+  for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
+    try {
+      emit(JSON.parse(line) as unknown);
+    } catch {
+      emit({ hookSpecificOutput: { additionalContext: line } });
+    }
+  }
+}
+
 /** Run user connectors serially: declaration order is the output order and
  * each connector has an independent budget/failure policy. */
 export async function runExternalHookConnectors(
@@ -3187,38 +3251,7 @@ export async function runExternalHookConnectors(
     connector => connector.event === event
   );
   for (const connector of configured) {
-    const t0 = Date.now();
-    const result = await runExternalCommand(
-      connector.command,
-      `${JSON.stringify(payload)}\n`,
-      connector.timeoutMs,
-      root
-    );
-    const failed = result.timedOut || result.code !== 0;
-    probeReporter(
-      event,
-      connector.command
-    )([
-      {
-        connector: connector.command,
-        ms: Date.now() - t0,
-        ...(result.timedOut ? { timedOut: true as const } : {}),
-        ...(failed && !result.timedOut ? { failed: true as const } : {}),
-      },
-    ]);
-    if (failed) {
-      if (connector.failOpen) continue;
-      throw new Error(
-        `${result.timedOut ? 'timed out' : 'failed'} hook connector: ${connector.command}`
-      );
-    }
-    for (const line of result.stdout.split(/\r?\n/).filter(Boolean)) {
-      try {
-        emit(JSON.parse(line) as unknown);
-      } catch {
-        emit({ hookSpecificOutput: { additionalContext: line } });
-      }
-    }
+    await runExternalConnector({ event, payload, root, connector });
   }
 }
 
