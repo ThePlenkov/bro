@@ -43,6 +43,14 @@ export function storeFor(dir?: string, opts?: FacadeOpts): TaskStore {
   return facade('tasks', { dir: root }, opts ?? { prefer: loadConfig(root).connectors });
 }
 
+/** bd's JSON is untyped at the boundary — a dep-graph count that isn't
+ *  a nonnegative integer is dropped on read so every consumer
+ *  (ordering, `--json`, the published `next --json` schema) sees
+ *  either a real count or nothing, never a malformed value standing
+ *  where a `number` was declared. */
+const cleanCount = (n: number | undefined): number | undefined =>
+  typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : undefined;
+
 /** The single `bd ready` contract for next and loop: coordination
  *  primitives are filtered out by bd itself, before classification.
  *  `dir` retargets the query at another store — `bro next --global`.
@@ -50,7 +58,17 @@ export function storeFor(dir?: string, opts?: FacadeOpts): TaskStore {
  *  one (loop/drive contexts) gets verdicts consistent with the rows it
  *  reads, and no second resolution runs behind its back. */
 export function readyBeads(dir?: string, opts?: FacadeOpts & { store?: TaskStore }): ReadyBead[] {
-  return (opts?.store ?? storeFor(dir, opts)).ready<ReadyBead>({
-    excludeLabels: NEVER_CLAIM_LABELS,
-  });
+  return (opts?.store ?? storeFor(dir, opts))
+    .ready<ReadyBead>({
+      excludeLabels: NEVER_CLAIM_LABELS,
+    })
+    .map(b => {
+      const dependency_count = cleanCount(b.dependency_count);
+      const dependent_count = cleanCount(b.dependent_count);
+      // clean rows pass through by identity — the clone exists only to
+      // shed a malformed count (JSON.stringify then omits the key)
+      return dependency_count === b.dependency_count && dependent_count === b.dependent_count
+        ? b
+        : { ...b, dependency_count, dependent_count };
+    });
 }

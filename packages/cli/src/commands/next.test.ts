@@ -721,6 +721,11 @@ describe('bro next plans', () => {
         // collapse to the zero tier and fall back to age between them
         ['b-real', 'b-str', 'b-frac']
       );
+      // emitted rows stay schema-valid: a malformed count is dropped on
+      // read, never serialized where a nonnegative integer was declared
+      assert.equal(r.beads[1].dependent_count, undefined);
+      assert.equal(r.beads[2].dependent_count, undefined);
+      assert.equal(r.bead.dependent_count, 1);
     })
   );
 
