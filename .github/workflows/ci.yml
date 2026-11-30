@@ -39,7 +39,9 @@ jobs:
         run: npm run check:docs
 
       - name: Build
-        run: npm run build
+        run: |
+          if [ -z "${NX_CLOUD_ACCESS_TOKEN:-}" ]; then export NX_NO_CLOUD=true; fi
+          npm run build
 
       - name: Check embedded snapshot is fresh
         run: npm run check:embedded
