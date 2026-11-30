@@ -57,9 +57,6 @@ process.on('exit', code => {
 try {
   await runHooksCommand(process.argv.slice(2));
 } catch (err) {
-  // Error rendering is unreachable on the healthy hot path. Keep the
-  // command package out of the hook entry's eager module graph; failures
-  // are rare and can afford the lazy load.
-  const { renderCommandError } = await import('@broject/command');
-  process.exit(renderCommandError(err));
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
 }
