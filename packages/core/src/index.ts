@@ -839,8 +839,8 @@ export {
 } from './exits.ts';
 export { deprecatedFlag, flag, flagAll, flagValue, flagZone, positionals } from './cli-args.ts';
 export type { ExitCode, ExitCodeRow } from './exits.ts';
-export { CommandError, isCommandError } from './errors.ts';
-export type { CommandErrorClassification } from './errors.ts';
+export { CommandError, isCommandError, normalizeCommandError } from './errors.ts';
+export type { CommandErrorClassification, CommandErrorKind, CommandErrorOptions } from './errors.ts';
 export {
   groupMemberAlive,
   handleOwner,

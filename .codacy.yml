@@ -48,6 +48,10 @@ exclude_paths:
   # --out/--budget args). Codacy's non-literal-path rule reads a
   # computed path as uncontrolled data; nothing here ships.
   - 'scripts/bench-hooks.ts'
+  # The command-boundary check is a dev/CI scanner. Its fs paths are produced
+  # by walking the compile-time anchored packages/src tree; the dynamic read
+  # is the scanner's job and never accepts an operator-provided path.
+  - 'scripts/check-command-boundaries.ts'
 
   # The router gateway reads the catalog over HTTP from the router's own
   # published endpoint (a state file bro writes into the git common dir).

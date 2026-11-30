@@ -1,28 +1,20 @@
-import { EXIT, type CommandError, isCommandError, printUsage } from '@broject/core';
-
-function presentUsage(err: CommandError): void {
-  try {
-    printUsage(err.usage as string, err.code);
-  } catch {
-    // printUsage writes before throwing its boundary error.
-  }
-}
+import { type CommandError, EXIT, normalizeCommandError, usageWriter } from '@broject/core';
 
 function presentCommandError(err: CommandError): void {
-  const out = err.code === EXIT.ok ? console.log : console.error;
-  const distinct = err.message !== err.usage;
-  if (err.message && distinct) out(err.message);
-  if (err.usage !== undefined && distinct) {
-    presentUsage(err);
+  const fd = err.code === EXIT.ok ? 1 : 2;
+  const lines = [
+    err.message,
+    err.hint ? `hint: ${err.hint}` : undefined,
+    err.usage && err.usage !== err.message ? err.usage : undefined,
+  ];
+  for (const line of lines) {
+    if (line) usageWriter.write(fd, `${line}\n`);
   }
 }
 
 /** The one process boundary for command failures (spec bro-fl5o5). */
 export function dispatchFatal(err: unknown): void {
-  if (!isCommandError(err)) {
-    console.error(err instanceof Error ? err.message : err);
-    process.exit(EXIT.error);
-  }
-  presentCommandError(err);
-  process.exit(err.code);
+  const normalized = normalizeCommandError(err);
+  presentCommandError(normalized);
+  process.exit(normalized.code);
 }
