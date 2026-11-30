@@ -6,9 +6,31 @@ export const KEY_ID = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
 export const LEGACY_ID = /^[A-Za-z][A-Za-z0-9-]*(?:\.[0-9]+)?$/;
 
 function isLegacyId(value: string): boolean {
-  if (value.length > 4096 || !LEGACY_ID.test(value)) return false;
-  const suffix = value.lastIndexOf('.');
-  return suffix < 0 || value.length - suffix - 1 <= 20;
+  if (value.length === 0 || value.length > 4096) return false;
+
+  const first = value.charCodeAt(0);
+  if (!((first >= 0x41 && first <= 0x5a) || (first >= 0x61 && first <= 0x7a))) {
+    return false;
+  }
+
+  for (let index = 1; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    const isLetterOrDigit =
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39);
+    if (isLetterOrDigit || code === 0x2d) continue;
+    if (code !== 0x2e) return false;
+
+    const suffixLength = value.length - index - 1;
+    if (suffixLength < 1 || suffixLength > 20) return false;
+    for (let suffixIndex = index + 1; suffixIndex < value.length; suffixIndex += 1) {
+      const suffixCode = value.charCodeAt(suffixIndex);
+      if (suffixCode < 0x30 || suffixCode > 0x39) return false;
+    }
+    return true;
+  }
+  return true;
 }
 
 export const base = {

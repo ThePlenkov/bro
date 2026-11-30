@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import {
   allocateKey,
+  LEGACY_ID,
+  nativeFrontmatterSchema,
   nativeTemplate,
   parseNativeSpec,
   resolveNativeSpec,
@@ -56,6 +58,51 @@ test('schema and template share required fields and configurable sections', () =
     () => nativeTemplate({ extensions: { id: z.string() } }),
     /cannot replace native fields/
   );
+});
+
+test('legacy id validation matches the legacy regex at edge cases', () => {
+  const generated: string[] = [];
+  const alphabet = ['a', '0', '-', '.', 'é'];
+  const generate = (prefix: string, remaining: number): void => {
+    if (remaining === 0) {
+      generated.push(prefix);
+      return;
+    }
+    for (const character of alphabet) generate(prefix + character, remaining - 1);
+  };
+  for (let length = 0; length <= 4; length += 1) generate('', length);
+  generated.push(
+    'a',
+    'a.',
+    'a.1',
+    'a.12345678901234567890',
+    'a.123456789012345678901',
+    'a.b',
+    'a.b.1',
+    'a..1',
+    '1abc',
+    `${'a'.repeat(4096)}`,
+    `${'a'.repeat(4097)}`,
+    `a.${'1'.repeat(20)}`,
+    `a.${'1'.repeat(21)}`
+  );
+
+  for (const value of generated) {
+    const oldSemantics =
+      value.length <= 4096 &&
+      LEGACY_ID.test(value) &&
+      (value.lastIndexOf('.') < 0 || value.length - value.lastIndexOf('.') - 1 <= 20);
+    const result = nativeFrontmatterSchema().safeParse({
+      id: 'BRO-1',
+      title: 'Product',
+      status: 'active',
+      area: 'runtime',
+      owns: [],
+      beads: [value],
+      aliases: [],
+    }).success;
+    assert.equal(result, oldSemantics, `legacy id mismatch for ${JSON.stringify(value)}`);
+  }
 });
 
 test('allocation is max plus one and lookup ignores cosmetic slugs', () => {
