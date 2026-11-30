@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /** `bro debt`'s argv layer — the usage text, the option reader every
  *  subcommand shares, and the collect flag parser. Split out of
  *  debt.ts — the module was past the CodeScene file-size bar. */
@@ -61,8 +62,7 @@ Commands:
 export function parsePositiveInt(flag: string, value: string): number {
   const n = Number(value);
   if (!Number.isInteger(n) || n <= 0) {
-    console.error(`error: ${flag} must be a positive integer, got "${value}"`);
-    process.exit(2);
+    throw new CommandError(`error: ${flag} must be a positive integer, got "${value}"`, { kind: 'usage' });
   }
   return n;
 }
@@ -75,16 +75,14 @@ export function enumFlag<T extends string>(
   if (value !== null && (allowed as readonly string[]).includes(value)) {
     return value as T;
   }
-  console.error(`error: ${arg} must be one of ${allowed.join('|')}, got "${value}"`);
-  process.exit(2);
+  throw new CommandError(`error: ${arg} must be one of ${allowed.join('|')}, got "${value}"`, { kind: 'usage' });
 }
 
 export function dateFlag(arg: string, value: string | null): string {
   if (value !== null && !Number.isNaN(Date.parse(value))) {
     return value;
   }
-  console.error(`error: ${arg} must be a date, got "${value}"`);
-  process.exit(2);
+  throw new CommandError(`error: ${arg} must be a date, got "${value}"`, { kind: 'usage' });
 }
 
 // --- collect args ------------------------------------------------------------
@@ -136,8 +134,7 @@ export function parseCollectArgs(rev: ReviewFacade, argv: string[]): CollectArgs
     '--pr-ids': v => {
       const ids = parseCsvInts(v);
       if (ids.length === 0) {
-        console.error(`error: --pr-ids has no valid PR numbers in "${v}"`);
-        process.exit(2);
+        throw new CommandError(`error: --pr-ids has no valid PR numbers in "${v}"`, { kind: 'usage' });
       }
       filters.prIds = ids;
     },
@@ -156,7 +153,10 @@ export function parseCollectArgs(rev: ReviewFacade, argv: string[]): CollectArgs
         console.error(
           `error: --source has no valid sources in "${v}" (known: ${ALL_SOURCES.join(', ')})`
         );
-        process.exit(2);
+        throw new CommandError(
+          `error: --source has no valid sources in "${v}" (known: ${ALL_SOURCES.join(', ')})`,
+          { kind: 'usage' }
+        );
       }
       sources = picked;
     },
@@ -175,8 +175,7 @@ export function parseCollectArgs(rev: ReviewFacade, argv: string[]): CollectArgs
       // A value flag without a value must not silently parse as absent —
       // a dropped selection flag downgrades to the default 50-PR queue.
       if (value === null) {
-        console.error(`error: ${arg} requires a value`);
-        process.exit(2);
+        throw new CommandError(`error: ${arg} requires a value`, { kind: 'usage' });
       }
       set(value);
       i += 1;

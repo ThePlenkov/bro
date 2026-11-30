@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /**
  * `bro fleet` — the read-only fleet view: open molecules × steps ×
  * agents × worktrees × PRs. Spec: specs/sessions/bro-f4ot/spec.md,
@@ -504,7 +505,10 @@ async function runFleetLive(
     console.error(
       'error: --live needs a TTY — for a non-interactive ticker use `bro watch --every N`'
     );
-    process.exit(2);
+    throw new CommandError(
+      'error: --live needs a TTY — for a non-interactive ticker use `bro watch --every N`',
+      { kind: 'usage' }
+    );
   }
 
   let timer: NodeJS.Timeout | undefined;
@@ -631,8 +635,7 @@ export async function runFleetCommand(argv: string[]): Promise<void> {
   try {
     args = fleetArgs(argv);
   } catch (err) {
-    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(2);
+    throw new CommandError(`error: ${err instanceof Error ? err.message : String(err)}`, { kind: 'usage' });
   }
   const prefer = loadBroConfig(dir).connectors;
 
@@ -677,8 +680,7 @@ async function dispatchFleetSubcommand(dir: string, argv: string[]): Promise<boo
     try {
       runFleetCanSpawnCommand(dir, argv.slice(1));
     } catch (err) {
-      console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exitCode = 2;
+      throw new CommandError(`error: ${err instanceof Error ? err.message : String(err)}`, { kind: 'usage' });
     }
     return true;
   }
@@ -686,8 +688,7 @@ async function dispatchFleetSubcommand(dir: string, argv: string[]): Promise<boo
     try {
       runFleetLeasesCommand(dir, argv.slice(1));
     } catch (err) {
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exitCode = 2;
+      throw new CommandError(err instanceof Error ? err.message : String(err), { kind: 'usage' });
     }
     return true;
   }
@@ -695,8 +696,7 @@ async function dispatchFleetSubcommand(dir: string, argv: string[]): Promise<boo
     try {
       runFleetWallsCommand(dir, argv.slice(1));
     } catch (err) {
-      console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(2);
+      throw new CommandError(`error: ${err instanceof Error ? err.message : String(err)}`, { kind: 'usage' });
     }
     return true;
   }

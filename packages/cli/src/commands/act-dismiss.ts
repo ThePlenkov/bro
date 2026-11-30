@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /**
  * `bro act dismiss` — clear STALE standing veto reviews. Extracted from
  * act.ts verbatim; the dry-run report, the pre-mutation re-read, and the
@@ -122,8 +123,10 @@ export async function cmdDismiss(argv: string[]): Promise<void> {
     console.error(
       `error: ${rev.prLink(t.repo, t.pr)} — this review host cannot enumerate or dismiss reviews`
     );
-    process.exitCode = 1;
-    return;
+    throw new CommandError(
+      `error: ${rev.prLink(t.repo, t.pr)} — this review host cannot enumerate or dismiss reviews`,
+      { kind: 'external' }
+    );
   }
   // a mutation validates its target's lifecycle — dismissing reviews on
   // a merged/closed PR clears nothing that still gates and only looks
@@ -133,8 +136,10 @@ export async function cmdDismiss(argv: string[]): Promise<void> {
     console.error(
       `error: ${rev.prLink(t.repo, t.pr)} is ${meta.state} — only OPEN PRs carry a live veto`
     );
-    process.exitCode = 1;
-    return;
+    throw new CommandError(
+      `error: ${rev.prLink(t.repo, t.pr)} is ${meta.state} — only OPEN PRs carry a live veto`,
+      { kind: 'runtime' }
+    );
   }
   // fresh probe, never the shared feed — the enumeration IS the
   // decision input, same rule as the merge gate (bro-0tcrl)
@@ -168,7 +173,6 @@ export async function cmdDismiss(argv: string[]): Promise<void> {
   // must fetch, not serve the pre-dismissal veto for up to a TTL
   dropActState(t);
   if (failed > 0) {
-    console.error(`act dismiss: ${failed} of ${toDismiss.length} dismissal(s) failed`);
-    process.exitCode = 1;
+    throw new CommandError(`act dismiss: ${failed} of ${toDismiss.length} dismissal(s) failed`, { kind: 'runtime' });
   }
 }

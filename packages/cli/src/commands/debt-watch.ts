@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /** `bro debt watch`'s argv layer — the --interval bound and the collect
  *  flag passthrough. Split out of debt.ts — the module was past the
  *  CodeScene file-size bar. */
@@ -11,8 +12,7 @@ function parseIntervalSec(value: string | null): number {
   const n = Number(value);
   const bad = value === null || !Number.isSafeInteger(n) || n <= 0;
   if (bad || n * 1000 > MAX_INTERVAL_MS) {
-    console.error(`error: --interval must be a positive integer (seconds), got "${value}"`);
-    process.exit(2);
+    throw new CommandError(`error: --interval must be a positive integer (seconds), got "${value}"`, { kind: 'usage' });
   }
   return n;
 }

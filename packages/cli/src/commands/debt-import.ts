@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /** `bro debt import` — explicit import of a completed sverka/SARIF
  *  artifact (spec bro-l8c4f.15). Split out of debt.ts — the module was
  *  past the CodeScene file-size bar. */
@@ -27,8 +28,7 @@ import { refreshDebtLedger } from './debt-sources.ts';
 function resolveImportRepo(flag: string | undefined, root: string): string {
   if (flag !== undefined) {
     if (!/^\S+\/\S+$/.test(flag)) {
-      console.error(`error: --repo expects OWNER/REPO, got "${flag}"`);
-      process.exit(2);
+      throw new CommandError(`error: --repo expects OWNER/REPO, got "${flag}"`, { kind: 'usage' });
     }
     return flag;
   }
@@ -41,8 +41,7 @@ function resolveImportRepo(flag: string | undefined, root: string): string {
   try {
     return resolveRepo([], root);
   } catch {
-    console.error('error: cannot determine repo from git remote or gh — pass --repo OWNER/REPO');
-    process.exit(2);
+    throw new CommandError('error: cannot determine repo from git remote or gh — pass --repo OWNER/REPO', { kind: 'usage' });
   }
 }
 
@@ -58,19 +57,20 @@ function assertImportableFile(root: string, f: string): void {
   try {
     st = statSync(f);
   } catch (err) {
-    console.error(`error: cannot read ${f} — ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
+    throw new CommandError(`error: cannot read ${f} — ${err instanceof Error ? err.message : err}`, { kind: 'runtime' });
   }
   if (!st.isFile()) {
     console.error(
       `error: ${f} is not a file — the .sverka dir sweep is \`bro debt collect --source sverka\``
     );
-    process.exit(2);
+    throw new CommandError(
+      `error: ${f} is not a file — the .sverka dir sweep is \`bro debt collect --source sverka\``,
+      { kind: 'usage' }
+    );
   }
   const rel = relative(realpathSync(root), realpathSync(f));
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    console.error(`error: ${f} resolves outside the repo root`);
-    process.exit(2);
+    throw new CommandError(`error: ${f} resolves outside the repo root`, { kind: 'usage' });
   }
 }
 
@@ -98,8 +98,7 @@ function parseImportArgs(argv: string[]): ImportArgs {
       index => {
         const v = readOption(argv, index);
         if (v === null) {
-          console.error('error: --repo requires a value');
-          process.exit(2);
+          throw new CommandError('error: --repo requires a value', { kind: 'usage' });
         }
         out.repo = v;
         return 1;
@@ -133,8 +132,7 @@ function readImportRecords(ctx: CollectCtx, root: string, files: string[]): Debt
   try {
     return importSarifFiles(ctx, root, files);
   } catch (err) {
-    console.error(`debt import: ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
+    throw new CommandError(`debt import: ${err instanceof Error ? err.message : err}`, { kind: 'runtime' });
   }
 }
 

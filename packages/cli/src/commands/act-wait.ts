@@ -294,11 +294,9 @@ async function settleWait(ctx: WaitSettleCtx, timeout: number): Promise<void> {
     return;
   }
   const landed = await mergeIfAsked(ctx.argv, ctx.t.pr);
-  // mergeIfAsked reports merge failures on exitCode — a clean return
-  // means the wait ended at a green gate (and --merge landed or queued)
-  if (process.exitCode === undefined || process.exitCode === 0) {
-    await recordSettledVerdict(ctx.rev, ctx.t, res.state.url, landed ?? 'GREEN');
-  }
+  // mergeIfAsked throws typed failures; a clean return means the wait
+  // ended at a green gate (and --merge landed or queued).
+  await recordSettledVerdict(ctx.rev, ctx.t, res.state.url, landed ?? 'GREEN');
 }
 
 /** The externally-landed settle — the verdict is MERGED, whatever the
@@ -324,7 +322,6 @@ async function settleMergedWait(ctx: WaitSettleCtx): Promise<void> {
     sweepMergedPrLabels(rev, t);
     await reportActOutcome(argv, t, res.state, 'merged');
   }
-  process.exitCode = 0;
 }
 
 /** The unlanded settle — timeout, blocked, or externally closed between
@@ -345,7 +342,12 @@ async function settleUnlandedWait(ctx: WaitSettleCtx, timeout: number): Promise<
   if (!res.timedOut) {
     await harvestClosedPr(rev, t, res.state.state, argv);
   }
-  process.exitCode = res.timedOut || !res.gate.ok ? 1 : 0;
+  if (res.timedOut || !res.gate.ok) {
+    throw new CommandError(
+      res.timedOut ? 'act wait timed out' : 'act wait blocked by the exit gate',
+      { kind: 'runtime' }
+    );
+  }
 }
 
 /** A settled blocked verdict is a finding, not just an exit code — a
@@ -575,8 +577,10 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
       `error: detached act wait on ${link} never armed — the child exited ` +
         `before its marker landed${logTag('; ')}`
     );
-    process.exitCode = 1;
-    return;
+    throw new CommandError(
+      `error: detached act wait on ${link} never armed — the child exited before its marker landed${logTag('; ')}`,
+      { kind: 'runtime' }
+    );
   }
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ pr: t.pr, pid: r.pid, state: r.state, log }, null, 2));
@@ -793,8 +797,10 @@ async function mergeIfAsked(argv: string[], pr: number): Promise<string | undefi
     }
     return cmdMerge([String(pr), ...mergeArgs]);
   } else if (argv.includes('--cleanup')) {
-    console.error('error: --cleanup requires --merge — nothing was merged, nothing to clean');
-    process.exitCode = 2;
+    throw new CommandError(
+      'error: --cleanup requires --merge — nothing was merged, nothing to clean',
+      { kind: 'usage' }
+    );
   }
   return undefined;
 }

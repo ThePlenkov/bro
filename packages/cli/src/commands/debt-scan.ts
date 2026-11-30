@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /** `bro debt collect`'s review-threads pipeline — candidate selection,
  *  the per-PR scan (bulk probe or serial fetch), harvest-file commits,
  *  and the debt:* label + processed-cursor bookkeeping. Split out of
@@ -447,8 +448,7 @@ function reportHarvest(
   const labeledMsg = labelingEnabled ? `labeled ${labeled} PR(s)` : 'labels disabled';
   console.error(`debt collect: wrote ${rows} row(s), ${labeledMsg}`);
   if (failed > 0) {
-    console.error(`debt collect: ${failed} PR(s) failed — collection is incomplete`);
-    process.exitCode = 1;
+    throw new CommandError(`debt collect: ${failed} PR(s) failed — collection is incomplete`, { kind: 'runtime' });
   }
 }
 
