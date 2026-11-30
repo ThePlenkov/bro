@@ -690,7 +690,7 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
 /** Wait for the rig-global slot rather than treating unrelated contention as
  *  evidence that this PR already has a classify bead. */
 function acquireRetroSlot(): ReturnType<typeof acquireMergeSlot> {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
     const slot = acquireMergeSlot();
     if (slot.kind !== 'held') return slot;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
