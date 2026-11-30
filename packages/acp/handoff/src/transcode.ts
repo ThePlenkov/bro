@@ -211,32 +211,27 @@ function digestTools(s: State, filesBudget: number, commandsBudget: number) {
     .slice(0, filesBudget);
   return { filesTouched, commands: commands.slice(-commandsBudget), inFlight };
 }
+function applyRow(s: State, row: RowView): void {
+  applyProvenance(s, row);
+  if (row.kind === 'prompt' && s.task === null && typeof row.text === 'string') s.task = row.text;
+  if (row.kind && KIND_HANDLERS[row.kind]) KIND_HANDLERS[row.kind](s, row);
+  if (typeof row.error === 'string' && row.error && row.kind !== 'turn') s.lastError = row.error;
+  const upd = row.update;
+  if (upd?.sessionUpdate && UPDATE_HANDLERS[upd.sessionUpdate])
+    UPDATE_HANDLERS[upd.sessionUpdate](s, upd);
+}
 
-/** Journal rows → seed package. Pure: zero IO, zero clock reads —
- *  everything derives from the rows. Malformed rows skip silently;
- *  identical input renders identical output (spec bro-5gl6g.1). */
-export function transcode(rows: unknown[], opts: TranscodeOpts = {}): SeedPackage {
-  const s = freshState();
-  for (const u of rows) {
-    const row = asRow(u);
-    if (!row) continue;
-    applyProvenance(s, row);
-    if (row.kind === 'prompt' && s.task === null && typeof row.text === 'string') s.task = row.text;
-    if (row.kind && KIND_HANDLERS[row.kind]) KIND_HANDLERS[row.kind](s, row);
-    if (typeof row.error === 'string' && row.error && row.kind !== 'turn') s.lastError = row.error;
-    const upd = row.update;
-    if (upd?.sessionUpdate && UPDATE_HANDLERS[upd.sessionUpdate])
-      UPDATE_HANDLERS[upd.sessionUpdate](s, upd);
-  }
+function haltOf(s: State): SeedPackage['halt']['state'] {
+  if (s.lastTurnError !== null) return 'failed';
+  if (s.turnsStarted > s.turnsCompleted) return 'interrupted';
+  return 'completed';
+}
 
-  const digest = digestTools(
-    s,
-    opts.filesBudget ?? FILES_BUDGET,
-    opts.commandsBudget ?? COMMANDS_BUDGET
-  );
-  const interrupted = s.turnsStarted > s.turnsCompleted;
-  const haltState: SeedPackage['halt']['state'] =
-    s.lastTurnError !== null ? 'failed' : interrupted ? 'interrupted' : 'completed';
+function packageOf(
+  s: State,
+  digest: ReturnType<typeof digestTools>,
+  opts: TranscodeOpts
+): SeedPackage {
   return {
     provenance: {
       agentKey: s.agentKey,
@@ -254,8 +249,24 @@ export function transcode(rows: unknown[], opts: TranscodeOpts = {}): SeedPackag
       turnsCompleted: s.turnsCompleted,
       usage: s.sawUsage ? s.usage : null,
     },
-    halt: { state: haltState, detail: s.lastTurnError ?? s.lastError, inFlight: digest.inFlight },
+    halt: { state: haltOf(s), detail: s.lastTurnError ?? s.lastError, inFlight: digest.inFlight },
     tail: tailWithin(s.streamParts.join(''), opts.tailBudget ?? TAIL_BUDGET),
     archivePath: opts.archivePath ?? null,
   };
+}
+
+/** Journal rows → seed package. Pure: zero IO, zero clock reads —
+ *  everything derives from the rows. Malformed rows skip silently;
+ *  identical input renders identical output (spec bro-5gl6g.1). */
+export function transcode(rows: unknown[], opts: TranscodeOpts = {}): SeedPackage {
+  const s = freshState();
+  for (const u of rows) {
+    const row = asRow(u);
+    if (row) applyRow(s, row);
+  }
+  return packageOf(
+    s,
+    digestTools(s, opts.filesBudget ?? FILES_BUDGET, opts.commandsBudget ?? COMMANDS_BUDGET),
+    opts
+  );
 }
