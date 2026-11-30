@@ -91,12 +91,19 @@ async function cmdStatus(argv: string[]): Promise<void> {
   const cache = prStateCache(process.cwd());
   const stale = staleStatus(process.cwd(), t, state, cache);
 
-  if (!gate.ok) {
-    throw new CommandError('command failed', { kind: 'runtime' });
-  }
   if (json) {
     console.log(JSON.stringify({ pr: state, exit_gate: gate, stale }, null, 2));
+    // JSON status is a contract document even when the gate is blocked.  The
+    // dispatcher still reports the non-zero verdict, but emission must not
+    // depend on command success: callers need the structured blockers to
+    // decide what to do next.
+    if (!gate.ok) {
+      throw new CommandError('command failed', { kind: 'runtime' });
+    }
     return;
+  }
+  if (!gate.ok) {
+    throw new CommandError('command failed', { kind: 'runtime' });
   }
   printStatus(state, gate, stale);
 }
