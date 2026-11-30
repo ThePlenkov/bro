@@ -167,13 +167,13 @@ including all lanes, against the quiet local fixture:
 Both session lifecycle runsh rows are comfortably below the 300 ms E1 p50
 acceptance on the quiet machine. The earlier CI baseline recorded in Slice 4
 (runsh session-start 370 ms and stop 310 ms) is noisier but still supports a
-400 ms cap with floor-relative enforcement: with the typical 10 ms floor,
-that cap permits 390 ms of hook work. The measured noop floor in this run was
-2 ms, and all four lifecycle rows remained well inside the corresponding
-390 ms margin (`delta` 208, 210, 195, and 202 ms).
+400 ms absolute p50 cap. The measured noop floor in this run was 2 ms,
+and all four lifecycle rows remained below the cap; the floor is retained
+only as diagnostic context rather than turning the cap into an allowance
+for hook work.
 
 Decision: tighten the lifecycle budgets to 400 ms for both `runsh` rows and
 both `dist` rows. This is materially tighter than the previous 600/600/500/450
-ms caps while retaining CI headroom above the historical CI p50s. The
-floor-relative arithmetic is unchanged; the cap remains an allowance for
-hook work above the measured noop twin, not an absolute process-startup cap.
+ms caps while retaining CI headroom above the historical CI p50s. The cap is
+an end-to-end p50 budget, so measurements below 400 ms pass even when the
+noop twin is close to the cap.

@@ -37,12 +37,12 @@
  *   node scripts/bench-hooks.ts --runs 50 --warmup 3
  *   node scripts/bench-hooks.ts --budget budgets.json --enforce
  *
- * --enforce compares each budgeted row's p50 against its measured noop
- * twin plus a margin derived from the committed absolute budget below.
- * This keeps the process-spawn floor out of the ratchet. Rows without a
- * noop twin fall back to the absolute budget, and any measured row with
- * errors fails — a broken hook is a failure whether or not it carries a
- * latency budget.
+ * --enforce compares each budgeted row's p50 with the committed absolute
+ * budget below. The noop twin remains in the report as a diagnostic of
+ * process-spawn cost, but it cannot turn an under-budget measurement red.
+ * Rows without a noop twin use the same absolute comparison, and any
+ * measured row with errors fails — a broken hook is a failure whether or
+ * not it carries a latency budget.
  */
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -110,13 +110,6 @@ const BUDGET_P50_MS: Record<string, number> = {
   'dist:session-start': 400,
   'dist:stop': 400,
 };
-
-/** The existing budgets were set with a quiet-runner noop floor of about
- * 10 ms in mind (the baseline recorded by bro-qbnre). Keep that baseline
- * explicit: a budget below the floor gets a zero additional allowance,
- * while larger budgets contribute only their excess over the floor as
- * hook-work margin. The actual floor is still measured per row/run. */
-const TYPICAL_NOOP_FLOOR_MS = 10;
 
 const LANES = ['runsh', 'dist', 'noop', 'fast'] as const;
 type Lane = (typeof LANES)[number];
@@ -611,14 +604,17 @@ export function budgetVerdict(
   if (r === undefined) {
     return { line: `budget ${b.key}: no row measured`, failed: true };
   }
-  const margin = Math.max(0, b.cap - TYPICAL_NOOP_FLOOR_MS);
   const floorRelative = noopTwin !== undefined;
   const delta = floorRelative ? r.p50 - noopTwin.p50 : undefined;
-  const latencyOver = floorRelative ? delta > margin : r.p50 > b.cap;
+  // The cap is an end-to-end p50 budget. A measured noop is useful
+  // context, but subtracting it from both sides makes a 2 ms floor on a
+  // 300 ms budget reject every 294–299 ms result. Being under the
+  // published budget must remain a pass; runner noise cannot redefine it.
+  const latencyOver = r.p50 > b.cap;
   const ok = !latencyOver && r.errors === 0;
   const tag = ok ? 'ok' : 'OVER';
   const relative = floorRelative
-    ? ` floor=${noopTwin.p50}ms delta=${delta}ms margin=${margin}ms`
+    ? ` floor=${noopTwin.p50}ms delta=${delta}ms`
     : ' floor=missing (absolute fallback)';
   return {
     line: `${tag.padEnd(4)} ${b.key} p50=${r.p50}ms budget=${b.cap}ms${relative} errors=${r.errors}`,
