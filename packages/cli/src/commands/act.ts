@@ -32,11 +32,12 @@ import {
   type PrTarget,
   type ReviewFacade,
   type ReviewThread,
-  type TaskStore,
   reviewHost,
+  type TaskStore,
 } from '@broject/core';
 import { annotateThreads, judgeConfig, judgeFacade, recordDisposition } from '@broject/judge';
 import { loadBroConfig } from '../plugins.ts';
+import { cmdAnnotations } from './act-annotations.ts';
 import {
   commentArg,
   resolvePr,
@@ -45,12 +46,11 @@ import {
   usage,
   VALUE_FLAGS,
 } from './act-args.ts';
-import { flag } from './args.ts';
 import { cmdDismiss } from './act-dismiss.ts';
 import { claimStore, cmdMerge, dropActState } from './act-land.ts';
 import { printStatus } from './act-report.ts';
 import { cmdRearm, cmdWait } from './act-wait.ts';
-import { cmdAnnotations } from './act-annotations.ts';
+import { flag } from './args.ts';
 
 export type { ResolvedTarget, ResolveMode } from './act-args.ts';
 export { mergeMethod, resolvePr } from './act-args.ts';
@@ -407,9 +407,7 @@ async function selectDeferThreads(
   pr: number | undefined
 ): Promise<ReviewThread[]> {
   const target =
-    pr === undefined
-      ? resolvePr(rev, [], 'strict')
-      : { repo: rev.resolveRepo([]), pr };
+    pr === undefined ? resolvePr(rev, [], 'strict') : { repo: rev.resolveRepo([]), pr };
   const threads = await rev.reviewThreads(target);
   const byId = new Map(threads.map(thread => [thread.id, thread]));
   return ids.map(id => {
@@ -576,43 +574,50 @@ function cmdReply(argv: string[]): void {
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
   const rev = reviewHost(undefined, loadBroConfig().connectors);
   const fileIdx = argv.indexOf('--file');
-  if (fileIdx >= 0) {
-    const file = argv[fileIdx + 1];
-    if (!file) {
-      console.error('error: --file requires a path');
-      throw new CommandError('', EXIT.usage);
-    }
-    const { rows, tabless, blankId } = parseBatchRows(file);
-    const skipped = tabless.length;
-    for (const row of rows) {
-      rev.replyThread(row.id, row.body);
-      console.error(`act: replied on ${row.id}`);
-      disposition(row.id, isDeferComment(row.body) ? 'deferred' : 'replied');
-    }
-    console.error(`act reply: ${rows.length} repl(ies)`);
-    if (skipped > 0) {
-      throw new CommandError(`warning: ${skipped} line(s) had no <thread_id><TAB><body> shape — skipped`, { kind: 'runtime' });
-    }
-    // a batch of ONLY malformed rows replied nothing at all — exiting 0
-    // would report success for a no-op (macroscope on #1203)
-    if (rows.length === 0 && blankId > 0) {
-      throw new CommandError('command failed', { kind: 'runtime' });
-    }
-    dropActState();
-    return;
+  const reply = fileIdx >= 0 ? () => replyBatch(rev, argv, fileIdx) : () => replyOne(rev, argv);
+  reply();
+}
+
+function replyBatch(rev: ReviewFacade, argv: string[], fileIdx: number): void {
+  const file = argv[fileIdx + 1];
+  if (!file) {
+    console.error('error: --file requires a path');
+    throw new CommandError('', EXIT.usage);
   }
+  const { rows, tabless, blankId } = parseBatchRows(file);
+  for (const row of rows) {
+    rev.replyThread(row.id, row.body);
+    console.error(`act: replied on ${row.id}`);
+    disposition(row.id, isDeferComment(row.body) ? 'deferred' : 'replied');
+  }
+  console.error(`act reply: ${rows.length} repl(ies)`);
+  if (tabless.length > 0) {
+    throw new CommandError(
+      `warning: ${tabless.length} line(s) had no <thread_id><TAB><body> shape — skipped`,
+      { kind: 'runtime' }
+    );
+  }
+  // A batch of only malformed rows replied nothing at all — exiting 0
+  // would report success for a no-op (macroscope on #1203).
+  if (rows.length === 0 && blankId > 0) {
+    throw new CommandError('command failed', { kind: 'runtime' });
+  }
+  dropActState();
+}
+
+function replyOne(rev: ReviewFacade, argv: string[]): void {
   const id = threadArg(argv);
   const comment = commentArg(argv);
   if (!comment) {
     console.error('error: --comment required (or --file TSV)');
     usage();
   }
-  rev.replyThread(id, comment!);
+  rev.replyThread(id, comment);
   console.error(`act: replied on ${id}`);
-  // the documented defer flow replies "deferred to <bead>" then
-  // resolves silently — journaled as deferred here (stats join
-  // first-hit wins) so the silent resolve's 'fixed' can't mask it
-  disposition(id, isDeferComment(comment!) ? 'deferred' : 'replied');
+  // The documented defer flow replies "deferred to <bead>" then
+  // resolves silently — journaled as deferred here so the silent
+  // resolve's "fixed" cannot mask it.
+  disposition(id, isDeferComment(comment) ? 'deferred' : 'replied');
   dropActState();
 }
 
@@ -712,29 +717,40 @@ export function applyActPlan(plan: ActPlan): void {
     // a failed resolve isn't cached — one transient outage must not
     // degrade every later defer in the same plan
     try {
-      return (ownerRepo = rev.resolveRepo([]));
+      ownerRepo = rev.resolveRepo([]);
+      return ownerRepo;
     } catch {
       return null;
     }
   };
-  for (const v of plan.threads) {
-    try {
-      if (v.action === 'reply') {
-        replyVerdict(rev, v, plan.pr);
-      } else if (v.action === 'defer') {
+  const actions = new Map<ActThreadVerdict['action'], (v: ActThreadVerdict) => void>([
+    ['reply', v => replyVerdict(rev, v, plan.pr)],
+    [
+      'defer',
+      v => {
         console.error(
           `act: deferred ${v.thread_id} → ${deferThread(rev, v, repoForDefers(), plan.pr)}`
         );
-        // a defer RESOLVES the thread on the host — and a plain resolve
-        // the same. Both rows feed the reopened-thread guard exactly
-        // like a CLI resolve does (bro-ux7cv): without them a plan batch
-        // is invisible to the guard, and a bot re-answering an old
-        // thread never trips the cycle detection.
+        // A defer resolves the thread on the host, so it feeds the reopened
+        // thread guard just like a plain resolve.
         ledgerRowFor(plan, v, repoForDefers());
-      } else {
+      },
+    ],
+    [
+      'resolve',
+      v => {
         resolveVerdict(rev, v, plan.pr);
         ledgerRowFor(plan, v, repoForDefers());
+      },
+    ],
+  ]);
+  for (const v of plan.threads) {
+    try {
+      const action = actions.get(v.action);
+      if (action === undefined) {
+        throw new Error(`unknown act action: ${v.action}`);
       }
+      action(v);
     } catch (err) {
       failed.push(v.thread_id);
       console.error(
@@ -746,7 +762,9 @@ export function applyActPlan(plan: ActPlan): void {
     dropActState();
   }
   if (failed.length > 0) {
-    throw new CommandError(`act plan: ${failed.length} verdict(s) failed: ${failed.join(', ')}`, { kind: 'runtime' });
+    throw new CommandError(`act plan: ${failed.length} verdict(s) failed: ${failed.join(', ')}`, {
+      kind: 'runtime',
+    });
   }
 }
 
