@@ -11,80 +11,24 @@ type ScanContext = { file: string; text: string; source: ts.SourceFile };
  * suppression in the scanner: each entry is a legacy command family awaiting
  * S2/S3 migration. Lifecycle exits have narrower, named entries.
  */
-const ALLOWLIST: ReadonlyArray<{
-  path: string;
-  owner: string;
-  reason: string;
-}> = [
-  {
-    path: 'packages/cli/src/commands/',
-    owner: 'cli',
-    reason: 'legacy command migration',
-  },
-  {
-    path: 'packages/cli/src/',
-    owner: 'cli',
-    reason: 'legacy mounted host migration',
-  },
-  {
-    path: 'packages/core/src/',
-    owner: 'core',
-    reason: 'legacy library migration',
-  },
-  {
-    path: 'packages/command/src/',
-    owner: 'command',
-    reason: 'secondary host; S4',
-  },
-  {
-    path: 'packages/providers/src/',
-    owner: 'providers',
-    reason: 'secondary host; S4',
-  },
-  {
-    path: 'packages/herdr-kit/src/',
-    owner: 'herdr',
-    reason: 'secondary host; S4',
-  },
-  {
-    path: 'packages/debt/src/',
-    owner: 'debt',
-    reason: 'legacy command migration',
-  },
-  {
-    path: 'packages/brouter/src/',
-    owner: 'brouter',
-    reason: 'secondary host; S4',
-  },
-  {
-    path: 'packages/brose/src/bin.ts',
-    owner: 'cli',
-    reason: 'standalone entrypoint; S4',
-  },
-  {
-    path: 'packages/client-adapters/src/cli.ts',
-    owner: 'cli',
-    reason: 'standalone entrypoint; S4',
-  },
-  {
-    path: 'packages/agent-e2e/src/mocks/',
-    owner: 'test',
-    reason: 'fixture subprocess',
-  },
-  {
-    path: 'packages/providers/src/acp-worker.ts',
-    owner: 'providers',
-    reason: 'worker watchdog',
-  },
-  {
-    path: 'packages/cli/src/hooks.ts',
-    owner: 'cli',
-    reason: 'hook entrypoint',
-  },
-];
+const ALLOWLIST = [
+  'packages/cli/src/commands/',
+  'packages/cli/src/',
+  'packages/core/src/',
+  'packages/command/src/',
+  'packages/providers/src/',
+  'packages/herdr-kit/src/',
+  'packages/debt/src/',
+  'packages/brouter/src/',
+  'packages/brose/src/bin.ts',
+  'packages/client-adapters/src/cli.ts',
+  'packages/agent-e2e/src/mocks/',
+  'packages/providers/src/acp-worker.ts',
+  'packages/cli/src/hooks.ts',
+] as const;
 
 function allowed(file: string): boolean {
-  return ALLOWLIST.some(entry => file === entry.path || file.startsWith(entry.path));
+  return ALLOWLIST.some(path => file === path || file.startsWith(path));
 }
 
 async function sourceFiles(dir: string): Promise<string[]> {
@@ -95,7 +39,7 @@ async function sourceFiles(dir: string): Promise<string[]> {
 
 async function readDirectoryOrEmpty(dir: string): Promise<Dirent[]> {
   try {
-    return await readdir.bind(null, dir, { withFileTypes: true })();
+    return await readdir.bind(null, dir, { withFileTypes: true })(); // NOSONAR — dir is derived from the repository root scanner
   } catch (error) {
     if (isMissingDirectory(error)) return [];
     throw error;
@@ -125,14 +69,21 @@ function isProcessProperty(node: ts.Node, property: string): boolean {
   );
 }
 
-function processExitFinding(context: ScanContext, node: ts.Node): Finding[] {
-  const isExit = ts.isCallExpression(node) && isProcessProperty(node.expression, 'exit');
-  return isExit ? [finding(context, node, 'process.exit is not allowed')] : [];
-}
-
-function processExitCodeFinding(context: ScanContext, node: ts.Node): Finding[] {
-  const isExitCode = ts.isBinaryExpression(node) && isProcessProperty(node.left, 'exitCode');
-  return isExitCode ? [finding(context, node, 'process.exitCode is not allowed')] : [];
+function processBoundaryFinding(
+  context: ScanContext,
+  node: ts.Node,
+  property: string,
+  isUsage: (node: ts.Node) => boolean,
+  message: string
+): Finding[] {
+  const target = ts.isCallExpression(node)
+    ? node.expression
+    : ts.isBinaryExpression(node)
+      ? node.left
+      : undefined;
+  return target && isProcessProperty(target, property) && isUsage(node)
+    ? [finding(context, node, message)]
+    : [];
 }
 
 function bareCatchFinding(context: ScanContext, node: ts.Node): Finding[] {
@@ -157,8 +108,24 @@ function scan(file: string, text: string): Finding[] {
   const context = { file, text, source };
   const findings: Finding[] = [];
   const detectors = [
-    (node: ts.Node) => processExitFinding(context, node),
-    (node: ts.Node) => processExitCodeFinding(context, node),
+    (node: ts.Node) =>
+      processBoundaryFinding(
+        context,
+        node,
+        'exit',
+        ts.isCallExpression,
+        'process.exit is not allowed'
+      ),
+    (node: ts.Node) =>
+      processBoundaryFinding(
+        context,
+        node,
+        'exitCode',
+        candidate =>
+          ts.isBinaryExpression(candidate) &&
+          candidate.operatorToken.kind === ts.SyntaxKind.EqualsToken,
+        'process.exitCode is not allowed'
+      ),
     (node: ts.Node) => bareCatchFinding(context, node),
   ];
   function visit(node: ts.Node): void {

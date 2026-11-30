@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CommandError, isCommandError } from './errors.ts';
+import { CommandError, isCommandError, normalizeCommandError } from './errors.ts';
 import { EXIT } from './exits.ts';
 
 test('CommandError carries its classification and exit contract', () => {
@@ -38,4 +38,11 @@ test('deprecated positional usage errors retain usage classification', () => {
 test('isCommandError recognizes errors from a duplicate package copy', () => {
   assert.equal(isCommandError({ name: 'CommandError', message: 'failed', code: EXIT.error }), true);
   assert.equal(isCommandError(new Error('failed')), false);
+});
+
+test('normalization preserves thrown values for diagnostics', () => {
+  const cause = 'config missing';
+  const error = normalizeCommandError(cause);
+  assert.equal(error.message, cause);
+  assert.equal(error.cause, cause);
 });

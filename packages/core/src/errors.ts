@@ -32,10 +32,10 @@ export class CommandError extends Error {
   /** @deprecated Use the structured options overload. Kept for staged migration. */
   constructor(
     message: string,
-    code: ExitCode = EXIT.error,
+    code?: ExitCode,
     usage?: string,
     details?: unknown,
-    classification: CommandErrorClassification = code === EXIT.usage ? 'usage' : 'runtime'
+    classification?: CommandErrorClassification
   );
   constructor(
     message: string,
@@ -47,10 +47,7 @@ export class CommandError extends Error {
       ? 'usage'
       : 'runtime'
   ) {
-    const options: CommandErrorOptions =
-      optionsOrCode !== null && typeof optionsOrCode === 'object'
-        ? optionsOrCode
-        : { kind: classification, code: optionsOrCode, usage, details };
+    const options = toCommandErrorOptions(optionsOrCode, usage, details, classification);
     const code = options.code ?? (options.kind === 'usage' ? EXIT.usage : EXIT.error);
     super(message);
     this.name = 'CommandError';
@@ -66,6 +63,17 @@ export class CommandError extends Error {
   }
 }
 
+function toCommandErrorOptions(
+  optionsOrCode: CommandErrorOptions | ExitCode,
+  usage: string | undefined,
+  details: unknown,
+  classification: CommandErrorClassification
+): CommandErrorOptions {
+  return optionsOrCode !== null && typeof optionsOrCode === 'object'
+    ? optionsOrCode
+    : { kind: classification, code: optionsOrCode, usage, details };
+}
+
 export function isCommandError(err: unknown): err is CommandError {
   // instanceof first; the name check catches a CommandError thrown by
   // a bundled duplicate of this module (two copies of @broject/core in
@@ -78,7 +86,7 @@ export function isCommandError(err: unknown): err is CommandError {
 
 export function normalizeCommandError(err: unknown): CommandError {
   if (isCommandError(err)) return err;
-  return new CommandError(err instanceof Error ? err.message : 'command failed', {
+  return new CommandError(err instanceof Error ? err.message : String(err), {
     kind: 'runtime',
     code: EXIT.error,
     cause: err,
