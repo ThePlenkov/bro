@@ -875,6 +875,42 @@
       },
       "additionalProperties": false
     },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "connectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "timeoutMs": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "failOpen": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "command"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "judge": {
       "type": "object",
       "properties": {
