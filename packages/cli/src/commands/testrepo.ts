@@ -1998,6 +1998,19 @@ export async function waitFor(cond: () => boolean, ms = 15_000): Promise<boolean
   return false;
 }
 
+/** Wait for a detached fixture worker's observable condition rather than
+ * guessing how long its spawn chain needs. The generous ceiling protects
+ * loaded runners, while the condition lets the test continue immediately
+ * when the worker publishes its marker. */
+export async function waitForCondition(
+  cond: () => boolean,
+  description: string,
+  ms = 30_000
+): Promise<void> {
+  if (await waitFor(cond, ms)) return;
+  throw new Error(`condition not observed within ${ms}ms: ${description}`);
+}
+
 /** Bead rows labelled 'fixer' — the drive sweep's work-order ledger. */
 export function fixerRows(db: string): Array<Record<string, unknown>> {
   return readBeads(db).filter(r => ((r.labels as string[] | undefined) ?? []).includes('fixer'));
@@ -2008,6 +2021,19 @@ export function fixerRows(db: string): Array<Record<string, unknown>> {
 export function exitRecorded(main: string): boolean {
   const agentsDir = join(main, '.git', 'bro', 'agents');
   return existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.exit'));
+}
+
+/** A detached fixture worker completed successfully, rather than merely
+ * publishing a prompt/log marker. The count lets tests distinguish a later
+ * worker from an earlier attempt in the same fixture. */
+export function successfulExitRecords(main: string, count = 1): boolean {
+  const agentsDir = join(main, '.git', 'bro', 'agents');
+  if (!existsSync(agentsDir)) return false;
+  const exits = readdirSync(agentsDir).filter(n => n.endsWith('.exit'));
+  return (
+    exits.length >= count &&
+    exits.every(name => readFileSync(join(agentsDir, name), 'utf8').trim() === '0')
+  );
 }
 
 export function spawnLog(main: string): string {

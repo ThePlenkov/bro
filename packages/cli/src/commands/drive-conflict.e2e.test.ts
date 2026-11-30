@@ -6,22 +6,23 @@
  *  marker owns the branch) and the fixRounds>maxRounds cap. Runs the
  *  built CLI against the fake review host + fake bd like the loop e2e
  *  matrix. */
-import { describe, test } from 'node:test';
+
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { describe, test } from 'node:test';
 import {
   assertNoSpawn,
   assertOrphanMerged,
   driveFixture,
-  driveVerdict as verdict,
-  exitRecorded,
   fixerRows,
   git,
   insideAsync,
   occupyBranch,
   readHostState,
-  waitFor,
+  successfulExitRecords,
+  driveVerdict as verdict,
+  waitForCondition,
   writeHostState,
 } from './testrepo.ts';
 
@@ -55,12 +56,14 @@ describe('bro drive — conflicted orphan PRs (bro-glkes)', () => {
 
       // the fixer is detached — wait for its rebase event AND its exit
       // record before the next pass reads occupancy off the registry
-      assert.equal(
-        await waitFor(() => events(f.hostState).some(e => e.rebase !== undefined)),
-        true,
-        'the spawned fixer never ran its rebase order'
+      await waitForCondition(
+        () => events(f.hostState).some(e => e.rebase !== undefined),
+        'rebase fixer execution marker'
       );
-      assert.equal(await waitFor(() => exitRecorded(f.main)), true);
+      await waitForCondition(
+        () => successfulExitRecords(f.main),
+        'rebase fixer successful exit record'
+      );
       assert.match(readFileSync(join(f.main, 'spawns.log'), 'utf8'), /rebase rebased onto base/);
 
       // the fixer bead — the label + external_ref handle drive sweeps by
@@ -97,11 +100,12 @@ describe('bro drive — conflicted orphan PRs (bro-glkes)', () => {
       assert.equal(git(['rev-parse', 'origin/main'], f.main).trim(), tip);
 
       const agentsDir = join(f.main, '.git', 'bro', 'agents');
-      assert.equal(
-        await waitFor(
-          () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md'))
-        ),
-        true
+      await waitForCondition(
+        () =>
+          existsSync(agentsDir) &&
+          readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')) &&
+          successfulExitRecords(f.main),
+        'rebase fixer successful exit and prompt marker'
       );
       const pf = readdirSync(agentsDir).find(n => n.endsWith('.prompt.md'));
       assert.ok(pf !== undefined, 'the spawned fixer left no work order behind');
@@ -165,11 +169,12 @@ describe('bro drive — conflicted orphan PRs (bro-glkes)', () => {
       assert.match(v.detail ?? '', /^fx-/);
       // the spawned prompt is the thread work order, not the rebase one
       const agentsDir = join(f.main, '.git', 'bro', 'agents');
-      assert.equal(
-        await waitFor(
-          () => existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.prompt.md'))
-        ),
-        true
+      await waitForCondition(
+        () =>
+          existsSync(agentsDir) &&
+          readdirSync(agentsDir).some(n => n.endsWith('.prompt.md')) &&
+          successfulExitRecords(f.main),
+        'thread fixer successful exit and prompt marker'
       );
       const pf = readdirSync(agentsDir).find(n => n.endsWith('.prompt.md'))!;
       const prompt = readFileSync(join(agentsDir, pf), 'utf8');
