@@ -17,7 +17,7 @@ export function resolveNativeSpec(
   const id = aliases.get(requested ?? '') ?? requested;
   if (!KEY_ID.test(id)) return undefined;
   const found: NativeLocation[] = [];
-  walk(resolve(root), root, id, part, found);
+  walk(resolve(root), { root, id, part, found });
   if (found.length > 1)
     throw new Error(
       `native spec: duplicate locations for ${id}: ${found.map(item => item.path).join(', ')}`
@@ -25,35 +25,46 @@ export function resolveNativeSpec(
   return found[0];
 }
 
-function walk(
-  dir: string,
-  root: string,
-  id: string,
-  part: string | undefined,
-  found: NativeLocation[]
-): void {
+type LookupContext = {
+  root: string;
+  id: string;
+  part: string | undefined;
+  found: NativeLocation[];
+};
+
+function walk(dir: string, context: LookupContext): void {
   if (!ioExists(dir)) return;
   for (const entry of ioReadDir(dir)) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory() && entry.name !== '.git') walk(path, root, id, part, found);
-    if (entry.isFile()) addMatch(path, entry.name, root, id, part, found);
+    if (entry.isDirectory() && entry.name !== '.git') walk(path, context);
+    if (entry.isFile()) addMatch(path, entry.name, context);
   }
 }
 
-function addMatch(
-  path: string,
-  name: string,
-  root: string,
-  id: string,
-  part: string | undefined,
-  found: NativeLocation[]
-): void {
-  if (name !== 'spec.md' && !name.endsWith('.md')) return;
-  const prefix = name.startsWith(`${id}-`) || name === `${id}.md` || name === `${id}.spec.md`;
+function addMatch(path: string, name: string, context: LookupContext): void {
+  const { root, id, part, found } = context;
   const rel = relative(resolve(root), resolve(path));
-  const partMatch =
-    part === undefined || rel.endsWith(`/${part}.md`) || rel.endsWith(`/${part}.spec.md`);
-  if (!prefix || !partMatch) return;
-  const isSpec = part === undefined && (name === 'spec.md' || name.startsWith(`${id}-`));
-  found.push({ id, path: rel, kind: isSpec ? 'spec' : 'part' });
+  const matches = [
+    { check: () => isMarkdown(name), error: false },
+    { check: () => hasNativePrefix(name, id), error: false },
+    { check: () => matchesPart(rel, part), error: false },
+  ];
+  if (!matches.every(rule => rule.check())) return;
+  found.push({ id, path: rel, kind: nativeLocationKind(name, id, part) });
+}
+
+function isMarkdown(name: string): boolean {
+  return name === 'spec.md' || name.endsWith('.md');
+}
+
+function hasNativePrefix(name: string, id: string): boolean {
+  return name.startsWith(`${id}-`) || name === `${id}.md` || name === `${id}.spec.md`;
+}
+
+function matchesPart(path: string, part: string | undefined): boolean {
+  return part === undefined || path.endsWith(`/${part}.md`) || path.endsWith(`/${part}.spec.md`);
+}
+
+function nativeLocationKind(name: string, id: string, part: string | undefined): 'spec' | 'part' {
+  return part === undefined && (name === 'spec.md' || name.startsWith(`${id}-`)) ? 'spec' : 'part';
 }
