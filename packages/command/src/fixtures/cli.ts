@@ -11,6 +11,7 @@
 import {
   defineCommand,
   definePlugin,
+  renderCommandError,
   runCommand,
   type Command,
   type CommandPlugin,
@@ -159,7 +160,11 @@ const cli = defineCommand({
   },
 });
 
-await runCommand(cli, process.argv.slice(2), { mounted: true });
+try {
+  await runCommand(cli, process.argv.slice(2), { mounted: true });
+} catch (error) {
+  process.exit(renderCommandError(error));
+}
 if (seen.length > 0) {
   // the plugin ran — nothing else to report
 }

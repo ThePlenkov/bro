@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter outcome` — report how a routed decision went (spec
  * bro-0ykhg.4).
@@ -42,7 +43,7 @@ function intFlag(argv: string[], name: string): number | undefined {
     console.error(
       `brouter outcome: ${name} must be a non-negative integer — got ${JSON.stringify(raw)}`
     );
-    process.exit(2);
+    commandFailure(2);
   }
   return value;
 }
@@ -57,7 +58,7 @@ function numFlag(argv: string[], name: string): number | undefined {
     console.error(
       `brouter outcome: ${name} must be a finite non-negative number — got ${JSON.stringify(raw)}`
     );
-    process.exit(2);
+    commandFailure(2);
   }
   return value;
 }
@@ -84,18 +85,18 @@ export async function runOutcomeCommand(argv: string[]): Promise<void> {
       `usage: brouter outcome <decisionId> --result ${OUTCOME_RESULTS.join('|')} ` +
         '[--rounds N] [--threads N] [--cost USD] [--tokens N] [--wall-ms N] [--json]'
     );
-    process.exit(2);
+    commandFailure(2);
   }
   const result = flag(argv, '--result') as OutcomeResult | undefined;
   if (result === undefined || !OUTCOME_RESULTS.includes(result)) {
     console.error(`brouter outcome: --result must be one of ${OUTCOME_RESULTS.join('|')}`);
-    process.exit(2);
+    commandFailure(2);
   }
   const path = flag(argv, '--path') ?? routerStorePath();
   const handle = openStore(path);
   if (!handle.ok) {
     console.error(`brouter outcome: the ledger is unavailable — ${handle.reason}`);
-    process.exit(1);
+    commandFailure(1);
   }
   try {
     migrateStore(handle.db);

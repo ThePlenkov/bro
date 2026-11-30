@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter store` — the router's own ledger: where it lives, what it
  * holds, and how to bring it up to date.
@@ -22,7 +23,7 @@ function openOrFail(path: string): Extract<StoreHandle, { ok: true }> {
   const handle = openStore(path);
   if (!handle.ok) {
     console.error(`brouter store: the ledger is unavailable — ${handle.reason}`);
-    process.exit(1);
+    commandFailure(1);
   }
   return handle;
 }
@@ -77,7 +78,7 @@ export async function runStoreCommand(argv: string[]): Promise<void> {
   }
   if (!VERBS.includes(verb)) {
     console.error(`brouter store: unknown verb "${verb}" — ${VERBS.join(' | ')}`);
-    process.exit(2);
+    commandFailure(2);
   }
   if (verb === 'migrate') {
     await migrate(path, json);

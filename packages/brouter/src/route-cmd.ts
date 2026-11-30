@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter route` — which route serves this task, and why.
  *
@@ -53,7 +54,7 @@ function listFlag(argv: string[], name: string): string[] | undefined {
  *  restriction into a no-op (the same rule the plan schemas keep). */
 function badInput(msg: string): never {
   console.error(`brouter route: ${msg}`);
-  process.exit(1);
+  commandFailure(1);
 }
 
 /** The `--features` JSON — a flat object of scalar values; anything
@@ -259,7 +260,7 @@ export async function runRouteCommand(argv: string[]): Promise<void> {
     console.error(
       'brouter route: no route table — pass --routes <file> or set brouter.routes in bro.config.json'
     );
-    process.exit(1);
+    commandFailure(1);
   }
   const { readRouteTable } = await import('@broject/router-routes');
   const table = readRouteTable(path);
