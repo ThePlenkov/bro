@@ -5,6 +5,7 @@ import {
   extractFiles,
   isExecuteTool,
   isWriteishTool,
+  type RowView,
 } from './extract.ts';
 import type { SeedPackage, TranscodeOpts } from './types.ts';
 
@@ -18,9 +19,150 @@ interface ToolRecord {
   kind?: string;
   rawInput?: Record<string, unknown>;
   locations?: { path?: string }[];
-  /** pending until a closing update arrives; then the closing status. */
   status: string;
 }
+
+/** The transcode accumulator — every handler threads this one object. */
+interface State {
+  task: string | null;
+  agentKey: string | null;
+  sessionId: string | null;
+  bead: string | null;
+  cwd: string | null;
+  startedAt: string | null;
+  lastEventAt: string | null;
+  turnsStarted: number;
+  turnsCompleted: number;
+  /** the LAST turn end's error — overwritten by every closing turn, so
+   *  a recovered session ends clean (halt describes how the session
+   *  ENDED, not everything that ever went wrong). */
+  lastTurnError: string | null;
+  lastError: string | null;
+  tools: Map<string, ToolRecord>;
+  toolOrder: string[];
+  permissions: { title: string; verdict: string }[];
+  openAsks: Map<string, string>;
+  usage: { inputTokens?: number; outputTokens?: number; costUsd?: number };
+  sawUsage: boolean;
+  streamParts: string[];
+}
+
+function freshState(): State {
+  return {
+    task: null,
+    agentKey: null,
+    sessionId: null,
+    bead: null,
+    cwd: null,
+    startedAt: null,
+    lastEventAt: null,
+    turnsStarted: 0,
+    turnsCompleted: 0,
+    lastTurnError: null,
+    lastError: null,
+    tools: new Map(),
+    toolOrder: [],
+    permissions: [],
+    openAsks: new Map(),
+    usage: {},
+    sawUsage: false,
+    streamParts: [],
+  };
+}
+
+function applyProvenance(s: State, row: RowView): void {
+  if (typeof row.ts === 'string') {
+    if (!s.startedAt) s.startedAt = row.ts;
+    s.lastEventAt = row.ts;
+  }
+  if (!s.agentKey && typeof row.key === 'string') s.agentKey = row.key;
+  if (!s.agentKey && typeof row.by === 'string') s.agentKey = row.by;
+  if (!s.sessionId && typeof row.session === 'string') s.sessionId = row.session;
+  if (!s.bead && typeof row.bead === 'string') s.bead = row.bead;
+}
+
+function applyTurn(s: State, row: RowView): void {
+  if (row.phase === 'start') {
+    s.turnsStarted++;
+    return;
+  }
+  s.turnsCompleted++;
+  if (typeof row.error === 'string' && row.error) s.lastTurnError = row.error;
+  else if (typeof row.stopReason === 'string' && /fail|error/i.test(row.stopReason))
+    s.lastTurnError = row.stopReason;
+  else s.lastTurnError = null;
+}
+
+function applyUsage(s: State, row: RowView): void {
+  s.sawUsage = true;
+  // merge, never rebuild — later rows often carry only some fields
+  if (typeof row.inputTokens === 'number') s.usage.inputTokens = row.inputTokens;
+  if (typeof row.outputTokens === 'number') s.usage.outputTokens = row.outputTokens;
+  if (typeof row.costUsd === 'number') s.usage.costUsd = row.costUsd;
+}
+
+function applyPermission(s: State, row: RowView): void {
+  const isAsk = row.phase === 'ask' || (!row.phase && !row.optionId);
+  if (isAsk) {
+    if (typeof row.toolCallId === 'string')
+      s.openAsks.set(row.toolCallId, row.title ?? 'permission');
+    return;
+  }
+  const title =
+    (typeof row.toolCallId === 'string' ? s.openAsks.get(row.toolCallId) : undefined) ??
+    row.title ??
+    'permission';
+  s.permissions.push({
+    title,
+    verdict: row.optionKind ?? row.optionId ?? row.verdict ?? 'answered',
+  });
+  if (typeof row.toolCallId === 'string') s.openAsks.delete(row.toolCallId);
+}
+
+function applyToolCall(s: State, upd: NonNullable<RowView['update']>): void {
+  if (typeof upd.toolCallId !== 'string' || s.tools.has(upd.toolCallId)) return;
+  if (!s.cwd && typeof upd.rawInput?.cwd === 'string') s.cwd = upd.rawInput.cwd as string;
+  s.tools.set(upd.toolCallId, {
+    title: upd.title ?? upd.name ?? 'tool',
+    name: upd.name ?? upd.title,
+    kind: upd.kind,
+    rawInput: upd.rawInput,
+    locations: upd.locations,
+    status: upd.status ?? 'pending',
+  });
+  s.toolOrder.push(upd.toolCallId);
+}
+
+function applyToolUpdate(s: State, upd: NonNullable<RowView['update']>): void {
+  if (typeof upd.toolCallId !== 'string') return;
+  const rec = s.tools.get(upd.toolCallId);
+  if (!rec) return;
+  if (typeof upd.status === 'string') rec.status = upd.status;
+  // opencode-shaped wires carry the real input (the command, the file
+  // path) in the UPDATE's rawInput, not the initial call — merge so
+  // extraction sees the full picture.
+  if (upd.rawInput) rec.rawInput = { ...upd.rawInput, ...rec.rawInput };
+  if (!rec.locations && upd.locations) rec.locations = upd.locations;
+}
+
+function applyStreamChunk(s: State, upd: NonNullable<RowView['update']>): void {
+  const t = contentText(upd.content) || (typeof upd.text === 'string' ? upd.text : '');
+  if (t) s.streamParts.push(t);
+}
+
+const UPDATE_HANDLERS: Record<string, (s: State, upd: NonNullable<RowView['update']>) => void> = {
+  tool_call: applyToolCall,
+  tool_call_update: applyToolUpdate,
+  usage_update: () => {},
+  agent_message_chunk: applyStreamChunk,
+  agent_thought_chunk: applyStreamChunk,
+};
+
+const KIND_HANDLERS: Record<string, (s: State, row: RowView) => void> = {
+  turn: applyTurn,
+  usage: applyUsage,
+  permission: applyPermission,
+};
 
 /** Cut text to a char budget from the END, never mid-line: the first
  *  kept line is the first complete line inside the budget. */
@@ -31,144 +173,20 @@ export function tailWithin(text: string, budget: number): string {
   return nl >= 0 && nl < cut.length - 1 ? cut.slice(nl + 1) : cut;
 }
 
-/** Journal rows → seed package. Pure: zero IO, zero clock reads —
- *  everything derives from the rows. Malformed rows skip silently;
- *  identical input renders identical output (spec bro-5gl6g.1). */
-export function transcode(rows: unknown[], opts: TranscodeOpts = {}): SeedPackage {
-  const tailBudget = opts.tailBudget ?? TAIL_BUDGET;
-  const commandsBudget = opts.commandsBudget ?? COMMANDS_BUDGET;
-  const filesBudget = opts.filesBudget ?? FILES_BUDGET;
+function outcomeOf(status: string): 'ok' | 'failed' | 'unknown' {
+  if (status === 'completed') return 'ok';
+  if (/fail|error/i.test(status)) return 'failed';
+  return 'unknown';
+}
 
-  let task: string | null = null;
-  let agentKey: string | null = null;
-  let sessionId: string | null = null;
-  let bead: string | null = null;
-  let cwd: string | null = null;
-  let startedAt: string | null = null;
-  let lastEventAt: string | null = null;
-
-  let turnsStarted = 0;
-  let turnsCompleted = 0;
-  let haltDetail: string | null = null;
-  let turnFailed = false;
-
-  const tools = new Map<string, ToolRecord>();
-  const toolOrder: string[] = [];
-  const permissions: { title: string; verdict: string }[] = [];
-  const openAsks = new Map<string, string>();
+function digestTools(s: State, filesBudget: number, commandsBudget: number) {
   const writeCounts = new Map<string, number>();
   const commands: { command: string; outcome: 'ok' | 'failed' | 'unknown' }[] = [];
-  let usage: SeedPackage['digest']['usage'] = null;
-  const streamParts: string[] = [];
-
-  for (const u of rows) {
-    const row = asRow(u);
-    if (!row) continue;
-    if (typeof row.ts === 'string') {
-      if (!startedAt) startedAt = row.ts;
-      lastEventAt = row.ts;
-    }
-    if (!agentKey && typeof row.key === 'string') agentKey = row.key;
-    if (!agentKey && typeof row.by === 'string') agentKey = row.by;
-    if (!sessionId && typeof row.session === 'string') sessionId = row.session;
-    if (!bead && typeof row.bead === 'string') bead = row.bead;
-
-    if (row.kind === 'prompt' && task === null && typeof row.text === 'string') {
-      task = row.text;
-    }
-
-    if (row.kind === 'turn') {
-      if (row.phase === 'start') turnsStarted++;
-      else {
-        turnsCompleted++;
-        if (typeof row.error === 'string' && row.error) {
-          turnFailed = true;
-          haltDetail = row.error;
-        } else if (typeof row.stopReason === 'string' && /fail|error/i.test(row.stopReason)) {
-          turnFailed = true;
-          haltDetail = row.stopReason;
-        }
-      }
-    }
-
-    if (typeof row.error === 'string' && row.error && row.kind !== 'turn') {
-      haltDetail = row.error;
-    }
-
-    if (row.kind === 'usage' || row.update?.sessionUpdate === 'usage_update') {
-      usage = {
-        ...(typeof row.inputTokens === 'number' ? { inputTokens: row.inputTokens } : {}),
-        ...(typeof row.outputTokens === 'number' ? { outputTokens: row.outputTokens } : {}),
-        ...(typeof row.costUsd === 'number' ? { costUsd: row.costUsd } : {}),
-      };
-    }
-
-    if (row.kind === 'permission') {
-      if (row.phase === 'ask' || (!row.phase && !row.optionId)) {
-        if (typeof row.toolCallId === 'string')
-          openAsks.set(row.toolCallId, row.title ?? 'permission');
-      } else {
-        const title =
-          (typeof row.toolCallId === 'string' ? openAsks.get(row.toolCallId) : undefined) ??
-          row.title ??
-          'permission';
-        permissions.push({
-          title,
-          verdict: row.optionKind ?? row.optionId ?? row.verdict ?? 'answered',
-        });
-        if (typeof row.toolCallId === 'string') openAsks.delete(row.toolCallId);
-      }
-    }
-
-    const upd = row.update;
-    if (!upd) continue;
-
-    if (upd.sessionUpdate === 'tool_call' && typeof upd.toolCallId === 'string') {
-      if (!cwd && typeof upd.rawInput?.cwd === 'string') cwd = upd.rawInput.cwd;
-      if (!cwd && upd.locations?.[0]?.path) cwd = upd.locations[0].path ?? null;
-      if (!tools.has(upd.toolCallId)) {
-        tools.set(upd.toolCallId, {
-          title: upd.title ?? upd.name ?? 'tool',
-          name: upd.name ?? upd.title,
-          kind: upd.kind,
-          rawInput: upd.rawInput,
-          locations: upd.locations,
-          status: upd.status ?? 'pending',
-        });
-        toolOrder.push(upd.toolCallId);
-      }
-    }
-
-    if (upd.sessionUpdate === 'tool_call_update' && typeof upd.toolCallId === 'string') {
-      const rec = tools.get(upd.toolCallId);
-      if (rec) {
-        if (typeof upd.status === 'string') rec.status = upd.status;
-        // opencode-shaped wires carry the real input (the command, the
-        // file path) in the UPDATE's rawInput, not the initial call —
-        // merge missing keys so extraction sees the full picture.
-        if (upd.rawInput) {
-          rec.rawInput = { ...(upd.rawInput as Record<string, unknown>), ...(rec.rawInput ?? {}) };
-        }
-        if (!rec.locations && upd.locations) rec.locations = upd.locations;
-      }
-    }
-
-    if (
-      upd.sessionUpdate === 'agent_message_chunk' ||
-      upd.sessionUpdate === 'agent_thought_chunk'
-    ) {
-      const t = contentText(upd.content) || (typeof upd.text === 'string' ? upd.text : '');
-      if (t) streamParts.push(t);
-    }
-  }
-
-  // Digest — files and commands ride the tool records in call order.
   const inFlight: string[] = [];
-  for (const id of toolOrder) {
-    const rec = tools.get(id);
+  for (const id of s.toolOrder) {
+    const rec = s.tools.get(id);
     if (!rec) continue;
-    const outcome: 'ok' | 'failed' | 'unknown' =
-      rec.status === 'completed' ? 'ok' : /fail|error/i.test(rec.status) ? 'failed' : 'unknown';
+    const outcome = outcomeOf(rec.status);
     if (outcome === 'unknown') inFlight.push(rec.title);
     if (isWriteishTool(rec.name, rec.kind)) {
       for (const p of extractFiles(rec.rawInput, rec.locations)) {
@@ -180,31 +198,57 @@ export function transcode(rows: unknown[], opts: TranscodeOpts = {}): SeedPackag
       if (cmd) commands.push({ command: cmd, outcome });
     }
   }
-
   const filesTouched = [...writeCounts.entries()]
     .map(([path, writes]) => ({ path, writes }))
     .sort((a, b) => b.writes - a.writes || a.path.localeCompare(b.path))
     .slice(0, filesBudget);
+  return { filesTouched, commands: commands.slice(-commandsBudget), inFlight };
+}
 
-  const interrupted = turnsStarted > turnsCompleted;
-  const haltState: SeedPackage['halt']['state'] = turnFailed
-    ? 'failed'
-    : interrupted
-      ? 'interrupted'
-      : 'completed';
+/** Journal rows → seed package. Pure: zero IO, zero clock reads —
+ *  everything derives from the rows. Malformed rows skip silently;
+ *  identical input renders identical output (spec bro-5gl6g.1). */
+export function transcode(rows: unknown[], opts: TranscodeOpts = {}): SeedPackage {
+  const s = freshState();
+  for (const u of rows) {
+    const row = asRow(u);
+    if (!row) continue;
+    applyProvenance(s, row);
+    if (row.kind === 'prompt' && s.task === null && typeof row.text === 'string') s.task = row.text;
+    if (row.kind && KIND_HANDLERS[row.kind]) KIND_HANDLERS[row.kind](s, row);
+    if (typeof row.error === 'string' && row.error && row.kind !== 'turn') s.lastError = row.error;
+    const upd = row.update;
+    if (upd?.sessionUpdate && UPDATE_HANDLERS[upd.sessionUpdate])
+      UPDATE_HANDLERS[upd.sessionUpdate](s, upd);
+  }
 
+  const digest = digestTools(
+    s,
+    opts.filesBudget ?? FILES_BUDGET,
+    opts.commandsBudget ?? COMMANDS_BUDGET
+  );
+  const interrupted = s.turnsStarted > s.turnsCompleted;
+  const haltState: SeedPackage['halt']['state'] =
+    s.lastTurnError !== null ? 'failed' : interrupted ? 'interrupted' : 'completed';
   return {
-    provenance: { agentKey, sessionId, cwd, bead, startedAt, lastEventAt },
-    task,
-    digest: {
-      filesTouched,
-      commands: commands.slice(-commandsBudget),
-      permissions,
-      turnsCompleted,
-      usage,
+    provenance: {
+      agentKey: s.agentKey,
+      sessionId: s.sessionId,
+      cwd: s.cwd,
+      bead: s.bead,
+      startedAt: s.startedAt,
+      lastEventAt: s.lastEventAt,
     },
-    halt: { state: haltState, detail: haltDetail, inFlight },
-    tail: tailWithin(streamParts.join(''), tailBudget),
+    task: s.task,
+    digest: {
+      filesTouched: digest.filesTouched,
+      commands: digest.commands,
+      permissions: s.permissions,
+      turnsCompleted: s.turnsCompleted,
+      usage: s.sawUsage ? s.usage : null,
+    },
+    halt: { state: haltState, detail: s.lastTurnError ?? s.lastError, inFlight: digest.inFlight },
+    tail: tailWithin(s.streamParts.join(''), opts.tailBudget ?? TAIL_BUDGET),
     archivePath: opts.archivePath ?? null,
   };
 }

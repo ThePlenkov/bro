@@ -4,21 +4,17 @@ function line(label: string, value: string | number | null | undefined): string 
   return value === null || value === undefined || value === '' ? null : `- **${label}**: ${value}`;
 }
 
-/** The seed package as markdown — designed to precede the continuation
- *  prompt. The halt banner comes FIRST because it decides everything;
- *  the archive pointer last, with the explicit instruction that the
- *  journal is greppable. Deterministic: same package, same bytes. */
-export function renderSeed(pkg: SeedPackage): string {
-  const out: string[] = [];
-  out.push('# Session continuation briefing');
-  out.push('');
-  out.push(
-    'You are continuing work started by another agent. This briefing is deterministic facts extracted from the session journal — not a summary. The full journal is greppable; use it whenever this briefing compressed away detail you need.'
-  );
-  out.push('');
+function headerSection(): string[] {
+  return [
+    '# Session continuation briefing',
+    '',
+    'You are continuing work started by another agent. This briefing is deterministic facts extracted from the session journal — not a summary. The full journal is greppable; use it whenever this briefing compressed away detail you need.',
+    '',
+  ];
+}
 
-  out.push('## Halt state');
-  out.push('');
+function haltSection(pkg: SeedPackage): string[] {
+  const out = ['## Halt state', ''];
   if (pkg.halt.state === 'completed') {
     out.push('The previous session ran its turns to completion.');
   } else if (pkg.halt.state === 'interrupted') {
@@ -37,7 +33,10 @@ export function renderSeed(pkg: SeedPackage): string {
     );
   }
   out.push('');
+  return out;
+}
 
+function provenanceSection(pkg: SeedPackage): string[] {
   const prov = [
     line('agent', pkg.provenance.agentKey),
     line('provider session id', pkg.provenance.sessionId),
@@ -46,78 +45,105 @@ export function renderSeed(pkg: SeedPackage): string {
     line('started', pkg.provenance.startedAt),
     line('last event', pkg.provenance.lastEventAt),
   ].filter((l): l is string => l !== null);
-  if (prov.length > 0) {
-    out.push('## Provenance');
-    out.push('');
-    out.push(...prov);
-    out.push('');
-  }
+  return prov.length > 0 ? ['## Provenance', '', ...prov, ''] : [];
+}
 
-  if (pkg.task !== null) {
-    out.push('## The task — verbatim');
-    out.push('');
-    out.push(pkg.task);
-    out.push('');
-  }
+function taskSection(pkg: SeedPackage): string[] {
+  return pkg.task !== null ? ['## The task — verbatim', '', pkg.task, ''] : [];
+}
 
-  out.push('## Digest of what happened');
+function usageLine(pkg: SeedPackage): string | null {
+  const u = pkg.digest.usage;
+  if (!u) return null;
+  const parts = [
+    u.inputTokens !== undefined ? `input ${u.inputTokens}` : null,
+    u.outputTokens !== undefined ? `output ${u.outputTokens}` : null,
+    u.costUsd !== undefined ? `$${u.costUsd.toFixed(4)}` : null,
+  ].filter((p): p is string => p !== null);
+  return parts.length > 0 ? `- usage as reported by the provider: ${parts.join(', ')}` : null;
+}
+
+function digestSection(pkg: SeedPackage): string[] {
+  const out = ['## Digest of what happened', '', `- turns completed: ${pkg.digest.turnsCompleted}`];
+  const usage = usageLine(pkg);
+  if (usage) out.push(usage);
   out.push('');
-  out.push(`- turns completed: ${pkg.digest.turnsCompleted}`);
-  if (pkg.digest.usage) {
-    const u = pkg.digest.usage;
-    const parts = [
-      u.inputTokens !== undefined ? `input ${u.inputTokens}` : null,
-      u.outputTokens !== undefined ? `output ${u.outputTokens}` : null,
-      u.costUsd !== undefined ? `$${u.costUsd.toFixed(4)}` : null,
-    ].filter((p): p is string => p !== null);
-    if (parts.length > 0) out.push(`- usage as reported by the provider: ${parts.join(', ')}`);
-  }
-  out.push('');
+  return out;
+}
 
-  if (pkg.digest.filesTouched.length > 0) {
-    out.push('### Files written');
-    out.push('');
-    for (const f of pkg.digest.filesTouched) {
-      out.push(`- \`${f.path}\`${f.writes > 1 ? ` (${f.writes} writes)` : ''}`);
-    }
-    out.push('');
-  }
+function filesSection(pkg: SeedPackage): string[] {
+  if (pkg.digest.filesTouched.length === 0) return [];
+  return [
+    '### Files written',
+    '',
+    ...pkg.digest.filesTouched.map(
+      f => `- \`${f.path}\`${f.writes > 1 ? ` (${f.writes} writes)` : ''}`
+    ),
+    '',
+  ];
+}
 
-  if (pkg.digest.commands.length > 0) {
-    out.push('### Commands run');
-    out.push('');
-    for (const c of pkg.digest.commands) {
+/** Backticks escape — a command like `` echo `date` `` must not break
+ *  the inline-code span it renders inside. */
+function escapeBackticks(text: string): string {
+  return text.replace(/`/g, '\\`');
+}
+
+function commandsSection(pkg: SeedPackage): string[] {
+  if (pkg.digest.commands.length === 0) return [];
+  return [
+    '### Commands run',
+    '',
+    ...pkg.digest.commands.map(c => {
       const mark =
         c.outcome === 'ok' ? 'ok' : c.outcome === 'failed' ? 'FAILED' : 'outcome unknown';
-      out.push(`- [${mark}] \`${c.command.replace(/\n/g, ' ⏎ ')}\``);
-    }
-    out.push('');
-  }
+      return `- [${mark}] \`${escapeBackticks(c.command).replace(/\n/g, ' ⏎ ')}\``;
+    }),
+    '',
+  ];
+}
 
-  if (pkg.digest.permissions.length > 0) {
-    out.push('### Permission decisions');
-    out.push('');
-    for (const p of pkg.digest.permissions) {
-      out.push(`- ${p.title} — ${p.verdict}`);
-    }
-    out.push('');
-  }
+function permissionsSection(pkg: SeedPackage): string[] {
+  if (pkg.digest.permissions.length === 0) return [];
+  return [
+    '### Permission decisions',
+    '',
+    ...pkg.digest.permissions.map(p => `- ${p.title} — ${p.verdict}`),
+    '',
+  ];
+}
 
-  if (pkg.tail.trim().length > 0) {
-    out.push("## The agent's latest output — verbatim tail");
-    out.push('');
-    out.push(pkg.tail.trim());
-    out.push('');
-  }
+function tailSection(pkg: SeedPackage): string[] {
+  if (pkg.tail.trim().length === 0) return [];
+  return ["## The agent's latest output — verbatim tail", '', pkg.tail.trim(), ''];
+}
 
-  if (pkg.archivePath) {
-    out.push('## The full journal');
-    out.push('');
-    out.push(
-      `The complete session journal is at \`${pkg.archivePath}\` — newline-delimited JSON, one event per row. Grep it when you need detail this briefing compressed: every tool call's full input and output, every thought, the exact interruption point.`
-    );
-    out.push('');
-  }
+function archiveSection(pkg: SeedPackage): string[] {
+  if (!pkg.archivePath) return [];
+  return [
+    '## The full journal',
+    '',
+    `The complete session journal is at \`${pkg.archivePath}\` — newline-delimited JSON, one event per row. Grep it when you need detail this briefing compressed: every tool call's full input and output, every thought, the exact interruption point.`,
+    '',
+  ];
+}
 
-  return out.join('\n');
+const SECTIONS: ((pkg: SeedPackage) => string[])[] = [
+  haltSection,
+  provenanceSection,
+  taskSection,
+  digestSection,
+  filesSection,
+  commandsSection,
+  permissionsSection,
+  tailSection,
+  archiveSection,
+];
+
+/** The seed package as markdown — designed to precede the continuation
+ *  prompt. The halt banner comes FIRST because it decides everything;
+ *  the archive pointer last, with the explicit instruction that the
+ *  journal is greppable. Deterministic: same package, same bytes. */
+export function renderSeed(pkg: SeedPackage): string {
+  return [...headerSection(), ...SECTIONS.flatMap(section => section(pkg))].join('\n');
 }
