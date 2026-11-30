@@ -65,6 +65,11 @@
         "labels": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "dependency_count": { "type": "number" },
+        "dependent_count": {
+          "type": "number",
+          "description": "unblocking leverage — issues waiting on this bead; 'priority' order ranks it before created_at"
         }
       }
     }

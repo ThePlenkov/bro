@@ -17,6 +17,12 @@ export interface ReadyBead {
   /** bd labels — present on `bd ready --json` rows; the labels scope
    *  filter in plans/argv only claims beads carrying a declared label. */
   labels?: string[];
+  /** dep-graph edge counts — present on `bd ready --json` rows;
+   *  `dependent_count` is the unblocking-leverage signal ordering
+   *  consumes (spec bro-fgmf5). Optional: a bd that omits them reads
+   *  as zero leverage, never a parse failure. */
+  dependency_count?: number;
+  dependent_count?: number;
 }
 
 /** Labels that mark coordination primitives, not work — excluded bd-side
