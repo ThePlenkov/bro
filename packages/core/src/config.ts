@@ -627,6 +627,7 @@ export const hooksSection: ConfigSection<{ connectors: HookConnectorConfig[] }> 
         if (event === '' || command === '') return [];
         const timeoutMs =
           typeof item.timeoutMs === 'number' &&
+          Number.isInteger(item.timeoutMs) &&
           Number.isFinite(item.timeoutMs) &&
           item.timeoutMs > 0
             ? item.timeoutMs
@@ -636,7 +637,7 @@ export const hooksSection: ConfigSection<{ connectors: HookConnectorConfig[] }> 
             event,
             command,
             timeoutMs,
-            failOpen: item.failOpen !== false,
+            failOpen: item.failOpen === true,
           },
         ];
       })
@@ -654,7 +655,7 @@ hooksSection.jsonSchema = js.obj({
         timeoutMs: { type: 'number', exclusiveMinimum: 0 },
         failOpen: js.bool,
       },
-      { required: ['event', 'command', 'timeoutMs', 'failOpen'] }
+      { required: ['event', 'command'] }
     ),
   },
 });

@@ -3200,6 +3200,9 @@ async function runExternalConnector({
   root,
   connector,
 }: ExternalConnectorRun): Promise<void> {
+  if (!Number.isInteger(connector.timeoutMs) || connector.timeoutMs <= 0) {
+    throw new Error(`invalid timeoutMs for hook connector: ${connector.command}`);
+  }
   const startedAt = Date.now();
   const result = await runExternalCommand({
     command: connector.command,

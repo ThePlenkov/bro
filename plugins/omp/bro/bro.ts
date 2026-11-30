@@ -4553,8 +4553,8 @@ const hooksSection = (raw) => {
 		return [{
 			event,
 			command,
-			timeoutMs: typeof item.timeoutMs === "number" && Number.isFinite(item.timeoutMs) && item.timeoutMs > 0 ? item.timeoutMs : 1e4,
-			failOpen: item.failOpen !== false
+			timeoutMs: typeof item.timeoutMs === "number" && Number.isInteger(item.timeoutMs) && Number.isFinite(item.timeoutMs) && item.timeoutMs > 0 ? item.timeoutMs : 1e4,
+			failOpen: item.failOpen === true
 		}];
 	}) : [] };
 };
@@ -4568,12 +4568,7 @@ hooksSection.jsonSchema = js.obj({ connectors: {
 			exclusiveMinimum: 0
 		},
 		failOpen: js.bool
-	}, { required: [
-		"event",
-		"command",
-		"timeoutMs",
-		"failOpen"
-	] })
+	}, { required: ["event", "command"] })
 } });
 /** Default global-beads store — XDG data dir, not a repo path. */
 const DEFAULT_GLOBAL_BEADS_DIR = join(homedir(), ".local", "share", "bro", "beads");

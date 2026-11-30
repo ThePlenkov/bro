@@ -2756,13 +2756,10 @@ function hookConnectorChecks(
       try {
         for (const line of readFileSync(join(perfDir, file), 'utf8').split('\n')) {
           const row = JSON.parse(line) as Record<string, unknown>;
-          if (
-            row.probe === 'external' &&
-            typeof row.connector === 'string' &&
-            typeof row.ms === 'number'
-          ) {
+          const ms = row.ms;
+          if (typeof row.connector === 'string' && typeof ms === 'number' && Number.isInteger(ms)) {
             const values = timings.get(row.connector) ?? [];
-            values.push(row.ms);
+            values.push(ms);
             timings.set(row.connector, values);
           }
         }
