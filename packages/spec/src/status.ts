@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
-import { ioExists, ioRead, ioReadDir } from './io.ts';
-import { parseNativeSpec, type NativeSpecConfig } from './native-schema.ts';
 import type { SpecAssessment, SpecLifecycle, SpecResolution, SpecStatus } from '@broject/core';
+import { ioExists, ioRead, ioReadDir } from './io.ts';
+import { type NativeSpecConfig, parseNativeSpec } from './native-schema.ts';
 
 export type NativeStatusBead = { id: string; status?: string; title?: string };
 export type NativeStatusOptions = {
@@ -15,6 +15,22 @@ type NativeRecord = {
   spec: ReturnType<typeof parseNativeSpec>;
   path: string;
   parts: string[];
+};
+
+type CitationIndexOptions = {
+  root: string;
+  aliases: Map<string, string>;
+  ids: readonly string[];
+  records: readonly NativeRecord[];
+  specRoot: string;
+};
+
+type CitationContext = {
+  out: Map<string, string[]>;
+  known: ReadonlyMap<string, string>;
+  root: string;
+  records: readonly NativeRecord[];
+  specRoot: string;
 };
 
 /** Read the native product index. The filename is deliberately not used as
@@ -30,13 +46,13 @@ export function nativeStatuses(root: string, options: NativeStatusOptions = {}):
   historicalAliases.forEach((id, alias) => {
     if (!aliases.has(alias)) aliases.set(alias, id);
   });
-  const citations = citationIndex(
-    options.config?.root ? resolve(options.config.root) : repoRoot,
+  const citations = citationIndex({
+    root: options.config?.root ? resolve(options.config.root) : repoRoot,
     aliases,
-    [...records, ...removed].map(record => record.spec.id),
+    ids: [...records, ...removed].map(record => record.spec.id),
     records,
-    repoRoot
-  );
+    specRoot: repoRoot,
+  });
   const all = [...records, ...removed];
   const statuses = all.map(record => makeStatus(record, options, citations));
   return statuses.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -55,7 +71,9 @@ export function resolveNativeStatus(
   registerHistoricalAliases(removed, aliases);
   const components = idOrAlias.split('/');
   if (components.length > 2) return undefined;
-  const [requested, part] = components;
+  const requested = components.shift();
+  if (requested === undefined) return undefined;
+  const part = components.pop();
   const id = aliases.get(requested) ?? requested;
   const record = records.find(item => item.spec.id === id);
   if (record === undefined) {
@@ -118,7 +136,7 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
 }
 
 function isNativeFilename(name: string): boolean {
-  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-.+)?\.md$/u.test(name);
+  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-[A-Za-z\d._-]{0,100})?\.md$/u.test(name);
 }
 
 function partsFor(location: string, specPath: string): string[] {
@@ -129,21 +147,16 @@ function partsFor(location: string, specPath: string): string[] {
     .sort((a, b) => a.localeCompare(b));
 }
 
-function citationIndex(
-  root: string,
-  aliases: Map<string, string>,
-  ids: string[],
-  records: readonly NativeRecord[],
-  specRoot: string
-): Map<string, string[]> {
+function citationIndex(options: CitationIndexOptions): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const known = new Map(ids.map(id => [id, id]));
-  for (const [alias, id] of aliases) {
+  const known = new Map(options.ids.map(id => [id, id]));
+  for (const [alias, id] of options.aliases) {
     known.set(alias, id);
   }
-  visitMarkdown(root, (path, text) =>
-    addCitations(out, known, root, path, text, records, specRoot)
-  );
+  const context: CitationContext = { ...options, out, known };
+  visitMarkdown(options.root, (path, text) => {
+    addCitations(context, path, text);
+  });
   return out;
 }
 
@@ -157,39 +170,26 @@ function visitMarkdown(root: string, callback: (path: string, text: string) => v
   }
 }
 
-function addCitations(
-  out: Map<string, string[]>,
-  known: Map<string, string>,
-  root: string,
-  path: string,
-  text: string,
-  records: readonly NativeRecord[],
-  specRoot: string
-): void {
-  const ref = relative(root, path);
+function addCitations(context: CitationContext, path: string, text: string): void {
+  const ref = relative(context.root, path);
   for (const match of text.matchAll(
     /\b([A-Za-z][A-Za-z\d-]{0,99}(?:-[1-9]\d{0,18})?)(?:\/([A-Za-z\d][A-Za-z\d._-]{0,99}))?\b/gu
   )) {
     const candidate = match[1];
     if (candidate === undefined) continue;
-    const id = known.get(candidate);
-    if (id === undefined || isSelfCitation(path, id, records, specRoot)) continue;
-    const refs = out.get(id) ?? [];
+    const id = context.known.get(candidate);
+    if (id === undefined || isSelfCitation(context, path, id)) continue;
+    const refs = context.out.get(id) ?? [];
     if (!refs.includes(ref)) refs.push(ref);
-    out.set(id, refs);
+    context.out.set(id, refs);
   }
 }
 
-function isSelfCitation(
-  path: string,
-  id: string,
-  records: readonly NativeRecord[],
-  specRoot: string
-): boolean {
-  const record = records.find(item => item.spec.id === id);
+function isSelfCitation(context: CitationContext, path: string, id: string): boolean {
+  const record = context.records.find(item => item.spec.id === id);
   if (record === undefined) return false;
   if (record.path === '') return false;
-  const specPath = resolve(join(specRoot, record.path));
+  const specPath = resolve(join(context.specRoot, record.path));
   return (
     resolve(path) === specPath ||
     resolve(path).startsWith(`${resolve(dirname(specPath))}${pathSep()}`)
