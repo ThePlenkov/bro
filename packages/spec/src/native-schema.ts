@@ -1,13 +1,13 @@
 import { parseFrontmatter } from '@broject/brose';
 import { z } from 'zod';
 
-import { KEY_ID, LEGACY_ID, nativeFrontmatterSchema, sectionNames } from './schema.ts';
+import { nativeFrontmatterSchema, sectionNames } from './schema.ts';
 
 export { allocateKey } from './allocation.ts';
 export { validateNativeCatalog } from './catalog.ts';
+export type { NativeLocation } from './lookup.ts';
 export { resolveNativeSpec } from './lookup.ts';
 export { KEY_ID, LEGACY_ID, nativeFrontmatterSchema } from './schema.ts';
-export type { NativeLocation } from './lookup.ts';
 
 export type NativeSpecConfig = {
   key?: string;

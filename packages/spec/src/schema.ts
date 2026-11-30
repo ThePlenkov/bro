@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import type { NativeSpecConfig, NativeSpec } from './native-schema.ts';
+import type { NativeSpec, NativeSpecConfig } from './native-schema.ts';
 
 export const KEY_ID = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
 export const LEGACY_ID = /^[A-Za-z][A-Za-z0-9-]*(?:\.\d+)?$/;

@@ -2,11 +2,11 @@ import { isAbsolute, relative, resolve } from 'node:path';
 
 import { ioRead, ioRealPath } from './io.ts';
 import {
-  parseNativeSpec,
   type NativeCatalogHistory,
   type NativeCatalogItem,
   type NativeSpec,
   type NativeSpecConfig,
+  parseNativeSpec,
 } from './native-schema.ts';
 
 export function validateNativeCatalog(

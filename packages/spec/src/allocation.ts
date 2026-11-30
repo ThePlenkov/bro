@@ -2,15 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { basename, join } from 'node:path';
 
 import { ioExists, ioMkdir, ioRead, ioReadDir, ioRemoveDir, ioWrite } from './io.ts';
-import { idsInText } from './schema.ts';
 import type { NativeSpecConfig } from './native-schema.ts';
-import { validateNamespace } from './schema.ts';
+import { idsInText, validateNamespace } from './schema.ts';
 
 function gitText(root: string): string {
   if (!ioExists(join(root, '.git'))) return '';
   try {
     return execFileSync('git', ['-C', root, 'log', '--all', '--format=', '--name-only'], {
       encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin' },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch {
@@ -43,7 +43,9 @@ export function allocateKey(root: string, config: NativeSpecConfig = {}): string
     const values = new Set<bigint>();
     ioReadDir(reservations)
       .filter(entry => entry.isFile())
-      .forEach(entry => values.add(BigInt(entry.name)));
+      .forEach(entry => {
+        values.add(BigInt(entry.name));
+      });
     const dirs = [root];
     while (dirs.length > 0) {
       const dir = dirs.pop();
@@ -56,8 +58,7 @@ export function allocateKey(root: string, config: NativeSpecConfig = {}): string
       });
     }
     valuesIn(values, gitText(root), namespace);
-    const next =
-      values.size === 0 ? 1n : [...values].reduce((max, value) => (value > max ? value : max)) + 1n;
+    const next = [...values].reduce((max, value) => (value > max ? value : max), 0n) + 1n;
     ioWrite(join(reservations, next.toString()), '');
     return `${namespace}-${next}`;
   } finally {
