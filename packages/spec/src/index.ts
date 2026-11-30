@@ -10,3 +10,26 @@ export {
   validBeadId,
 } from './legacy.ts';
 export type { ResolvedSpec } from './legacy.ts';
+export {
+  KEY_ID,
+  LEGACY_ID,
+  allocateKey,
+  nativeFrontmatterSchema,
+  nativeJsonSchema,
+  nativeTemplate,
+  parseNativeSpec,
+  renderNativeTemplate,
+  resolveNativeSpec,
+  transitionNativeLifecycle,
+  validateNativeCatalog,
+  validateNativeSpec,
+} from './native-schema.ts';
+export type {
+  NativeCatalogItem,
+  NativeCatalogHistory,
+  NativeLifecycle,
+  NativeLocation,
+  NativeSpec,
+  NativeSpecConfig,
+  NativeTemplate,
+} from './native-schema.ts';

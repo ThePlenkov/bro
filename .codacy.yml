@@ -12,6 +12,13 @@ patterns:
 # that ships.
 exclude_paths:
   - '**/*.test.ts'
+  # The spec schema's regexes validate bro's own KEY-N and legacy spec ids:
+  # every repetition is fully bounded ({0,99}, {0,18}, {0,4095}, or
+  # {1,20}), there is no nested quantification, and callers cap the input
+  # length before validation. Codacy's safe-regex expansion heuristic expands
+  # bounded repetition and misreads the patterns as unsafe; these are linear-
+  # time anchored validators, so the finding is a false positive.
+  - 'packages/spec/src/schema.ts'
   # The head memory is a path bro builds itself: <git-common>/bro/
   # drive/heads/<encoded repo slug>-<pr>.json — git's own common dir, an
   # encoded slug and a number. Codacy's path rule reads any computed

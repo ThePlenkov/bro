@@ -14,7 +14,9 @@
   },
   "dependencies": {
     "@broject/brotocol": "^0.1.0",
-    "@broject/core": "^0.3.0"
+    "@broject/brose": "^0.1.0",
+    "@broject/core": "^0.3.0",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "tsdown": "^0.15.0",
