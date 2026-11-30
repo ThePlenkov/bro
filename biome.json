@@ -14,6 +14,7 @@
       "!.opencode/commands/bro.md",
       "!plugins/*/bro/bro.ts",
       "!plugins/*/bro/index.ts",
+      "!contract/*.json",
       "!site/content/docs/reference/**",
       "!specs/**/*.md",
       "!packages/brose/**/*.md",
