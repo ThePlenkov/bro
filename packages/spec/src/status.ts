@@ -346,13 +346,21 @@ function historicalRecords(
       commit = line;
       continue;
     }
-    if (commit === '' || !line.endsWith('.md')) continue;
-    const record = historicalRecord({ root, commit, path: line });
-    if (record !== undefined && !currentIds.has(record.spec.id)) {
+    const record = historicalLine({ root, commit, path: line }, currentIds);
+    if (record !== undefined) {
       records.set(record.spec.id, record);
     }
   }
   return [...records.values()];
+}
+
+function historicalLine(
+  input: HistoricalFileInput,
+  currentIds: ReadonlySet<string>
+): NativeRecord | undefined {
+  if (input.commit === '' || !input.path.endsWith('.md')) return undefined;
+  const record = historicalRecord(input);
+  return record !== undefined && !currentIds.has(record.spec.id) ? record : undefined;
 }
 
 function historicalRecord(input: HistoricalFileInput): NativeRecord | undefined {
