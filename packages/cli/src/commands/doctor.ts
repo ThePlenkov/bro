@@ -2741,6 +2741,41 @@ function credentialScopeChecks(dir: string, cfg: any): DoctorCheck[] {
   }
 }
 
+function hookConnectorChecks(
+  dir: string,
+  cfg: { hooks: { connectors: Array<{ event: string; command: string }> } }
+): DoctorCheck[] {
+  const connectors = cfg.hooks?.connectors ?? [];
+  if (connectors.length === 0) return [];
+  const root = repoRoot(dir);
+  const perfDir =
+    root === null ? null : join(gitCommonDir(root) ?? join(root, '.git'), 'bro', 'hooks', 'perf');
+  const timings = new Map<string, number[]>();
+  if (perfDir !== null && isDir(perfDir)) {
+    for (const file of readdirSync(perfDir).filter(name => name.endsWith('.jsonl'))) {
+      try {
+        for (const line of readFileSync(join(perfDir, file), 'utf8').split('\n')) {
+          const row = JSON.parse(line) as Record<string, unknown>;
+          const ms = row.ms;
+          if (typeof row.connector === 'string' && typeof ms === 'number' && Number.isInteger(ms)) {
+            const values = timings.get(row.connector) ?? [];
+            values.push(ms);
+            timings.set(row.connector, values);
+          }
+        }
+      } catch {
+        // A torn telemetry row is already handled by the perf reader.
+      }
+    }
+  }
+  return connectors.map(connector => {
+    const values = [...(timings.get(connector.command) ?? [])].sort((a, b) => a - b);
+    const p50 =
+      values.length === 0 ? 'no telemetry' : `${values[Math.floor((values.length - 1) / 2)]}ms p50`;
+    return check('hook-connector', 'ok', `${connector.event} ${connector.command} · ${p50}`);
+  });
+}
+
 // --- session-ledger health (bro-izpyk.1.3) ---------------------------------
 // Three doctor rows over the F1a/F1b surfaces: the hook spool
 // (readHookSpool — the same aggregate `bro hooks status` renders) and the
@@ -3375,7 +3410,8 @@ export function runDoctorChecks(
     ...(janitor === null ? [] : [janitor]),
     occupancyCheck(root),
     ...remoteChecks(dir, root, cfg.sync.remote, beadsDir, bd.found, opts.network ?? false),
-    ...credentialScopeChecks(dir, cfg)
+    ...credentialScopeChecks(dir, cfg),
+    ...hookConnectorChecks(dir, cfg)
   );
 
   return checks;

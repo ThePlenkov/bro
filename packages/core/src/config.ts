@@ -604,6 +604,62 @@ export const connectorsSection: ConfigSection<Record<string, string>> = raw => {
 
 connectorsSection.jsonSchema = js.map(js.str);
 
+export interface HookConnectorConfig {
+  event: string;
+  command: string;
+  timeoutMs: number;
+  failOpen: boolean;
+}
+
+export const hooksSection: ConfigSection<{ connectors: HookConnectorConfig[] }> = raw => {
+  const obj = isPlainObject(raw) ? raw : {};
+  const connectors = Array.isArray(obj.connectors)
+    ? obj.connectors.flatMap(item => {
+        if (
+          !isPlainObject(item) ||
+          typeof item.event !== 'string' ||
+          typeof item.command !== 'string'
+        ) {
+          return [];
+        }
+        const event = item.event.trim();
+        const command = item.command.trim();
+        if (event === '' || command === '') return [];
+        const timeoutMs =
+          typeof item.timeoutMs === 'number' &&
+          Number.isInteger(item.timeoutMs) &&
+          Number.isFinite(item.timeoutMs) &&
+          item.timeoutMs > 0
+            ? item.timeoutMs
+            : 10_000;
+        return [
+          {
+            event,
+            command,
+            timeoutMs,
+            failOpen: item.failOpen === true,
+          },
+        ];
+      })
+    : [];
+  return { connectors };
+};
+
+hooksSection.jsonSchema = js.obj({
+  connectors: {
+    type: 'array',
+    items: js.obj(
+      {
+        event: js.str,
+        command: js.str,
+        timeoutMs: { type: 'number', exclusiveMinimum: 0 },
+        failOpen: js.bool,
+      },
+      { required: ['event', 'command'] }
+    ),
+  },
+});
+
 /** Default global-beads store — XDG data dir, not a repo path. */
 export const DEFAULT_GLOBAL_BEADS_DIR = join(homedir(), '.local', 'share', 'bro', 'beads');
 
@@ -1768,6 +1824,7 @@ export const CORE_SECTIONS: Record<string, ConfigSection<unknown>> = {
   sweep: sweepSection as ConfigSection<unknown>,
   act: actSection as ConfigSection<unknown>,
   connectors: connectorsSection as ConfigSection<unknown>,
+  hooks: hooksSection as ConfigSection<unknown>,
   providers: providersSection as ConfigSection<unknown>,
   brouter: brouterSection as ConfigSection<unknown>,
   sdd: sddSection as ConfigSection<unknown>,
@@ -1990,6 +2047,7 @@ export interface BroConfig {
    *  events published through the `events` facade are POSTed to
    *  operator-configured webhooks (slack/telegram/generic). */
   notify: { sinks: SinkDef[] };
+  hooks: { connectors: HookConnectorConfig[] };
   /** External plugin specifiers — relative paths or package names the CLI
    *  resolves from the repo and imports at startup. Each module's default
    *  export must be a BroPlugin (or an array of them). */
@@ -2024,6 +2082,7 @@ export const DEFAULT_CONFIG: BroConfig = {
     mergeQueue: {},
   },
   connectors: {},
+  hooks: { connectors: [] },
   providers: {},
   brouter: { models: {} },
   sdd: { mode: 'off', dir: 'specs' },
