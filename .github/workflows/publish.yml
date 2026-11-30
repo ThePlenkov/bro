@@ -20,6 +20,9 @@ permissions:
   id-token: write
   contents: read
 
+env:
+  NX_NO_CLOUD: true
+
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
