@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { parseFrontmatter } from '@broject/brose';
 
@@ -153,44 +153,54 @@ function registerKey(
 function checkReferences(specs: readonly LoadedSpec[], findings: SpecLintFinding[]): void {
   const live = referenceKeys(specs, false);
   const removed = referenceKeys(specs, true);
-  for (const item of specs) {
-    for (const field of ['parent', 'superseded-by'] as const) {
-      const value = item.spec[field];
-      if (value === undefined) continue;
-      if (removed.has(value))
-        findings.push({
-          code: 'removed-reference',
-          message: `${field} references removed ${value}`,
-          path: item.path,
-          field,
-        });
-      else if (!live.has(value))
-        findings.push({
-          code: 'dangling-reference',
-          message: `${field} references unknown ${value}`,
-          path: item.path,
-          field,
-        });
-    }
-    for (const reference of keyReferences(item.body)) {
-      const target = reference.split('/', 1)[0] ?? reference;
-      if (target === item.spec.id) continue;
-      if (removed.has(target))
-        findings.push({
-          code: 'removed-reference',
-          message: `body references removed ${reference}`,
-          path: item.path,
-        });
-      else if (!live.has(target) || !validPart(target, reference, specs))
-        findings.push({
-          code: 'dangling-reference',
-          message: `body references unknown ${reference}`,
-          path: item.path,
-        });
-    }
-  }
+  findings.push(...specs.flatMap(item => referenceFindings(item, live, removed, specs)));
   checkCycles(specs, 'parent', findings);
   checkCycles(specs, 'superseded-by', findings);
+}
+
+function referenceFindings(
+  item: LoadedSpec,
+  live: ReadonlySet<string>,
+  removed: ReadonlySet<string>,
+  specs: readonly LoadedSpec[]
+): SpecLintFinding[] {
+  return [
+    ...(['parent', 'superseded-by'] as const).flatMap(field => {
+      const value = item.spec[field];
+      if (value === undefined || (live.has(value) && !removed.has(value))) return [];
+      const removedReference = removed.has(value);
+      return [
+        {
+          code: removedReference ? 'removed-reference' : 'dangling-reference',
+          message: `${field} references ${removedReference ? 'removed' : 'unknown'} ${value}`,
+          path: item.path,
+          field,
+        },
+      ];
+    }),
+    ...bodyReferenceFindings(item, live, removed, specs),
+  ];
+}
+
+function bodyReferenceFindings(
+  item: LoadedSpec,
+  live: ReadonlySet<string>,
+  removed: ReadonlySet<string>,
+  specs: readonly LoadedSpec[]
+): SpecLintFinding[] {
+  return keyReferences(item.body).flatMap(reference => {
+    const target = reference.split('/', 1)[0] ?? reference;
+    if (target === item.spec.id) return [];
+    const valid = live.has(target) && validPart(target, reference, specs);
+    if (valid) return [];
+    return [
+      {
+        code: removed.has(target) ? 'removed-reference' : 'dangling-reference',
+        message: `body references ${removed.has(target) ? 'removed' : 'unknown'} ${reference}`,
+        path: item.path,
+      },
+    ];
+  });
 }
 
 function referenceKeys(specs: readonly LoadedSpec[], removed: boolean): Set<string> {
@@ -235,12 +245,15 @@ function checkCycles(
 
 function keyReferences(text: string): string[] {
   const found: string[] = [];
-  for (let index = 0; index < text.length; index += 1) {
+  let index = 0;
+  while (index < text.length) {
     const reference = readReference(text, index);
     if (reference !== undefined) {
       found.push(reference.value);
-      index = reference.end;
+      index = reference.end + 1;
+      continue;
     }
+    index += 1;
   }
   return found;
 }
@@ -387,14 +400,15 @@ function segmentMatch(value: string, pattern: string): boolean {
     const key = `${vi}:${pi}`;
     const cached = memo.get(key);
     if (cached !== undefined) return cached;
-    const result =
-      pi === pattern.length
-        ? vi === value.length
-        : pattern[pi] === '*'
-          ? go(vi, pi + 1) || (vi < value.length && go(vi + 1, pi))
-          : pattern[pi] === '?'
-            ? vi < value.length && go(vi + 1, pi + 1)
-            : vi < value.length && value[vi] === pattern[pi] && go(vi + 1, pi + 1);
+    let result = vi === value.length;
+    const token = pattern[pi];
+    if (pi < pattern.length && token === '*') {
+      result = go(vi, pi + 1) || (vi < value.length && go(vi + 1, pi));
+    } else if (pi < pattern.length && token === '?') {
+      result = vi < value.length && go(vi + 1, pi + 1);
+    } else if (pi < pattern.length) {
+      result = vi < value.length && value[vi] === token && go(vi + 1, pi + 1);
+    }
     memo.set(key, result);
     return result;
   };

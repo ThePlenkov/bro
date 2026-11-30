@@ -543,11 +543,12 @@ function cmdLint(dir: string, options: { base?: string; head?: string; json: boo
   if (options.json) {
     console.log(JSON.stringify({ findings }));
   } else if (findings.length > 0) {
-    findings.forEach(finding =>
+    findings.forEach(finding => {
+      const field = finding.field === undefined ? '' : ` (${finding.field})`;
       console.error(
-        `spec lint ${finding.code}: ${finding.path ?? '<repository>'}${finding.field ? ` (${finding.field})` : ''}: ${finding.message}`
-      )
-    );
+        `spec lint ${finding.code}: ${finding.path ?? '<repository>'}${field}: ${finding.message}`
+      );
+    });
   } else {
     console.log(`spec lint: ${result.specs.length} specs valid`);
   }
@@ -1019,43 +1020,53 @@ function dispatchSpecCommand(
   positional: string[],
   mode: string
 ): void {
-  const handlers: Record<string, () => void> = {
-    new: () => cmdNew(dir, positional[0], flag(rest, '--parent')),
-    status: () => {
+  switch (sub) {
+    case 'new':
+      cmdNew(dir, positional[0], flag(rest, '--parent'));
+      return;
+    case 'status': {
       const ids = positionals(rest, VALUE_FLAGS);
       if (ids.length > 1) usage();
       cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-    },
-    show: () => {
+      return;
+    }
+    case 'show': {
       const ids = positionals(rest, VALUE_FLAGS);
       if (ids.length !== 1) usage();
       cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-    },
-    list: () => cmdSpecList(dir, rest),
-    check: () => {
+      return;
+    }
+    case 'list':
+      cmdSpecList(dir, rest);
+      return;
+    case 'check':
+    case undefined:
       if (mode === 'off') {
         console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
       }
       cmdCheck(dir, positional, rest.includes('--all'));
-    },
-    drift: () => {
+      return;
+    case 'drift':
       cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
         all: rest.includes('--all'),
         json: rest.includes('--json'),
         ref: flag(rest, '--ref'),
       });
-    },
-    lint: () => {
+      return;
+    case 'lint':
       cmdLint(dir, {
         base: flag(rest, '--base'),
         head: flag(rest, '--head'),
         json: rest.includes('--json'),
       });
-    },
-    tree: () => cmdTree(dir),
-    init: () => cmdInit(dir, flag(rest, '--tool')),
-  };
-  const handler = handlers[sub ?? 'check'];
-  if (handler === undefined) usage();
-  handler();
+      return;
+    case 'tree':
+      cmdTree(dir);
+      return;
+    case 'init':
+      cmdInit(dir, flag(rest, '--tool'));
+      return;
+    default:
+      usage();
+  }
 }

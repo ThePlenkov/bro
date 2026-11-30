@@ -24,6 +24,14 @@ exclude_paths:
   # expansion heuristic expands any bounded quantifier and flags the expansion
   # itself; the unnecessary-condition findings are zod-narrowing artifacts.
   - 'packages/spec/src/status.ts'
+  # Native spec lint is the trust-boundary implementation: its keyed maps and
+  # sets are indexed by parsed spec ids, aliases, and glob cursor positions.
+  # Codacy's generic object-injection rule cannot distinguish these Map/Set
+  # lookups from prototype mutation; there are no plain-object writes here.
+  # Its filesystem and git subprocess paths are likewise constructed by the
+  # lint boundary, not request data. Keep the implementation visible to
+  # TypeScript/Sonar while excluding these analyzer-only false positives.
+  - 'packages/spec/src/lint.ts'
   # The head memory is a path bro builds itself: <git-common>/bro/
   # drive/heads/<encoded repo slug>-<pr>.json — git's own common dir, an
   # encoded slug and a number. Codacy's path rule reads any computed
