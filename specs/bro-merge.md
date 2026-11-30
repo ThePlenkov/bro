@@ -48,8 +48,11 @@ bro merge <PR> [--squash|--merge|--rebase] [--bead ID] [--no-retro]
    backgroundable shape; merge gains detach when a real need appears.
 6. **retro** — on MERGED, the cycle's evidence becomes a
    `retrospect record`: resolved thread titles, blockers observed during
-   the run, fix rounds, elapsed time, plus one `sink: backlog` action
-   telling a follow-up to classify findings into prevention work.
+   the run, fix rounds, elapsed time, plus a `sink: backlog` action telling a
+   follow-up to classify findings into prevention work only when the cycle
+   required more than one fix round and the same finding class was observed
+   on more than one reviewed head. Cycles with zero or one fix round, or
+   with unrelated/no findings, record the retro without a classify action.
    `--no-retro` skips; a retro write failure warns, never un-merges.
 7. **bead** — `--bead` closes the claimed bead on MERGED, same twin rule
    as `act wait --merge` (MERGED closes, CLOSED-unmerged keeps).

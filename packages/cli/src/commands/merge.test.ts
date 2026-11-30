@@ -17,9 +17,16 @@ test('one fix round does not file the classify-findings chore', () => {
 });
 
 test('repeated fix rounds file the classify-findings chore', () => {
-  const actions = mergeCycleActions('[#42](https://example.test/pull/42)', 1, 2);
+  const actions = mergeCycleActions('[#42](https://example.test/pull/42)', 1, 2, false, true);
   assert.equal(actions.length, 1);
   assert.equal(actions[0]?.sink, 'backlog');
+});
+
+test('rounds without a repeated finding class do not file false triage', () => {
+  assert.deepEqual(
+    mergeCycleActions('[#42](https://example.test/pull/42)', 2, 2, false, false),
+    []
+  );
 });
 
 test('an open classify bead for the PR makes re-entry a no-op', () => {

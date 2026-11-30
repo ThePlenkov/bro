@@ -26,9 +26,11 @@ export function mergeCycleActions(
   link: string,
   threadCount: number,
   fixRounds: number,
-  classifyAlreadyFiled = false
+  classifyAlreadyFiled = false,
+  repeatedFindingClass = false
 ): RetroAction[] {
-  if (fixRounds <= CLASSIFY_FIX_ROUND_THRESHOLD || classifyAlreadyFiled) return [];
+  if (fixRounds <= CLASSIFY_FIX_ROUND_THRESHOLD || classifyAlreadyFiled || !repeatedFindingClass)
+    return [];
   return [
     {
       title: `classify merge-cycle findings for ${link} into prevention actions`,

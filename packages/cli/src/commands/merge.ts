@@ -12,7 +12,9 @@
 import {
   type GateWaitResult,
   type PrActState,
+  acquireMergeSlot,
   prStateCache,
+  releaseMergeSlot,
   resolveLedger,
   waitForGate,
   watchBegin,
@@ -102,6 +104,8 @@ interface MergeCtx {
   /** Settle disarmed auto-merge on post-arm threads — the outer loop
    *  re-enters the gate instead of ending the run. */
   reenterGate?: boolean;
+  /** A finding class was observed on more than one reviewed head. */
+  repeatedFindingClass: { value: boolean };
 }
 
 /** Status chatter: stderr under --json so stdout stays one verdict line. */
@@ -191,6 +195,26 @@ function setupCycle(argv: string[]): MergeCtx {
   // every status print (own + shared act helpers) is chatter — under
   // --json only the verdict line belongs on stdout
   if (json) console.log = console.error;
+  const baseFetcher = gateStateFetcher(rev, t, cfg.act, cache, resolveLedger(process.cwd()));
+  const findingsByClass = new Map<string, Set<string>>();
+  const repeatedFindingClass = { value: false };
+  const fetcher = async () => {
+    const result = await baseFetcher();
+    for (const thread of result.state.threads) {
+      const comment = thread.comment;
+      if (comment === null) continue;
+      const key = [
+        comment.author,
+        comment.path,
+        comment.body.replace(/\s+/g, ' ').trim().toLowerCase(),
+      ].join('\0');
+      const heads = findingsByClass.get(key) ?? new Set<string>();
+      heads.add(result.state.headSha);
+      findingsByClass.set(key, heads);
+      if (heads.size > 1) repeatedFindingClass.value = true;
+    }
+    return result;
+  };
   return {
     rev,
     host: facadeName('reviews', { dir: process.cwd() }, { prefer: cfg.connectors }),
@@ -199,11 +223,12 @@ function setupCycle(argv: string[]): MergeCtx {
     argv,
     json,
     method,
-    fetcher: gateStateFetcher(rev, t, cfg.act, cache, resolveLedger(process.cwd())),
+    fetcher,
     opts: waitOpts(rev, t, argv, parseTiming(argv), cache, 'merge wait') ?? {},
     started: Date.now(),
     cache,
     threadsAtStart: [],
+    repeatedFindingClass,
   };
 }
 
@@ -620,6 +645,7 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
   // structured record — markdown form, never terminal escapes (review #1254)
   const link = ctx.rev.prLink(ctx.t.repo, ctx.t.pr);
   const minutes = Math.round((Date.now() - started) / 60_000);
+  const slot = acquireMergeSlot();
   try {
     const classifyAlreadyFiled = hasOpenClassifyBeadForPr(
       taskStore().list({ all: true, limit: 0 }),
@@ -647,7 +673,8 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
         link,
         threadsAtStart.length,
         state.fixRounds,
-        classifyAlreadyFiled
+        classifyAlreadyFiled || slot.kind === 'held',
+        ctx.repeatedFindingClass.value
       ),
     });
     console.log(`merge: retro recorded as ${retro.retroId}`);
@@ -655,5 +682,7 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
     console.error(
       `merge: retro record failed — ${err instanceof Error ? err.message : String(err)}`
     );
+  } finally {
+    if (slot.kind === 'acquired') releaseMergeSlot();
   }
 }
