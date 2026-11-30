@@ -1,3 +1,4 @@
+import { commandFailure } from './command-failure.ts';
 /**
  * `bro claim` — session leases on resource URIs (epic spec
  * specs/sessions/bro-izpyk.md "Claims and conflicts"; impl spec
@@ -537,7 +538,6 @@ async function reportRefusedClaim(
   deps: ClaimDeps
 ): Promise<void> {
   if (result.ok) return;
-  process.exitCode = EXIT.error;
   const env = deps.env ?? process.env;
   const ledger = claimLedger(dir, deps);
   const events = claimEvents(dir, deps);
@@ -551,6 +551,7 @@ async function reportRefusedClaim(
     ...(events !== undefined ? { events } : {}),
     ...(deps.now !== undefined ? { now: deps.now } : {}),
   });
+  commandFailure(`command failed (exit code ${EXIT.error})`, 'runtime', EXIT.error);
 }
 
 async function runClaimAcquire(ctx: ClaimAcquireContext): Promise<void> {

@@ -1,3 +1,4 @@
+import { commandFailure } from './command-failure.ts';
 /**
  * `bro doctor` — environment diagnostics. bro orchestrates gh + bd + git +
  * worktrees + spawned agents — external tools with independent failure
@@ -3488,5 +3489,8 @@ export async function runDoctorCommand(argv: string[]): Promise<void> {
   } else {
     printDoctor(checks, budget);
   }
-  process.exit(doctorExitCode(checks));
+  const exitCode = doctorExitCode(checks);
+  if (exitCode !== 0) {
+    commandFailure(`command failed (exit code ${exitCode})`, 'runtime', exitCode);
+  }
 }

@@ -1,3 +1,4 @@
+import { commandFailure } from './command-failure.ts';
 /**
  * `bro work` — parallel-friendly worktree lifecycle. One linked worktree
  * per task keeps concurrent agent sessions out of each other's working
@@ -282,7 +283,7 @@ export function mainWorktree(): WorktreeInfo {
   const main = all[0];
   if (!main) {
     console.error('bro work: not inside a git worktree');
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   return main;
 }
@@ -611,7 +612,7 @@ function enterBase(argv: string[], main: WorktreeInfo): { base?: string } {
   );
   if (err) {
     console.error(`error: ${err}`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   const warnAboutBase = [
     flag(argv, '--base') === undefined,
@@ -734,7 +735,7 @@ export function createWorktree(opts: EnterWorktreeOpts): WorktreeCreateResult {
       throw new Error(msg);
     }
     console.error(`error: ${msg}`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   };
   const path = worktreePathFor(main.path, slug);
   const existing = existingTreeVerdict(path, branch, main.path, reusePath);
@@ -972,7 +973,7 @@ function cmdEnter(argv: string[]): void {
     console.error(
       `error: --base/--stack only apply when creating the branch; ${branch} already exists`
     );
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   const r = enterWorktree({ slug, branch, base, main, defaultRef });
   if (r.claimLockTimedOut) {
@@ -982,11 +983,11 @@ function cmdEnter(argv: string[]): void {
           ? 'removed the partial worktree; retry enter'
           : `worktree left at ${r.path} — inspect it before retrying`)
     );
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   if (r.gone) {
     console.error(`error: ${r.path} was retired before the claim could land — nothing to enter`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   console.log(`worktree ready: ${r.path}  (branch ${r.branch})
   cd ${r.path}
@@ -1024,11 +1025,11 @@ function resolveLeaveTarget(
   if (!target) {
     const what = selector ? `matching "${selector}"` : 'at the current directory';
     console.error(`error: no worktree ${what}`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   if (target.path === main.path) {
     console.error('error: refusing to remove the main worktree');
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   return { target, wasCurrent: target.path === cur };
 }
@@ -1040,13 +1041,13 @@ function assertRemovable(target: WorktreeInfo, force: boolean): void {
   if (target.locked !== undefined) {
     const why = target.locked ? ` (${target.locked})` : '';
     console.error(`error: ${target.path} is locked${why} — run \`git worktree unlock\` first`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   const dirty = dirtyCount(target.path);
   if (!force && (dirty > 0 || (dirty < 0 && existsSync(target.path)))) {
     const why = dirty > 0 ? 'has uncommitted changes' : 'could not be verified clean';
     console.error(`error: ${target.path} ${why} (use --force to override)`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
 }
 
@@ -1058,7 +1059,7 @@ function cmdLeave(argv: string[]): void {
   const main = all[0];
   if (!main) {
     console.error('bro work: not inside a git worktree');
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   const { target, wasCurrent } = resolveLeaveTarget(all, main, pos[0]);
   assertRemovable(target, force);
@@ -1078,7 +1079,7 @@ function cmdLeave(argv: string[]): void {
   const res = gitTry(args);
   if (res.code !== 0) {
     console.error(`error: git worktree remove failed — ${res.err} (use --force to override)`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   emitLifecycle(main.path, {
     kind: 'worktree',
@@ -1157,7 +1158,7 @@ function pruneStaleEntries(): void {
   }
   if (res.code !== 0) {
     console.error(`error: git worktree prune failed — ${res.err}`);
-    process.exit(1);
+    commandFailure('command failed', 'runtime', 1);
   }
   if (prunable.length > 0) {
     const plural = prunable.length === 1 ? 'y' : 'ies';
