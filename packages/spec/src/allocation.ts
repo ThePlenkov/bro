@@ -30,16 +30,18 @@ export function allocateKey(root: string, config: NativeSpecConfig = {}): string
   validateNamespace(namespace);
   const reservations = prepareReservations(root, namespace);
   let next = nextAllocationValue(collectAllocationValues({ root, reservations, namespace }));
-  while (true) {
+  let allocated: string | undefined;
+  while (allocated === undefined) {
     try {
       // mkdir is the compare-and-swap: concurrent allocators may choose the
       // same candidate, but only one can reserve that directory.
       ioMkdir(join(reservations, next.toString()));
-      return `${namespace}-${next}`;
+      allocated = `${namespace}-${next}`;
     } catch {
       next += 1n;
     }
   }
+  return allocated;
 }
 
 function prepareReservations(root: string, namespace: string): string {
