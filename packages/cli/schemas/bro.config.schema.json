@@ -904,9 +904,7 @@
             "additionalProperties": false,
             "required": [
               "event",
-              "command",
-              "timeoutMs",
-              "failOpen"
+              "command"
             ]
           }
         }
