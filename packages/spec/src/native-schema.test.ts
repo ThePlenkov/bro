@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { z } from 'zod';
 import {
   allocateKey,
   nativeTemplate,
@@ -51,6 +52,10 @@ test('schema and template share required fields and configurable sections', () =
     }
   );
   assert.throws(() => parseNativeSpec(doc('unknown: true\n')), /unknown/i);
+  assert.throws(
+    () => nativeTemplate({ extensions: { id: z.string() } }),
+    /cannot replace native fields/
+  );
 });
 
 test('allocation is max plus one and lookup ignores cosmetic slugs', () => {
@@ -58,6 +63,7 @@ test('allocation is max plus one and lookup ignores cosmetic slugs', () => {
   writeFileSync(join(root, 'BRO-12-old-name.md'), doc());
   writeFileSync(join(root, 'BRO-18-another.md'), doc().replaceAll('BRO-12', 'BRO-18'));
   assert.equal(allocateKey(root), 'BRO-19');
+  assert.equal(allocateKey(root, { key: 'SPEC' }), 'SPEC-1');
   assert.deepEqual(resolveNativeSpec(root, 'BRO-12'), {
     id: 'BRO-12',
     path: 'BRO-12-old-name.md',
@@ -72,4 +78,35 @@ test('lifecycle, aliases, and parent validation fail loudly', () => {
   const path = join(root, 'BRO-12.md');
   writeFileSync(path, doc());
   validateNativeCatalog([{ ...parseNativeSpec(doc()), path }]);
+  assert.throws(
+    () =>
+      validateNativeCatalog([
+        { ...parseNativeSpec(doc()), path },
+        { ...parseNativeSpec(doc()), path },
+      ]),
+    /duplicate product id/
+  );
+  assert.throws(() => {
+    const invalidPath = join(root, 'BRO-99-parent.md');
+    writeFileSync(invalidPath, doc('parent: BRO-99\n'));
+    validateNativeCatalog([{ ...parseNativeSpec(doc('parent: BRO-99\n')), path: invalidPath }]);
+  }, /unknown BRO-99/);
+});
+
+test('catalog uses configured parsing and rejects alias and supersession collisions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-catalog-config-'));
+  const first = join(root, 'SPEC-1.md');
+  const second = join(root, 'SPEC-2.md');
+  const config = { key: 'SPEC', requiredSections: ['Problem'], extensions: { tier: z.number() } };
+  const content = doc('tier: 1\n').replace('BRO-12', 'SPEC-1').replace('bro-old.1', 'SPEC-2');
+  writeFileSync(first, content);
+  writeFileSync(
+    second,
+    content.replaceAll('SPEC-1', 'SPEC-2').replace('aliases: [SPEC-2]', 'aliases: [old-spec]')
+  );
+  const items = [
+    { ...parseNativeSpec(content, config), path: first },
+    { ...parseNativeSpec(content.replaceAll('SPEC-1', 'SPEC-2'), config), path: second },
+  ];
+  assert.throws(() => validateNativeCatalog(items, config), /duplicate product id|alias collision/);
 });

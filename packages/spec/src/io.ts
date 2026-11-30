@@ -5,10 +5,13 @@
  *  audited in one place, the same seam brose/brotocol keep. */
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   statSync,
+  writeFileSync,
   type Dirent,
 } from 'node:fs';
 
@@ -21,3 +24,15 @@ export const ioReadDir = (path: string): Dirent[] => readdirSync(path, { withFil
 export const ioRealPath = (path: string): string => realpathSync(path);
 
 export const ioStat = (path: string) => statSync(path);
+
+export const ioMkdir = (path: string): void => {
+  mkdirSync(path);
+};
+
+export const ioWrite = (path: string, content: string): void => {
+  writeFileSync(path, content, 'utf8');
+};
+
+export const ioRemoveDir = (path: string): void => {
+  rmdirSync(path);
+};

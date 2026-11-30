@@ -26,6 +26,7 @@ export {
 } from './native-schema.ts';
 export type {
   NativeCatalogItem,
+  NativeCatalogHistory,
   NativeLifecycle,
   NativeLocation,
   NativeSpec,

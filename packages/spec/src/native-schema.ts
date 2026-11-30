@@ -6,18 +6,22 @@
  * a scaffold; there is only one source of truth (the zod schema).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, basename } from 'node:path';
 import { z } from 'zod';
 import { parseFrontmatter } from '@broject/brose';
+import { ioExists, ioMkdir, ioRead, ioReadDir, ioRemoveDir, ioWrite } from './io.ts';
 
-export const KEY_ID = /^[A-Z][A-Z0-9]*-\d+$/;
+export const KEY_ID = /^[A-Z][A-Z0-9]*-[1-9]\d*$/;
 export const LEGACY_ID = /^[A-Za-z][A-Za-z0-9-]*(?:\.\d+)?$/;
 
 export type NativeSpecConfig = {
+  /** Namespace used for generated IDs; `key` mirrors the sdd config name. */
+  key?: string;
+  keyNamespace?: string;
   requiredSections?: readonly string[];
   subfileRoles?: readonly string[];
   extensions?: Record<string, z.ZodType>;
+  root?: string;
 };
 
 export type NativeSpec = {
@@ -52,6 +56,9 @@ const sectionNames = (config: NativeSpecConfig): string[] => [
 /** Return the effective schema. Unknown fields are rejected on purpose. */
 export function nativeFrontmatterSchema(config: NativeSpecConfig = {}): z.ZodType<NativeSpec> {
   const extensionShape = config.extensions ?? {};
+  const collisions = Object.keys(extensionShape).filter(key => key in base);
+  if (collisions.length > 0)
+    fail(`extensions cannot replace native fields: ${collisions.join(', ')}`);
   return z.object({ ...base, ...extensionShape }).strict() as z.ZodType<NativeSpec>;
 }
 
@@ -69,8 +76,9 @@ export type NativeTemplate = {
 
 export function nativeTemplate(config: NativeSpecConfig = {}): NativeTemplate {
   const sections = sectionNames(config);
+  const namespace = config.key ?? config.keyNamespace ?? 'BRO';
   const values: string[] = [
-    'id: KEY-1',
+    `id: ${namespace}-1`,
     'title: Example product',
     'status: draft',
     'area: area',
@@ -118,24 +126,29 @@ export function parseNativeSpec(content: string, config: NativeSpecConfig = {}):
   }
   const required = sectionNames(config);
   const body = parseFrontmatter(content).body;
-  const missing = required.filter(
-    section => !new RegExp(`^##\\s+${escapeRegExp(section)}\\s*$`, 'm').test(body)
+  const headings = new Set(
+    body
+      .split(/\r?\n/)
+      .filter(line => line.startsWith('## '))
+      .map(line => line.slice(3).trim())
   );
+  const missing = required.filter(section => !headings.has(section));
   if (missing.length > 0) fail(`missing required sections: ${missing.join(', ')}`);
   return parsed.data;
 }
 
 export const validateNativeSpec = parseNativeSpec;
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function idsInText(text: string): Set<number> {
-  return new Set([...text.matchAll(/\b[A-Z][A-Z0-9]*-(\d+)\b/g)].map(match => Number(match[1])));
+function idsInText(text: string, namespace: string): Set<bigint> {
+  return new Set(
+    [...text.matchAll(/\b([A-Z][A-Z0-9]*)-(\d+)\b/g)]
+      .filter(match => match[1] === namespace)
+      .map(match => BigInt(match[2]))
+  );
 }
 
 function gitText(root: string): string {
+  if (!ioExists(join(root, '.git'))) return '';
   try {
     return execFileSync('git', ['-C', root, 'log', '--all', '--format=', '--name-only'], {
       encoding: 'utf8',
@@ -148,29 +161,50 @@ function gitText(root: string): string {
 
 /** Allocate max(current tree and complete git history)+1. */
 export function allocateKey(root: string, config: NativeSpecConfig = {}): string {
-  void config;
-  const values = new Set<number>();
-  const dirs = [root];
-  while (dirs.length > 0) {
-    const dir = dirs.pop();
-    if (dir === undefined) continue;
-    if (!existsSync(dir)) continue;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory() && entry.name !== '.git' && basename(path) !== 'node_modules')
-        dirs.push(path);
-      if (entry.isFile() && entry.name.endsWith('.md')) {
-        valuesIn(values, readFileSync(path, 'utf8'));
-      }
+  const namespace = config.key ?? config.keyNamespace ?? 'BRO';
+  if (!/^[A-Z][A-Z0-9]*$/.test(namespace)) fail(`invalid key namespace ${namespace}`);
+  const reservationRoot = join(root, '.sverka-key-reservations');
+  const reservations = join(reservationRoot, namespace);
+  const lock = join(root, '.sverka-key-allocation.lock');
+  while (true) {
+    try {
+      ioMkdir(lock);
+      break;
+    } catch {
+      // Another allocator owns the lock. This synchronous API deliberately
+      // waits so callers cannot observe the same unreserved maximum.
     }
   }
-  valuesIn(values, gitText(root));
-  const next = values.size === 0 ? 1 : Math.max(...values) + 1;
-  return `BRO-${next}`;
+  try {
+    if (!ioExists(reservationRoot)) ioMkdir(reservationRoot);
+    if (!ioExists(reservations)) ioMkdir(reservations);
+    const values = new Set<bigint>();
+    ioReadDir(reservations)
+      .filter(entry => entry.isFile())
+      .forEach(entry => values.add(BigInt(entry.name)));
+    const dirs = [root];
+    while (dirs.length > 0) {
+      const dir = dirs.pop();
+      if (dir === undefined || !ioExists(dir)) continue;
+      ioReadDir(dir).forEach(entry => {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory() && entry.name !== '.git' && basename(path) !== 'node_modules')
+          dirs.push(path);
+        if (entry.isFile() && entry.name.endsWith('.md')) valuesIn(values, ioRead(path), namespace);
+      });
+    }
+    valuesIn(values, gitText(root), namespace);
+    const next =
+      values.size === 0 ? 1n : [...values].reduce((max, value) => (value > max ? value : max)) + 1n;
+    ioWrite(join(reservations, next.toString()), '');
+    return `${namespace}-${next}`;
+  } finally {
+    ioRemoveDir(lock);
+  }
 }
 
-function valuesIn(values: Set<number>, text: string): void {
-  for (const value of idsInText(text)) values.add(value);
+function valuesIn(values: Set<bigint>, text: string, namespace: string): void {
+  for (const value of idsInText(text, namespace)) values.add(value);
 }
 
 export type NativeLocation = { id: string; path: string; kind: 'spec' | 'part' };
@@ -186,8 +220,8 @@ export function resolveNativeSpec(
   if (KEY_ID.test(id)) {
     const found: NativeLocation[] = [];
     const walk = (dir: string): void => {
-      if (!existsSync(dir)) return;
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!ioExists(dir)) return;
+      for (const entry of ioReadDir(dir)) {
         const path = join(dir, entry.name);
         if (entry.isDirectory() && entry.name !== '.git') walk(path);
         else if (entry.isFile() && (entry.name === 'spec.md' || entry.name.endsWith('.md'))) {
@@ -215,25 +249,37 @@ export function resolveNativeSpec(
 }
 
 export type NativeCatalogItem = NativeSpec & { path: string; parts?: readonly string[] };
+export type NativeCatalogHistory = Pick<NativeSpec, 'id' | 'aliases' | 'status'>;
 
 /** Validate cross-document identity rules which JSON Schema cannot express. */
-export function validateNativeCatalog(items: readonly NativeCatalogItem[]): void {
+export function validateNativeCatalog(
+  items: readonly NativeCatalogItem[],
+  config: NativeSpecConfig = {},
+  history: readonly NativeCatalogHistory[] = []
+): void {
+  const current = items.map(item => {
+    if (config.root !== undefined && !isContained(config.root, item.path))
+      fail(`catalog path escapes root: ${item.path}`);
+    return { ...parseNativeSpec(ioRead(item.path), config), path: item.path };
+  });
   const seen = new Map<string, string>();
   const parents = new Map<string, string | undefined>();
-  for (const item of items) {
-    parseNativeSpec(readFileSync(item.path, 'utf8'));
+  const register = (item: NativeCatalogHistory | (NativeSpec & { path: string })): void => {
     const previous = seen.get(item.id);
-    if (previous !== undefined) fail(`duplicate product id ${item.id}: ${previous}, ${item.path}`);
-    seen.set(item.id, item.path);
-    parents.set(item.id, item.parent);
+    if (previous !== undefined)
+      fail(`duplicate product id ${item.id}: ${previous}, ${'path' in item ? item.path : item.id}`);
+    seen.set(item.id, 'path' in item ? item.path : item.id);
+    if ('parent' in item) parents.set(item.id, item.parent);
     for (const alias of item.aliases) {
       const owner = seen.get(alias);
-      if (owner !== undefined && owner !== item.path)
-        fail(`alias collision ${alias}: ${owner}, ${item.path}`);
-      seen.set(alias, item.path);
+      if (owner !== undefined && owner !== item.id)
+        fail(`alias collision ${alias}: ${owner}, ${item.id}`);
+      seen.set(alias, item.id);
     }
-  }
-  for (const item of items) {
+  };
+  history.forEach(register);
+  current.forEach(register);
+  for (const item of current) {
     if (item.parent !== undefined && !parents.has(item.parent))
       fail(`${item.id}.parent references unknown ${item.parent}`);
     if (item.parent === item.id) fail(`${item.id}.parent cannot reference itself`);
@@ -243,11 +289,32 @@ export function validateNativeCatalog(items: readonly NativeCatalogItem[]): void
     }
     const visited = new Set<string>();
     let cursor: string | undefined = item.id;
+    const links = new Map(current.map(candidate => [candidate.id, candidate.parent]));
     while (cursor !== undefined) {
       if (visited.has(cursor)) fail(`parent cycle includes ${cursor}`);
       visited.add(cursor);
-      cursor = parents.get(cursor);
+      cursor = links.get(cursor);
     }
+    assertNoCycle(item.id, current, 'superseded-by');
+  }
+}
+
+function isContained(root: string, path: string): boolean {
+  const prefix = relative(root, path);
+  return prefix === '' || (!prefix.startsWith('..') && !prefix.startsWith('/'));
+}
+
+function assertNoCycle(
+  start: string,
+  items: readonly NativeCatalogItem[],
+  relation: 'superseded-by'
+): void {
+  const visited = new Set<string>();
+  let cursor: string | undefined = start;
+  while (cursor !== undefined) {
+    if (visited.has(cursor)) fail(`${relation} cycle includes ${cursor}`);
+    visited.add(cursor);
+    cursor = items.find(item => item.id === cursor)?.[relation];
   }
 }
 
