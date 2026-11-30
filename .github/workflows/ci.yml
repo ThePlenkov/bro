@@ -52,7 +52,7 @@ jobs:
       # across projects instead of serializing per target
       - name: Typecheck + Test
         run: |
-          npx nx run-many -t typecheck test --exclude='skills-*,plugins-*-skills-*,.devin-*'
+          node scripts/nx-parallel.ts run-many -t typecheck test --exclude='skills-*,plugins-*-skills-*,.devin-*'
           npm run test:scripts
 
   # Process probes have a separate Darwin implementation (ps/lsof). Keep
@@ -72,7 +72,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
 
       - name: Core + CLI typecheck and unit tests
-        run: npx nx run-many -t typecheck test --projects=@broject/core,@broject/bro
+        run: node scripts/nx-parallel.ts run-many -t typecheck test --projects=@broject/core,@broject/bro
 
   # the 4.8m e2e suite is the tail of the critical path — it needs only
   # cli's dep-tree builds (dependsOn pulls them; Nx Cloud serves the rest)
@@ -95,7 +95,7 @@ jobs:
         run: node scripts/gen-plugins.ts
 
       - name: Test E2E
-        run: npx nx run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
+        run: node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
 
       - name: Hook latency baseline
         # earlier steps may fail after the build — run anyway when the

@@ -164,6 +164,14 @@ npm run lint       # includes skill lint/validate targets
 npx nx show projects
 ```
 
+The package scripts and CI Nx invocations use `scripts/nx-parallel.ts`. It
+derives a worker cap from available memory (512 MiB reserved per build/test
+worker) and available CPUs, preventing the largest tsdown bundles from
+multiplying beyond a small host's capacity. Nx's own default is three workers;
+this wrapper may choose fewer or more based on the machine. Set `NX_PARALLEL`
+explicitly to opt out or select a CI/operator-specific value, for example
+`NX_PARALLEL=8 npm run build`. The value is passed through unchanged.
+
 ## The stable branch
 
 `stable` is the local branch that proves a `main` sync did not silently break
