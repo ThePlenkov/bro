@@ -37,12 +37,7 @@
       ]
     },
     "build": {
-      "dependsOn": [
-        {
-          "target": "^build",
-          "transitive": true
-        }
-      ]
+      "dependsOn": ["^build"]
     }
   },
   "namedInputs": {
