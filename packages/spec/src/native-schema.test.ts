@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -70,6 +70,23 @@ test('allocation is max plus one and lookup ignores cosmetic slugs', () => {
     kind: 'spec',
   });
   assert.throws(() => resolveNativeSpec(root, 'BRO-12/../secret'), /invalid subfile name/);
+});
+
+test('allocation removes an abandoned lock before acquiring it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-spec-stale-lock-'));
+  const lock = join(root, '.sverka-key-allocation.lock');
+  mkdirSync(lock);
+  const stale = new Date(Date.now() - 60_000);
+  utimesSync(lock, stale, stale);
+
+  assert.equal(allocateKey(root), 'BRO-1');
+});
+
+test('allocation gives up when a fresh lock remains held', () => {
+  const root = mkdtempSync(join(tmpdir(), 'native-spec-held-lock-'));
+  mkdirSync(join(root, '.sverka-key-allocation.lock'));
+
+  assert.throws(() => allocateKey(root), /spec key allocation lock held too long \(2000ms\)/);
 });
 
 test('lifecycle, aliases, and parent validation fail loudly', () => {

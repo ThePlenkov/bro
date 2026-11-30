@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
-import { ioExists, ioMkdir, ioRead, ioReadDir, ioRemoveDir, ioWrite } from './io.ts';
+import { ioExists, ioMkdir, ioRead, ioReadDir, ioRemoveDir, ioStat, ioWrite } from './io.ts';
 import type { NativeSpecConfig } from './native-schema.ts';
 import { idsInText, validateNamespace } from './schema.ts';
 
@@ -47,14 +47,46 @@ function withAllocationLock<T>(lock: string, action: () => T): T {
 }
 
 function acquireLock(lock: string): void {
-  for (;;) {
+  const deadline = Date.now() + ALLOCATION_LOCK_TIMEOUT_MS;
+  while (Date.now() < deadline) {
     try {
       ioMkdir(lock);
       return;
     } catch {
-      // Another allocator owns the lock. This synchronous API waits for it.
+      // A lock with no heartbeat cannot distinguish a slow holder from a
+      // crashed one. Allocation sections are deliberately tiny, so an old
+      // directory is treated as abandoned and removed before retrying.
+      if (isStaleLock(lock)) {
+        try {
+          ioRemoveDir(lock);
+        } catch {
+          // The holder may have released it, or another contender may have
+          // won the race. The next mkdir/stat attempt decides.
+        }
+      }
+      sleepSynchronously(Math.min(ALLOCATION_LOCK_BACKOFF_MS, deadline - Date.now()));
     }
   }
+  throw new Error(
+    `spec key allocation lock held too long (${ALLOCATION_LOCK_TIMEOUT_MS}ms): ${lock}`
+  );
+}
+
+const ALLOCATION_LOCK_TIMEOUT_MS = 2_000;
+const ALLOCATION_LOCK_BACKOFF_MS = 10;
+const ALLOCATION_LOCK_STALE_MS = 30_000;
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function isStaleLock(lock: string): boolean {
+  try {
+    return Date.now() - ioStat(lock).mtimeMs > ALLOCATION_LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function sleepSynchronously(milliseconds: number): void {
+  if (milliseconds > 0) Atomics.wait(SLEEP_BUFFER, 0, 0, milliseconds);
 }
 
 function prepareReservations(input: { root: string; namespace: string }): string {
