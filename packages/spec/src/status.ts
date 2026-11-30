@@ -34,6 +34,8 @@ type CitationContext = {
 };
 
 type StatusTarget = { requested: string; part?: string };
+type MarkdownDocument = { path: string; text: string };
+type HistoricalFileInput = { root: string; commit: string; path: string };
 
 /** Read the native product index. The filename is deliberately not used as
  * identity: a slug rename leaves the frontmatter id authoritative. */
@@ -184,31 +186,31 @@ function citationIndex(options: CitationIndexOptions): Map<string, string[]> {
     known.set(alias, id);
   }
   const context: CitationContext = { ...options, out, known };
-  visitMarkdown(options.root, (path, text) => {
-    addCitations(context, path, text);
+  visitMarkdown(options.root, document => {
+    addCitations(context, document);
   });
   return out;
 }
 
-function visitMarkdown(root: string, callback: (path: string, text: string) => void): void {
+function visitMarkdown(root: string, callback: (document: MarkdownDocument) => void): void {
   if (!ioExists(root)) return;
   for (const entry of ioReadDir(root)) {
     if (entry.name === '.git' || entry.name === 'node_modules') continue;
     const path = join(root, entry.name);
     if (entry.isDirectory()) visitMarkdown(path, callback);
-    else if (entry.isFile() && entry.name.endsWith('.md')) callback(path, ioRead(path));
+    else if (entry.isFile() && entry.name.endsWith('.md')) callback({ path, text: ioRead(path) });
   }
 }
 
-function addCitations(context: CitationContext, path: string, text: string): void {
-  const ref = relative(context.root, path);
-  for (const match of text.matchAll(
+function addCitations(context: CitationContext, document: MarkdownDocument): void {
+  const ref = relative(context.root, document.path);
+  for (const match of document.text.matchAll(
     /\b([A-Za-z][A-Za-z\d-]{0,99}(?:-[1-9]\d{0,18})?)(?:\/([A-Za-z\d][A-Za-z\d._-]{0,99}))?\b/gu
   )) {
     const candidate = match[1];
     if (candidate === undefined) continue;
     const id = context.known.get(candidate);
-    if (id === undefined || isSelfCitation(context, path, id)) continue;
+    if (id === undefined || isSelfCitation(context, document.path, id)) continue;
     const refs = context.out.get(id) ?? [];
     if (!refs.includes(ref)) refs.push(ref);
     context.out.set(id, refs);
@@ -338,7 +340,7 @@ function historicalRecords(
       continue;
     }
     if (commit === '' || !line.endsWith('.md')) continue;
-    const record = historicalRecord(root, commit, line);
+    const record = historicalRecord({ root, commit, path: line });
     if (record !== undefined && !currentIds.has(record.spec.id)) {
       records.set(record.spec.id, record);
     }
@@ -346,8 +348,8 @@ function historicalRecords(
   return [...records.values()];
 }
 
-function historicalRecord(root: string, commit: string, path: string): NativeRecord | undefined {
-  const content = historicalFile(root, commit, path);
+function historicalRecord(input: HistoricalFileInput): NativeRecord | undefined {
+  const content = historicalFile(input);
   if (content === undefined) return undefined;
   try {
     return { spec: parseNativeSpec(content), path: '', parts: [] };
@@ -357,7 +359,7 @@ function historicalRecord(root: string, commit: string, path: string): NativeRec
   }
 }
 
-function historicalFile(root: string, commit: string, path: string): string | undefined {
+function historicalFile({ root, commit, path }: HistoricalFileInput): string | undefined {
   try {
     return execFileSync(
       process.platform === 'win32' ? 'git.exe' : '/usr/bin/git',
