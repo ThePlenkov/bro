@@ -8,9 +8,9 @@ import { idsInText, validateNamespace } from './schema.ts';
 function gitText(root: string): string {
   if (!ioExists(join(root, '.git'))) return '';
   try {
-    return execFileSync('git', ['-C', root, 'log', '--all', '--format=', '--name-only'], {
+    const git = process.platform === 'win32' ? 'git.exe' : '/usr/bin/git';
+    return execFileSync(git, ['-C', root, 'log', '--all', '--format=', '--name-only'], {
       encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin' },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch {
