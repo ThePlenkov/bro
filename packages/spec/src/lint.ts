@@ -311,7 +311,10 @@ function checkOwnership(
 
 function gitFiles(root: string): string[] {
   try {
-    return execFileSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8' })
+    return execFileSync('git', ['-C', root, 'ls-files', '-z'], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin' },
+    })
       .split('\0')
       .filter(Boolean);
   } catch (error: unknown) {
@@ -395,24 +398,29 @@ function ownershipFindings(file: string, matches: readonly LoadedSpec[]): SpecLi
 }
 
 function segmentMatch(value: string, pattern: string): boolean {
-  const memo = new Map<string, boolean>();
-  const go = (vi: number, pi: number): boolean => {
-    const key = `${vi}:${pi}`;
-    const cached = memo.get(key);
-    if (cached !== undefined) return cached;
-    let result = vi === value.length;
-    const token = pattern[pi];
-    if (pi < pattern.length && token === '*') {
-      result = go(vi, pi + 1) || (vi < value.length && go(vi + 1, pi));
-    } else if (pi < pattern.length && token === '?') {
-      result = vi < value.length && go(vi + 1, pi + 1);
-    } else if (pi < pattern.length) {
-      result = vi < value.length && value[vi] === token && go(vi + 1, pi + 1);
+  let valueIndex = 0;
+  let patternIndex = 0;
+  let star = -1;
+  let retry = -1;
+  while (valueIndex < value.length) {
+    const token = pattern[patternIndex];
+    if (token === '?' || token === value[valueIndex]) {
+      valueIndex += 1;
+      patternIndex += 1;
+    } else if (token === '*') {
+      star = patternIndex;
+      retry = valueIndex;
+      patternIndex += 1;
+    } else if (star < 0) {
+      return false;
+    } else {
+      patternIndex = star + 1;
+      retry += 1;
+      valueIndex = retry;
     }
-    memo.set(key, result);
-    return result;
-  };
-  return go(0, 0);
+  }
+  while (pattern[patternIndex] === '*') patternIndex += 1;
+  return patternIndex === pattern.length;
 }
 
 function checkDiff(
@@ -427,6 +435,7 @@ function checkDiff(
   try {
     changed = execFileSync('git', ['-C', root, 'diff', '--name-only', '-M', `${base}...${head}`], {
       encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin' },
     })
       .split('\n')
       .filter(Boolean);
