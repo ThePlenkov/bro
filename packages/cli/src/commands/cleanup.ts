@@ -1,4 +1,4 @@
-import { commandFailure } from './command-failure.ts';
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro cleanup [--remote] [--dry-run]` — delete local branches whose PR
  * already merged and stale temp directories (e.g. `npx` `tmp-*` leaks).
@@ -145,7 +145,7 @@ export function runCleanupCommand(argv: string[]): void {
     argv.some(a => a.startsWith('--') && !['--remote', '--dry-run'].includes(a))
   ) {
     console.error('usage: bro cleanup [--remote] [--dry-run]');
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   const dryRun = argv.includes('--dry-run');
   const withRemote = argv.includes('--remote');
@@ -223,7 +223,7 @@ function deleteRemote(branch: string, headOid: string, remoteTip: string | undef
   ]);
   if (push.code !== 0) {
     console.error(`  error deleting origin/${branch}: ${push.err}`);
-    commandFailure(`command failed (exit code ${1})`, 'runtime', 1);
+    exitFailure(1);
   } else {
     console.log(`  deleted origin/${branch}`);
   }
@@ -255,7 +255,7 @@ function deleteBranch(
   const res = gitTry(['branch', '-D', branch]);
   if (res.code !== 0) {
     console.error(`  error deleting ${branch}: ${res.err}`);
-    commandFailure(`command failed (exit code ${1})`, 'runtime', 1);
+    exitFailure(1);
     return;
   }
   console.log(`  deleted ${branch}`);

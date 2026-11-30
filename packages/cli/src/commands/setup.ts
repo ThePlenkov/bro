@@ -1,4 +1,4 @@
-import { commandFailure } from './command-failure.ts';
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro setup` — wire bro into the current repo.
  *
@@ -101,18 +101,18 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     console.error(`error: ${basename(path)} is not valid JSON — ${(err as Error).message}`);
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
   // Valid JSON can still be an invalid config — a non-object or a mistyped
   // `stores` would silently normalize to defaults and get overwritten by
   // setup. Fail before anything mutates.
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     console.error(`error: ${basename(path)} must be a JSON object`);
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
   if ('stores' in parsed && !Array.isArray(parsed.stores)) {
     console.error(`error: ${basename(path)} "stores" must be an array, e.g. ["jsonl", "beads"]`);
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
   return parsed as Partial<BroConfig>;
 }
@@ -420,7 +420,7 @@ export function checkedPackDir(spec: string): string {
   const dir = resolvePackDir(spec);
   if (dir === null) {
     console.error(`error: pack ${spec} not resolvable — install it or check the "pack" config key`);
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
   // The skills root itself must be a real directory — the tree walk
   // skips symlinked FILES but a symlinked root would silently resolve
@@ -428,7 +428,7 @@ export function checkedPackDir(spec: string): string {
   const skillsPath = join(dir, 'skills');
   const notAPack = (): never => {
     console.error(`error: ${spec} resolved to ${dir} but has no skills/ tree — not a bro pack`);
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   };
   try {
     if (lstatSync(skillsPath).isSymbolicLink() || !statSync(skillsPath).isDirectory()) {
@@ -477,11 +477,11 @@ function parseSetupArgs(argv: string[]): SetupArgs {
   const pVal = pIdx >= 0 ? argv[pIdx + 1] : undefined;
   if (pIdx >= 0 && (!pVal || pVal.startsWith('--'))) {
     console.error('error: --personality requires a value');
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   if (pVal && !(PERSONALITIES as readonly string[]).includes(pVal)) {
     console.error(`error: --personality must be one of: ${PERSONALITIES.join(', ')}`);
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   const kIdx = argv.indexOf('--pack');
   let pack: SetupArgs['pack'] = false;
@@ -513,11 +513,11 @@ function checkPrereqs(needBeads: boolean, allowFallback = false): void {
 
   if (!gh) {
     console.error('error: gh CLI is required — https://cli.github.com');
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
   if (!ghOk) {
     console.error('error: gh not authenticated — run `gh auth login` first');
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
   // Validate prerequisites before writing anything — a config pointing at a
   // store we can't run would strand the repo. A selected GitHub Issues
@@ -527,7 +527,7 @@ function checkPrereqs(needBeads: boolean, allowFallback = false): void {
       'error: bd not found — install beads (https://github.com/gastownhall/beads) ' +
         'or opt out with "stores": ["jsonl"] in bro.config.local.json'
     );
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
 }
 
@@ -865,7 +865,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
         'auth `gh` in a repo with Issues enabled for the zero-install fallback, ' +
         'or set "stores": ["jsonl"] with a working tasks connector in bro.config.local.json'
     );
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
 
   // In --check / --dry-run mode we verify without mutating: no beads

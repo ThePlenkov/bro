@@ -1,4 +1,4 @@
-import { commandFailure } from './command-failure.ts';
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro check` — sverka-backed check facade.
  *
@@ -649,7 +649,7 @@ function argError(a: string, kind: 'option' | 'argument'): never {
   console.error(
     `error: ${kind === 'option' ? 'unknown option' : 'unexpected argument'} ${JSON.stringify(a)} — see \`bro check --help\``
   );
-  commandFailure('command failed', 'usage', 2);
+  usageFailure();
 }
 
 /** A value flag's value is a separate token — but only when the next
@@ -695,12 +695,12 @@ function parseCheckArgs(argv: string[]): CheckArgs {
   const format = flag(argv, '--format') ?? (argv.includes('--json') ? 'json' : 'text');
   if (format !== 'text' && format !== 'json') {
     console.error(`error: --format must be text|json — got ${JSON.stringify(format)}`);
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   const executor = flag(argv, '--executor') ?? cfg.executor;
   if (executor !== undefined && !(CHECK_EXECUTORS as readonly string[]).includes(executor)) {
     console.error(`error: --executor must be host|docker — got ${JSON.stringify(executor)}`);
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   return {
     root,
@@ -727,7 +727,7 @@ export function runCheckCommand(argv: string[]): void {
     console.error(
       'error: sverka not found — install sverka in the repo (npm i -D sverka), put sverka on PATH, or set "check": {"bin": …} in bro.config.json'
     );
-    commandFailure('command failed', 'runtime', 1);
+    runtimeFailure();
   }
 
   const startedMs = Date.now();
@@ -742,7 +742,7 @@ export function runCheckCommand(argv: string[]): void {
         })
       );
     }
-    commandFailure(`command failed (exit code ${exitCode})`, 'runtime', exitCode);
+    exitFailure(exitCode);
   }
   if (format === 'json') {
     // passthrough — sverka's `data` verbatim under bro's envelope name;
@@ -773,6 +773,6 @@ export function runCheckCommand(argv: string[]): void {
   // process.exitCode, not exit(): a piped --json report can still have
   // buffered stdout writes pending — exiting would truncate it
   if (exitCode !== 0) {
-    commandFailure(`command failed (exit code ${exitCode})`, 'runtime', exitCode);
+    exitFailure(exitCode);
   }
 }

@@ -1,4 +1,4 @@
-import { commandFailure } from './command-failure.ts';
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro convoy run` — the command adapter over `convoyPolicy` in
  * `@broject/rig` (bro-u6fp5): argv parsing, deps wiring, verdict
@@ -58,7 +58,7 @@ const numFlag = (argv: string[], name: string, dflt: number): number => {
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 1) {
     console.error(`error: ${name} needs a value >= 1, got "${raw}"`);
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   return n;
 };
@@ -214,7 +214,7 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
   const ids = cfg.mols.length + (cfg.open ? 1 : 0);
   if (ids === 0) {
     console.error('error: run needs molecule ids or --open');
-    commandFailure('command failed', 'usage', 2);
+    usageFailure();
   }
   const main = mainWorktree();
   const dir = main.path;
@@ -282,6 +282,6 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
       `${results.length - failed}/${results.length} settled`
   );
   if (failed > 0) {
-    commandFailure(`command failed (exit code ${1})`, 'runtime', 1);
+    exitFailure(1);
   }
 }

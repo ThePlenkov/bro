@@ -209,16 +209,18 @@ test('a refused claim in an observe session lands in its inbox', async () => {
   const orig = console.log;
   console.log = (...a: unknown[]) => logs.push(a.join(' '));
   try {
-    await runClaimCommand(['worktree'], {
-      dir,
-      env,
-      claims: refusingClaims(row),
-      ledger: ledgerWithCaller('claude', 'sid-1'),
-      events,
-    });
+    await assert.rejects(
+      runClaimCommand(['worktree'], {
+        dir,
+        env,
+        claims: refusingClaims(row),
+        ledger: ledgerWithCaller('claude', 'sid-1'),
+        events,
+      }),
+      { code: 1, kind: 'runtime' }
+    );
   } finally {
     console.log = orig;
-    process.exitCode = undefined; // refusal verdict must not poison the suite
   }
   assert.ok(logs.some(l => /claim refused/.test(l)));
   const box = inboxPath(env, 'claude', 'sid-1');
@@ -244,16 +246,18 @@ test('a refused claim in a code-mode session writes no note', async () => {
   const orig = console.log;
   console.log = () => {};
   try {
-    await runClaimCommand(['worktree'], {
-      dir,
-      env,
-      claims: refusingClaims(row),
-      ledger: ledgerWithCaller('claude', 'sid-1'),
-      events,
-    });
+    await assert.rejects(
+      runClaimCommand(['worktree'], {
+        dir,
+        env,
+        claims: refusingClaims(row),
+        ledger: ledgerWithCaller('claude', 'sid-1'),
+        events,
+      }),
+      { code: 1, kind: 'runtime' }
+    );
   } finally {
     console.log = orig;
-    process.exitCode = undefined;
   }
   assert.equal(published.length, 0);
   const box = inboxPath(env, 'claude', 'sid-1');
