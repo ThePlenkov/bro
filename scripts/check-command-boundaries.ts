@@ -138,13 +138,12 @@ function processExitCodeFinding(context: ScanContext, node: ts.Node): Finding[] 
 }
 
 function bareCatchFinding(context: ScanContext, node: ts.Node): Finding[] {
-  if (
-    !ts.isCatchClause(node) ||
-    node.variableDeclaration ||
-    !context.file.includes('/packages/cli/src/')
-  ) {
-    return [];
-  }
+  const isTarget = [
+    (candidate: ts.Node) => ts.isCatchClause(candidate),
+    (candidate: ts.Node) => !ts.isCatchClause(candidate) || !candidate.variableDeclaration,
+    () => context.file.includes('/packages/cli/src/'),
+  ].every(predicate => predicate(node));
+  if (!isTarget) return [];
   const preceding = context.text.slice(Math.max(0, node.getFullStart() - 100), node.getFullStart());
   return preceding.includes('fail-open:')
     ? []
