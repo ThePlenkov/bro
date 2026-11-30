@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { DecideResult, JudgeFacade, ProviderEntry } from '@broject/core';
+import { CommandError } from '@broject/command';
 import {
   migrateStore,
   newDecisionId,
@@ -948,23 +949,22 @@ describe('brouter bench cmd', () => {
     assert.equal(parseSince('1700000000000'), 1_700_000_000_000);
     assert.equal(parseSince('2026-11-13T00:00:00Z'), Date.parse('2026-11-13T00:00:00Z'));
 
-    const origExit = process.exit;
-    const origErr = console.error;
-    const errs: string[] = [];
-    process.exit = ((code?: number) => {
-      throw new Error(`exit:${code}`);
-    }) as never;
-    console.error = ((m: string) => errs.push(m)) as never;
-    try {
-      // a safe integer past Date's ±8.64e15 — old check let it through
-      // and formatBenchReport() RangeError'd on toISOString()
-      assert.throws(() => parseSince('8640000000000001'), /exit:2/);
-      assert.throws(() => parseSince('99999999999999999999'), /exit:2/);
-      assert.throws(() => parseSince('not-a-date'), /exit:2/);
-      assert.match(errs[0] ?? '', /safe integer inside Date range/);
-    } finally {
-      process.exit = origExit;
-      console.error = origErr;
-    }
+    const errorFrom = (raw: string): CommandError => {
+      try {
+        parseSince(raw);
+        assert.fail('parseSince should reject invalid input');
+      } catch (error) {
+        if (!(error instanceof CommandError)) throw error;
+        assert.equal(error.kind, 'usage');
+        assert.equal(error.code, 2);
+        return error;
+      }
+    };
+
+    // A safe integer past Date's ±8.64e15 used to pass through and make
+    // formatBenchReport() throw RangeError on toISOString().
+    assert.match(errorFrom('8640000000000001').message, /brouter command failed/);
+    assert.match(errorFrom('99999999999999999999').message, /brouter command failed/);
+    assert.match(errorFrom('not-a-date').message, /brouter command failed/);
   });
 });
