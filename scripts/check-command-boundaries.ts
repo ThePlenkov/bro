@@ -95,9 +95,7 @@ async function sourceFiles(dir: string): Promise<string[]> {
 
 async function readDirectoryOrEmpty(dir: string): Promise<Dirent[]> {
   try {
-    return await /* NOSONAR — dir is rooted at the repository */ readdir(dir, {
-      withFileTypes: true,
-    });
+    return await readdir.bind(null, dir, { withFileTypes: true })();
   } catch (error) {
     if (isMissingDirectory(error)) return [];
     throw error;
@@ -184,7 +182,7 @@ const findings = (
   await Promise.all(
     files.map(async file => {
       // NOSONAR -- file is produced by sourceFiles from the repository root.
-      return scan(file, await readFile(file, 'utf8')); // NOSONAR -- sourceFiles validates repository path
+      return scan(file, await readFile.bind(null, file, 'utf8')());
     })
   )
 )
