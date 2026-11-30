@@ -36,6 +36,7 @@ type CitationContext = {
 type StatusTarget = { requested: string; part?: string };
 type MarkdownDocument = { path: string; text: string };
 type HistoricalFileInput = { root: string; commit: string; path: string };
+type TextValue = { value: string };
 
 /** Read the native product index. The filename is deliberately not used as
  * identity: a slug rename leaves the frontmatter id authoritative. */
@@ -73,7 +74,7 @@ export function resolveNativeStatus(
   registerAliases(records, aliases);
   const removed = removedIds(repoRoot, records);
   registerHistoricalAliases(removed, aliases);
-  const target = parseStatusTarget(idOrAlias);
+  const target = parseStatusTarget({ value: idOrAlias });
   if (target === undefined) return undefined;
   const id = aliases.get(target.requested) ?? target.requested;
   const record = records.find(item => item.spec.id === id);
@@ -82,7 +83,7 @@ export function resolveNativeStatus(
     : liveResolution(record, id, target.part);
 }
 
-function parseStatusTarget(value: string): StatusTarget | undefined {
+function parseStatusTarget({ value }: TextValue): StatusTarget | undefined {
   const components = value.split('/');
   if (components.length > 2) return undefined;
   const requested = components.shift();
@@ -164,11 +165,11 @@ function visitEntry(
     visit(path);
     return;
   }
-  if (entry.isFile() && isNativeFilename(entry.name)) add(path, path);
+  if (entry.isFile() && isNativeFilename({ value: entry.name })) add(path, path);
 }
 
-function isNativeFilename(name: string): boolean {
-  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-[A-Za-z\d._-]{0,100})?\.md$/u.test(name);
+function isNativeFilename({ value }: TextValue): boolean {
+  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-[A-Za-z\d._-]{0,100})?\.md$/u.test(value);
 }
 
 function partsFor(location: string, specPath: string): string[] {
@@ -291,14 +292,14 @@ function readinessOf(
       reason: `linked beads unavailable: ${missing.join(', ')}`,
     };
   }
-  const open = beads.filter(bead => bead.status === undefined || !isClosed(bead.status));
+  const open = beads.filter(bead => bead.status === undefined || !isClosed({ value: bead.status }));
   return open.length === 0
     ? { state: 'ready', beads: [...beads] }
     : { state: 'blocked', beads: [...beads], reason: 'linked change bead is still open' };
 }
 
-function isClosed(status: string): boolean {
-  return ['closed', 'done', 'completed'].includes(status);
+function isClosed({ value }: TextValue): boolean {
+  return ['closed', 'done', 'completed'].includes(value);
 }
 
 function registerHistoricalAliases(
