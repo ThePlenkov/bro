@@ -157,7 +157,14 @@ const files = (
   )
 ).flat();
 const findings = (
-  await Promise.all(files.map(async file => scan(file, await readFile(file, 'utf8'))))
+  await Promise.all(
+    files.map(async file =>
+      scan(
+        file,
+        await readFile(resolve(root, 'packages', relative(resolve(root, 'packages'), file)), 'utf8')
+      )
+    )
+  )
 )
   .flat()
   .filter(result => !allowed(relative(root, result.file).replaceAll('\\', '/')));
