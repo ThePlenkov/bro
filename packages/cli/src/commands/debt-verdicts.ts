@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /** `bro debt`'s ledger/label mutations — `set` (row verdicts), `mark`
  *  (PR debt:* labels), and applyVerdicts, which the debt plan runner
  *  (`bro run debt.toml`) shares. Split out of debt.ts — the module was
@@ -29,8 +30,7 @@ export function cmdMark(argv: string[]): void {
   const [prRaw, stateRaw, ...rest] = positional;
   const pr = Number(prRaw);
   if (!Number.isFinite(pr) || !stateRaw) {
-    console.error(`Usage: bro debt mark PR <${[...DEBT_STATES, 'none'].join('|')}> [OWNER REPO]`);
-    process.exit(2);
+    throw new CommandError(`Usage: bro debt mark PR <${[...DEBT_STATES, 'none'].join('|')}> [OWNER REPO]`, { kind: 'usage' });
   }
   const rev = reviewHost(undefined, loadBroConfig().connectors);
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
@@ -41,8 +41,7 @@ export function cmdMark(argv: string[]): void {
     return;
   }
   if (!(DEBT_STATES as readonly string[]).includes(stateRaw)) {
-    console.error(`error: unknown state ${stateRaw}`);
-    process.exit(2);
+    throw new CommandError(`error: unknown state ${stateRaw}`, { kind: 'usage' });
   }
   ensureDebtLabels(rev, repo);
   applyDebtLabel(rev, { repo, pr, state: stateRaw as DebtPrState });
@@ -69,17 +68,14 @@ function assertThreadsFile(root: string, f: string): void {
   try {
     st = statSync(f);
   } catch (err) {
-    console.error(`error: cannot read ${f} — ${err instanceof Error ? err.message : err}`);
-    process.exit(1);
+    throw new CommandError(`error: cannot read ${f} — ${err instanceof Error ? err.message : err}`, { kind: 'runtime' });
   }
   if (!st.isFile()) {
-    console.error(`error: ${f} is not a file`);
-    process.exit(2);
+    throw new CommandError(`error: ${f} is not a file`, { kind: 'usage' });
   }
   const rel = relative(realpathSync(root), realpathSync(f));
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    console.error(`error: ${f} resolves outside the repo root`);
-    process.exit(2);
+    throw new CommandError(`error: ${f} resolves outside the repo root`, { kind: 'usage' });
   }
 }
 
@@ -130,7 +126,7 @@ export function cmdSet(argv: string[]): void {
       `Usage: bro debt set <${DEBT_ROW_STATUSES.join('|')}> --thread-id ID… ` +
         '[--threads-file PATH] [--fix-pr N] [--notes T]'
     );
-    process.exit(2);
+    throw new CommandError('command failed', { kind: 'usage' });
   }
 
   applyVerdicts(
@@ -150,7 +146,6 @@ export function applyVerdicts(verdicts: DebtVerdict[]): void {
   writeSummary(buildSummary(readDebtRecords()));
   console.error(`debt set: ${applied} row(s) updated`);
   if (missing.length > 0) {
-    console.error(`warning: thread id(s) not in ledger: ${missing.join(', ')}`);
-    process.exitCode = 1;
+    throw new CommandError(`warning: thread id(s) not in ledger: ${missing.join(', ')}`, { kind: 'runtime' });
   }
 }

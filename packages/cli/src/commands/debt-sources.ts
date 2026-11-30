@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /** `bro debt`'s multi-source collectors and ledger bookkeeping — the
  *  opt-in feeds (sverka/stale-prs/…) landing in the same ledger, the
  *  PR-decorator dedupe overlays, the resolved-upstream sweep, and the
@@ -73,9 +74,7 @@ function collectSourceRecordsDebt(
     // An unexpected failure means an incomplete sweep — mark the run
     // failed so CI doesn't read a partial collect as clean. Rows stay
     // open either way: the resolve sweep never runs without a snapshot.
-    console.error(`debt: source ${source} failed — ${err instanceof Error ? err.message : err}`);
-    process.exitCode = 1;
-    return undefined;
+    throw new CommandError(`debt: source ${source} failed — ${err instanceof Error ? err.message : err}`, { kind: 'runtime' });
   }
 }
 
@@ -280,8 +279,7 @@ function maybeProjectDebtToBeads(): void {
       );
     } else {
       console.error(`debt sync FAILED: ${msg}`);
-      console.error('evidence is written; run `bro debt sync` to retry the projection');
-      process.exitCode = 1;
+      throw new CommandError('evidence is written; run `bro debt sync` to retry the projection', { kind: 'runtime' });
     }
   }
 }
@@ -309,7 +307,10 @@ export function cmdSync(argv: string[]): void {
       'debt sync: beads is not in stores — drop the opt-out or set ' +
         '"stores": ["jsonl", "beads"] in bro.config.json'
     );
-    process.exit(1);
+    throw new CommandError(
+      'debt sync requires both jsonl and beads stores — configure "stores": ["jsonl", "beads"] in bro.config.json',
+      { kind: 'config' }
+    );
   }
   const records = readDebtRecords();
   let res: ReturnType<typeof syncDebtToBeads>;
@@ -329,7 +330,7 @@ export function cmdSync(argv: string[]): void {
     } else {
       console.error(`debt sync FAILED: ${msg}`);
     }
-    process.exit(1);
+    throw new CommandError(`debt sync FAILED: ${msg}`, { kind: 'external', cause: err });
   }
   const verb = dryRun ? '[dry-run] ' : '';
   console.error(

@@ -92,7 +92,7 @@ async function cmdStatus(argv: string[]): Promise<void> {
   const stale = staleStatus(process.cwd(), t, state, cache);
 
   if (!gate.ok) {
-    process.exitCode = 1;
+    throw new CommandError('command failed', { kind: 'runtime' });
   }
   if (json) {
     console.log(JSON.stringify({ pr: state, exit_gate: gate, stale }, null, 2));
@@ -591,13 +591,12 @@ function cmdReply(argv: string[]): void {
     }
     console.error(`act reply: ${rows.length} repl(ies)`);
     if (skipped > 0) {
-      console.error(`warning: ${skipped} line(s) had no <thread_id><TAB><body> shape — skipped`);
-      process.exitCode = 1;
+      throw new CommandError(`warning: ${skipped} line(s) had no <thread_id><TAB><body> shape — skipped`, { kind: 'runtime' });
     }
     // a batch of ONLY malformed rows replied nothing at all — exiting 0
     // would report success for a no-op (macroscope on #1203)
     if (rows.length === 0 && blankId > 0) {
-      process.exitCode = 1;
+      throw new CommandError('command failed', { kind: 'runtime' });
     }
     dropActState();
     return;
@@ -747,8 +746,7 @@ export function applyActPlan(plan: ActPlan): void {
     dropActState();
   }
   if (failed.length > 0) {
-    console.error(`act plan: ${failed.length} verdict(s) failed: ${failed.join(', ')}`);
-    process.exitCode = 1;
+    throw new CommandError(`act plan: ${failed.length} verdict(s) failed: ${failed.join(', ')}`, { kind: 'runtime' });
   }
 }
 
