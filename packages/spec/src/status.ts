@@ -38,9 +38,8 @@ export function nativeStatuses(root: string, options: NativeStatusOptions = {}):
     repoRoot
   );
   const all = [...records, ...removed];
-  return all
-    .map(record => makeStatus(record, options, citations))
-    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  const statuses = all.map(record => makeStatus(record, options, citations));
+  return statuses.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 }
 
 export function resolveNativeStatus(
@@ -119,7 +118,7 @@ function scan(root: string, config: NativeSpecConfig): NativeRecord[] {
 }
 
 function isNativeFilename(name: string): boolean {
-  return /^[A-Z][A-Z0-9]{0,99}-[1-9][0-9]{0,18}(?:-.+)?\.md$/u.test(name);
+  return /^[A-Z][A-Z\d]{0,99}-[1-9]\d{0,18}(?:-.+)?\.md$/u.test(name);
 }
 
 function partsFor(location: string, specPath: string): string[] {
@@ -127,7 +126,7 @@ function partsFor(location: string, specPath: string): string[] {
   return ioReadDir(location)
     .filter(entry => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'spec.md')
     .map(entry => entry.name.replace(/\.spec\.md$|\.md$/u, ''))
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
 }
 
 function citationIndex(
@@ -139,7 +138,9 @@ function citationIndex(
 ): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const known = new Map(ids.map(id => [id, id]));
-  aliases.forEach((id, alias) => known.set(alias, id));
+  for (const [alias, id] of aliases) {
+    known.set(alias, id);
+  }
   visitMarkdown(root, (path, text) =>
     addCitations(out, known, root, path, text, records, specRoot)
   );
@@ -167,9 +168,11 @@ function addCitations(
 ): void {
   const ref = relative(root, path);
   for (const match of text.matchAll(
-    /\b([A-Za-z][A-Za-z0-9-]{0,99}(?:-[1-9][0-9]{0,18})?|[A-Za-z][A-Za-z0-9-]{0,99})(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,99}))?\b/gu
+    /\b([A-Za-z][A-Za-z\d-]{0,99}(?:-[1-9]\d{0,18})?)(?:\/([A-Za-z\d][A-Za-z\d._-]{0,99}))?\b/gu
   )) {
-    const id = known.get(match[1]!);
+    const candidate = match[1];
+    if (candidate === undefined) continue;
+    const id = known.get(candidate);
     if (id === undefined || isSelfCitation(path, id, records, specRoot)) continue;
     const refs = out.get(id) ?? [];
     if (!refs.includes(ref)) refs.push(ref);
@@ -226,7 +229,7 @@ function makeStatus(
     },
     readiness,
     reachability: cited.length
-      ? { state: 'cited', citations: cited.sort() }
+      ? { state: 'cited', citations: cited.slice().sort((a, b) => a.localeCompare(b)) }
       : { state: 'none', citations: [] },
     resolution,
     capabilities: {
@@ -289,7 +292,14 @@ function removedIds(root: string, current: readonly NativeRecord[]): NativeRecor
     if (!(error instanceof Error)) throw error;
     return [];
   }
-  const currentIds = new Set(current.map(record => record.spec.id));
+  return historicalRecords(root, text, new Set(current.map(record => record.spec.id)));
+}
+
+function historicalRecords(
+  root: string,
+  text: string,
+  currentIds: ReadonlySet<string>
+): NativeRecord[] {
   const records = new Map<string, NativeRecord>();
   let commit = '';
   for (const line of text.split(/\r?\n/u)) {
@@ -298,16 +308,23 @@ function removedIds(root: string, current: readonly NativeRecord[]): NativeRecor
       continue;
     }
     if (commit === '' || !line.endsWith('.md')) continue;
-    const content = historicalFile(root, commit, line);
-    if (content === undefined) continue;
-    try {
-      const spec = parseNativeSpec(content);
-      if (!currentIds.has(spec.id)) records.set(spec.id, { spec, path: '', parts: [] });
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
+    const record = historicalRecord(root, commit, line);
+    if (record !== undefined && !currentIds.has(record.spec.id)) {
+      records.set(record.spec.id, record);
     }
   }
   return [...records.values()];
+}
+
+function historicalRecord(root: string, commit: string, path: string): NativeRecord | undefined {
+  const content = historicalFile(root, commit, path);
+  if (content === undefined) return undefined;
+  try {
+    return { spec: parseNativeSpec(content), path: '', parts: [] };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return undefined;
+  }
 }
 
 function historicalFile(root: string, commit: string, path: string): string | undefined {

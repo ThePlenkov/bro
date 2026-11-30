@@ -615,12 +615,12 @@ function cmdSpecList(dir: string, rest: string[]): void {
     console.log(JSON.stringify(rows));
     return;
   }
-  rows.forEach(row =>
+  for (const row of rows) {
     console.log(
       `${row.id}\t${row.lifecycle}\t${row.conformance.assessment}\t` +
         `${row.readiness.state}\t${row.reachability.state}\t${row.reachability.citations.join(',') || '-'}`
-    )
-  );
+    );
+  }
 }
 
 function enumFlag<T extends string>(
@@ -983,48 +983,56 @@ export function runSpecCommand(argv: string[]): void {
   }
   assertSpecFlags(key, known, rest);
   const positional = positionals(rest, VALUE_FLAGS);
-  if (sub === 'new') {
-    cmdNew(dir, positional[0], flag(rest, '--parent'));
-    return;
-  }
-  if (sub === 'status') {
-    const ids = positionals(rest, VALUE_FLAGS);
-    if (ids.length > 1) usage();
-    cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-    return;
-  }
-  if (sub === 'show') {
-    const ids = positionals(rest, VALUE_FLAGS);
-    if (ids.length !== 1) usage();
-    cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-    return;
-  }
-  if (sub === 'list') {
-    cmdSpecList(dir, rest);
-    return;
-  }
-  if (sub === 'check' || sub === undefined) {
-    if (mode === 'off') {
-      console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
+  dispatchSpecCommand(sub, dir, rest, positional, mode);
+}
+
+function dispatchSpecCommand(
+  sub: string | undefined,
+  dir: string,
+  rest: string[],
+  positional: string[],
+  mode: string
+): void {
+  switch (sub) {
+    case 'new':
+      cmdNew(dir, positional[0], flag(rest, '--parent'));
+      return;
+    case 'status': {
+      const ids = positionals(rest, VALUE_FLAGS);
+      if (ids.length > 1) usage();
+      cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+      return;
     }
-    cmdCheck(dir, positional, rest.includes('--all'));
-    return;
+    case 'show': {
+      const ids = positionals(rest, VALUE_FLAGS);
+      if (ids.length !== 1) usage();
+      cmdSpecStatus(dir, ids[0], rest.includes('--json'));
+      return;
+    }
+    case 'list':
+      cmdSpecList(dir, rest);
+      return;
+    case 'check':
+    case undefined:
+      if (mode === 'off') {
+        console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
+      }
+      cmdCheck(dir, positional, rest.includes('--all'));
+      return;
+    case 'drift':
+      cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
+        all: rest.includes('--all'),
+        json: rest.includes('--json'),
+        ref: flag(rest, '--ref'),
+      });
+      return;
+    case 'tree':
+      cmdTree(dir);
+      return;
+    case 'init':
+      cmdInit(dir, flag(rest, '--tool'));
+      return;
+    default:
+      usage();
   }
-  if (sub === 'drift') {
-    cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
-      all: rest.includes('--all'),
-      json: rest.includes('--json'),
-      ref: flag(rest, '--ref'),
-    });
-    return;
-  }
-  if (sub === 'tree') {
-    cmdTree(dir);
-    return;
-  }
-  if (sub === 'init') {
-    cmdInit(dir, flag(rest, '--tool'));
-    return;
-  }
-  usage();
 }
