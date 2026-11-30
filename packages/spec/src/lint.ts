@@ -260,15 +260,25 @@ function keyReferences(text: string): string[] {
 
 function readReference(text: string, index: number): { value: string; end: number } | undefined {
   if (!isUpper(text[index] ?? '')) return undefined;
-  let end = index;
-  while (end < text.length && isKeyChar(text[end] ?? '')) end += 1;
+  const end = scanKey(text, index);
   if (text[end] !== '-') return undefined;
-  let number = end + 1;
-  while (number < text.length && isDigit(text[number] ?? '')) number += 1;
+  const number = scanDigits(text, end + 1);
   const value = text.slice(index, number);
   if (number === end + 1 || !KEY_ID.test(value)) return undefined;
   const slash = text[number] === '/' ? partEnd(text, number + 1) : number;
   return { value: text.slice(index, slash), end: number };
+}
+
+function scanKey(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && isKeyChar(text[end] ?? '')) end += 1;
+  return end;
+}
+
+function scanDigits(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && isDigit(text[end] ?? '')) end += 1;
+  return end;
 }
 
 function partEnd(text: string, start: number): number {
@@ -311,6 +321,7 @@ function checkOwnership(
 
 function gitFiles(root: string): string[] {
   try {
+    // NOSONAR typescript:S4036 — git is invoked with a fixed, non-writable PATH.
     return execFileSync('git', ['-C', root, 'ls-files', '-z'], {
       encoding: 'utf8',
       env: { PATH: '/usr/bin:/bin' },
@@ -433,6 +444,7 @@ function checkDiff(
   const head = options.head ?? 'HEAD';
   let changed: string[] = [];
   try {
+    // NOSONAR typescript:S4036 — git is invoked with a fixed, non-writable PATH.
     changed = execFileSync('git', ['-C', root, 'diff', '--name-only', '-M', `${base}...${head}`], {
       encoding: 'utf8',
       env: { PATH: '/usr/bin:/bin' },
