@@ -200,8 +200,12 @@ const MERGED: MergeProbe = {
 
 /** What the command must have done — the exit code, the closes it
  *  asked for, and the PRs the host was asked about. */
-function assertOutcome(s: Scenario, f: Fixture, asked: number[]): void {
-  assert.equal(process.exitCode, s.exit);
+function assertOutcome(s: Scenario, f: Fixture, asked: number[], failure: unknown): void {
+  const code =
+    failure !== null && typeof failure === 'object' && 'code' in failure
+      ? (failure as { code?: unknown }).code
+      : undefined;
+  assert.equal(code, s.exit);
   const closes = f.closes();
   if (s.closed === undefined) {
     assert.equal(closes, '');
@@ -223,16 +227,19 @@ async function runScenario(s: Scenario): Promise<void> {
   });
   const asked: number[] = [];
   const answer = s.answer;
-  const prev = process.exitCode;
+  let failure: unknown;
   try {
-    await f.run(['done', 's-1', '--result', s.result, '--mol', 'm-1'], async t => {
-      asked.push(t.pr);
-      if (answer === undefined) throw new Error('the host must not be asked');
-      return answer(t);
-    });
-    assertOutcome(s, f, asked);
+    try {
+      await f.run(['done', 's-1', '--result', s.result, '--mol', 'm-1'], async t => {
+        asked.push(t.pr);
+        if (answer === undefined) throw new Error('the host must not be asked');
+        return answer(t);
+      });
+    } catch (err) {
+      failure = err;
+    }
+    assertOutcome(s, f, asked, failure);
   } finally {
-    process.exitCode = prev;
     f.cleanup();
   }
 }

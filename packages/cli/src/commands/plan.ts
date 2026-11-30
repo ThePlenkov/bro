@@ -1,3 +1,4 @@
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro plan` — the plan contract surface: which kinds exist and at what
  * schema version, plus `validate` so an author can check a file before
@@ -137,7 +138,7 @@ export function runPlanCommand(argv: string[], plugins: readonly BroPlugin[]): v
       console.error(
         'error: bro plan validate takes exactly one file — `bro plan validate <plan.toml>`'
       );
-      process.exit(2);
+      usageFailure();
     }
     const file = positional[0] as string;
     const { plugin } = resolvePlanDoc(file, plugins);
@@ -147,7 +148,7 @@ export function runPlanCommand(argv: string[], plugins: readonly BroPlugin[]): v
   if (sub === 'describe') {
     if (positional.length !== 1) {
       console.error('error: bro plan describe takes exactly one kind — `bro plan describe <kind>`');
-      process.exit(2);
+      usageFailure();
     }
     // `kind` leaves argv into a filesystem path inside describeKind —
     // validate it against the declared plan-kind set BEFORE the join;
