@@ -4543,6 +4543,38 @@ const connectorsSection = (raw) => {
 	return out;
 };
 connectorsSection.jsonSchema = js.map(js.str);
+const hooksSection = (raw) => {
+	const obj = isPlainObject(raw) ? raw : {};
+	return { connectors: Array.isArray(obj.connectors) ? obj.connectors.flatMap((item) => {
+		if (!isPlainObject(item) || typeof item.event !== "string" || typeof item.command !== "string") return [];
+		const event = item.event.trim();
+		const command = item.command.trim();
+		if (event === "" || command === "") return [];
+		return [{
+			event,
+			command,
+			timeoutMs: typeof item.timeoutMs === "number" && Number.isFinite(item.timeoutMs) && item.timeoutMs > 0 ? item.timeoutMs : 1e4,
+			failOpen: item.failOpen !== false
+		}];
+	}) : [] };
+};
+hooksSection.jsonSchema = js.obj({ connectors: {
+	type: "array",
+	items: js.obj({
+		event: js.str,
+		command: js.str,
+		timeoutMs: {
+			type: "number",
+			exclusiveMinimum: 0
+		},
+		failOpen: js.bool
+	}, { required: [
+		"event",
+		"command",
+		"timeoutMs",
+		"failOpen"
+	] })
+} });
 /** Default global-beads store — XDG data dir, not a repo path. */
 const DEFAULT_GLOBAL_BEADS_DIR = join(homedir(), ".local", "share", "bro", "beads");
 /** bro.config.json `beads` section — `beads.global` is the global store
@@ -5282,6 +5314,7 @@ const CORE_SECTIONS = {
 	sweep: sweepSection,
 	act: actSection,
 	connectors: connectorsSection,
+	hooks: hooksSection,
 	providers: providersSection,
 	brouter: brouterSection,
 	sdd: sddSection,
@@ -5338,6 +5371,7 @@ const DEFAULT_CONFIG = {
 		mergeQueue: {}
 	},
 	connectors: {},
+	hooks: { connectors: [] },
 	providers: {},
 	brouter: { models: {} },
 	sdd: {

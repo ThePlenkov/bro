@@ -2525,10 +2525,14 @@ async function armingLinesForOutcome(
     // worker-env pins, so like every stamp it is a hint the resolver
     // verifies against the registry, not proof
     if (classifyExecCommand(cmd) === 'pr-create') {
-      void lazyTraceResolve().then(m => m.maybeSpawnTraceStamp(process.cwd())).catch(() => {});
+      void lazyTraceResolve()
+        .then(m => m.maybeSpawnTraceStamp(process.cwd()))
+        .catch(() => {});
       // the PR IS a chain member — the chain registers itself with the
       // host, so nobody adds the PRs to the stack by hand (bro-awbgd)
-      void lazyStackPublish().then(m => m.maybeSpawnStackPublish(process.cwd())).catch(() => {});
+      void lazyStackPublish()
+        .then(m => m.maybeSpawnStackPublish(process.cwd()))
+        .catch(() => {});
     }
   }
   if (outcome === true) {
@@ -2563,7 +2567,11 @@ async function emitPostToolObserve(
 /** The waste-guard's post-tool marker commit, boxed so the payload
  *  field reads (`??`/ternary decision points) live here instead of
  *  growing emitPostTool's branch count. */
-async function wasteRecordFor(input: HookInput, sessionId: string, outcome: unknown): Promise<void> {
+async function wasteRecordFor(
+  input: HookInput,
+  sessionId: string,
+  outcome: unknown
+): Promise<void> {
   const { wasteGuardRecord } = await lazyWasteGuard();
   wasteGuardRecord(process.cwd(), sessionId, {
     tool: typeof input.tool_name === 'string' ? input.tool_name : '',
@@ -2583,7 +2591,9 @@ async function emitPostTool(input: HookInput): Promise<void> {
   // OTLP auto-flush — opt-in only, throttled, detached; a dead
   // collector can lose spans, never stall the hook (spec:
   // specs/telemetry/bro-huy5o.11.md)
-  void lazyTrace().then(m => m.maybeSpawnTraceFlush(process.cwd())).catch(() => {});
+  void lazyTrace()
+    .then(m => m.maybeSpawnTraceFlush(process.cwd()))
+    .catch(() => {});
   const outcome = input.tool_response?.success;
   const cmd = typeof input.tool_input?.command === 'string' ? input.tool_input.command : '';
   // waste-guard markers commit at post-tool, not pre-tool — a call
@@ -2660,7 +2670,9 @@ async function emitStopGate(input: HookInput): Promise<void> {
   const eventName = typeof input.hook_event_name === 'string' ? input.hook_event_name : 'Stop';
   // session tail — the last post-tool lines only ship if a flush fires
   // here; a stop's spawn is the same detached, throttled respawn
-  void lazyTrace().then(m => m.maybeSpawnTraceFlush(process.cwd())).catch(() => {});
+  void lazyTrace()
+    .then(m => m.maybeSpawnTraceFlush(process.cwd()))
+    .catch(() => {});
   // observe is fully passive (specs/bro-izpyk.2.md): no goal reminder,
   // no stop gates, no guard sweep — the trace flush above still runs.
   if (hookMode === 'observe') {
@@ -3047,14 +3059,23 @@ function enterHookProject(root: string): boolean {
   }
 }
 
-async function dispatchHook(event: string, raw: unknown, input: HookInput): Promise<void> {
+async function dispatchHook(
+  event: string,
+  raw: unknown,
+  input: HookInput,
+  root: string
+): Promise<void> {
   const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
+  const afterBuiltins = async (): Promise<void> => {
+    await runExternalHookConnectors(event, raw, root);
+  };
   switch (event) {
     case 'session-start': {
       const settled = await emitSessionContext('SessionStart', sessionId, 'session-start');
       if (cursorClient && settled) {
         markSkillHinted(sessionId, CURSOR_HYDRATED_SKILL);
       }
+      await afterBuiltins();
       return;
     }
     case 'post-compaction':
@@ -3063,6 +3084,7 @@ async function dispatchHook(event: string, raw: unknown, input: HookInput): Prom
         sessionId,
         'post-compaction'
       );
+      await afterBuiltins();
       return;
     case 'pre-compact':
       // Claude Code requires hookEventName to match the firing event.
@@ -3072,31 +3094,131 @@ async function dispatchHook(event: string, raw: unknown, input: HookInput): Prom
         clearCursorHydrated(sessionId);
       }
       await emitSessionContext('PreCompact', sessionId, 'pre-compact');
+      await afterBuiltins();
       return;
     case 'prompt-submit':
       await emitPromptContext(input);
+      await afterBuiltins();
       return;
     case 'pre-tool':
       await emitPreTool(input);
+      await afterBuiltins();
       return;
     case 'post-tool':
       await emitPostTool(input);
+      await afterBuiltins();
       return;
     case 'stop':
       if (cursorClient && cursorStopIgnored(raw)) {
         return;
       }
       await emitStopGate(input);
+      await afterBuiltins();
       return;
     case 'permission':
       if (!emitPermission(input) && cursorClient) {
         emit({ permission: 'ask' });
         permissionAnswerEmitted = true;
       }
+      await afterBuiltins();
       return;
     default:
       // forward-compat: hooks.json may name events this bro doesn't know
+      await afterBuiltins();
       return;
+  }
+}
+
+type ExternalRun = { stdout: string; code: number | null; timedOut: boolean };
+
+function runExternalCommand(
+  command: string,
+  input: string,
+  timeoutMs: number,
+  cwd: string
+): Promise<ExternalRun> {
+  const shell =
+    process.platform === 'win32'
+      ? (process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe')
+      : '/bin/sh';
+  return new Promise(resolve => {
+    const child = spawn(
+      shell,
+      process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command],
+      {
+        cwd,
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'ignore'],
+      }
+    );
+    const chunks: Buffer[] = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) {
+        try {
+          process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL');
+        } catch {
+          child.kill('SIGKILL');
+        }
+      }
+    }, timeoutMs);
+    child.stdout.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code: null, timedOut });
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code, timedOut });
+    });
+    child.stdin.end(input);
+  });
+}
+
+/** Run user connectors serially: declaration order is the output order and
+ * each connector has an independent budget/failure policy. */
+export async function runExternalHookConnectors(
+  event: string,
+  payload: unknown,
+  root: string
+): Promise<void> {
+  const configured = loadConfig(root).hooks.connectors.filter(
+    connector => connector.event === event
+  );
+  for (const connector of configured) {
+    const t0 = Date.now();
+    const result = await runExternalCommand(
+      connector.command,
+      `${JSON.stringify(payload)}\n`,
+      connector.timeoutMs,
+      root
+    );
+    const failed = result.timedOut || result.code !== 0;
+    probeReporter(
+      event,
+      connector.command
+    )([
+      {
+        connector: connector.command,
+        ms: Date.now() - t0,
+        ...(result.timedOut ? { timedOut: true as const } : {}),
+        ...(failed && !result.timedOut ? { failed: true as const } : {}),
+      },
+    ]);
+    if (failed) {
+      if (connector.failOpen) continue;
+      throw new Error(
+        `${result.timedOut ? 'timed out' : 'failed'} hook connector: ${connector.command}`
+      );
+    }
+    for (const line of result.stdout.split(/\r?\n/).filter(Boolean)) {
+      try {
+        emit(JSON.parse(line) as unknown);
+      } catch {
+        emit({ hookSpecificOutput: { additionalContext: line } });
+      }
+    }
   }
 }
 
@@ -3392,7 +3514,7 @@ async function dispatchWithSpan(
   spanState: { evSpan: any; evSpanEnded: boolean; evSpanError: any }
 ): Promise<boolean> {
   try {
-    await dispatchHook(event, raw, input);
+    await dispatchHook(event, raw, input, root);
     try {
       spanState.evSpan?.end();
     } catch {
@@ -3525,14 +3647,18 @@ async function dispatchHookEvent(context: HookEventContext): Promise<void> {
   }
   const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
   flushPerf(sessionId, event, t0);
-  emitHook({ name: event, payload: input, meta: {
-    sessionId,
-    client: cursorClient ? 'cursor' : codexClient ? 'codex' : 'default',
-    durationMs: Date.now() - t0,
-    ok,
-    error: ok ? undefined : 'dispatch threw',
-    dir: root,
-  } });
+  emitHook({
+    name: event,
+    payload: input,
+    meta: {
+      sessionId,
+      client: cursorClient ? 'cursor' : codexClient ? 'codex' : 'default',
+      durationMs: Date.now() - t0,
+      ok,
+      error: ok ? undefined : 'dispatch threw',
+      dir: root,
+    },
+  });
   // A probe that raced past its budget leaves its bd/gh child running —
   // unref the stragglers so the hook exits with the answer it sent,
   // not when the last subprocess closes.
