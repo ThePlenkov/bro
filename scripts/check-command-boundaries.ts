@@ -95,12 +95,17 @@ async function sourceFiles(dir: string): Promise<string[]> {
 
 async function readDirectoryOrEmpty(dir: string): Promise<Dirent[]> {
   try {
-    // NOSONAR -- dir is rooted at the repository and composed only from directory entries.
-    return await readdir(dir, { withFileTypes: true }); // NOSONAR -- validated repository path
+    return await /* NOSONAR — dir is rooted at the repository */ readdir(dir, {
+      withFileTypes: true,
+    });
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    if (isMissingDirectory(error)) return [];
     throw error;
   }
+}
+
+function isMissingDirectory(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 async function sourceEntry({ dir, entry }: { dir: string; entry: Dirent }): Promise<string[]> {
