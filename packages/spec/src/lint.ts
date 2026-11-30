@@ -34,7 +34,7 @@ type LoadedSpec = { path: string; spec: NativeSpec; body: string; parts: string[
 export function lintNativeSpecs(root: string, options: SpecLintOptions = {}): SpecLintResult {
   const findings: SpecLintFinding[] = [];
   const configuredRoot = resolve(root, options.root ?? 'specs');
-  if (!isInside(root, configuredRoot)) {
+  if (!isInside({ root, child: configuredRoot })) {
     findings.push({
       code: 'invalid-spec-root',
       message: 'sdd.dir must remain inside the repository',
@@ -42,11 +42,11 @@ export function lintNativeSpecs(root: string, options: SpecLintOptions = {}): Sp
     return { findings, specs: [] };
   }
   const specs = readSpecs(root, options, findings);
-  checkUniqueIds(specs, findings);
-  checkReferences(specs, findings);
-  checkOwnership(root, specs, options, findings);
+  checkUniqueIds({ specs, findings });
+  checkReferences({ specs, findings });
+  checkOwnership({ root, specs, options, findings });
   if (options.base !== undefined || options.head !== undefined) {
-    checkDiff(root, specs, options, findings);
+    checkDiff({ root, specs, options, findings });
   }
   return { findings, specs: specs.map(({ path, spec }) => ({ path, spec })) };
 }
@@ -58,16 +58,16 @@ function readSpecs(
 ): LoadedSpec[] {
   const dir = resolve(root, options.root ?? 'specs');
   const paths: string[] = [];
-  collectMarkdown(dir, dir, paths);
+  collectMarkdown(dir, paths);
   const result: LoadedSpec[] = [];
   for (const path of paths) {
     const relativePath = relative(root, path).split(sep).join('/');
     try {
       const body = ioRead(path);
       const document = parseFrontmatter(body);
-      if (!isNativeCandidate(path, document.data)) continue;
+      if (!isNativeCandidate({ path, data: document.data })) continue;
       const spec = parseNativeSpec(body, options);
-      result.push({ path: relativePath, spec, body: document.body, parts: partsFor(path) });
+      result.push({ path: relativePath, spec, body: document.body, parts: partsFor({ path }) });
     } catch (error: unknown) {
       findings.push({
         code: 'invalid-spec',
@@ -79,13 +79,19 @@ function readSpecs(
   return result;
 }
 
-function isInside(root: string, child: string): boolean {
+function isInside({ root, child }: { root: string; child: string }): boolean {
   const rootReal = ioRealPath(resolve(root));
   const childReal = ioExists(child) ? ioRealPath(child) : resolve(child);
   return childReal === rootReal || childReal.startsWith(`${rootReal}${sep}`);
 }
 
-function isNativeCandidate(path: string, data: Record<string, unknown>): boolean {
+function isNativeCandidate({
+  path,
+  data,
+}: {
+  path: string;
+  data: Record<string, unknown>;
+}): boolean {
   const template = data.template;
   if (typeof template === 'string' && template.startsWith('brotocol/spec@')) return true;
   if (path.endsWith(`${sep}spec.md`)) return true;
@@ -98,7 +104,7 @@ function isNativeCandidate(path: string, data: Record<string, unknown>): boolean
   return KEY_ID.test(id);
 }
 
-function partsFor(path: string): string[] {
+function partsFor({ path }: { path: string }): string[] {
   const directory = dirname(path);
   if (path.endsWith(`${sep}spec.md`)) {
     return ioReadDir(directory)
@@ -108,32 +114,36 @@ function partsFor(path: string): string[] {
   return [];
 }
 
-function collectMarkdown(dir: string, root: string, paths: string[]): void {
+function collectMarkdown(dir: string, paths: string[]): void {
   if (!ioExists(dir)) return;
   for (const entry of ioReadDir(dir)) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) collectMarkdown(path, root, paths);
+    if (entry.isDirectory()) collectMarkdown(path, paths);
     else if (entry.isFile() && entry.name.endsWith('.md')) paths.push(path);
   }
 }
 
-function checkUniqueIds(specs: readonly LoadedSpec[], findings: SpecLintFinding[]): void {
+type LintChecks = { specs: readonly LoadedSpec[]; findings: SpecLintFinding[] };
+
+function checkUniqueIds({ specs, findings }: LintChecks): void {
   const seen = new Map<string, string>();
   specs.forEach(item => {
-    registerKey(item.spec.id, item, seen, findings, 'duplicate-id');
+    registerKey({ key: item.spec.id, item, seen, findings, code: 'duplicate-id' });
     item.spec.aliases.forEach(alias => {
-      registerKey(alias, item, seen, findings, 'alias-collision');
+      registerKey({ key: alias, item, seen, findings, code: 'alias-collision' });
     });
   });
 }
 
-function registerKey(
-  key: string,
-  item: LoadedSpec,
-  seen: Map<string, string>,
-  findings: SpecLintFinding[],
-  code: string
-): void {
+type KeyRegistration = {
+  key: string;
+  item: LoadedSpec;
+  seen: Map<string, string>;
+  findings: SpecLintFinding[];
+  code: 'duplicate-id' | 'alias-collision';
+};
+
+function registerKey({ key, item, seen, findings, code }: KeyRegistration): void {
   const previous = seen.get(key);
   if (previous !== undefined && previous !== item.spec.id) {
     findings.push({
@@ -150,20 +160,21 @@ function registerKey(
   seen.set(key, item.spec.id);
 }
 
-function checkReferences(specs: readonly LoadedSpec[], findings: SpecLintFinding[]): void {
-  const live = referenceKeys(specs, false);
-  const removed = referenceKeys(specs, true);
-  findings.push(...specs.flatMap(item => referenceFindings(item, live, removed, specs)));
-  checkCycles(specs, 'parent', findings);
-  checkCycles(specs, 'superseded-by', findings);
+function checkReferences({ specs, findings }: LintChecks): void {
+  const live = referenceKeys({ specs, removed: false });
+  const removed = referenceKeys({ specs, removed: true });
+  findings.push(...specs.flatMap(item => referenceFindings({ item, live, removed, specs })));
+  for (const field of REFERENCE_CYCLE_FIELDS) checkCycles({ specs, field, findings });
 }
 
-function referenceFindings(
-  item: LoadedSpec,
-  live: ReadonlySet<string>,
-  removed: ReadonlySet<string>,
-  specs: readonly LoadedSpec[]
-): SpecLintFinding[] {
+type ReferenceFindings = {
+  item: LoadedSpec;
+  live: ReadonlySet<string>;
+  removed: ReadonlySet<string>;
+  specs: readonly LoadedSpec[];
+};
+
+function referenceFindings({ item, live, removed, specs }: ReferenceFindings): SpecLintFinding[] {
   return [
     ...(['parent', 'superseded-by'] as const).flatMap(field => {
       const value = item.spec[field];
@@ -180,20 +191,20 @@ function referenceFindings(
         },
       ];
     }),
-    ...bodyReferenceFindings(item, live, removed, specs),
+    ...bodyReferenceFindings({ item, live, removed, specs }),
   ];
 }
 
-function bodyReferenceFindings(
-  item: LoadedSpec,
-  live: ReadonlySet<string>,
-  removed: ReadonlySet<string>,
-  specs: readonly LoadedSpec[]
-): SpecLintFinding[] {
+function bodyReferenceFindings({
+  item,
+  live,
+  removed,
+  specs,
+}: ReferenceFindings): SpecLintFinding[] {
   return keyReferences(item.body).flatMap(reference => {
     const target = reference.split('/', 1)[0] ?? reference;
     if (target === item.spec.id) return [];
-    const valid = live.has(target) && validPart(target, reference, specs);
+    const valid = live.has(target) && validPart({ target, reference, specs });
     if (valid) return [];
     return [
       {
@@ -205,7 +216,13 @@ function bodyReferenceFindings(
   });
 }
 
-function referenceKeys(specs: readonly LoadedSpec[], removed: boolean): Set<string> {
+function referenceKeys({
+  specs,
+  removed,
+}: {
+  specs: readonly LoadedSpec[];
+  removed: boolean;
+}): Set<string> {
   return new Set(
     specs
       .filter(item => (item.spec.status === 'removed') === removed)
@@ -213,18 +230,28 @@ function referenceKeys(specs: readonly LoadedSpec[], removed: boolean): Set<stri
   );
 }
 
-function validPart(target: string, reference: string, specs: readonly LoadedSpec[]): boolean {
+function validPart({
+  target,
+  reference,
+  specs,
+}: {
+  target: string;
+  reference: string;
+  specs: readonly LoadedSpec[];
+}): boolean {
   const part = reference.slice(target.length + 1);
   if (!reference.includes('/') || part.length === 0) return true;
   const owner = specs.find(item => item.spec.id === target || item.spec.aliases.includes(target));
   return owner?.parts.includes(part) ?? false;
 }
 
-function checkCycles(
-  specs: readonly LoadedSpec[],
-  field: 'parent' | 'superseded-by',
-  findings: SpecLintFinding[]
-): void {
+const REFERENCE_CYCLE_FIELDS = ['parent', 'superseded-by'] as const;
+
+function checkCycles({
+  specs,
+  field,
+  findings,
+}: LintChecks & { field: (typeof REFERENCE_CYCLE_FIELDS)[number] }): void {
   const links = new Map(specs.map(item => [item.spec.id, item.spec[field]]));
   for (const item of specs) {
     const visited = new Set<string>();
@@ -249,7 +276,7 @@ function keyReferences(text: string): string[] {
   const found: string[] = [];
   let index = 0;
   while (index < text.length) {
-    const reference = readReference(text, index);
+    const reference = readReference({ text, index });
     if (reference !== undefined) {
       found.push(reference.value);
       index = reference.end + 1;
@@ -260,31 +287,37 @@ function keyReferences(text: string): string[] {
   return found;
 }
 
-function readReference(text: string, index: number): { value: string; end: number } | undefined {
+function readReference({
+  text,
+  index,
+}: {
+  text: string;
+  index: number;
+}): { value: string; end: number } | undefined {
   if (!isUpper(text[index] ?? '')) return undefined;
-  const end = scanKey(text, index);
+  const end = scanKey({ text, index });
   if (text[end] !== '-') return undefined;
-  const number = scanDigits(text, end + 1);
+  const number = scanDigits({ text, index: end + 1 });
   const value = text.slice(index, number);
   if (number === end + 1 || !KEY_ID.test(value)) return undefined;
-  const slash = text[number] === '/' ? partEnd(text, number + 1) : number;
+  const slash = text[number] === '/' ? partEnd({ text, index: number + 1 }) : number;
   return { value: text.slice(index, slash), end: number };
 }
 
-function scanKey(text: string, start: number): number {
-  let end = start;
+function scanKey({ text, index }: { text: string; index: number }): number {
+  let end = index;
   while (end < text.length && isKeyChar(text[end] ?? '')) end += 1;
   return end;
 }
 
-function scanDigits(text: string, start: number): number {
-  let end = start;
+function scanDigits({ text, index }: { text: string; index: number }): number {
+  let end = index;
   while (end < text.length && isDigit(text[end] ?? '')) end += 1;
   return end;
 }
 
-function partEnd(text: string, start: number): number {
-  let end = start;
+function partEnd({ text, index }: { text: string; index: number }): number {
+  let end = index;
   while (end < text.length && isPartChar(text[end] ?? '')) end += 1;
   return end;
 }
@@ -293,16 +326,16 @@ const isDigit = (value: string): boolean => value >= '0' && value <= '9';
 const isKeyChar = (value: string): boolean => isUpper(value) || isDigit(value);
 const isPartChar = (value: string): boolean =>
   isUpper(value) || isDigit(value) || value === '-' || value === '.' || value === '_';
+function isMarkdown({ path }: { path: string }): boolean {
+  return path.endsWith('.md');
+}
 
-function checkOwnership(
-  root: string,
-  specs: readonly LoadedSpec[],
-  options: SpecLintOptions,
-  findings: SpecLintFinding[]
-): void {
+type OwnershipChecks = LintChecks & { root: string; options: SpecLintOptions };
+
+function checkOwnership({ root, specs, options, findings }: OwnershipChecks): void {
   let files: readonly string[];
   try {
-    files = options.sourceFiles ?? gitFiles(root);
+    files = options.sourceFiles ?? gitFiles({ root });
   } catch (error: unknown) {
     findings.push({
       code: 'source-files-unavailable',
@@ -310,18 +343,15 @@ function checkOwnership(
     });
     return;
   }
-  files = files.filter(file => !file.endsWith('.md'));
+  files = files.filter(file => !isMarkdown({ path: file }));
   findings.push(
     ...files.flatMap(file =>
-      ownershipFindings(
-        file,
-        specs.filter(item => item.spec.status !== 'removed')
-      )
+      ownershipFindings({ file, matches: specs.filter(item => item.spec.status !== 'removed') })
     )
   );
 }
 
-function gitFiles(root: string): string[] {
+function gitFiles({ root }: { root: string }): string[] {
   try {
     // NOSONAR typescript:S4036 — git is invoked with a fixed, non-writable PATH.
     return execFileSync('git', ['-C', root, 'ls-files', '-z'], {
@@ -337,7 +367,9 @@ function gitFiles(root: string): string[] {
   }
 }
 
-function globMatch(path: string, pattern: string): boolean {
+type GlobMatch = { path: string; pattern: string };
+
+function globMatch({ path, pattern }: GlobMatch): boolean {
   const pathParts = path.split('/');
   const normalized = pattern.replace(/\/$/u, '');
   const patternParts = normalized.split('/');
@@ -356,15 +388,25 @@ function matchParts(path: readonly string[], pattern: readonly string[]): boolea
     const result =
       part === '**'
         ? match(pi + 1, si) || (si < path.length && match(pi, si + 1))
-        : si < path.length && segmentMatch(path[si] ?? '', part ?? '') && match(pi + 1, si + 1);
+        : si < path.length &&
+          segmentMatch({ value: path[si] ?? '', pattern: part ?? '' }) &&
+          match(pi + 1, si + 1);
     memo.set(key, result);
     return result;
   };
   return match(0, 0);
 }
 
-function ownershipFindings(file: string, matches: readonly LoadedSpec[]): SpecLintFinding[] {
-  const owners = matches.filter(item => item.spec.owns.some(pattern => globMatch(file, pattern)));
+function ownershipFindings({
+  file,
+  matches,
+}: {
+  file: string;
+  matches: readonly LoadedSpec[];
+}): SpecLintFinding[] {
+  const owners = matches.filter(item =>
+    item.spec.owns.some(pattern => globMatch({ path: file, pattern }))
+  );
   return [
     ...(owners.length === 0
       ? [{ code: 'unowned-path', message: `no spec owns ${file}`, path: file, field: 'owns' }]
@@ -382,7 +424,7 @@ function ownershipFindings(file: string, matches: readonly LoadedSpec[]): SpecLi
   ];
 }
 
-function segmentMatch(value: string, pattern: string): boolean {
+function segmentMatch({ value, pattern }: { value: string; pattern: string }): boolean {
   let valueIndex = 0;
   let patternIndex = 0;
   let star = -1;
@@ -408,12 +450,7 @@ function segmentMatch(value: string, pattern: string): boolean {
   return patternIndex === pattern.length;
 }
 
-function checkDiff(
-  root: string,
-  specs: readonly LoadedSpec[],
-  options: SpecLintOptions,
-  findings: SpecLintFinding[]
-): void {
+function checkDiff({ root, specs, options, findings }: OwnershipChecks): void {
   const base = options.base ?? 'HEAD^';
   const head = options.head ?? 'HEAD';
   let changed: string[] = [];
@@ -439,7 +476,7 @@ function checkDiff(
         const owner = specs.find(
           item =>
             item.spec.status !== 'removed' &&
-            item.spec.owns.some(pattern => globMatch(file, pattern))
+            item.spec.owns.some(pattern => globMatch({ path: file, pattern }))
         );
         return owner !== undefined && !exception
           ? [
