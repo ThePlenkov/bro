@@ -109,18 +109,22 @@ function processBoundaryRule(rule: ProcessRule): Rule {
   };
 }
 
-function bareCatchRule(context: ScanContext, node: ts.Node): Finding | undefined {
-  if (
-    !ts.isCatchClause(node) ||
-    node.variableDeclaration ||
-    !context.file.includes('/packages/cli/src/')
-  ) {
-    return undefined;
-  }
+function isCliBareCatch(context: ScanContext, node: ts.Node): node is ts.CatchClause {
+  return (
+    ts.isCatchClause(node) &&
+    !node.variableDeclaration &&
+    context.file.includes('/packages/cli/src/')
+  );
+}
+
+function hasFailOpenPolicy(context: ScanContext, node: ts.CatchClause): boolean {
   const preceding = context.text.slice(Math.max(0, node.getFullStart() - 100), node.getFullStart());
-  return preceding.includes('fail-open:')
-    ? undefined
-    : finding(context, node, 'bare catch needs an explicit policy');
+  return preceding.includes('fail-open:');
+}
+
+function bareCatchRule(context: ScanContext, node: ts.Node): Finding | undefined {
+  if (!isCliBareCatch(context, node) || hasFailOpenPolicy(context, node)) return undefined;
+  return finding(context, node, 'bare catch needs an explicit policy');
 }
 
 const rulesByKind: Partial<Record<ts.SyntaxKind, Rule[]>> = {
