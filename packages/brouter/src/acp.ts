@@ -124,7 +124,8 @@ function lanePrompt(
 
 /** Serve the ACP endpoint over stdio until the client disconnects. */
 export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Promise<void> {
-  const providers = loadConfig(dir).providers ?? {};
+  const config = loadConfig(dir);
+  const providers = config.providers ?? {};
   const provider = resolveProvider(providers, request.provider);
   const entry = acpEntry(providers, provider);
   const timeoutMs = request.timeoutMs ?? 120_000;
@@ -169,7 +170,7 @@ export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Prom
   });
   const sessionId = localSessionId();
   const journal = createFacadeJournal(sessionId);
-  const migrationPolicy = loadConfig(dir).brouter?.migration;
+  const migrationPolicy = config.brouter?.migration;
   const seams: MigrationSeams = {
     openLane: async p => {
       const e = acpEntry(providers, p);

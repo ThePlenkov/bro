@@ -154,7 +154,7 @@ export async function turnWithMigration(args: {
       } catch (openErr) {
         journal.write({
           kind: 'migration',
-          ts: new Date().toISOString(),
+          ts: new Date(args.now ?? Date.now()).toISOString(),
           lane: lane.provider,
           action: 'fail',
           reason: `migration target '${verdict.lane}' failed to open: ${errorText(openErr)}`,
