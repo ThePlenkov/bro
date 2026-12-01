@@ -293,7 +293,10 @@ function makeStatus(
       : { state: 'none', citations: [] },
     resolution,
     capabilities: {
-      conformance: { available: false, reason: 'connector does not provide conformance evidence' },
+      conformance:
+        options.conformance === undefined
+          ? { available: false, reason: 'connector does not provide conformance evidence' }
+          : { available: true },
       beads: options.beads
         ? { available: true }
         : { available: false, reason: STATUS_TEXT.beadsUnavailable },
