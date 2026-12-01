@@ -183,7 +183,7 @@ export class NatsBridge {
       }
       return this.lifecycle.mode;
     } catch (error) {
-      if (this.lifecycle?.mode === 'spawned') {
+      if (this.lifecycle.mode === 'spawned') {
         this.lifecycle.child.kill('SIGTERM');
       }
       this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
