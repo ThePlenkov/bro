@@ -10,6 +10,25 @@ type CommandWords = readonly Token[];
 type GateAspect = 'act' | 'drill' | 'work' | 'task';
 type CommandResult = 'pr-merge' | 'pr-create' | GateAspect;
 type AspectTuple = readonly [string, GateAspect];
+type NpxOption = '--prefix' | '--cache' | '--node-options';
+type EntryKey =
+  | 'gh-pr-merge'
+  | 'gh-pr-create'
+  | 'gh-pr'
+  | 'git-push'
+  | 'git-worktree-add'
+  | 'git-worktree-remove'
+  | 'bd-worktree-create'
+  | 'bd-worktree-remove'
+  | 'bd-claim'
+  | 'bro-act'
+  | 'bro-review-act'
+  | 'bro-drill'
+  | 'bro-work-drill'
+  | 'bro-wtf'
+  | 'bro-self-wtf'
+  | 'bro-work'
+  | 'bro-work-enter';
 
 type CommandEntry = {
   readonly tool: string;
@@ -85,32 +104,47 @@ function commandSegments(command: string): readonly CommandWords[] {
   return emitSegment(scanned).segments;
 }
 
+const npxOptionWidths = new Map<NpxOption, number>([
+  ['--prefix', 2],
+  ['--cache', 2],
+  ['--node-options', 2],
+]);
+
 function npxOptionWidth(option: string): number {
-  return option === '--prefix' || option === '--cache' || option === '--node-options' ? 2 : 1;
+  if (option === '--prefix' || option === '--cache' || option === '--node-options') {
+    return npxOptionWidths.get(option) ?? 1;
+  }
+  return 1;
 }
 
 function skipOptions(words: readonly string[], start: number): number {
   let index = start;
-  while (index < words.length && words[index].startsWith('-')) {
-    index += npxOptionWidth(words[index]);
+  let word = words.at(index);
+  while (word?.startsWith('-')) {
+    index += npxOptionWidth(word);
+    word = words.at(index);
   }
   return index;
 }
 
 function skipCommandOptions(words: readonly string[], start: number): number {
   let index = start;
-  while (index < words.length && words[index].startsWith('-')) {
+  let word = words.at(index);
+  while (word?.startsWith('-')) {
     index++;
-    if (index < words.length && !words[index].startsWith('-')) index++;
+    word = words.at(index);
+    if (word !== undefined && !word.startsWith('-')) index++;
+    word = words.at(index);
   }
   return index;
 }
 
 function packageIndex(words: readonly string[]): number {
-  if (words[0] === 'bro') return 0;
-  if (words[0] !== 'npx') return -1;
+  const first = words.at(0);
+  if (first === 'bro') return 0;
+  if (first !== 'npx') return -1;
   const index = skipOptions(words, 1);
-  const name = words[index];
+  const name = words.at(index);
   return name === 'bro' ||
     /^bro@[^/]+$/.test(name ?? '') ||
     /^@broject\/bro(?:@[^/]+)?$/.test(name ?? '')
@@ -119,33 +153,61 @@ function packageIndex(words: readonly string[]): number {
 }
 
 function commandIndex(words: readonly string[], tool: string): number {
-  if (words[0] !== tool) return -1;
+  if (words.at(0) !== tool) return -1;
   return skipCommandOptions(words, 1);
 }
 
 function hasPath(words: readonly string[], start: number, path: readonly string[]): boolean {
-  return path.every((part, offset) => words[start + offset] === part);
+  return path.every((part, offset) => words.at(start + offset) === part);
 }
 
-const entries: readonly CommandEntry[] = [
-  { tool: 'gh', subcommand: ['pr', 'merge'], flagAspects: [], result: 'pr-merge' },
-  { tool: 'gh', subcommand: ['pr', 'create'], flagAspects: [], result: 'pr-create' },
-  { tool: 'gh', subcommand: ['pr'], flagAspects: [], result: 'act' },
-  { tool: 'git', subcommand: ['push'], flagAspects: [], result: 'act' },
-  { tool: 'git', subcommand: ['worktree', 'add'], flagAspects: [], result: 'work' },
-  { tool: 'git', subcommand: ['worktree', 'remove'], flagAspects: [], result: 'work' },
-  { tool: 'bd', subcommand: ['worktree', 'create'], flagAspects: [], result: 'work' },
-  { tool: 'bd', subcommand: ['worktree', 'remove'], flagAspects: [], result: 'work' },
-  { tool: 'bd', flagAspects: [['--claim', 'task']], result: 'task' },
-  { tool: 'bro', subcommand: ['act'], flagAspects: [], result: 'act' },
-  { tool: 'bro', subcommand: ['review', 'act'], flagAspects: [], result: 'act' },
-  { tool: 'bro', subcommand: ['drill'], flagAspects: [], result: 'drill' },
-  { tool: 'bro', subcommand: ['work', 'drill'], flagAspects: [], result: 'drill' },
-  { tool: 'bro', subcommand: ['wtf'], flagAspects: [], result: 'drill' },
-  { tool: 'bro', subcommand: ['self', 'wtf'], flagAspects: [], result: 'drill' },
-  { tool: 'bro', subcommand: ['work'], flagAspects: [], result: 'work' },
-  { tool: 'bro', subcommand: ['work', 'enter'], flagAspects: [], result: 'task' },
-];
+const workEnterEntry: CommandEntry = {
+  tool: 'bro',
+  subcommand: ['work', 'enter'],
+  flagAspects: [],
+  result: 'task',
+};
+
+const entries = new Map<EntryKey, CommandEntry>([
+  ['gh-pr-merge', { tool: 'gh', subcommand: ['pr', 'merge'], flagAspects: [], result: 'pr-merge' }],
+  [
+    'gh-pr-create',
+    { tool: 'gh', subcommand: ['pr', 'create'], flagAspects: [], result: 'pr-create' },
+  ],
+  ['gh-pr', { tool: 'gh', subcommand: ['pr'], flagAspects: [], result: 'act' }],
+  ['git-push', { tool: 'git', subcommand: ['push'], flagAspects: [], result: 'act' }],
+  [
+    'git-worktree-add',
+    { tool: 'git', subcommand: ['worktree', 'add'], flagAspects: [], result: 'work' },
+  ],
+  [
+    'git-worktree-remove',
+    { tool: 'git', subcommand: ['worktree', 'remove'], flagAspects: [], result: 'work' },
+  ],
+  [
+    'bd-worktree-create',
+    { tool: 'bd', subcommand: ['worktree', 'create'], flagAspects: [], result: 'work' },
+  ],
+  [
+    'bd-worktree-remove',
+    { tool: 'bd', subcommand: ['worktree', 'remove'], flagAspects: [], result: 'work' },
+  ],
+  ['bd-claim', { tool: 'bd', flagAspects: [['--claim', 'task']], result: 'task' }],
+  ['bro-act', { tool: 'bro', subcommand: ['act'], flagAspects: [], result: 'act' }],
+  [
+    'bro-review-act',
+    { tool: 'bro', subcommand: ['review', 'act'], flagAspects: [], result: 'act' },
+  ],
+  ['bro-drill', { tool: 'bro', subcommand: ['drill'], flagAspects: [], result: 'drill' }],
+  [
+    'bro-work-drill',
+    { tool: 'bro', subcommand: ['work', 'drill'], flagAspects: [], result: 'drill' },
+  ],
+  ['bro-wtf', { tool: 'bro', subcommand: ['wtf'], flagAspects: [], result: 'drill' }],
+  ['bro-self-wtf', { tool: 'bro', subcommand: ['self', 'wtf'], flagAspects: [], result: 'drill' }],
+  ['bro-work', { tool: 'bro', subcommand: ['work'], flagAspects: [], result: 'work' }],
+  ['bro-work-enter', workEnterEntry],
+]);
 
 function matchesFlags(words: readonly string[], entry: CommandEntry): boolean {
   return entry.flagAspects.some(([flag]) =>
@@ -167,7 +229,7 @@ function entryResult(words: CommandWords, entry: CommandEntry): CommandResult | 
 }
 
 function classify(words: CommandWords): CommandResult | null {
-  for (const entry of entries) {
+  for (const entry of entries.values()) {
     const result = entryResult(words, entry);
     if (result) return result;
   }
@@ -203,7 +265,7 @@ export function classifyArmCommands(cmd: string): GateAspect[] {
     const result = classify(segment);
     if (result === 'pr-merge' || result === 'pr-create') out.add('act');
     else if (result) out.add(result);
-    if (matchesEntry(segment, entries[16])) {
+    if (matchesEntry(segment, workEnterEntry)) {
       out.add('work');
       out.add('task');
     }
