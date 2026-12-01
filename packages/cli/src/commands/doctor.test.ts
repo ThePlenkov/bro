@@ -1722,6 +1722,90 @@ describe('bro doctor', () => {
     );
   });
 
+  test('mesh-nats: optional offline is redacted and does not fail doctor', () =>
+    withEnv(
+      {
+        bins: ['gh', 'bd'],
+        config: {
+          mesh: {
+            nats: {
+              url: 'nats://user:fake-secret@127.0.0.1:1/private',
+              credentialsEnv: 'BRO_TEST_NATS_TOKEN',
+              enabled: true,
+              allowSpawn: true,
+              required: false,
+            },
+          },
+        },
+        env: { BRO_TEST_NATS_TOKEN: 'fake-secret' },
+      },
+      dir => {
+        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        assert.equal(c.status, 'warn', JSON.stringify(c));
+        assert.match(c.detail, /url=nats:\/\/127\.0\.0\.1:1/);
+        assert.match(c.detail, /credentials=BRO_TEST_NATS_TOKEN/);
+        assert.doesNotMatch(c.detail, /user|fake-secret|private/);
+        assert.match(c.detail, /owner=offline/);
+      }
+    ));
+
+  test('mesh-nats: disabled is explicitly unconfigured and required offline fails', async () => {
+    await withEnv(
+      {
+        bins: ['gh', 'bd'],
+        config: { mesh: { nats: { enabled: false } } },
+      },
+      dir => {
+        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        assert.equal(c.status, 'warn');
+        assert.match(c.detail, /owner=unconfigured/);
+      }
+    );
+    await withEnv(
+      {
+        bins: ['gh', 'bd'],
+        config: {
+          mesh: {
+            nats: {
+              url: 'nats://127.0.0.1:1',
+              enabled: true,
+              allowSpawn: false,
+              required: true,
+            },
+          },
+        },
+      },
+      dir => {
+        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        assert.equal(c.status, 'fail', JSON.stringify(c));
+        assert.match(c.detail, /probe=offline/);
+      }
+    );
+  });
+
+  test('mesh-nats: malformed URL fails without leaking the raw value', () =>
+    withEnv(
+      {
+        bins: ['gh', 'bd'],
+        config: {
+          mesh: {
+            nats: {
+              url: 'http://user:fake-secret@example.invalid/private',
+              enabled: true,
+              allowSpawn: false,
+              required: false,
+            },
+          },
+        },
+      },
+      dir => {
+        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        assert.equal(c.status, 'fail');
+        assert.match(c.detail, /url=malformed/);
+        assert.doesNotMatch(c.detail, /fake-secret|example\.invalid|private/);
+      }
+    ));
+
   test('mesh peer warning names the alias and both repair paths', () =>
     withEnv(
       {

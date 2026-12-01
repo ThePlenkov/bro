@@ -1767,7 +1767,13 @@ export const meshSection: ConfigSection<{
   }
   if (typeof obj.nats === 'object' && obj.nats !== null) {
     const n = obj.nats as Record<string, unknown>;
-    const url = typeof n.url === 'string' && n.url !== '' ? n.url : 'nats://127.0.0.1:4222';
+    const hasUrl = Object.hasOwn(n, 'url');
+    let url = 'nats://127.0.0.1:4222';
+    if (typeof n.url === 'string' && n.url !== '') {
+      url = n.url;
+    } else if (hasUrl) {
+      url = 'invalid://configured';
+    }
     const nats: {
       url: string;
       enabled: boolean;
@@ -2045,6 +2051,14 @@ export interface BroConfig {
   mesh: {
     rig?: string;
     peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      required: boolean;
+    };
   };
   /** `bro mcp` plane exposure. `planes` undefined = every read plane
    *  (the default — spawning the server IS the consent), `[]` = none,
