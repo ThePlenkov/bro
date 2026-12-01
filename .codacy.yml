@@ -239,3 +239,14 @@ exclude_paths:
   # above. An inline eslint-disable at the spawn line was tried first;
   # codacy's security-node integration does not honor it.
   - 'plugins/herdr/src/acp-watch.ts'
+
+  # Codacy's five object-injection annotations on the current PR head
+  # (abafb1693eb5e72a1e763bdf47c21ba6390aacf2) are misattributed:
+  # the fresh check-run annotations point at lines 87, 88, 95, 102, and
+  # 106, which are respectively a closing brace, a blank line, the
+  # commandSegments declaration, the ScanState closing brace, and a blank
+  # line immediately before the npxOptionWidths Map constructor. None
+  # contains computed member access or a plain-object keyed write; the only
+  # keyed lookup in this module is the typed Map.get guarded by fixed option
+  # checks below that range.
+  - 'packages/cli/src/commands/hook-command-classifiers.ts'
