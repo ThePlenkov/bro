@@ -90,6 +90,17 @@ export interface BrouterConfig {
   /** days a decision's task text persists for recall/replay — default
    *  30; 0 disables text persistence entirely */
   taskTextRetentionDays?: number;
+  /** the live-migration brain's operator policy — absent means inert:
+   *  walls fail through the acp facade as before (spec bro-5gl6g.2) */
+  migration?: {
+    /** master switch — walls migrate only when this is true */
+    auto?: boolean;
+    /** walls shorter than this are waited out, not migrated (default 300000) */
+    maxWaitMs?: number;
+    /** operator-declared failover lanes per provider — a migration to a
+     *  lane the chain does not name is never taken: money is never silent */
+    chains?: Record<string, string[]>;
+  };
 }
 
 /** Where a declared route sits — the model id it was declared under
@@ -269,6 +280,7 @@ export function parseBrouter(raw: unknown): BrouterConfig {
   const router = decisionModel(bag.router);
   const contextId = str(bag.contextId);
   const retention = bag.taskTextRetentionDays;
+  const migration = migrationPolicy(bag.migration);
   return {
     models,
     ...(routes === undefined ? {} : { routes }),
@@ -278,7 +290,30 @@ export function parseBrouter(raw: unknown): BrouterConfig {
     ...(typeof retention === 'number' && Number.isFinite(retention) && retention >= 0
       ? { taskTextRetentionDays: Math.floor(retention) }
       : {}),
+    ...(migration === undefined ? {} : { migration }),
   };
+}
+
+/** The migration policy bag — plainshape validation, absent when the
+ *  section carries nothing usable. Chains validate to string arrays;
+ *  anything else is dropped, not guessed. */
+function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const bag = raw as Record<string, unknown>;
+  const out: NonNullable<BrouterConfig['migration']> = {};
+  if (typeof bag.auto === 'boolean') out.auto = bag.auto;
+  if (typeof bag.maxWaitMs === 'number' && Number.isFinite(bag.maxWaitMs) && bag.maxWaitMs >= 0)
+    out.maxWaitMs = Math.floor(bag.maxWaitMs);
+  if (typeof bag.chains === 'object' && bag.chains !== null && !Array.isArray(bag.chains)) {
+    const chains: Record<string, string[]> = {};
+    for (const [provider, lanes] of Object.entries(bag.chains as Record<string, unknown>)) {
+      if (!Array.isArray(lanes)) continue;
+      const names = lanes.filter((l): l is string => typeof l === 'string' && l.trim() !== '');
+      if (names.length > 0) chains[provider] = names;
+    }
+    if (Object.keys(chains).length > 0) out.chains = chains;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** The decision modes the table accepts. */

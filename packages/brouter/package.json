@@ -21,7 +21,8 @@
     "@broject/judge": "^0.3.4",
     "@broject/providers": "^0.3.4",
     "@broject/router-routes": "^0.3.4",
-    "@broject/router-store": "^0.3.4"
+    "@broject/router-store": "^0.3.4",
+    "@broject/acp-handoff": "^0.1.0"
   },
   "files": [
     "dist"
@@ -38,7 +39,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "brouter — the model router: the served catalog, the route table and decision model, the outcome ledger, and the protocol clients (thin-client adapters are @broject/client-adapters)",
+  "description": "brouter \u2014 the model router: the served catalog, the route table and decision model, the outcome ledger, and the protocol clients (thin-client adapters are @broject/client-adapters)",
   "keywords": [
     "router",
     "models",
