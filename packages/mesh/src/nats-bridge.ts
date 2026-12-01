@@ -57,17 +57,31 @@ function errorText(error: unknown): string {
 
 function endpoint(url: string): { host: string; port: number } {
   const parsed = new URL(url);
-  if (parsed.protocol !== 'nats:' && parsed.protocol !== 'tls:') {
-    throw new Error('NATS bridge requires a nats:// or tls:// URL');
-  }
-  if (parsed.protocol === 'nats:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
-    throw new Error('remote NATS endpoints require tls://');
-  }
-  const port = Number(parsed.port || 4222);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('NATS bridge requires a valid integer port');
-  }
+  validateProtocol(parsed.protocol);
+  validateTransport(parsed.protocol, parsed.hostname);
+  const port = parsePort(parsed.port);
   return { host: parsed.hostname, port };
+}
+
+function validateProtocol(protocol: string): void {
+  if (protocol === 'nats:' || protocol === 'tls:') return;
+  throw new Error('NATS bridge requires a nats:// or tls:// URL');
+}
+
+function validateTransport(protocol: string, hostname: string): void {
+  if (protocol !== 'nats:' || isLoopback(hostname)) return;
+  throw new Error('remote NATS endpoints require tls://');
+}
+
+function parsePort(rawPort: string): number {
+  const port = Number(rawPort || 4222);
+  validatePort(port);
+  return port;
+}
+
+function validatePort(port: number): void {
+  if (!Number.isInteger(port)) throw new Error('NATS bridge requires a valid integer port');
+  if (port < 1 || port > 65535) throw new Error('NATS bridge requires a valid integer port');
 }
 
 function isLoopback(host: string): boolean {
@@ -120,6 +134,14 @@ export async function establishNats(options: NatsLifecycleOptions): Promise<Nats
   const child = start(command, ['-a', target.host, '-p', String(target.port)], {
     stdio: 'ignore',
   });
+  return await awaitSpawnedNats(child, options.url, probe);
+}
+
+async function awaitSpawnedNats(
+  child: ChildProcess,
+  url: string,
+  probe: (url: string) => Promise<boolean>
+): Promise<NatsLifecycle> {
   let spawnError: Error | undefined;
   if (typeof child.once === 'function') {
     child.once('error', error => {
@@ -130,7 +152,7 @@ export async function establishNats(options: NatsLifecycleOptions): Promise<Nats
     if (spawnError !== undefined) {
       return { mode: 'offline', diagnostic: errorText(spawnError) };
     }
-    if (await probe(options.url)) {
+    if (await probe(url)) {
       return { mode: 'spawned', child };
     }
     await new Promise(resolve => {
@@ -161,16 +183,42 @@ export class NatsBridge {
   }
 
   async start(): Promise<NatsOwnerMode> {
-    if (this.closed) throw new Error('NATS bridge is closed');
-    if (this.lifecycle?.mode !== undefined && this.lifecycle.mode !== 'offline') {
-      return this.lifecycle.mode;
+    this.assertOpen();
+    if (this.hasActiveLifecycle()) {
+      return this.lifecycle?.mode ?? 'offline';
     }
     const url = this.options.url || DEFAULT_URL;
     this.lifecycle = await this.establishLifecycle(url);
     if (this.lifecycle.mode === 'offline') {
-      if (this.options.required) throw new Error(this.lifecycle.diagnostic);
-      return 'offline';
+      return this.handleOffline();
     }
+    return await this.finishStartup(url);
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new Error('NATS bridge is closed');
+  }
+
+  private hasActiveLifecycle(): boolean {
+    return this.lifecycle?.mode !== undefined && this.lifecycle.mode !== 'offline';
+  }
+
+  private handleOffline(): NatsOwnerMode {
+    if (this.options.required)
+      throw new Error(this.lifecycle?.diagnostic ?? 'NATS bridge unavailable');
+    return 'offline';
+  }
+
+  private async finishStartup(url: string): Promise<NatsOwnerMode> {
+    const lifecycle = this.lifecycle;
+    if (lifecycle === undefined || lifecycle.mode === 'offline') return this.handleOffline();
+    return await this.connectLifecycle(url, lifecycle);
+  }
+
+  private async connectLifecycle(
+    url: string,
+    lifecycle: Exclude<NatsLifecycle, { mode: 'offline' }>
+  ): Promise<NatsOwnerMode> {
     if (this.closed) {
       await this.close();
       return 'offline';
@@ -181,15 +229,20 @@ export class NatsBridge {
         await this.close();
         return 'offline';
       }
-      return this.lifecycle.mode;
+      return lifecycle.mode;
     } catch (error) {
-      if (this.lifecycle.mode === 'spawned') {
-        this.lifecycle.child.kill('SIGTERM');
-      }
-      this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
-      if (this.options.required) throw error;
-      return 'offline';
+      return this.handleStartupFailure(error, lifecycle);
     }
+  }
+
+  private handleStartupFailure(
+    error: unknown,
+    lifecycle: Exclude<NatsLifecycle, { mode: 'offline' }>
+  ): NatsOwnerMode {
+    if (lifecycle.mode === 'spawned') lifecycle.child.kill('SIGTERM');
+    this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
+    if (this.options.required) throw error;
+    return 'offline';
   }
 
   private async establishLifecycle(url: string): Promise<NatsLifecycle> {
