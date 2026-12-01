@@ -45,6 +45,45 @@ function resolvedAfterMerge(row: Record<string, unknown>, mergedAt: number, end:
   return timestamp >= mergedAt && timestamp <= end && author !== null;
 }
 
+interface FindingAssessment {
+  count: number;
+  unknown: boolean;
+}
+
+const noFinding: FindingAssessment = { count: 0, unknown: false };
+
+function assessFinding(
+  value: unknown,
+  mergedAt: number,
+  observationEndsAt: number
+): FindingAssessment {
+  const row = objectSchema.parse(value);
+  if (!isFinding(row)) return noFinding;
+
+  const created = text(row, 'createdAt') ?? text(row, 'created_at');
+  if (created !== null && date(created) > mergedAt) return noFinding;
+
+  const unknown = created === null;
+  const followedUp = resolvedAfterMerge(row, mergedAt, observationEndsAt);
+  return { count: followedUp ? 0 : 1, unknown };
+}
+
+function assessmentTotals(
+  values: readonly unknown[],
+  mergedAt: number,
+  observationEndsAt: number
+): FindingAssessment {
+  return values
+    .map(value => assessFinding(value, mergedAt, observationEndsAt))
+    .reduce(
+      (total, assessment) => ({
+        count: total.count + assessment.count,
+        unknown: total.unknown || assessment.unknown,
+      }),
+      noFinding
+    );
+}
+
 /** Count merge-time findings that have no author/maintainer resolution in
  * the explicitly supplied observation window. Missing dates are unknown,
  * never treated as a successful follow-up. */
@@ -62,17 +101,13 @@ export function extractMergedFindingsWithoutFollowup(
       notes: ['invalid or inverted post-merge observation window'],
     };
   }
-  let count = 0;
-  let unknown = false;
   const checks = input.checkRuns ?? [];
-  for (const value of [...input.threads, ...checks]) {
-    const row = objectSchema.parse(value);
-    if (!isFinding(row)) continue;
-    const created = text(row, 'createdAt') ?? text(row, 'created_at');
-    if (created !== null && date(created) > merged) continue;
-    if (created === null) unknown = true;
-    if (!resolvedAfterMerge(row, merged, end)) count += 1;
-  }
+  const totals = assessmentTotals([...input.threads, ...checks], merged, end);
   if (input.checkRuns === undefined) notes.push('check-runs unavailable');
-  return { count, observationEndsAt: input.observationEndsAt, unknown, notes };
+  return {
+    count: totals.count,
+    observationEndsAt: input.observationEndsAt,
+    unknown: totals.unknown,
+    notes,
+  };
 }

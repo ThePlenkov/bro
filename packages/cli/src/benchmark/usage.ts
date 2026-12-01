@@ -62,32 +62,44 @@ const paths: Record<UsageFormat, Record<string, string[]>> = {
   },
 };
 
+interface PathResult {
+  found: boolean;
+  value: unknown;
+}
+
+function directPath(value: Record<string, unknown>, path: string): PathResult {
+  const descriptor = Object.getOwnPropertyDescriptor(value, path);
+  return { found: descriptor !== undefined, value: descriptor?.value };
+}
+
+function nestedPath(value: Record<string, unknown>, path: string): PathResult {
+  const [head, ...tail] = path.split('.');
+  if (tail.length === 0) return { found: head in value, value: value[head] };
+  const nested = value[head];
+  if (nested === null || typeof nested !== 'object') return { found: false, value: undefined };
+  return resolvePath(nested as Record<string, unknown>, tail.join('.'));
+}
+
+function resolvePath(value: Record<string, unknown>, path: string): PathResult {
+  const result = [directPath, nestedPath]
+    .map(reader => reader(value, path))
+    .find(candidate => candidate.found);
+  return result ?? { found: false, value: undefined };
+}
+
 function atPath(value: Record<string, unknown>, path: string): unknown {
-  if (path in value) return value[path];
-  const parts = path.split('.');
-  let current: unknown = value;
-  for (let index = 0; index < parts.length; index += 1) {
-    const key = parts[index];
-    if (current !== null && typeof current === 'object') {
-      const object = current as Record<string, unknown>;
-      const remainder = parts.slice(index).join('.');
-      if (remainder in object) return object[remainder];
-      current = key in object ? object[key] : undefined;
-    } else {
-      return undefined;
-    }
-  }
-  return current;
+  return resolvePath(value, path).value;
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  if (typeof value !== 'number') return false;
+  if (!Number.isInteger(value)) return false;
+  return value >= 0;
 }
 
 function numberAt(value: Record<string, unknown>, alternatives: string[]): number | null {
-  for (const path of alternatives) {
-    const candidate = atPath(value, path);
-    if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 0) {
-      return candidate;
-    }
-  }
-  return null;
+  const candidate = alternatives.map(path => atPath(value, path)).find(isNonNegativeInteger);
+  return candidate ?? null;
 }
 
 function stringAt(value: Record<string, unknown>, alternatives: string[]): string | null {
