@@ -26,7 +26,7 @@ function unquoted(cmd: string): string {
 export type GateAspect = 'act' | 'drill' | 'work' | 'task';
 
 const BRO_WORK_ENTER =
-  /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\s+enter\b/;
+  /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+--?[\w-]+(?:=[^ \t]+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\s+enter\b/;
 
 type ArmCommandRule = {
   match: RegExp;
@@ -38,39 +38,39 @@ const alwaysMatches = (): boolean => true;
 const ARM_COMMAND_RULES: ArmCommandRule[] = [
   {
     match:
-      /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:review\s+)?act\b/,
+      /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+--?[\w-]+(?:=[^ \t]+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:review\s+)?act\b/,
     predicate: alwaysMatches,
     classify: 'act',
   },
   {
     match:
-      /(^|[;&|\n])\s*(?:bro|npx(?:\s+-\S+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/,
+      /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+-[^ \t]+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/,
     predicate: alwaysMatches,
     classify: 'drill',
   },
   {
     match:
-      /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\b/,
+      /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+--?[\w-]+(?:=[^ \t]+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\b/,
     predicate: alwaysMatches,
     classify: 'work',
   },
   {
-    match: /(^|[;&|\n])\s*gh(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+pr\b/,
+    match: /(^|[;&|\n])\s*gh(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+pr\b/,
     predicate: alwaysMatches,
     classify: 'act',
   },
   {
-    match: /(^|[;&|\n])\s*git(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+push\b/,
+    match: /(^|[;&|\n])\s*git(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+push\b/,
     predicate: alwaysMatches,
     classify: 'act',
   },
   {
-    match: /(^|[;&|\n])\s*git(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:add|remove)\b/,
+    match: /(^|[;&|\n])\s*git(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:add|remove)\b/,
     predicate: alwaysMatches,
     classify: 'work',
   },
   {
-    match: /(^|[;&|\n])\s*bd(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:create|remove)\b/,
+    match: /(^|[;&|\n])\s*bd(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:create|remove)\b/,
     predicate: alwaysMatches,
     classify: 'work',
   },
