@@ -1767,13 +1767,7 @@ export const meshSection: ConfigSection<{
   }
   if (typeof obj.nats === 'object' && obj.nats !== null) {
     const n = obj.nats as Record<string, unknown>;
-    const hasUrl = Object.hasOwn(n, 'url');
-    let url = 'nats://127.0.0.1:4222';
-    if (typeof n.url === 'string' && n.url !== '') {
-      url = n.url;
-    } else if (hasUrl) {
-      url = 'invalid://configured';
-    }
+    const url = typeof n.url === 'string' && n.url !== '' ? n.url : 'nats://127.0.0.1:4222';
     const nats: {
       url: string;
       enabled: boolean;
