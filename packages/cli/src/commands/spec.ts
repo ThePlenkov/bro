@@ -88,6 +88,7 @@ import {
   validBeadId,
 } from '@broject/spec';
 import { driftEnv, driftRow, specLinkPath, SPEC_LINK } from '../spec-drift.ts';
+import { runSpecMigrate } from '../spec-migrate.ts';
 import { flag, flagZone, positionals } from './args.ts';
 
 export type SpecState = 'spec' | 'link' | 'exempt' | 'missing';
@@ -528,6 +529,8 @@ function usage(exitCode: ExitCode = 2): never {
   new <id>      scaffold a spec from the bead title (refuses to
                 overwrite). --parent <id> nests inside a dir spec, or
                 links a flat parent via frontmatter (native connector).
+  migrate       inventory legacy formats as a JSON dry-run (default);
+                --apply --mapping <file> validates and removes sources.
   tree          spec hierarchy from the serving connector's tree() —
                 roots, children, MISSING for claimed beads without one.
   init          bootstrap SDD: detect the project's tool (.specify/,
@@ -962,7 +965,14 @@ function cmdInit(dir: string, tool: string | undefined): void {
   console.log(`spec init: ${detected} — sdd.mode=remind written to ${cfgPath}${reviewNote}${note}`);
 }
 
-const VALUE_FLAGS = new Set(['--parent', '--tool', '--lifecycle', '--conformance', '--readiness']);
+const VALUE_FLAGS = new Set([
+  '--parent',
+  '--tool',
+  '--mapping',
+  '--lifecycle',
+  '--conformance',
+  '--readiness',
+]);
 
 /** drift's own value flag — kept out of the shared set so a stray
  *  `--ref` on another subcommand stays an unknown flag, not a swallowed
@@ -979,6 +989,7 @@ const KNOWN_FLAGS: Record<string, Set<string>> = {
   drift: new Set([...DRIFT_VALUE_FLAGS, '--all', '--json']),
   tree: new Set(),
   init: new Set(['--tool']),
+  migrate: new Set(['--apply', '--mapping']),
   status: new Set(['--json']),
   show: new Set(['--json']),
   list: new Set(['--json', '--lifecycle', '--conformance', '--readiness', '--cited', '--uncited']),
@@ -1060,6 +1071,7 @@ const SPEC_COMMAND_NAMES = [
   'lint',
   'tree',
   'init',
+  'migrate',
 ] as const;
 type SpecCommandName = (typeof SPEC_COMMAND_NAMES)[number];
 
@@ -1115,4 +1127,8 @@ const SPEC_COMMANDS = new Map<SpecCommandName, SpecCommandHandler>([
   ],
   ['tree', ({ dir }) => cmdTree(dir)],
   ['init', ({ dir, rest }) => cmdInit(dir, flag(rest, '--tool'))],
+  [
+    'migrate',
+    ({ dir, rest }) => runSpecMigrate(dir, flag(rest, '--mapping'), rest.includes('--apply')),
+  ],
 ]);
