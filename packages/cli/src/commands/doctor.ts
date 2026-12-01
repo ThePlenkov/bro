@@ -2683,7 +2683,8 @@ function meshChecks(
       credentialsEnv?: string;
       required: boolean;
     };
-  }
+  },
+  network = false
 ): DoctorCheck[] {
   const aliases = Object.keys(mesh.peers);
   if (mesh.rig === undefined && aliases.length === 0 && mesh.nats === undefined) {
@@ -2698,7 +2699,7 @@ function meshChecks(
     }
   }
   if (mesh.nats !== undefined) {
-    out.push(natsCheck(mesh.nats));
+    out.push(natsCheck(mesh.nats, mesh.rig, network));
   } else if (mesh.rig !== undefined || aliases.length > 0) {
     out.push(
       natsCheck({
@@ -2753,13 +2754,22 @@ function executableOnPath(command: string): boolean {
 function natsReady(rawUrl: string): 'ready' | 'offline' {
   const safeUrl = redactedNatsUrl(rawUrl);
   if (safeUrl === null) return 'offline';
-  const parsed = new URL(safeUrl);
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+    if (parsed.protocol === 'nats:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname))
+      return 'offline';
+    const port = Number(parsed.port || 4222);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return 'offline';
+  } catch {
+    return 'offline';
+  }
   const probe = [
     "import { createConnection } from 'node:net';",
     'const socket = createConnection({ host: process.env.BRO_NATS_HOST, port: Number(process.env.BRO_NATS_PORT) });',
     'const done = value => { socket.destroy(); process.exit(value ? 0 : 1); };',
     'socket.setTimeout(300);',
-    "socket.once('connect', () => done(true));",
+    "socket.once('data', chunk => done(chunk.toString('utf8').startsWith('INFO ')));",
     "socket.once('timeout', () => done(false));",
     "socket.once('error', () => done(false));",
   ].join(' ');
@@ -2775,8 +2785,11 @@ function natsReady(rawUrl: string): 'ready' | 'offline' {
   return result.status === 0 ? 'ready' : 'offline';
 }
 
-function natsCheck(nats: NatsDoctorConfig): DoctorCheck {
-  const credentials = nats.credentialsEnv === undefined ? 'none' : nats.credentialsEnv;
+function natsCheck(nats: NatsDoctorConfig, rig?: string, network = false): DoctorCheck {
+  const credentials =
+    nats.credentialsEnv !== undefined && isEnvName(nats.credentialsEnv)
+      ? nats.credentialsEnv
+      : 'invalid';
   const pathCommand = nats.serverCommand ?? 'nats-server';
   if (!nats.enabled) {
     return check(
@@ -2784,6 +2797,14 @@ function natsCheck(nats: NatsDoctorConfig): DoctorCheck {
       'warn',
       `url=unconfigured credentials=${credentials} probe=skipped owner=unconfigured path=skipped error=none`,
       'set mesh.nats.enabled to true to enable the NATS facade'
+    );
+  }
+  if (rig === undefined) {
+    return check(
+      'mesh-nats',
+      nats.required ? 'fail' : 'warn',
+      `url=${redactedNatsUrl(nats.url) ?? 'malformed'} credentials=${credentials} probe=skipped owner=unconfigured path=skipped error=missing-rig`,
+      'set mesh.rig to enable the NATS bridge'
     );
   }
   const safeUrl = redactedNatsUrl(nats.url);
@@ -2795,13 +2816,21 @@ function natsCheck(nats: NatsDoctorConfig): DoctorCheck {
       'set mesh.nats.url to a nats:// loopback or tls:// remote URL'
     );
   }
+  if (!network) {
+    return check(
+      'mesh-nats',
+      'warn',
+      `url=${safeUrl} credentials=${credentials} probe=skipped owner=unknown path=${nats.allowSpawn ? 'unknown' : 'skipped'} error=network-opt-in`,
+      'rerun with --network to probe the NATS endpoint'
+    );
+  }
   const readiness = natsReady(nats.url);
   const path = nats.allowSpawn
     ? executableOnPath(pathCommand)
       ? 'available'
       : 'missing'
     : 'skipped';
-  const owner = readiness === 'ready' ? 'adopted' : 'offline';
+  const owner = readiness === 'ready' ? 'unknown' : 'offline';
   const status: DoctorStatus = readiness === 'ready' ? 'ok' : nats.required ? 'fail' : 'warn';
   const error = readiness === 'ready' ? 'none' : 'endpoint-unavailable';
   return check(
@@ -3534,7 +3563,7 @@ export function runDoctorChecks(
     // properties files live at the checkout root — doctor must resolve
     // them there even when run from a subdirectory (collect does the same)
     ...debtSourceChecks(root ?? dir, cfg.debt),
-    ...meshChecks(dir, cfg.mesh),
+    ...meshChecks(dir, cfg.mesh, opts.network === true),
     checkClientPlugins(dir),
     ...buildStampChecks(dir, root),
     ...(janitor === null ? [] : [janitor]),

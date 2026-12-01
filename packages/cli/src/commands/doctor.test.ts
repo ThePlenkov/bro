@@ -1728,6 +1728,7 @@ describe('bro doctor', () => {
         bins: ['gh', 'bd'],
         config: {
           mesh: {
+            rig: 'mesh://acme/local',
             nats: {
               url: 'nats://user:fake-secret@127.0.0.1:1/private',
               credentialsEnv: 'BRO_TEST_NATS_TOKEN',
@@ -1740,7 +1741,7 @@ describe('bro doctor', () => {
         env: { BRO_TEST_NATS_TOKEN: 'fake-secret' },
       },
       dir => {
-        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        const c = byName(runDoctorChecks(dir, { network: true }), 'mesh-nats');
         assert.equal(c.status, 'warn', JSON.stringify(c));
         assert.match(c.detail, /url=nats:\/\/127\.0\.0\.1:1/);
         assert.match(c.detail, /credentials=BRO_TEST_NATS_TOKEN/);
@@ -1753,10 +1754,10 @@ describe('bro doctor', () => {
     await withEnv(
       {
         bins: ['gh', 'bd'],
-        config: { mesh: { nats: { enabled: false } } },
+        config: { mesh: { rig: 'mesh://acme/local', nats: { enabled: false } } },
       },
       dir => {
-        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        const c = byName(runDoctorChecks(dir, { network: true }), 'mesh-nats');
         assert.equal(c.status, 'warn');
         assert.match(c.detail, /owner=unconfigured/);
       }
@@ -1766,6 +1767,7 @@ describe('bro doctor', () => {
         bins: ['gh', 'bd'],
         config: {
           mesh: {
+            rig: 'mesh://acme/local',
             nats: {
               url: 'nats://127.0.0.1:1',
               enabled: true,
@@ -1776,7 +1778,7 @@ describe('bro doctor', () => {
         },
       },
       dir => {
-        const c = byName(runDoctorChecks(dir), 'mesh-nats');
+        const c = byName(runDoctorChecks(dir, { network: true }), 'mesh-nats');
         assert.equal(c.status, 'fail', JSON.stringify(c));
         assert.match(c.detail, /probe=offline/);
       }
@@ -1789,6 +1791,7 @@ describe('bro doctor', () => {
         bins: ['gh', 'bd'],
         config: {
           mesh: {
+            rig: 'mesh://acme/local',
             nats: {
               url: 'http://user:fake-secret@example.invalid/private',
               enabled: true,
