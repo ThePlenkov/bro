@@ -13,6 +13,9 @@ unresolved threads, or drill frames; ambient state is context, not a block.
 - Keep changes small; use independently green PR layers for large work.
 - Give every static-analysis finding a structural seam; justify only
   pattern-wide config exclusions.
+- Before pushing, run the local scanner gate: `npm run check:sast` on the
+  working tree, then commit and run `npm run check:codescene` against the
+  commit range; fix every finding before pushing.
 - Safe-regex, bounded-input, and scanner-optima rules live in `CONTRIBUTING.md`.
 - Write green on first pass: prefer data-driven dispatch and simple functions
   (cognitive complexity ≤15); redesign flagged code, do not game metrics.
