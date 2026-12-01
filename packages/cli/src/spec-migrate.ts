@@ -1,15 +1,18 @@
-import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 
 const MappingEntry = z.object({
@@ -35,9 +38,25 @@ const Mapping = z.object({
 export type SpecMigrationMapping = z.infer<typeof Mapping>;
 
 type Source = { path: string; format: string; content: string; sha256: string };
+type PreparedSource = {
+  entry: SpecMigrationMapping['entries'][number];
+  path: string;
+  content: string;
+};
+type MigrationContext = { root: string; mapping: SpecMigrationMapping; sources: PreparedSource[] };
 
 function git(dir: string, args: string[]): string {
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+}
+
+function safePath(root: string, path: string): string {
+  const full = resolve(root, path);
+  assert(!isAbsolute(path), `migration path must be relative: ${path}`);
+  assert(
+    full === root || full.startsWith(`${root}${sep}`),
+    `migration path must stay inside repository: ${path}`
+  );
+  return full;
 }
 
 function sourceFiles(root: string): string[] {
@@ -46,6 +65,7 @@ function sourceFiles(root: string): string[] {
     if (!existsSync(dir)) return;
     for (const name of readdirSync(dir)) {
       const path = join(dir, name);
+      if (lstatSync(path).isSymbolicLink()) continue;
       if (statSync(path).isDirectory()) visit(path);
       else if (name.endsWith('.md')) out.push(path);
     }
@@ -110,93 +130,122 @@ function assertClean(root: string): void {
   }
 }
 
-function validateCoverage(root: string, mapping: SpecMigrationMapping): void {
-  const grouped = new Map<string, string[]>();
-  for (const entry of mapping.entries) {
-    const source = join(root, entry.source);
-    const target = join(root, entry.target);
-    if (!existsSync(source)) throw new Error(`source is missing: ${entry.source}`);
-    const content = readFileSync(source, 'utf8');
-    const targetContent = existsSync(target) ? readFileSync(target, 'utf8') : '';
-    // Requiring the complete source in the target is intentionally conservative:
-    // a reviewer may reduce it later, but the migration cannot lose requirements.
-    if (!targetContent.includes(content)) {
-      throw new Error(
-        `target does not preserve source content: ${entry.source} -> ${entry.target}`
-      );
-    }
-    grouped.set(entry.target, [...(grouped.get(entry.target) ?? []), entry.source]);
+function validateEntry(root: string, source: PreparedSource): void {
+  const target = safePath(root, source.entry.target);
+  const targetContent = existsSync(target) ? readFileSync(target, 'utf8') : '';
+  // Requiring the complete source in the target is intentionally conservative:
+  // a reviewer may reduce it later, but the migration cannot lose requirements.
+  if (!targetContent.includes(source.content)) {
+    assert(
+      targetContent.includes(source.content),
+      `target does not preserve source content: ${source.entry.source} -> ${source.entry.target}`
+    );
   }
-  for (const [target, sources] of grouped) {
-    if (sources.length > 1 && !existsSync(join(root, target))) {
-      throw new Error(`consolidated target must be staged before validation: ${target}`);
+}
+
+function validateCoverage(context: MigrationContext): void {
+  const targets = new Map<string, number>();
+  for (const source of context.sources) {
+    validateEntry(context.root, source);
+    targets.set(source.entry.target, (targets.get(source.entry.target) ?? 0) + 1);
+  }
+  for (const [target, count] of targets) {
+    if (count > 1 && !existsSync(safePath(context.root, target))) {
+      assert(false, `consolidated target must be staged before validation: ${target}`);
     }
   }
 }
 
-export function applySpecMigration(dir: string, mappingInput: unknown): void {
-  const mapping = Mapping.parse(mappingInput);
+function preparedSources(root: string, mapping: SpecMigrationMapping): PreparedSource[] {
+  return mapping.entries.map(entry => {
+    const path = safePath(root, entry.source);
+    assert(existsSync(path), `source is missing: ${entry.source}`);
+    if (lstatSync(path).isSymbolicLink() || !statSync(path).isFile())
+      assert(false, `source must be a regular file: ${entry.source}`);
+    const content = readFileSync(path, 'utf8');
+    if (
+      entry.sourceSha256 !== undefined &&
+      createHash('sha256').update(content).digest('hex') !== entry.sourceSha256
+    ) {
+      assert(false, `source content changed since review: ${entry.source}`);
+    }
+    return { entry, path, content };
+  });
+}
+
+function migrationContext(dir: string, mapping: SpecMigrationMapping): MigrationContext {
   const root = git(dir, ['rev-parse', '--show-toplevel']);
   if (git(root, ['rev-parse', 'HEAD']) !== mapping.sourceRevision) {
     throw new Error('source revision changed since review; create a fresh dry-run mapping');
   }
-  const missing = mapping.entries.filter(entry => !existsSync(join(root, entry.source)));
+  const missing = mapping.entries.filter(entry => !existsSync(safePath(root, entry.source)));
   if (
     missing.length === mapping.entries.length &&
-    mapping.entries.every(entry => existsSync(join(root, entry.target)))
+    mapping.entries.every(entry => existsSync(safePath(root, entry.target)))
   ) {
-    console.log('spec migrate: already applied; nothing to do');
-    return;
+    throw new Error('already applied');
   }
   assertClean(root);
   if (missing.length > 0)
     throw new Error(`source is missing: ${missing.map(entry => entry.source).join(', ')}`);
-  const sources = mapping.entries.map(entry => ({
-    entry,
-    path: join(root, entry.source),
-    content: readFileSync(join(root, entry.source), 'utf8'),
-  }));
-  for (const source of sources) {
-    if (
-      source.entry.sourceSha256 !== undefined &&
-      createHash('sha256').update(source.content).digest('hex') !== source.entry.sourceSha256
-    ) {
-      throw new Error(`source content changed since review: ${source.entry.source}`);
+  return { root, mapping, sources: preparedSources(root, mapping) };
+}
+
+function writeTargets(context: MigrationContext): Set<string> {
+  const created = new Set<string>();
+  const targets = new Map(Object.entries(context.mapping.targets));
+  for (const source of context.sources) {
+    const target = safePath(context.root, source.entry.target);
+    if (existsSync(target) && lstatSync(target).isSymbolicLink())
+      assert(false, `target must not be a symbolic link: ${source.entry.target}`);
+    mkdirSync(dirname(target), { recursive: true });
+    const parent = realpathSync(dirname(target));
+    if (parent !== context.root && !parent.startsWith(`${context.root}${sep}`))
+      assert(false, `target parent must stay inside repository: ${source.entry.target}`);
+    const proposed = targets.get(source.entry.target) ?? source.content;
+    if (!existsSync(target)) {
+      writeFileSync(target, proposed);
+      created.add(target);
+    } else if (!readFileSync(target, 'utf8').includes(source.content)) {
+      assert(false, `target conflict: ${source.entry.target}`);
     }
   }
-  const backup = new Map<string, string>();
+  return created;
+}
+
+function removeSources(context: MigrationContext): void {
+  for (const source of context.sources) {
+    if (readFileSync(source.path, 'utf8') !== source.content) {
+      assert(false, `source changed during apply: ${source.entry.source}`);
+    }
+    rmSync(source.path);
+  }
+}
+
+function rollback(context: MigrationContext, created: Set<string>): void {
+  for (const source of context.sources) writeFileSync(source.path, source.content);
+  for (const target of created) if (existsSync(target)) rmSync(target);
+}
+
+export function applySpecMigration(dir: string, mappingInput: unknown): void {
+  const mapping = Mapping.parse(mappingInput);
+  let context: MigrationContext;
   try {
-    for (const { entry, content } of sources) {
-      const target = join(root, entry.target);
-      mkdirSync(dirname(target), { recursive: true });
-      const proposed = mapping.targets[entry.target] ?? content;
-      if (!existsSync(target)) writeFileSync(target, proposed);
-      else if (!readFileSync(target, 'utf8').includes(content))
-        throw new Error(`target conflict: ${entry.target}`);
-    }
-    validateCoverage(root, mapping);
-    for (const { entry, content } of sources) {
-      const current = readFileSync(join(root, entry.source), 'utf8');
-      if (current !== content) throw new Error(`source changed during apply: ${entry.source}`);
-      backup.set(entry.source, content);
-      rmSync(join(root, entry.source));
-    }
+    context = migrationContext(dir, mapping);
   } catch (error) {
-    for (const [path, content] of backup) writeFileSync(join(root, path), content);
-    for (const entry of mapping.entries) {
-      const target = join(root, entry.target);
-      let tracked = true;
-      try {
-        git(root, ['ls-files', '--error-unmatch', entry.target]);
-      } catch {
-        tracked = false;
-      }
-      if (existsSync(target) && !tracked) {
-        // Only remove files created by this transaction; pre-existing targets
-        // are never rolled back.
-        rmSync(target);
-      }
+    if (error instanceof Error && error.message === 'already applied') {
+      console.log('spec migrate: already applied; nothing to do');
+      return;
     }
+    throw error;
+  }
+  let created = new Set<string>();
+  try {
+    created = writeTargets(context);
+    validateCoverage(context);
+    removeSources(context);
+  } catch (error) {
+    rollback(context, created);
     throw error;
   }
 }
