@@ -46,7 +46,13 @@ type PreparedSource = {
 type MigrationContext = { root: string; mapping: SpecMigrationMapping; sources: PreparedSource[] };
 type GitRequest = { dir: string; args: string[] };
 type PathRequest = { root: string; path: string };
+type FormatRequest = { path: string };
 type CandidateRequest = { content: string; path: string; index: number };
+const FORMAT_DIRECTORIES = [
+  { directory: 'openspec/changes/', format: 'openspec' },
+  { directory: 'openspec/specs/', format: 'openspec' },
+  { directory: '.specify/', format: 'speckit' },
+] as const;
 
 function git({ dir, args }: GitRequest): string {
   // Do not let a repository-controlled PATH choose the executable used for
@@ -89,11 +95,13 @@ function sourceFiles(root: string): string[] {
   return [...new Set(out)].filter(path => !path.endsWith('README.md'));
 }
 
-function formatOf({ path }: PathRequest): string {
-  if (path.includes(`${join('openspec', 'changes')}${join('', '/')}`)) return 'openspec';
-  if (path.includes(`${join('openspec', 'specs')}${join('', '/')}`)) return 'openspec';
-  if (path.includes(`${join('.specify')}${join('', '/')}`)) return 'speckit';
-  if (/[/\\]\d+-[^/\\]+[/\\]spec\.md$/.test(path)) return 'speckit';
+function formatOf({ path }: FormatRequest): string {
+  const normalized = path.replaceAll('\\', '/');
+  const directoryFormat = FORMAT_DIRECTORIES.find(({ directory }) =>
+    normalized.includes(directory)
+  )?.format;
+  if (directoryFormat !== undefined) return directoryFormat;
+  if (/(?:^|\/)\d+-[^/]+\/spec\.md$/.test(normalized)) return 'speckit';
   return 'bead-spec';
 }
 
@@ -112,7 +120,7 @@ export function inventorySpecMigration(dir: string): SpecMigrationMapping & { so
     const content = readFileSync(path, 'utf8');
     return {
       path: relative(root, path),
-      format: formatOf({ root, path: relative(root, path) }),
+      format: formatOf({ path: relative(root, path) }),
       content,
       sha256: createHash('sha256').update(content).digest('hex'),
     };
@@ -146,12 +154,10 @@ function validateEntry(root: string, source: PreparedSource): void {
   const targetContent = existsSync(target) ? readFileSync(target, 'utf8') : '';
   // Requiring the complete source in the target is intentionally conservative:
   // a reviewer may reduce it later, but the migration cannot lose requirements.
-  if (!targetContent.includes(source.content)) {
-    assert(
-      targetContent.includes(source.content),
-      `target does not preserve source content: ${source.entry.source} -> ${source.entry.target}`
-    );
-  }
+  assert(
+    targetContent.includes(source.content),
+    `target does not preserve source content: ${source.entry.source} -> ${source.entry.target}`
+  );
 }
 
 function validateCoverage(context: MigrationContext): void {
