@@ -12,6 +12,11 @@ patterns:
 # that ships.
 exclude_paths:
   - '**/*.test.ts'
+  # review-policy.ts deliberately accepts the caller-selected REVIEW.md path
+  # so the spec command can operate in any checkout. The path is not used as
+  # a shell command or interpolated into content; Codacy's literal-path rule
+  # cannot distinguish this intentional filesystem boundary from path traversal.
+  - 'packages/spec/src/review-policy.ts'
   # The spec schema's regexes validate bro's own KEY-N and legacy spec ids:
   # every repetition is fully bounded ({0,99}, {0,18}, {0,4095}, or
   # {1,20}), there is no nested quantification, and callers cap the input

@@ -79,7 +79,14 @@ import {
   withFileLock,
 } from '@broject/core';
 import type { ExitCode } from '@broject/core';
-import { hasSpecDoc, lintNativeSpecs, repoRoot, specDirAbs, validBeadId } from '@broject/spec';
+import {
+  hasSpecDoc,
+  installReviewSddBlock,
+  lintNativeSpecs,
+  repoRoot,
+  specDirAbs,
+  validBeadId,
+} from '@broject/spec';
 import { driftEnv, driftRow, specLinkPath, SPEC_LINK } from '../spec-drift.ts';
 import { flag, flagZone, positionals } from './args.ts';
 
@@ -927,6 +934,8 @@ function cmdInit(dir: string, tool: string | undefined): void {
     console.error(`error: unknown spec tool "${detected}" — one of ${SPEC_TOOLS.join(', ')}`);
     process.exit(2);
   }
+  const reviewPath = join(dir, 'REVIEW.md');
+  const reviewPlan = withFileLock(`${reviewPath}.lock`, () => installReviewSddBlock(reviewPath));
   const cfgPath = writeConfig(dir, {
     sddMode: 'remind',
     // auto-detected native leaves the key absent (auto agrees);
@@ -949,7 +958,8 @@ function cmdInit(dir: string, tool: string | undefined): void {
     }
   }
   const note = detected === 'agent' ? ' (policy-only: link specs via spec:)' : '';
-  console.log(`spec init: ${detected} — sdd.mode=remind written to ${cfgPath}${note}`);
+  const reviewNote = reviewPlan.changed ? `; managed SDD block written to ${reviewPath}` : '';
+  console.log(`spec init: ${detected} — sdd.mode=remind written to ${cfgPath}${reviewNote}${note}`);
 }
 
 const VALUE_FLAGS = new Set(['--parent', '--tool', '--lifecycle', '--conformance', '--readiness']);
