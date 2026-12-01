@@ -1042,7 +1042,7 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'spec',
     group: 'spec',
-    summary: 'Spec-driven development policy: check|new (sdd.mode gates hooks)',
+    summary: 'Spec-driven development policy: check|new|migrate (sdd.mode gates hooks)',
     run: runSpecCommand,
     skill: 'sdd',
     configKey: 'sdd',
