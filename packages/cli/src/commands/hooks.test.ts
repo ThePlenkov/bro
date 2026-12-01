@@ -40,6 +40,7 @@ import {
   stopGateOutcome,
   takeStopGateBlock,
   traceEntry,
+  type GateAspect,
 } from './hooks.ts';
 import {
   procStat,
