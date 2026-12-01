@@ -161,18 +161,7 @@ export class NatsBridge {
       return this.lifecycle.mode;
     }
     const url = this.options.url || DEFAULT_URL;
-    try {
-      this.lifecycle = await establishNats({
-        url,
-        enabled: true,
-        allowSpawn: this.options.allowSpawn ?? false,
-        serverCommand: this.options.serverCommand,
-        probe: this.options.probe,
-        spawn: this.options.spawn,
-      });
-    } catch (error) {
-      this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
-    }
+    this.lifecycle = await this.establishLifecycle(url);
     if (this.lifecycle.mode === 'offline') {
       if (this.options.required) throw new Error(this.lifecycle.diagnostic);
       return 'offline';
@@ -182,26 +171,66 @@ export class NatsBridge {
       return 'offline';
     }
     try {
-      const configuredAttempts = this.options.maxReconnectAttempts;
-      const configuredDelay = this.options.reconnectDelayMs;
-      const maxReconnectAttempts =
+      await this.connectAndSubscribe(url);
+      if (this.closed) {
+        await this.close();
+        return 'offline';
+      }
+      return this.lifecycle.mode;
+    } catch (error) {
+      if (this.lifecycle?.mode === 'spawned') {
+        this.lifecycle.child?.kill('SIGTERM');
+      }
+      this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
+      if (this.options.required) throw error;
+      return 'offline';
+    }
+  }
+
+  private async establishLifecycle(url: string): Promise<NatsLifecycle> {
+    try {
+      return await establishNats({
+        url,
+        enabled: true,
+        allowSpawn: this.options.allowSpawn ?? false,
+        serverCommand: this.options.serverCommand,
+        probe: this.options.probe,
+        spawn: this.options.spawn,
+      });
+    } catch (error) {
+      return { mode: 'offline', diagnostic: errorText(error) };
+    }
+  }
+
+  private reconnectOptions(): {
+    maxReconnectAttempts: number;
+    reconnectTimeWait: number;
+  } {
+    const configuredAttempts = this.options.maxReconnectAttempts;
+    const configuredDelay = this.options.reconnectDelayMs;
+    return {
+      maxReconnectAttempts:
         typeof configuredAttempts === 'number' &&
         Number.isInteger(configuredAttempts) &&
         configuredAttempts >= 0
           ? configuredAttempts
-          : DEFAULT_RECONNECT_ATTEMPTS;
-      const reconnectTimeWait =
+          : DEFAULT_RECONNECT_ATTEMPTS,
+      reconnectTimeWait:
         typeof configuredDelay === 'number' &&
         Number.isInteger(configuredDelay) &&
         configuredDelay >= 0
           ? configuredDelay
-          : DEFAULT_RECONNECT_DELAY_MS;
-      this.connection = await this.connectClient({
-        servers: url,
-        ...(this.options.credentials === undefined ? {} : { token: this.options.credentials }),
-        maxReconnectAttempts,
-        reconnectTimeWait,
-      });
+          : DEFAULT_RECONNECT_DELAY_MS,
+    };
+  }
+
+  private async connectAndSubscribe(url: string): Promise<void> {
+    this.connection = await this.connectClient({
+      servers: url,
+      ...(this.options.credentials === undefined ? {} : { token: this.options.credentials }),
+      ...this.reconnectOptions(),
+    });
+    try {
       this.subscription = await this.options.bus.subscribe(
         {},
         {
@@ -216,18 +245,20 @@ export class NatsBridge {
           },
         }
       );
-      if (this.closed) {
-        await this.close();
-        return 'offline';
-      }
-      return this.lifecycle.mode;
     } catch (error) {
-      if (this.lifecycle?.mode === 'spawned') {
-        this.lifecycle.child?.kill('SIGTERM');
-      }
-      this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
-      if (this.options.required) throw error;
-      return 'offline';
+      await this.discardConnection();
+      throw error;
+    }
+  }
+
+  private async discardConnection(): Promise<void> {
+    const connection = this.connection;
+    this.connection = undefined;
+    if (connection === undefined) return;
+    try {
+      await connection.drain();
+    } catch {
+      // Preserve the subscription failure; cleanup is best effort.
     }
   }
 

@@ -98,3 +98,28 @@ test('bridge subscribes once, maps events, and drains on close', async () => {
   await bridge.close();
   assert.equal(drained, true);
 });
+
+test('bridge drains a connected client when subscription fails', async () => {
+  let drained = false;
+  const bus: LocalBus = {
+    subscribe: async () => {
+      throw new Error('subscription failed');
+    },
+  };
+  const fake = {
+    publish: () => {},
+    drain: async () => {
+      drained = true;
+    },
+  } as unknown as NatsConnection;
+  const bridge = new NatsBridge({
+    url: 'nats://127.0.0.1:4222',
+    rig: 'mesh://org/repo',
+    bus,
+    probe: async () => true,
+    connect: async () => fake,
+  });
+
+  assert.equal(await bridge.start(), 'offline');
+  assert.equal(drained, true);
+});
