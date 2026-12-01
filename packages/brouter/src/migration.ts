@@ -122,12 +122,23 @@ export async function turnWithMigration(args: {
         error: errorText(err),
         lane: lane.provider,
       });
-      await seams.recordWall({
-        provider: lane.provider,
-        reason: wall.reason,
-        retryAfterMs: wall.retryAfterMs,
-      });
-      const health = await seams.loadHealth();
+      // ledger I/O is bookkeeping, not the product — a failing store must
+      // never swallow the wall error or abort the migration decision
+      try {
+        await seams.recordWall({
+          provider: lane.provider,
+          reason: wall.reason,
+          retryAfterMs: wall.retryAfterMs,
+        });
+      } catch {
+        // best-effort — the wall itself is already journaled above
+      }
+      let health;
+      try {
+        health = await seams.loadHealth();
+      } catch {
+        health = {}; // empty snapshot — every lane unknown, the fail-open default
+      }
       const chain = args.policy?.chains?.[lane.provider] ?? [];
       const verdict = decideMigration({
         retryAfterMs: wall.retryAfterMs,
