@@ -7,12 +7,11 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { connect } from 'nats';
 import {
-  CommandError,
-  EXIT,
   bd,
   bdAt,
+  CommandError,
+  EXIT,
   facade,
   gitCommonDir,
   hasHelpFlag,
@@ -25,12 +24,20 @@ import {
   acceptWanted,
   claimWanted,
   completeWanted,
+  envelopeFromBead,
   formatRigUri,
   issueKey,
   localCheckout,
   MESH_VERSION,
+  type MeshEnvelope,
+  type MeshKind,
+  type MeshPeer,
+  type MeshRef,
   meshInbox,
+  meshInboxSubject,
   meshThread,
+  NatsMeshBinding,
+  type NatsMeshConnection,
   parseGithubRemote,
   parsePeer,
   parseRigUri,
@@ -38,18 +45,11 @@ import {
   postEnvelope,
   rejectWanted,
   selfRig,
-  wireDep,
   syncReplica,
+  wireDep,
   withMeshConfig,
-  type MeshEnvelope,
-  type MeshKind,
-  type MeshRef,
-  type MeshPeer,
-  NatsMeshBinding,
-  type NatsMeshConnection,
-  envelopeFromBead,
-  meshInboxSubject,
 } from '@broject/mesh';
+import { connect } from 'nats';
 
 const USAGE = `Usage: bro mesh <command> [args…]
 
@@ -231,14 +231,40 @@ async function sendNats(
 /** Receive the live core-NATS leg for `mesh inbox`.  Replica scanning remains
  * synchronous and unchanged; this additive leg is what makes a configured
  * NATS peer a real mesh peer rather than a config-only transport. */
-async function receiveNats(
-  peers: MeshPeer[],
+type NatsPeerReceiver = (
+  peer: MeshPeer,
   rig: string
-): Promise<Array<{ peer: MeshPeer; envelope: MeshEnvelope }>> {
+) => Promise<Array<{ peer: MeshPeer; envelope: MeshEnvelope }>>;
+
+export async function receiveNats(
+  peers: MeshPeer[],
+  rig: string,
+  receivePeer: NatsPeerReceiver = receiveFromNatsPeer
+): Promise<{
+  messages: Array<{ peer: MeshPeer; envelope: MeshEnvelope }>;
+  errors: string[];
+}> {
   const natsPeers = peers.filter(p => p.transport === 'nats');
-  if (natsPeers.length === 0) return [];
-  const results = await Promise.all(natsPeers.map(peer => receiveFromNatsPeer(peer, rig)));
-  return results.flat();
+  if (natsPeers.length === 0) return { messages: [], errors: [] };
+  const outcomes = await Promise.allSettled(natsPeers.map(peer => receivePeer(peer, rig)));
+  const messages: Array<{ peer: MeshPeer; envelope: MeshEnvelope }> = [];
+  const errors: string[] = [];
+  for (const [i, outcome] of outcomes.entries()) {
+    const peer = natsPeers[i];
+    if (peer === undefined) {
+      throw new Error('NATS peer outcome did not have a matching peer');
+    }
+    if (outcome.status === 'fulfilled') {
+      messages.push(...outcome.value);
+    } else {
+      errors.push(
+        `${peer.alias}: nats receive failed — ${
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
+        }`
+      );
+    }
+  }
+  return { messages, errors };
 }
 
 async function receiveFromNatsPeer(
@@ -344,7 +370,8 @@ async function cmdInboxAsync(dir: string, args: string[]): Promise<void> {
   });
   try {
     const live = await receiveNats(context.peers, context.rig);
-    for (const r of live) {
+    result.errors.push(...live.errors);
+    for (const r of live.messages) {
       if (r.envelope.kind === 'request' && r.envelope.to === context.rig) {
         result.requests.push({
           peer: r.peer.alias,
