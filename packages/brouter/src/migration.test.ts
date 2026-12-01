@@ -130,6 +130,32 @@ test('wait: a short known wall retries the same lane after the window', async ()
   assert.equal(out.migratedTo, undefined);
 });
 
+test('migration attempts are bounded — a fleet re-walling every lane fails instead of spinning', async () => {
+  // every lane walls forever: without a cap the loop would migrate in cycles
+  const walledLane = () =>
+    lane('any', async () => {
+      throw new Error('Free usage limit reached');
+    });
+  let opens = 0;
+  const chains = { any: ['b', 'c'], b: ['any'], c: [] };
+  await assert.rejects(
+    turnWithMigration(
+      args(walledLane(), {
+        policy: { auto: true, maxWaitMs: 0, chains },
+        seams: seams({
+          openLane: async () => {
+            opens += 1;
+            return walledLane();
+          },
+        }),
+      })
+    ),
+    /usage limit/i
+  );
+  // 3 total chain lanes across all chains bound the attempts — never unbounded
+  assert.ok(opens <= 4, `expected bounded migration attempts, got ${opens}`);
+});
+
 test('lane swap propagates on the error path — a failed re-issue never leaves the facade holding the closed lane', async () => {
   const walled = lane('opencode', async () => {
     throw new Error('Free usage limit reached');
