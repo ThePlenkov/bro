@@ -98,30 +98,44 @@ function mergeIdentities(
   };
 }
 
-function mergeMeasurements(
-  input: CollectionInput
-): Pick<
-  RunLedger,
-  | 'controlPlaneCalls'
-  | 'actRounds'
-  | 'toolCalls'
-  | 'contextPeakTokens'
-  | 'tokens'
-  | 'costUsd'
-  | 'duplicateWorkCount'
-  | 'abandonedWorkCount'
-  | 'mergedFindingsWithoutFollowup'
-> {
-  const { ledger, journal, otel, git, github } = input;
+function mergeJournalMetrics(
+  ledger: RunLedger,
+  journal: JournalEvidence | undefined,
+  otel: OtelEvidence | undefined
+): Pick<RunLedger, 'controlPlaneCalls' | 'actRounds' | 'toolCalls' | 'contextPeakTokens'> {
   return {
     controlPlaneCalls: retain(journal?.controlPlaneCalls, ledger.controlPlaneCalls),
     actRounds: retain(otel?.actRounds ?? journal?.actRounds, ledger.actRounds),
     toolCalls: retain(otel?.toolCalls ?? journal?.toolCalls, ledger.toolCalls),
     contextPeakTokens: retain(otel?.contextPeakTokens, ledger.contextPeakTokens),
+  };
+}
+
+function mergeUsage(
+  ledger: RunLedger,
+  otel: OtelEvidence | undefined
+): Pick<RunLedger, 'tokens' | 'costUsd'> {
+  return {
     tokens: mergeTokens(ledger, otel),
     costUsd: otel?.costUsd === undefined ? ledger.costUsd : otel.costUsd,
+  };
+}
+
+function mergeRepositoryMetrics(
+  ledger: RunLedger,
+  git: GitEvidence | undefined
+): Pick<RunLedger, 'duplicateWorkCount' | 'abandonedWorkCount'> {
+  return {
     duplicateWorkCount: retain(git?.duplicateWorkCount, ledger.duplicateWorkCount),
     abandonedWorkCount: retain(git?.abandonedWorkCount, ledger.abandonedWorkCount),
+  };
+}
+
+function mergeGithubMetrics(
+  ledger: RunLedger,
+  github: GithubEvidence | undefined
+): Pick<RunLedger, 'mergedFindingsWithoutFollowup'> {
+  return {
     mergedFindingsWithoutFollowup: retain(
       github?.mergedFindingsWithoutFollowup,
       ledger.mergedFindingsWithoutFollowup
@@ -130,10 +144,13 @@ function mergeMeasurements(
 }
 
 function mergeEvidence(input: CollectionInput): RunLedger {
-  const { ledger, git, github } = input;
+  const { ledger, journal, otel, git, github } = input;
   return {
     ...ledger,
-    ...mergeMeasurements(input),
+    ...mergeJournalMetrics(ledger, journal, otel),
+    ...mergeUsage(ledger, otel),
+    ...mergeRepositoryMetrics(ledger, git),
+    ...mergeGithubMetrics(ledger, github),
     identities: mergeIdentities(ledger, git, github),
   };
 }
