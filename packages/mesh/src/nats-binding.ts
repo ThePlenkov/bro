@@ -8,7 +8,7 @@ interface JetStreamManager {
   consumers: {
     add(
       stream: string,
-      config: { durable_name: string; ack_policy: 'explicit'; filter_subject: string }
+      config: { durable_name: string; ack_policy: 'explicit'; filter_subjects: string[] }
     ): Promise<unknown>;
     get(stream: string, durable: string): Promise<JetStreamConsumer>;
   };
@@ -78,11 +78,15 @@ export class NatsMeshBinding implements TransportFacade {
 
   async prepare(): Promise<void> {
     const manager = await this.options.connection.jetstreamManager();
-    await addStream(manager, this.streamName(), [this.inboxSubject, this.replySubject]);
+    await addStream({
+      manager,
+      name: this.streamName(),
+      subjects: [this.inboxSubject, this.replySubject],
+    });
     await manager.consumers.add(this.streamName(), {
       durable_name: this.consumerName(),
       ack_policy: 'explicit',
-      filter_subject: this.inboxSubject,
+      filter_subjects: [this.inboxSubject, this.replySubject],
     });
   }
 
@@ -137,7 +141,7 @@ export class NatsMeshBinding implements TransportFacade {
         await onEnvelope(result);
         message.ack();
       } catch (error) {
-        this.seen.delete(this.seenKey(message.subject, result.envelope.id));
+        this.seen.delete(this.seenKey({ subject: message.subject, id: result.envelope.id }));
         throw error;
       }
     }
@@ -158,8 +162,16 @@ export class NatsMeshBinding implements TransportFacade {
       return null;
     }
     const envelope = toEnvelope(raw);
-    if (!isAcceptedEnvelope(envelope, this.options.peerRig, this.options.rig)) return null;
-    const key = this.seenKey(subject, envelope.id);
+    if (
+      envelope === null ||
+      !isAcceptedEnvelope({
+        envelope,
+        peerRig: this.options.peerRig,
+        rig: this.options.rig,
+      })
+    )
+      return null;
+    const key = this.seenKey({ subject, id: envelope.id });
     const previous = this.seen.get(key);
     if (previous !== undefined) return { envelope: previous, duplicate: true };
     this.seen.set(key, envelope);
@@ -177,33 +189,35 @@ export class NatsMeshBinding implements TransportFacade {
   }
 
   private streamName(): string {
-    return `MESH_${subjectName(this.options.rig)}`;
+    return `MESH_${subjectName({ rig: this.options.rig })}`;
   }
 
   private consumerName(): string {
-    return `MESH_${subjectName(this.options.rig)}_${subjectName(this.options.peerRig)}`;
+    return `MESH_${subjectName({ rig: this.options.rig })}_${subjectName({
+      rig: this.options.peerRig,
+    })}`;
   }
 
-  private seenKey(subject: string, id: string): string {
-    return JSON.stringify([subject, id]);
+  private seenKey(options: { subject: string; id: string }): string {
+    return JSON.stringify([options.subject, options.id]);
   }
 }
 
-async function addStream(
-  manager: JetStreamManager,
-  name: string,
-  subjects: string[]
-): Promise<void> {
+async function addStream(options: {
+  manager: JetStreamManager;
+  name: string;
+  subjects: string[];
+}): Promise<void> {
   try {
-    await manager.streams.add({ name, subjects });
+    await options.manager.streams.add({ name: options.name, subjects: options.subjects });
   } catch (error) {
     if (!isAlreadyExists(error)) throw error;
   }
 }
 
-function subjectName(rig: string): string {
+function subjectName(options: { rig: string }): string {
   let result = '';
-  for (const character of rig.slice('mesh://'.length)) {
+  for (const character of options.rig.slice('mesh://'.length)) {
     const code = character.codePointAt(0) ?? 0;
     const safe = (code >= 48 && code <= 57) || (code >= 65 && code <= 90);
     result += safe ? character : `X${code.toString(16).toUpperCase()}X`;
@@ -211,12 +225,16 @@ function subjectName(rig: string): string {
   return result;
 }
 
-function isAcceptedEnvelope(
-  envelope: MeshEnvelope | null,
-  peerRig: string,
-  rig: string
-): envelope is MeshEnvelope {
-  return envelope !== null && envelope.from === peerRig && envelope.to === rig;
+function isAcceptedEnvelope(options: {
+  envelope: MeshEnvelope | null;
+  peerRig: string;
+  rig: string;
+}): boolean {
+  return (
+    options.envelope !== null &&
+    options.envelope.from === options.peerRig &&
+    options.envelope.to === options.rig
+  );
 }
 
 function isAlreadyExists(error: unknown): boolean {

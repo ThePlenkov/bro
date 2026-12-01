@@ -331,28 +331,16 @@ function cmdPull(dir: string): void {
 }
 
 async function cmdInboxAsync(dir: string, args: string[]): Promise<void> {
-  const common = gitCommonDir(dir);
-  if (common === null) {
-    console.error('bro mesh: not inside a git repository');
-    throw new CommandError('', EXIT.usage);
-  }
-  const rig = selfRig(dir);
-  if (rig === null) {
-    console.error(
-      'this rig is unaddressed — set mesh.rig or a forge-url origin (see `bro mesh me`)'
-    );
-    throw new CommandError('', EXIT.usage);
-  }
-  const peers = meshPeers(dir);
-  const result = meshInbox(dir, peers, {
-    selfRig: rig,
-    gitCommon: common,
-    pull: !args.includes('--no-pull'),
+  const context = inboxContext(dir, args);
+  const result = meshInbox(dir, context.peers, {
+    selfRig: context.rig,
+    gitCommon: context.common,
+    pull: context.pull,
   });
   try {
-    const live = await receiveNats(peers, rig);
+    const live = await receiveNats(context.peers, context.rig);
     for (const r of live) {
-      if (r.envelope.kind === 'request' && r.envelope.to === rig) {
+      if (r.envelope.kind === 'request' && r.envelope.to === context.rig) {
         result.requests.push({
           peer: r.peer.alias,
           peerRig: r.peer.rig,
@@ -366,40 +354,29 @@ async function cmdInboxAsync(dir: string, args: string[]): Promise<void> {
   } catch (error) {
     result.errors.push(`nats: ${error instanceof Error ? error.message : String(error)}`);
   }
-  for (const e of result.errors) {
-    console.error(`! ${e}`);
-  }
-  announceInbox(dir, rig, result.requests.length);
-  if (args.includes('--json')) {
-    console.log(
-      JSON.stringify(
-        result.requests.map(r => ({
-          peer: r.peer,
-          bead: r.beadId,
-          ...r.envelope,
-          mismatch: r.mismatch || undefined,
-          unbound: r.unbound || undefined,
-        })),
-        null,
-        2
-      )
-    );
-    return;
-  }
-  if (result.requests.length === 0) {
-    console.log(`inbox empty for ${rig}`);
-    return;
-  }
-  for (const r of result.requests) {
-    const flag = r.mismatch ? `  ! from=${r.envelope.from} ≠ ${r.peerRig}` : '';
-    const unbound = r.unbound === true ? `  ! from=${r.envelope.from} unbound` : '';
-    console.log(`${r.peer}\t${r.beadId}\t${r.envelope.title}${flag}${unbound}`);
-  }
+  printInboxResult({ dir, rig: context.rig, result, json: args.includes('--json') });
 }
 
 function cmdInbox(dir: string, args: string[]): void | Promise<void> {
-  const peers = meshPeers(dir);
-  if (peers.some(p => p.transport === 'nats')) return cmdInboxAsync(dir, args);
+  const context = inboxContext(dir, args);
+  if (context.peers.some(p => p.transport === 'nats')) return cmdInboxAsync(dir, args);
+  const result = meshInbox(dir, context.peers, {
+    selfRig: context.rig,
+    gitCommon: context.common,
+    pull: context.pull,
+  });
+  printInboxResult({ dir, rig: context.rig, result, json: args.includes('--json') });
+}
+
+function inboxContext(
+  dir: string,
+  args: string[]
+): {
+  common: string;
+  rig: string;
+  peers: MeshPeer[];
+  pull: boolean;
+} {
   const common = gitCommonDir(dir);
   if (common === null) {
     console.error('bro mesh: not inside a git repository');
@@ -412,22 +389,26 @@ function cmdInbox(dir: string, args: string[]): void | Promise<void> {
     );
     throw new CommandError('', EXIT.usage);
   }
-  const result = meshInbox(dir, peers, {
-    selfRig: rig,
-    gitCommon: common,
-    pull: !args.includes('--no-pull'),
-  });
-  for (const e of result.errors) console.error(`! ${e}`);
-  announceInbox(dir, rig, result.requests.length);
-  if (args.includes('--json')) {
+  return { common, rig, peers: meshPeers(dir), pull: !args.includes('--no-pull') };
+}
+
+function printInboxResult(options: {
+  dir: string;
+  rig: string;
+  result: ReturnType<typeof meshInbox>;
+  json: boolean;
+}): void {
+  for (const error of options.result.errors) console.error(`! ${error}`);
+  announceInbox(options.dir, options.rig, options.result.requests.length);
+  if (options.json) {
     console.log(
       JSON.stringify(
-        result.requests.map(r => ({
-          peer: r.peer,
-          bead: r.beadId,
-          ...r.envelope,
-          mismatch: r.mismatch || undefined,
-          unbound: r.unbound || undefined,
+        options.result.requests.map(request => ({
+          peer: request.peer,
+          bead: request.beadId,
+          ...request.envelope,
+          mismatch: request.mismatch || undefined,
+          unbound: request.unbound || undefined,
         })),
         null,
         2
@@ -435,14 +416,14 @@ function cmdInbox(dir: string, args: string[]): void | Promise<void> {
     );
     return;
   }
-  if (result.requests.length === 0) {
-    console.log(`inbox empty for ${rig}`);
+  if (options.result.requests.length === 0) {
+    console.log(`inbox empty for ${options.rig}`);
     return;
   }
-  for (const r of result.requests) {
-    const flag = r.mismatch ? `  ! from=${r.envelope.from} ≠ ${r.peerRig}` : '';
-    const unbound = r.unbound === true ? `  ! from=${r.envelope.from} unbound` : '';
-    console.log(`${r.peer}\t${r.beadId}\t${r.envelope.title}${flag}${unbound}`);
+  for (const request of options.result.requests) {
+    const flag = request.mismatch ? `  ! from=${request.envelope.from} ≠ ${request.peerRig}` : '';
+    const unbound = request.unbound === true ? `  ! from=${request.envelope.from} unbound` : '';
+    console.log(`${request.peer}\t${request.beadId}\t${request.envelope.title}${flag}${unbound}`);
   }
 }
 
@@ -494,65 +475,108 @@ function commonSetup(dir: string): { rig: string; common: string; peers: MeshPee
 }
 
 async function cmdRequest(dir: string, args: string[]): Promise<void> {
-  const { rig, peers } = commonSetup(dir);
-  const [to, titleText, ...rest] = args;
-  const target = to !== undefined ? parseRigUri(to) : null;
-  if (target === null || titleText === undefined || titleText.startsWith('--')) {
-    console.error('usage: bro mesh request <rig> <title> [--body T] [--priority N] [--ref K:R]…');
-    throw new CommandError('', EXIT.usage);
-  }
-  const body = flagValue(rest, '--body');
-  const prio = flagValue(rest, '--priority');
-  const priority = prio === undefined ? undefined : Number.parseInt(prio, 10);
-  if (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 4)) {
-    console.error('error: --priority wants 0-4');
-    throw new CommandError('', EXIT.usage);
-  }
+  const setup = commonSetup(dir);
+  const request = parseRequestArgs(args);
   const posted = postEnvelope({
     dir,
-    kind: 'request',
-    // a request's thread is its own bead id — postEnvelope fills it
-    thread: '',
-    from: rig,
-    to: formatRigUri(target),
-    title: titleText,
-    body,
-    refs: parseRefs(rest, '--ref'),
-    priority,
+    kind: request.kind,
+    thread: request.thread,
+    from: setup.rig,
+    to: formatRigUri(request.to),
+    title: request.title,
+    body: request.body,
+    refs: request.refs,
+    priority: request.priority,
   });
   if (posted.error !== undefined) {
     console.error(`error: ${posted.error}`);
     throw new CommandError('', EXIT.error);
   }
-  const targetRig = formatRigUri(target);
-  const peer = peers.find(p => p.rig === targetRig);
-  if (peer?.transport === 'nats') {
-    const bead =
-      posted.id === undefined
-        ? undefined
-        : taskStore(dir).get<Parameters<typeof envelopeFromBead>[0]>(posted.id);
-    const env = bead === undefined ? null : envelopeFromBead(bead);
-    if (env === null || env === undefined) {
-      console.error('error: request posted but its envelope could not be read');
-      throw new CommandError('', EXIT.error);
-    }
-    const error = await sendNats(peer, rig, env);
-    if (error !== undefined) {
-      console.error(`error: request recorded locally but NATS delivery failed: ${error}`);
-      throw new CommandError('', EXIT.error);
-    }
-  }
+  const targetRig = formatRigUri(request.to);
+  await deliverNatsRequest({
+    dir,
+    rig: setup.rig,
+    peer: setup.peers.find(peer => peer.rig === targetRig),
+    postedId: posted.id,
+  });
   console.log(`request ${posted.id} → ${targetRig}`);
-  const waiting = flagValue(rest, '--for');
-  if (waiting !== undefined) {
-    const depErr = wireDep(dir, waiting, formatRigUri(target), posted.id ?? '');
-    if (depErr !== undefined) {
-      console.error(`! request posted but dep wiring failed: ${depErr}`);
-    } else {
-      console.log(`${waiting} now blocked by external:${formatRigUri(target)}:${posted.id}`);
-    }
-  }
+  wireRequestDependency({ dir, waiting: request.waiting, targetRig, postedId: posted.id });
   console.log(`thread: ${posted.id} — track it with \`bro mesh wait ${posted.id}\``);
+}
+
+function parseRequestArgs(args: string[]): {
+  kind: 'request';
+  thread: string;
+  to: ReturnType<typeof parseRigUri> & object;
+  title: string;
+  body: string | undefined;
+  refs: MeshRef[];
+  priority: number | undefined;
+  waiting: string | undefined;
+} {
+  const [to, title, ...rest] = args;
+  const target = to === undefined ? null : parseRigUri(to);
+  if (target === null || title === undefined || title.startsWith('--')) {
+    console.error('usage: bro mesh request <rig> <title> [--body T] [--priority N] [--ref K:R]…');
+    throw new CommandError('', EXIT.usage);
+  }
+  const rawPriority = flagValue(rest, '--priority');
+  const priority = rawPriority === undefined ? undefined : Number.parseInt(rawPriority, 10);
+  if (priority !== undefined && (!Number.isInteger(priority) || priority < 0 || priority > 4)) {
+    console.error('error: --priority wants 0-4');
+    throw new CommandError('', EXIT.usage);
+  }
+  return {
+    kind: 'request',
+    thread: '',
+    to: target,
+    title,
+    body: flagValue(rest, '--body'),
+    refs: parseRefs(rest, '--ref'),
+    priority,
+    waiting: flagValue(rest, '--for'),
+  };
+}
+
+async function deliverNatsRequest(options: {
+  dir: string;
+  rig: string;
+  peer: MeshPeer | undefined;
+  postedId: string | undefined;
+}): Promise<void> {
+  if (options.peer?.transport !== 'nats' || options.postedId === undefined) return;
+  const bead = taskStore(options.dir).get<Parameters<typeof envelopeFromBead>[0]>(options.postedId);
+  if (bead === undefined) {
+    console.error('error: request posted but its envelope could not be read');
+    throw new CommandError('', EXIT.error);
+  }
+  const env = envelopeFromBead(bead);
+  if (env === null || env === undefined) {
+    console.error('error: request posted but its envelope could not be read');
+    throw new CommandError('', EXIT.error);
+  }
+  const error = await sendNats(options.peer, options.rig, env);
+  if (error !== undefined) {
+    console.error(`error: request recorded locally but NATS delivery failed: ${error}`);
+    throw new CommandError('', EXIT.error);
+  }
+}
+
+function wireRequestDependency(options: {
+  dir: string;
+  waiting: string | undefined;
+  targetRig: string;
+  postedId: string | undefined;
+}): void {
+  if (options.waiting === undefined) return;
+  const depErr = wireDep(options.dir, options.waiting, options.targetRig, options.postedId ?? '');
+  if (depErr !== undefined) {
+    console.error(`! request posted but dep wiring failed: ${depErr}`);
+  } else {
+    console.log(
+      `${options.waiting} now blocked by external:${options.targetRig}:${options.postedId}`
+    );
+  }
 }
 
 /** Find the thread's request envelope — own store first, then peers.
@@ -964,28 +988,7 @@ async function cmdLifecycleAsync(dir: string, kind: MeshKind, args: string[]): P
     return;
   }
 
-  const anchor = resolveAnchor(dir, state, thread);
-
-  const posted = postEnvelope({
-    dir: anchor,
-    pinStore: anchor !== dir,
-    kind,
-    thread,
-    from: rig,
-    to,
-    title: `${kind === 'result' ? 'result' : kind}: ${request.title}`,
-    body: flagValue(rest, '--body'),
-    evidence: kind === 'result' ? parseRefs(rest, '--ev') : undefined,
-  });
-  if (posted.error !== undefined) {
-    console.error(`error: ${posted.error}`);
-    throw new CommandError('', EXIT.error);
-  }
-  console.log(`${kind} ${posted.id} → ${to} (thread ${thread})`);
-
-  if (kind === 'result') {
-    shipCapability(anchor, dir, thread);
-  }
+  postLocalLifecycle({ dir, kind, rig, state, thread, to, rest });
 }
 
 function cmdLifecycle(dir: string, kind: MeshKind, args: string[]): void | Promise<void> {
@@ -1001,24 +1004,38 @@ function cmdLifecycle(dir: string, kind: MeshKind, args: string[]): void | Promi
   if (request === undefined) throw new CommandError('', EXIT.usage);
   const to = lifecycleTarget(kind, rig, state, thread);
   if (remoteLifecycle({ dir, kind, rig, state, thread, to, peers, rest })) return;
-  const anchor = resolveAnchor(dir, state, thread);
+  postLocalLifecycle({ dir, kind, rig, state, thread, to, rest });
+}
+
+function postLocalLifecycle(options: {
+  dir: string;
+  kind: MeshKind;
+  rig: string;
+  state: ReturnType<typeof threadAnchor>['state'];
+  thread: string;
+  to: string;
+  rest: string[];
+}): void {
+  const request = options.state.request;
+  if (request === undefined) throw new CommandError('', EXIT.usage);
+  const anchor = resolveAnchor(options.dir, options.state, options.thread);
   const posted = postEnvelope({
     dir: anchor,
-    pinStore: anchor !== dir,
-    kind,
-    thread,
-    from: rig,
-    to,
-    title: `${kind === 'result' ? 'result' : kind}: ${request.title}`,
-    body: flagValue(rest, '--body'),
-    evidence: kind === 'result' ? parseRefs(rest, '--ev') : undefined,
+    pinStore: anchor !== options.dir,
+    kind: options.kind,
+    thread: options.thread,
+    from: options.rig,
+    to: options.to,
+    title: `${options.kind === 'result' ? 'result' : options.kind}: ${request.title}`,
+    body: flagValue(options.rest, '--body'),
+    evidence: options.kind === 'result' ? parseRefs(options.rest, '--ev') : undefined,
   });
   if (posted.error !== undefined) {
     console.error(`error: ${posted.error}`);
     throw new CommandError('', EXIT.error);
   }
-  console.log(`${kind} ${posted.id} → ${to} (thread ${thread})`);
-  if (kind === 'result') shipCapability(anchor, dir, thread);
+  console.log(`${options.kind} ${posted.id} → ${options.to} (thread ${options.thread})`);
+  if (options.kind === 'result') shipCapability(anchor, options.dir, options.thread);
 }
 
 function cmdWait(dir: string, args: string[]): void {
