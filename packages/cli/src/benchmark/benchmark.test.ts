@@ -107,6 +107,25 @@ test('collector joins explicit identities and preserves unknowns', () => {
   assert.equal(ledger.tokens.cacheRead, null);
   assert.throws(() => toPairedResult(ledger), /unknown metrics/);
   assert.throws(() => collectRunLedger({ ledger: base, journal: { runId: 'other' } }), /mismatch/);
+
+  assert.equal(
+    collectRunLedger({ ledger: base, journal: { runId: 'run-1', controlPlaneCalls: 3.5 } })
+      .controlPlaneCalls,
+    null
+  );
+  assert.equal(
+    collectRunLedger({ ledger: base, journal: { runId: 'run-1', actRounds: 1.5 } }).actRounds,
+    null
+  );
+  assert.equal(
+    collectRunLedger({ ledger: base, otel: { runId: 'run-1', toolCalls: 2.5 } }).toolCalls,
+    null
+  );
+  assert.equal(
+    collectRunLedger({ ledger: base, otel: { runId: 'run-1', contextPeakTokens: 10.5 } })
+      .contextPeakTokens,
+    null
+  );
 });
 
 test('published draft-07 schema accepts the zod ledger shape', () => {

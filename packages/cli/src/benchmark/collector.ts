@@ -70,6 +70,13 @@ function retain<T>(value: T | undefined, fallback: T | null): T | null {
   return value === undefined ? fallback : value;
 }
 
+function retainInteger(value: number | undefined, fallback: number | null): number | null {
+  if (value === undefined) {
+    return fallback;
+  }
+  return Number.isInteger(value) ? value : null;
+}
+
 function assertSameRun(ledger: RunLedger, evidence: { runId: string } | undefined): void {
   if (evidence !== undefined && evidence.runId !== ledger.runId) {
     throw new Error(`benchmark evidence runId mismatch: expected ${ledger.runId}`);
@@ -104,10 +111,10 @@ function mergeJournalMetrics(
   otel: OtelEvidence | undefined
 ): Pick<RunLedger, 'controlPlaneCalls' | 'actRounds' | 'toolCalls' | 'contextPeakTokens'> {
   return {
-    controlPlaneCalls: retain(journal?.controlPlaneCalls, ledger.controlPlaneCalls),
-    actRounds: retain(otel?.actRounds ?? journal?.actRounds, ledger.actRounds),
-    toolCalls: retain(otel?.toolCalls ?? journal?.toolCalls, ledger.toolCalls),
-    contextPeakTokens: retain(otel?.contextPeakTokens, ledger.contextPeakTokens),
+    controlPlaneCalls: retainInteger(journal?.controlPlaneCalls, ledger.controlPlaneCalls),
+    actRounds: retainInteger(otel?.actRounds ?? journal?.actRounds, ledger.actRounds),
+    toolCalls: retainInteger(otel?.toolCalls ?? journal?.toolCalls, ledger.toolCalls),
+    contextPeakTokens: retainInteger(otel?.contextPeakTokens, ledger.contextPeakTokens),
   };
 }
 
