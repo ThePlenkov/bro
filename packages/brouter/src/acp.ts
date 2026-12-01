@@ -223,6 +223,9 @@ export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Prom
         journal,
         onUpdate: relay,
         seams,
+        onLaneChange: lane => {
+          currentLane = lane;
+        },
       });
       currentLane = outcome.lane; // a migration's swap propagates to later turns
       journal.write({ kind: 'turn', ts: ts(), phase: 'end' });
