@@ -81,7 +81,7 @@ function commandSegments(command: string): readonly CommandWords[] {
     quote: '',
     escaped: false,
   };
-  const scanned = [...command].reduce(scanCharacter, initial);
+  const scanned = [...command].reduce((state, char) => scanCharacter(state, char), initial);
   return emitSegment(scanned).segments;
 }
 

@@ -134,7 +134,6 @@ import type { GuardConfig, GuardJudgeInput, GuardRun } from '@broject/guard';
 import type { InstallResult } from './githooks.ts';
 import { sessionCapRefusalForHook } from './session-cap.ts';
 import {
-  classifyArmCommand,
   classifyArmCommands,
   classifyExecCommand,
   type GateAspect,
