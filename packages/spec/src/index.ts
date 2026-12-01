@@ -39,3 +39,11 @@ export type {
 } from './native-schema.ts';
 export { lintNativeSpecs, lintSpecs } from './lint.ts';
 export type { SpecLintFinding, SpecLintOptions, SpecLintResult } from './lint.ts';
+export {
+  applyReviewSddPlan,
+  installReviewSddBlock,
+  planReviewSddBlock,
+  SDD_BEGIN,
+  SDD_END,
+} from './review-policy.ts';
+export type { ReviewSddPlan } from './review-policy.ts';
