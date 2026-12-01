@@ -372,6 +372,20 @@ need the full operational context:
   result);
   interactive viewport state (zoom/pan/drag) → a `useViewport` hook +
   a render-only `*Svg`/`*Canvas` component, not all inside the parent.
+- **Verify scanners locally before pushing** — do not use a pushed PR as the
+  first scanner run. In a clean clone, run `npm ci --no-audit --no-fund` and
+  `npm run check:sast`; this analyzes changed TypeScript with the repository's
+  ESLint security rules, changed Markdown with markdownlint, and changed
+  source with jscpd. Then commit the intended changes locally and run
+  `npm run check:codescene`
+  (with `CS_ACCESS_TOKEN` or an existing `cs auth login` session); CodeScene's
+  delta command analyzes committed ranges, not merely staged or uncommitted
+  edits. Fix every introduced or degraded finding and rerun both commands
+  before `git push`. `codacy-analysis-cli` is not a repository dependency or
+  an installed command in a clean clone; the `codacy` command is the cloud
+  API CLI, not a local analyzer. Treat `check:sast` as the verified local
+  substitute and the Codacy app/CI result as a remaining remote check rather
+  than claiming local Codacy parity.
 
   Reviewer bots flag a second class — semantics, not shape. Learned
   the same way, same contract (write the right side first): enum-like
