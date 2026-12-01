@@ -52,9 +52,12 @@ function git({ dir, args }: GitRequest): string {
   // Do not let a repository-controlled PATH choose the executable used for
   // migration's revision checks. The CI images and supported Unix installs
   // keep git in these system-owned directories.
-  const executable =
-    process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\git.exe' : '/usr/bin/git';
-  return execFileSync(executable, ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+  if (process.platform === 'win32') {
+    return execFileSync(String.raw`C:\Program Files\Git\bin\git.exe`, ['-C', dir, ...args], {
+      encoding: 'utf8',
+    }).trim();
+  }
+  return execFileSync('/usr/bin/git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 }
 
 function safePath({ root, path }: PathRequest): string {
