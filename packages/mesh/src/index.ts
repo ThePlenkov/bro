@@ -80,3 +80,29 @@ export {
 } from './request.ts';
 export type { MeshConfigFile, ResolvedTarget, ResolveResult } from './request.ts';
 export { deliverGithub, deliverWasteland } from './deliver.ts';
+export {
+  commsSubject,
+  eventSubject,
+  meshInboxSubject,
+  meshReplySubject,
+  parseRigSubjectToken,
+  parseSubject,
+  rigFromSubjectToken,
+  rigSubjectToken,
+} from './subject.ts';
+export type {
+  CommsSubject,
+  CommsSubjectParts,
+  EventSubjectParts,
+  MeshSubject,
+  MeshSubjectParts,
+  Subject,
+} from './subject.ts';
+export { FakeTransport } from './facade.ts';
+export type {
+  FakeTransportOptions,
+  FakeTransportRecord,
+  PublishResult,
+  PublishStatus,
+  TransportFacade,
+} from './facade.ts';
