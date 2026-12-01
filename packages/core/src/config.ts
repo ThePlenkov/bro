@@ -120,7 +120,11 @@ export const js: {
   num: (minimum?: number) => JsonSchema;
   obj: (
     properties: Record<string, JsonSchema>,
-    opts?: { additional?: boolean | JsonSchema; required?: readonly string[] }
+    opts?: {
+      additional?: boolean | JsonSchema;
+      required?: readonly string[];
+      anyOf?: readonly JsonSchema[];
+    }
   ) => JsonSchema;
   map: (values: JsonSchema, opts?: { keys?: JsonSchema }) => JsonSchema;
   oneOf: (...variants: JsonSchema[]) => JsonSchema;
@@ -141,6 +145,7 @@ export const js: {
     properties,
     additionalProperties: opts?.additional ?? false,
     ...(opts?.required === undefined ? {} : { required: [...opts.required] }),
+    ...(opts?.anyOf === undefined ? {} : { anyOf: opts.anyOf }),
   }),
   map: (values, opts) => ({
     type: 'object',
@@ -1857,7 +1862,10 @@ meshSection.jsonSchema = js.obj({
         credentials: js.str,
         credentialsRef: js.str,
       },
-      { required: ['rig'] }
+      {
+        required: ['rig'],
+        anyOf: [{ required: ['remote'] }, { required: ['url'] }],
+      }
     )
   ),
   nats: js.obj({

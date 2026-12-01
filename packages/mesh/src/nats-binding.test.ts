@@ -51,7 +51,12 @@ function fakeConnection(): NatsMeshConnection & {
       streams: { add: async () => {} },
       consumers: { add: async () => {}, get: async () => consumer },
     }),
-    jetstream: () => ({ consumers: { get: async () => consumer } }),
+    jetstream: () => ({
+      publish: async (subject, data) => {
+        published.push({ subject, data });
+      },
+      consumers: { get: async () => consumer },
+    }),
   };
 }
 
@@ -64,10 +69,11 @@ test('publishes unchanged mesh/1 JSON to the inbox and provisions a durable stre
     connection,
   });
   await binding.prepare();
-  const result = await binding.sendMesh(envelope());
+  const outgoing = { ...envelope(), from: local, to: peer };
+  const result = await binding.sendMesh(outgoing);
   assert.equal(result.status, 'published');
-  assert.equal(result.subject, 'mesh.acme~worker.inbox');
-  assert.deepEqual(JSON.parse(new TextDecoder().decode(connection.published[0]?.data)), envelope());
+  assert.equal(result.subject, 'mesh.acme~requester.inbox');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(connection.published[0]?.data)), outgoing);
 });
 
 test('rejects unauthorized subjects and from mismatches before ack', async () => {

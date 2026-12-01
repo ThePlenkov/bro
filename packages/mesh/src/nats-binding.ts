@@ -28,7 +28,10 @@ export interface NatsMeshConnection {
   publish(subject: string, data: Uint8Array): void;
   drain(): Promise<void>;
   jetstreamManager(): JetStreamManager;
-  jetstream(): { consumers: { get(stream: string, durable: string): Promise<JetStreamConsumer> } };
+  jetstream(): {
+    publish(subject: string, data: Uint8Array): Promise<unknown>;
+    consumers: { get(stream: string, durable: string): Promise<JetStreamConsumer> };
+  };
 }
 
 export interface NatsMeshBindingOptions {
@@ -55,6 +58,7 @@ export interface ReceivedMesh {
  */
 export class NatsMeshBinding implements TransportFacade {
   private readonly seen = new Map<string, MeshEnvelope>();
+  private readonly maxSeen = 10_000;
   private closed = false;
 
   constructor(private readonly options: NatsMeshBindingOptions) {}
@@ -69,7 +73,7 @@ export class NatsMeshBinding implements TransportFacade {
 
   async prepare(): Promise<void> {
     const manager = this.options.connection.jetstreamManager();
-    await addStream(manager, this.streamName(), this.inboxSubject);
+    await addStream(manager, this.streamName(), [this.inboxSubject, this.replySubject]);
     await manager.consumers.add(this.streamName(), {
       durable_name: this.consumerName(),
       ack_policy: 'explicit',
@@ -90,12 +94,21 @@ export class NatsMeshBinding implements TransportFacade {
     const errors = validateEnvelope(envelope);
     if (errors.length > 0)
       return { status: 'rejected', published: false, reason: errors.join('; ') };
+    if (envelope.from !== this.options.rig || envelope.to !== this.options.peerRig) {
+      return {
+        status: 'rejected',
+        published: false,
+        reason: 'envelope is outside this peer binding',
+      };
+    }
     try {
       const subject =
         envelope.kind === 'request'
           ? meshInboxSubject({ recipient: envelope.to })
-          : meshReplySubject({ recipient: envelope.from });
-      this.options.connection.publish(subject, new TextEncoder().encode(JSON.stringify(envelope)));
+          : meshReplySubject({ recipient: envelope.to });
+      await this.options.connection
+        .jetstream()
+        .publish(subject, new TextEncoder().encode(JSON.stringify(envelope)));
       return { status: 'published', published: true, subject };
     } catch (error) {
       return { status: 'offline', published: false, reason: errorMessage(error) };
@@ -110,9 +123,16 @@ export class NatsMeshBinding implements TransportFacade {
     const messages = await consumer.consume();
     for await (const message of messages) {
       const result = this.decode(message.subject, message.data);
-      if (result !== null) {
+      if (result === null) {
+        message.ack();
+        continue;
+      }
+      try {
         await onEnvelope(result);
         message.ack();
+      } catch (error) {
+        this.seen.delete(this.seenKey(message.subject, result.envelope.id));
+        throw error;
       }
     }
   }
@@ -133,9 +153,15 @@ export class NatsMeshBinding implements TransportFacade {
     }
     const envelope = toEnvelope(raw);
     if (!isAcceptedEnvelope(envelope, this.options.peerRig, this.options.rig)) return null;
-    const previous = this.seen.get(envelope.id);
+    const key = this.seenKey(subject, envelope.id);
+    const previous = this.seen.get(key);
     if (previous !== undefined) return { envelope: previous, duplicate: true };
-    this.seen.set(envelope.id, envelope);
+    this.seen.set(key, envelope);
+    while (this.seen.size > this.maxSeen) {
+      const oldest = this.seen.keys().next().value;
+      if (oldest === undefined) break;
+      this.seen.delete(oldest);
+    }
     return { envelope, duplicate: false };
   }
 
@@ -151,11 +177,19 @@ export class NatsMeshBinding implements TransportFacade {
   private consumerName(): string {
     return `MESH_${subjectName(this.options.rig)}_${subjectName(this.options.peerRig)}`;
   }
+
+  private seenKey(subject: string, id: string): string {
+    return JSON.stringify([subject, id]);
+  }
 }
 
-async function addStream(manager: JetStreamManager, name: string, subject: string): Promise<void> {
+async function addStream(
+  manager: JetStreamManager,
+  name: string,
+  subjects: string[]
+): Promise<void> {
   try {
-    await manager.streams.add({ name, subjects: [subject] });
+    await manager.streams.add({ name, subjects });
   } catch (error) {
     if (!isAlreadyExists(error)) throw error;
   }
@@ -165,7 +199,8 @@ function subjectName(rig: string): string {
   let result = '';
   for (const character of rig.slice('mesh://'.length)) {
     const code = character.codePointAt(0) ?? 0;
-    result += /^[A-Z0-9]$/u.test(character) ? character : `X${code.toString(16).toUpperCase()}X`;
+    const safe = (code >= 48 && code <= 57) || (code >= 65 && code <= 90);
+    result += safe ? character : `X${code.toString(16).toUpperCase()}X`;
   }
   return result;
 }
