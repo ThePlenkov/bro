@@ -83,7 +83,7 @@ error reaches the client as it would have without the brain).
 
 The operator policy is config-declared, never invented:
 
-```
+```text
 bro.config.json
   "brouter": {
     "migration": {

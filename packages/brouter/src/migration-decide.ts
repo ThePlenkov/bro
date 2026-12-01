@@ -38,14 +38,12 @@ export type MigrationVerdict =
 
 /** The decision. Precedence: inert when not auto; a wait that fits both
  *  the operator bound and the prompt budget beats migrating; migration
- *  needs a surviving lane; without one a short known window is still worth
- *  waiting, anything else fails through. */
+ *  needs a surviving lane; anything else fails through. */
 export function decideMigration(input: MigrationInput): MigrationVerdict {
   const { retryAfterMs, survivingLanes, policy, remainingBudgetMs } = input;
   if (!policy.auto) {
     return { action: 'fail', reason: 'migration.auto is off — the wall passes through as before' };
   }
-  const first = survivingLanes.at(0);
   const windowKnown = retryAfterMs !== null;
   const waitFits =
     windowKnown && retryAfterMs <= policy.maxWaitMs && retryAfterMs <= remainingBudgetMs;
@@ -56,21 +54,15 @@ export function decideMigration(input: MigrationInput): MigrationVerdict {
       reason: `wall window ${retryAfterMs}ms fits maxWaitMs and the remaining budget — waiting beats migrating`,
     };
   }
-  if (first !== undefined) {
+  if (survivingLanes.length !== 0) {
+    const lane = survivingLanes[0];
     const why = windowKnown
       ? `wall window ${retryAfterMs}ms exceeds the wait bounds`
       : 'wall window unknown';
     return {
       action: 'migrate',
-      lane: first,
-      reason: `${why} — migrating to the first surviving chain lane '${first}'`,
-    };
-  }
-  if (windowKnown && retryAfterMs <= policy.maxWaitMs && retryAfterMs <= remainingBudgetMs) {
-    return {
-      action: 'wait',
-      waitMs: retryAfterMs,
-      reason: `no lane survives, but the wall lifts in ${retryAfterMs}ms — waiting it out`,
+      lane,
+      reason: `${why} — migrating to the first surviving chain lane '${lane}'`,
     };
   }
   return {
