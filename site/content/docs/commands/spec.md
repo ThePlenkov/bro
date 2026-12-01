@@ -38,13 +38,18 @@ review finding already carries evidence.
 
 ## Commands
 
-| Command                             | What it does                                                                                                      |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `bro spec check [id…]`              | Audit coverage for claimed work; `--all` includes open beads and exits non-zero for `MISSING`                     |
-| `bro spec drift [id…]`              | Audit spec/code conformance; `--all` scans all, `--json` emits rows, and `--ref` overrides the comparison ref     |
-| `bro spec new <id> [--parent <id>]` | Scaffold a spec from the bead title without overwriting                                                           |
-| `bro spec tree`                     | Show roots, children, and missing specs                                                                           |
-| `bro spec init [--tool <name>]`     | Detect or bootstrap an SDD tool and write the connector/mode configuration                                        |
+| Command                                                                                         | What it does                                                                                                  |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `bro spec status [KEY-N] [--json]`                                                              | Show lifecycle, conformance, readiness, and citations for a product spec                                      |
+| `bro spec show KEY-N [--json]`                                                                  | Show one product spec (an alias of `status KEY-N`)                                                            |
+| `bro spec list [--json] [--lifecycle V] [--conformance V] [--readiness V] [--cited\|--uncited]` | List product specs with optional lifecycle, conformance, readiness, and citation filters                      |
+| `bro spec check [id…]`                                                                          | Audit coverage for claimed work; `--all` includes open beads and exits non-zero for `MISSING`                 |
+| `bro spec drift [id…]`                                                                          | Audit spec/code conformance; `--all` scans all, `--json` emits rows, and `--ref` overrides the comparison ref |
+| `bro spec lint [--base REF] [--head REF] [--json]`                                              | Validate native metadata, references, ownership, and diffs                                                    |
+| `bro spec new <id> [--parent <id>]`                                                             | Scaffold a spec from the bead title without overwriting                                                       |
+| `bro spec migrate [--apply] [--mapping FILE]`                                                   | Inventory legacy formats as a JSON dry-run; `--apply` validates and removes sources using the mapping         |
+| `bro spec tree`                                                                                 | Show roots, children, and missing specs                                                                       |
+| `bro spec init [--tool <name>]`                                                                 | Detect or bootstrap an SDD tool and write the connector/mode configuration                                    |
 
 `check` covers claimed work by default. The conformance audit compares
 the behavior of owned code with the product contract and reports
