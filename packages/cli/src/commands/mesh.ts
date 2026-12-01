@@ -7,12 +7,11 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { connect } from 'nats';
 import {
-  CommandError,
-  EXIT,
   bd,
   bdAt,
+  CommandError,
+  EXIT,
   facade,
   gitCommonDir,
   hasHelpFlag,
@@ -25,12 +24,20 @@ import {
   acceptWanted,
   claimWanted,
   completeWanted,
+  envelopeFromBead,
   formatRigUri,
   issueKey,
   localCheckout,
   MESH_VERSION,
+  type MeshEnvelope,
+  type MeshKind,
+  type MeshPeer,
+  type MeshRef,
   meshInbox,
+  meshInboxSubject,
   meshThread,
+  NatsMeshBinding,
+  type NatsMeshConnection,
   parseGithubRemote,
   parsePeer,
   parseRigUri,
@@ -38,18 +45,11 @@ import {
   postEnvelope,
   rejectWanted,
   selfRig,
-  wireDep,
   syncReplica,
+  wireDep,
   withMeshConfig,
-  type MeshEnvelope,
-  type MeshKind,
-  type MeshRef,
-  type MeshPeer,
-  NatsMeshBinding,
-  type NatsMeshConnection,
-  envelopeFromBead,
-  meshInboxSubject,
 } from '@broject/mesh';
+import { connect } from 'nats';
 
 const USAGE = `Usage: bro mesh <command> [args…]
 
@@ -93,9 +93,8 @@ function cmdPeersList(dir: string): void {
   }
   for (const alias of aliases) {
     const p = peers[alias]!;
-    console.log(
-      `${alias}\t${p.rig}\t${p.remote}${p.login !== undefined ? `\tlogin:${p.login}` : ''}`
-    );
+    const login = p.login === undefined ? '' : `\tlogin:${p.login}`;
+    console.log(`${alias}\t${p.rig}\t${p.remote}${login}`);
   }
 }
 
@@ -232,41 +231,73 @@ async function sendNats(
 /** Receive the live core-NATS leg for `mesh inbox`.  Replica scanning remains
  * synchronous and unchanged; this additive leg is what makes a configured
  * NATS peer a real mesh peer rather than a config-only transport. */
-async function receiveNats(
+type NatsPeerReceiver = (
+  peer: MeshPeer,
+  rig: string
+) => Promise<Array<{ peer: MeshPeer; envelope: MeshEnvelope }>>;
+
+export async function receiveNats(
   peers: MeshPeer[],
+  rig: string,
+  receivePeer: NatsPeerReceiver = receiveFromNatsPeer
+): Promise<{
+  messages: Array<{ peer: MeshPeer; envelope: MeshEnvelope }>;
+  errors: string[];
+}> {
+  const natsPeers = peers.filter(p => p.transport === 'nats');
+  if (natsPeers.length === 0) return { messages: [], errors: [] };
+  const outcomes = await Promise.allSettled(natsPeers.map(peer => receivePeer(peer, rig)));
+  const messages: Array<{ peer: MeshPeer; envelope: MeshEnvelope }> = [];
+  const errors: string[] = [];
+  for (const [i, outcome] of outcomes.entries()) {
+    const peer = natsPeers[i];
+    if (peer === undefined) {
+      throw new Error('NATS peer outcome did not have a matching peer');
+    }
+    if (outcome.status === 'fulfilled') {
+      messages.push(...outcome.value);
+    } else {
+      errors.push(
+        `${peer.alias}: nats receive failed — ${
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)
+        }`
+      );
+    }
+  }
+  return { messages, errors };
+}
+
+async function receiveFromNatsPeer(
+  peer: MeshPeer,
   rig: string
 ): Promise<Array<{ peer: MeshPeer; envelope: MeshEnvelope }>> {
-  const natsPeers = peers.filter(p => p.transport === 'nats');
-  if (natsPeers.length === 0) return [];
   const received: Array<{ peer: MeshPeer; envelope: MeshEnvelope }> = [];
-  for (const peer of natsPeers) {
-    const url = peer.url ?? peer.remote;
-    const ref = peer.credentialsRef;
-    const credentials = ref === undefined ? undefined : process.env[ref];
-    if (ref !== undefined && credentials === undefined)
-      throw new Error(`credentials reference ${ref} is not set`);
-    const connection = await connect({
-      servers: url,
-      ...(credentials === undefined ? {} : { token: credentials }),
-    });
-    const sub = connection.subscribe(meshInboxSubject({ recipient: rig }));
-    const binding = new NatsMeshBinding({
-      rig,
-      peerRig: peer.rig,
-      url,
-      connection: connection as unknown as NatsMeshConnection,
-    });
-    const stop = setTimeout(() => sub.unsubscribe(), 100);
-    try {
-      for await (const message of sub) {
-        const decoded = binding.decode(message.subject, message.data);
-        if (decoded !== null && !decoded.duplicate)
-          received.push({ peer, envelope: decoded.envelope });
-      }
-    } finally {
-      clearTimeout(stop);
-      await connection.drain();
+  const url = peer.url ?? peer.remote;
+  const ref = peer.credentialsRef;
+  const credentials = ref === undefined ? undefined : process.env[ref];
+  if (ref !== undefined && credentials === undefined)
+    throw new Error(`credentials reference ${ref} is not set`);
+  const connection = await connect({
+    servers: url,
+    ...(credentials === undefined ? {} : { token: credentials }),
+  });
+  const sub = connection.subscribe(meshInboxSubject({ recipient: rig }));
+  const binding = new NatsMeshBinding({
+    rig,
+    peerRig: peer.rig,
+    url,
+    connection: connection as unknown as NatsMeshConnection,
+  });
+  const stop = setTimeout(() => sub.unsubscribe(), 100);
+  try {
+    for await (const message of sub) {
+      const decoded = binding.decode(message.subject, message.data);
+      if (decoded !== null && !decoded.duplicate)
+        received.push({ peer, envelope: decoded.envelope });
     }
+  } finally {
+    clearTimeout(stop);
+    await connection.drain();
   }
   return received;
 }
@@ -339,7 +370,8 @@ async function cmdInboxAsync(dir: string, args: string[]): Promise<void> {
   });
   try {
     const live = await receiveNats(context.peers, context.rig);
-    for (const r of live) {
+    result.errors.push(...live.errors);
+    for (const r of live.messages) {
       if (r.envelope.kind === 'request' && r.envelope.to === context.rig) {
         result.requests.push({
           peer: r.peer.alias,

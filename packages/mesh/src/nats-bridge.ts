@@ -148,19 +148,22 @@ async function awaitSpawnedNats(
       spawnError = error;
     });
   }
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    if (spawnError !== undefined) {
-      return { mode: 'offline', diagnostic: errorText(spawnError) };
-    }
-    if (await probe(url)) {
-      return { mode: 'spawned', child };
-    }
-    await new Promise(resolve => {
-      setTimeout(resolve, 25 * (attempt + 1));
-    });
-  }
+  const ready = await pollNats(url, probe, () => spawnError);
+  if (ready) return { mode: 'spawned', child };
   child.kill('SIGTERM');
   return { mode: 'offline', diagnostic: 'nats-server did not become ready' };
+}
+
+async function pollNats(
+  url: string,
+  probe: (url: string) => Promise<boolean>,
+  getError: () => Error | undefined,
+  attempt = 0
+): Promise<boolean> {
+  if (getError() !== undefined || attempt >= 10) return false;
+  if (await probe(url)) return true;
+  await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+  return pollNats(url, probe, getError, attempt + 1);
 }
 
 export class NatsBridge {
@@ -320,7 +323,7 @@ export class NatsBridge {
     }
   }
 
-  private async publish(event: BusEnvelope): Promise<void> {
+  private publish(event: BusEnvelope): void {
     if (this.connection === undefined || this.closed) return;
     try {
       const subject = eventSubject({
