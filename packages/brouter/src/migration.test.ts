@@ -130,6 +130,28 @@ test('wait: a short known wall retries the same lane after the window', async ()
   assert.equal(out.migratedTo, undefined);
 });
 
+test('lane swap propagates on the error path — a failed re-issue never leaves the facade holding the closed lane', async () => {
+  const walled = lane('opencode', async () => {
+    throw new Error('Free usage limit reached');
+  });
+  const swapped: Lane[] = [];
+  const failingTarget = lane('claude', async () => {
+    throw new Error('some non-wall failure on the new lane');
+  });
+  await assert.rejects(
+    turnWithMigration(
+      args(walled, {
+        onLaneChange: (l: Lane) => swapped.push(l),
+        seams: seams({ openLane: async () => failingTarget }),
+      })
+    ),
+    /non-wall failure/
+  );
+  // the swap propagated BEFORE the failure rethrew — the caller owns the live lane
+  assert.equal(swapped.length, 1);
+  assert.equal(swapped[0], failingTarget);
+});
+
 test('fail: nothing survives and the window is unknown — the error passes through', async () => {
   const walled = lane('opencode', async () => {
     throw new Error('Free usage limit reached');

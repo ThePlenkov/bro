@@ -92,6 +92,10 @@ export async function turnWithMigration(args: {
   journal: FacadeJournal;
   onUpdate: (update: unknown) => void;
   seams: MigrationSeams;
+  /** lane swaps propagate the moment they happen — a rethrown failure must
+   *  never leave the facade holding the closed lane (nor leaking the open
+   *  replacement) */
+  onLaneChange?: (lane: Lane) => void;
   now?: number;
 }): Promise<TurnOutcome> {
   const { text, deadline, journal, onUpdate, seams } = args;
@@ -167,6 +171,7 @@ export async function turnWithMigration(args: {
         // a walled lane may not close cleanly — best-effort, never blocking
       }
       lane = next;
+      args.onLaneChange?.(next);
       migratedTo = verdict.lane;
       attemptText = `${seed}\n\n---\n\n${text}`; // re-issued wholesale, seed prepended
       // fall through to the retry — the loop's next iteration turns on the new lane

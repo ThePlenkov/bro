@@ -41,8 +41,10 @@ export function createFacadeJournal(
     path,
     write(row) {
       try {
-        mkdirSync(dirname(path), { recursive: true });
-        appendFileSync(path, `${JSON.stringify(row)}\n`);
+        // prompts and transcripts are operator-private content — the journal
+        // never inherits a permissive umask
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        appendFileSync(path, `${JSON.stringify(row)}\n`, { mode: 0o600 });
       } catch {
         // advisory, not a gate — a journaling failure never breaks the relay
       }
