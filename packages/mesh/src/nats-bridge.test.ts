@@ -50,6 +50,18 @@ test('spawns only after adoption probe fails and returns its child marker', asyn
   assert.equal(killed, false);
 });
 
+test('rejects invalid endpoint ports before spawning', async () => {
+  await assert.rejects(
+    establishNats({
+      url: 'nats://127.0.0.1:0',
+      enabled: true,
+      allowSpawn: true,
+      probe: async () => false,
+    }),
+    /valid integer port/
+  );
+});
+
 test('optional offline mode does not subscribe or throw', async () => {
   let subscribed = false;
   const bus: LocalBus = {

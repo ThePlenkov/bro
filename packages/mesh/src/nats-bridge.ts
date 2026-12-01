@@ -64,7 +64,11 @@ function endpoint(url: string): { host: string; port: number } {
   if (parsed.protocol === 'nats:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
     throw new Error('remote NATS endpoints require tls://');
   }
-  return { host: parsed.hostname, port: Number(parsed.port || 4222) };
+  const port = Number(parsed.port || 4222);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('NATS bridge requires a valid integer port');
+  }
+  return { host: parsed.hostname, port };
 }
 
 function isLoopback(host: string): boolean {
