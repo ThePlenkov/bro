@@ -38,7 +38,9 @@ export type MigrationVerdict =
 
 /** The decision. Precedence: inert when not auto; a wait that fits both
  *  the operator bound and the prompt budget beats migrating; migration
- *  needs a surviving lane; anything else fails through. */
+ *  needs a surviving lane; without one a known window the budget covers is
+ *  still worth waiting (wait-vs-fail — maxWaitMs arbitrates wait-vs-migrate
+ *  only, a tradeoff that no longer exists); anything else fails through. */
 export function decideMigration(input: MigrationInput): MigrationVerdict {
   const { retryAfterMs, survivingLanes, policy, remainingBudgetMs } = input;
   if (!policy.auto) {
@@ -63,6 +65,18 @@ export function decideMigration(input: MigrationInput): MigrationVerdict {
       action: 'migrate',
       lane,
       reason: `${why} — migrating to the first surviving chain lane '${lane}'`,
+    };
+  }
+  // no lane survives — migration is impossible, so the wait-vs-migrate
+  // tradeoff maxWaitMs encodes no longer exists. The question degrades to
+  // wait-vs-FAIL, and a wait the turn's own budget covers is never pointless
+  // (spec: fail is for when waiting is pointless). maxWaitMs does not bind
+  // here — it arbitrates waiting against migration, a choice that is gone.
+  if (windowKnown && retryAfterMs <= remainingBudgetMs) {
+    return {
+      action: 'wait',
+      waitMs: retryAfterMs,
+      reason: `no lane survives, but the wall lifts in ${retryAfterMs}ms inside the turn budget — waiting beats failing`,
     };
   }
   return {
