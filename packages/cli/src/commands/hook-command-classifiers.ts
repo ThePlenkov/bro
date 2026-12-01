@@ -7,6 +7,28 @@
 
 type CommandWords = string[];
 
+function isCommandSeparator(char: string): boolean {
+  return char === ';' || char === '&' || char === '|' || char === '\n';
+}
+
+function isWordWhitespace(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\r';
+}
+
+function updateQuotedState(
+  char: string,
+  quote: string,
+  escaped: boolean
+): { quote: string; escaped: boolean } {
+  if (escaped) {
+    return { quote, escaped: false };
+  }
+  if (char === '\\') {
+    return { quote, escaped: true };
+  }
+  return { quote: char === quote ? '' : quote, escaped: false };
+}
+
 /**
  * Split a shell command into command-position segments and words.
  *
@@ -37,21 +59,15 @@ function commandSegments(command: string): CommandWords[] {
 
   for (const char of command) {
     if (quote !== '') {
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === quote) {
-        quote = '';
-      }
+      ({ quote, escaped } = updateQuotedState(char, quote, escaped));
       continue;
     }
     if (char === '"' || char === "'") {
       flushWord();
       quote = char;
-    } else if (char === ';' || char === '&' || char === '|' || char === '\n') {
+    } else if (isCommandSeparator(char)) {
       flushSegment();
-    } else if (char === ' ' || char === '\t' || char === '\r') {
+    } else if (isWordWhitespace(char)) {
       flushWord();
     } else {
       word += char;
@@ -83,16 +99,20 @@ function broPackageIndex(words: CommandWords): number {
   if (words[0] !== 'npx') {
     return -1;
   }
-  let i = 1;
-  while (i < words.length && words[i].startsWith('-')) {
-    const option = words[i];
-    if (option === '--prefix' || option === '--cache' || option === '--node-options') {
-      i += 2;
-    } else {
-      i++;
-    }
-  }
+  const i = npxPackageIndex(words);
   return i < words.length && isBroPackage(words[i]) ? i : -1;
+}
+
+function npxPackageIndex(words: CommandWords): number {
+  let index = 1;
+  while (index < words.length && words[index].startsWith('-')) {
+    index += npxOptionWidth(words[index]);
+  }
+  return index;
+}
+
+function npxOptionWidth(option: string): number {
+  return option === '--prefix' || option === '--cache' || option === '--node-options' ? 2 : 1;
 }
 
 function commandAfterFlags(words: CommandWords, command: string): boolean {
