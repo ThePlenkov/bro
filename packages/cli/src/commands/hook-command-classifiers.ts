@@ -5,87 +5,196 @@
  * into the latency-sensitive process.
  */
 
-/** Which gh lifecycle a shell command belongs to, if any. */
-const GH_PR_MERGE = /(^|[;&|]\s*)gh(?:\s+-{1,2}[\w-]+(?:[= ]\S+)?)*\s+pr\s+merge\b/;
-const GH_PR_CREATE = /(^|[;&|]\s*)gh(?:\s+-{1,2}[\w-]+(?:[= ]\S+)?)*\s+pr\s+create\b/;
+type CommandWords = string[];
+
+/**
+ * Split a shell command into command-position segments and words.
+ *
+ * Quoted spans are deliberately discarded rather than interpreted: the hook
+ * classifiers must not treat text printed by `echo` as an invocation. This is
+ * the same contract as the old unquoted() pass, but is linear and does not
+ * use a backtracking pattern.
+ */
+function commandSegments(command: string): CommandWords[] {
+  const segments: CommandWords[] = [];
+  let words: string[] = [];
+  let word = '';
+  let quote = '';
+  let escaped = false;
+  const flushWord = () => {
+    if (word.length > 0) {
+      words.push(word);
+      word = '';
+    }
+  };
+  const flushSegment = () => {
+    flushWord();
+    if (words.length > 0) {
+      segments.push(words);
+      words = [];
+    }
+  };
+
+  for (const char of command) {
+    if (quote !== '') {
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      flushWord();
+      quote = char;
+    } else if (char === ';' || char === '&' || char === '|' || char === '\n') {
+      flushSegment();
+    } else if (char === ' ' || char === '\t' || char === '\r') {
+      flushWord();
+    } else {
+      word += char;
+    }
+  }
+  flushSegment();
+  return segments;
+}
+
+function hasPrefixWord(token: string, prefix: string): boolean {
+  return token === prefix || token.startsWith(`${prefix}@`);
+}
+
+function isBroPackage(token: string): boolean {
+  const packageName = token.startsWith('@broject/bro') ? '@broject/bro' : 'bro';
+  if (!hasPrefixWord(token, packageName)) {
+    return false;
+  }
+  const version = token.slice(packageName.length);
+  return (
+    version === '' || (version.length > 1 && version.startsWith('@') && !version.includes('/'))
+  );
+}
+
+function broPackageIndex(words: CommandWords): number {
+  if (words[0] === 'bro') {
+    return 0;
+  }
+  if (words[0] !== 'npx') {
+    return -1;
+  }
+  let i = 1;
+  while (i < words.length && words[i].startsWith('-')) {
+    const option = words[i];
+    if (option === '--prefix' || option === '--cache' || option === '--node-options') {
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  return i < words.length && isBroPackage(words[i]) ? i : -1;
+}
+
+function commandAfterFlags(words: CommandWords, command: string): boolean {
+  let i = 1;
+  while (i < words.length && words[i].startsWith('-')) {
+    i++;
+    if (i < words.length && !words[i].startsWith('-')) {
+      i++;
+    }
+  }
+  return words[i] === command;
+}
+
+function ghLifecycle(words: CommandWords, verb: 'merge' | 'create'): boolean {
+  return (
+    words[0] === 'gh' && commandAfterFlags(words, 'pr') && words[words.indexOf('pr') + 1] === verb
+  );
+}
 
 export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | null {
-  if (GH_PR_MERGE.test(cmd)) {
-    return 'pr-merge';
-  }
-  if (GH_PR_CREATE.test(cmd)) {
-    return 'pr-create';
+  for (const words of commandSegments(cmd)) {
+    if (ghLifecycle(words, 'merge')) return 'pr-merge';
+    if (ghLifecycle(words, 'create')) return 'pr-create';
   }
   return null;
 }
 
-function unquoted(cmd: string): string {
-  return cmd.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, ' ');
-}
-
 export type GateAspect = 'act' | 'drill' | 'work' | 'task';
 
-const BRO_WORK_ENTER =
-  /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+--?[\w-]+(?:=[^ \t]+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\s+enter\b/;
-
 type ArmCommandRule = {
-  match: RegExp;
-  predicate: (command: string) => boolean;
+  predicate: (words: CommandWords) => boolean;
   classify: GateAspect;
 };
 
-const alwaysMatches = (): boolean => true;
+const isSubcommand = (words: CommandWords, ...subcommands: string[]): boolean => {
+  const packageIndex = broPackageIndex(words);
+  return (
+    packageIndex >= 0 &&
+    subcommands.every((part, index) => words[packageIndex + index + 1] === part)
+  );
+};
+const isGhPr = (words: CommandWords): boolean =>
+  words[0] === 'gh' && commandAfterFlags(words, 'pr');
+const isGitPush = (words: CommandWords): boolean =>
+  words[0] === 'git' && commandAfterFlags(words, 'push');
+const isGitWorktreeMutation = (words: CommandWords): boolean =>
+  words[0] === 'git' &&
+  commandAfterFlags(words, 'worktree') &&
+  (words[words.indexOf('worktree') + 1] === 'add' ||
+    words[words.indexOf('worktree') + 1] === 'remove');
+const isBdWorktreeMutation = (words: CommandWords): boolean =>
+  words[0] === 'bd' &&
+  commandAfterFlags(words, 'worktree') &&
+  (words[words.indexOf('worktree') + 1] === 'create' ||
+    words[words.indexOf('worktree') + 1] === 'remove');
+const isBdClaim = (words: CommandWords): boolean =>
+  words[0] === 'bd' && words.some(word => word === '--claim' || word.startsWith('--claim='));
+
 const ARM_COMMAND_RULES: ArmCommandRule[] = [
   {
-    match:
-      /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+--?[\w-]+(?:=[^ \t]+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:review\s+)?act\b/,
-    predicate: alwaysMatches,
+    predicate: words => isSubcommand(words, 'act') || isSubcommand(words, 'review', 'act'),
     classify: 'act',
   },
   {
-    match:
-      /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+-[^ \t]+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/,
-    predicate: alwaysMatches,
+    predicate: words =>
+      isSubcommand(words, 'drill') ||
+      isSubcommand(words, 'work', 'drill') ||
+      isSubcommand(words, 'wtf') ||
+      isSubcommand(words, 'self', 'wtf'),
     classify: 'drill',
   },
   {
-    match:
-      /(^|[;&|\n])\s*(?:bro|npx(?:[ \t]+--?[\w-]+(?:=[^ \t]+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\b/,
-    predicate: alwaysMatches,
+    predicate: words => isSubcommand(words, 'work'),
     classify: 'work',
   },
   {
-    match: /(^|[;&|\n])\s*gh(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+pr\b/,
-    predicate: alwaysMatches,
+    predicate: isGhPr,
     classify: 'act',
   },
   {
-    match: /(^|[;&|\n])\s*git(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+push\b/,
-    predicate: alwaysMatches,
+    predicate: isGitPush,
     classify: 'act',
   },
   {
-    match: /(^|[;&|\n])\s*git(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:add|remove)\b/,
-    predicate: alwaysMatches,
+    predicate: isGitWorktreeMutation,
     classify: 'work',
   },
   {
-    match: /(^|[;&|\n])\s*bd(?:[ \t]+-[^ \t]+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:create|remove)\b/,
-    predicate: alwaysMatches,
+    predicate: isBdWorktreeMutation,
     classify: 'work',
   },
   {
-    match: /(^|[;&|\n])\s*bd\b[^;&|\n]*--claim\b/,
-    predicate: alwaysMatches,
+    predicate: isBdClaim,
     classify: 'task',
   },
 ];
 
 /** Identify the session-gate aspect armed by a command. */
 export function classifyArmCommand(cmd: string): GateAspect | null {
-  const c = unquoted(cmd);
+  const segments = commandSegments(cmd);
   for (const rule of ARM_COMMAND_RULES) {
-    if (rule.match.test(c) && rule.predicate(c)) {
+    if (segments.some(rule.predicate)) {
       return rule.classify;
     }
   }
@@ -99,8 +208,7 @@ export function classifyArmCommands(cmd: string): GateAspect[] {
   if (primary) {
     out.add(primary);
   }
-  const c = unquoted(cmd);
-  if (BRO_WORK_ENTER.test(c)) {
+  if (commandSegments(cmd).some(words => isSubcommand(words, 'work', 'enter'))) {
     out.add('work');
     out.add('task');
   }

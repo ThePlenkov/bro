@@ -192,6 +192,20 @@ describe('readCodexInstructions', () => {
 });
 
 describe('classifyExecCommand', () => {
+  test('keeps the classifier corpus stable across shell spellings', () => {
+    const corpus: Array<[string, 'pr-merge' | 'pr-create' | null]> = [
+      ['git status && gh -R owner/repo pr merge 7', 'pr-merge'],
+      ['npx --yes gh pr create --fill', null],
+      ['echo "gh pr merge 7"', null],
+      ['gh pr view 7', null],
+      ['gh --repo owner/repo pr create', 'pr-create'],
+      ['printf "npx --no-install bro act status"', null],
+    ];
+    for (const [command, expected] of corpus) {
+      assert.equal(classifyExecCommand(command), expected, command);
+    }
+  });
+
   test('detects gh pr merge', () => {
     assert.equal(classifyExecCommand('gh pr merge 42 --squash'), 'pr-merge');
     assert.equal(classifyExecCommand('cd x && gh pr merge --auto'), 'pr-merge');
@@ -277,6 +291,21 @@ describe('isSelfToolCommand', () => {
 });
 
 describe('classifyArmCommand', () => {
+  test('keeps the mutation corpus stable for git/npm/npx/docker-shaped input', () => {
+    const corpus: Array<[string, GateAspect | null]> = [
+      ['git -C /repo push origin main', 'act'],
+      ['git worktree add ../copy -b fix', 'work'],
+      ['npx --no-install @broject/bro review act status', 'act'],
+      [`npx ${'--noproxy=x '.repeat(4)}@broject/bro work drill down x`, 'drill'],
+      ['docker run alpine sh -c "git push"', null],
+      ['echo "bro work enter fake"', null],
+      ['bd update bro-x1 --claim', 'task'],
+    ];
+    for (const [command, expected] of corpus) {
+      assert.equal(classifyArmCommand(command), expected, command);
+    }
+  });
+
   test('arms act on PR-touching commands', () => {
     assert.equal(classifyArmCommand('bro act status'), 'act');
     assert.equal(classifyArmCommand('bro act merge 33 --squash'), 'act');
