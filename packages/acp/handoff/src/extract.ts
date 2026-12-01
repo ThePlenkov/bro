@@ -78,7 +78,9 @@ export function extractFiles(
 ): string[] {
   const candidates: unknown[] = [];
   if (rawInput) for (const k of FILE_KEYS) candidates.push(rawInput[k]);
-  if (locations) for (const loc of locations) candidates.push(loc?.path);
+  // locations is journal-controlled data under a type cast — a non-array
+  // value must skip silently, not throw the whole transcode away
+  if (Array.isArray(locations)) for (const loc of locations) candidates.push(loc?.path);
   const seen = new Set<string>();
   for (const c of candidates) {
     if (named(c)) seen.add(c);

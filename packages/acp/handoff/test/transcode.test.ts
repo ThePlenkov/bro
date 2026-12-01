@@ -162,8 +162,8 @@ test('tail prefers recency within budget, never cut mid-line', () => {
   const long = 'a'.repeat(100) + '\n' + 'b'.repeat(100) + '\n' + 'c'.repeat(100);
   const pkg = transcode([promptRow('t'), thought(long)], { tailBudget: 150 });
   assert.ok(pkg.tail.length <= 150);
-  assert.ok(!pkg.tail.startsWith('b'.repeat(10)[0]) || pkg.tail.startsWith('b'));
-  assert.ok(pkg.tail.endsWith('c'.repeat(100)));
+  // exact: the slice starts mid-b-line, drops it, keeps the whole c-line
+  assert.equal(pkg.tail, 'c'.repeat(100));
 });
 
 test('tailWithin: short text passes through, long cuts on line boundary', () => {
@@ -178,6 +178,21 @@ test('tailWithin: short text passes through, long cuts on line boundary', () => 
   // partial line (kody PRRT_kwDOUamqtM69y8Zo)
   assert.equal(tailWithin('x'.repeat(5000), 4000), '');
   assert.equal(tailWithin('aaaa\n' + 'x'.repeat(5000), 4000), '');
+});
+
+test('malformed locations skip silently — one bad row never kills the transcode', () => {
+  for (const bad of [{ path: 'x' }, 42, true]) {
+    const pkg = transcode([
+      promptRow('t'),
+      // the cast IS the test: journals are wild data, the type is a lie rows tell
+      toolCall('c1', {
+        name: 'write_file',
+        kind: 'write',
+        locations: bad as unknown as { path: string }[],
+      }),
+    ]);
+    assert.equal(pkg.task, 't');
+  }
 });
 
 test('hostile rows never reach the prototype chain — constructor/toString skip silently', () => {
