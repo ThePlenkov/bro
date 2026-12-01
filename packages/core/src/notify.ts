@@ -191,13 +191,15 @@ function sessionKey(sessionId: string): string {
 
 /** One session's cursor row — `seen` is the drop names it has been
  *  shown (pruned to names still on disk on every write), `touched` the
- *  GC clock, `sig`+`dirMtimeMs`+`dirCtimeMs` the fast-path baseline. */
+ *  GC clock, and `files` plus directory timestamps the fast-path baseline.
+ *  Names are included because some filesystems coalesce rename timestamps. */
 interface CursorEntry {
   seen: string[];
   touched: number;
   sig: string;
   dirMtimeMs: number;
   dirCtimeMs: number;
+  files: string[];
 }
 
 interface CursorState {
@@ -263,6 +265,9 @@ function readCursorState(mb: string): CursorState {
           sig: typeof e.sig === 'string' ? e.sig : '',
           dirMtimeMs: typeof e.dirMtimeMs === 'number' ? e.dirMtimeMs : Number.NaN,
           dirCtimeMs: typeof e.dirCtimeMs === 'number' ? e.dirCtimeMs : Number.NaN,
+          files: Array.isArray(e.files)
+            ? e.files.filter((s): s is string => typeof s === 'string')
+            : [],
         };
       }
     }
@@ -527,11 +532,9 @@ function drainDrop(
  *  time. Drops are injected verbatim — a heartbeat's formatting is
  *  part of the event. */
 function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts): string[] {
-  // One stat is the whole fast path: a dir's mtime+ctime move on every
-  // entry create/remove/rename, drops are immutable once renamed (the
-  // tmp+rename write protocol), and `.cursors` is only ever rewritten
-  // in place — so an unchanged stat means nothing deliverable can
-  // exist for a session whose last identical drain recorded it.
+  // Directory timestamps are the cheap first signal. The visible drop
+  // names below are also compared because some filesystems coalesce
+  // timestamps across a rapid tmp+rename.
   let dst: { isDirectory(): boolean; mtimeMs: number; ctimeMs: number };
   try {
     dst = statSync(mb);
@@ -541,26 +544,32 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
   if (!dst.isDirectory()) {
     return [];
   }
-  const key = sessionKey(sessionId);
-  const entry = readCursorState(mb).sessions[key];
-  const sig = drainSignature(opts);
-  if (
-    sig !== null &&
-    entry !== undefined &&
-    entry.sig === sig &&
-    entry.dirMtimeMs === dst.mtimeMs &&
-    entry.dirCtimeMs === dst.ctimeMs
-  ) {
-    return [];
-  }
-
   let files: string[];
   try {
     files = readdirSync(mb);
   } catch {
     return []; // vanished or unreadable between stat and readdir
   }
-  const filesSet = new Set(files);
+  const dropFiles = files.filter(f => f.endsWith('.txt') && !f.startsWith('.'));
+  const key = sessionKey(sessionId);
+  const entry = readCursorState(mb).sessions[key];
+  const sig = drainSignature(opts);
+  // Directory timestamps are only a hint: filesystems can coalesce them
+  // across a rapid tmp+rename. Comparing names is the condition-sync seam
+  // that makes a newly published drop observable without sleeping.
+  if (
+    sig !== null &&
+    entry !== undefined &&
+    entry.sig === sig &&
+    entry.dirMtimeMs === dst.mtimeMs &&
+    entry.dirCtimeMs === dst.ctimeMs &&
+    entry.files.length === dropFiles.length &&
+    entry.files.every(f => dropFiles.includes(f))
+  ) {
+    return [];
+  }
+
+  const filesSet = new Set(dropFiles);
   const seen = new Set<string>(entry?.seen ?? []);
   // The session's first post-upgrade drain migrates its legacy
   // `.seen-<sid>` cursor into `.cursors`, then removes it — dedup
@@ -580,9 +589,7 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
     }
   }
   const out: string[] = [];
-  for (const f of files
-    .filter(f => f.endsWith('.txt') && !f.startsWith('.'))
-    .sort((a, b) => dropTime(a) - dropTime(b) || a.localeCompare(b))) {
+  for (const f of dropFiles.sort((a, b) => dropTime(a) - dropTime(b) || a.localeCompare(b))) {
     drainDrop(mb, f, seen, out, now, opts);
   }
   // The baseline is the PRE-scan stat: a drop landing between stat and
@@ -597,6 +604,7 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
       sig: sig ?? 'k',
       dirMtimeMs: dst.mtimeMs,
       dirCtimeMs: dst.ctimeMs,
+      files: dropFiles,
     },
     now,
     filesSet
