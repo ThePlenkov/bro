@@ -42,6 +42,33 @@ describe('parseBrouter', () => {
   test('absent/garbage section parses to an empty registry', () => {
     assert.deepEqual(parseBrouter(undefined), { models: {} });
     assert.deepEqual(parseBrouter('x'), { models: {} });
+
+    test('migration policy — plainshape validation, absent when empty', () => {
+      assert.deepEqual(
+        parseBrouter({
+          migration: { auto: true, maxWaitMs: 60000, chains: { opencode: ['claude'] } },
+        }).migration,
+        {
+          auto: true,
+          maxWaitMs: 60000,
+          chains: { opencode: ['claude'] },
+        }
+      );
+      // garbage drops out field by field, never guessed
+      assert.deepEqual(
+        parseBrouter({ migration: { auto: 'yes', chains: { x: 'not-array' } } }).migration,
+        undefined
+      );
+      assert.deepEqual(parseBrouter({ migration: 'not-an-object' }).migration, undefined);
+      assert.deepEqual(
+        parseBrouter({ migration: { chains: { x: ['a', 42, '', 'b'] } } }).migration,
+        {
+          chains: { x: ['a', 'b'] },
+        }
+      );
+      // absent section means absent policy — the brain stays inert
+      assert.equal(parseBrouter({}).migration, undefined);
+    });
     assert.deepEqual(parseBrouter({}), { models: {} });
   });
 
