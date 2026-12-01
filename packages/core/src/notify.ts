@@ -13,9 +13,9 @@
  * its cursor inside the mailbox's single `.cursors` file, so a drop
  * reaches every live session exactly once — the writer's own postTool
  * echoing it back cannot eat it before the parent sees it. A drain
- * stats the dir first: an unchanged mtime+ctime means nothing new, so
- * the common post-tool probe costs one stat plus one small read instead
- * of a full mailbox scan. Drops expire after DROP_TTL_MS and cursors
+ * stats the dir first, then compares visible drop identities: an unchanged
+ * baseline avoids reading drop contents on the common post-tool probe.
+ * Drops expire after DROP_TTL_MS and cursors
  * after SEEN_TTL_MS.
  */
 import { randomBytes } from 'node:crypto';
@@ -24,11 +24,11 @@ import {
   constants,
   fstatSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -69,17 +69,20 @@ export function drainDirs(dir: string): string[] {
   return [...new Set([mailboxDir(dir), userMailboxDir()])].filter((d): d is string => d !== null);
 }
 
-/** One atomic mailbox drop — tmp+rename so a draining reader never sees
+/** One atomic mailbox drop — tmp+link so a draining reader never sees
  *  a half-written event. `prefix` namespaces the file (`watch-`, `note-`)
  *  so the filename says which writer produced it. Returns the dropped
  *  file's path. */
 export function dropMailbox(dir: string, text: string, prefix: string): string {
   mkdirSync(dir, { recursive: true });
-  const name = `${prefix}-${Date.now()}-${randomBytes(4).toString('hex')}.txt`;
+  const name = `${prefix}-${Date.now()}-${randomBytes(16).toString('hex')}.txt`;
   const tmp = join(dir, `.${name}.tmp`);
   writeFileSync(tmp, text);
   try {
-    renameSync(tmp, join(dir, name));
+    // Publish only after the temporary file is complete. A hard link fails
+    // rather than overwriting if a generated name collides.
+    linkSync(tmp, join(dir, name));
+    rmSync(tmp, { force: true });
   } catch (err) {
     // a failed rename strands the tmp file — remove it so retries
     // don't accumulate debris in the mailbox
@@ -191,19 +194,26 @@ function sessionKey(sessionId: string): string {
 
 /** One session's cursor row — `seen` is the drop names it has been
  *  shown (pruned to names still on disk on every write), `touched` the
- *  GC clock, and `files` plus directory timestamps the fast-path baseline.
- *  Names are included because some filesystems coalesce rename timestamps. */
+ *  GC clock, and `files` (name → inode/size/mtime identity) plus directory
+ *  timestamps the fast-path baseline. The identity catches replacement of a
+ *  same-named drop when a filesystem coalesces directory timestamps. */
 interface CursorEntry {
   seen: string[];
   touched: number;
   sig: string;
   dirMtimeMs: number;
   dirCtimeMs: number;
-  files: string[];
+  files: Record<string, FileIdentity>;
 }
 
 interface CursorState {
   sessions: Record<string, CursorEntry>;
+}
+
+interface FileIdentity {
+  ino: number;
+  size: number;
+  mtimeMs: number;
 }
 
 /** Read a small state file without following a symlink — a writable
@@ -259,15 +269,39 @@ function readCursorState(mb: string): CursorState {
         ) {
           continue;
         }
+        const files: Record<string, FileIdentity> = {};
+        if (e.files !== null && typeof e.files === 'object' && !Array.isArray(e.files)) {
+          let validFiles = true;
+          for (const [name, rawFile] of Object.entries(e.files as Record<string, unknown>)) {
+            const file = rawFile as Partial<FileIdentity> | null;
+            if (
+              file === null ||
+              typeof file !== 'object' ||
+              typeof file.ino !== 'number' ||
+              !Number.isFinite(file.ino) ||
+              typeof file.size !== 'number' ||
+              !Number.isFinite(file.size) ||
+              typeof file.mtimeMs !== 'number' ||
+              !Number.isFinite(file.mtimeMs)
+            ) {
+              validFiles = false;
+              break;
+            }
+            files[name] = { ino: file.ino, size: file.size, mtimeMs: file.mtimeMs };
+          }
+          if (!validFiles) {
+            continue;
+          }
+        } else {
+          continue;
+        }
         sessions[sid] = {
           seen: e.seen.filter((s): s is string => typeof s === 'string'),
           touched: e.touched,
           sig: typeof e.sig === 'string' ? e.sig : '',
           dirMtimeMs: typeof e.dirMtimeMs === 'number' ? e.dirMtimeMs : Number.NaN,
           dirCtimeMs: typeof e.dirCtimeMs === 'number' ? e.dirCtimeMs : Number.NaN,
-          files: Array.isArray(e.files)
-            ? e.files.filter((s): s is string => typeof s === 'string')
-            : [],
+          files,
         };
       }
     }
@@ -344,6 +378,61 @@ function readLegacySeen(cursor: string): { names: Set<string>; existed: boolean 
     return { names: new Set(), existed: false };
   }
   return { names: new Set(raw.split('\n').filter(Boolean)), existed: true };
+}
+
+function fileIdentities(mb: string, files: string[]): Record<string, FileIdentity> {
+  const identities: Record<string, FileIdentity> = {};
+  for (const name of files) {
+    try {
+      const stat = lstatSync(join(mb, name));
+      if (!stat.isFile()) {
+        return {};
+      }
+      identities[name] = { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
+    } catch {
+      return {};
+    }
+  }
+  return identities;
+}
+
+function sameFileIdentities(
+  baseline: Record<string, FileIdentity>,
+  current: Record<string, FileIdentity>,
+  names: string[]
+): boolean {
+  if (Object.keys(baseline).length !== names.length) {
+    return false;
+  }
+  return names.every(name => {
+    const oldFile = baseline[name];
+    const newFile = current[name];
+    return (
+      oldFile !== undefined &&
+      newFile !== undefined &&
+      oldFile.ino === newFile.ino &&
+      oldFile.size === newFile.size &&
+      oldFile.mtimeMs === newFile.mtimeMs
+    );
+  });
+}
+
+function forgetReplacedFiles(
+  seen: Set<string>,
+  baseline: Record<string, FileIdentity>,
+  current: Record<string, FileIdentity>
+): void {
+  for (const [name, oldFile] of Object.entries(baseline)) {
+    const newFile = current[name];
+    if (
+      newFile !== undefined &&
+      (oldFile.ino !== newFile.ino ||
+        oldFile.size !== newFile.size ||
+        oldFile.mtimeMs !== newFile.mtimeMs)
+    ) {
+      seen.delete(name);
+    }
+  }
 }
 
 /** Epoch-ms embedded in a drop name (`<prefix>-<ms>-<rand>.txt`) — the
@@ -551,26 +640,30 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
     return []; // vanished or unreadable between stat and readdir
   }
   const dropFiles = files.filter(f => f.endsWith('.txt') && !f.startsWith('.'));
+  const currentFiles = fileIdentities(mb, dropFiles);
   const key = sessionKey(sessionId);
   const entry = readCursorState(mb).sessions[key];
   const sig = drainSignature(opts);
   // Directory timestamps are only a hint: filesystems can coalesce them
-  // across a rapid tmp+rename. Comparing names is the condition-sync seam
-  // that makes a newly published drop observable without sleeping.
+  // across a rapid tmp+rename. Comparing file identities is the
+  // condition-sync seam that makes a newly published or replaced drop
+  // observable without sleeping.
   if (
     sig !== null &&
     entry !== undefined &&
     entry.sig === sig &&
     entry.dirMtimeMs === dst.mtimeMs &&
     entry.dirCtimeMs === dst.ctimeMs &&
-    entry.files.length === dropFiles.length &&
-    entry.files.every(f => dropFiles.includes(f))
+    sameFileIdentities(entry.files, currentFiles, dropFiles)
   ) {
     return [];
   }
 
   const filesSet = new Set(dropFiles);
   const seen = new Set<string>(entry?.seen ?? []);
+  if (entry !== undefined) {
+    forgetReplacedFiles(seen, entry.files, currentFiles);
+  }
   // The session's first post-upgrade drain migrates its legacy
   // `.seen-<sid>` cursor into `.cursors`, then removes it — dedup
   // survives the move and the orphaned-cursor pattern stops growing.
@@ -604,7 +697,7 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
       sig: sig ?? 'k',
       dirMtimeMs: dst.mtimeMs,
       dirCtimeMs: dst.ctimeMs,
-      files: dropFiles,
+      files: currentFiles,
     },
     now,
     filesSet
