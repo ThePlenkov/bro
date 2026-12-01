@@ -1214,6 +1214,21 @@
               "minLength": 1,
               "pattern": "\\S"
             },
+            "credentialsRef": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "account": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "accountRef": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "required": {
               "type": "boolean"
             }

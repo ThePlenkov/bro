@@ -2681,6 +2681,9 @@ function meshChecks(
       allowSpawn: boolean;
       serverCommand?: string;
       credentialsEnv?: string;
+      credentialsRef?: string;
+      account?: string;
+      accountRef?: string;
       required: boolean;
     };
   },
@@ -2719,6 +2722,9 @@ interface NatsDoctorConfig {
   allowSpawn: boolean;
   serverCommand?: string;
   credentialsEnv?: string;
+  credentialsRef?: string;
+  account?: string;
+  accountRef?: string;
   required: boolean;
 }
 
@@ -2786,10 +2792,9 @@ function natsReady(rawUrl: string): 'ready' | 'offline' {
 }
 
 function natsCheck(nats: NatsDoctorConfig, rig?: string, network = false): DoctorCheck {
+  const credentialRef = nats.credentialsRef ?? nats.credentialsEnv;
   const credentials =
-    nats.credentialsEnv !== undefined && isEnvName(nats.credentialsEnv)
-      ? nats.credentialsEnv
-      : 'invalid';
+    credentialRef !== undefined && isEnvName(credentialRef) ? credentialRef : 'invalid';
   const pathCommand = nats.serverCommand ?? 'nats-server';
   if (!nats.enabled) {
     return check(

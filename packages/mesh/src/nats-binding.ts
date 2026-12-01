@@ -4,11 +4,28 @@ import type { PublishResult, TransportFacade } from './facade.ts';
 import { meshInboxSubject, meshReplySubject, parseSubject } from './subject.ts';
 
 interface JetStreamManager {
-  streams: { add(config: { name: string; subjects: string[] }): Promise<unknown> };
+  streams: {
+    add(config: {
+      name: string;
+      subjects: string[];
+      retention?: 'limits' | 'interest' | 'workqueue';
+      max_age?: number;
+      max_msgs?: number;
+      discard?: 'old' | 'new';
+    }): Promise<unknown>;
+  };
   consumers: {
     add(
       stream: string,
-      config: { durable_name: string; ack_policy: 'explicit'; filter_subjects: string[] }
+      config: {
+        durable_name: string;
+        ack_policy: 'explicit';
+        filter_subjects: string[];
+        ack_wait?: number;
+        max_deliver?: number;
+        deliver_group?: string;
+        deliver_policy?: 'all' | 'new';
+      }
     ): Promise<unknown>;
     get(stream: string, durable: string): Promise<JetStreamConsumer>;
   };
@@ -49,6 +66,15 @@ export interface NatsMeshBindingOptions {
   connection: NatsMeshConnection;
   /** Resolve the configured credential reference immediately before connect. */
   credentials?: string;
+  /** JetStream is opt-in; core NATS remains the default live mode. */
+  jetStream?: boolean;
+  retention?: { maxAgeMs?: number; maxMessages?: number };
+  /** A queue group load-balances work between workers on one rig. */
+  queueGroup?: string;
+  /** `all` replays retained messages; `new` only receives future messages. */
+  replay?: 'all' | 'new';
+  ackWaitMs?: number;
+  maxDeliver?: number;
 }
 
 export interface ReceivedMesh {
@@ -82,11 +108,25 @@ export class NatsMeshBinding implements TransportFacade {
       manager,
       name: this.streamName(),
       subjects: [this.inboxSubject, this.replySubject],
+      retention: 'limits',
+      discard: 'old',
+      ...(this.options.retention?.maxAgeMs === undefined
+        ? {}
+        : { max_age: this.options.retention.maxAgeMs * 1_000_000 }),
+      ...(this.options.retention?.maxMessages === undefined
+        ? {}
+        : { max_msgs: this.options.retention.maxMessages }),
     });
     await manager.consumers.add(this.streamName(), {
       durable_name: this.consumerName(),
       ack_policy: 'explicit',
       filter_subjects: [this.inboxSubject, this.replySubject],
+      ...(this.options.ackWaitMs === undefined
+        ? {}
+        : { ack_wait: this.options.ackWaitMs * 1_000_000 }),
+      ...(this.options.maxDeliver === undefined ? {} : { max_deliver: this.options.maxDeliver }),
+      ...(this.options.queueGroup === undefined ? {} : { deliver_group: this.options.queueGroup }),
+      ...(this.options.replay === undefined ? {} : { deliver_policy: this.options.replay }),
     });
   }
 
@@ -115,10 +155,10 @@ export class NatsMeshBinding implements TransportFacade {
         envelope.kind === 'request'
           ? meshInboxSubject({ recipient: envelope.to })
           : meshReplySubject({ recipient: envelope.to });
-      // Slice 4 is deliberately live core NATS.  JetStream provisioning and
-      // replay belong to the later durable-binding slice; using it here made
-      // the CLI binding look wired while no normal peer could receive it.
-      this.options.connection.publish(subject, new TextEncoder().encode(JSON.stringify(envelope)));
+      const data = new TextEncoder().encode(JSON.stringify(envelope));
+      if (this.options.jetStream === true)
+        await this.options.connection.jetstream().publish(subject, data);
+      else this.options.connection.publish(subject, data);
       return { status: 'published', published: true, subject };
     } catch (error) {
       return { status: 'offline', published: false, reason: errorMessage(error) };
@@ -207,9 +247,13 @@ async function addStream(options: {
   manager: JetStreamManager;
   name: string;
   subjects: string[];
+  retention?: 'limits' | 'interest' | 'workqueue';
+  max_age?: number;
+  max_msgs?: number;
+  discard?: 'old' | 'new';
 }): Promise<void> {
   try {
-    await options.manager.streams.add({ name: options.name, subjects: options.subjects });
+    await options.manager.streams.add(options);
   } catch (error) {
     if (!isAlreadyExists(error)) throw error;
   }
