@@ -1,6 +1,6 @@
 import type { BusEnvelope } from '@broject/core';
 import type { MeshEnvelope } from './envelope.ts';
-import { eventSubject, meshInboxSubject } from './subject.ts';
+import { eventSubject, meshInboxSubject, meshReplySubject } from './subject.ts';
 
 export type PublishStatus = 'published' | 'offline' | 'rejected';
 
@@ -54,8 +54,9 @@ export class FakeTransport implements TransportFacade {
         plane: this.plane,
         topic: event.topic,
         kind: event.kind,
+        to: event.to,
       });
-      this.records.push({ subject, payload: event });
+      this.records.push({ subject, payload: snapshot(event) });
       return { status: 'published', published: true, subject };
     } catch (error) {
       return { status: 'rejected', published: false, reason: errorMessage(error) };
@@ -67,8 +68,11 @@ export class FakeTransport implements TransportFacade {
       return { status: 'offline', published: false, reason: 'transport offline' };
     }
     try {
-      const subject = meshInboxSubject({ recipient: envelope.to });
-      this.records.push({ subject, payload: envelope });
+      const subject =
+        envelope.kind === 'request'
+          ? meshInboxSubject({ recipient: envelope.to })
+          : meshReplySubject({ recipient: envelope.from });
+      this.records.push({ subject, payload: snapshot(envelope) });
       return { status: 'published', published: true, subject };
     } catch (error) {
       return { status: 'rejected', published: false, reason: errorMessage(error) };
@@ -78,6 +82,10 @@ export class FakeTransport implements TransportFacade {
   async close(): Promise<void> {
     this.online = false;
   }
+}
+
+function snapshot<T>(value: T): T {
+  return structuredClone(value);
 }
 
 function errorMessage(error: unknown): string {
