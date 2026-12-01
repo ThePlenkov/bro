@@ -1714,10 +1714,19 @@ function meshPeerEntry(
 export const meshSection: ConfigSection<{
   rig?: string;
   peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+  nats?: {
+    url: string;
+    enabled: boolean;
+    allowSpawn: boolean;
+    serverCommand?: string;
+    credentialsEnv?: string;
+    required: boolean;
+  };
 }> = raw => {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
     rig?: unknown;
     peers?: unknown;
+    nats?: unknown;
   };
   const peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }> =
     {};
@@ -1744,9 +1753,39 @@ export const meshSection: ConfigSection<{
   const out: {
     rig?: string;
     peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      required: boolean;
+    };
   } = { peers };
   if (typeof obj.rig === 'string' && obj.rig.startsWith('mesh://')) {
     out.rig = obj.rig;
+  }
+  if (typeof obj.nats === 'object' && obj.nats !== null) {
+    const n = obj.nats as Record<string, unknown>;
+    const url = typeof n.url === 'string' && n.url !== '' ? n.url : 'nats://127.0.0.1:4222';
+    const nats: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      required: boolean;
+    } = {
+      url,
+      enabled: n.enabled !== false,
+      allowSpawn: n.allowSpawn === true,
+      required: n.required === true,
+    };
+    if (typeof n.serverCommand === 'string' && n.serverCommand !== '')
+      nats.serverCommand = n.serverCommand;
+    if (typeof n.credentialsEnv === 'string' && n.credentialsEnv !== '')
+      nats.credentialsEnv = n.credentialsEnv;
+    out.nats = nats;
   }
   return out;
 };
@@ -1761,6 +1800,14 @@ meshSection.jsonSchema = js.obj({
       { required: ['rig', 'remote'] }
     )
   ),
+  nats: js.obj({
+    url: js.str,
+    enabled: js.bool,
+    allowSpawn: js.bool,
+    serverCommand: js.str,
+    credentialsEnv: js.str,
+    required: js.bool,
+  }),
 });
 
 /** bro.config.json `mcp` section — the `bro mcp` stdio server's plane

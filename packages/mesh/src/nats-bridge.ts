@@ -58,8 +58,11 @@ function errorText(error: unknown): string {
 
 function endpoint(url: string): { host: string; port: number } {
   const parsed = new URL(url);
-  if (parsed.protocol !== 'nats:') {
-    throw new Error('NATS bridge requires a nats:// URL');
+  if (parsed.protocol !== 'nats:' && parsed.protocol !== 'tls:') {
+    throw new Error('NATS bridge requires a nats:// or tls:// URL');
+  }
+  if (parsed.protocol === 'nats:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
+    throw new Error('remote NATS endpoints require tls://');
   }
   return { host: parsed.hostname, port: Number(parsed.port || 4222) };
 }
@@ -101,7 +104,16 @@ export async function establishNats(options: NatsLifecycleOptions): Promise<Nats
       stdio: 'ignore',
     }
   );
+  let spawnError: Error | undefined;
+  if (typeof child.once === 'function') {
+    child.once('error', error => {
+      spawnError = error;
+    });
+  }
   for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (spawnError !== undefined) {
+      return { mode: 'offline', diagnostic: errorText(spawnError) };
+    }
     if (await probe(options.url)) {
       return { mode: 'spawned', child };
     }
@@ -128,9 +140,10 @@ export class NatsBridge {
 
   async start(): Promise<NatsOwnerMode> {
     if (this.closed) throw new Error('NATS bridge is closed');
+    const url = this.options.url || DEFAULT_URL;
     try {
       this.lifecycle = await establishNats({
-        url: this.options.url || DEFAULT_URL,
+        url,
         enabled: true,
         allowSpawn: this.options.allowSpawn ?? false,
         serverCommand: this.options.serverCommand,
@@ -145,11 +158,25 @@ export class NatsBridge {
       return 'offline';
     }
     try {
+      const configuredAttempts = this.options.maxReconnectAttempts;
+      const configuredDelay = this.options.reconnectDelayMs;
+      const maxReconnectAttempts =
+        typeof configuredAttempts === 'number' &&
+        Number.isInteger(configuredAttempts) &&
+        configuredAttempts >= 0
+          ? configuredAttempts
+          : DEFAULT_RECONNECT_ATTEMPTS;
+      const reconnectTimeWait =
+        typeof configuredDelay === 'number' &&
+        Number.isInteger(configuredDelay) &&
+        configuredDelay >= 0
+          ? configuredDelay
+          : DEFAULT_RECONNECT_DELAY_MS;
       this.connection = await this.connectClient({
-        servers: this.options.url,
+        servers: url,
         ...(this.options.credentials === undefined ? {} : { token: this.options.credentials }),
-        maxReconnectAttempts: this.options.maxReconnectAttempts ?? DEFAULT_RECONNECT_ATTEMPTS,
-        reconnectTimeWait: this.options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS,
+        maxReconnectAttempts,
+        reconnectTimeWait,
       });
       this.subscription = await this.options.bus.subscribe(
         {},
