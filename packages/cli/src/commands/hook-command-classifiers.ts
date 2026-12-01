@@ -25,39 +25,66 @@ export type GateAspect = 'act' | 'drill' | 'work' | 'task';
 
 const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))`;
 
+type ArmCommandRule = {
+  match: RegExp;
+  predicate: (command: string) => boolean;
+  classify: GateAspect;
+};
+
+const alwaysMatches = (): boolean => true;
+const ARM_COMMAND_RULES: ArmCommandRule[] = [
+  {
+    match:
+      /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:review\s+)?act\b/,
+    predicate: alwaysMatches,
+    classify: 'act',
+  },
+  {
+    match:
+      /(^|[;&|\n])\s*(?:bro|npx(?:\s+-\S+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/,
+    predicate: alwaysMatches,
+    classify: 'drill',
+  },
+  {
+    match:
+      /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\b/,
+    predicate: alwaysMatches,
+    classify: 'work',
+  },
+  {
+    match: /(^|[;&|\n])\s*gh(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+pr\b/,
+    predicate: alwaysMatches,
+    classify: 'act',
+  },
+  {
+    match: /(^|[;&|\n])\s*git(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+push\b/,
+    predicate: alwaysMatches,
+    classify: 'act',
+  },
+  {
+    match: /(^|[;&|\n])\s*git(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:add|remove)\b/,
+    predicate: alwaysMatches,
+    classify: 'work',
+  },
+  {
+    match: /(^|[;&|\n])\s*bd(?:\s+-\S+(?:\s+[^-\s]\S+)?)*\s+worktree\s+(?:create|remove)\b/,
+    predicate: alwaysMatches,
+    classify: 'work',
+  },
+  {
+    match: /(^|[;&|\n])\s*bd\b[^;&|\n]*--claim\b/,
+    predicate: alwaysMatches,
+    classify: 'task',
+  },
+];
+
 /** Identify the session-gate aspect armed by a command. */
 export function classifyArmCommand(cmd: string): GateAspect | null {
   const c = unquoted(cmd);
-  const at = '(^|[;&|\\n])\\s*';
-  const bro = BRO_CMD;
-  if (new RegExp(`${at}${bro}\\s+(?:review\\s+)?act\\b`).test(c)) {
-    return 'act';
-  }
-  if (
-    /(^|[;&|\n])\s*(?:bro|npx(?:\s+-\S+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/.test(
-      c
-    )
-  ) {
-    return 'drill';
-  }
-  if (new RegExp(String.raw`${at}${bro}\s+work\b`).test(c)) {
-    return 'work';
-  }
-  const flags = '(?:\\s+-\\S+(?:\\s+[^-\\s]\\S*)?)*';
-  if (new RegExp(`${at}gh${flags}\\s+pr\\b`).test(c)) {
-    return 'act';
-  }
-  if (new RegExp(`${at}git${flags}\\s+push\\b`).test(c)) {
-    return 'act';
-  }
-  if (new RegExp(String.raw`${at}git${flags}\s+worktree\s+(?:add|remove)\b`).test(c)) {
-    return 'work';
-  }
-  if (new RegExp(String.raw`${at}bd${flags}\s+worktree\s+(?:create|remove)\b`).test(c)) {
-    return 'work';
-  }
-  if (new RegExp(`${at}bd\\b[^;&|\\n]*--claim\\b`).test(c)) {
-    return 'task';
+  for (const rule of ARM_COMMAND_RULES) {
+    if (rule.match.test(c) && rule.predicate(c)) {
+      return rule.classify;
+    }
   }
   return null;
 }
