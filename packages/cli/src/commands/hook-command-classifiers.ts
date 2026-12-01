@@ -188,7 +188,10 @@ export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | nul
 export function classifyArmCommand(cmd: string): GateAspect | null {
   for (const segment of commandSegments(cmd)) {
     const result = classify(segment);
-    if (result && result !== 'pr-merge' && result !== 'pr-create') return result;
+    // PR lifecycle commands are execution-classified separately, but every
+    // `gh pr` invocation arms the act gate (including create/merge).
+    if (result === 'pr-merge' || result === 'pr-create') return 'act';
+    if (result) return result;
   }
   return null;
 }
@@ -198,7 +201,8 @@ export function classifyArmCommands(cmd: string): GateAspect[] {
   const out = new Set<GateAspect>();
   for (const segment of commandSegments(cmd)) {
     const result = classify(segment);
-    if (result && result !== 'pr-merge' && result !== 'pr-create') out.add(result);
+    if (result === 'pr-merge' || result === 'pr-create') out.add('act');
+    else if (result) out.add(result);
     if (matchesEntry(segment, entries[16])) {
       out.add('work');
       out.add('task');
