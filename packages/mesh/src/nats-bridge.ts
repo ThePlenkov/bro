@@ -42,11 +42,10 @@ export interface NatsLifecycleOptions {
   probe?: (url: string) => Promise<boolean>;
 }
 
-export interface NatsLifecycle {
-  mode: NatsOwnerMode;
-  child?: ChildProcess;
-  diagnostic?: string;
-}
+export type NatsLifecycle =
+  | { mode: 'adopted'; diagnostic?: string }
+  | { mode: 'spawned'; child: ChildProcess; diagnostic?: string }
+  | { mode: 'offline'; diagnostic: string };
 
 const DEFAULT_URL = 'nats://127.0.0.1:4222';
 const DEFAULT_RECONNECT_DELAY_MS = 250;
@@ -84,13 +83,13 @@ async function tcpProbe(url: string): Promise<boolean> {
       resolve(value);
     };
     socket.setTimeout(250);
-    socket.once('connect', () => {
+    socket.once('connect', function onConnect() {
       done(true);
     });
-    socket.once('timeout', () => {
+    socket.once('timeout', function onTimeout() {
       done(false);
     });
-    socket.once('error', () => {
+    socket.once('error', function onError() {
       done(false);
     });
   });
@@ -134,7 +133,9 @@ export async function establishNats(options: NatsLifecycleOptions): Promise<Nats
     if (await probe(options.url)) {
       return { mode: 'spawned', child };
     }
-    await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+    await new Promise(resolve => {
+      setTimeout(resolve, 25 * (attempt + 1));
+    });
   }
   child.kill('SIGTERM');
   return { mode: 'offline', diagnostic: 'nats-server did not become ready' };
@@ -183,7 +184,7 @@ export class NatsBridge {
       return this.lifecycle.mode;
     } catch (error) {
       if (this.lifecycle?.mode === 'spawned') {
-        this.lifecycle.child?.kill('SIGTERM');
+        this.lifecycle.child.kill('SIGTERM');
       }
       this.lifecycle = { mode: 'offline', diagnostic: errorText(error) };
       if (this.options.required) throw error;
@@ -294,7 +295,7 @@ export class NatsBridge {
       }
     }
     if (this.lifecycle?.mode === 'spawned') {
-      this.lifecycle.child?.kill('SIGTERM');
+      this.lifecycle.child.kill('SIGTERM');
     }
   }
 }
