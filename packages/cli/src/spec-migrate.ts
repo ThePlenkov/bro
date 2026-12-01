@@ -49,7 +49,14 @@ type PathRequest = { root: string; path: string };
 type CandidateRequest = { content: string; path: string; index: number };
 
 function git({ dir, args }: GitRequest): string {
-  return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+  // Do not let a repository-controlled PATH choose the executable used for
+  // migration's revision checks. The CI images and supported Unix installs
+  // keep git in these system-owned directories.
+  const path = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin:/bin';
+  return execFileSync('git', ['-C', dir, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: path },
+  }).trim();
 }
 
 function safePath({ root, path }: PathRequest): string {
