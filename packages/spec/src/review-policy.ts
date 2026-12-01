@@ -41,26 +41,43 @@ type MarkerPositions = {
 function markerPositions(content: string): MarkerPositions | null {
   const begin = content.indexOf(SDD_BEGIN);
   const end = content.indexOf(SDD_END);
-  const secondBegin = begin < 0 ? -1 : content.indexOf(SDD_BEGIN, begin + SDD_BEGIN.length);
-  const secondEnd = end < 0 ? -1 : content.indexOf(SDD_END, end + SDD_END.length);
-  if (begin < 0 && end < 0) return null;
-  if (begin < 0 || end < 0 || secondBegin >= 0 || secondEnd >= 0 || end < begin) {
-    throw new Error(
-      'REVIEW.md has duplicate or unbalanced bro:sdd markers; remove the extra markers and rerun `bro spec init`'
-    );
+  if (begin === -1 && end === -1) {
+    return null;
+  }
+  if (begin === -1 || end === -1) {
+    throwInvalidMarkers();
+  }
+  if (hasDuplicateMarker(content, SDD_BEGIN, begin) || hasDuplicateMarker(content, SDD_END, end)) {
+    throwInvalidMarkers();
+  }
+  if (end < begin) {
+    throwInvalidMarkers();
   }
   return { begin, end };
+}
+
+function hasDuplicateMarker(content: string, marker: string, position: number): boolean {
+  return content.indexOf(marker, position + marker.length) !== -1;
+}
+
+function throwInvalidMarkers(): never {
+  throw new Error(
+    'REVIEW.md has duplicate or unbalanced bro:sdd markers; remove the extra markers and rerun `bro spec init`'
+  );
 }
 
 /** Compute the only write allowed by `bro spec init`. */
 export function planReviewSddBlock(snapshot: string): ReviewSddPlan {
   const positions = markerPositions(snapshot);
-  const content =
-    positions === null
-      ? `${snapshot}${snapshot.length > 0 && !snapshot.endsWith('\n') ? '\n' : ''}${MANAGED_SDD}\n`
-      : `${snapshot.slice(0, positions.begin)}${MANAGED_SDD}${snapshot.slice(
-          positions.end + SDD_END.length
-        )}`;
+  let content: string;
+  if (positions === null) {
+    const separator = snapshot.length > 0 && !snapshot.endsWith('\n') ? '\n' : '';
+    content = `${snapshot}${separator}${MANAGED_SDD}\n`;
+  } else {
+    content = `${snapshot.slice(0, positions.begin)}${MANAGED_SDD}${snapshot.slice(
+      positions.end + SDD_END.length
+    )}`;
+  }
   return { snapshot, content, changed: content !== snapshot };
 }
 
