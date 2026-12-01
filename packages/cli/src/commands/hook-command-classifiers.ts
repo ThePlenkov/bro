@@ -6,12 +6,14 @@
  */
 
 /** Which gh lifecycle a shell command belongs to, if any. */
+const GH_PR_MERGE = /(^|[;&|]\s*)gh(?:\s+-{1,2}[\w-]+(?:[= ]\S+)?)*\s+pr\s+merge\b/;
+const GH_PR_CREATE = /(^|[;&|]\s*)gh(?:\s+-{1,2}[\w-]+(?:[= ]\S+)?)*\s+pr\s+create\b/;
+
 export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | null {
-  const flags = '(?:\\s+-{1,2}[\\w-]+(?:[= ]\\S+)?)*';
-  if (new RegExp(`(^|[;&|]\\s*)gh${flags}\\s+pr\\s+merge\\b`).test(cmd)) {
+  if (GH_PR_MERGE.test(cmd)) {
     return 'pr-merge';
   }
-  if (new RegExp(`(^|[;&|]\\s*)gh${flags}\\s+pr\\s+create\\b`).test(cmd)) {
+  if (GH_PR_CREATE.test(cmd)) {
     return 'pr-create';
   }
   return null;
@@ -24,6 +26,8 @@ function unquoted(cmd: string): string {
 export type GateAspect = 'act' | 'drill' | 'work' | 'task';
 
 const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))`;
+const BRO_WORK_ENTER =
+  /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\s+enter\b/;
 
 type ArmCommandRule = {
   match: RegExp;
@@ -97,7 +101,7 @@ export function classifyArmCommands(cmd: string): GateAspect[] {
     out.add(primary);
   }
   const c = unquoted(cmd);
-  if (new RegExp(`(^|[;&|\\n])\\s*${BRO_CMD}\\s+work\\s+enter\\b`).test(c)) {
+  if (BRO_WORK_ENTER.test(c)) {
     out.add('work');
     out.add('task');
   }
