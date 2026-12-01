@@ -328,10 +328,11 @@ need the full operational context:
   still misfires, the exclusion lives in `.codacy.yml` /
   `.markdownlint.json` next to a written justification — pattern-wide,
   never a per-line suppression.
-- **Regex and validation** — `safe-regex` expands even bounded quantifiers:
-  never use regex for branchy validation; prefer string operations or
-  compositional zod. Bounded input still forbids unbounded `*`/`+`; reserve
-  analyzer-proof false positives for justified `.codacy.yml` exclusions.
+- **Regex and validation** — Codacy `security/detect-unsafe-regex` expands
+  even bounded quantifiers: never use regex for branchy validation; prefer
+  string operations or compositional zod. Bounded input still forbids
+  unbounded `*`/`+`; analyzer-proof cases belong in `.codacy.yml`
+  `exclude_paths` with substantive justification, matching existing entries.
 - **Green on first write** — CodeScene and SonarCloud grade every new
   file in the delta; write code that passes them the first time, not
   code that needs a refactor PR after the gates complain. Concretely:
