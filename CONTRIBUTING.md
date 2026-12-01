@@ -328,6 +328,11 @@ need the full operational context:
   still misfires, the exclusion lives in `.codacy.yml` /
   `.markdownlint.json` next to a written justification — pattern-wide,
   never a per-line suppression.
+- **Regex and validation** — Codacy `security/detect-unsafe-regex` expands
+  even bounded quantifiers: never use regex for branchy validation; prefer
+  string operations or compositional zod. Bounded input still forbids
+  unbounded `*`/`+`; analyzer-proof cases belong in `.codacy.yml`
+  `exclude_paths` with substantive justification, matching existing entries.
 - **Green on first write** — CodeScene and SonarCloud grade every new
   file in the delta; write code that passes them the first time, not
   code that needs a refactor PR after the gates complain. Concretely:
@@ -338,6 +343,12 @@ need the full operational context:
   guards). When a gate does flag new code, redesign the shape — do not
   split a long function into five trivial ones to game the metric;
   that is worse code, not better code.
+  New-file health is perfect-10: start simple with rule registries
+  (`{name, check}`), typed options objects instead of multi-string args,
+  zod at boundaries (never parallel hand-rolled validation), and never fix
+  one scanner by tripping another (regex-to-char-loop whack-a-mole).
+  Dynamic dispatch uses `Map` plus a literal union or `hasOwn` narrowing,
+  not unchecked object indexing.
   Shapes the gates keep flagging (learned the hard way — write the
   right side first): a function carrying >4 positional args → take one
   context object; a discriminator `if/else` or `switch` → a handler map
