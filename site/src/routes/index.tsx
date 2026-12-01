@@ -22,7 +22,7 @@ function Home() {
           <em>agent workflows.</em>
         </h1>
         <p className="lede">
-          bro stays the core. Everything else is a connector.
+          bro stays the core. Connectors extend it; brouter is an independent way in.
           <br />
           Close the loop, carry the policy, bring your own agents.
         </p>
@@ -59,11 +59,13 @@ git push -u origin HEAD
 gh pr create --fill  # GitHub; GitLab remotes: glab mr create — the gate inspects either
 
 # 3) Drive the PR through the review gate
-npx @broject/bro act status   # verdict: threads/ci/reviewers/sast/mergeable
-npx @broject/bro act threads  # work unresolved threads
-#    resolve every listed thread (e.g. bro act resolve / replies),
-#    then re-check bro act status until green — the gate blocks until clean
-npx @broject/bro act merge --bead "$BEAD"  # merge only when green; closes the bead
+PR="<pr-number>"  # replace with the PR opened above; an explicit target is required
+npx @broject/bro act status "$PR"   # prints exit_gate=OK|BLOCKED; BLOCKED exits nonzero
+npx @broject/bro act threads "$PR"  # work unresolved threads
+#    resolve with: bro act resolve --thread <THREAD_ID> [--comment "..."]
+#    or reply with: bro act reply --thread <THREAD_ID> --comment "..."
+#    then re-check bro act status "$PR" until exit_gate=OK
+npx @broject/bro act merge "$PR" --bead "$BEAD"  # merge only when green; closes the bead
 
 # 4) Sweep leftovers from earlier merged PRs into debt
 npx @broject/bro debt prs

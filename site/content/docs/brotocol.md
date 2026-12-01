@@ -49,7 +49,7 @@ pure reads never mutate.
 
 ## The spec protocol
 
-`specProtocol` is the specialization `bro spec` will implement over
+`specProtocol` is the specialization implemented by `bro spec` over
 [the facade](/docs/commands/spec). It configures:
 
 | Convention | Value                                                                 |
