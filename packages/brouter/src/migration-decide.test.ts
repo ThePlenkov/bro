@@ -58,6 +58,13 @@ test('nothing survives: wait when the window is short and known, fail when it is
   assert.equal(unknown.action, 'fail');
 });
 
+test('fallback wait respects the remaining prompt budget — a wait the turn cannot outlive fails', () => {
+  const v = decideMigration(
+    input({ retryAfterMs: 120_000, remainingBudgetMs: 30_000, survivingLanes: [] })
+  );
+  assert.equal(v.action, 'fail');
+});
+
 test('a wait beyond maxWaitMs migrates instead — the operator bound rules', () => {
   const v = decideMigration(input({ retryAfterMs: 400_000, survivingLanes: ['pi'] }));
   assert.equal(v.action, 'migrate');

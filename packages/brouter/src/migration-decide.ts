@@ -66,7 +66,7 @@ export function decideMigration(input: MigrationInput): MigrationVerdict {
       reason: `${why} — migrating to the first surviving chain lane '${first}'`,
     };
   }
-  if (windowKnown && retryAfterMs <= policy.maxWaitMs) {
+  if (windowKnown && retryAfterMs <= policy.maxWaitMs && retryAfterMs <= remainingBudgetMs) {
     return {
       action: 'wait',
       waitMs: retryAfterMs,
