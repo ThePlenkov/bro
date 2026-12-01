@@ -45,7 +45,7 @@ export function decideMigration(input: MigrationInput): MigrationVerdict {
   if (!policy.auto) {
     return { action: 'fail', reason: 'migration.auto is off — the wall passes through as before' };
   }
-  const first = survivingLanes[0];
+  const first = survivingLanes.at(0);
   const windowKnown = retryAfterMs !== null;
   const waitFits =
     windowKnown && retryAfterMs <= policy.maxWaitMs && retryAfterMs <= remainingBudgetMs;

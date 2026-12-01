@@ -22,7 +22,10 @@ export function facadeJournalPath(
   const state = env['XDG_STATE_HOME'];
   const home = env['HOME'] !== undefined && env['HOME'] !== '' ? env['HOME'] : homedir();
   const base = state !== undefined && state.trim() !== '' ? state : join(home, '.local', 'state');
-  return join(base, 'brouter', 'sessions', `${sessionId}.events.jsonl`);
+  // the session id is client input — whitelist-sanitize it before it names a
+  // path, so traversal is impossible by construction, not by discipline
+  const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return join(base, 'brouter', 'sessions', `${safe}.events.jsonl`);
 }
 
 export interface FacadeJournal {

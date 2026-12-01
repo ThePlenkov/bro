@@ -57,7 +57,7 @@ failure inside the session: error text like "Free usage limit reached",
 "rate limit exceeded", "quota exhausted", a 429-shaped message, or a
 stopReason carrying failure. The classifier is a pure function:
 
-```
+```text
 classifyWall(text) → { wall: false }
                    | { wall: true, reason: 'rate-limited'|'quota'|'unknown-wall',
                        retryAfterMs: number | null }
