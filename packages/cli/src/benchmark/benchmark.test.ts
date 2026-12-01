@@ -8,10 +8,8 @@ import Ajv from 'ajv';
 import { runArenaTrial } from './arena.ts';
 import { collectRunLedger, toPairedResult } from './collector.ts';
 
-test('arena checks out the pinned revision and applies identical controls', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'bro-arena-'));
+function makeFixtureRepo(root: string): { source: string; revision: string } {
   const source = join(root, 'source');
-  const checkout = join(root, 'checkout');
   execFileSync('git', ['init', '-q', '-b', 'main', source]);
   writeFileSync(join(source, 'task.txt'), 'fixture');
   execFileSync('git', ['-C', source, 'add', '.']);
@@ -29,6 +27,13 @@ test('arena checks out the pinned revision and applies identical controls', asyn
   const revision = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], {
     encoding: 'utf8',
   }).trim();
+  return { source, revision };
+}
+
+test('arena checks out the pinned revision and applies identical controls', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bro-arena-'));
+  const { source, revision } = makeFixtureRepo(root);
+  const checkout = join(root, 'checkout');
   const ledger = await runArenaTrial(
     {
       runId: 'run-fixture',

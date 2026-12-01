@@ -70,27 +70,43 @@ function retain<T>(value: T | undefined, fallback: T | null): T | null {
   return value === undefined ? fallback : value;
 }
 
-/** Join only on runId. Missing evidence remains null; no source is allowed
- * to turn an unavailable measurement into a zero. */
-export function collectRunLedger(input: CollectionInput): RunLedger {
-  const { ledger, journal, otel, git, github } = input;
-  for (const evidence of [journal, otel, git, github]) {
-    if (evidence !== undefined && evidence.runId !== ledger.runId) {
-      throw new Error(`benchmark evidence runId mismatch: expected ${ledger.runId}`);
-    }
+function assertSameRun(ledger: RunLedger, evidence: { runId: string } | undefined): void {
+  if (evidence !== undefined && evidence.runId !== ledger.runId) {
+    throw new Error(`benchmark evidence runId mismatch: expected ${ledger.runId}`);
   }
-  return runLedgerSchema.parse({
+}
+
+function mergeTokens(ledger: RunLedger, otel: OtelEvidence | undefined): RunLedger['tokens'] {
+  return {
+    input: retain(otel?.input, ledger.tokens.input),
+    output: retain(otel?.output, ledger.tokens.output),
+    cacheRead: retain(otel?.cacheRead, ledger.tokens.cacheRead),
+    cacheWrite: retain(otel?.cacheWrite, ledger.tokens.cacheWrite),
+  };
+}
+
+function mergeIdentities(
+  ledger: RunLedger,
+  git: GitEvidence | undefined,
+  github: GithubEvidence | undefined
+): RunLedger['identities'] {
+  return {
+    ...ledger.identities,
+    branch: retain(git?.branch, ledger.identities.branch),
+    headSha: retain(git?.headSha, ledger.identities.headSha),
+    prNumber: retain(github?.prNumber, ledger.identities.prNumber),
+  };
+}
+
+function mergeEvidence(input: CollectionInput): RunLedger {
+  const { ledger, journal, otel, git, github } = input;
+  return {
     ...ledger,
     controlPlaneCalls: retain(journal?.controlPlaneCalls, ledger.controlPlaneCalls),
     actRounds: retain(otel?.actRounds ?? journal?.actRounds, ledger.actRounds),
     toolCalls: retain(otel?.toolCalls ?? journal?.toolCalls, ledger.toolCalls),
     contextPeakTokens: retain(otel?.contextPeakTokens, ledger.contextPeakTokens),
-    tokens: {
-      input: retain(otel?.input, ledger.tokens.input),
-      output: retain(otel?.output, ledger.tokens.output),
-      cacheRead: retain(otel?.cacheRead, ledger.tokens.cacheRead),
-      cacheWrite: retain(otel?.cacheWrite, ledger.tokens.cacheWrite),
-    },
+    tokens: mergeTokens(ledger, otel),
     costUsd: otel?.costUsd === undefined ? ledger.costUsd : otel.costUsd,
     duplicateWorkCount: retain(git?.duplicateWorkCount, ledger.duplicateWorkCount),
     abandonedWorkCount: retain(git?.abandonedWorkCount, ledger.abandonedWorkCount),
@@ -98,13 +114,16 @@ export function collectRunLedger(input: CollectionInput): RunLedger {
       github?.mergedFindingsWithoutFollowup,
       ledger.mergedFindingsWithoutFollowup
     ),
-    identities: {
-      ...ledger.identities,
-      branch: retain(git?.branch, ledger.identities.branch),
-      headSha: retain(git?.headSha, ledger.identities.headSha),
-      prNumber: retain(github?.prNumber, ledger.identities.prNumber),
-    },
-  });
+    identities: mergeIdentities(ledger, git, github),
+  };
+}
+
+/** Join only on runId. Missing evidence remains null; no source is allowed
+ * to turn an unavailable measurement into a zero. */
+export function collectRunLedger(input: CollectionInput): RunLedger {
+  const { ledger, journal, otel, git, github } = input;
+  [journal, otel, git, github].forEach(evidence => assertSameRun(ledger, evidence));
+  return runLedgerSchema.parse(mergeEvidence(input));
 }
 
 const requiredMetrics = [
@@ -119,18 +138,25 @@ const requiredMetrics = [
   'mergedFindingsWithoutFollowup',
 ] as const;
 
+function unknownMetrics(ledger: RunLedger): string[] {
+  const metrics = requiredMetrics.filter(key => ledger[key] === null);
+  const tokens = Object.entries(ledger.tokens)
+    .filter(([, value]) => value === null)
+    .map(([key]) => `tokens.${key}`);
+  return [...metrics, ...tokens];
+}
+
+function assertComplete(ledger: RunLedger): void {
+  const missing = unknownMetrics(ledger);
+  if (missing.length > 0) {
+    throw new Error(`benchmark row ${ledger.runId} has unknown metrics: ${missing.join(', ')}`);
+  }
+}
+
 /** The existing --record seam accepts only measured numeric metrics. Fail
  * loudly instead of making an incomplete row look like a zero. */
 export function toPairedResult(ledger: RunLedger): PairedResultRow {
-  const missing = requiredMetrics.filter(key => ledger[key] === null);
-  const tokenMissing = (Object.keys(ledger.tokens) as Array<keyof RunLedger['tokens']>).filter(
-    key => ledger.tokens[key] === null
-  );
-  if (missing.length > 0 || tokenMissing.length > 0) {
-    throw new Error(
-      `benchmark row ${ledger.runId} has unknown metrics: ${[...missing, ...tokenMissing.map(k => `tokens.${k}`)].join(', ')}`
-    );
-  }
+  assertComplete(ledger);
   return {
     taskId: ledger.taskId,
     revision: ledger.revision,

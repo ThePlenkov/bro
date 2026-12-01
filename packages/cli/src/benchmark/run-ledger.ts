@@ -5,7 +5,7 @@ export const RUN_LEDGER_VERSION = 1;
 const nonNegative = z.number().int().min(0);
 const nullableNonNegative = nonNegative.nullable();
 
-export const runLedgerSchema = z.object({
+const runIdentity = {
   schemaVersion: z.literal(RUN_LEDGER_VERSION),
   runId: z.string().min(1),
   taskId: z.string().min(1),
@@ -17,6 +17,9 @@ export const runLedgerSchema = z.object({
   checkout: z.object({ path: z.string().min(1), revision: z.string().min(1) }),
   startedAt: z.string().datetime({ offset: true }),
   finishedAt: z.string().datetime({ offset: true }),
+};
+
+const runMetrics = {
   elapsedMs: nonNegative,
   timeToGreenMs: nullableNonNegative,
   humanInterventions: nullableNonNegative,
@@ -34,6 +37,9 @@ export const runLedgerSchema = z.object({
   abandonedWorkCount: nullableNonNegative,
   mergedFindingsWithoutFollowup: nullableNonNegative,
   costUsd: z.number().min(0).finite().nullable(),
+};
+
+const runEvents = {
   outcome: z.enum(['pass', 'fail', 'partial']),
   commands: z.array(
     z.object({
@@ -57,6 +63,12 @@ export const runLedgerSchema = z.object({
     headSha: z.string().min(1).nullable(),
   }),
   notes: z.array(z.string()),
+};
+
+export const runLedgerSchema = z.object({
+  ...runIdentity,
+  ...runMetrics,
+  ...runEvents,
 });
 
 export type RunLedger = z.infer<typeof runLedgerSchema>;

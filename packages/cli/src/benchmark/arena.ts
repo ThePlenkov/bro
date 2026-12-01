@@ -65,38 +65,35 @@ const defaultCommand: ArenaCommand = async (command, cwd, timeoutMs, environment
   }
 };
 
-function iso(now: () => Date): string {
-  return now().toISOString();
+function checkout(sourceRepo: string, checkoutRoot: string, revision: string): Promise<unknown> {
+  return exec('git', ['clone', '--quiet', '--no-checkout', sourceRepo, checkoutRoot]).then(() =>
+    exec('git', ['-C', checkoutRoot, 'checkout', '--quiet', revision])
+  );
 }
 
-/** Runs one hermetic trial. The injected command is the fixture seam used by
- * tests; production uses a shell command in the fresh pinned checkout. */
-export async function runArenaTrial(
-  trial: ArenaTrial,
-  options: ArenaOptions = {}
-): Promise<RunLedger> {
-  const command = options.command ?? defaultCommand;
-  const now = options.now ?? (() => new Date());
-  const clock = options.monotonic ?? (() => performance.now());
-  const startedAt = iso(now);
-  const start = clock();
-  await mkdir(trial.checkoutRoot, { recursive: true });
-  await exec('git', ['clone', '--quiet', '--no-checkout', trial.sourceRepo, trial.checkoutRoot]);
-  await exec('git', ['-C', trial.checkoutRoot, 'checkout', '--quiet', trial.revision]);
-  const environment = {
+function trialEnvironment(trial: ArenaTrial): Record<string, string> {
+  return {
     BRO_BENCHMARK_RUN_ID: trial.runId,
     BRO_BENCHMARK_TASK_ID: trial.taskId,
     BRO_BENCHMARK_VARIANT: trial.variant,
     BRO_BENCHMARK_MODEL: trial.model,
     ...trial.environment,
   };
-  const result = await command(trial.command, trial.checkoutRoot, trial.timeoutMs, environment);
-  const elapsedMs = Math.max(0, Math.round(clock() - start));
-  const finishedAt = iso(now);
-  if (!options.keepCheckout) {
-    await rm(trial.checkoutRoot, { recursive: true, force: true });
-  }
-  const ledger: RunLedger = {
+}
+
+function commandNotes(output: string | undefined): string[] {
+  return output === undefined ? [] : [`command output retained by arena: ${output.slice(0, 500)}`];
+}
+
+function ledgerFor(
+  trial: ArenaTrial,
+  result: ArenaCommandResult,
+  startedAt: string,
+  finishedAt: string,
+  elapsedMs: number
+): RunLedger {
+  const passed = result.exitCode === 0;
+  return {
     schemaVersion: 1,
     runId: trial.runId,
     taskId: trial.taskId,
@@ -109,7 +106,7 @@ export async function runArenaTrial(
     startedAt,
     finishedAt,
     elapsedMs,
-    timeToGreenMs: result.exitCode === 0 ? elapsedMs : null,
+    timeToGreenMs: passed ? elapsedMs : null,
     humanInterventions: 0,
     controlPlaneCalls: trial.variant === 'bare' ? 0 : null,
     tokens: { input: null, output: null, cacheRead: null, cacheWrite: null },
@@ -117,17 +114,47 @@ export async function runArenaTrial(
     actRounds: null,
     contextPeakTokens: null,
     duplicateWorkCount: null,
-    abandonedWorkCount: result.exitCode === 0 ? 0 : null,
+    abandonedWorkCount: passed ? 0 : null,
     mergedFindingsWithoutFollowup: null,
     costUsd: null,
-    outcome: result.exitCode === 0 ? 'pass' : 'fail',
+    outcome: passed ? 'pass' : 'fail',
     commands: [{ name: trial.command, startedAt, finishedAt, exitCode: result.exitCode }],
     interventions: [],
     identities: { sessionId: null, beadId: null, branch: null, prNumber: null, headSha: null },
-    notes:
-      result.output === undefined
-        ? []
-        : [`command output retained by arena: ${result.output.slice(0, 500)}`],
+    notes: commandNotes(result.output),
   };
-  return runLedgerSchema.parse(ledger);
+}
+
+function timestamp(now: () => Date): string {
+  return now().toISOString();
+}
+
+async function prepareCheckout(trial: ArenaTrial): Promise<void> {
+  await mkdir(trial.checkoutRoot, { recursive: true });
+  await checkout(trial.sourceRepo, trial.checkoutRoot, trial.revision);
+}
+
+async function executeTrial(trial: ArenaTrial, command: ArenaCommand): Promise<ArenaCommandResult> {
+  return command(trial.command, trial.checkoutRoot, trial.timeoutMs, trialEnvironment(trial));
+}
+
+/** Runs one hermetic trial. The injected command is the fixture seam used by
+ * tests; production uses a shell command in the fresh pinned checkout. */
+export async function runArenaTrial(
+  trial: ArenaTrial,
+  options: ArenaOptions = {}
+): Promise<RunLedger> {
+  const command = options.command ?? defaultCommand;
+  const now = options.now ?? (() => new Date());
+  const clock = options.monotonic ?? (() => performance.now());
+  const startedAt = timestamp(now);
+  const start = clock();
+  await prepareCheckout(trial);
+  const result = await executeTrial(trial, command);
+  const elapsedMs = Math.max(0, Math.round(clock() - start));
+  const finishedAt = timestamp(now);
+  if (!options.keepCheckout) {
+    await rm(trial.checkoutRoot, { recursive: true, force: true });
+  }
+  return runLedgerSchema.parse(ledgerFor(trial, result, startedAt, finishedAt, elapsedMs));
 }
