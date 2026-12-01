@@ -30,6 +30,39 @@ function makeFixtureRepo(root: string): { source: string; revision: string } {
   return { source, revision };
 }
 
+function makeBaseLedger() {
+  return {
+    schemaVersion: 1 as const,
+    runId: 'run-1',
+    taskId: 'task-1',
+    revision: 'abc',
+    variant: 'bare' as const,
+    repeat: 1,
+    model: 'model',
+    toolVersion: 'tool',
+    checkout: { path: '/tmp/checkout', revision: 'abc' },
+    startedAt: '2026-01-01T00:00:00.000Z',
+    finishedAt: '2026-01-01T00:00:01.000Z',
+    elapsedMs: 1000,
+    timeToGreenMs: 1000,
+    humanInterventions: 0,
+    controlPlaneCalls: null,
+    tokens: { input: null, output: null, cacheRead: null, cacheWrite: null },
+    toolCalls: null,
+    actRounds: null,
+    contextPeakTokens: null,
+    duplicateWorkCount: null,
+    abandonedWorkCount: null,
+    mergedFindingsWithoutFollowup: null,
+    costUsd: null,
+    outcome: 'partial' as const,
+    commands: [],
+    interventions: [],
+    identities: { sessionId: null, beadId: null, branch: null, prNumber: null, headSha: null },
+    notes: [],
+  };
+}
+
 test('arena checks out the pinned revision and applies identical controls', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bro-arena-'));
   const { source, revision } = makeFixtureRepo(root);
@@ -66,37 +99,8 @@ test('arena checks out the pinned revision and applies identical controls', asyn
   rmSync(root, { recursive: true, force: true });
 });
 
-test('collector joins explicit identities and preserves unknowns', () => {
-  const base = {
-    schemaVersion: 1 as const,
-    runId: 'run-1',
-    taskId: 'task-1',
-    revision: 'abc',
-    variant: 'bare' as const,
-    repeat: 1,
-    model: 'model',
-    toolVersion: 'tool',
-    checkout: { path: '/tmp/checkout', revision: 'abc' },
-    startedAt: '2026-01-01T00:00:00.000Z',
-    finishedAt: '2026-01-01T00:00:01.000Z',
-    elapsedMs: 1000,
-    timeToGreenMs: 1000,
-    humanInterventions: 0,
-    controlPlaneCalls: null,
-    tokens: { input: null, output: null, cacheRead: null, cacheWrite: null },
-    toolCalls: null,
-    actRounds: null,
-    contextPeakTokens: null,
-    duplicateWorkCount: null,
-    abandonedWorkCount: null,
-    mergedFindingsWithoutFollowup: null,
-    costUsd: null,
-    outcome: 'partial' as const,
-    commands: [],
-    interventions: [],
-    identities: { sessionId: null, beadId: null, branch: null, prNumber: null, headSha: null },
-    notes: [],
-  };
+test('collector joins journal and otel metrics', () => {
+  const base = makeBaseLedger();
   const ledger = collectRunLedger({
     ledger: base,
     journal: { runId: 'run-1', controlPlaneCalls: 3 },
@@ -105,25 +109,55 @@ test('collector joins explicit identities and preserves unknowns', () => {
   assert.equal(ledger.controlPlaneCalls, 3);
   assert.equal(ledger.tokens.input, 10);
   assert.equal(ledger.tokens.cacheRead, null);
-  assert.throws(() => toPairedResult(ledger), /unknown metrics/);
-  assert.throws(() => collectRunLedger({ ledger: base, journal: { runId: 'other' } }), /mismatch/);
+});
 
+test('paired results reject unknown metrics', () => {
+  assert.throws(() => toPairedResult(makeBaseLedger()), /unknown metrics/);
+});
+
+test('collector rejects mismatched journal identities', () => {
+  assert.throws(
+    () => collectRunLedger({ ledger: makeBaseLedger(), journal: { runId: 'other' } }),
+    /mismatch/
+  );
+});
+
+test('collector preserves unknown control-plane calls', () => {
   assert.equal(
-    collectRunLedger({ ledger: base, journal: { runId: 'run-1', controlPlaneCalls: 3.5 } })
-      .controlPlaneCalls,
+    collectRunLedger({
+      ledger: makeBaseLedger(),
+      journal: { runId: 'run-1', controlPlaneCalls: 3.5 },
+    }).controlPlaneCalls,
     null
   );
+});
+
+test('collector preserves unknown act rounds', () => {
   assert.equal(
-    collectRunLedger({ ledger: base, journal: { runId: 'run-1', actRounds: 1.5 } }).actRounds,
+    collectRunLedger({
+      ledger: makeBaseLedger(),
+      journal: { runId: 'run-1', actRounds: 1.5 },
+    }).actRounds,
     null
   );
+});
+
+test('collector preserves unknown tool calls', () => {
   assert.equal(
-    collectRunLedger({ ledger: base, otel: { runId: 'run-1', toolCalls: 2.5 } }).toolCalls,
+    collectRunLedger({
+      ledger: makeBaseLedger(),
+      otel: { runId: 'run-1', toolCalls: 2.5 },
+    }).toolCalls,
     null
   );
+});
+
+test('collector preserves unknown context peak tokens', () => {
   assert.equal(
-    collectRunLedger({ ledger: base, otel: { runId: 'run-1', contextPeakTokens: 10.5 } })
-      .contextPeakTokens,
+    collectRunLedger({
+      ledger: makeBaseLedger(),
+      otel: { runId: 'run-1', contextPeakTokens: 10.5 },
+    }).contextPeakTokens,
     null
   );
 });
