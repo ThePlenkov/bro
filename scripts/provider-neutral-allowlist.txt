@@ -132,7 +132,6 @@ packages/core/src/ledger-store.test.ts
 packages/core/src/ledger-store.ts
 packages/core/src/lifecycle-bus.test.ts
 packages/core/src/lifecycle.test.ts
-packages/core/src/lifecycle.ts
 packages/core/src/modes.test.ts
 packages/core/src/modes.ts
 packages/core/src/project-id.test.ts

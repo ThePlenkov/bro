@@ -8,8 +8,7 @@
  * file containing the provider name fails until it is reviewed and either
  * neutralized or explicitly documented in the allowlist.
  */
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -20,20 +19,21 @@ const allowlist = new Set(
     .filter(line => line !== '' && !line.startsWith('#'))
 );
 
-let output = '';
-try {
-  output = String(
-    execFileSync('grep', ['-ril', 'devin', '--include=*.ts', '--exclude-dir=dist', 'packages'], {
-      cwd: root,
-      encoding: 'utf8',
-    })
-  ).trim();
-} catch {
-  // grep exits 1 when there are no matches, which is a valid clean result.
-}
-const found = (output === '' ? [] : output.split('\n'))
-  .map(path => path.replaceAll('\\', '/'))
-  .filter(path => !path.startsWith('packages/devin/'));
+const findProviderReferences = (directory: string): string[] =>
+  readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = resolve(directory, entry.name);
+    if (entry.isDirectory()) {
+      return entry.name === 'dist' ? [] : findProviderReferences(path);
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.ts')) return [];
+    return readFileSync(path, 'utf8').toLowerCase().includes('devin')
+      ? [path.slice(root.length + 1).replaceAll('\\', '/')]
+      : [];
+  });
+
+const found = findProviderReferences(resolve(root, 'packages')).filter(
+  path => !path.startsWith('packages/devin/')
+);
 const unexpected = found.filter(path => !allowlist.has(path));
 const missing = [...allowlist].filter(path => !found.includes(path));
 if (unexpected.length > 0 || missing.length > 0) {
