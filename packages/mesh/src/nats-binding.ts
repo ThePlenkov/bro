@@ -1,7 +1,7 @@
 import type { MeshEnvelope } from './envelope.ts';
 import { toEnvelope, validateEnvelope } from './envelope.ts';
-import { meshInboxSubject, meshReplySubject, parseSubject } from './subject.ts';
 import type { PublishResult, TransportFacade } from './facade.ts';
+import { meshInboxSubject, meshReplySubject, parseSubject } from './subject.ts';
 
 interface JetStreamManager {
   streams: { add(config: { name: string; subjects: string[] }): Promise<unknown> };
@@ -132,14 +132,7 @@ export class NatsMeshBinding implements TransportFacade {
       return null;
     }
     const envelope = toEnvelope(raw);
-    if (
-      envelope === null ||
-      envelope.from !== this.options.peerRig ||
-      (parsed.kind === 'inbox' && envelope.to !== this.options.rig) ||
-      (parsed.kind === 'reply' && envelope.to !== this.options.rig)
-    ) {
-      return null;
-    }
+    if (!isAcceptedEnvelope(envelope, this.options.peerRig, this.options.rig)) return null;
     const previous = this.seen.get(envelope.id);
     if (previous !== undefined) return { envelope: previous, duplicate: true };
     this.seen.set(envelope.id, envelope);
@@ -169,12 +162,20 @@ async function addStream(manager: JetStreamManager, name: string, subject: strin
 }
 
 function subjectName(rig: string): string {
-  return [...rig.slice('mesh://'.length)]
-    .map(character => {
-      const code = character.codePointAt(0) ?? 0;
-      return /^[A-Z0-9]$/u.test(character) ? character : `X${code.toString(16).toUpperCase()}X`;
-    })
-    .join('');
+  let result = '';
+  for (const character of rig.slice('mesh://'.length)) {
+    const code = character.codePointAt(0) ?? 0;
+    result += /^[A-Z0-9]$/u.test(character) ? character : `X${code.toString(16).toUpperCase()}X`;
+  }
+  return result;
+}
+
+function isAcceptedEnvelope(
+  envelope: MeshEnvelope | null,
+  peerRig: string,
+  rig: string
+): envelope is MeshEnvelope {
+  return envelope !== null && envelope.from === peerRig && envelope.to === rig;
 }
 
 function isAlreadyExists(error: unknown): boolean {
