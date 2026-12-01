@@ -84,7 +84,7 @@ function sourceFiles(root: string): string[] {
       const path = join(dir, name);
       if (lstatSync(path).isSymbolicLink()) continue;
       if (statSync(path).isDirectory()) visit(path);
-      else if (name.endsWith('.md')) out.push(path);
+      else if (name.endsWith('.md') && !isNativeProductSpec(path)) out.push(path);
     }
   };
   // These are deliberately layout rules, not format parsers. Connector
@@ -93,6 +93,14 @@ function sourceFiles(root: string): string[] {
   visit(join(root, 'openspec'));
   visit(join(root, '.specify'));
   return [...new Set(out)].filter(path => !path.endsWith('README.md'));
+}
+
+function isNativeProductSpec(path: string): boolean {
+  const content = readFileSync(path, 'utf8');
+  return (
+    content.includes('template: brotocol/spec@') &&
+    /^id:\s*[A-Z][A-Z0-9]{0,99}-[1-9][0-9]{0,18}\s*$/m.test(content)
+  );
 }
 
 function formatOf({ path }: FormatRequest): string {
@@ -210,8 +218,8 @@ function migrationContext(dir: string, mapping: SpecMigrationMapping): Migration
   return { root, mapping, sources: preparedSources(root, mapping) };
 }
 
-function writeTargets(context: MigrationContext): Set<string> {
-  const created = new Set<string>();
+function writeTargets(context: MigrationContext): Map<string, string | undefined> {
+  const originals = new Map<string, string | undefined>();
   const targets = new Map(Object.entries(context.mapping.targets));
   for (const source of context.sources) {
     const target = safePath({ root: context.root, path: source.entry.target });
@@ -222,14 +230,13 @@ function writeTargets(context: MigrationContext): Set<string> {
     if (parent !== context.root && !parent.startsWith(`${context.root}${sep}`))
       assert(false, `target parent must stay inside repository: ${source.entry.target}`);
     const proposed = targets.get(source.entry.target) ?? source.content;
-    if (!existsSync(target)) {
+    const current = existsSync(target) ? readFileSync(target, 'utf8') : undefined;
+    if (current !== proposed) {
+      if (!originals.has(target)) originals.set(target, current);
       writeFileSync(target, proposed);
-      created.add(target);
-    } else if (!readFileSync(target, 'utf8').includes(source.content)) {
-      assert(false, `target conflict: ${source.entry.target}`);
     }
   }
-  return created;
+  return originals;
 }
 
 function removeSources(context: MigrationContext): void {
@@ -241,9 +248,15 @@ function removeSources(context: MigrationContext): void {
   }
 }
 
-function rollback(context: MigrationContext, created: Set<string>): void {
+function rollback(context: MigrationContext, originals: Map<string, string | undefined>): void {
   for (const source of context.sources) writeFileSync(source.path, source.content);
-  for (const target of created) if (existsSync(target)) rmSync(target);
+  for (const [target, original] of originals) {
+    if (original === undefined) {
+      if (existsSync(target)) rmSync(target);
+    } else {
+      writeFileSync(target, original);
+    }
+  }
 }
 
 export function applySpecMigration(dir: string, mappingInput: unknown): void {
@@ -258,13 +271,13 @@ export function applySpecMigration(dir: string, mappingInput: unknown): void {
     }
     throw error;
   }
-  let created = new Set<string>();
+  let originals = new Map<string, string | undefined>();
   try {
-    created = writeTargets(context);
+    originals = writeTargets(context);
     validateCoverage(context);
     removeSources(context);
   } catch (error) {
-    rollback(context, created);
+    rollback(context, originals);
     throw error;
   }
 }

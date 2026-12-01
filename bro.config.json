@@ -180,5 +180,8 @@
         "remote": "../sverka"
       }
     }
+  },
+  "connectors": {
+    "specs": "native"
   }
 }

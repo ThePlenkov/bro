@@ -5,10 +5,10 @@ title: Cursor — generated manifest, reprompt-only stop, mandatory permission a
 status: draft
 area: agents
 parent: AGT-1
-owns:
-  - plugins/cursor/
+owns: []
 aliases:
   - cursor
+beads: []
 ---
 
 # AGT-4 — Cursor: generated manifest, reprompt-only stop, mandatory permission answer

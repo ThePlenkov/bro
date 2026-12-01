@@ -5,10 +5,10 @@ title: Codex — manifest surface, all eight events, INSTRUCTIONS.md ownership m
 status: draft
 area: agents
 parent: AGT-1
-owns:
-  - plugins/codex/
+owns: []
 aliases:
   - codex
+beads: []
 ---
 
 # AGT-3 — Codex: manifest surface, all eight events, INSTRUCTIONS.md ownership map
