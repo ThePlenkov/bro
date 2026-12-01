@@ -44,12 +44,15 @@ type PreparedSource = {
   content: string;
 };
 type MigrationContext = { root: string; mapping: SpecMigrationMapping; sources: PreparedSource[] };
+type GitRequest = { dir: string; args: string[] };
+type PathRequest = { root: string; path: string };
+type CandidateRequest = { content: string; path: string; index: number };
 
-function git(dir: string, args: string[]): string {
+function git({ dir, args }: GitRequest): string {
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 }
 
-function safePath(root: string, path: string): string {
+function safePath({ root, path }: PathRequest): string {
   const full = resolve(root, path);
   assert(!isAbsolute(path), `migration path must be relative: ${path}`);
   assert(
@@ -78,7 +81,7 @@ function sourceFiles(root: string): string[] {
   return [...new Set(out)].filter(path => !path.endsWith('README.md'));
 }
 
-function formatOf(path: string): string {
+function formatOf({ path }: PathRequest): string {
   if (path.includes(`${join('openspec', 'changes')}${join('', '/')}`)) return 'openspec';
   if (path.includes(`${join('openspec', 'specs')}${join('', '/')}`)) return 'openspec';
   if (path.includes(`${join('.specify')}${join('', '/')}`)) return 'speckit';
@@ -86,7 +89,7 @@ function formatOf(path: string): string {
   return 'bead-spec';
 }
 
-function candidateId(content: string, path: string, index: number): string {
+function candidateId({ content, path, index }: CandidateRequest): string {
   const id = /^id:\s*([A-Za-z]+-\d+)\s*$/m.exec(content)?.[1];
   if (id !== undefined) return id;
   const bead = /(?:^|[^a-z])((?:bro|[a-z][a-z0-9]*)-[a-z0-9]+)(?:$|[^a-z])/i.exec(path);
@@ -95,13 +98,13 @@ function candidateId(content: string, path: string, index: number): string {
 }
 
 export function inventorySpecMigration(dir: string): SpecMigrationMapping & { sources: Source[] } {
-  const root = git(dir, ['rev-parse', '--show-toplevel']);
-  const revision = git(root, ['rev-parse', 'HEAD']);
+  const root = git({ dir, args: ['rev-parse', '--show-toplevel'] });
+  const revision = git({ dir: root, args: ['rev-parse', 'HEAD'] });
   const sources = sourceFiles(root).map(path => {
     const content = readFileSync(path, 'utf8');
     return {
       path: relative(root, path),
-      format: formatOf(relative(root, path)),
+      format: formatOf({ root, path: relative(root, path) }),
       content,
       sha256: createHash('sha256').update(content).digest('hex'),
     };
@@ -112,8 +115,8 @@ export function inventorySpecMigration(dir: string): SpecMigrationMapping & { so
     targets: {},
     entries: sources.map((source, index) => ({
       source: source.path,
-      target: `specs/${candidateId(source.content, source.path, index)}.md`,
-      product: candidateId(source.content, source.path, index),
+      target: `specs/${candidateId({ content: source.content, path: source.path, index })}.md`,
+      product: candidateId({ content: source.content, path: source.path, index }),
       format: source.format,
       ownership: [],
       aliases: [],
@@ -125,13 +128,13 @@ export function inventorySpecMigration(dir: string): SpecMigrationMapping & { so
 }
 
 function assertClean(root: string): void {
-  if (git(root, ['status', '--porcelain']) !== '') {
+  if (git({ dir: root, args: ['status', '--porcelain'] }) !== '') {
     throw new Error('migration requires a clean worktree; commit or stash changes before --apply');
   }
 }
 
 function validateEntry(root: string, source: PreparedSource): void {
-  const target = safePath(root, source.entry.target);
+  const target = safePath({ root, path: source.entry.target });
   const targetContent = existsSync(target) ? readFileSync(target, 'utf8') : '';
   // Requiring the complete source in the target is intentionally conservative:
   // a reviewer may reduce it later, but the migration cannot lose requirements.
@@ -150,7 +153,7 @@ function validateCoverage(context: MigrationContext): void {
     targets.set(source.entry.target, (targets.get(source.entry.target) ?? 0) + 1);
   }
   for (const [target, count] of targets) {
-    if (count > 1 && !existsSync(safePath(context.root, target))) {
+    if (count > 1 && !existsSync(safePath({ root: context.root, path: target }))) {
       assert(false, `consolidated target must be staged before validation: ${target}`);
     }
   }
@@ -158,7 +161,7 @@ function validateCoverage(context: MigrationContext): void {
 
 function preparedSources(root: string, mapping: SpecMigrationMapping): PreparedSource[] {
   return mapping.entries.map(entry => {
-    const path = safePath(root, entry.source);
+    const path = safePath({ root, path: entry.source });
     assert(existsSync(path), `source is missing: ${entry.source}`);
     if (lstatSync(path).isSymbolicLink() || !statSync(path).isFile())
       assert(false, `source must be a regular file: ${entry.source}`);
@@ -174,14 +177,16 @@ function preparedSources(root: string, mapping: SpecMigrationMapping): PreparedS
 }
 
 function migrationContext(dir: string, mapping: SpecMigrationMapping): MigrationContext {
-  const root = git(dir, ['rev-parse', '--show-toplevel']);
-  if (git(root, ['rev-parse', 'HEAD']) !== mapping.sourceRevision) {
+  const root = git({ dir, args: ['rev-parse', '--show-toplevel'] });
+  if (git({ dir: root, args: ['rev-parse', 'HEAD'] }) !== mapping.sourceRevision) {
     throw new Error('source revision changed since review; create a fresh dry-run mapping');
   }
-  const missing = mapping.entries.filter(entry => !existsSync(safePath(root, entry.source)));
+  const missing = mapping.entries.filter(
+    entry => !existsSync(safePath({ root, path: entry.source }))
+  );
   if (
     missing.length === mapping.entries.length &&
-    mapping.entries.every(entry => existsSync(safePath(root, entry.target)))
+    mapping.entries.every(entry => existsSync(safePath({ root, path: entry.target })))
   ) {
     throw new Error('already applied');
   }
@@ -195,7 +200,7 @@ function writeTargets(context: MigrationContext): Set<string> {
   const created = new Set<string>();
   const targets = new Map(Object.entries(context.mapping.targets));
   for (const source of context.sources) {
-    const target = safePath(context.root, source.entry.target);
+    const target = safePath({ root: context.root, path: source.entry.target });
     if (existsSync(target) && lstatSync(target).isSymbolicLink())
       assert(false, `target must not be a symbolic link: ${source.entry.target}`);
     mkdirSync(dirname(target), { recursive: true });
@@ -251,7 +256,7 @@ export function applySpecMigration(dir: string, mappingInput: unknown): void {
 }
 
 export function runSpecMigrate(dir: string, mappingPath: string | undefined, apply: boolean): void {
-  const root = git(dir, ['rev-parse', '--show-toplevel']);
+  const root = git({ dir, args: ['rev-parse', '--show-toplevel'] });
   if (!apply) {
     const report = inventorySpecMigration(root);
     console.log(
