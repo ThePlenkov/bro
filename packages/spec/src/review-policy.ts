@@ -57,7 +57,7 @@ function markerPositions(content: string): MarkerPositions | null {
 }
 
 function hasDuplicateMarker(content: string, marker: string, position: number): boolean {
-  return content.indexOf(marker, position + marker.length) !== -1;
+  return content.slice(position + marker.length).includes(marker);
 }
 
 function throwInvalidMarkers(): never {
