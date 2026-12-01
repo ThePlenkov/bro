@@ -7,6 +7,9 @@ import { test } from 'node:test';
 import { Ajv } from 'ajv';
 import { runArenaTrial } from './arena.ts';
 import { collectRunLedger, toPairedResult } from './collector.ts';
+import { extractMergedFindingsWithoutFollowup } from './review-followup.ts';
+import { buildBenchmarkReport } from './report.ts';
+import { normalizeProviderEvent } from './usage.ts';
 
 function makeFixtureRepo(root: string): { source: string; revision: string } {
   const source = join(root, 'source');
@@ -202,4 +205,54 @@ test('published draft-07 schema accepts the zod ledger shape', () => {
   };
   assert.equal(validate(row), true, JSON.stringify(validate.errors));
   assert.equal(validate({ ...row, schemaVersion: 2 }), false);
+});
+
+test('usage adapters normalize provider fields and preserve unknowns', () => {
+  const otel = normalizeProviderEvent(
+    {
+      runId: 'run-1',
+      attributes: {
+        'gen_ai.usage.input_tokens': 12,
+        'gen_ai.usage.output_tokens': 4,
+        'gen_ai.system': 'fixture',
+      },
+      newProviderField: { value: 9 },
+    },
+    'otel'
+  );
+  assert.equal(otel.input, 12);
+  assert.equal(otel.output, 4);
+  assert.equal(otel.cacheRead, null);
+  assert.deepEqual(otel.unknownFields, ['newProviderField']);
+});
+
+test('report keeps raw rows and reports pilot deltas without significance claims', () => {
+  const row = toPairedResult({
+    ...makeBaseLedger(),
+    controlPlaneCalls: 1,
+    tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+    toolCalls: 1,
+    actRounds: 1,
+    contextPeakTokens: 1,
+    duplicateWorkCount: 0,
+    abandonedWorkCount: 0,
+    mergedFindingsWithoutFollowup: 0,
+  });
+  const report = buildBenchmarkReport([row]);
+  assert.equal(report.raw.length, 1);
+  assert.equal(report.aggregate.pilot, true);
+  assert.equal(report.aggregate.deltas.length, 0);
+});
+
+test('review follow-up uses the predeclared observation window', () => {
+  const result = extractMergedFindingsWithoutFollowup({
+    mergedAt: '2026-01-01T00:00:00Z',
+    observationEndsAt: '2026-01-03T00:00:00Z',
+    threads: [
+      { created_at: '2025-12-31T00:00:00Z', resolved_at: '2026-01-02T00:00:00Z', resolved_by: 'm' },
+      { created_at: '2025-12-31T00:00:00Z' },
+    ],
+  });
+  assert.equal(result.count, 1);
+  assert.equal(result.unknown, false);
 });

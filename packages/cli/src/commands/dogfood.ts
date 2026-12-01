@@ -62,6 +62,7 @@ import { loadAgentEnv, type AgentConnectorEnv } from '../agent-connectors.ts';
 import { collectAgentBackends, spawnStepAgent } from './agents.ts';
 import { flag, positionals } from './args.ts';
 import { isOrchestratorSession } from './watch-pulse.ts';
+import { buildBenchmarkReport, readBenchmarkRows } from '../benchmark/report.ts';
 
 function usage(exitCode: ExitCode = 2): never {
   printUsage(
@@ -72,8 +73,10 @@ function usage(exitCode: ExitCode = 2): never {
   bro self dogfood report <run-id>
   bro self dogfood benchmark corpus
   bro self dogfood benchmark run [--targets <path>] [--record <file|->] [--out <path>]
+  bro self dogfood benchmark report [--input <path>] [--format json]
   bro self benchmark corpus
-  bro self benchmark run [--targets <path>] [--record <file|->] [--out <path>]`,
+  bro self benchmark run [--targets <path>] [--record <file|->] [--out <path>]
+  bro self benchmark report [--input <path>] [--format json]`,
     exitCode
   );
 }
@@ -1156,6 +1159,20 @@ function benchmarkRun(dir: string, argv: string[]): void {
   die('paired benchmark execution is not implemented — refusing to emit fabricated results');
 }
 
+function benchmarkReport(dir: string, argv: string[]): void {
+  positionals(argv.slice(1), new Set(['--input', '--format']), { strict: true });
+  const input = flag(argv, '--input') ?? pairedResultsPath(dir);
+  const format = flag(argv, '--format') ?? 'json';
+  if (format !== 'json') {
+    die(`unsupported benchmark report format "${format}" — use json`);
+  }
+  if (!existsSync(input)) {
+    die(`no benchmark results found: ${input}`);
+  }
+  const report = buildBenchmarkReport(readBenchmarkRows(input));
+  console.log(JSON.stringify(report, null, 2));
+}
+
 function cmdBenchmark(dir: string, argv: string[]): void {
   const sub = argv[0];
   if (sub === 'corpus') {
@@ -1164,6 +1181,10 @@ function cmdBenchmark(dir: string, argv: string[]): void {
   }
   if (sub === 'run') {
     benchmarkRun(dir, argv);
+    return;
+  }
+  if (sub === 'report') {
+    benchmarkReport(dir, argv);
     return;
   }
   usage();
