@@ -1,5 +1,5 @@
-import { z } from 'zod';
 import type { SpecAssessment } from '@broject/core';
+import { z } from 'zod';
 
 const beadSchema = z.object({
   id: z.string().min(1),
@@ -22,6 +22,7 @@ export const conformanceEvidenceSchema = z.object({
 });
 
 export type ConformanceEvidence = z.input<typeof conformanceEvidenceSchema>;
+type ParsedConformanceEvidence = z.output<typeof conformanceEvidenceSchema>;
 export type ConformanceFinding = {
   direction: 'spec-ahead' | 'code-ahead';
   detail: string;
@@ -39,6 +40,111 @@ function openLinkedBead(beads: readonly { id: string; status?: string }[]): bool
   return beads.some(bead => bead.status === undefined || !CLOSED_STATUSES.has(bead.status));
 }
 
+type DirectionalEvidence = {
+  specAhead: boolean;
+  codeAhead: boolean;
+};
+
+function collectEvidence(input: ConformanceEvidence): ParsedConformanceEvidence {
+  return conformanceEvidenceSchema.parse(input);
+}
+
+function classifyDirection(evidence: ParsedConformanceEvidence): DirectionalEvidence {
+  return {
+    specAhead: evidence.specAhead === true,
+    codeAhead: evidence.codeAhead === true,
+  };
+}
+
+type FindingRule = {
+  matches: (direction: DirectionalEvidence) => boolean;
+  evaluate: (evidence: ParsedConformanceEvidence) => ConformanceFinding;
+};
+
+const findingRules: readonly FindingRule[] = [
+  {
+    matches: direction => direction.specAhead,
+    evaluate: evidence => {
+      const permitted = openLinkedBead(evidence.linkedBeads);
+      return {
+        direction: 'spec-ahead',
+        detail: permitted
+          ? 'spec-ahead is covered by an open linked change bead'
+          : 'spec-ahead has no open linked change bead',
+        permitted,
+      };
+    },
+  },
+  {
+    matches: direction => direction.codeAhead,
+    evaluate: () => ({
+      direction: 'code-ahead',
+      detail: 'code-ahead is always a defect',
+      permitted: false,
+    }),
+  },
+];
+
+function collectFindings(
+  evidence: ParsedConformanceEvidence,
+  direction: DirectionalEvidence
+): ConformanceFinding[] {
+  return findingRules.filter(rule => rule.matches(direction)).map(rule => rule.evaluate(evidence));
+}
+
+function assessDirections(
+  direction: DirectionalEvidence,
+  findings: ConformanceFinding[]
+): ConformanceResult | undefined {
+  if (direction.codeAhead) {
+    return {
+      assessment: 'code-ahead',
+      evidence: findings.map(finding => finding.detail),
+      findings,
+    };
+  }
+  if (direction.specAhead) {
+    return {
+      assessment: 'spec-ahead',
+      evidence: findings.map(finding => finding.detail),
+      findings,
+    };
+  }
+  return undefined;
+}
+
+function assessException(evidence: ParsedConformanceEvidence): ConformanceResult | undefined {
+  const exception = evidence.noBehaviorChange;
+  if (exception === undefined) {
+    return undefined;
+  }
+  if (exception.reviewed) {
+    return {
+      assessment: 'conformant',
+      evidence: [`no-behavior exception: ${exception.reason}`],
+      findings: [],
+    };
+  }
+  return {
+    assessment: 'unknown',
+    evidence: ['no-behavior exception lacks semantic review'],
+    findings: [],
+  };
+}
+
+function assessIncompleteDirections(
+  evidence: ParsedConformanceEvidence
+): ConformanceResult | undefined {
+  if (evidence.specAhead === undefined || evidence.codeAhead === undefined) {
+    return {
+      assessment: 'unknown',
+      evidence: ['directional conformance evidence is incomplete'],
+      findings: [],
+    };
+  }
+  return undefined;
+}
+
 /** Compute conformance solely from revision-tied evidence.
  *
  * A no-behavior exception is evidence only when it has a non-empty reason
@@ -46,7 +152,7 @@ function openLinkedBead(beads: readonly { id: string; status?: string }[]): bool
  * Both directions are retained in findings even though the public
  * assessment remains the single product assessment enum. */
 export function assessConformance(input: ConformanceEvidence): ConformanceResult {
-  const evidence = conformanceEvidenceSchema.parse(input);
+  const evidence = collectEvidence(input);
   if (!evidence.available) {
     return {
       assessment: 'unknown',
@@ -55,60 +161,19 @@ export function assessConformance(input: ConformanceEvidence): ConformanceResult
     };
   }
 
-  const specAhead = evidence.specAhead === true;
-  const codeAhead = evidence.codeAhead === true;
-  const findings: ConformanceFinding[] = [];
-  if (specAhead) {
-    findings.push({
-      direction: 'spec-ahead',
-      detail: openLinkedBead(evidence.linkedBeads)
-        ? 'spec-ahead is covered by an open linked change bead'
-        : 'spec-ahead has no open linked change bead',
-      permitted: openLinkedBead(evidence.linkedBeads),
-    });
+  const direction = classifyDirection(evidence);
+  const findings = collectFindings(evidence, direction);
+  const directionalAssessment = assessDirections(direction, findings);
+  if (directionalAssessment !== undefined) {
+    return directionalAssessment;
   }
-  if (codeAhead) {
-    findings.push({
-      direction: 'code-ahead',
-      detail: 'code-ahead is always a defect',
-      permitted: false,
-    });
+  const exceptionAssessment = assessException(evidence);
+  if (exceptionAssessment !== undefined) {
+    return exceptionAssessment;
   }
-  if (codeAhead) {
-    return {
-      assessment: 'code-ahead',
-      evidence: findings.map(finding => finding.detail),
-      findings,
-    };
-  }
-  if (specAhead) {
-    return {
-      assessment: 'spec-ahead',
-      evidence: findings.map(finding => finding.detail),
-      findings,
-    };
-  }
-  if (evidence.noBehaviorChange !== undefined) {
-    const exception = evidence.noBehaviorChange;
-    if (exception.reviewed) {
-      return {
-        assessment: 'conformant',
-        evidence: [`no-behavior exception: ${exception.reason}`],
-        findings: [],
-      };
-    }
-    return {
-      assessment: 'unknown',
-      evidence: ['no-behavior exception lacks semantic review'],
-      findings: [],
-    };
-  }
-  if (evidence.specAhead === undefined || evidence.codeAhead === undefined) {
-    return {
-      assessment: 'unknown',
-      evidence: ['directional conformance evidence is incomplete'],
-      findings: [],
-    };
+  const incompleteAssessment = assessIncompleteDirections(evidence);
+  if (incompleteAssessment !== undefined) {
+    return incompleteAssessment;
   }
   return { assessment: 'conformant', evidence: ['bidirectional evidence is conformant'], findings };
 }
