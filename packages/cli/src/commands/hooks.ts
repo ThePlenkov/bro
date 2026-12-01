@@ -133,6 +133,17 @@ import type { GuardConfig, GuardJudgeInput, GuardRun } from '@broject/guard';
 // (review #9, specs/bro-36sx7.7.md)
 import type { InstallResult } from './githooks.ts';
 import { sessionCapRefusalForHook } from './session-cap.ts';
+import {
+  classifyArmCommands,
+  classifyExecCommand,
+  type GateAspect,
+} from './hook-command-classifiers.ts';
+export {
+  classifyArmCommand,
+  classifyArmCommands,
+  classifyExecCommand,
+  type GateAspect,
+} from './hook-command-classifiers.ts';
 import type { MatchContext } from '@broject/learn';
 import { HOOK_DISPATCH_ERR } from './hook-signal.ts';
 import { adapterEmitBegin } from './hook-emit.ts';
@@ -300,20 +311,8 @@ export function readCodexInstructions(pluginRoot: string | undefined): string | 
 
 // --- pure probes (testable without gh/bd) -----------------------------------
 
-/** Which gh lifecycle a shell command belongs to, if any. `gh` must sit at
- * a command position — `echo "gh pr merge"` is text, not a merge. */
-export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | null {
-  // the global flags gh takes BEFORE the subcommand (`gh -R owner/repo pr
-  // create`) are part of the same command — a PR opened that way is a PR
-  const flags = '(?:\\s+-{1,2}[\\w-]+(?:[= ]\\S+)?)*';
-  if (new RegExp(`(^|[;&|]\\s*)gh${flags}\\s+pr\\s+merge\\b`).test(cmd)) {
-    return 'pr-merge';
-  }
-  if (new RegExp(`(^|[;&|]\\s*)gh${flags}\\s+pr\\s+create\\b`).test(cmd)) {
-    return 'pr-create';
-  }
-  return null;
-}
+// Command classification lives in the dependency-free hook-command-classifiers
+// module so this entrypoint keeps its orchestration seams small.
 
 /** Strip single/double-quoted spans so separators inside arguments cannot
  * fake a command position (`echo "x; gh pr merge"` is one echo, not two
@@ -323,94 +322,10 @@ function unquoted(cmd: string): string {
   return cmd.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, ' ');
 }
 
-/** Which gate aspect a shell command arms for this session. The stop gate
- * only hard-blocks sessions that recorded interaction — `bro act`/`gh pr`/
- * `git push` arm the PR gate, `bro drill`/`bro wtf` arm the drill gate,
- * worktree creation arms the work gate (`bro work`, `git worktree add`,
- * `bd worktree create`), bead claims arm the task gate (`bd … --claim`,
- * `bro work enter` — it claims the bead it enters).
- * Global flags between binary and subcommand are allowed (`gh -R o/r pr`,
- * `git -C path push`); the binary must sit at a command position — string
- * start or after `;`, `&`, `|`, or a newline (leading whitespace is fine).
- * The set is open — connectors may contribute gates under their own
- * aspect names; arming patterns for those live where they're owned. */
-export type GateAspect = 'act' | 'drill' | 'work' | 'task';
+// GateAspect is defined by the pure classifier module.
 
-/** `bro` at a command position — the installed bin (`bro …`) or npx
- *  against the package (`npx [--flags] [@broject/]bro[@ver] …`). The
- *  negative lookahead keeps `npx bro-fu`/`npx brother` out. */
+/** Shared with the skill-mutation classifier below. */
 const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))`;
-
-export function classifyArmCommand(cmd: string): GateAspect | null {
-  const c = unquoted(cmd);
-  const at = '(^|[;&|\\n])\\s*';
-  const bro = BRO_CMD;
-  // the registered spellings carry their group word — `bro review act`,
-  // `bro work drill` (specs/bro-npx); the bare forms stay matched, the
-  // group hosts swallow unmatched argv so `bro act` still dispatches
-  if (new RegExp(`${at}${bro}\\s+(?:review\\s+)?act\\b`).test(c)) {
-    return 'act';
-  }
-  // the bro command alternation is inlined: a regex literal keeps the
-  // static-analysis contract (a RegExp constructor with a non-literal
-  // value is a codacy finding). Flag tokens are single `-\S+` blobs —
-  // deterministic tokenization, so the loop stays unbounded without
-  // the ReDoS the `--?[\w-]+(?:=\S+)?` nesting carried (codeql), and
-  // npm's repeated-flag forms (--noproxy=a --noproxy=b ...) still arm.
-  if (
-    /(^|[;&|\n])\s*(?:bro|npx(?:\s+-\S+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/.test(
-      c
-    )
-  ) {
-    return 'drill';
-  }
-  if (new RegExp(String.raw`${at}${bro}\s+work\b`).test(c)) {
-    return 'work';
-  }
-  // Flag tokens may carry a separate value (`-C path`, `--repo o/r`), so
-  // allow `-\S+` optionally followed by one non-flag token.
-  const flags = '(?:\\s+-\\S+(?:\\s+[^-\\s]\\S*)?)*';
-  if (new RegExp(`${at}gh${flags}\\s+pr\\b`).test(c)) {
-    return 'act';
-  }
-  if (new RegExp(`${at}git${flags}\\s+push\\b`).test(c)) {
-    return 'act';
-  }
-  if (new RegExp(String.raw`${at}git${flags}\s+worktree\s+(?:add|remove)\b`).test(c)) {
-    return 'work';
-  }
-  if (new RegExp(String.raw`${at}bd${flags}\s+worktree\s+(?:create|remove)\b`).test(c)) {
-    return 'work';
-  }
-  // claiming a bead arms 'task' — the session owes the claim a
-  // close/release, and the gate binds the claimer, not every work user
-  if (new RegExp(`${at}bd\\b[^;&|\\n]*--claim\\b`).test(c)) {
-    return 'task';
-  }
-  return null;
-}
-
-/** All aspects a command arms — classifyArmCommand's primary plus
- *  side-effects: `bro work enter <bead>` claims that bead, so it arms
- *  'task' on top of 'work'. */
-export function classifyArmCommands(cmd: string): GateAspect[] {
-  const out = new Set<GateAspect>();
-  const primary = classifyArmCommand(cmd);
-  if (primary) {
-    out.add(primary);
-  }
-  const c = unquoted(cmd);
-  const bro = BRO_CMD;
-  if (new RegExp(`(^|[;&|\\n])\\s*${bro}\\s+work\\s+enter\\b`).test(c)) {
-    // enter claims the bead — work+task ride along even when a later
-    // segment in the same compound command classifies as the primary
-    // (bro work enter X && bro work drill down: the session armed
-    // work-enter AND drill, never just the drill tail — review #1168)
-    out.add('work');
-    out.add('task');
-  }
-  return [...out];
-}
 
 // --- governing-skill citation ---------------------------------------------------
 //
