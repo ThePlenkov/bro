@@ -27,10 +27,15 @@ interface JetStreamMessage {
 export interface NatsMeshConnection {
   publish(subject: string, data: Uint8Array): void;
   drain(): Promise<void>;
-  jetstreamManager(): JetStreamManager;
+  jetstreamManager(): JetStreamManager | Promise<JetStreamManager>;
   jetstream(): {
     publish(subject: string, data: Uint8Array): Promise<unknown>;
     consumers: { get(stream: string, durable: string): Promise<JetStreamConsumer> };
+  };
+  /** Core-NATS subscriptions are the slice-4 live path. */
+  subscribe?(subject: string): {
+    unsubscribe(): void;
+    [Symbol.asyncIterator](): AsyncIterator<{ subject: string; data: Uint8Array }>;
   };
 }
 
@@ -72,7 +77,7 @@ export class NatsMeshBinding implements TransportFacade {
   }
 
   async prepare(): Promise<void> {
-    const manager = this.options.connection.jetstreamManager();
+    const manager = await this.options.connection.jetstreamManager();
     await addStream(manager, this.streamName(), [this.inboxSubject, this.replySubject]);
     await manager.consumers.add(this.streamName(), {
       durable_name: this.consumerName(),
@@ -106,9 +111,10 @@ export class NatsMeshBinding implements TransportFacade {
         envelope.kind === 'request'
           ? meshInboxSubject({ recipient: envelope.to })
           : meshReplySubject({ recipient: envelope.to });
-      await this.options.connection
-        .jetstream()
-        .publish(subject, new TextEncoder().encode(JSON.stringify(envelope)));
+      // Slice 4 is deliberately live core NATS.  JetStream provisioning and
+      // replay belong to the later durable-binding slice; using it here made
+      // the CLI binding look wired while no normal peer could receive it.
+      this.options.connection.publish(subject, new TextEncoder().encode(JSON.stringify(envelope)));
       return { status: 'published', published: true, subject };
     } catch (error) {
       return { status: 'offline', published: false, reason: errorMessage(error) };

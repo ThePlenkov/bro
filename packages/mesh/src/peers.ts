@@ -63,6 +63,9 @@ export function transportOf(remote: string, explicit?: string): MeshTransport | 
   if (/^(?:wl|wasteland):\/\//.test(remote)) {
     return 'wasteland';
   }
+  if (/^(?:nats|tls):\/\//.test(remote)) {
+    return 'nats';
+  }
   return 'beads-remote';
 }
 

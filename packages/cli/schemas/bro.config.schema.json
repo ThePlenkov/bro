@@ -1174,8 +1174,19 @@
             },
             "additionalProperties": false,
             "required": [
-              "rig",
-              "remote"
+              "rig"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "remote"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
             ]
           }
         },

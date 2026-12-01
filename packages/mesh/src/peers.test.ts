@@ -42,6 +42,11 @@ describe('transportOf', () => {
     assert.equal(transportOf('wasteland://gastownhall/wasteland'), 'wasteland');
   });
 
+  test('a NATS endpoint derives the live mesh binding without an explicit transport', () => {
+    assert.equal(transportOf('nats://127.0.0.1:4222'), 'nats');
+    assert.equal(transportOf('tls://mesh.example.test:4222'), 'nats');
+  });
+
   test('an explicit transport overrides the derivation; a bogus one is rejected', () => {
     // a github-hosted remote that IS a dolt replica source pins back
     assert.equal(transportOf('https://github.com/acme/rig.git', 'beads-remote'), 'beads-remote');
