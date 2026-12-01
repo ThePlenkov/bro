@@ -38,6 +38,22 @@ test('dry-run inventories legacy layouts without mutating them', () => {
   assert.equal(new Set(report.entries.map(entry => entry.source)).size, 2);
 });
 
+test('dry-run leaves enduring native product specs in place', () => {
+  const dir = repo();
+  mkdirSync(join(dir, 'specs'), { recursive: true });
+  writeFileSync(
+    join(dir, 'specs', 'BRO-1-product.spec.md'),
+    '---\ntemplate: brotocol/spec@2\nid: BRO-1\ntitle: Product\nstatus: active\narea: core\nowns: []\nbeads: []\naliases: []\n---\n\n## Problem\n\n## Design\n\n## Verify\n'
+  );
+  writeFileSync(join(dir, 'specs', 'bro-legacy.md'), '## legacy\n');
+  commit(dir);
+  const report = inventorySpecMigration(dir);
+  assert.deepEqual(
+    report.entries.map(entry => entry.source),
+    ['specs/bro-legacy.md']
+  );
+});
+
 test('apply preserves requirements, deletes only after validation, and safely retries', () => {
   const dir = repo();
   mkdirSync(join(dir, 'specs'), { recursive: true });

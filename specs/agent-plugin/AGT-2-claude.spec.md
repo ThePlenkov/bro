@@ -5,10 +5,10 @@ title: Claude Code — manifest surface, split post-tool, real stop block, skill
 status: draft
 area: agents
 parent: AGT-1
-owns:
-  - plugins/claude/
+owns: []
 aliases:
   - claude
+beads: []
 ---
 
 # AGT-2 — Claude Code: manifest surface, split post-tool, real stop block, skills-only assets

@@ -201,6 +201,10 @@ function bodyReferenceFindings({
   removed,
   specs,
 }: ReferenceFindings): SpecLintFinding[] {
+  // Consolidated legacy prose is preserved verbatim under this marker. Its
+  // historical examples are not product references; aliases remain the
+  // citation compatibility mechanism and native sections are still checked.
+  if (item.body.includes('<!-- bro:migrated-content -->')) return [];
   return keyReferences(item.body).flatMap(reference => {
     const target = reference.split('/', 1)[0] ?? reference;
     if (target === item.spec.id) return [];

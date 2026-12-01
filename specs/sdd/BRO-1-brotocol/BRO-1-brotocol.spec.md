@@ -4,16 +4,9 @@ id: BRO-1
 title: Brotocol — bro's native spec engine
 status: draft
 area: sdd
-owns:
-  - packages/core/src/specs.ts
-  - packages/spec
-  - packages/cli/src/connectors.ts
-  - packages/cli/src/spec-connectors.ts
-  - packages/cli/src/spec-drift.ts
-  - packages/cli/src/commands/spec.ts
-  - packages/brose
-  - packages/brotocol
+owns: []
 aliases: []
+beads: []
 ---
 
 # BRO-1 — Brotocol: bro's native spec engine
