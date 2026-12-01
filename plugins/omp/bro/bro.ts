@@ -4222,7 +4222,8 @@ const js = {
 		type: "object",
 		properties,
 		additionalProperties: opts?.additional ?? false,
-		...opts?.required === void 0 ? {} : { required: [...opts.required] }
+		...opts?.required === void 0 ? {} : { required: [...opts.required] },
+		...opts?.anyOf === void 0 ? {} : { anyOf: opts.anyOf }
 	}),
 	map: (values, opts) => ({
 		type: "object",
@@ -5221,13 +5222,18 @@ querySection.jsonSchema = js.obj({
 function meshPeerEntry(entry) {
 	if (typeof entry !== "object" || entry === null) return null;
 	const e = entry;
-	if (typeof e.rig !== "string" || !e.rig.startsWith("mesh://") || typeof e.remote !== "string" || e.remote === "") return null;
+	if (typeof e.rig !== "string" || !e.rig.startsWith("mesh://")) return null;
+	const remote = typeof e.remote === "string" && e.remote !== "" ? e.remote : e.url;
+	if (typeof remote !== "string" || remote === "") return null;
 	const p = {
 		rig: e.rig,
-		remote: e.remote
+		remote
 	};
 	if (typeof e.transport === "string" && e.transport !== "") p.transport = e.transport;
 	if (typeof e.login === "string" && e.login !== "") p.login = e.login;
+	if (typeof e.url === "string" && e.url !== "") p.url = e.url;
+	const credentials = typeof e.credentialsRef === "string" && e.credentialsRef !== "" ? e.credentialsRef : e.credentials;
+	if (typeof credentials === "string" && credentials !== "") p.credentialsRef = credentials;
 	return p;
 }
 /** bro.config.json `mesh` section — the federation seam (specs/mesh).
@@ -5274,8 +5280,14 @@ meshSection.jsonSchema = js.obj({
 		rig: meshUri,
 		remote: js.str,
 		transport: js.str,
-		login: js.str
-	}, { required: ["rig", "remote"] })),
+		login: js.str,
+		url: js.str,
+		credentials: js.str,
+		credentialsRef: js.str
+	}, {
+		required: ["rig"],
+		anyOf: [{ required: ["remote"] }, { required: ["url"] }]
+	})),
 	nats: js.obj({
 		url: js.str,
 		enabled: js.bool,

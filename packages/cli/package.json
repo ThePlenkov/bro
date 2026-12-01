@@ -108,6 +108,7 @@
     "@broject/loop": "^0.3.0",
     "@broject/mcp": "^0.3.0",
     "@broject/mesh": "^0.3.0",
+    "nats": "^2.29.3",
     "@broject/otel": "^0.3.0",
     "@broject/pipeline": "^0.3.0",
     "@broject/providers": "^0.3.0",

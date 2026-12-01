@@ -1155,12 +1155,38 @@
                 "type": "string",
                 "minLength": 1,
                 "pattern": "\\S"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "credentials": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "credentialsRef": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
               }
             },
             "additionalProperties": false,
             "required": [
-              "rig",
-              "remote"
+              "rig"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "remote"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
             ]
           }
         },

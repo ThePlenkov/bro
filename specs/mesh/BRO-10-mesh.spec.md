@@ -132,12 +132,13 @@ posted → claimed → submitted ─┬─ accepted
 
 ### Transports — the plugin seam
 
-| Binding        | Model | When |
-|----------------|-------|------|
-| `local`        | `bd create` into a same-machine checkout's store — direct drop | dev workstation, today's manual flow |
-| `beads-remote` | **read federation**: subscribe to peer `refs/dolt/data` over the repo's own git remote; inbound = beads addressed to my rig | the mesh default |
-| `wasteland`    | adapter over `wl-commons` wanted board | public rigs, reputation |
-| `github`       | issue transport, a comment carries the record | repos without federation access |
+| Binding          | Model                                                                                                                       | When                                 |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `local`          | `bd create` into a same-machine checkout's store — direct drop                                                              | dev workstation, today's manual flow |
+| `beads-remote`   | **read federation**: subscribe to peer `refs/dolt/data` over the repo's own git remote; inbound = beads addressed to my rig | the mesh default                     |
+| `wasteland`      | adapter over `wl-commons` wanted board                                                                                      | public rigs, reputation              |
+| `github`         | issue transport, a comment carries the record                                                                               | repos without federation access      |
+| `nats`           | `mesh.<rig>.inbox`/`.reply` JSON binding with a JetStream stream per rig                                                    | live peers on a shared NATS network  |
 
 **Sovereignty rule:** a transport writes a foreign store only inside
 a shared trust domain — across one, never. `local` is the carve-out:
@@ -296,6 +297,11 @@ bro-o6968 mesh binding phase, where a stream per rig can provide offline
 delivery and consumer acknowledgements. Queue groups for multi-worker rigs
 are also deferred; core fan-out must not accidentally load-balance away an
 event.
+
+The bro-o6968 binding provisions one JetStream stream and explicit-ack
+consumer per rig. A rejoining rig drains requests missed while it was
+offline before invoking its inbox/lifecycle handler. Core mode remains
+best-effort and reports missed messages; it does not claim offline delivery.
 
 ### Daemon lifecycle and adopt-first behavior
 
