@@ -24,7 +24,7 @@ const pieces = [
   {
     name: 'plugins',
     what: 'every agent',
-    gloss: 'Claude, Codex, Cursor, provider-a, OpenCode, Kilo, pi — same bro inside.',
+    gloss: 'Claude, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP, pi — same bro inside.',
   },
   {
     name: 'hooks',
@@ -40,7 +40,7 @@ const pieces = [
     name: 'connectors',
     what: 'your systems',
     gloss:
-      'tasks, reviews, agents, models, events — beads, GitHub, GitLab, Jira, tmux, Gas City, ACP.',
+      'tasks (Jira, Linear), reviews (GitHub, GitLab), agents (Devin), judge, tools (MCP), telemetry (OTel), providers.',
   },
 ];
 
@@ -91,6 +91,12 @@ function CliHero() {
       <pre className="code-block">
         {'npm i -g @broject/bro\n# Or run without installing\nnpx @broject/bro --help'}
       </pre>
+      <p>
+        Continue with the <a href={`${DOCS}/commands/spec`}>spec verbs</a>,{' '}
+        <a href={`${DOCS}/commands/mesh`}>mesh transport and inbox</a>,{' '}
+        <a href={`${DOCS}/commands/clients`}>delegate and daemon clients</a>, and{' '}
+        <a href={`${DOCS}/commands/supervision`}>drive/watch pulses</a>.
+      </p>
     </section>
   );
 }
