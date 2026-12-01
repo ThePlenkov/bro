@@ -79,7 +79,7 @@ import {
   withFileLock,
 } from '@broject/core';
 import type { ExitCode } from '@broject/core';
-import { hasSpecDoc, repoRoot, specDirAbs, validBeadId } from '@broject/spec';
+import { hasSpecDoc, lintNativeSpecs, repoRoot, specDirAbs, validBeadId } from '@broject/spec';
 import { driftEnv, driftRow, specLinkPath, SPEC_LINK } from '../spec-drift.ts';
 import { flag, flagZone, positionals } from './args.ts';
 
@@ -516,6 +516,8 @@ function usage(exitCode: ExitCode = 2): never {
                 --all scans every spec'd bead, --json emits rows as
                 objects, --ref overrides the comparison ref. Exit 1 on
                 any STALE.
+  lint           validate native metadata, references, ownership and diffs;
+                --base/--head select revisions, --json emits findings.
   new <id>      scaffold a spec from the bead title (refuses to
                 overwrite). --parent <id> nests inside a dir spec, or
                 links a flat parent via frontmatter (native connector).
@@ -527,6 +529,34 @@ function usage(exitCode: ExitCode = 2): never {
                 native specs/ root spec-of-specs.`,
     exitCode
   );
+}
+
+function cmdLint(dir: string, options: { base?: string; head?: string; json: boolean }): void {
+  const result = lintNativeSpecs(dir, {
+    root: loadConfig(dir).sdd.dir,
+    base: options.base,
+    head: options.head,
+  });
+  printLintResult(result, options.json);
+  if (result.findings.length > 0) process.exit(1);
+}
+
+function printLintResult(result: ReturnType<typeof lintNativeSpecs>, json: boolean): void {
+  const findings = [...result.findings].sort((a, b) =>
+    `${a.path ?? ''}:${a.code}:${a.message}`.localeCompare(`${b.path ?? ''}:${b.code}:${b.message}`)
+  );
+  if (json) {
+    console.log(JSON.stringify({ findings }));
+  } else if (findings.length > 0) {
+    findings.forEach(finding => {
+      const field = finding.field === undefined ? '' : ` (${finding.field})`;
+      console.error(
+        `spec lint ${finding.code}: ${finding.path ?? '<repository>'}${field}: ${finding.message}`
+      );
+    });
+  } else {
+    console.log(`spec lint: ${result.specs.length} specs valid`);
+  }
 }
 
 function cmdNew(dir: string, id: string | undefined, parent: string | undefined): void {
@@ -927,7 +957,7 @@ const VALUE_FLAGS = new Set(['--parent', '--tool', '--lifecycle', '--conformance
 /** drift's own value flag — kept out of the shared set so a stray
  *  `--ref` on another subcommand stays an unknown flag, not a swallowed
  *  positional. */
-const DRIFT_VALUE_FLAGS = new Set([...VALUE_FLAGS, '--ref']);
+const DRIFT_VALUE_FLAGS = new Set([...VALUE_FLAGS, '--ref', '--base', '--head']);
 
 /** Per-subcommand option allowlist — a misspelled or misplaced option
  *  must fail loudly. Without it `--jso` runs a TSV audit the caller
@@ -942,6 +972,7 @@ const KNOWN_FLAGS: Record<string, Set<string>> = {
   status: new Set(['--json']),
   show: new Set(['--json']),
   list: new Set(['--json', '--lifecycle', '--conformance', '--readiness', '--cited', '--uncited']),
+  lint: new Set(['--base', '--head', '--json']),
 };
 
 /** Reject options the subcommand doesn't serve — unknown names, and
@@ -993,46 +1024,85 @@ function dispatchSpecCommand(
   positional: string[],
   mode: string
 ): void {
-  switch (sub) {
-    case 'new':
-      cmdNew(dir, positional[0], flag(rest, '--parent'));
-      return;
-    case 'status': {
+  const command = sub ?? 'check';
+  if (!isSpecCommandName(command)) usage();
+  const handler = SPEC_COMMANDS.get(command);
+  if (handler === undefined) usage();
+  handler({ dir, rest, positional, mode });
+}
+
+type SpecDispatchContext = {
+  dir: string;
+  rest: string[];
+  positional: string[];
+  mode: string;
+};
+
+type SpecCommandHandler = (context: SpecDispatchContext) => void;
+
+const SPEC_COMMAND_NAMES = [
+  'new',
+  'status',
+  'show',
+  'list',
+  'check',
+  'drift',
+  'lint',
+  'tree',
+  'init',
+] as const;
+type SpecCommandName = (typeof SPEC_COMMAND_NAMES)[number];
+
+function isSpecCommandName(value: string): value is SpecCommandName {
+  return SPEC_COMMAND_NAMES.some(name => name === value);
+}
+
+const SPEC_COMMANDS = new Map<SpecCommandName, SpecCommandHandler>([
+  ['new', ({ dir, rest, positional }) => cmdNew(dir, positional[0], flag(rest, '--parent'))],
+  [
+    'status',
+    ({ dir, rest }) => {
       const ids = positionals(rest, VALUE_FLAGS);
       if (ids.length > 1) usage();
       cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-      return;
-    }
-    case 'show': {
+    },
+  ],
+  [
+    'show',
+    ({ dir, rest }) => {
       const ids = positionals(rest, VALUE_FLAGS);
       if (ids.length !== 1) usage();
       cmdSpecStatus(dir, ids[0], rest.includes('--json'));
-      return;
-    }
-    case 'list':
-      cmdSpecList(dir, rest);
-      return;
-    case 'check':
-    case undefined:
+    },
+  ],
+  ['list', ({ dir, rest }) => cmdSpecList(dir, rest)],
+  [
+    'check',
+    ({ dir, rest, positional, mode }) => {
       if (mode === 'off') {
         console.error('note: sdd.mode is off — enable it in bro.config.json to make this a policy');
       }
       cmdCheck(dir, positional, rest.includes('--all'));
-      return;
-    case 'drift':
+    },
+  ],
+  [
+    'drift',
+    ({ dir, rest }) =>
       cmdDrift(dir, positionals(rest, DRIFT_VALUE_FLAGS), {
         all: rest.includes('--all'),
         json: rest.includes('--json'),
         ref: flag(rest, '--ref'),
-      });
-      return;
-    case 'tree':
-      cmdTree(dir);
-      return;
-    case 'init':
-      cmdInit(dir, flag(rest, '--tool'));
-      return;
-    default:
-      usage();
-  }
-}
+      }),
+  ],
+  [
+    'lint',
+    ({ dir, rest }) =>
+      cmdLint(dir, {
+        base: flag(rest, '--base'),
+        head: flag(rest, '--head'),
+        json: rest.includes('--json'),
+      }),
+  ],
+  ['tree', ({ dir }) => cmdTree(dir)],
+  ['init', ({ dir, rest }) => cmdInit(dir, flag(rest, '--tool'))],
+]);

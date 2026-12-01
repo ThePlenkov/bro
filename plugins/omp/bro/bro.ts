@@ -4735,12 +4735,14 @@ const sddSection = (raw) => {
 	if (obj.mode !== void 0 && !SDD_MODES.includes(obj.mode)) console.error(`bro.config: sdd.mode must be one of ${SDD_MODES.map((m) => `"${m}"`).join("|")} — got ${JSON.stringify(obj.mode)}`);
 	return {
 		mode: obj.mode !== void 0 && SDD_MODES.includes(obj.mode) ? obj.mode : DEFAULT_CONFIG.sdd.mode,
-		dir: typeof obj.dir === "string" && obj.dir.trim() !== "" ? obj.dir.trim() : DEFAULT_CONFIG.sdd.dir
+		dir: typeof obj.dir === "string" && obj.dir.trim() !== "" ? obj.dir.trim() : DEFAULT_CONFIG.sdd.dir,
+		lint: obj.lint === true
 	};
 };
 sddSection.jsonSchema = js.obj({
 	mode: { enum: SDD_MODES },
-	dir: js.str
+	dir: js.str,
+	lint: js.bool
 });
 /** bro.config.json `modes` section — the project-wide session-mode
 *  default (specs/bro-izpyk.2.md). `default` names the mode a session
@@ -5371,7 +5373,8 @@ const DEFAULT_CONFIG = {
 	brouter: { models: {} },
 	sdd: {
 		mode: "off",
-		dir: "specs"
+		dir: "specs",
+		lint: false
 	},
 	modes: {},
 	claims: { conflicts: "warn" },

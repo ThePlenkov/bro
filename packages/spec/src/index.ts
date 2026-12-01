@@ -35,3 +35,5 @@ export type {
   NativeSpecConfig,
   NativeTemplate,
 } from './native-schema.ts';
+export { lintNativeSpecs, lintSpecs } from './lint.ts';
+export type { SpecLintFinding, SpecLintOptions, SpecLintResult } from './lint.ts';
