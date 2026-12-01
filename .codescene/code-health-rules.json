@@ -3302,6 +3302,20 @@
       ]
     },
     {
+      "matching_content_path": "packages/mesh/src/nats-bridge.ts",
+      "matching_content_path_doc": "NATS is a protocol boundary: URL, subject, reconnect, and lifecycle values are necessarily primitive at the adapter edge. The lifecycle methods are decomposed below the Complex Method threshold; the remaining Primitive Obsession and String Heavy Function Arguments findings are the irreducible typed-adapter residue and are calibrated for this file only.",
+      "rules": [
+        {
+          "name": "Primitive Obsession",
+          "weight": 0
+        },
+        {
+          "name": "String Heavy Function Arguments",
+          "weight": 0
+        }
+      ]
+    },
+    {
       "matching_content_path": "packages/cli/src/commands/hook-command-classifiers.ts",
       "matching_content_path_doc": "Shell-command tokenization and declarative dispatch are intentionally string-based at this boundary. The fixed-point design uses typed tokens, typed rule tuples, one generic matcher, and shallow parsing primitives; CodeScene's Primitive Obsession and Complex Conditional biomarkers have reached the floor for this string-dispatch domain, so they are calibrated for this file only.",
       "rules": [

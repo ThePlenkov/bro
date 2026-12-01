@@ -106,3 +106,12 @@ export type {
   PublishStatus,
   TransportFacade,
 } from './facade.ts';
+export { NatsBridge, establishNats } from './nats-bridge.ts';
+export type {
+  LocalBus,
+  LocalBusSubscription,
+  NatsBridgeOptions,
+  NatsLifecycle,
+  NatsLifecycleOptions,
+  NatsOwnerMode,
+} from './nats-bridge.ts';

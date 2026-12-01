@@ -5250,6 +5250,18 @@ const meshSection = (raw) => {
 	}
 	const out = { peers };
 	if (typeof obj.rig === "string" && obj.rig.startsWith("mesh://")) out.rig = obj.rig;
+	if (typeof obj.nats === "object" && obj.nats !== null) {
+		const n = obj.nats;
+		const nats = {
+			url: typeof n.url === "string" && n.url !== "" ? n.url : "nats://127.0.0.1:4222",
+			enabled: n.enabled !== false,
+			allowSpawn: n.allowSpawn === true,
+			required: n.required === true
+		};
+		if (typeof n.serverCommand === "string" && n.serverCommand !== "") nats.serverCommand = n.serverCommand;
+		if (typeof n.credentialsEnv === "string" && n.credentialsEnv !== "") nats.credentialsEnv = n.credentialsEnv;
+		out.nats = nats;
+	}
 	return out;
 };
 const meshUri = {
@@ -5263,7 +5275,15 @@ meshSection.jsonSchema = js.obj({
 		remote: js.str,
 		transport: js.str,
 		login: js.str
-	}, { required: ["rig", "remote"] }))
+	}, { required: ["rig", "remote"] })),
+	nats: js.obj({
+		url: js.str,
+		enabled: js.bool,
+		allowSpawn: js.bool,
+		serverCommand: js.str,
+		credentialsEnv: js.str,
+		required: js.bool
+	})
 });
 /** bro.config.json `mcp` section — the `bro mcp` stdio server's plane
 *  exposure (specs/bro-9rls.1.md). Absent/empty section = every read
