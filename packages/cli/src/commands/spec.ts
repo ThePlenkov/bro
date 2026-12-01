@@ -934,14 +934,14 @@ function cmdInit(dir: string, tool: string | undefined): void {
     console.error(`error: unknown spec tool "${detected}" — one of ${SPEC_TOOLS.join(', ')}`);
     process.exit(2);
   }
+  const reviewPath = join(dir, 'REVIEW.md');
+  const reviewPlan = withFileLock(`${reviewPath}.lock`, () => installReviewSddBlock(reviewPath));
   const cfgPath = writeConfig(dir, {
     sddMode: 'remind',
     // auto-detected native leaves the key absent (auto agrees);
     // an explicit --tool always pins, native included
     connector: detected === 'native' && tool === undefined ? undefined : detected,
   });
-  const reviewPath = join(dir, 'REVIEW.md');
-  const reviewPlan = withFileLock(`${reviewPath}.lock`, () => installReviewSddBlock(reviewPath));
   const specDir = loadConfig(dir).sdd.dir;
   if (
     detected === 'native' &&
