@@ -115,3 +115,9 @@ export type {
   NatsLifecycleOptions,
   NatsOwnerMode,
 } from './nats-bridge.ts';
+export { NatsMeshBinding } from './nats-binding.ts';
+export type {
+  NatsMeshBindingOptions,
+  NatsMeshConnection,
+  ReceivedMesh,
+} from './nats-binding.ts';

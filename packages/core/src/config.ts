@@ -1678,24 +1678,41 @@ querySection.jsonSchema = js.obj({ concurrency: js.int(1), env: js.map({ type: '
 /** One `mesh.peers.<alias>` entry — rig must be a mesh:// URI, remote a
  *  non-empty string; transport survives verbatim (parsePeer judges it —
  *  stripping it here would silently downgrade explicit bindings). */
-function meshPeerEntry(
-  entry: unknown
-): { rig: string; remote: string; transport?: string; login?: string } | null {
+function meshPeerEntry(entry: unknown): {
+  rig: string;
+  remote: string;
+  transport?: string;
+  login?: string;
+  url?: string;
+  credentialsRef?: string;
+} | null {
   if (typeof entry !== 'object' || entry === null) {
     return null;
   }
-  const e = entry as { rig?: unknown; remote?: unknown; transport?: unknown; login?: unknown };
-  if (
-    typeof e.rig !== 'string' ||
-    !e.rig.startsWith('mesh://') ||
-    typeof e.remote !== 'string' ||
-    e.remote === ''
-  ) {
+  const e = entry as {
+    rig?: unknown;
+    remote?: unknown;
+    transport?: unknown;
+    login?: unknown;
+    url?: unknown;
+    credentials?: unknown;
+    credentialsRef?: unknown;
+  };
+  if (typeof e.rig !== 'string' || !e.rig.startsWith('mesh://')) {
     return null;
   }
-  const p: { rig: string; remote: string; transport?: string; login?: string } = {
+  const remote = typeof e.remote === 'string' && e.remote !== '' ? e.remote : e.url;
+  if (typeof remote !== 'string' || remote === '') return null;
+  const p: {
+    rig: string;
+    remote: string;
+    transport?: string;
+    login?: string;
+    url?: string;
+    credentialsRef?: string;
+  } = {
     rig: e.rig,
-    remote: e.remote,
+    remote,
   };
   if (typeof e.transport === 'string' && e.transport !== '') {
     p.transport = e.transport;
@@ -1703,6 +1720,12 @@ function meshPeerEntry(
   if (typeof e.login === 'string' && e.login !== '') {
     p.login = e.login;
   }
+  if (typeof e.url === 'string' && e.url !== '') p.url = e.url;
+  const credentials =
+    typeof e.credentialsRef === 'string' && e.credentialsRef !== ''
+      ? e.credentialsRef
+      : e.credentials;
+  if (typeof credentials === 'string' && credentials !== '') p.credentialsRef = credentials;
   return p;
 }
 
@@ -1713,7 +1736,17 @@ function meshPeerEntry(
  *  over (beads-remote binding). */
 export const meshSection: ConfigSection<{
   rig?: string;
-  peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+  peers: Record<
+    string,
+    {
+      rig: string;
+      remote: string;
+      transport?: string;
+      login?: string;
+      url?: string;
+      credentialsRef?: string;
+    }
+  >;
   nats?: {
     url: string;
     enabled: boolean;
@@ -1728,8 +1761,17 @@ export const meshSection: ConfigSection<{
     peers?: unknown;
     nats?: unknown;
   };
-  const peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }> =
-    {};
+  const peers: Record<
+    string,
+    {
+      rig: string;
+      remote: string;
+      transport?: string;
+      login?: string;
+      url?: string;
+      credentialsRef?: string;
+    }
+  > = {};
   if (Array.isArray(obj.peers)) {
     // ignore arrays to avoid treating numeric indices as peer aliases
   } else if (typeof obj.peers === 'object' && obj.peers !== null) {
@@ -1752,7 +1794,17 @@ export const meshSection: ConfigSection<{
   }
   const out: {
     rig?: string;
-    peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+    peers: Record<
+      string,
+      {
+        rig: string;
+        remote: string;
+        transport?: string;
+        login?: string;
+        url?: string;
+        credentialsRef?: string;
+      }
+    >;
     nats?: {
       url: string;
       enabled: boolean;
@@ -1796,8 +1848,16 @@ meshSection.jsonSchema = js.obj({
   rig: meshUri,
   peers: js.map(
     js.obj(
-      { rig: meshUri, remote: js.str, transport: js.str, login: js.str },
-      { required: ['rig', 'remote'] }
+      {
+        rig: meshUri,
+        remote: js.str,
+        transport: js.str,
+        login: js.str,
+        url: js.str,
+        credentials: js.str,
+        credentialsRef: js.str,
+      },
+      { required: ['rig'] }
     )
   ),
   nats: js.obj({

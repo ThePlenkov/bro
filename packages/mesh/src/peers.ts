@@ -13,27 +13,32 @@
  *                 `login` is the account that speaks for the rig
  *   wasteland     remote is a wl:// (or wasteland://) commons address
  *                 — reads hit the board, never the rig's own fork
+ *   nats          remote is a NATS URL; the binding carries mesh/1 over
+ *                 the rig's inbox/reply subjects with JetStream replay
  *
  * An explicit `transport` field on the entry overrides the derivation
  * — a github-hosted remote that IS a dolt replica source pins
  * `beads-remote` back explicitly.
  */
-import { existsSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
-import { parseGithubRemote } from './github.ts'
-import { formatRigUri, parseRigUri } from './identity.ts'
+import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { parseGithubRemote } from './github.ts';
+import { formatRigUri, parseRigUri } from './identity.ts';
 
-export const TRANSPORTS = ['local', 'beads-remote', 'github', 'wasteland'] as const
-export type MeshTransport = (typeof TRANSPORTS)[number]
+export const TRANSPORTS = ['local', 'beads-remote', 'github', 'wasteland', 'nats'] as const;
+export type MeshTransport = (typeof TRANSPORTS)[number];
 
 export interface MeshPeer {
-  alias: string
-  rig: string
-  remote: string
-  transport: MeshTransport
+  alias: string;
+  rig: string;
+  remote: string;
+  transport: MeshTransport;
   /** the account that speaks for this rig on account-authenticated
    *  planes (github) — absent ⇒ that plane admits nothing and says so */
-  login?: string
+  login?: string;
+  /** NATS endpoint and credential reference are peer-owned, not envelope data. */
+  url?: string;
+  credentialsRef?: string;
 }
 
 /** remote → transport. A filesystem path (or file:// URL) naming a
@@ -46,52 +51,65 @@ export function transportOf(remote: string, explicit?: string): MeshTransport | 
   if (explicit !== undefined) {
     return (TRANSPORTS as readonly string[]).includes(explicit)
       ? (explicit as MeshTransport)
-      : null
+      : null;
   }
   if (isAbsolute(remote) || remote.startsWith('file://') || remote.startsWith('.')) {
-    const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote
-    return existsSync(path) && existsSync(`${path}/.beads`) ? 'local' : 'beads-remote'
+    const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
+    return existsSync(path) && existsSync(`${path}/.beads`) ? 'local' : 'beads-remote';
   }
   if (parseGithubRemote({ remote }) !== null) {
-    return 'github'
+    return 'github';
   }
   if (/^(?:wl|wasteland):\/\//.test(remote)) {
-    return 'wasteland'
+    return 'wasteland';
   }
-  return 'beads-remote'
+  return 'beads-remote';
 }
 
 /** The local checkout path a `local` peer's remote names — file:// is
  *  unwrapped; anything that doesn't resolve to a directory is a config
  *  error the caller reports, not a silent skip. */
 export function localCheckout(remote: string): string | null {
-  const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote
-  return existsSync(path) ? path : null
+  const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
+  return existsSync(path) ? path : null;
 }
 
 export function parsePeer(alias: string, raw: unknown): MeshPeer | null {
   if (typeof raw !== 'object' || raw === null) {
-    return null
+    return null;
   }
-  const e = raw as { rig?: unknown; remote?: unknown; transport?: unknown; login?: unknown }
-  if (
-    typeof e.rig !== 'string' ||
-    parseRigUri(e.rig) === null ||
-    typeof e.remote !== 'string' ||
-    e.remote === ''
-  ) {
-    return null
+  const e = raw as {
+    rig?: unknown;
+    remote?: unknown;
+    transport?: unknown;
+    login?: unknown;
+    url?: unknown;
+    credentials?: unknown;
+    credentialsRef?: unknown;
+  };
+  if (typeof e.rig !== 'string' || parseRigUri(e.rig) === null) {
+    return null;
   }
-  const transport = transportOf(e.remote, typeof e.transport === 'string' ? e.transport : undefined)
+  const remote = typeof e.remote === 'string' && e.remote !== '' ? e.remote : e.url;
+  if (typeof remote !== 'string' || remote === '') return null;
+  const explicit = typeof e.transport === 'string' ? e.transport : undefined;
+  const transport = transportOf(remote, explicit);
   if (transport === null) {
-    return null
+    return null;
   }
-  const rig = parseRigUri(e.rig)
+  const rig = parseRigUri(e.rig);
+  if (rig === null) return null;
   return {
     alias,
-    rig: formatRigUri(rig!),
-    remote: e.remote,
+    rig: formatRigUri(rig),
+    remote,
     transport,
     ...(typeof e.login === 'string' && e.login !== '' ? { login: e.login } : {}),
-  }
+    ...(typeof e.url === 'string' && e.url !== '' ? { url: e.url } : {}),
+    ...(typeof e.credentialsRef === 'string' && e.credentialsRef !== ''
+      ? { credentialsRef: e.credentialsRef }
+      : typeof e.credentials === 'string' && e.credentials !== ''
+        ? { credentialsRef: e.credentials }
+        : {}),
+  };
 }

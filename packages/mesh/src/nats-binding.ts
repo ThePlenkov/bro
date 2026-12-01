@@ -1,0 +1,186 @@
+import type { MeshEnvelope } from './envelope.ts';
+import { toEnvelope, validateEnvelope } from './envelope.ts';
+import { meshInboxSubject, meshReplySubject, parseSubject } from './subject.ts';
+import type { PublishResult, TransportFacade } from './facade.ts';
+
+interface JetStreamManager {
+  streams: { add(config: { name: string; subjects: string[] }): Promise<unknown> };
+  consumers: {
+    add(
+      stream: string,
+      config: { durable_name: string; ack_policy: 'explicit'; filter_subject: string }
+    ): Promise<unknown>;
+    get(stream: string, durable: string): Promise<JetStreamConsumer>;
+  };
+}
+
+interface JetStreamConsumer {
+  consume(): Promise<AsyncIterable<JetStreamMessage>>;
+}
+
+interface JetStreamMessage {
+  data: Uint8Array;
+  subject: string;
+  ack(): void;
+}
+
+export interface NatsMeshConnection {
+  publish(subject: string, data: Uint8Array): void;
+  drain(): Promise<void>;
+  jetstreamManager(): JetStreamManager;
+  jetstream(): { consumers: { get(stream: string, durable: string): Promise<JetStreamConsumer> } };
+}
+
+export interface NatsMeshBindingOptions {
+  /** This rig's canonical identity. */
+  rig: string;
+  /** The authenticated peer represented by this binding. */
+  peerRig: string;
+  url: string;
+  credentialsRef?: string;
+  connection: NatsMeshConnection;
+  /** Resolve the configured credential reference immediately before connect. */
+  credentials?: string;
+}
+
+export interface ReceivedMesh {
+  envelope: MeshEnvelope;
+  duplicate: boolean;
+}
+
+/**
+ * JetStream-backed mesh/1 binding. NATS metadata stays outside the envelope:
+ * the subject and authenticated binding provide provenance, while the JSON
+ * body remains the vendor-neutral mesh/1 record.
+ */
+export class NatsMeshBinding implements TransportFacade {
+  private readonly seen = new Map<string, MeshEnvelope>();
+  private closed = false;
+
+  constructor(private readonly options: NatsMeshBindingOptions) {}
+
+  get inboxSubject(): string {
+    return meshInboxSubject({ recipient: this.options.rig });
+  }
+
+  get replySubject(): string {
+    return meshReplySubject({ recipient: this.options.rig });
+  }
+
+  async prepare(): Promise<void> {
+    const manager = this.options.connection.jetstreamManager();
+    await addStream(manager, this.streamName(), this.inboxSubject);
+    await manager.consumers.add(this.streamName(), {
+      durable_name: this.consumerName(),
+      ack_policy: 'explicit',
+      filter_subject: this.inboxSubject,
+    });
+  }
+
+  async publishEvent(): Promise<PublishResult> {
+    return {
+      status: 'rejected',
+      published: false,
+      reason: 'NATS mesh binding carries mesh envelopes only',
+    };
+  }
+
+  async sendMesh(envelope: MeshEnvelope): Promise<PublishResult> {
+    if (this.closed) return { status: 'offline', published: false, reason: 'transport closed' };
+    const errors = validateEnvelope(envelope);
+    if (errors.length > 0)
+      return { status: 'rejected', published: false, reason: errors.join('; ') };
+    try {
+      const subject =
+        envelope.kind === 'request'
+          ? meshInboxSubject({ recipient: envelope.to })
+          : meshReplySubject({ recipient: envelope.from });
+      this.options.connection.publish(subject, new TextEncoder().encode(JSON.stringify(envelope)));
+      return { status: 'published', published: true, subject };
+    } catch (error) {
+      return { status: 'offline', published: false, reason: errorMessage(error) };
+    }
+  }
+
+  /** Consume acknowledged offline messages after a rig rejoins the bus. */
+  async consume(onEnvelope: (message: ReceivedMesh) => Promise<void> | void): Promise<void> {
+    const consumer = await this.options.connection
+      .jetstream()
+      .consumers.get(this.streamName(), this.consumerName());
+    const messages = await consumer.consume();
+    for await (const message of messages) {
+      const result = this.decode(message.subject, message.data);
+      if (result !== null) {
+        await onEnvelope(result);
+        message.ack();
+      }
+    }
+  }
+
+  decode(subject: string, data: Uint8Array): ReceivedMesh | null {
+    let parsed: ReturnType<typeof parseSubject>;
+    try {
+      parsed = parseSubject(subject);
+    } catch {
+      return null;
+    }
+    if (parsed.grammar !== 'mesh' || parsed.rig !== this.options.rig) return null;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(new TextDecoder().decode(data)) as unknown;
+    } catch {
+      return null;
+    }
+    const envelope = toEnvelope(raw);
+    if (
+      envelope === null ||
+      envelope.from !== this.options.peerRig ||
+      (parsed.kind === 'inbox' && envelope.to !== this.options.rig) ||
+      (parsed.kind === 'reply' && envelope.to !== this.options.rig)
+    ) {
+      return null;
+    }
+    const previous = this.seen.get(envelope.id);
+    if (previous !== undefined) return { envelope: previous, duplicate: true };
+    this.seen.set(envelope.id, envelope);
+    return { envelope, duplicate: false };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.options.connection.drain();
+  }
+
+  private streamName(): string {
+    return `MESH_${subjectName(this.options.rig)}`;
+  }
+
+  private consumerName(): string {
+    return `MESH_${subjectName(this.options.rig)}_${subjectName(this.options.peerRig)}`;
+  }
+}
+
+async function addStream(manager: JetStreamManager, name: string, subject: string): Promise<void> {
+  try {
+    await manager.streams.add({ name, subjects: [subject] });
+  } catch (error) {
+    if (!isAlreadyExists(error)) throw error;
+  }
+}
+
+function subjectName(rig: string): string {
+  return [...rig.slice('mesh://'.length)]
+    .map(character => {
+      const code = character.codePointAt(0) ?? 0;
+      return /^[A-Z0-9]$/u.test(character) ? character : `X${code.toString(16).toUpperCase()}X`;
+    })
+    .join('');
+}
+
+function isAlreadyExists(error: unknown): boolean {
+  return error instanceof Error && /already exists|stream name already in use/u.test(error.message);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'NATS mesh binding unavailable';
+}
