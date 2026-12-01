@@ -8,7 +8,7 @@ import { Ajv } from 'ajv';
 import { runArenaTrial } from './arena.ts';
 import { collectRunLedger, toPairedResult } from './collector.ts';
 import { extractMergedFindingsWithoutFollowup } from './review-followup.ts';
-import { buildBenchmarkReport } from './report.ts';
+import { buildBenchmarkReport, readBenchmarkRows } from './report.ts';
 import { normalizeProviderEvent } from './usage.ts';
 
 function makeFixtureRepo(root: string): { source: string; revision: string } {
@@ -226,6 +226,17 @@ test('usage adapters normalize provider fields and preserve unknowns', () => {
   assert.deepEqual(otel.unknownFields, ['newProviderField']);
 });
 
+test('usage adapters prefer nested paths over conflicting flat keys', () => {
+  const journal = normalizeProviderEvent(
+    {
+      usage: { input: 12 },
+      'usage.input': 99,
+    },
+    'journal'
+  );
+  assert.equal(journal.input, 12);
+});
+
 test('report keeps raw rows and reports pilot deltas without significance claims', () => {
   const row = toPairedResult({
     ...makeBaseLedger(),
@@ -244,15 +255,76 @@ test('report keeps raw rows and reports pilot deltas without significance claims
   assert.equal(report.aggregate.deltas.length, 0);
 });
 
+test('report averages duplicate bare baselines before pairing deltas', () => {
+  const complete = {
+    ...makeBaseLedger(),
+    controlPlaneCalls: 1,
+    tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+    toolCalls: 1,
+    actRounds: 1,
+    contextPeakTokens: 1,
+    duplicateWorkCount: 0,
+    abandonedWorkCount: 0,
+    mergedFindingsWithoutFollowup: 0,
+  };
+  const report = buildBenchmarkReport([
+    toPairedResult({ ...complete, runId: 'bare-1', elapsedMs: 100 }),
+    toPairedResult({ ...complete, runId: 'bare-2', elapsedMs: 200 }),
+    toPairedResult({ ...complete, runId: 'bro', variant: 'bro', elapsedMs: 350 }),
+  ]);
+  assert.deepEqual(report.aggregate.deltas, [
+    { taskId: 'task-1', model: 'model', repeat: 1, arm: 'bro', wallMs: 200 },
+  ]);
+});
+
+test('report includes the line number when a benchmark row is malformed JSON', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bro-report-'));
+  const path = join(root, 'rows.jsonl');
+  writeFileSync(path, '\nnot json\n');
+  assert.throws(() => readBenchmarkRows(path), /Invalid benchmark row at line 2/);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test('review follow-up uses the predeclared observation window', () => {
   const result = extractMergedFindingsWithoutFollowup({
     mergedAt: '2026-01-01T00:00:00Z',
     observationEndsAt: '2026-01-03T00:00:00Z',
     threads: [
-      { created_at: '2025-12-31T00:00:00Z', resolved_at: '2026-01-02T00:00:00Z', resolved_by: 'm' },
-      { created_at: '2025-12-31T00:00:00Z' },
+      {
+        isFinding: true,
+        created_at: '2025-12-31T00:00:00Z',
+        resolved_at: '2026-01-02T00:00:00Z',
+        resolved_by: 'm',
+      },
+      { isFinding: true, created_at: '2025-12-31T00:00:00Z' },
     ],
   });
   assert.equal(result.count, 1);
   assert.equal(result.unknown, false);
+});
+
+test('review follow-up ignores string false finding flags', () => {
+  const result = extractMergedFindingsWithoutFollowup({
+    mergedAt: '2026-01-01T00:00:00Z',
+    observationEndsAt: '2026-01-03T00:00:00Z',
+    threads: [{ isFinding: 'false', created_at: '2025-12-31T00:00:00Z' }],
+  });
+  assert.equal(result.count, 0);
+});
+
+test('review follow-up treats whitespace text as missing', () => {
+  const result = extractMergedFindingsWithoutFollowup({
+    mergedAt: '2026-01-01T00:00:00Z',
+    observationEndsAt: '2026-01-03T00:00:00Z',
+    threads: [
+      {
+        isFinding: true,
+        created_at: '2025-12-31T00:00:00Z',
+        resolved_at: '   ',
+        resolved_by: 'maintainer',
+      },
+    ],
+  });
+  assert.equal(result.unknown, false);
+  assert.equal(result.count, 1);
 });

@@ -18,7 +18,9 @@ const objectSchema = z.record(z.string(), z.unknown());
 
 function text(row: Record<string, unknown>, key: string): string | null {
   const value = row[key];
-  return typeof value === 'string' && value !== '' ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
 }
 
 function date(value: string): number {
@@ -29,7 +31,7 @@ function date(value: string): number {
 function isFinding(row: Record<string, unknown>): boolean {
   const conclusion = text(row, 'conclusion');
   return (
-    row.isFinding !== false &&
+    row.isFinding === true &&
     row.isResolved !== true &&
     row.resolved !== true &&
     conclusion !== 'success' &&

@@ -95,8 +95,9 @@ function pairedDeltas(rows: PairedResultRow[]): BenchmarkReport['aggregate']['de
     byBlock.set(key, [...(byBlock.get(key) ?? []), row]);
   }
   return [...byBlock.values()].flatMap(block => {
-    const bare = block.find(row => row.variant === 'bare');
-    if (bare === undefined) return [];
+    const bareRows = block.filter(row => row.variant === 'bare');
+    if (bareRows.length === 0) return [];
+    const bareWallMs = bareRows.reduce((total, row) => total + row.wallMs, 0) / bareRows.length;
     return block
       .filter(row => row.variant !== 'bare')
       .map(row => ({
@@ -104,7 +105,7 @@ function pairedDeltas(rows: PairedResultRow[]): BenchmarkReport['aggregate']['de
         model: row.model,
         repeat: row.repeat,
         arm: row.variant,
-        wallMs: row.wallMs - bare.wallMs,
+        wallMs: row.wallMs - bareWallMs,
       }));
   });
 }
@@ -128,8 +129,18 @@ export function buildBenchmarkReport(rows: readonly PairedResultRow[]): Benchmar
 }
 
 export function readBenchmarkRows(path: string): PairedResultRow[] {
-  return readFileSync(path, 'utf8')
-    .split('\n')
-    .filter(line => line.trim() !== '')
-    .map(line => rowSchema.parse(JSON.parse(line) as unknown));
+  const rows: PairedResultRow[] = [];
+  for (const [index, line] of readFileSync(path, 'utf8').split('\n').entries()) {
+    if (line.trim() === '') continue;
+    const lineNumber = index + 1;
+    try {
+      rows.push(rowSchema.parse(JSON.parse(line) as unknown));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Invalid benchmark row at line ${lineNumber}: ${message}`, {
+        cause: error,
+      });
+    }
+  }
+  return rows;
 }

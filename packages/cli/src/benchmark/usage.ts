@@ -81,7 +81,7 @@ function nestedPath(value: Record<string, unknown>, path: string): PathResult {
 }
 
 function resolvePath(value: Record<string, unknown>, path: string): PathResult {
-  const result = [directPath, nestedPath]
+  const result = [nestedPath, directPath]
     .map(reader => reader(value, path))
     .find(candidate => candidate.found);
   return result ?? { found: false, value: undefined };
