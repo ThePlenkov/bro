@@ -180,6 +180,18 @@ test('tailWithin: short text passes through, long cuts on line boundary', () => 
   assert.equal(tailWithin('aaaa\n' + 'x'.repeat(5000), 4000), '');
 });
 
+test('hostile rows never reach the prototype chain — constructor/toString skip silently', () => {
+  const pkg = transcode([
+    promptRow('t'),
+    { kind: 'constructor', ts: '2025-01-01T00:00:00Z' },
+    { kind: 'update', ts: '2025-01-01T00:00:01Z', update: { sessionUpdate: 'toString' } },
+    { kind: 'update', ts: '2025-01-01T00:00:02Z', update: { sessionUpdate: '__proto__' } },
+    { kind: 'update', ts: '2025-01-01T00:00:03Z', update: { sessionUpdate: 'hasOwnProperty' } },
+  ]);
+  assert.equal(pkg.task, 't');
+  assert.equal(pkg.halt.state, 'completed');
+});
+
 test('cwd rides the first tool call rawInput', () => {
   const pkg = transcode([
     promptRow('t'),

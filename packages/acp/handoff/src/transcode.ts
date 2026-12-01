@@ -150,6 +150,13 @@ function applyStreamChunk(s: State, upd: NonNullable<RowView['update']>): void {
   if (t) s.streamParts.push(t);
 }
 
+/** Dispatch tables are indexed by journal-controlled strings — an
+ *  inherited member ('constructor', 'toString', '__proto__') must never
+ *  pass the lookup, or a hostile row invokes it as a handler. */
+function ownEntry<T>(table: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 const UPDATE_HANDLERS: Record<string, (s: State, upd: NonNullable<RowView['update']>) => void> = {
   tool_call: applyToolCall,
   tool_call_update: applyToolUpdate,
@@ -218,11 +225,14 @@ function digestTools(s: State, filesBudget: number, commandsBudget: number) {
 function applyRow(s: State, row: RowView): void {
   applyProvenance(s, row);
   if (row.kind === 'prompt' && s.task === null && typeof row.text === 'string') s.task = row.text;
-  if (row.kind && KIND_HANDLERS[row.kind]) KIND_HANDLERS[row.kind](s, row);
+  const kindHandler = row.kind ? ownEntry(KIND_HANDLERS, row.kind) : undefined;
+  if (kindHandler) kindHandler(s, row);
   if (typeof row.error === 'string' && row.error && row.kind !== 'turn') s.lastError = row.error;
   const upd = row.update;
-  if (upd?.sessionUpdate && UPDATE_HANDLERS[upd.sessionUpdate])
-    UPDATE_HANDLERS[upd.sessionUpdate](s, upd);
+  if (upd?.sessionUpdate) {
+    const updHandler = ownEntry(UPDATE_HANDLERS, upd.sessionUpdate);
+    if (updHandler) updHandler(s, upd);
+  }
 }
 
 function haltOf(s: State): SeedPackage['halt']['state'] {
