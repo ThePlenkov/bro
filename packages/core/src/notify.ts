@@ -13,9 +13,9 @@
  * its cursor inside the mailbox's single `.cursors` file, so a drop
  * reaches every live session exactly once — the writer's own postTool
  * echoing it back cannot eat it before the parent sees it. A drain
- * stats the dir first: an unchanged mtime+ctime means nothing new, so
- * the common post-tool probe costs one stat plus one small read instead
- * of a full mailbox scan. Drops expire after DROP_TTL_MS and cursors
+ * stats the dir first, then compares visible drop identities: an unchanged
+ * baseline avoids reading drop contents on the common post-tool probe.
+ * Drops expire after DROP_TTL_MS and cursors
  * after SEEN_TTL_MS.
  */
 import { randomBytes } from 'node:crypto';
@@ -24,11 +24,11 @@ import {
   constants,
   fstatSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -69,17 +69,20 @@ export function drainDirs(dir: string): string[] {
   return [...new Set([mailboxDir(dir), userMailboxDir()])].filter((d): d is string => d !== null);
 }
 
-/** One atomic mailbox drop — tmp+rename so a draining reader never sees
+/** One atomic mailbox drop — tmp+link so a draining reader never sees
  *  a half-written event. `prefix` namespaces the file (`watch-`, `note-`)
  *  so the filename says which writer produced it. Returns the dropped
  *  file's path. */
 export function dropMailbox(dir: string, text: string, prefix: string): string {
   mkdirSync(dir, { recursive: true });
-  const name = `${prefix}-${Date.now()}-${randomBytes(4).toString('hex')}.txt`;
+  const name = `${prefix}-${Date.now()}-${randomBytes(16).toString('hex')}.txt`;
   const tmp = join(dir, `.${name}.tmp`);
   writeFileSync(tmp, text);
   try {
-    renameSync(tmp, join(dir, name));
+    // Publish only after the temporary file is complete. A hard link fails
+    // rather than overwriting if a generated name collides.
+    linkSync(tmp, join(dir, name));
+    rmSync(tmp, { force: true });
   } catch (err) {
     // a failed rename strands the tmp file — remove it so retries
     // don't accumulate debris in the mailbox
@@ -191,17 +194,26 @@ function sessionKey(sessionId: string): string {
 
 /** One session's cursor row — `seen` is the drop names it has been
  *  shown (pruned to names still on disk on every write), `touched` the
- *  GC clock, `sig`+`dirMtimeMs`+`dirCtimeMs` the fast-path baseline. */
+ *  GC clock, and `files` (name → inode/size/mtime identity) plus directory
+ *  timestamps the fast-path baseline. The identity catches replacement of a
+ *  same-named drop when a filesystem coalesces directory timestamps. */
 interface CursorEntry {
   seen: string[];
   touched: number;
   sig: string;
   dirMtimeMs: number;
   dirCtimeMs: number;
+  files: Record<string, FileIdentity>;
 }
 
 interface CursorState {
   sessions: Record<string, CursorEntry>;
+}
+
+interface FileIdentity {
+  ino: number;
+  size: number;
+  mtimeMs: number;
 }
 
 /** Read a small state file without following a symlink — a writable
@@ -228,6 +240,57 @@ function readStateFile(path: string): string | undefined {
   }
 }
 
+function isFileIdentity(raw: unknown): raw is FileIdentity {
+  if (raw === null || typeof raw !== 'object') {
+    return false;
+  }
+  const file = raw as Partial<FileIdentity>;
+  return (
+    typeof file.ino === 'number' &&
+    Number.isFinite(file.ino) &&
+    typeof file.size === 'number' &&
+    Number.isFinite(file.size) &&
+    typeof file.mtimeMs === 'number' &&
+    Number.isFinite(file.mtimeMs)
+  );
+}
+
+function cursorFiles(raw: unknown): Record<string, FileIdentity> | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const files: Record<string, FileIdentity> = {};
+  for (const [name, rawFile] of Object.entries(raw)) {
+    if (!isFileIdentity(rawFile)) {
+      return undefined;
+    }
+    files[name] = rawFile;
+  }
+  return files;
+}
+
+function cursorEntry(raw: unknown): CursorEntry | undefined {
+  if (raw === null || typeof raw !== 'object') {
+    return undefined;
+  }
+  const entry = raw as Partial<CursorEntry>;
+  if (!Array.isArray(entry.seen) || typeof entry.touched !== 'number') {
+    return undefined;
+  }
+  const files = cursorFiles(entry.files);
+  if (files === undefined) {
+    return undefined;
+  }
+  return {
+    seen: entry.seen.filter((s): s is string => typeof s === 'string'),
+    touched: entry.touched,
+    sig: typeof entry.sig === 'string' ? entry.sig : '',
+    dirMtimeMs: typeof entry.dirMtimeMs === 'number' ? entry.dirMtimeMs : Number.NaN,
+    dirCtimeMs: typeof entry.dirCtimeMs === 'number' ? entry.dirCtimeMs : Number.NaN,
+    files,
+  };
+}
+
 /** The `.cursors` document — absent or unreadable means first drain,
  *  everything is new. Rows are shape-checked: a corrupt entry degrades
  *  to absent (rescan + rewrite), never a crash. */
@@ -240,30 +303,19 @@ function readCursorState(mb: string): CursorState {
     const parsed = JSON.parse(raw) as {
       sessions?: unknown;
     } | null;
-    const sessions: Record<string, CursorEntry> = {};
     if (
-      parsed !== null &&
-      typeof parsed === 'object' &&
-      parsed.sessions !== null &&
-      typeof parsed.sessions === 'object'
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      parsed.sessions === null ||
+      typeof parsed.sessions !== 'object'
     ) {
-      for (const [sid, raw] of Object.entries(parsed.sessions as Record<string, unknown>)) {
-        const e = raw as Partial<CursorEntry> | null;
-        if (
-          e === null ||
-          typeof e !== 'object' ||
-          !Array.isArray(e.seen) ||
-          typeof e.touched !== 'number'
-        ) {
-          continue;
-        }
-        sessions[sid] = {
-          seen: e.seen.filter((s): s is string => typeof s === 'string'),
-          touched: e.touched,
-          sig: typeof e.sig === 'string' ? e.sig : '',
-          dirMtimeMs: typeof e.dirMtimeMs === 'number' ? e.dirMtimeMs : Number.NaN,
-          dirCtimeMs: typeof e.dirCtimeMs === 'number' ? e.dirCtimeMs : Number.NaN,
-        };
+      return { sessions: {} };
+    }
+    const sessions: Record<string, CursorEntry> = {};
+    for (const [sid, rawEntry] of Object.entries(parsed.sessions as Record<string, unknown>)) {
+      const entry = cursorEntry(rawEntry);
+      if (entry !== undefined) {
+        sessions[sid] = entry;
       }
     }
     return { sessions };
@@ -339,6 +391,61 @@ function readLegacySeen(cursor: string): { names: Set<string>; existed: boolean 
     return { names: new Set(), existed: false };
   }
   return { names: new Set(raw.split('\n').filter(Boolean)), existed: true };
+}
+
+function fileIdentities(mb: string, files: string[]): Record<string, FileIdentity> {
+  const identities: Record<string, FileIdentity> = {};
+  for (const name of files) {
+    try {
+      const stat = lstatSync(join(mb, name));
+      if (!stat.isFile()) {
+        return {};
+      }
+      identities[name] = { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
+    } catch {
+      return {};
+    }
+  }
+  return identities;
+}
+
+function sameFileIdentities(
+  baseline: Record<string, FileIdentity>,
+  current: Record<string, FileIdentity>,
+  names: string[]
+): boolean {
+  if (Object.keys(baseline).length !== names.length) {
+    return false;
+  }
+  return names.every(name => {
+    const oldFile = baseline[name];
+    const newFile = current[name];
+    return (
+      oldFile !== undefined &&
+      newFile !== undefined &&
+      oldFile.ino === newFile.ino &&
+      oldFile.size === newFile.size &&
+      oldFile.mtimeMs === newFile.mtimeMs
+    );
+  });
+}
+
+function forgetReplacedFiles(
+  seen: Set<string>,
+  baseline: Record<string, FileIdentity>,
+  current: Record<string, FileIdentity>
+): void {
+  for (const [name, oldFile] of Object.entries(baseline)) {
+    const newFile = current[name];
+    if (
+      newFile !== undefined &&
+      (oldFile.ino !== newFile.ino ||
+        oldFile.size !== newFile.size ||
+        oldFile.mtimeMs !== newFile.mtimeMs)
+    ) {
+      seen.delete(name);
+    }
+  }
 }
 
 /** Epoch-ms embedded in a drop name (`<prefix>-<ms>-<rand>.txt`) — the
@@ -492,28 +599,20 @@ function drainDrop(
       rmSync(path, { force: true }); // expired — reap, never deliver
       return;
     }
-    if (!st.isFile()) {
-      return; // symlink/FIFO — expires on its own lstat mtime, never delivered
-    }
-    if (seen.has(f)) {
-      return;
+    if (!st.isFile() || seen.has(f)) {
+      return; // symlink/FIFO or previously consumed — leave it alone
     }
     const text = readFileSync(path, 'utf8');
     if (text.trim() === '') {
       seen.add(f); // an empty drop is noise, not an event — consume it
       return;
     }
-    const ev = parseEvent(text);
-    const addressed = typeof ev?.to === 'string' && ev.to !== '';
-    if (addressed && !addressedTo(ev!.to!, opts?.for ?? {})) {
-      return; // not ours — stays pending for the addressed consumer
-    }
-    if (opts?.keep !== undefined && !opts.keep(text)) {
+    if (!wantedDrop(text, opts)) {
       return;
     }
     seen.add(f);
     out.push(text);
-    if (addressed) {
+    if (isAddressed(text)) {
       // expire-after-read: an addressed drop is single-consumer, the
       // delivered copy is the only copy
       rmSync(path, { force: true });
@@ -523,66 +622,113 @@ function drainDrop(
   }
 }
 
-/** Drain one mailbox dir for a session, oldest-first by embedded drop
- *  time. Drops are injected verbatim — a heartbeat's formatting is
- *  part of the event. */
-function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts): string[] {
-  // One stat is the whole fast path: a dir's mtime+ctime move on every
-  // entry create/remove/rename, drops are immutable once renamed (the
-  // tmp+rename write protocol), and `.cursors` is only ever rewritten
-  // in place — so an unchanged stat means nothing deliverable can
-  // exist for a session whose last identical drain recorded it.
-  let dst: { isDirectory(): boolean; mtimeMs: number; ctimeMs: number };
-  try {
-    dst = statSync(mb);
-  } catch {
-    return []; // no mailbox yet — nothing to drain
-  }
-  if (!dst.isDirectory()) {
-    return [];
-  }
-  const key = sessionKey(sessionId);
-  const entry = readCursorState(mb).sessions[key];
-  const sig = drainSignature(opts);
-  if (
-    sig !== null &&
-    entry !== undefined &&
-    entry.sig === sig &&
-    entry.dirMtimeMs === dst.mtimeMs &&
-    entry.dirCtimeMs === dst.ctimeMs
-  ) {
-    return [];
-  }
+function isAddressed(text: string): boolean {
+  const to = parseEvent(text)?.to;
+  return typeof to === 'string' && to !== '';
+}
 
+function wantedDrop(text: string, opts?: DrainOpts): boolean {
+  const to = parseEvent(text)?.to;
+  if (typeof to === 'string' && to !== '' && !addressedTo(to, opts?.for ?? {})) {
+    return false;
+  }
+  return opts?.keep === undefined || opts.keep(text);
+}
+
+function mailboxSnapshot(mb: string):
+  | {
+      stat: { mtimeMs: number; ctimeMs: number };
+      drops: string[];
+      identities: Record<string, FileIdentity>;
+    }
+  | undefined {
+  let stat: { isDirectory(): boolean; mtimeMs: number; ctimeMs: number };
+  try {
+    stat = statSync(mb);
+  } catch {
+    return undefined;
+  }
+  if (!stat.isDirectory()) {
+    return undefined;
+  }
   let files: string[];
   try {
     files = readdirSync(mb);
   } catch {
-    return []; // vanished or unreadable between stat and readdir
+    return undefined;
   }
-  const filesSet = new Set(files);
+  const drops = files.filter(f => f.endsWith('.txt') && !f.startsWith('.'));
+  return { stat, drops, identities: fileIdentities(mb, drops) };
+}
+
+function unchangedMailbox(
+  entry: CursorEntry | undefined,
+  sig: string | null,
+  snapshot: ReturnType<typeof mailboxSnapshot>
+): boolean {
+  if (entry === undefined || sig === null || snapshot === undefined) {
+    return false;
+  }
+  return (
+    entry.sig === sig &&
+    entry.dirMtimeMs === snapshot.stat.mtimeMs &&
+    entry.dirCtimeMs === snapshot.stat.ctimeMs &&
+    sameFileIdentities(entry.files, snapshot.identities, snapshot.drops)
+  );
+}
+
+function migrateLegacySeen(mb: string, sessionId: string, seen: Set<string>): void {
+  const legacyPath = seenPath(mb, sessionId);
+  const legacy = readLegacySeen(legacyPath);
+  if (!legacy.existed) {
+    return;
+  }
+  for (const name of legacy.names) {
+    seen.add(name);
+  }
+  try {
+    rmSync(legacyPath, { force: true });
+  } catch {
+    // best-effort — a stuck legacy cursor retries the import next drain
+  }
+}
+
+/** Drain one mailbox dir for a session, oldest-first by embedded drop
+ *  time. Drops are injected verbatim — a heartbeat's formatting is
+ *  part of the event. */
+function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts): string[] {
+  // Directory timestamps are the cheap first signal. The visible drop
+  // names below are also compared because some filesystems coalesce
+  // timestamps across a rapid tmp+rename.
+  const snapshot = mailboxSnapshot(mb);
+  if (snapshot === undefined) {
+    return [];
+  }
+  const { stat: dst, drops: dropFiles, identities: currentFiles } = snapshot;
+  const key = sessionKey(sessionId);
+  const entry = readCursorState(mb).sessions[key];
+  const sig = drainSignature(opts);
+  // Directory timestamps are only a hint: filesystems can coalesce them
+  // across a rapid tmp+rename. Comparing file identities is the
+  // condition-sync seam that makes a newly published or replaced drop
+  // observable without sleeping.
+  if (unchangedMailbox(entry, sig, snapshot)) {
+    return [];
+  }
+
+  const filesSet = new Set(dropFiles);
   const seen = new Set<string>(entry?.seen ?? []);
+  if (entry !== undefined) {
+    forgetReplacedFiles(seen, entry.files, currentFiles);
+  }
   // The session's first post-upgrade drain migrates its legacy
   // `.seen-<sid>` cursor into `.cursors`, then removes it — dedup
   // survives the move and the orphaned-cursor pattern stops growing.
   // Other sessions' legacy files stay for their own drains or the
   // janitor's `.seen-*` sweep.
-  const legacyPath = seenPath(mb, sessionId);
-  const legacy = readLegacySeen(legacyPath);
-  if (legacy.existed) {
-    for (const n of legacy.names) {
-      seen.add(n);
-    }
-    try {
-      rmSync(legacyPath, { force: true });
-    } catch {
-      // best-effort — a stuck legacy cursor retries the import next drain
-    }
-  }
+  migrateLegacySeen(mb, sessionId, seen);
   const out: string[] = [];
-  for (const f of files
-    .filter(f => f.endsWith('.txt') && !f.startsWith('.'))
-    .sort((a, b) => dropTime(a) - dropTime(b) || a.localeCompare(b))) {
+  for (const f of dropFiles.sort((a, b) => dropTime(a) - dropTime(b) || a.localeCompare(b))) {
     drainDrop(mb, f, seen, out, now, opts);
   }
   // The baseline is the PRE-scan stat: a drop landing between stat and
@@ -597,6 +743,7 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
       sig: sig ?? 'k',
       dirMtimeMs: dst.mtimeMs,
       dirCtimeMs: dst.ctimeMs,
+      files: currentFiles,
     },
     now,
     filesSet

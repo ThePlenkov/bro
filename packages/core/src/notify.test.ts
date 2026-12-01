@@ -504,6 +504,72 @@ describe('drain fast path (.cursors)', () => {
       });
     });
   });
+
+  test('same-named replacement is delivered when directory timestamps are unchanged', () => {
+    withRepo(dir => {
+      withXdg(() => {
+        const mb = mailboxDir(dir)!;
+        mkdirSync(mb, { recursive: true });
+        const file = join(mb, 'note-100-a.txt');
+        writeFileSync(file, 'first');
+        assert.deepEqual(drainMailbox(dir, 's1'), ['first']);
+
+        const cursorPath = join(mb, '.cursors');
+        const state = JSON.parse(readFileSync(cursorPath, 'utf8')) as {
+          sessions: Record<
+            string,
+            {
+              seen: string[];
+              touched: number;
+              sig: string;
+              dirMtimeMs: number;
+              dirCtimeMs: number;
+              files: unknown;
+            }
+          >;
+        };
+        rmSync(file);
+        writeFileSync(file, 'replacement');
+        const current = statSync(mb);
+        state.sessions.s1 = {
+          ...state.sessions.s1!,
+          dirMtimeMs: current.mtimeMs,
+          dirCtimeMs: current.ctimeMs,
+        };
+        writeFileSync(cursorPath, JSON.stringify(state));
+
+        assert.deepEqual(drainMailbox(dir, 's1'), ['replacement']);
+      });
+    });
+  });
+
+  test('duplicate filename entries in a corrupt cursor never hide a new drop', () => {
+    withRepo(dir => {
+      withXdg(() => {
+        const mb = mailboxDir(dir)!;
+        mkdirSync(mb, { recursive: true });
+        const first = join(mb, 'note-100-a.txt');
+        writeFileSync(first, 'first');
+        assert.deepEqual(drainMailbox(dir, 's1'), ['first']);
+        const cursorPath = join(mb, '.cursors');
+        const state = JSON.parse(readFileSync(cursorPath, 'utf8')) as {
+          sessions: Record<string, Record<string, unknown>>;
+        };
+        const entry = state.sessions.s1!;
+        const current = statSync(mb);
+        state.sessions.s1 = {
+          ...entry,
+          dirMtimeMs: current.mtimeMs,
+          dirCtimeMs: current.ctimeMs,
+          files: ['note-100-a.txt', 'note-100-a.txt'],
+        };
+        writeFileSync(cursorPath, JSON.stringify(state));
+        writeFileSync(join(mb, 'note-200-b.txt'), 'new');
+
+        assert.ok(drainMailbox(dir, 's1').includes('new'));
+      });
+    });
+  });
 });
 
 describe('coalesceDrops', () => {
