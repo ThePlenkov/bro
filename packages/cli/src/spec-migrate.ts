@@ -194,7 +194,7 @@ export function applySpecMigration(dir: string, mappingInput: unknown): void {
       if (existsSync(target) && !tracked) {
         // Only remove files created by this transaction; pre-existing targets
         // are never rolled back.
-        if (!git(root, ['ls-files', '--error-unmatch', entry.target]).trim()) rmSync(target);
+        rmSync(target);
       }
     }
     throw error;
