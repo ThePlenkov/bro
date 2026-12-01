@@ -56,7 +56,9 @@ function median(values: number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+  if (sorted.length % 2 !== 0) return sorted.at(middle) ?? null;
+  const pair = sorted.slice(middle - 1, middle + 1);
+  return pair.reduce((total, value) => total + value, 0) / pair.length;
 }
 
 function iqr(values: number[]): number | null {

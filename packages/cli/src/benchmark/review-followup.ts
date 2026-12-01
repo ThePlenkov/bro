@@ -17,7 +17,7 @@ export interface ReviewFollowupResult {
 const objectSchema = z.record(z.string(), z.unknown());
 
 function text(row: Record<string, unknown>, key: string): string | null {
-  const value = row[key];
+  const value = Object.getOwnPropertyDescriptor(row, key)?.value;
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed === '' ? null : trimmed;

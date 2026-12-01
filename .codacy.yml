@@ -146,6 +146,23 @@ exclude_paths:
   # this PR's own markdown-link scanner is not flagged.
   - 'packages/convoy/src/title.ts'
 
+  # Benchmark report input is an operator-selected results file from
+  # --input (or bro's fixed paired-results path). This command is the
+  # deliberate filesystem boundary for importing benchmark JSONL; the
+  # contents are validated row-by-row by rowSchema before aggregation.
+  # Codacy's non-literal-path rule cannot distinguish this CLI input seam
+  # from an untrusted application path, and there is no shell or network
+  # sink behind the read.
+  - 'packages/cli/src/benchmark/report.ts'
+  # These benchmark normalizers read provider-owned records through
+  # Object.getOwnPropertyDescriptor and fixed, source-selected lookup
+  # tables; they never write a computed key or mutate a prototype.
+  # Codacy's generic object-injection rule treats those safe reads and
+  # constant table selection as sinks, so this is an analyzer-only
+  # misattribution rather than an exploitable write.
+  - 'packages/cli/src/benchmark/review-followup.ts'
+  - 'packages/cli/src/benchmark/usage.ts'
+
   # The pipeline run-starter IS path construction: every fs op lands on
   # a path bro builds itself — <git-common>/bro/pipeline/*.journal.jsonl
   # for the live-run dedup scan and <runId>.formula.toml for the formula

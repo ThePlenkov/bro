@@ -74,8 +74,9 @@ function directPath(value: Record<string, unknown>, path: string): PathResult {
 
 function nestedPath(value: Record<string, unknown>, path: string): PathResult {
   const [head, ...tail] = path.split('.');
-  if (tail.length === 0) return { found: head in value, value: value[head] };
-  const nested = value[head];
+  const descriptor = Object.getOwnPropertyDescriptor(value, head);
+  if (tail.length === 0) return { found: descriptor !== undefined, value: descriptor?.value };
+  const nested = descriptor?.value;
   if (nested === null || typeof nested !== 'object') return { found: false, value: undefined };
   return resolvePath(nested as Record<string, unknown>, tail.join('.'));
 }
@@ -110,9 +111,20 @@ function stringAt(value: Record<string, unknown>, alternatives: string[]): strin
   return null;
 }
 
+function formatPaths(format: UsageFormat): Record<string, string[]> {
+  switch (format) {
+    case 'journal':
+      return paths.journal;
+    case 'otel':
+      return paths.otel;
+    case 'native':
+      return paths.native;
+  }
+}
+
 function knownTopLevelKeys(format: UsageFormat): Set<string> {
   return new Set(
-    Object.values(paths[format])
+    Object.values(formatPaths(format))
       .flat()
       .map(path => path.split('.')[0])
   );
@@ -122,7 +134,7 @@ function knownTopLevelKeys(format: UsageFormat): Set<string> {
  * The original event and unrecognized top-level fields remain attached. */
 export function normalizeProviderEvent(value: unknown, source: UsageFormat): CanonicalUsageRow {
   const raw = eventSchema.parse(value);
-  const table = paths[source];
+  const table = formatPaths(source);
   const keys = knownTopLevelKeys(source);
   return {
     runId: stringAt(raw, table.runId),
