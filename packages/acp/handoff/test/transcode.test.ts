@@ -168,8 +168,16 @@ test('tail prefers recency within budget, never cut mid-line', () => {
 
 test('tailWithin: short text passes through, long cuts on line boundary', () => {
   assert.equal(tailWithin('short', 100), 'short');
-  assert.equal(tailWithin('line1\nline2\nline3', 11), 'line3');
+  // a slice starting exactly after a newline holds only complete lines —
+  // spec's newest-first collection keeps them all (11 chars fit both)
+  assert.equal(tailWithin('line1\nline2\nline3', 11), 'line2\nline3');
+  // mid-line start drops the partial first line only
+  assert.equal(tailWithin('line1\nline2\nline3', 10), 'line3');
   assert.equal(tailWithin('aaa\nbbb', 3), 'bbb');
+  // never cut mid-line: no newline in the budget slice → empty, not a
+  // partial line (kody PRRT_kwDOUamqtM69y8Zo)
+  assert.equal(tailWithin('x'.repeat(5000), 4000), '');
+  assert.equal(tailWithin('aaaa\n' + 'x'.repeat(5000), 4000), '');
 });
 
 test('cwd rides the first tool call rawInput', () => {

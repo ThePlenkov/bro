@@ -168,9 +168,13 @@ const KIND_HANDLERS: Record<string, (s: State, row: RowView) => void> = {
  *  kept line is the first complete line inside the budget. */
 export function tailWithin(text: string, budget: number): string {
   if (text.length <= budget) return text;
-  const cut = text.slice(text.length - budget);
+  const start = text.length - budget;
+  const cut = text.slice(start);
+  // a slice beginning exactly after a newline starts on a complete line —
+  // dropping it would under-collect (spec: newest-first collection)
+  if (text[start - 1] === '\n') return cut;
   const nl = cut.indexOf('\n');
-  return nl >= 0 && nl < cut.length - 1 ? cut.slice(nl + 1) : cut;
+  return nl >= 0 ? cut.slice(nl + 1) : '';
 }
 
 function outcomeOf(status: string): 'ok' | 'failed' | 'unknown' {
