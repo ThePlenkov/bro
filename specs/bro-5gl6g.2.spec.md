@@ -79,7 +79,10 @@ the session to a surviving lane. Inputs: the classified wall, the ledger's
 known wall windows, the route's surviving chain, the operator policy.
 Output is one of: `wait` (retry the same lane after a delay), `migrate`
 (swap lanes now), `fail` (nothing survives and waiting is pointless — the
-error reaches the client as it would have without the brain).
+error reaches the client as it would have without the brain). `maxWaitMs`
+arbitrates wait-vs-migrate only: when no lane survives the tradeoff degrades
+to wait-vs-fail, and a known window the remaining prompt budget covers is
+waited regardless of the operator bound.
 
 The operator policy is config-declared, never invented:
 

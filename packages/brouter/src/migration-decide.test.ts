@@ -58,6 +58,14 @@ test('nothing survives: wait when the window is short and known, fail when it is
   assert.equal(unknown.action, 'fail');
 });
 
+test('no survivors: a window beyond maxWaitMs but inside the budget is still waited — wait-vs-fail, not wait-vs-migrate', () => {
+  // maxWaitMs arbitrates wait-vs-MIGRATE; with migration impossible the
+  // tradeoff shifts to wait-vs-fail and the budget is the only bound
+  const v = decideMigration(input({ retryAfterMs: 400_000, survivingLanes: [] }));
+  assert.equal(v.action, 'wait');
+  if (v.action === 'wait') assert.equal(v.waitMs, 400_000);
+});
+
 test('fallback wait respects the remaining prompt budget — a wait the turn cannot outlive fails', () => {
   const v = decideMigration(
     input({ retryAfterMs: 120_000, remainingBudgetMs: 30_000, survivingLanes: [] })
