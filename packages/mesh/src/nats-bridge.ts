@@ -80,9 +80,15 @@ async function tcpProbe(url: string): Promise<boolean> {
       resolve(value);
     };
     socket.setTimeout(250);
-    socket.once('connect', () => done(true));
-    socket.once('timeout', () => done(false));
-    socket.once('error', () => done(false));
+    socket.once('connect', () => {
+      done(true);
+    });
+    socket.once('timeout', () => {
+      done(false);
+    });
+    socket.once('error', () => {
+      done(false);
+    });
   });
 }
 
@@ -199,7 +205,9 @@ export class NatsBridge {
       this.subscription = await this.options.bus.subscribe(
         {},
         {
-          onEvent: event => void this.publish(event),
+          onEvent: event => {
+            void this.publish(event);
+          },
           onClose: () => {
             this.lifecycle = {
               mode: 'offline',
