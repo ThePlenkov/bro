@@ -422,8 +422,7 @@ function sameFileIdentities(
     const newFile = current[name];
     return (
       oldFile !== undefined &&
-      newFile !== undefined &&
-      oldFile.ino === newFile.ino &&
+      oldFile.ino === newFile?.ino &&
       oldFile.size === newFile.size &&
       oldFile.mtimeMs === newFile.mtimeMs
     );

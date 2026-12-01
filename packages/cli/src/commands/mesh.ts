@@ -93,9 +93,8 @@ function cmdPeersList(dir: string): void {
   }
   for (const alias of aliases) {
     const p = peers[alias]!;
-    console.log(
-      `${alias}\t${p.rig}\t${p.remote}${p.login !== undefined ? `\tlogin:${p.login}` : ''}`
-    );
+    const login = p.login === undefined ? '' : `\tlogin:${p.login}`;
+    console.log(`${alias}\t${p.rig}\t${p.remote}${login}`);
   }
 }
 
@@ -238,35 +237,41 @@ async function receiveNats(
 ): Promise<Array<{ peer: MeshPeer; envelope: MeshEnvelope }>> {
   const natsPeers = peers.filter(p => p.transport === 'nats');
   if (natsPeers.length === 0) return [];
+  const results = await Promise.all(natsPeers.map(peer => receiveFromNatsPeer(peer, rig)));
+  return results.flat();
+}
+
+async function receiveFromNatsPeer(
+  peer: MeshPeer,
+  rig: string
+): Promise<Array<{ peer: MeshPeer; envelope: MeshEnvelope }>> {
   const received: Array<{ peer: MeshPeer; envelope: MeshEnvelope }> = [];
-  for (const peer of natsPeers) {
-    const url = peer.url ?? peer.remote;
-    const ref = peer.credentialsRef;
-    const credentials = ref === undefined ? undefined : process.env[ref];
-    if (ref !== undefined && credentials === undefined)
-      throw new Error(`credentials reference ${ref} is not set`);
-    const connection = await connect({
-      servers: url,
-      ...(credentials === undefined ? {} : { token: credentials }),
-    });
-    const sub = connection.subscribe(meshInboxSubject({ recipient: rig }));
-    const binding = new NatsMeshBinding({
-      rig,
-      peerRig: peer.rig,
-      url,
-      connection: connection as unknown as NatsMeshConnection,
-    });
-    const stop = setTimeout(() => sub.unsubscribe(), 100);
-    try {
-      for await (const message of sub) {
-        const decoded = binding.decode(message.subject, message.data);
-        if (decoded !== null && !decoded.duplicate)
-          received.push({ peer, envelope: decoded.envelope });
-      }
-    } finally {
-      clearTimeout(stop);
-      await connection.drain();
+  const url = peer.url ?? peer.remote;
+  const ref = peer.credentialsRef;
+  const credentials = ref === undefined ? undefined : process.env[ref];
+  if (ref !== undefined && credentials === undefined)
+    throw new Error(`credentials reference ${ref} is not set`);
+  const connection = await connect({
+    servers: url,
+    ...(credentials === undefined ? {} : { token: credentials }),
+  });
+  const sub = connection.subscribe(meshInboxSubject({ recipient: rig }));
+  const binding = new NatsMeshBinding({
+    rig,
+    peerRig: peer.rig,
+    url,
+    connection: connection as unknown as NatsMeshConnection,
+  });
+  const stop = setTimeout(() => sub.unsubscribe(), 100);
+  try {
+    for await (const message of sub) {
+      const decoded = binding.decode(message.subject, message.data);
+      if (decoded !== null && !decoded.duplicate)
+        received.push({ peer, envelope: decoded.envelope });
     }
+  } finally {
+    clearTimeout(stop);
+    await connection.drain();
   }
   return received;
 }

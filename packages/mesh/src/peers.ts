@@ -90,9 +90,11 @@ export function parsePeer(alias: string, raw: unknown): MeshPeer | null {
     credentials?: unknown;
     credentialsRef?: unknown;
   };
-  if (typeof e.rig !== 'string' || parseRigUri(e.rig) === null) {
+  if (typeof e.rig !== 'string') {
     return null;
   }
+  const rig = parseRigUri(e.rig);
+  if (rig === null) return null;
   const remote = typeof e.remote === 'string' && e.remote !== '' ? e.remote : e.url;
   if (typeof remote !== 'string' || remote === '') return null;
   const explicit = typeof e.transport === 'string' ? e.transport : undefined;
@@ -100,19 +102,21 @@ export function parsePeer(alias: string, raw: unknown): MeshPeer | null {
   if (transport === null) {
     return null;
   }
-  const rig = parseRigUri(e.rig);
-  if (rig === null) return null;
+  const login = typeof e.login === 'string' && e.login !== '' ? e.login : undefined;
+  const url = typeof e.url === 'string' && e.url !== '' ? e.url : undefined;
+  const credentialsRef =
+    typeof e.credentialsRef === 'string' && e.credentialsRef !== ''
+      ? e.credentialsRef
+      : typeof e.credentials === 'string' && e.credentials !== ''
+        ? e.credentials
+        : undefined;
   return {
     alias,
     rig: formatRigUri(rig),
     remote,
     transport,
-    ...(typeof e.login === 'string' && e.login !== '' ? { login: e.login } : {}),
-    ...(typeof e.url === 'string' && e.url !== '' ? { url: e.url } : {}),
-    ...(typeof e.credentialsRef === 'string' && e.credentialsRef !== ''
-      ? { credentialsRef: e.credentialsRef }
-      : typeof e.credentials === 'string' && e.credentials !== ''
-        ? { credentialsRef: e.credentials }
-        : {}),
+    ...(login === undefined ? {} : { login }),
+    ...(url === undefined ? {} : { url }),
+    ...(credentialsRef === undefined ? {} : { credentialsRef }),
   };
 }
