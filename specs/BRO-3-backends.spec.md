@@ -15,11 +15,11 @@ aliases:
 
 # Backends and persistence
 
-### Problem
+# Problem
 
-### Design
+# Design
 
-### Verify
+# Verify
 
 <!-- bro:migrated-content -->
 

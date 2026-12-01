@@ -11,11 +11,11 @@ aliases: []
 
 # CLI command surface
 
-### Problem
+# Problem
 
-### Design
+# Design
 
-### Verify
+# Verify
 
 <!-- bro:migrated-content -->
 
