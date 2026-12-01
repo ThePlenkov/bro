@@ -30,8 +30,7 @@ export function validateAccountConfig(config: MeshAccountConfig): string[] {
   if (config.leafAccount.trim() === '') errors.push('leafAccount is required');
   if (config.credentialsRef.trim() === '' || config.credentialsRef.includes(' '))
     errors.push('credentialsRef must be an environment or credential-helper key');
-  if (config.accountRef !== undefined && config.accountRef.trim() === '')
-    errors.push('accountRef must not be empty');
+  if (config.accountRef?.trim() === '') errors.push('accountRef must not be empty');
   return errors;
 }
 
@@ -47,8 +46,9 @@ export function permissionsForRig(rig: string, peerRigs: readonly string[]): Mes
     if (parseRigUri(peer) === null) throw new Error('invalid peer rig identity');
     return `mesh.${rigSubjectToken(peer)}.inbox`;
   });
+  peers.sort((left, right) => left.localeCompare(right));
   return {
-    publish: [...peers.sort(), `mesh.${own}.reply`],
+    publish: [...peers, `mesh.${own}.reply`],
     subscribe: [`mesh.${own}.inbox`, `mesh.${own}.reply`],
   };
 }

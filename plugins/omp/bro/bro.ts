@@ -5266,6 +5266,9 @@ const meshSection = (raw) => {
 		};
 		if (typeof n.serverCommand === "string" && n.serverCommand !== "") nats.serverCommand = n.serverCommand;
 		if (typeof n.credentialsEnv === "string" && n.credentialsEnv !== "") nats.credentialsEnv = n.credentialsEnv;
+		if (typeof n.credentialsRef === "string" && n.credentialsRef !== "") nats.credentialsRef = n.credentialsRef;
+		if (typeof n.account === "string" && n.account !== "") nats.account = n.account;
+		if (typeof n.accountRef === "string" && n.accountRef !== "") nats.accountRef = n.accountRef;
 		out.nats = nats;
 	}
 	return out;
@@ -5294,6 +5297,9 @@ meshSection.jsonSchema = js.obj({
 		allowSpawn: js.bool,
 		serverCommand: js.str,
 		credentialsEnv: js.str,
+		credentialsRef: js.str,
+		account: js.str,
+		accountRef: js.str,
 		required: js.bool
 	})
 });
