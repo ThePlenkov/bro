@@ -13,20 +13,21 @@ aliases:
   - bro-z2z7f
 ---
 
-## Problem
+# Backends and persistence
 
-## Design
+### Problem
 
-## Verify
+### Design
 
+### Verify
 
 <!-- bro:migrated-content -->
 
 <!-- Migrated source: specs/backends/bro-00t.md; preserved verbatim. -->
 
-# bro-00t — Second connector (GitLab) to prove the Connector seam
+## bro-00t — Second connector (GitLab) to prove the Connector seam
 
-## Problem
+### Problem — bro-00t — Second connector (GitLab) to prove the Connector seam
 
 The connector model (Connector + FacadeMap + facade resolution) shipped
 in #101-#107 with exactly one review-host implementation —
@@ -37,7 +38,7 @@ as `owner/name` — GitLab project paths nest), in facade semantics
 only vendor shell). A second connector validates — or corrects — the
 seam while it is still cheap to change.
 
-## Design
+### Design — bro-00t — Second connector (GitLab) to prove the Connector seam
 
 `@broject/gitlab` — a review-host connector over the `glab` CLI,
 mirroring `@broject/github` one-for-one. `glab api` (authenticated REST
@@ -105,7 +106,7 @@ Seam verdicts (no core changes needed):
   a third connector would argue for core.
 - `tasks` stays unprovided — absence is honest, beads remains default.
 
-## Plan
+### Plan
 
 - [ ] `packages/gitlab` — package scaffold + `glab.ts` shell helpers
 - [ ] `reviews.ts` — full ReviewFacade over `glab api`
@@ -116,12 +117,11 @@ Seam verdicts (no core changes needed):
       README `connectors` blurb
 - [ ] `npm test` + typecheck green, PR
 
-
 <!-- Migrated source: specs/backends/bro-0fc.md; preserved verbatim. -->
 
-# bro-0fc — bd default vs opt-in for fresh repos
+## bro-0fc — bd default vs opt-in for fresh repos
 
-## Problem
+### Problem — bro-0fc — bd default vs opt-in for fresh repos
 
 `bro debt collect` silently runs `bd init --stealth --skip-agents
 --skip-hooks` in a repo missing `.beads`. For a tool courting adoption,
@@ -130,7 +130,7 @@ one. The open question was whether `beads` belongs in the default
 `stores` at all, or whether `jsonl` should be the default with beads
 opt-in.
 
-## Decision
+### Decision
 
 **Beads stays a default store. The defect was silence, not the init.**
 
@@ -157,7 +157,7 @@ and to the gitignored `bro.config.json`.
   to jsonl-only with a warning (bro-y1b). `"stores": ["jsonl"]` remains
   the one-line opt-out.
 
-## Design
+### Design — bro-0fc — bd default vs opt-in for fresh repos
 
 The init announces itself instead of running silently. `debt checkBeads`
 (the auto-init path shared by `debt collect` and `debt sync`) prints one
@@ -172,7 +172,7 @@ skips the beads projection entirely on `--dry-run`, on `--list-only`
 fresh repo creates no `.beads`. Explicit `bro debt sync` still inits:
 asking to sync is asking for the queue.
 
-## Plan
+### Plan — bro-0fc — bd default vs opt-in for fresh repos
 
 - [ ] debt `beads.ts`: announce on `initBeadsStealth() === true`
 - [ ] cli `debt.ts`: collect skips the projection on `--list-only` and
@@ -183,12 +183,11 @@ asking to sync is asking for the queue.
       opt-out is `"stores": ["jsonl"]`
 - [ ] skills/debt: policy bullet notes the announce
 
-
 <!-- Migrated source: specs/backends/bro-y1b.md; preserved verbatim. -->
 
-# bro-y1b — bd compatibility check + graceful degradation
+## bro-y1b — bd compatibility check + graceful degradation
 
-## Problem
+### Problem — bro-y1b — bd compatibility check + graceful degradation
 
 `bd` (beads) is the default task store, but beads is pre-1.0 and moves
 fast (Dolt-backed). A bd release can rename a subcommand, drop a flag, or
@@ -198,9 +197,9 @@ result surfacing as a `TypeError` deep in `debt collect`. The ledger's
 jsonl evidence is already durable at that point; the failure is the
 *projection* dying, yet it exits the whole run at 1.
 
-## Design
+### Design — bro-y1b — bd compatibility check + graceful degradation
 
-### Contract probe — `probeBdCompat(dir)` in `@broject/core`
+#### Contract probe — `probeBdCompat(dir)` in `@broject/core`
 
 Version numbers can't pin a pre-1.0 contract, so the probe verifies what
 bro actually calls:
@@ -217,7 +216,7 @@ bro actually calls:
 
 Result: `{ ok, missing, version?, problems[], store, storeErr? }`.
 
-### Drift classification — `BdCompatError` + `isBdCompatError(err)`
+#### Drift classification — `BdCompatError` + `isBdCompatError(err)`
 
 `BdCompatError` marks "this bd can't speak the contract" — thrown by the
 probe gate and by TaskStore shape validation. `isBdCompatError` also
@@ -226,14 +225,14 @@ patterns (`unknown command|flag`, `flag provided but not defined`,
 `malformed JSON`), so drift on write paths (`create`, `update --claim`,
 `init --stealth`) classifies too.
 
-### TaskStore shape validation
+#### TaskStore shape validation
 
 `taskStore()` readers (`list`, `ready`, `get`, `children`, `deps`) and
 `create` validate the parsed payload is the row/array shape the contract
 declares — a well-formed-JSON-but-wrong-shape response is drift, not a
 `TypeError` downstream.
 
-### Gates
+#### Gates
 
 - `checkBeads` (core + debt): after the presence probe, drift ⇒
   `BdCompatError`. Task commands (`drill`, `next`, `loop`, `debt sync`)
@@ -244,7 +243,7 @@ declares — a well-formed-JSON-but-wrong-shape response is drift, not a
   `fail` when drift is found and `beads` is an active store, `warn`
   otherwise.
 
-### Graceful degrade — `bro debt collect`
+#### Graceful degrade — `bro debt collect`
 
 A `syncDebtToBeads` failure that classifies as compat/drift warns and
 continues: the ledger stays jsonl-only (already durable), collect exits
@@ -252,7 +251,7 @@ continues: the ledger stays jsonl-only (already durable), collect exits
 Non-compat sync failures keep today's behavior (`debt sync FAILED`, exit
 1, retry hint) — a transient or store-level failure is not drift.
 
-## Plan
+### Plan — bro-y1b — bd compatibility check + graceful degradation
 
 - [ ] core `bd.ts`: `BdCompatError`, `isBdCompatError`, `probeBdCompat`;
       `checkBeads` gains the compat gate
@@ -263,16 +262,13 @@ Non-compat sync failures keep today's behavior (`debt sync FAILED`, exit
 - [ ] cli `debt.ts`: collect degrades on `isBdCompatError`
 - [ ] tests: compat probe + doctor shims + taskStore shape violations
 
-
 <!-- Migrated source: specs/backends/bro-z2z7f.md; preserved verbatim. -->
 
----
-parent: backends
----
+<!-- Migrated source metadata: parent: backends -->
 
-# bro-z2z7f — task projection: beads materialize as tracker issues at PR time
+## bro-z2z7f — task projection: beads materialize as tracker issues at PR time
 
-## Problem
+### Problem — bro-z2z7f — task projection: beads materialize as tracker issues at PR time
 
 Bead activity is invisible outside `bd`: 1170 beads churn internally
 while GitHub Projects / milestones / issues views show nothing. An
@@ -282,14 +278,14 @@ own architecture rule says beads is a *backend*, not the domain model —
 so the outward face must be a projection through the connector seam,
 not bd leaking upward.
 
-## Design
+### Design — bro-z2z7f — task projection: beads materialize as tracker issues at PR time
 
 Projection, not sync. Beads stays the source of truth; the tracker is
 a read-facing materialization. Syncing 1:1 would export internal churn
 (fix rounds, debt nits) and make the board useless — the projection
 policy decides which beads are board-worthy.
 
-### `mirror` — optional TaskStore capability
+#### `mirror` — optional TaskStore capability
 
 ```ts
 publish?(dir: string, task: TaskRow): TaskRef | undefined
@@ -299,7 +295,7 @@ Per-connector: GitHub → issue (+ `BRO_TRAILER` provenance, labels,
 milestone); GitLab → issue/epic; Jira → REST item. Absent capability =
 no projection; the loop does not depend on it.
 
-### Trigger — the PR-armed chokepoint
+#### Trigger — the PR-armed chokepoint
 
 `pushItem → findPr` is the single point where a loop PR becomes real —
 the same pass as `bro-c650l` (bro-managed label). One stamp does all:
@@ -319,13 +315,13 @@ the same pass as `bro-c650l` (bro-managed label). One stamp does all:
 Deterministic orchestrator-side stamping; nothing is delegated to the
 worker's prompt.
 
-### Epic → milestone
+#### Epic → milestone
 
 Claiming a child of an epic materializes the epic as a *milestone*;
 each child issue joins it. `/milestones` then shows epic progress bars
 for free — the natural GitHub-native rendering of "epic with N tasks".
 
-### Projection policy — formula, not hardcode
+#### Projection policy — formula, not hardcode
 
 Which beads mirror is a configurable rule (formula), evaluated at the
 chokepoint:
@@ -335,14 +331,14 @@ chokepoint:
 - policy per-repo via `bro.config` connector config — GitLab/Jira
   substitute their own `publish` under the same rule
 
-## Existing blocks
+### Existing blocks
 
 `BRO_TRAILER` + `ensureGithubId` (doctors.ts) already materialize a
 bead into an issue on demand; `createGithubTaskStore` proves the full
 issue↔bead round-trip; `CLOSERS` is already backend-parameterized.
 Assembly over existing mechanisms — no greenfield.
 
-## Acceptance
+### Acceptance
 
 - A loop-created PR for a spec-linked bead lands with `Fixes #N`,
   `bro-managed` label, and the issue carrying `BRO_TRAILER`
@@ -351,16 +347,13 @@ Assembly over existing mechanisms — no greenfield.
 - A connector without `publish` (e.g. beads-only rig) runs unchanged
 - `gh pr list -l bro-managed` and the issues view show rig activity
 
-
 <!-- Migrated source: specs/backends/spec.md; preserved verbatim. -->
 
----
-parent: project
----
+<!-- Migrated source metadata: parent: project -->
 
-# backends — connector/facade seam + task stores + sync
+## backends — connector/facade seam + task stores + sync
 
-## Scope
+### Scope
 
 The Connector contract: optional capabilities (`tasks`, `reviews`,
 `specs` facades + hook probes) a system may implement — GitHub provides
@@ -368,7 +361,7 @@ only `reviews`, beads only `tasks`. Beads task store, GitHub/GitLab
 review hosts; `bro sync` — the `refs/bro/data` gitref store, CAS push,
 tree-union JSONL merge.
 
-## Owns
+### Owns
 
 ```text
 packages/core/src/connectors.ts      registry, FacadeMap, resolution

@@ -10,20 +10,21 @@ aliases:
   - bro-2hno
 ---
 
-## Problem
+# Communication and notifications
 
-## Design
+### Problem
 
-## Verify
+### Design
 
+### Verify
 
 <!-- bro:migrated-content -->
 
 <!-- Migrated source: specs/comms/bro-2hno.md; preserved verbatim. -->
 
-# bro-2hno — local event bus: topics, filters, fan-out, seq cursors
+## bro-2hno — local event bus: topics, filters, fan-out, seq cursors
 
-## Problem
+### Problem — bro-2hno — local event bus: topics, filters, fan-out, seq cursors
 
 Every consumer of agent state in bro is a polling engine, and three of
 them re-implement subscription semantics independently:
@@ -57,7 +58,7 @@ Two candidate sources were rejected on their own merits:
   agents, and atomic rename does not lock. The strong reason is
   subscription semantics, and that is what this spec builds.
 
-## Design
+### Design — bro-2hno — local event bus: topics, filters, fan-out, seq cursors
 
 A broker process on a Unix domain socket in the repo-common dir. Zero
 dependencies, `node:net`, newline-delimited JSON, one envelope per line:
@@ -106,7 +107,7 @@ dependencies, `node:net`, newline-delimited JSON, one envelope per line:
   A client that finds the socket already bound connects instead of
   binding; the `EADDRINUSE` path is the normal path, not an error.
 
-### Non-negotiable: fail open
+#### Non-negotiable: fail open
 
 `REVIEW.md` rates any path that can hang or `exit 1` on a hook event as a
 **critical** finding. So:
@@ -120,7 +121,7 @@ dependencies, `node:net`, newline-delimited JSON, one envelope per line:
 - a broker restart loses nothing durable: subscribers fall back to
   registry polling
 
-### Out of scope for this PR
+#### Out of scope for this PR
 
 - wiring the broker into the `postTool` probe — the critical fail-open
   path gets its own PR and its own test that the probe never stalls
@@ -128,7 +129,7 @@ dependencies, `node:net`, newline-delimited JSON, one envelope per line:
 - durable audit log (deferred to `bro-f6zp` janitor, which owns retention)
 - removal of the 83 existing `.seen-*` cursors (janitor bead)
 
-## Plan
+### Plan
 
 - [x] `packages/core/src/bus.ts` — envelope, filter match, ring buffer,
       broker server, client, socket path, fail-open probe helper
@@ -151,7 +152,7 @@ dependencies, `node:net`, newline-delimited JSON, one envelope per line:
 - [ ] hook probe integration (separate PR)
 - [ ] `bro watch` / `bro drive` migrate to subscriptions (separate PR)
 
-## Transport, not capability — the facade layer is the next PR
+### Transport, not capability — the facade layer is the next PR
 
 This PR ships a **transport**. `busPublish` / `busSubscribe` / `busProbe`
 are hardwired to `connect(socketPath)`, so the choice of transport is
@@ -188,7 +189,7 @@ the existing consumer, and until it moves, the broker has no user but its
 own tests. `bro watch` / `bro drive` follow once `events` is the path
 they use.
 
-## Deviation from the bead: the log is not truth here
+### Deviation from the bead: the log is not truth here
 
 The bead's transport note requires that "the log is truth and the
 transport is only a wakeup hint — a missed notification must never mean
@@ -211,16 +212,13 @@ future requirement makes "no missed event" absolute, this becomes an
 append-only log with the bus as its wakeup hint — which is why `seq`,
 `cause` and `ref` are already in the envelope.
 
-
 <!-- Migrated source: specs/comms/spec.md; preserved verbatim. -->
 
----
-parent: project
----
+<!-- Migrated source metadata: parent: project -->
 
-# comms — agent event bus: publish/subscribe between sessions
+## comms — agent event bus: publish/subscribe between sessions
 
-## Scope
+### Scope
 
 `bro bus` is the transport under agent communication: a local broker
 process on a Unix socket, topics with subscriber-side filters, one-to-many
@@ -234,7 +232,7 @@ by waking a model. Nothing here may stall a session: the broker is
 optional infrastructure; publish, probe, and status fail open, while
 subscribe reports errors.
 
-## Owns
+### Owns
 
 ```text
 packages/core/src/bus.ts       broker, client, cursors, retention window

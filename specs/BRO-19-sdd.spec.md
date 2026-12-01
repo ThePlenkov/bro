@@ -15,9 +15,11 @@ aliases:
 beads: []
 ---
 
-# BRO-1 — Brotocol: bro's native spec engine
+# Spec-driven development facade
 
-## Problem
+## BRO-1 — Brotocol: bro's native spec engine
+
+### Problem
 
 bro's SDD capability is wedged inside `packages/cli`: the `SpecStore`
 contract lives in `@broject/core`, while the four spec connectors
@@ -40,9 +42,9 @@ product. Two names carry it:
 
 **Write Brose. Follow the Brotocol.**
 
-## Design
+### Design
 
-### Identity
+#### Identity
 
 - **Brotocol** — the contract: the product-spec format (schema, KEY-N
   and lifecycle invariants, parent/part/requirement-anchor semantics)
@@ -90,7 +92,7 @@ on brotocol — shipped templates reach it through registry dirs
 (`templateDirs`), so the engine stays generic while the contract
 supplies the template pack.
 
-### Methodology (the protocol)
+#### Methodology (the protocol)
 
 Two decomposition axes, kept apart on purpose:
 
@@ -158,7 +160,7 @@ and its pluggable ticket store has no beads backend. BMAD's
 `tickets.toml` never owns status in bro — beads do. A later bridge
 bead may translate BMAD output into beads; nothing else is adopted.
 
-### Format
+#### Format
 
 The Brotocol format **is** the y1jtm native schema, adopted by
 reference (not restated): KEY-N identity with max+1 allocation,
@@ -187,7 +189,7 @@ Layout refines y1jtm's to one marker:
 - Finding for y1jtm: its `<dir>/spec.md` index is ambiguous with
   parts; the `.spec.md` suffix is the unambiguous marker.
 
-### Templates
+#### Templates
 
 A `.spec.md` is a brose document declaring its template:
 
@@ -267,7 +269,7 @@ Open question, explicitly not normative: `requires:` — cross-spec
 requirement edges. Defer to a post-y1jtm schema extension rather than
 invent syntax here.
 
-### Packaging
+#### Packaging
 
 | package | role | deps |
 | ------- | ---- | ---- |
@@ -295,7 +297,7 @@ contract today requires a command (`name`+`summary`+`run`), so a
 connector-only export needs the contract to admit connectors-only
 plugins.
 
-### Extraction plan (incepted slice)
+#### Extraction plan (incepted slice)
 
 Implementation beads under `bro-bntld`; pure moves first:
 
@@ -325,7 +327,7 @@ Implementation beads under `bro-bntld`; pure moves first:
 Stack order: 1 → 2 → 3 → {4, 5} → 6; 7 waits on bro-y1jtm; 8 gates
 the external publishing path.
 
-### Relationship to bro-y1jtm
+#### Relationship to bro-y1jtm
 
 bro-y1jtm designs the model Brotocol adopts; this spec names and
 packages it — a complement, not a rival. y1jtm's implementation
@@ -333,7 +335,7 @@ children land in the extracted package. If y1jtm is superseded,
 Brotocol's format section falls back to today's bead-spec
 conventions; the decoupling stands either way.
 
-## Requirements
+### Requirements
 
 - **R1** — `bro spec` surface unchanged: verbs, `sdd` section, facade
   semantics and hook probes keep working through the move; a pure
@@ -355,7 +357,7 @@ conventions; the decoupling stands either way.
   coverage shows in `bro spec check`; engines derive spec → bead
   lookups from the task store (format-level; post-y1jtm).
 
-## Open questions
+### Open questions
 
 - Does `bro spec` stay in cli (every package today leaves commands
   there) or does `@broject/spec` own the plugin wholesale?
@@ -378,7 +380,7 @@ conventions; the decoupling stands either way.
 - Does `template:` belong in the required frontmatter (every spec
   declares its template) or is absence = `spec@latest`?
 
-## Verify
+### Verify
 
 - Emulation log: `specs/sdd/BRO-1-brotocol/emulation.md` — runs that
   become golden cases for the real engine (allocation, scaffold,
@@ -394,25 +396,24 @@ conventions; the decoupling stands either way.
   `plugins: ["@broject/openspec"]` resolves openspec;
   `bro spec check|tree|drift` output identical to pre-move.
 
-## Changelog
+### Changelog
 
 - 2026-11-12 — Migrated `template:` to `brotocol/spec@2` and adopted
   the mandatory Changelog section (AGT-1's spec-format ruling);
   content unchanged.
 
-
 <!-- bro:migrated-content -->
 
 <!-- Migrated source: specs/sdd/BRO-1-brotocol/BRO-2-policy-specs/emulation.md; preserved verbatim. -->
 
-# Emulation log: BRO-2 policy specs (agent docs + sdd skill)
+## Emulation log: BRO-2 policy specs (agent docs + sdd skill)
 
 Spec: `specs/sdd/BRO-1-brotocol/BRO-2-policy-specs/BRO-2-policy-specs.spec.md`.
 Stage: **mixed** — engine ops run real (`brose`, `brotocol`, current
 `bro spec`); policy-doc tree membership is emulated until
 `@broject/spec` lands. Parent: BRO-1.
 
-## Run 1: scaffold — `brose new` (real)
+### Run 1: scaffold — `brose new` (real)
 
 - Command: `brose new --template brotocol/spec@1 --templates-dir
   packages/brotocol/templates --out specs/sdd/BRO-1-brotocol/
@@ -436,14 +437,14 @@ Stage: **mixed** — engine ops run real (`brose`, `brotocol`, current
   still pins `name@version` last. Re-verified: `brose new` without
   `--set template=` creates a doc that validates clean.
 
-## Run 2: validate — `brose validate` (real)
+### Run 2: validate — `brose validate` (real)
 
 - `brose validate` on `BRO-1-brotocol.spec.md` and this spec against
   `brotocol/spec@1` → both exit 0, no diagnostics.
 - Golden case: a spec doc declaring `template: brotocol/spec@1`
   with all required fields + sections validates clean.
 
-## Run 3: tree — `bro spec tree` (real, repo CLI build)
+### Run 3: tree — `bro spec tree` (real, repo CLI build)
 
 - Invocation: `node packages/cli/dist/index.js spec tree` (the
   repo's own build — the globally installed `bro` 0.3.0 predates
@@ -469,7 +470,7 @@ Stage: **mixed** — engine ops run real (`brose`, `brotocol`, current
 - Golden case: post-`@broject/spec`, `bro spec tree` shows
   `BRO-2` nested under `BRO-1` via resolved frontmatter ids.
 
-## Run 4: coverage — `bro spec check` (real)
+### Run 4: coverage — `bro spec check` (real)
 
 - `bro spec check bro-bntld.2 bro-bntld.3` → both `link` — the beads'
   `spec:` declarations count even though the spec file is unmerged
@@ -477,7 +478,7 @@ Stage: **mixed** — engine ops run real (`brose`, `brotocol`, current
 - Golden case: bead → spec citation works the day the bead is
   written, before the spec lands.
 
-## Run 5: policy docs in `tree()` (emulated)
+### Run 5: policy docs in `tree()` (emulated)
 
 - Spec reference: BRO-2 Design — identity region after title,
   `area: policy`, `core:` non-empty.
@@ -495,7 +496,7 @@ Stage: **mixed** — engine ops run real (`brose`, `brotocol`, current
 - Golden case: `bro spec show BRO-4` renders REVIEW.md's identity +
   gate regions; `core:` entries resolve.
 
-## Run 6: explain+bind lint (emulated)
+### Run 6: explain+bind lint (emulated)
 
 - Spec reference: BRO-2 R1 — `core:` non-empty, resolves to real ids.
 - Actual: hand-check at implementation time — each block's `core:`
@@ -504,10 +505,9 @@ Stage: **mixed** — engine ops run real (`brose`, `brotocol`, current
   no core specs is incomplete.
 - Golden case: lint flags a policy block with empty/dangling `core:`.
 
-
 <!-- Migrated source: specs/sdd/BRO-1-brotocol/emulation.md; preserved verbatim. -->
 
-# Emulation log: Brotocol / Brose (y1jtm product-spec model)
+## Emulation log: Brotocol / Brose (y1jtm product-spec model)
 
 Spec: `specs/sdd/BRO-1-brotocol/BRO-1-brotocol.spec.md`; schema contract emulated
 from `specs/sdd/bro-y1jtm.md` (KEY-N, frontmatter, parts). Stage:
@@ -515,7 +515,7 @@ from `specs/sdd/bro-y1jtm.md` (KEY-N, frontmatter, parts). Stage:
 and the post-y1jtm `bro spec` behavior; today's real CLI stands in
 wherever it already implements the contract.
 
-## Run 1: allocation — `brose new` (emulated KEY-N allocation)
+### Run 1: allocation — `brose new` (emulated KEY-N allocation)
 
 - Spec reference: y1jtm "Allocate `max + 1` over allocated numbers on
   main"; `sdd.key` derives deterministically from the repo name.
@@ -533,7 +533,7 @@ wherever it already implements the contract.
 - Golden case: allocation on an empty KEY-N repo yields `KEY-1`;
   next allocation yields `KEY-2`.
 
-## Run 2: scaffold — dir spec nested under an area dir
+### Run 2: scaffold — dir spec nested under an area dir
 
 - Spec reference: y1jtm layout `<KEY-N>-<slug>.md` or
   `<KEY-N>-<slug>/spec.md` "under `sdd.dir`"; child spec carries
@@ -558,7 +558,7 @@ wherever it already implements the contract.
 - Golden case: `parent:` must reference a resolvable KEY-N; a
   pre-migration parent resolves by position until migrated.
 
-## Run 3: coverage — `bro spec check` (real tool, not emulated)
+### Run 3: coverage — `bro spec check` (real tool, not emulated)
 
 - Invocation: `bro spec check bro-bntld`
 - Spec reference: evidence precedence — declared `spec:` link
@@ -570,7 +570,7 @@ wherever it already implements the contract.
 - Friction: none. The `spec:` evidence path is the bridge between the
   bead graph and the spec tree while discovery still keys on bead ids.
 
-## Run 4: tree — `bro spec tree` (real tool, partially emulated)
+### Run 4: tree — `bro spec tree` (real tool, partially emulated)
 
 - Invocation: `bro spec tree`
 - Spec reference: the spec tree nests children under dir specs.
@@ -596,7 +596,7 @@ wherever it already implements the contract.
   index (preferred over `spec.md`/`README.md`), `*.spec.md` strips
   its suffix into the id, scaffold writes `<id>.spec.md`.
 
-## Run 5: lint — emulated schema check over spec.md
+### Run 5: lint — emulated schema check over spec.md
 
 - Spec reference: y1jtm required frontmatter `id, title, status,
   area, owns, beads, aliases`; unknown keys fail loud; refs validated.
@@ -624,7 +624,7 @@ wherever it already implements the contract.
   with only the `beads` deviation): `beads:` prohibited, `template:`
   added (doc → template pin; not in y1jtm's field list).
 
-## Run 6: validate — `brose validate` (emulated template check)
+### Run 6: validate — `brose validate` (emulated template check)
 
 - Spec reference: Templates — a `.spec.md` declares
   `template: brotocol/spec@1`; validate checks the declared version's
@@ -643,7 +643,7 @@ wherever it already implements the contract.
   template-drift report; `.md` non-spec file → skipped, never
   validated.
 
-## Real replay — `@broject/brose` + `@broject/brotocol` (2026-…, PR stacked)
+### Real replay — `@broject/brose` + `@broject/brotocol` (2026-…, PR stacked)
 
 The emulated commands now exist. Replays against real binaries:
 
@@ -673,7 +673,7 @@ The emulated commands now exist. Replays against real binaries:
   (`check`) remains the bro connector's bead-coverage role — plugin
   land, per the spec's layering.
 
-## Graduation notes
+### Graduation notes
 
 - Stage: manual → scripted. Run 3 and 4 already run against the real
   CLI — the bridge parts are real dogfooding, not emulation.
@@ -683,7 +683,7 @@ The emulated commands now exist. Replays against real binaries:
   subfile) should be indexed as a child spec by today's walker —
   post-y1jtm it's a *part*, not a spec.
 
-## Real replay — `@broject/spec` connector (2026-11-12, PR #1031)
+### Real replay — `@broject/spec` connector (2026-11-12, PR #1031)
 
 The plugin layer landed: `specConnector` (name `brose`) registers ahead
 of `native` and serves this repo's own `specs/` tree — a live hybrid
@@ -717,7 +717,7 @@ of KEY-N protocol docs and ~340 legacy bead specs.
   can leave `cli/dist` stale (`--skip-nx-cache` on `@broject/bro:build`
   is the local workaround; CI builds fresh).
 
-## Real replay — agent hooks through opencode (2026-11-12, PR #1031)
+### Real replay — agent hooks through opencode (2026-11-12, PR #1031)
 
 `opencode run --model opencode-go/beam-free` against the worktree plugin
 (`.opencode/plugins/bro` → checkout-local `packages/cli/dist`):
@@ -757,7 +757,7 @@ of KEY-N protocol docs and ~340 legacy bead specs.
   `scope()` no longer borrows a same-id legacy file's scope; dir-doc
   containment uses the platform separator.
 
-## Run 7: stop gate — `bro hooks stop` with armed claim (real)
+### Run 7: stop gate — `bro hooks stop` with armed claim (real)
 
 - Setup: transient bead `bro-3k283` (in_progress, no spec — `spec
   check` → MISSING), `BRO_BEAD_ID` env pin, `.task` marker
@@ -781,7 +781,7 @@ of KEY-N protocol docs and ~340 legacy bead specs.
   nudges still carry the signal; the gate-mode stop block needs
   same-aspect concatenation or its own aspect.
 
-## Run 8: prompt submit — dedup nudge (real)
+### Run 8: prompt submit — dedup nudge (real)
 
 - Setup: transient claimed bead with no `spec:` link, `sdd.mode=gate`,
   `modes.default=code`, fresh session (no prior nudge stamp).
@@ -798,12 +798,11 @@ of KEY-N protocol docs and ~340 legacy bead specs.
   carries claims + SDD reasons concatenated after the same-aspect
   arbitration fix, bro-3bgbs / PR #1035).
 
-
 <!-- Migrated source: specs/sdd/bro-19g.md; preserved verbatim. -->
 
-# bro-19g — SDD enforcement: spec-first policy via connector hooks
+## bro-19g — SDD enforcement: spec-first policy via connector hooks
 
-## Problem
+### Problem — bro-19g — SDD enforcement: spec-first policy via connector hooks
 
 Agents (and humans) jump from a claimed bead straight to code. The
 reasoning that should survive — what and why before how — ends up in a
@@ -814,7 +813,7 @@ development": every claimed bead has a written spec before code) is
 exactly the kind of policy that channel exists to carry — but nothing
 emits it today, so the rule lives or dies by whoever wrote the prompt.
 
-## Design
+### Design — bro-19g — SDD enforcement: spec-first policy via connector hooks
 
 Spec = an artifact that survives code review, not a bead field:
 
@@ -850,7 +849,7 @@ Policy surface — a new `sdd` capability, plugin-shaped:
 - `bro spec new <id>` — scaffold `specs/<id>.md` from the bead title.
   Refuses to overwrite.
 
-## Plan
+### Plan
 
 - [ ] `sddSection` in core `config.ts` (`{mode, dir}`, default off/specs)
 - [ ] export `sessionTaskClaims` from connectors.ts
@@ -860,35 +859,33 @@ Policy surface — a new `sdd` capability, plugin-shaped:
       this file is its own first spec
 - [ ] tests: detection states, probe gating, check exit codes
 
-
 <!-- Migrated source: specs/sdd/bro-3kyf.md; preserved verbatim. -->
 
-# bro-3kyf — spec tree dogfood
+## bro-3kyf — spec tree dogfood
 
-## Problem
+### Problem — bro-3kyf — spec tree dogfood
 
 The `parent:` tree mechanics shipped in bro-gkbe but bro itself had no
 spec-of-specs: 18 flat bead specs, no root, no capability layer.
 
-## Design
+### Design — bro-3kyf — spec tree dogfood
 
 `specs/project.md` is the root (capability map + filetree); seven
 capability dir specs (`<cap>/spec.md`) own package paths; leaf bead
 specs nest inside their capability dir — position is the edge. Capability ids are plain names —
 the spec dir is not bead-id-only.
 
-## Plan
+### Plan — bro-3kyf — spec tree dogfood
 
 - [x] root + 7 capability specs with real ownership filetrees
 - [x] leaf specs nested in capability dirs — position is the parent edge
 - [x] `bro spec tree` renders the hierarchy (verified live)
 
-
 <!-- Migrated source: specs/sdd/bro-64gr.md; preserved verbatim. -->
 
-# bro-64gr — dir specs: the spec tree IS the filetree
+## bro-64gr — dir specs: the spec tree IS the filetree
 
-## Problem
+### Problem — bro-64gr — dir specs: the spec tree IS the filetree
 
 Spec trees were parent-pointer only: flat `specs/<id>.md` files with
 `parent:` frontmatter. The tree existed in metadata, not on disk — a
@@ -896,7 +893,7 @@ spec could not be a folder of files (design.md, api.md, fixtures), and
 the hierarchy was invisible to `ls`, grep, and reviewers browsing the
 repo.
 
-## Design
+### Design — bro-64gr — dir specs: the spec tree IS the filetree
 
 Native spec resolution is positional:
 
@@ -918,7 +915,7 @@ Dogfood: bro's own specs/ reorganized — capability specs became
 `<cap>/spec.md`, leaf bead specs moved into their capability folder,
 `parent:` frontmatter dropped where position carries it.
 
-## Plan
+### Plan — bro-64gr — dir specs: the spec tree IS the filetree
 
 - [x] reorganize specs/ → `specs/<cap>/spec.md` + `specs/<cap>/<id>.md`
 - [x] this spec lives positionally at `specs/sdd/bro-64gr.md`
@@ -927,12 +924,11 @@ Dogfood: bro's own specs/ reorganized — capability specs became
 - [x] tests: dir spec detection, nested parents, frontmatter override
 - [x] sdd SKILL.md documents the dir convention
 
-
 <!-- Migrated source: specs/sdd/bro-gkbe.md; preserved verbatim. -->
 
-# bro-gkbe — bro spec facade: spec tree + SDD tool connectors + init
+## bro-gkbe — bro spec facade: spec tree + SDD tool connectors + init
 
-## Problem
+### Problem — bro-gkbe — bro spec facade: spec tree + SDD tool connectors + init
 
 `bro spec` today is a flat per-bead check (`specs/<id>.md` or a `spec:`
 link) gated by `sdd.mode`. Two gaps:
@@ -945,17 +941,17 @@ link) gated by `sdd.mode`. Two gaps:
    no enforcement in its own conventions — yet SDD should follow the
    project's setup, not impose ours.
 
-## Design
+### Design — bro-gkbe — bro spec facade: spec tree + SDD tool connectors + init
 
 **Facade.** New `specs` facade on `FacadeMap`; the serving connector is
 picked by detection (`connectors.spec` in bro.config.json overrides):
 
 | Connector | Detection | spec shape |
 | --------- | --------- | ---------- |
-| `native`  | `sdd.dir` exists or nothing else | `<dir>/<bead-id>.md`, `parent:` frontmatter |
+| `native` | `sdd.dir` exists or nothing else | `<dir>/<bead-id>.md`, `parent:` frontmatter |
 | `speckit` | `.specify/` present | `specs/<NNN>-<slug>/spec.md` per feature; bead maps via `spec:` link only |
-| `openspec`| `openspec/` present | `openspec/changes/<id>/proposal.md` during work, `openspec/specs/` for shipped capability |
-| `agent`   | explicit `connectors.spec: agent` or fallback | no files — connector's probes carry policy text only |
+| `openspec` | `openspec/` present | `openspec/changes/<id>/proposal.md` during work, `openspec/specs/` for shipped capability |
+| `agent` | explicit `connectors.spec: agent` or fallback | no files — connector's probes carry policy text only |
 
 Every connector answers: `hasSpec(id)`, `scaffold(id, {parent})` (or a
 remediation line when the tool owns file creation), `policyLine()`,
@@ -974,7 +970,7 @@ matching `connectors.spec` + `sdd.mode: remind`; on a bare repo it
 scaffolds `specs/` + a root spec-of-specs and sets `mode: remind` —
 SDD without any prior configuration.
 
-## Plan
+### Plan — bro-gkbe — bro spec facade: spec tree + SDD tool connectors + init
 
 - [ ] `specs` facade + connectors (native, speckit, openspec, agent) with dir detection
 - [ ] `bro spec tree` + `spec new --parent` (native)
@@ -983,12 +979,11 @@ SDD without any prior configuration.
 - [ ] tests: detection, tree render, init scaffold, gate delegation
 - [ ] e2e: `devin -p` sessions — repo with plugin+sdd:gate vs bare — evidence report
 
-
 <!-- Migrated source: specs/sdd/bro-xkrbk.md; preserved verbatim. -->
 
-# bro-xkrbk — spec check evidence precedence is declared-over-discovered
+## bro-xkrbk — spec check evidence precedence is declared-over-discovered
 
-## Problem
+### Problem — bro-xkrbk — spec check evidence precedence is declared-over-discovered
 
 A bead carrying both an on-disk spec (`<sdd.dir>/<id>.md`) and a `spec:`
 link in its description reports verdict `link` from `bro spec check` —
@@ -996,7 +991,7 @@ which evidence wins, and whether uncommitted files count, was
 undocumented (dogfood df-core-workflow-mv6ldgld-2c9d: the runner wrote
 both and could not tell which satisfied the gate).
 
-## Design
+### Design — bro-xkrbk — spec check evidence precedence is declared-over-discovered
 
 `specState` order is the contract:
 
@@ -1015,22 +1010,19 @@ already evidence. `drift` is freshness, not coverage: it dates only
 commits on the ref, so the same uncommitted spec is `unverifiable`
 there.
 
-## Plan
+### Plan — bro-xkrbk — spec check evidence precedence is declared-over-discovered
 
 - [x] document the order in spec.ts (docstring, specState, usage)
 - [x] document it in skills/sdd and site docs
 - [x] pin it in spec.test.ts
 
-
 <!-- Migrated source: specs/sdd/bro-y1jtm.md; preserved verbatim. -->
 
----
-parent: sdd
----
+<!-- Migrated source metadata: parent: sdd -->
 
-# bro-y1jtm — bro spec: product specs facade — KEY-N ids, lifecycle, conformance gate
+## bro-y1jtm — bro spec: product specs facade — KEY-N ids, lifecycle, conformance gate
 
-## Problem
+### Problem — bro-y1jtm — bro spec: product specs facade — KEY-N ids, lifecycle, conformance gate
 
 A spec is the textual representation of the product, not a ticket or a
 completed change record. Code must conform to it; divergence in either
@@ -1055,9 +1047,9 @@ The native index currently treats Markdown children as specs and identifies
 them by bead/file names. Those mechanics must evolve without moving tool
 knowledge into core or forcing other tools to adopt the native format.
 
-## Design
+### Design — bro-y1jtm — bro spec: product specs facade — KEY-N ids, lifecycle, conformance gate
 
-### Product model and identity
+#### Product model and identity
 
 - Specs persist through bead closure. Stored status is only product
   lifecycle: `draft | active | deprecated | removed`. Never archive a spec
@@ -1102,7 +1094,7 @@ knowledge into core or forcing other tools to adopt the native format.
   after consolidation, including when several old records map to one
   product spec. Cross-spec alias collisions fail validation.
 
-### Facade contract — bro-y1jtm.1
+#### Facade contract — bro-y1jtm.1
 
 `SpecStore` owns tool-neutral contracts only: `resolve(id|alias)` (including
 part references), lifecycle-aware `list`, `owns`, `lint`, conformance
@@ -1121,7 +1113,7 @@ views, not a requirement to rewrite an external tool's storage. Capability
 gaps are reported in audits so a missing ownership/conformance provider
 cannot silently make a strict CI gate green.
 
-### Native schema and template — bro-y1jtm.2
+#### Native schema and template — bro-y1jtm.2
 
 Use zod v4 as the native schema's single source; export JSON Schema through
 `z.toJSONSchema` and render the scaffold/template from that schema and
@@ -1137,7 +1129,7 @@ decision records) are configurable; project schema extensions can add
 validated fields. Unknown unconfigured keys and invalid types fail loud.
 Exported schema, generated template, lint and project extensions must agree.
 
-### Lint and CI — bro-y1jtm.3
+#### Lint and CI — bro-y1jtm.3
 
 `bro spec lint` checks frontmatter, configured sections/roles, parent and
 supersession validity, live `KEY-N`/part references, aliases and unique
@@ -1165,7 +1157,7 @@ context; report findings distinctly from unsupported capabilities or
 missing inputs, and fail a strict audit when required checks are unknown.
 Wire this into bro CI during implementation, not in this design-only change.
 
-### Conformance — bro-y1jtm.4
+#### Conformance — bro-y1jtm.4
 
 Replace commit-recency drift with computed, evidence-backed conformance:
 `conformant | spec-ahead | code-ahead`. A spec-ahead product is permissible
@@ -1183,7 +1175,7 @@ explicit unknown assessment, not a fourth product lifecycle value or
 Compatibility for `drift`/`check` reports the transition and maps to the
 new assessments where supported; it must not retain STALE as the verdict.
 
-### Status, list and show — bro-y1jtm.5
+#### Status, list and show — bro-y1jtm.5
 
 `bro spec status [KEY-N]`, `bro spec list`, and `bro spec show <KEY-N>`
 resolve IDs, aliases and parts through the facade. Status/list display
@@ -1197,7 +1189,7 @@ their deleted files or references are live; where history is incomplete
 (shallow checkout) status/list report the discovery as unavailable rather
 than silently omitting removed identities.
 
-### Migration — bro-y1jtm.6
+#### Migration — bro-y1jtm.6
 
 `bro spec migrate` consolidates existing material into product specs,
 including bro's bead-specs, sverka's `NN-slug/spec.md`, speckit, openspec
@@ -1219,7 +1211,7 @@ originals before successful target validation. Re-running a completed
 migration is a no-op. Native output is available but external tools may
 retain their own format when their connector supports the model.
 
-### Review initialization — bro-y1jtm.7
+#### Review initialization — bro-y1jtm.7
 
 `bro spec init` retains connector detection/config bootstrap and
 installs/updates one managed `<!-- BEGIN bro:sdd -->` /
@@ -1236,7 +1228,7 @@ contradictory specs major. Owns-based checks activate when metadata exists;
 until then use legacy Owns/scope sections for review, reporting incomplete
 coverage rather than pretending the new linter is already implemented.
 
-### Adoption — bro-y1jtm.8 and bro-y1jtm.9
+#### Adoption — bro-y1jtm.8 and bro-y1jtm.9
 
 `.8` consolidates bro specs by product area, updates README/skill policy,
 preserves legacy citations and enables ownership/conformance gates. This
@@ -1251,7 +1243,7 @@ Dependency order: `.1 → .2 → .3 → .4 → .5 → .6`; `.7` needs `.1/.3`;
 beads, not nine new product specs. This change ships only design/review
 policy and the bead graph; no code, CI config, migration or foreign request.
 
-## Verify
+### Verify — bro-y1jtm — bro spec: product specs facade — KEY-N ids, lifecycle, conformance gate
 
 - Contract tests cover all existing connectors and capability-limited
   connectors: unsupported is graceful but cannot produce false conformance.
@@ -1281,23 +1273,20 @@ policy and the bead graph; no code, CI config, migration or foreign request.
 - This docs-only design is checked with `node scripts/check-docs.ts`,
   `git diff --check` and the repository pre-commit hook before commit.
 
-
 <!-- Migrated source: specs/sdd/spec.md; preserved verbatim. -->
 
----
-parent: project
----
+<!-- Migrated source metadata: parent: project -->
 
-# sdd — spec-driven development policy + specs facade
+## sdd — spec-driven development policy + specs facade
 
-## Scope
+### Scope
 
 `sdd.mode` (off|remind|gate) policy, the `specs` facade over the
 project's own SDD tool (native specs/, speckit, openspec, agent),
 `bro spec check|new|tree|init`, and the sddConnector hook probes that
 nudge and gate on own-claims.
 
-## Owns
+### Owns
 
 ```text
 packages/core/src/specs.ts            SpecStore facade contract

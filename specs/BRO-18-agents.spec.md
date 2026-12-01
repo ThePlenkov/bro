@@ -9,9 +9,11 @@ aliases: []
 beads: []
 ---
 
-# AGT-1 — One bro, any agent X: the host-neutral agent-plugin contract
+# Agent integrations
 
-## Problem
+## AGT-1 — One bro, any agent X: the host-neutral agent-plugin contract
+
+### Problem
 
 bro reaches agent hosts through nine different plugin shapes — hook
 manifests (Claude/Codex/Devin/Cursor), generated manifests (Cursor),
@@ -26,9 +28,9 @@ with the host's native commands. The contract exists de facto —
 `HOOK_MATRIX` + `host-matrix.test.ts` + `integrations.md` — but as a
 test fixture, not a declared spec.
 
-## Design
+### Design
 
-### The four planes (unchanged framing, now with the surface inventory)
+#### The four planes (unchanged framing, now with the surface inventory)
 
 **1. Lifecycle plane — `bro hooks <event>`.** Eight events, one
 protocol (stdin payload → JSON control out). Per-hook logic, stated
@@ -121,7 +123,7 @@ stop-refusal spelling, tool/command registration. Host halves may
 differ (opencode's bus vs pi/omp's extension API vs kilo's transform);
 the mechanics may not.
 
-### Native correlation — extend, never shadow
+#### Native correlation — extend, never shadow
 
 The plugin's first law: **bro supplies what the host lacks; the
 host's own commands/modes keep their semantics.** The correlation
@@ -143,7 +145,7 @@ A host-native feature that overlaps a bro concept gets a **bridge**
 the approach first" buttons is the failure mode `bro-omp-plugin.md`
 already named.
 
-### What a host X must supply (contract checklist)
+#### What a host X must supply (contract checklist)
 
 1. **Cells** — `HOOK_MATRIX` entry: native events → bro events,
    honest `—` gaps (declared gap = contract; silent absence = bug).
@@ -154,7 +156,7 @@ already named.
 4. **Surface assets** — at minimum skills delivery; commands/tools/
    UX only where the host has the slots (declared per child spec).
 
-### Boundaries (canonized)
+#### Boundaries (canonized)
 
 - Advisory ≠ enforcement — only host `block`/`rewrite`/`approve`
   slots enforce; reprompt/notify/context are UX.
@@ -164,7 +166,7 @@ already named.
   single blocking surface, one-shot per armed aspect.
 - Sync vs async declared per host in the matrix.
 
-## Requirements
+### Requirements
 
 - **R1** — The four planes, eight events + per-hook logic, four
   asset classes, five boundaries are the declared contract;
@@ -188,7 +190,7 @@ already named.
   criterion, verified against journals (aimock request log,
   FakeBro/ScriptedCli invocation log) — never on host output alone.
 
-## Verify
+### Verify
 
 - `bro spec tree` shows AGT-1 root of the family.
 - `host-matrix.test.ts` + `hooks.e2e.test.ts` green.
@@ -201,7 +203,7 @@ already named.
 - Per-child Verify names live evidence (commands/tools/UX exercised).
 - New-host dry run against the checklist before contract is stable.
 
-## Test scenarios
+### Test scenarios
 
 Canonical catalog — `packages/agent-e2e` implements these against
 real host binaries. Mock planes: **LLM** = aimock HTTP server
@@ -229,7 +231,7 @@ where its native surface can express the trigger.
 Hosts declare applicability in their child spec's Verify; the
 e2e suite tags each test with its S-ID so coverage is auditable.
 
-## Changelog
+### Changelog
 
 - 2026-11-12 — v1 draft: four planes, event vocabulary, boundaries.
 - 2026-11-12 — v2 rewrite after review: added the surface inventory —
@@ -257,18 +259,15 @@ e2e suite tags each test with its S-ID so coverage is auditable.
   signature-scoped, 15min TTL, observe-passive; every hook host
   inherits it through the shared `bro hooks` path (bro-803dm).
 
-
 <!-- bro:migrated-content -->
 
 <!-- Migrated source: specs/agent-plugin/claude.md; preserved verbatim. -->
 
----
-parent: agent-plugin
----
+<!-- Migrated source metadata: parent: agent-plugin -->
 
-# agent-plugin/claude — the Claude Code adapter
+## agent-plugin/claude — the Claude Code adapter
 
-## Problem
+### Problem — agent-plugin/claude — the Claude Code adapter
 
 Claude Code loads plugins from marketplaces; a marketplace may be
 registered as a GitHub source or as a directory source pointing at a
@@ -278,7 +277,7 @@ the installed CLI (a 0.2.5 plugin cache beside a 0.3.0 CLI was a live
 instance on a real machine). The adapter must be correct in both worlds
 and the drift must be visible, not silent.
 
-## Design
+### Design — agent-plugin/claude — the Claude Code adapter
 
 - **Install**: `/plugin marketplace add ThePlenkov/bro` →
   `/plugin install bro@bro`.
@@ -303,7 +302,7 @@ and the drift must be visible, not silent.
 - Skills arrive through the plugin's own `skills/` tree — no separate
   skills-sync plane for Claude.
 
-## Verify
+### Verify — agent-plugin/claude — the Claude Code adapter
 
 - Fresh install: `/plugin install bro@bro` yields skills + hooks;
   `bro clients list` shows the claude row installed.
@@ -312,16 +311,13 @@ and the drift must be visible, not silent.
 - Version drift between the plugin cache and `bro --version` is
   advisory: reportable, never a gate — hooks fail open either way.
 
-
 <!-- Migrated source: specs/agent-plugin/codex.md; preserved verbatim. -->
 
----
-parent: agent-plugin
----
+<!-- Migrated source metadata: parent: agent-plugin -->
 
-# agent-plugin/codex — the Codex adapter
+## agent-plugin/codex — the Codex adapter
 
-## Problem
+### Problem — agent-plugin/codex — the Codex adapter
 
 Codex discovers plugins through configured marketplaces
 (`codex plugin marketplace add`) and injects agent instructions
@@ -329,7 +325,7 @@ separately from hooks. Without a normative surface, Codex-only session
 instructions and hook coverage drift from the shared core — instructions
 duplicating skills text, or hook events silently missing.
 
-## Design
+### Design — agent-plugin/codex — the Codex adapter
 
 - **Install**: `codex plugin marketplace add ThePlenkov/bro` →
   `codex plugin add bro@bro`. Cache root:
@@ -345,7 +341,7 @@ duplicating skills text, or hook events silently missing.
   `Stop`. `PermissionRequest`'s stdout is the answer — a denied tool call
   must never be a silent fail-open there (master spec, lifecycle table).
 
-## Verify
+### Verify — agent-plugin/codex — the Codex adapter
 
 - `codex plugin list` shows `bro@bro` installed and enabled at the
   expected cache root.
@@ -354,16 +350,13 @@ duplicating skills text, or hook events silently missing.
 - `INSTRUCTIONS.md` contains no skills-derived policy text — a review
   check, not a lint.
 
-
 <!-- Migrated source: specs/agent-plugin/opencode.md; preserved verbatim. -->
 
----
-parent: agent-plugin
----
+<!-- Migrated source metadata: parent: agent-plugin -->
 
-# agent-plugin/opencode — the opencode adapter
+## agent-plugin/opencode — the opencode adapter
 
-## Problem
+### Problem — agent-plugin/opencode — the opencode adapter
 
 opencode loads plugins as directories over its native V2 plugin bus and
 raises a TUI half only for a package that also has a server. The bro
@@ -372,7 +365,7 @@ extension — but it must still deliver the same lifecycle contract as the
 hook-shaped clients, plus the push channel that turns bro from something
 an agent polls into something that arrives.
 
-## Design
+### Design — agent-plugin/opencode — the opencode adapter
 
 - **Install**: `"plugin": ["@broject/bro"]` in `opencode.json`, or
   `bro clients install opencode` → `~/.config/opencode/plugins/bro`
@@ -400,7 +393,7 @@ an agent polls into something that arrives.
   a divergence between the copy and the core is drift to repair, not a
   fork to maintain.
 
-## Verify
+### Verify — agent-plugin/opencode — the opencode adapter
 
 - `bro clients list` shows the opencode global and local rows installed.
 - RPC board state pushes (`changed` / `attention`) reach an open TUI
@@ -408,16 +401,13 @@ an agent polls into something that arrives.
 - Skills register exactly once across both paths (plugin-adjacent and
   the run root's `.agents/skills/`).
 
-
 <!-- Migrated source: specs/agent-plugin/spec.md; preserved verbatim. -->
 
----
-parent: project
----
+<!-- Migrated source metadata: parent: project -->
 
-# agent-plugin — the client-adapter contract
+## agent-plugin — the client-adapter contract
 
-## Problem
+### Problem — agent-plugin — the client-adapter contract
 
 bro ships one plugin per client — `integrations/<client>` for claude,
 codex, cursor, devin, kilo, omp, opencode, pi. Each grew ad hoc: whatever
@@ -435,9 +425,9 @@ not always the binary the user is developing: global installs track a
 stable line while the dev checkout moves daily. The contract must hold in
 both worlds.
 
-## Design
+### Design — agent-plugin — the client-adapter contract
 
-### One portable package
+#### One portable package
 
 The product is an [Agent Plugin](https://agent-plugins.org/) whose skills
 are [Agent Skills](https://agentskills.io/): root `plugin.json` plus
@@ -448,14 +438,14 @@ extension shim. They do not get a `skills/` tree, a symlink to one, or a
 second portable manifest. A client that cannot see `skills/` until the
 plugin root is the repo root is installed from the repo root.
 
-### Shared core, client vocabulary
+#### Shared core, client vocabulary
 
 The emitted adapters are generated from `packages/agent-plugins/adapter-core/` —
 the core holds bro's mechanics, each client holds only its host's
 vocabulary (spec bro-omp-plugin). New clients fold into this direction;
 a per-client copy of shared mechanics is a defect, not a shortcut.
 
-### The hook chain — resolution and fail-open
+#### The hook chain — resolution and fail-open
 
 `hooks/run.sh` resolves the bro binary: the checkout's built CLI (local
 dist) → `bro` on PATH. No network fallback on the hook path. Always
@@ -474,7 +464,7 @@ the session.
   every answer is no. Doubt always defers to Node: a wasted spawn beats a
   skipped gate, never the other way round.
 
-### Lifecycle events — the required map
+#### Lifecycle events — the required map
 
 Every adapter maps these events to the host's equivalents or records a
 documented gap in its child spec:
@@ -488,7 +478,7 @@ documented gap in its child spec:
 | stop | the review/work/task/drill gates — gates, not loops: block once, a repeated stop passes |
 | permission | stdout is the answer — a denied tool call must never be a silent fail-open; this row holds even under `BRO_HOOKS=0` (the exception the hook-chain section carves) |
 
-### Stop-gate connector model
+#### Stop-gate connector model
 
 Each contribution is a connector's `stopGate` probe — the hook owns the
 arming policy (`bro review act`/`gh pr`/`git push` arm act;
@@ -498,7 +488,7 @@ common git dir). Connectors only report state; ambient repo state is
 passive context for everyone else. Only the session's own armed aspects
 block, and only once.
 
-### Install surface — the global question
+#### Install surface — the global question
 
 Two decoupled planes:
 
@@ -515,7 +505,7 @@ Two decoupled planes:
 - **Zero install**: `npx -y @broject/bro@0` — major-pinned; the hook
   chain never auto-upgrades the major.
 
-### Client capability matrix
+#### Client capability matrix
 
 | Client | Plugin surface | Install | Child spec |
 | --- | --- | --- | --- |
@@ -530,7 +520,7 @@ Matrix rows without child specs are tracked here until a client carries
 capabilities or gaps worth design mass — a child spec exists when the
 client's story no longer fits a table row.
 
-### Child specs
+#### Child specs
 
 - [claude](claude.md) — Claude Code: hook event map, marketplace sources
   (directory vs GitHub), version drift between plugin cache and CLI
@@ -539,7 +529,7 @@ client's story no longer fits a table row.
 - [opencode](opencode.md) — opencode: V2 plugin bus, bro tool namespace,
   RPC push channel, skills via the agents-skills plane
 
-## Verify
+### Verify — agent-plugin — the client-adapter contract
 
 - An adapter ships the same skills and lifecycle hooks as every other;
   `bro clients list` reports install state per client and `bro doctor`'s

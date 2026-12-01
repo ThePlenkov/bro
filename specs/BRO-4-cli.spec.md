@@ -9,12 +9,13 @@ beads: []
 aliases: []
 ---
 
-## Problem
+# CLI command surface
 
-## Design
+### Problem
 
-## Verify
+### Design
 
+### Verify
 
 <!-- bro:migrated-content -->
 
@@ -22,11 +23,11 @@ aliases: []
 
 ---
 
-## parent: project
+### parent: project
 
-# cli — command-surface structure: groups, aliases, naming contract
+## cli — command-surface structure: groups, aliases, naming contract
 
-## Problem
+### Problem — cli — command-surface structure: groups, aliases, naming contract
 
 36 top-level commands (39 plugin entries incl. aliases) grew past what a
 flat namespace can communicate — `bro --help` is a wall, and the name
@@ -40,7 +41,7 @@ The fix is structural, not a rename wave: the CLI gains **groups** —
 a second level between `bro` and the plugin — so the surface reads as
 ~14 entries instead of ~36.
 
-## Command plane — target taxonomy
+### Command plane — target taxonomy
 
 `bro <group> <member> [args…]` where group is a capability namespace
 and member is the plugin that already exists today:
@@ -65,7 +66,7 @@ Groups mirror the capability specs — the spec tree IS the grouping;
 a command belongs to exactly one group, claimed by that capability's
 `Owns:` list.
 
-## Naming contract
+### Naming contract
 
 - **Group and member names are nouns**, one short lowercase word;
   verbs live below members as subcommands (`bro review debt collect`).
@@ -81,7 +82,7 @@ a command belongs to exactly one group, claimed by that capability's
   Known drift to retire: `retrospect`/`wtf`/`retro` triple-name,
   `work` owning `configKey: 'stack'`, `skills/sdd` vs command `spec`.
 
-## Dispatch model
+### Dispatch model
 
 `index.ts` resolves in order:
 
@@ -96,7 +97,7 @@ a command belongs to exactly one group, claimed by that capability's
 **permanent aliases** — every existing script, hook, and skill keeps
 working; docs and skills migrate to group form at their own pace.
 
-## Migration (phases, each independently shippable)
+### Migration (phases, each independently shippable)
 
 1. `BroPlugin.group` + registry grouping + group dispatch + grouped
    `--help` (~50 lines of dispatch, metadata elsewhere).
@@ -109,7 +110,7 @@ working; docs and skills migrate to group form at their own pace.
    A group host's flat spelling is its best spelling — `flatDeprecated`
    is ignored there.
 
-## Owns
+### Owns
 
 ```text
 packages/cli/src/plugins.ts        registry: name/summary/skill/configKey/group
@@ -118,7 +119,7 @@ packages/cli/src/index.ts          dispatch order + --help grouping
 packages/cli/src/commands/*.ts     member implementations
 ```
 
-## Invariants
+### Invariants
 
 - Every visible plugin belongs to exactly one group — `bro spec check`
   or a check script fails on an ungrouped member.
