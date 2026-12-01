@@ -5,4 +5,6 @@ export default defineConfig({
   format: ['esm'],
   dts: true,
   fixedExtension: false,
+  // the acp-* family is bundled-only (private) — inline it like providers does
+  noExternal: [/^@broject\/acp-/],
 });

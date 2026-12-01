@@ -102,6 +102,9 @@ export async function turnWithMigration(args: {
   let lane = args.lane;
   let attemptText = text;
   let migratedTo: string | undefined;
+  // chain lanes are finite, so migration attempts are too — a flapping
+  // fleet re-walling every lane must not spin the loop until the deadline
+  let migrationsLeft = Math.max(1, Object.values(args.policy?.chains ?? {}).flat().length);
   for (;;) {
     try {
       const result = await lane.prompt(attemptText, deadline, { onUpdate });
@@ -148,9 +151,14 @@ export async function turnWithMigration(args: {
       if (verdict.action === 'fail') throw err;
       if (verdict.action === 'wait') {
         await sleep(Math.min(verdict.waitMs, Math.max(0, deadline - Date.now())));
+        // the wait may have consumed the whole budget — a retry past the
+        // deadline is a failure, not another prompt
+        if (Date.now() >= deadline) throw err;
         continue; // same lane, same prompt — the wall should have lifted
       }
       // migrate — the act itself
+      if (migrationsLeft <= 0) throw err;
+      migrationsLeft -= 1;
       const seed = await seams.renderSeed(journal.path);
       let next: Lane;
       try {

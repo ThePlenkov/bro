@@ -21,8 +21,7 @@
     "@broject/judge": "^0.3.4",
     "@broject/providers": "^0.3.4",
     "@broject/router-routes": "^0.3.4",
-    "@broject/router-store": "^0.3.4",
-    "@broject/acp-handoff": "^0.1.0"
+    "@broject/router-store": "^0.3.4"
   },
   "files": [
     "dist"
@@ -52,5 +51,8 @@
   "bro": {
     "kind": "capability",
     "status": "beta"
+  },
+  "devDependencies": {
+    "@broject/acp-handoff": "^0.1.0"
   }
 }
