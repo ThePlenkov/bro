@@ -12,6 +12,8 @@ export {
 export type { ResolvedSpec } from './legacy.ts';
 export { nativeStatuses, resolveNativeStatus } from './status.ts';
 export type { NativeStatusBead, NativeStatusOptions } from './status.ts';
+export { assessConformance, conformanceEvidenceSchema } from './conformance.ts';
+export type { ConformanceEvidence, ConformanceFinding, ConformanceResult } from './conformance.ts';
 export {
   KEY_ID,
   LEGACY_ID,

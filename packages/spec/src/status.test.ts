@@ -31,3 +31,13 @@ test('missing bead backend is unknown, not ready', () => {
   assert.equal(row.readiness.state, 'unknown');
   assert.equal(row.capabilities.beads.available, false);
 });
+
+test('status uses supplied evidence instead of commit recency', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bro-status-'));
+  writeFileSync(join(root, 'BRO-2-product.md'), doc('BRO-2'));
+  const row = nativeStatuses(root, {
+    conformance: { specAhead: false, codeAhead: true },
+  })[0]!;
+  assert.equal(row.conformance.assessment, 'code-ahead');
+  assert.match(row.conformance.evidence.join(' '), /always a defect/);
+});
