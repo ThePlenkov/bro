@@ -3,12 +3,14 @@ import { join, relative, resolve } from 'node:path';
 import type { SpecAssessment, SpecLifecycle, SpecResolution, SpecStatus } from '@broject/core';
 import { ioExists, ioRead, ioReadDir } from './io.ts';
 import { type NativeSpecConfig, parseNativeSpec } from './native-schema.ts';
+import { assessConformance, type ConformanceEvidence } from './conformance.ts';
 
 export type NativeStatusBead = { id: string; status?: string; title?: string };
 export type NativeStatusOptions = {
   config?: NativeSpecConfig;
   beads?: readonly NativeStatusBead[];
   beadBackend?: string;
+  conformance?: ConformanceEvidence;
 };
 
 type NativeRecord = {
@@ -283,8 +285,7 @@ function makeStatus(
     title: record.spec.title,
     lifecycle: record.spec.status as SpecLifecycle,
     conformance: {
-      assessment: 'unknown' as SpecAssessment,
-      evidence: [STATUS_TEXT.conformanceUnavailable],
+      ...conformanceOf(options.conformance),
     },
     readiness,
     reachability: cited.length
@@ -299,6 +300,16 @@ function makeStatus(
       reachability: { available: true },
     },
   };
+}
+
+function conformanceOf(input: ConformanceEvidence | undefined): SpecStatus['conformance'] {
+  if (input === undefined) {
+    return {
+      assessment: 'unknown' as SpecAssessment,
+      evidence: [STATUS_TEXT.conformanceUnavailable],
+    };
+  }
+  return assessConformance(input);
 }
 
 function readinessOf(
