@@ -240,6 +240,57 @@ function readStateFile(path: string): string | undefined {
   }
 }
 
+function isFileIdentity(raw: unknown): raw is FileIdentity {
+  if (raw === null || typeof raw !== 'object') {
+    return false;
+  }
+  const file = raw as Partial<FileIdentity>;
+  return (
+    typeof file.ino === 'number' &&
+    Number.isFinite(file.ino) &&
+    typeof file.size === 'number' &&
+    Number.isFinite(file.size) &&
+    typeof file.mtimeMs === 'number' &&
+    Number.isFinite(file.mtimeMs)
+  );
+}
+
+function cursorFiles(raw: unknown): Record<string, FileIdentity> | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const files: Record<string, FileIdentity> = {};
+  for (const [name, rawFile] of Object.entries(raw)) {
+    if (!isFileIdentity(rawFile)) {
+      return undefined;
+    }
+    files[name] = rawFile;
+  }
+  return files;
+}
+
+function cursorEntry(raw: unknown): CursorEntry | undefined {
+  if (raw === null || typeof raw !== 'object') {
+    return undefined;
+  }
+  const entry = raw as Partial<CursorEntry>;
+  if (!Array.isArray(entry.seen) || typeof entry.touched !== 'number') {
+    return undefined;
+  }
+  const files = cursorFiles(entry.files);
+  if (files === undefined) {
+    return undefined;
+  }
+  return {
+    seen: entry.seen.filter((s): s is string => typeof s === 'string'),
+    touched: entry.touched,
+    sig: typeof entry.sig === 'string' ? entry.sig : '',
+    dirMtimeMs: typeof entry.dirMtimeMs === 'number' ? entry.dirMtimeMs : Number.NaN,
+    dirCtimeMs: typeof entry.dirCtimeMs === 'number' ? entry.dirCtimeMs : Number.NaN,
+    files,
+  };
+}
+
 /** The `.cursors` document — absent or unreadable means first drain,
  *  everything is new. Rows are shape-checked: a corrupt entry degrades
  *  to absent (rescan + rewrite), never a crash. */
@@ -252,57 +303,19 @@ function readCursorState(mb: string): CursorState {
     const parsed = JSON.parse(raw) as {
       sessions?: unknown;
     } | null;
-    const sessions: Record<string, CursorEntry> = {};
     if (
-      parsed !== null &&
-      typeof parsed === 'object' &&
-      parsed.sessions !== null &&
-      typeof parsed.sessions === 'object'
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      parsed.sessions === null ||
+      typeof parsed.sessions !== 'object'
     ) {
-      for (const [sid, raw] of Object.entries(parsed.sessions as Record<string, unknown>)) {
-        const e = raw as Partial<CursorEntry> | null;
-        if (
-          e === null ||
-          typeof e !== 'object' ||
-          !Array.isArray(e.seen) ||
-          typeof e.touched !== 'number'
-        ) {
-          continue;
-        }
-        const files: Record<string, FileIdentity> = {};
-        if (e.files !== null && typeof e.files === 'object' && !Array.isArray(e.files)) {
-          let validFiles = true;
-          for (const [name, rawFile] of Object.entries(e.files as Record<string, unknown>)) {
-            const file = rawFile as Partial<FileIdentity> | null;
-            if (
-              file === null ||
-              typeof file !== 'object' ||
-              typeof file.ino !== 'number' ||
-              !Number.isFinite(file.ino) ||
-              typeof file.size !== 'number' ||
-              !Number.isFinite(file.size) ||
-              typeof file.mtimeMs !== 'number' ||
-              !Number.isFinite(file.mtimeMs)
-            ) {
-              validFiles = false;
-              break;
-            }
-            files[name] = { ino: file.ino, size: file.size, mtimeMs: file.mtimeMs };
-          }
-          if (!validFiles) {
-            continue;
-          }
-        } else {
-          continue;
-        }
-        sessions[sid] = {
-          seen: e.seen.filter((s): s is string => typeof s === 'string'),
-          touched: e.touched,
-          sig: typeof e.sig === 'string' ? e.sig : '',
-          dirMtimeMs: typeof e.dirMtimeMs === 'number' ? e.dirMtimeMs : Number.NaN,
-          dirCtimeMs: typeof e.dirCtimeMs === 'number' ? e.dirCtimeMs : Number.NaN,
-          files,
-        };
+      return { sessions: {} };
+    }
+    const sessions: Record<string, CursorEntry> = {};
+    for (const [sid, rawEntry] of Object.entries(parsed.sessions as Record<string, unknown>)) {
+      const entry = cursorEntry(rawEntry);
+      if (entry !== undefined) {
+        sessions[sid] = entry;
       }
     }
     return { sessions };
@@ -586,34 +599,97 @@ function drainDrop(
       rmSync(path, { force: true }); // expired — reap, never deliver
       return;
     }
-    if (!st.isFile()) {
-      return; // symlink/FIFO — expires on its own lstat mtime, never delivered
-    }
-    if (seen.has(f)) {
-      return;
+    if (!st.isFile() || seen.has(f)) {
+      return; // symlink/FIFO or previously consumed — leave it alone
     }
     const text = readFileSync(path, 'utf8');
     if (text.trim() === '') {
       seen.add(f); // an empty drop is noise, not an event — consume it
       return;
     }
-    const ev = parseEvent(text);
-    const addressed = typeof ev?.to === 'string' && ev.to !== '';
-    if (addressed && !addressedTo(ev!.to!, opts?.for ?? {})) {
-      return; // not ours — stays pending for the addressed consumer
-    }
-    if (opts?.keep !== undefined && !opts.keep(text)) {
+    if (!wantedDrop(text, opts)) {
       return;
     }
     seen.add(f);
     out.push(text);
-    if (addressed) {
+    if (isAddressed(text)) {
       // expire-after-read: an addressed drop is single-consumer, the
       // delivered copy is the only copy
       rmSync(path, { force: true });
     }
   } catch {
     // unreadable drop — skip; the next drain retries
+  }
+}
+
+function isAddressed(text: string): boolean {
+  const to = parseEvent(text)?.to;
+  return typeof to === 'string' && to !== '';
+}
+
+function wantedDrop(text: string, opts?: DrainOpts): boolean {
+  const to = parseEvent(text)?.to;
+  if (typeof to === 'string' && to !== '' && !addressedTo(to, opts?.for ?? {})) {
+    return false;
+  }
+  return opts?.keep === undefined || opts.keep(text);
+}
+
+function mailboxSnapshot(mb: string):
+  | {
+      stat: { mtimeMs: number; ctimeMs: number };
+      drops: string[];
+      identities: Record<string, FileIdentity>;
+    }
+  | undefined {
+  let stat: { isDirectory(): boolean; mtimeMs: number; ctimeMs: number };
+  try {
+    stat = statSync(mb);
+  } catch {
+    return undefined;
+  }
+  if (!stat.isDirectory()) {
+    return undefined;
+  }
+  let files: string[];
+  try {
+    files = readdirSync(mb);
+  } catch {
+    return undefined;
+  }
+  const drops = files.filter(f => f.endsWith('.txt') && !f.startsWith('.'));
+  return { stat, drops, identities: fileIdentities(mb, drops) };
+}
+
+function unchangedMailbox(
+  entry: CursorEntry | undefined,
+  sig: string | null,
+  snapshot: ReturnType<typeof mailboxSnapshot>
+): boolean {
+  if (entry === undefined || sig === null || snapshot === undefined) {
+    return false;
+  }
+  return (
+    entry.sig === sig &&
+    entry.dirMtimeMs === snapshot.stat.mtimeMs &&
+    entry.dirCtimeMs === snapshot.stat.ctimeMs &&
+    sameFileIdentities(entry.files, snapshot.identities, snapshot.drops)
+  );
+}
+
+function migrateLegacySeen(mb: string, sessionId: string, seen: Set<string>): void {
+  const legacyPath = seenPath(mb, sessionId);
+  const legacy = readLegacySeen(legacyPath);
+  if (!legacy.existed) {
+    return;
+  }
+  for (const name of legacy.names) {
+    seen.add(name);
+  }
+  try {
+    rmSync(legacyPath, { force: true });
+  } catch {
+    // best-effort — a stuck legacy cursor retries the import next drain
   }
 }
 
@@ -624,23 +700,11 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
   // Directory timestamps are the cheap first signal. The visible drop
   // names below are also compared because some filesystems coalesce
   // timestamps across a rapid tmp+rename.
-  let dst: { isDirectory(): boolean; mtimeMs: number; ctimeMs: number };
-  try {
-    dst = statSync(mb);
-  } catch {
-    return []; // no mailbox yet — nothing to drain
-  }
-  if (!dst.isDirectory()) {
+  const snapshot = mailboxSnapshot(mb);
+  if (snapshot === undefined) {
     return [];
   }
-  let files: string[];
-  try {
-    files = readdirSync(mb);
-  } catch {
-    return []; // vanished or unreadable between stat and readdir
-  }
-  const dropFiles = files.filter(f => f.endsWith('.txt') && !f.startsWith('.'));
-  const currentFiles = fileIdentities(mb, dropFiles);
+  const { stat: dst, drops: dropFiles, identities: currentFiles } = snapshot;
   const key = sessionKey(sessionId);
   const entry = readCursorState(mb).sessions[key];
   const sig = drainSignature(opts);
@@ -648,14 +712,7 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
   // across a rapid tmp+rename. Comparing file identities is the
   // condition-sync seam that makes a newly published or replaced drop
   // observable without sleeping.
-  if (
-    sig !== null &&
-    entry !== undefined &&
-    entry.sig === sig &&
-    entry.dirMtimeMs === dst.mtimeMs &&
-    entry.dirCtimeMs === dst.ctimeMs &&
-    sameFileIdentities(entry.files, currentFiles, dropFiles)
-  ) {
+  if (unchangedMailbox(entry, sig, snapshot)) {
     return [];
   }
 
@@ -669,18 +726,7 @@ function drainDir(mb: string, sessionId: string, now: number, opts?: DrainOpts):
   // survives the move and the orphaned-cursor pattern stops growing.
   // Other sessions' legacy files stay for their own drains or the
   // janitor's `.seen-*` sweep.
-  const legacyPath = seenPath(mb, sessionId);
-  const legacy = readLegacySeen(legacyPath);
-  if (legacy.existed) {
-    for (const n of legacy.names) {
-      seen.add(n);
-    }
-    try {
-      rmSync(legacyPath, { force: true });
-    } catch {
-      // best-effort — a stuck legacy cursor retries the import next drain
-    }
-  }
+  migrateLegacySeen(mb, sessionId, seen);
   const out: string[] = [];
   for (const f of dropFiles.sort((a, b) => dropTime(a) - dropTime(b) || a.localeCompare(b))) {
     drainDrop(mb, f, seen, out, now, opts);
