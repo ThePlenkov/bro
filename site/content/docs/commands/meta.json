@@ -3,6 +3,7 @@
     "---Planning---",
     "next",
     "spec",
+    "workflow",
     "stack",
     "query",
     "goal",
@@ -12,6 +13,9 @@
     "fleet",
     "events",
     "mesh",
+    "bus",
+    "supervision",
+    "clients",
     "---Review---",
     "act",
     "debt",
@@ -29,6 +33,8 @@
     "status",
     "sweep",
     "trace",
-    "utility"
+    "utility",
+    "maintenance",
+    "self"
   ]
 }
