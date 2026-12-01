@@ -1560,6 +1560,11 @@
       "matching_content_path": "packages/providers/src/acp-proxy.ts"
     },
     {
+      "quality_gates": "bare_minimum",
+      "quality_gates_doc": "Rung 2 — advisory findings only. The hook classifier's typed declarative dispatch is at the fixed point for shell-string logic; its calibrated scanner biomarkers are non-critical.",
+      "matching_content_path": "packages/cli/src/commands/hook-command-classifiers.ts"
+    },
+    {
       "quality_gates": {
         "new_code_health": true
       },
