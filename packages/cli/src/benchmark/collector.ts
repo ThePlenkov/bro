@@ -98,10 +98,22 @@ function mergeIdentities(
   };
 }
 
-function mergeEvidence(input: CollectionInput): RunLedger {
+function mergeMeasurements(
+  input: CollectionInput
+): Pick<
+  RunLedger,
+  | 'controlPlaneCalls'
+  | 'actRounds'
+  | 'toolCalls'
+  | 'contextPeakTokens'
+  | 'tokens'
+  | 'costUsd'
+  | 'duplicateWorkCount'
+  | 'abandonedWorkCount'
+  | 'mergedFindingsWithoutFollowup'
+> {
   const { ledger, journal, otel, git, github } = input;
   return {
-    ...ledger,
     controlPlaneCalls: retain(journal?.controlPlaneCalls, ledger.controlPlaneCalls),
     actRounds: retain(otel?.actRounds ?? journal?.actRounds, ledger.actRounds),
     toolCalls: retain(otel?.toolCalls ?? journal?.toolCalls, ledger.toolCalls),
@@ -114,6 +126,14 @@ function mergeEvidence(input: CollectionInput): RunLedger {
       github?.mergedFindingsWithoutFollowup,
       ledger.mergedFindingsWithoutFollowup
     ),
+  };
+}
+
+function mergeEvidence(input: CollectionInput): RunLedger {
+  const { ledger, git, github } = input;
+  return {
+    ...ledger,
+    ...mergeMeasurements(input),
     identities: mergeIdentities(ledger, git, github),
   };
 }

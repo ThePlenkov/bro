@@ -88,10 +88,9 @@ function commandNotes(output: string | undefined): string[] {
 function ledgerFor(
   trial: ArenaTrial,
   result: ArenaCommandResult,
-  startedAt: string,
-  finishedAt: string,
-  elapsedMs: number
+  timing: { startedAt: string; finishedAt: string; elapsedMs: number }
 ): RunLedger {
+  const { startedAt, finishedAt, elapsedMs } = timing;
   const passed = result.exitCode === 0;
   return {
     schemaVersion: 1,
@@ -156,5 +155,5 @@ export async function runArenaTrial(
   if (!options.keepCheckout) {
     await rm(trial.checkoutRoot, { recursive: true, force: true });
   }
-  return runLedgerSchema.parse(ledgerFor(trial, result, startedAt, finishedAt, elapsedMs));
+  return runLedgerSchema.parse(ledgerFor(trial, result, { startedAt, finishedAt, elapsedMs }));
 }
