@@ -110,3 +110,55 @@ test('rejoining consumes an offline request and duplicate ids are idempotent', a
   );
   assert.equal(duplicate?.duplicate, true);
 });
+
+test('JetStream preparation applies bounded retention, replay, and queue policy', async () => {
+  const connection = fakeConnection();
+  let streamConfig: Record<string, unknown> | undefined;
+  let consumerConfig: Record<string, unknown> | undefined;
+  connection.jetstreamManager = () => ({
+    streams: {
+      add: async config => {
+        streamConfig = config;
+      },
+    },
+    consumers: {
+      add: async (_stream, config) => {
+        consumerConfig = config;
+      },
+      get: async () => ({ consume: async () => ({ async *[Symbol.asyncIterator]() {} }) }),
+    },
+  });
+  const binding = new NatsMeshBinding({
+    rig: local,
+    peerRig: peer,
+    url: 'nats://127.0.0.1:4222',
+    connection,
+    retention: { maxAgeMs: 60_000, maxMessages: 50 },
+    replay: 'all',
+    queueGroup: 'worker-pool',
+    ackWaitMs: 5_000,
+    maxDeliver: 3,
+  });
+  await binding.prepare();
+  assert.equal(streamConfig?.retention, 'limits');
+  assert.equal(streamConfig?.discard, 'old');
+  assert.equal(streamConfig?.max_age, 60_000_000_000);
+  assert.equal(streamConfig?.max_msgs, 50);
+  assert.equal(consumerConfig?.deliver_policy, 'all');
+  assert.equal(consumerConfig?.deliver_group, 'worker-pool');
+  assert.equal(consumerConfig?.max_deliver, 3);
+});
+
+test('JetStream publish is opt-in', async () => {
+  const connection = fakeConnection();
+  const binding = new NatsMeshBinding({
+    rig: local,
+    peerRig: peer,
+    url: 'nats://127.0.0.1:4222',
+    connection,
+    jetStream: true,
+  });
+  const result = await binding.sendMesh({ ...envelope(), from: local, to: peer });
+  assert.equal(result.status, 'published');
+  assert.equal(connection.published[0]?.subject, 'mesh.acme~requester.inbox');
+});

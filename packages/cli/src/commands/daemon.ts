@@ -1023,8 +1023,9 @@ async function runDaemonWork(
           subscribe: (_filter, handlers) =>
             busSubscribe(socket, {}, { onEvent: handlers.onEvent, onClose: handlers.onClose }),
         };
-        const credentialsEnv =
-          typeof nats.credentialsEnv === 'string' ? nats.credentialsEnv : undefined;
+        let credentialsEnv: string | undefined;
+        if (typeof nats.credentialsRef === 'string') credentialsEnv = nats.credentialsRef;
+        else if (typeof nats.credentialsEnv === 'string') credentialsEnv = nats.credentialsEnv;
         const credential = credentialsEnv === undefined ? undefined : process.env[credentialsEnv];
         bridge = new NatsBridge({
           url: typeof nats.url === 'string' ? nats.url : 'nats://127.0.0.1:4222',

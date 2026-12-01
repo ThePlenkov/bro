@@ -121,3 +121,5 @@ export type {
   NatsMeshConnection,
   ReceivedMesh,
 } from './nats-binding.ts';
+export { onboardingPlan, permissionsForRig, validateAccountConfig } from './accounts.ts';
+export type { MeshAccountConfig, MeshPermissions, OnboardingPlan } from './accounts.ts';
