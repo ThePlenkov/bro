@@ -30,11 +30,17 @@ const RIG_TOKEN = z
     );
   }, 'invalid rig subject token');
 
+const EVENT_COMPONENT = z
+  .string()
+  .min(1)
+  .refine(value => !/[*> \t\n\v\f\r]/u.test(value), 'invalid event component');
+
 export type CommsSubject = {
   grammar: 'comms';
   rig: string;
   plane: string;
   event: string;
+  to?: string;
 };
 
 export type MeshSubject = {
@@ -60,15 +66,15 @@ export function rigSubjectToken(rigUri: string): string {
   if (rig === null) {
     throw new Error(`invalid rig recipient: ${rigUri}`);
   }
-  return `${rig.org}~${rig.repo}`;
+  return `${subjectToken(rig.org)}~${subjectToken(rig.repo)}`;
 }
 
 export function rigFromSubjectToken(token: string): string {
   RIG_TOKEN.parse(token);
   const separator = token.indexOf('~');
   return formatRigUri({
-    org: token.slice(0, separator),
-    repo: token.slice(separator + 1),
+    org: decodeSubjectToken(token.slice(0, separator)),
+    repo: decodeSubjectToken(token.slice(separator + 1)),
   });
 }
 
@@ -88,12 +94,38 @@ export function meshReplySubject(parts: MeshSubjectParts): string {
 
 export function parseSubject(subject: string): Subject {
   const parts = subject.split('.');
-  if (parts[0] === 'bro' && parts.length === 4) {
-    const [, rig, plane, event] = parts;
+  if (parts[0] === 'bro' && (parts.length === 5 || parts.length === 6)) {
+    const rig = parts[1];
+    const marker = parts[2];
+    const address = parts.length === 6 ? parts[3] : undefined;
+    const topic = parts.length === 6 ? parts[4] : parts[3];
+    const kind = parts.length === 6 ? parts[5] : parts[4];
     RIG_TOKEN.parse(rig);
-    TOKEN.parse(plane);
-    TOKEN.parse(event);
-    return { grammar: 'comms', rig: rigFromSubjectToken(rig), plane, event };
+    if (marker === 'evt') {
+      if (address !== undefined) {
+        throw new Error(`invalid broadcast subject: ${subject}`);
+      }
+      TOKEN.parse(topic);
+      TOKEN.parse(kind);
+      return {
+        grammar: 'comms',
+        rig: rigFromSubjectToken(rig),
+        plane: 'comms',
+        event: `${decodeSubjectToken(topic)}:${decodeSubjectToken(kind)}`,
+      };
+    }
+    if (marker === 'to' && address !== undefined) {
+      TOKEN.parse(address);
+      TOKEN.parse(topic);
+      TOKEN.parse(kind);
+      return {
+        grammar: 'comms',
+        rig: rigFromSubjectToken(rig),
+        plane: 'comms',
+        to: decodeSubjectToken(address),
+        event: `${decodeSubjectToken(topic)}:${decodeSubjectToken(kind)}`,
+      };
+    }
   }
   if (parts[0] === 'mesh' && parts.length === 3) {
     const [, rig, kind] = parts;
@@ -111,14 +143,27 @@ export interface EventSubjectParts {
   plane: string;
   topic: string;
   kind: string;
+  to?: string;
 }
 
 export function eventSubject(parts: EventSubjectParts): string {
-  return commsSubject({
-    rig: parts.rig,
-    plane: parts.plane,
-    event: `${TOKEN.parse(parts.topic)}:${TOKEN.parse(parts.kind)}`,
-  });
+  const topic = EVENT_COMPONENT.parse(parts.topic);
+  const kind = EVENT_COMPONENT.parse(parts.kind);
+  const prefix = `bro.${rigSubjectToken(parts.rig)}`;
+  const address = parts.to === undefined ? 'evt' : `to.${subjectToken(parts.to)}`;
+  return `${prefix}.${address}.${subjectToken(topic)}.${subjectToken(kind)}`;
+}
+
+function subjectToken(value: string): string {
+  return encodeURIComponent(value).replaceAll('.', '%2E');
+}
+
+function decodeSubjectToken(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new Error(`invalid encoded subject token: ${value}`);
+  }
 }
 
 export function parseRigSubjectToken(token: string): RigRef {

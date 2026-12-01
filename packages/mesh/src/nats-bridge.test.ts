@@ -94,7 +94,7 @@ test('bridge subscribes once, maps events, and drains on close', async () => {
   });
   assert.equal(await bridge.start(), 'adopted');
   onEvent?.({ topic: 'agent', kind: 'started', ts: new Date().toISOString() });
-  assert.equal(published[0]?.subject, 'bro.org~repo.comms.agent:started');
+  assert.equal(published[0]?.subject, 'bro.org~repo.evt.agent.started');
   await bridge.close();
   assert.equal(drained, true);
 });

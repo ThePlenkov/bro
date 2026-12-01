@@ -67,6 +67,10 @@ function endpoint(url: string): { host: string; port: number } {
   return { host: parsed.hostname, port: Number(parsed.port || 4222) };
 }
 
+function isLoopback(host: string): boolean {
+  return ['127.0.0.1', 'localhost', '::1'].includes(host);
+}
+
 async function tcpProbe(url: string): Promise<boolean> {
   const { host, port } = endpoint(url);
   return await new Promise(resolve => {
@@ -95,15 +99,18 @@ export async function establishNats(options: NatsLifecycleOptions): Promise<Nats
   if (!options.allowSpawn) {
     return { mode: 'offline', diagnostic: 'NATS endpoint is unavailable' };
   }
+  const target = endpoint(options.url);
+  if (!isLoopback(target.host)) {
+    return {
+      mode: 'offline',
+      diagnostic: 'managed NATS servers may only bind to loopback',
+    };
+  }
   const command = options.serverCommand ?? 'nats-server';
   const start = options.spawn ?? spawn;
-  const child = start(
-    command,
-    ['-a', endpoint(options.url).host, '-p', String(endpoint(options.url).port)],
-    {
-      stdio: 'ignore',
-    }
-  );
+  const child = start(command, ['-a', target.host, '-p', String(target.port)], {
+    stdio: 'ignore',
+  });
   let spawnError: Error | undefined;
   if (typeof child.once === 'function') {
     child.once('error', error => {
@@ -138,8 +145,15 @@ export class NatsBridge {
     return this.lifecycle?.mode;
   }
 
+  get diagnostic(): string | undefined {
+    return this.lifecycle?.diagnostic;
+  }
+
   async start(): Promise<NatsOwnerMode> {
     if (this.closed) throw new Error('NATS bridge is closed');
+    if (this.lifecycle?.mode !== undefined && this.lifecycle.mode !== 'offline') {
+      return this.lifecycle.mode;
+    }
     const url = this.options.url || DEFAULT_URL;
     try {
       this.lifecycle = await establishNats({
@@ -155,6 +169,10 @@ export class NatsBridge {
     }
     if (this.lifecycle.mode === 'offline') {
       if (this.options.required) throw new Error(this.lifecycle.diagnostic);
+      return 'offline';
+    }
+    if (this.closed) {
+      await this.close();
       return 'offline';
     }
     try {
@@ -180,8 +198,20 @@ export class NatsBridge {
       });
       this.subscription = await this.options.bus.subscribe(
         {},
-        { onEvent: event => void this.publish(event) }
+        {
+          onEvent: event => void this.publish(event),
+          onClose: () => {
+            this.lifecycle = {
+              mode: 'offline',
+              diagnostic: 'local event bus subscription closed',
+            };
+          },
+        }
       );
+      if (this.closed) {
+        await this.close();
+        return 'offline';
+      }
       return this.lifecycle.mode;
     } catch (error) {
       if (this.lifecycle?.mode === 'spawned') {
@@ -201,6 +231,7 @@ export class NatsBridge {
         plane: this.options.plane ?? 'comms',
         topic: event.topic,
         kind: event.kind,
+        ...(event.to === undefined ? {} : { to: event.to }),
       });
       this.connection.publish(subject, new TextEncoder().encode(JSON.stringify(event)));
     } catch {
@@ -211,9 +242,13 @@ export class NatsBridge {
   async close(): Promise<void> {
     this.closed = true;
     this.subscription?.close();
+    this.subscription = undefined;
     if (this.connection !== undefined) {
-      await this.connection.drain();
-      this.connection = undefined;
+      try {
+        await this.connection.drain();
+      } finally {
+        this.connection = undefined;
+      }
     }
     if (this.lifecycle?.mode === 'spawned') {
       this.lifecycle.child?.kill('SIGTERM');

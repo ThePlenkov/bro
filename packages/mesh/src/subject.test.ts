@@ -32,6 +32,20 @@ test('comms and mesh subjects round trip structured identity', () => {
     plane: 'comms',
     event: 'review:opened',
   });
+  const addressed = eventSubject({
+    rig,
+    plane: 'comms',
+    topic: 'review.opened',
+    kind: 'started',
+    to: 'agent.one',
+  });
+  assert.deepEqual(parseSubject(addressed), {
+    grammar: 'comms',
+    rig: 'mesh://acme/worker',
+    plane: 'comms',
+    to: 'agent.one',
+    event: 'review.opened:started',
+  });
   assert.deepEqual(parseSubject(meshInboxSubject({ recipient: envelope.to })), {
     grammar: 'mesh',
     rig: 'mesh://other/inbox',
