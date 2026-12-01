@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpDir } from './testtmp.ts';
+import { meshSection } from './config.ts';
 import type { ConfigSection, JsonSchema } from './config.ts';
 import {
   configDiagnostics,
@@ -33,6 +34,12 @@ function dirWith(layer: 'bro.config.json' | 'bro.config.local.json', raw: unknow
   writeFileSync(join(dir, layer), JSON.stringify(raw));
   return dir;
 }
+
+describe('meshSection', () => {
+  test('uses the NATS default when url is empty', () => {
+    assert.equal(meshSection({ nats: { url: '' } }).nats?.url, 'nats://127.0.0.1:4222');
+  });
+});
 
 describe('validateSchemaValue', () => {
   const check = (v: unknown, s: Parameters<typeof validateSchemaValue>[1]) =>

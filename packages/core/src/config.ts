@@ -2045,6 +2045,14 @@ export interface BroConfig {
   mesh: {
     rig?: string;
     peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      required: boolean;
+    };
   };
   /** `bro mcp` plane exposure. `planes` undefined = every read plane
    *  (the default — spawning the server IS the consent), `[]` = none,

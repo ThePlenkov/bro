@@ -13,6 +13,8 @@ import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts'
  */
 import { spawnSync, execFileSync } from 'node:child_process';
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
   readdirSync,
   readFileSync,
@@ -2673,18 +2675,174 @@ function meshChecks(
   mesh: {
     rig?: string;
     peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
-  }
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      required: boolean;
+    };
+  },
+  network = false
 ): DoctorCheck[] {
   const aliases = Object.keys(mesh.peers);
-  if (mesh.rig === undefined && aliases.length === 0) {
+  if (mesh.rig === undefined && aliases.length === 0 && mesh.nats === undefined) {
     return [];
   }
-  const { row, remotes } = meshPeerChecks(aliases, mesh.peers);
-  const out = [meshRigCheck(dir, mesh.rig), row];
-  if (remotes > 0) {
-    out.push(meshDoltCheck());
+  const out: DoctorCheck[] = [];
+  if (mesh.rig !== undefined || aliases.length > 0) {
+    const { row, remotes } = meshPeerChecks(aliases, mesh.peers);
+    out.push(meshRigCheck(dir, mesh.rig), row);
+    if (remotes > 0) {
+      out.push(meshDoltCheck());
+    }
+  }
+  if (mesh.nats !== undefined) {
+    out.push(natsCheck(mesh.nats, mesh.rig, network));
+  } else if (mesh.rig !== undefined || aliases.length > 0) {
+    out.push(
+      natsCheck({
+        url: 'nats://127.0.0.1:4222',
+        enabled: false,
+        allowSpawn: false,
+        required: false,
+      })
+    );
   }
   return out;
+}
+
+interface NatsDoctorConfig {
+  url: string;
+  enabled: boolean;
+  allowSpawn: boolean;
+  serverCommand?: string;
+  credentialsEnv?: string;
+  required: boolean;
+}
+
+function redactedNatsUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'nats:' && parsed.protocol !== 'tls:') return null;
+    const port = parsed.port === '' ? '4222' : parsed.port;
+    return `${parsed.protocol}//${parsed.hostname}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+function executableOnPath(command: string): boolean {
+  const path = process.env.PATH ?? '';
+  const names = process.platform === 'win32' ? [command, `${command}.exe`] : [command];
+  return path.split(delimiter).some(dir => {
+    if (dir === '') return false;
+    return names.some(name => {
+      try {
+        accessSync(join(dir, name), fsConstants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  });
+}
+
+/** A read-only readiness probe. It deliberately runs a tiny helper rather
+ * than the configured server command: doctor may inspect NATS, never start it. */
+function natsReady(rawUrl: string): 'ready' | 'offline' {
+  const safeUrl = redactedNatsUrl(rawUrl);
+  if (safeUrl === null) return 'offline';
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+    if (parsed.protocol === 'nats:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname))
+      return 'offline';
+    const port = Number(parsed.port || 4222);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return 'offline';
+  } catch {
+    return 'offline';
+  }
+  const probe = [
+    "import { createConnection } from 'node:net';",
+    'const socket = createConnection({ host: process.env.BRO_NATS_HOST, port: Number(process.env.BRO_NATS_PORT) });',
+    'const done = value => { socket.destroy(); process.exit(value ? 0 : 1); };',
+    'socket.setTimeout(300);',
+    "socket.once('data', chunk => done(chunk.toString('utf8').startsWith('INFO ')));",
+    "socket.once('timeout', () => done(false));",
+    "socket.once('error', () => done(false));",
+  ].join(' ');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+    env: {
+      ...process.env,
+      BRO_NATS_HOST: parsed.hostname,
+      BRO_NATS_PORT: parsed.port,
+    },
+    stdio: 'ignore',
+    timeout: 1_000,
+  });
+  return result.status === 0 ? 'ready' : 'offline';
+}
+
+function natsCheck(nats: NatsDoctorConfig, rig?: string, network = false): DoctorCheck {
+  const credentials =
+    nats.credentialsEnv !== undefined && isEnvName(nats.credentialsEnv)
+      ? nats.credentialsEnv
+      : 'invalid';
+  const pathCommand = nats.serverCommand ?? 'nats-server';
+  if (!nats.enabled) {
+    return check(
+      'mesh-nats',
+      'warn',
+      `url=unconfigured credentials=${credentials} probe=skipped owner=unconfigured path=skipped error=none`,
+      'set mesh.nats.enabled to true to enable the NATS facade'
+    );
+  }
+  if (rig === undefined) {
+    return check(
+      'mesh-nats',
+      nats.required ? 'fail' : 'warn',
+      `url=${redactedNatsUrl(nats.url) ?? 'malformed'} credentials=${credentials} probe=skipped owner=unconfigured path=skipped error=missing-rig`,
+      'set mesh.rig to enable the NATS bridge'
+    );
+  }
+  const safeUrl = redactedNatsUrl(nats.url);
+  if (safeUrl === null) {
+    return check(
+      'mesh-nats',
+      'fail',
+      `url=malformed credentials=${credentials} probe=invalid owner=offline path=${nats.allowSpawn ? 'unknown' : 'skipped'} error=malformed-url`,
+      'set mesh.nats.url to a nats:// loopback or tls:// remote URL'
+    );
+  }
+  if (!network) {
+    return check(
+      'mesh-nats',
+      'warn',
+      `url=${safeUrl} credentials=${credentials} probe=skipped owner=unknown path=${nats.allowSpawn ? 'unknown' : 'skipped'} error=network-opt-in`,
+      'rerun with --network to probe the NATS endpoint'
+    );
+  }
+  const readiness = natsReady(nats.url);
+  const path = nats.allowSpawn
+    ? executableOnPath(pathCommand)
+      ? 'available'
+      : 'missing'
+    : 'skipped';
+  const owner = readiness === 'ready' ? 'unknown' : 'offline';
+  const status: DoctorStatus = readiness === 'ready' ? 'ok' : nats.required ? 'fail' : 'warn';
+  const error = readiness === 'ready' ? 'none' : 'endpoint-unavailable';
+  return check(
+    'mesh-nats',
+    status,
+    `url=${safeUrl} credentials=${credentials} probe=${readiness} owner=${owner} path=${path} error=${error}`,
+    readiness === 'ready'
+      ? undefined
+      : nats.required
+        ? 'start nats-server or set mesh.nats.required to false'
+        : 'start nats-server or keep the optional facade offline'
+  );
 }
 
 function credentialScopeChecks(dir: string, cfg: any): DoctorCheck[] {
@@ -3405,7 +3563,7 @@ export function runDoctorChecks(
     // properties files live at the checkout root — doctor must resolve
     // them there even when run from a subdirectory (collect does the same)
     ...debtSourceChecks(root ?? dir, cfg.debt),
-    ...meshChecks(dir, cfg.mesh),
+    ...meshChecks(dir, cfg.mesh, opts.network === true),
     checkClientPlugins(dir),
     ...buildStampChecks(dir, root),
     ...(janitor === null ? [] : [janitor]),
