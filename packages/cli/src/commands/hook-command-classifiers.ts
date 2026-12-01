@@ -25,7 +25,6 @@ function unquoted(cmd: string): string {
 
 export type GateAspect = 'act' | 'drill' | 'work' | 'task';
 
-const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))`;
 const BRO_WORK_ENTER =
   /(^|[;&|\n])\s*(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+work\s+enter\b/;
 
