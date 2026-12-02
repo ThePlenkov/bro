@@ -15,34 +15,48 @@ const prompt = (frame: Frame) => (
   </span>
 );
 
-const render: Record<Step['kind'], (row: Row) => ReactNode> = {
-  turn: ({ frame, text }) => (
-    <div className={`at-turn at-c-${frame.persona}`}>
-      <span className="at-badge">
-        {personas[frame.persona].glyph} {personas[frame.persona].label}
-      </span>
-      <span className="at-turn-note">{text}</span>
-    </div>
-  ),
-  say: ({ frame, text, live }) => (
-    <div className="at-line at-say">
-      <span className={`at-c-${frame.persona}`}>›</span> {text}
-      {live && <Caret />}
-    </div>
-  ),
-  cmd: ({ frame, text, live }) => (
-    <div className="at-line at-cmd">
-      {prompt(frame)} {text}
-      {live && <Caret />}
-    </div>
-  ),
-  out: ({ frame, text }) => (
-    <div className={`at-line at-out at-t-${frame.step.kind === 'out' ? frame.step.tone : 'plain'}`}>
-      {text}
-    </div>
-  ),
-  pause: () => null,
-};
+const render = new Map<Step['kind'], (row: Row) => ReactNode>([
+  [
+    'turn',
+    ({ frame, text }) => (
+      <div className={`at-turn at-c-${frame.persona}`}>
+        <span className="at-badge">
+          {personas[frame.persona].glyph} {personas[frame.persona].label}
+        </span>
+        <span className="at-turn-note">{text}</span>
+      </div>
+    ),
+  ],
+  [
+    'say',
+    ({ frame, text, live }) => (
+      <div className="at-line at-say">
+        <span className={`at-c-${frame.persona}`}>›</span> {text}
+        {live && <Caret />}
+      </div>
+    ),
+  ],
+  [
+    'cmd',
+    ({ frame, text, live }) => (
+      <div className="at-line at-cmd">
+        {prompt(frame)} {text}
+        {live && <Caret />}
+      </div>
+    ),
+  ],
+  [
+    'out',
+    ({ frame, text }) => (
+      <div
+        className={`at-line at-out at-t-${frame.step.kind === 'out' ? frame.step.tone : 'plain'}`}
+      >
+        {text}
+      </div>
+    ),
+  ],
+  ['pause', () => null],
+]);
 
 function Caret() {
   return (
@@ -214,7 +228,7 @@ function TerminalBody({ rows, scene, active, done, follow }: BodyProps) {
       {turnsOf(rows).map(turn => (
         <div className={`at-block at-c-${turn[0]?.frame.persona}`} key={`${scene}-${turn[0]?.at}`}>
           {turn.map(row => (
-            <Fragment key={row.at}>{render[row.frame.step.kind](row)}</Fragment>
+            <Fragment key={row.at}>{render.get(row.frame.step.kind)?.(row)}</Fragment>
           ))}
         </div>
       ))}

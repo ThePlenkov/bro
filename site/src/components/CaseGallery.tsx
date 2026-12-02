@@ -13,14 +13,14 @@ const tabId = (scene: AgentScene) => `case-tab-${scene.id}`;
 const PANEL = 'case-panel';
 
 // key → the tab it moves to (automatic activation: moving selects)
-const keyMoves: Record<string, (at: number, count: number) => number> = {
-  ArrowDown: (at, count) => (at + 1) % count,
-  ArrowRight: (at, count) => (at + 1) % count,
-  ArrowUp: (at, count) => (at - 1 + count) % count,
-  ArrowLeft: (at, count) => (at - 1 + count) % count,
-  Home: () => 0,
-  End: (_, count) => count - 1,
-};
+const keyMoves = new Map<string, (at: number, count: number) => number>([
+  ['ArrowDown', (at, count) => (at + 1) % count],
+  ['ArrowRight', (at, count) => (at + 1) % count],
+  ['ArrowUp', (at, count) => (at - 1 + count) % count],
+  ['ArrowLeft', (at, count) => (at - 1 + count) % count],
+  ['Home', () => 0],
+  ['End', (_, count) => count - 1],
+]);
 
 // a modified click (new tab, new window) keeps its native anchor meaning
 const isPlainClick = (event: MouseEvent) =>
@@ -76,7 +76,8 @@ function useCaseTabs(scenes: AgentScene[], player: Player) {
     window.history.replaceState(null, '', `#${caseId(scene)}`);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    const move = keyMoves[event.key];
+    if (!keyMoves.has(event.key)) return;
+    const move = keyMoves.get(event.key);
     if (!move) return;
     event.preventDefault();
     const at = move(player.index, scenes.length);
