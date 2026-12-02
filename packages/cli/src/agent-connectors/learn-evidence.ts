@@ -173,6 +173,7 @@ function lessonsCacheRead(cachePath: string, stamp: string, beads: string): Less
     return undefined;
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const cached: unknown = JSON.parse(readFileSync(cachePath, 'utf8'));
     if (cacheIsFor(cached, stamp, beads)) {
       return cached.lessons;
@@ -188,6 +189,7 @@ function lessonsCacheRead(cachePath: string, stamp: string, beads: string): Less
 function lessonsCacheWrite(cachePath: string, payload: LessonCachePayload): void {
   try {
     mkdirSync(dirname(cachePath), { recursive: true });
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(cachePath, JSON.stringify(payload));
   } catch {
     // best effort — the cache is an optimization, not the contract

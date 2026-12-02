@@ -42,6 +42,7 @@ export type ScopeResult =
 export function pickSpecPath(dir: string, nodes: SpecNode[], id: string): string | undefined {
   const nonEmpty = (path: string): boolean => {
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       return readFileSync(join(dir, path), 'utf8').trim() !== '';
     } catch {
       return false;

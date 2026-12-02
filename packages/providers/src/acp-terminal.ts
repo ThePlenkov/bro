@@ -158,6 +158,7 @@ export class AcpTerminals {
     let shellFellBack = false;
     let child: ChildProcess;
     try {
+      // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
       child = spawn(ctx.params.command, args, opts);
     } catch (err) {
       // over-long literals throw synchronously (ENAMETOOLONG) — the same

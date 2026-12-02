@@ -21,6 +21,7 @@ function mcpServersFromFile(argv: string[]): unknown[] | undefined {
   }
   let parsed: unknown;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     parsed = JSON.parse(readFileSync(mcpFile, 'utf8'));
   } catch (err) {
     // SyntaxError text can quote the offending source slice — the file

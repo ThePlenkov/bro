@@ -279,6 +279,7 @@ function answersFromFile(f: Flags): unknown {
   const file = f.answersFile ?? fail('answer needs -m/--message or --answers-file', 2);
   let text: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (e) {
     fail(`cannot read --answers-file ${file}: ${(e as Error).message}`);

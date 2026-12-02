@@ -23,6 +23,7 @@ export function runAcpx<T>(
 ): Promise<T> {
   const executable = options.executable ?? 'acpx';
   return new Promise((resolve, reject) => {
+    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     const child = spawn(executable, [command, ...args, '--format', 'json'], {
       cwd: options.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],

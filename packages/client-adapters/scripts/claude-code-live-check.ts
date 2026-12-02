@@ -355,6 +355,7 @@ function runClient(
       const fresh = transcriptFiles(live).filter(file => !before.has(file));
       const newest = fresh.at(-1);
       const transcript =
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         newest === undefined ? readTranscript('') : readTranscript(readFileSync(newest, 'utf8'));
       resolve({ code, output, transcript });
     });
@@ -381,6 +382,7 @@ function prepareConfig(live: Live): void {
   if (existsSync(settings)) {
     copyFileSync(settings, `${settings}.bak`);
   }
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(settings, `${JSON.stringify({ modelPicker: block }, null, 2)}\n`);
 }
 

@@ -100,6 +100,7 @@ function liveNumericPid(name: string): number | undefined {
  *  proc undercounts, never invents a session). */
 function opencodeSessionEntry(dir: string): boolean {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return opencodeSessionArgv(readFileSync(join(dir, 'cmdline'), 'utf8'), exeNameOf(dir));
   } catch {
     return false;
@@ -110,6 +111,7 @@ function opencodeSessionEntry(dir: string): boolean {
  *  environ cannot prove it — the entry counts external, fail closed. */
 function broOwnedEntry(dir: string): boolean {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return ownedEnviron(readFileSync(join(dir, 'environ'), 'utf8'));
   } catch {
     return false;
@@ -131,6 +133,7 @@ function parseProcEnviron(content: string): Record<string, string> {
 /** Read a process's environ; undefined when unreadable. */
 function procEnviron(dir: string): Record<string, string> | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return parseProcEnviron(readFileSync(join(dir, 'environ'), 'utf8'));
   } catch {
     return undefined;
@@ -199,6 +202,7 @@ export function listForeignOpencodeSessions(procDir = '/proc'): DiscoveredSessio
     let sessionId: string | undefined;
     try {
       cwd = readlinkSync(join(dir, 'cwd'));
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const argv = readFileSync(join(dir, 'cmdline'), 'utf8').split('\0');
       const at = argv.indexOf('--session');
       sessionId = at >= 0 ? argv[at + 1] : undefined;

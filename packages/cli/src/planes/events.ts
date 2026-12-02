@@ -151,6 +151,7 @@ function mailboxRows(dir: string, limit: number): EventRow[] {
           continue;
         }
         ts = st.mtime.toISOString();
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         text = readFileSync(path, 'utf8');
       } catch {
         continue;

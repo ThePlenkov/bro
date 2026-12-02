@@ -196,6 +196,7 @@ export function gcEffectiveCommand(city: string | null, configured: string): str
     return configured;
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const toml = readFileSync(join(city, 'city.toml'), 'utf8');
     const m = toml.match(/^command\s*=\s*"((?:[^"\\]|\\.)*)"/m);
     if (m?.[1] !== undefined) {

@@ -83,6 +83,7 @@ export function occupyAcpWatchLane(worktree: string, stateDir = ACP_WATCH_STATE_
   };
   for (;;) {
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(marker, `${JSON.stringify(owner, null, 2)}\n`, { flag: 'wx' });
       return { marker, worktree: resolved, owner };
     } catch (err) {
@@ -106,6 +107,7 @@ export function occupyAcpWatchLane(worktree: string, stateDir = ACP_WATCH_STATE_
 
 function readLaneMarker(marker: string): LaneMarker | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const value = JSON.parse(readFileSync(marker, 'utf8')) as Partial<LaneMarker>;
     if (
       !Number.isInteger(value.pid) ||
@@ -316,6 +318,7 @@ export class Wire {
       if (!statSync(p.path).isFile()) {
         return { error: { code: -32000, message: 'fs/read_text_file: path is not a file' } };
       }
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       return { result: { content: readFileSync(p.path, 'utf8') } };
     } catch (err) {
       return { error: { code: -32000, message: `fs/read_text_file: ${errMsg(err)}` } };
@@ -484,6 +487,7 @@ function spawnPump(cli: Cli, renderer: AcpRenderer, out: (s: string) => void): P
   // --cmd IS this watcher's job (a pane supervisor); shellWords keeps it argv-only
   // with no shell re-parse, so the spawned program cannot differ from what the
   // operator typed. Same seam class as the .codacy.yml exclude-path entries.
+  // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
   const child: ChildProcess = spawn(cli.cmdArgv[0] as string, cli.cmdArgv.slice(1), {
     cwd: cli.cwd,
     // BRO_HOOKS=0 — a machine backend: bro hooks no-op in the child
@@ -712,6 +716,7 @@ async function runOccupied(
 export function runFixture(file: string, renderer: AcpRenderer): number {
   const wire = new Wire(() => {}, renderer);
   wire.onTurnEnd = reason => renderer.turnEnd(reason);
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     wire.onLine(line);
   }

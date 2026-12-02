@@ -380,6 +380,7 @@ export function pipelineEmit(deps: PipelineEmitDeps): PipelineEmit {
       // the plane dir may not exist yet on a degenerate drive — the
       // sentinel is the dedup ledger, so it must be writable
       mkdirSync(dirname(sentinel), { recursive: true });
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(sentinel, `${new Date().toISOString()}\n`);
     } catch (e) {
       warn(

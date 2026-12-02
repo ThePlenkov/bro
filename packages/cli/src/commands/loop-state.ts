@@ -108,6 +108,7 @@ export function beginLoopRun(dir: string, rec: LoopRunRecord): void {
   try {
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`);
     renameSync(tmp, path);
   } catch {
@@ -131,6 +132,7 @@ export function endLoopRun(dir: string, slug: string): void {
 
 function readRecord(path: string, slug: string): LoopRunRecord | null {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const v = JSON.parse(readFileSync(path, 'utf8')) as unknown;
     if (typeof v !== 'object' || v === null) {
       return null;

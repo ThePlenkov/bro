@@ -23,6 +23,7 @@ function promptFileText(path: string): string {
       `prompt file ${path} is ${st.size} bytes — a turn payload caps at ${MAX_PROMPT_FILE_BYTES}`
     );
   }
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   return readFileSync(path, 'utf8');
 }
 

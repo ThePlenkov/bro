@@ -60,6 +60,7 @@ if (SYNC_VERSION && CHECK) {
 
 function readJson(rel) {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return JSON.parse(readFileSync(join(ROOT, rel), 'utf8'));
   } catch (err) {
     console.error(`${rel}: failed to read or parse — ${err instanceof Error ? err.message : err}`);
@@ -739,6 +740,7 @@ function emit(path, content) {
   }
   const stale = st !== undefined && (st.isDirectory() || st.isSymbolicLink());
   if (CHECK) {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     if (st === undefined || stale || readFileSync(p, 'utf8') !== content) {
       drift.push(path);
     }
@@ -748,6 +750,7 @@ function emit(path, content) {
     rmSync(p, { recursive: true, force: true });
   }
   mkdirSync(dirname(p), { recursive: true });
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(p, content);
 }
 

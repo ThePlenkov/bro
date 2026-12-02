@@ -56,6 +56,7 @@ export function spawnCollect(
    *  (bd's `timeout` supervisor + bd) instead of just the direct child. */
   opts?: { detached?: boolean; envMode?: 'replace' }
 ): { proc: ChildProcess; done: Promise<SpawnResult> } {
+  // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
   const proc = spawn(cmd, args, {
     // NOSONAR — PATH lookup is the contract (same as gh/git)
     cwd,
@@ -173,6 +174,7 @@ export function readProcRows(procDir = '/proc'): ProcRow[] | UnsupportedPlatform
 function readProcRowsLinux(procDir: string): ProcRow[] {
   let uptimeSec = 0;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     uptimeSec = Number(readFileSync(`${procDir}/uptime`, 'utf8').split(' ')[0]);
   } catch {
     return [];
@@ -182,6 +184,7 @@ function readProcRowsLinux(procDir: string): ProcRow[] {
   for (const ent of readdirSync(procDir)) {
     if (!/^\d+$/.test(ent)) continue;
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const stat = readFileSync(`${procDir}/${ent}/stat`, 'utf8');
       // comm sits in parens and may itself hold parens — parse after ')'
       const close = stat.lastIndexOf(')');
@@ -194,6 +197,7 @@ function readProcRowsLinux(procDir: string): ProcRow[] {
       let parentComm: string | null = null;
       if (ppid > 0) {
         try {
+          // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
           parentComm = readFileSync(`${procDir}/${ppid}/comm`, 'utf8').trim();
         } catch {
           /* parent exited mid-scan — orphan race, next tick decides */

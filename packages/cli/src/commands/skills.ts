@@ -336,6 +336,7 @@ function syncRemote(src: SkillSource & { kind: 'github' | 'url' }, ctx: SyncCtx)
 function recordLockRef(root: string, repo: string, ref: string): void {
   const lockPath = join(root, 'skills-lock.json');
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed: unknown = JSON.parse(readFileSync(lockPath, 'utf8'));
     if (typeof parsed !== 'object' || parsed === null) return;
     const skills = (parsed as { skills?: unknown }).skills;
@@ -346,6 +347,7 @@ function recordLockRef(root: string, repo: string, ref: string): void {
         if (entry.source === repo) entry.ref = ref;
       }
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(lockPath, `${JSON.stringify(parsed, null, 2)}\n`);
   } catch {
     // The CLI's successful install remains useful; verification reports a
@@ -427,14 +429,17 @@ function withSyncLock<T>(root: string, run: () => T): T | { lockError: string } 
   const lockPath = join(skillsDirOf(root), '.sync.lock');
   let fd: number;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(lockPath, 'wx');
   } catch {
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const pid = Number(readFileSync(lockPath, 'utf8').trim());
       process.kill(pid, 0);
       return { lockError: `another bro skills sync holds the lock (pid ${pid})` };
     } catch {
       unlinkSync(lockPath); // stale — holder is gone
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       fd = openSync(lockPath, 'wx');
     }
   }

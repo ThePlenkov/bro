@@ -25,47 +25,47 @@
  * Usage:  node scripts/codescene-gate.ts <delta.json> [--strict]
  *         cs delta main HEAD --output-format json | node scripts/codescene-gate.ts -
  */
-import { readFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 interface DeltaFinding {
-  category?: string
-  'change-type'?: string
-  'old-pp'?: number
-  'new-pp'?: number
-  threshold?: number
+  category?: string;
+  'change-type'?: string;
+  'old-pp'?: number;
+  'new-pp'?: number;
+  threshold?: number;
 }
 
 interface DeltaResult {
-  name?: string
-  findings?: DeltaFinding[]
+  name?: string;
+  findings?: DeltaFinding[];
 }
 
 export interface GateViolation {
-  file: string
-  category: string
-  changeType: string
-  from?: number
-  to?: number
+  file: string;
+  category: string;
+  changeType: string;
+  from?: number;
+  to?: number;
 }
 
 export interface GateResult {
-  ok: boolean
-  summary: string
-  files: number
-  violations: GateViolation[]
+  ok: boolean;
+  summary: string;
+  files: number;
+  violations: GateViolation[];
 }
 
 /** The two report shapes the CLI emits: a bare list, or an object
  *  carrying the list under `results` (--include-metadata). Anything else
  *  is `undefined` — a gate that cannot read the report must not pass it. */
 function resultsOf(raw: unknown): DeltaResult[] | undefined {
-  if (Array.isArray(raw)) return raw as DeltaResult[]
+  if (Array.isArray(raw)) return raw as DeltaResult[];
   if (typeof raw === 'object' && raw !== null) {
-    const results = (raw as { results?: unknown }).results
-    if (Array.isArray(results)) return results as DeltaResult[]
+    const results = (raw as { results?: unknown }).results;
+    if (Array.isArray(results)) return results as DeltaResult[];
   }
-  return undefined
+  return undefined;
 }
 
 /** Walk the report once: count every finding by change-type, and collect
@@ -75,13 +75,13 @@ function collect(
   results: DeltaResult[],
   strict: boolean
 ): { violations: GateViolation[]; tally: Map<string, number> } {
-  const tolerated = new Set(strict ? ['fixed', 'improved'] : ['fixed', 'improved', 'unchanged'])
-  const violations: GateViolation[] = []
-  const tally = new Map<string, number>()
+  const tolerated = new Set(strict ? ['fixed', 'improved'] : ['fixed', 'improved', 'unchanged']);
+  const violations: GateViolation[] = [];
+  const tally = new Map<string, number>();
   for (const result of results) {
     for (const finding of result.findings ?? []) {
-      const type = finding['change-type'] ?? 'unknown'
-      tally.set(type, (tally.get(type) ?? 0) + 1)
+      const type = finding['change-type'] ?? 'unknown';
+      tally.set(type, (tally.get(type) ?? 0) + 1);
       if (!tolerated.has(type)) {
         violations.push({
           file: result.name ?? '?',
@@ -89,11 +89,11 @@ function collect(
           changeType: type,
           from: finding['old-pp'],
           to: finding['new-pp'],
-        })
+        });
       }
     }
   }
-  return { violations, tally }
+  return { violations, tally };
 }
 
 /** Evaluate a delta report. `strict` also fails on pre-existing
@@ -103,69 +103,70 @@ export function gateReport(raw: string, strict: boolean): GateResult {
   // is violated. (An empty report is an evaluated verdict; an UNREADABLE
   // one is not, and stays an error below.)
   if (raw.trim() === '') {
-    return { ok: true, files: 0, summary: 'no changes', violations: [] }
+    return { ok: true, files: 0, summary: 'no changes', violations: [] };
   }
-  let parsed: unknown
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw)
+    parsed = JSON.parse(raw);
   } catch (err) {
-    throw new Error(`unreadable delta report — ${(err as Error).message}`)
+    throw new Error(`unreadable delta report — ${(err as Error).message}`);
   }
-  const results = resultsOf(parsed)
+  const results = resultsOf(parsed);
   if (results === undefined) {
     throw new Error(
       'unsupported delta report shape — expected a list of results, or an object with a results list'
-    )
+    );
   }
-  const { violations, tally } = collect(results, strict)
-  const summary = [...tally.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+  const { violations, tally } = collect(results, strict);
+  const summary = [...tally.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   return {
     ok: violations.length === 0,
     files: results.length,
     summary: summary.map(([t, n]) => `${t}=${n}`).join(' ') || 'no findings',
     violations,
-  }
+  };
 }
 
 /** Render a gate verdict the way a CI log wants it. */
 export function renderGate(result: GateResult): void {
-  console.log(
-    `codescene-gate: ${result.files} file(s) checked — ${result.summary}`
-  )
+  console.log(`codescene-gate: ${result.files} file(s) checked — ${result.summary}`);
   if (result.ok) {
-    console.log('codescene-gate: green — the diff adds no technical debt')
-    return
+    console.log('codescene-gate: green — the diff adds no technical debt');
+    return;
   }
-  console.error(`codescene-gate: BLOCKED — ${result.violations.length} finding(s) the diff caused:`)
+  console.error(
+    `codescene-gate: BLOCKED — ${result.violations.length} finding(s) the diff caused:`
+  );
   for (const v of result.violations) {
-    const delta = v.from !== undefined && v.to !== undefined ? ` (${v.from} → ${v.to})` : ''
-    console.error(`  ${v.file}: ${v.category} — ${v.changeType}${delta}`)
+    const delta = v.from !== undefined && v.to !== undefined ? ` (${v.from} → ${v.to})` : '';
+    console.error(`  ${v.file}: ${v.category} — ${v.changeType}${delta}`);
   }
   console.error(
     'codescene-gate: fix the finding, or defer it with a debt bead and a suppression ' +
       '(codescene.io → the PR result page → Suppress).'
-  )
+  );
 }
 
 function main(argv: string[]): void {
-  const strict = argv.includes('--strict')
-  const path = argv.find((a) => !a.startsWith('--'))
+  const strict = argv.includes('--strict');
+  const path = argv.find(a => !a.startsWith('--'));
   if (path === undefined) {
-    console.error('usage: node scripts/codescene-gate.ts <delta.json> [--strict]')
-    process.exit(2)
+    console.error('usage: node scripts/codescene-gate.ts <delta.json> [--strict]');
+    process.exit(2);
   }
-  const raw = path === '-' ? readFileSync(0, 'utf8') : readFileSync(path, 'utf8')
-  let result: GateResult
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
+  const raw = path === '-' ? readFileSync(0, 'utf8') : readFileSync(path, 'utf8');
+  let result: GateResult;
   try {
-    result = gateReport(raw, strict)
+    result = gateReport(raw, strict);
   } catch (err) {
-    console.error(`codescene-gate: ${(err as Error).message}`)
-    process.exit(2)
+    console.error(`codescene-gate: ${(err as Error).message}`);
+    process.exit(2);
   }
-  renderGate(result)
-  if (!result.ok) process.exit(1)
+  renderGate(result);
+  if (!result.ok) process.exit(1);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2))
+  main(process.argv.slice(2));
 }

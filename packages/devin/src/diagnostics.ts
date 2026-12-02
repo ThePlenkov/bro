@@ -71,6 +71,7 @@ const field = (row: Record<string, unknown>, name: string): unknown =>
 
 function processCommand(procDir: string, pid: number): string | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(join(procDir, String(pid), 'cmdline'), 'utf8')
       .split('\0')
       .filter(Boolean)
@@ -90,6 +91,7 @@ function lockNamesByPid(dir: string): Map<number, string[]> {
   }
   for (const name of names) {
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const pid = Number.parseInt(readFileSync(join(dir, name), 'utf8').trim(), 10);
       if (!Number.isInteger(pid)) continue;
       const namesForPid = result.get(pid) ?? [];
@@ -222,6 +224,7 @@ async function serveSummary(
   const summary: DevinServeTurnSummary = { turns: 0, spawns: 0, deadloops: 0, rateLimits: 0 };
   if (path === undefined) return { summary, ok: true };
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
     for await (const line of lines) {
       if (line.length === 0) continue;

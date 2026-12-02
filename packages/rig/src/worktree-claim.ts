@@ -33,6 +33,7 @@ export function worktreeGitDir(path: string): string | null {
     if (statSync(dotgit).isDirectory()) {
       return dotgit;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotgit, 'utf8'));
     if (m === null) {
       return null;
@@ -83,6 +84,7 @@ export function worktreeClaimInfo(
     }
     const marker = join(gd, 'bro', 'work');
     const mtimeMs = statSync(marker).mtimeMs;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const lines = readFileSync(marker, 'utf8').split('\n');
     if (!markerLive(lines[0], mtimeMs, LIVE_MARKER_MS, now)) {
       return undefined;

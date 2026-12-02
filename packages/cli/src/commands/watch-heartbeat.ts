@@ -33,6 +33,7 @@ export function writeHeartbeat(dir: string, snap: unknown): boolean {
   }
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, JSON.stringify(snap));
   try {
     renameSync(tmp, file);
@@ -81,6 +82,7 @@ interface RawHeartbeat {
 function parseHeartbeat(file: string): RawHeartbeat | null {
   let raw: unknown;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
     return null;

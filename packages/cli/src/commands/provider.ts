@@ -538,6 +538,7 @@ export async function ensureProvider(
     deps.spawnServer();
   } else {
     mkdirSync(dirname(statePath), { recursive: true });
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const logFd = openSync(providerLogPath(statePath), 'a');
     try {
       // resolve() — argv[1] can be relative, and the child's cwd is

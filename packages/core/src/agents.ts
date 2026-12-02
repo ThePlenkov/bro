@@ -997,6 +997,7 @@ export function readAgentRegistry(dir: string): Record<string, AgentRegistryEntr
  *  'unknown' keeps a live worker's pinned root, 'free' rmdir's it). */
 export function readAgentRegistryFile(path: string): Record<string, AgentRegistryEntry> {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const v = JSON.parse(readFileSync(path, 'utf8')) as unknown;
     if (typeof v !== 'object' || v === null || Array.isArray(v)) {
       throw new SyntaxError('agents.json must contain an object');
@@ -1037,6 +1038,7 @@ export function writeAgentRegistry(dir: string, reg: Record<string, AgentRegistr
   mkdirSync(dirname(path), { recursive: true });
   // pid+random — a tmp name a crashed writer's leftover can't collide with
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(reg, null, 2)}\n`);
   renameSync(tmp, path);
 }

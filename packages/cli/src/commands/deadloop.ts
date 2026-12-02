@@ -126,6 +126,7 @@ export function trailingLoop(
   }
   let lines: string[];
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     lines = readFileSync(path, 'utf8')
       .split('\n')
       .filter(l => l !== '');
@@ -151,6 +152,7 @@ export function trailingFailingStreak(
   }
   let lines: string[];
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     lines = readFileSync(path, 'utf8')
       .split('\n')
       .filter(l => l !== '');
@@ -305,10 +307,7 @@ function matchingLoop(
  *  success breaks the run and a later wedge re-detects from scratch.
  *  Marker-less on purpose — the exact-signature marker is the veto's
  *  state, and sharing it would couple the two detections. */
-function failingStreakWarning(
-  t: DeadTarget,
-  input: { tool_name?: unknown }
-): string[] {
+function failingStreakWarning(t: DeadTarget, input: { tool_name?: unknown }): string[] {
   if (t.sessionId === '') {
     return [];
   }

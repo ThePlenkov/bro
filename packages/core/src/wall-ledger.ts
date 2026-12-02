@@ -145,6 +145,7 @@ function parseRow(value: unknown): LedgerRow | undefined {
 function readLedgerText(path: string): string | undefined {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is local operator state
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(path, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -235,8 +236,10 @@ function writeState(path: string, state: LedgerState): void {
   let fd: number | undefined;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- temporary file is beside local ledger state
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(tmp, 'wx', 0o600);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- file descriptor belongs to the local ledger temp file
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(fd, JSON.stringify(state));
     closeSync(fd);
     fd = undefined;

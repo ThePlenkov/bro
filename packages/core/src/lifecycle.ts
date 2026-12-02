@@ -132,9 +132,11 @@ function compactLifecycle(file: string): void {
     if (statSync(file).size <= LIFECYCLE_MAX_BYTES) {
       return;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = readFileSync(file, 'utf8');
     const tail = raw.slice(raw.length - LIFECYCLE_KEEP_BYTES);
     const cut = tail.indexOf('\n');
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(`${file}.tmp`, cut >= 0 ? tail.slice(cut + 1) : tail);
     renameSync(`${file}.tmp`, file);
   } catch {
@@ -266,6 +268,7 @@ export function readLifecycle(
   }
   let raw: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = readFileSync(file, 'utf8');
   } catch {
     return [];

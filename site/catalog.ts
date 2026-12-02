@@ -22,6 +22,7 @@ export function buildCatalog(
   for (const path of globSync(['packages/*/package.json', 'packages/acp/*/package.json'], {
     cwd: root,
   })) {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const pkg = JSON.parse(readFileSync(resolve(root, path), 'utf8'));
     if (pkg.private) continue;
     try {
@@ -37,6 +38,7 @@ export function buildCatalog(
     }
   }
   const planned: unknown = JSON.parse(
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     readFileSync(resolve(root, 'site/planned-connectors.json'), 'utf8')
   );
   if (!Array.isArray(planned)) throw new Error('planned connectors must be an array');

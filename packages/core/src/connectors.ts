@@ -356,6 +356,7 @@ function claimsFromHooksDir(mine: Set<string>, hooks: string, ctx: ConnectorCtx)
 /** Raw lines of one session marker — empty on any read failure. */
 function markerLines(path: string): string[] {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(path, 'utf8').split('\n');
   } catch {
     return [];

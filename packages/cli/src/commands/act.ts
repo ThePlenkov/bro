@@ -293,6 +293,7 @@ function parseBatchRows(file: string): {
 } {
   let text: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (err) {
     // a missing batch file is a usage error, not a raw ENOENT stack

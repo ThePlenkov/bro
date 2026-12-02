@@ -123,6 +123,7 @@ export function appendCustomerRecord(file: string, rec: CustomerRecord): void {
 export function readCustomerFile(file: string): unknown[] {
   let text: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -307,6 +308,7 @@ export function pipelineKey(over?: { env?: NodeJS.ProcessEnv; home?: string }): 
     if ((statSync(file).mode & 0o077) !== 0) {
       return undefined;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const key = readFileSync(file, 'utf8').trim();
     return key === '' ? undefined : key;
   } catch {

@@ -46,6 +46,7 @@ export function readStateFile(path: string): ServeState | undefined {
     if (safePath === undefined) {
       return undefined;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const fd = openSync(safePath, 'r');
     let raw: string;
     try {

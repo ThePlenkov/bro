@@ -137,7 +137,9 @@ export async function runBenchReplayCommand(argv: string[]): Promise<void> {
   mkdirSync(outDir, { recursive: true });
   const jsonPath = join(outDir, 'replay.json');
   const mdPath = join(outDir, 'replay.md');
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(jsonPath, `${JSON.stringify(report, null, 2)}\n`);
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(mdPath, formatBenchReport(report));
 
   if (asJson) {

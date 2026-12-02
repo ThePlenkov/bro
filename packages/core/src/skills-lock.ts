@@ -127,6 +127,7 @@ function visitSkillEntry(walk: SkillWalk): void {
   try {
     walk.files.push({
       relativePath: relative(walk.dir, full).split('\\').join('/'),
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       content: readFileSync(full),
     });
   } catch {
@@ -144,6 +145,7 @@ export function readSkillLock(root: string): Map<string, LockedSkill> {
   const out = new Map<string, LockedSkill>();
   let raw: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = readFileSync(join(root, 'skills-lock.json'), 'utf8');
   } catch {
     return out;

@@ -53,6 +53,7 @@ export const resolveIn = (base: string, name: string): string => {
 
 export const ioExists = (path: string): boolean => existsSync(path);
 
+// nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
 export const ioRead = (path: string): string => readFileSync(path, 'utf8');
 
 export const ioReadDir = (path: string): Dirent[] => readdirSync(path, { withFileTypes: true });
@@ -76,6 +77,7 @@ export const ioWrite = (path: string, content: string, opts?: { exclusive?: bool
     constants.O_CREAT |
     (opts?.exclusive === true ? constants.O_EXCL : constants.O_TRUNC) |
     noFollow;
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const fd = openSync(path, flags);
   try {
     // Keep the descriptor use explicit: reject an unusual non-regular target
@@ -83,6 +85,7 @@ export const ioWrite = (path: string, content: string, opts?: { exclusive?: bool
     if (!fstatSync(fd).isFile()) {
       throw new Error(`write target is not a regular file: ${path}`);
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(fd, content);
   } finally {
     closeSync(fd);

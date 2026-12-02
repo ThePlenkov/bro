@@ -90,6 +90,7 @@ function actStates(ctx: Pick<PassCtx, 'state'>): ActEntry[] {
   const out: ActEntry[] = [];
   for (const f of names) {
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const v = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Partial<ActEntry>;
       if (typeof v.fetchedAt === 'number' && typeof v.state?.pr === 'number') {
         out.push(v as ActEntry);
@@ -347,8 +348,11 @@ export function projectFleet(mainRoot: string, now = Date.now()): ProjectResult 
       degraded: 'registry read',
     };
   }
-  return runFleetPass({ ...ctx, armedWorktrees: armedWorktrees(ctx) }, {
-    planes: () => readPlanes(ctx),
-    input: (t, planes) => treeInput(t, planes, ctx),
-  });
+  return runFleetPass(
+    { ...ctx, armedWorktrees: armedWorktrees(ctx) },
+    {
+      planes: () => readPlanes(ctx),
+      input: (t, planes) => treeInput(t, planes, ctx),
+    }
+  );
 }

@@ -89,6 +89,7 @@ export function modeSessionsDir(env: NodeJS.ProcessEnv = process.env): string | 
 export function readModeFile(path: string): Mode | undefined {
   let text: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(path, 'utf8');
   } catch {
     return undefined;
@@ -104,6 +105,7 @@ export function writeModeFile(path: string, mode: Mode, project?: string): void 
   mkdirSync(dirname(path), { recursive: true });
   const body = project === undefined || project === '' ? `${mode}\n` : `${mode}\n${project}\n`;
   const tmp = `${path}.${process.pid}.tmp`;
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, body);
   renameSync(tmp, path);
 }
@@ -158,6 +160,7 @@ export function listModeFiles(env: NodeJS.ProcessEnv = process.env): ModeFileEnt
     let raw: string | undefined;
     if (mode === undefined) {
       try {
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         raw = readFileSync(path, 'utf8').split('\n', 1)[0]?.trim();
       } catch {
         raw = undefined;
@@ -426,6 +429,7 @@ export class SnapshotStore {
     const path = this.eventPath(project, mode, event);
     if (path === null) return undefined;
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       return readFileSync(path, 'utf8');
     } catch {
       return undefined;
@@ -438,6 +442,7 @@ export class SnapshotStore {
     try {
       mkdirSync(dirname(path), { recursive: true });
       const tmp = `${path}.${process.pid}.tmp`;
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(tmp, text);
       renameSync(tmp, path);
       return true;
@@ -451,6 +456,7 @@ export class SnapshotStore {
     if (stamp === null) return;
     try {
       mkdirSync(dirname(stamp), { recursive: true });
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(stamp, `${Date.now()}\n`);
     } catch {
       // stamp is best-effort — a missing stamp just reads stale

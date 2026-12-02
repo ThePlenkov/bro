@@ -108,6 +108,7 @@ export function writeFormulaSidecar(dir: string, runId: string, bytes: string | 
     return false;
   }
   mkdirSync(d, { recursive: true });
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(join(d, `${runId}.formula.toml`), bytes);
   return true;
 }

@@ -96,6 +96,7 @@ function markerExists(dir: string, session: string, aspect: string): boolean {
 function touch(dir: string, session: string, aspect: string, content?: string): void {
   try {
     mkdirSync(dir, { recursive: true });
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(dir, `${session}.${aspect}`), content ?? new Date().toISOString(), {
       flag: 'w',
     });
@@ -127,6 +128,7 @@ function untrackedDigest(dir: string, rel: string): string {
     }
     if (st.size <= UNTRACKED_CONTENT_CAP) {
       const content = createHash('sha256')
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         .update(readFileSync(join(dir, rel)))
         .digest('hex');
       return `${rel}:${content.slice(0, 16)}`;
@@ -276,6 +278,7 @@ function verifyGateBlock(
   }
   const p = join(scope.sd, `${scope.session}.waste-tree`);
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     if (existsSync(p) && readFileSync(p, 'utf8').trim() === fp) {
       return 'waste-guard: tree unchanged since the last verify — edit first or pass BRO_WASTE_GUARD=0';
     }

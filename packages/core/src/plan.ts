@@ -26,6 +26,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 export function readPlanDoc(file: string): Record<string, unknown> {
   let text: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

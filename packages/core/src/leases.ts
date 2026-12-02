@@ -132,6 +132,7 @@ function isLease(value: unknown): value is Lease {
 function readLease(path: string): Lease | undefined {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is a project-scoped lease file
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
     return isLease(parsed) ? parsed : undefined;
   } catch {
@@ -186,6 +187,7 @@ function writeLease(path: string, lease: Lease): void {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- temporary file is beside a project-scoped lease
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(temporary, `${JSON.stringify(lease)}\n`, { mode: 0o600 });
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- temporary file is beside a project-scoped lease
     chmodSync(temporary, 0o600);

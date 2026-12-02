@@ -315,6 +315,7 @@ function gcEnvKeyIsAllowed(key: string): boolean {
 
 function gcTemplateFile(input: { templateDir: string; file: string; fallback: string }): string {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(join(input.templateDir, input.file), 'utf8');
   } catch {
     return input.fallback;
@@ -348,10 +349,13 @@ export function makeGascityConnector(ctx: ConnectorCtx, env: AgentConnectorEnv):
     if (existsSync(toml)) {
       return;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(toml, GC_CITY_TOML({ provider: commandCliName(command), command }));
     const agentDir = join(city, 'agents', template);
     mkdirSync(agentDir, { recursive: true });
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(agentDir, 'prompt.template.md'), GC_PROMPT_TEMPLATE);
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(agentDir, 'agent.toml'), GC_AGENT_TOML);
     const init = gcRun({
       args: [

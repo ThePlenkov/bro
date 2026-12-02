@@ -107,6 +107,7 @@ function ensureDebtDirExcluded(dir: string): void {
       } catch {
         /* not ignored — exclude it locally */
       }
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
       const entry = `${gitignoreLiteral(rel)}/`;
       if (!existing.split('\n').includes(entry)) {
@@ -175,6 +176,7 @@ export function loadAuthorPolicy(cwd?: string): AuthorPolicy {
     return fallback;
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<AuthorPolicy>;
     return {
       excluded_authors: parsed.excluded_authors ?? [],
@@ -189,6 +191,7 @@ function readJsonlLines<T>(path: string): T[] {
   if (!existsSync(path)) {
     return [];
   }
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   return readFileSync(path, 'utf8')
     .split('\n')
     .map(line => line.trim())
@@ -286,6 +289,7 @@ function atomicWrite(path: string, content: string): void {
   // recreating. Creation honors `mode & ~umask` (never broader), then chmod
   // restores the exact mode. Single open: reopening a 0o444 temp would EACCES.
   rmSync(tmp, { force: true });
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, content, mode === undefined ? 'utf8' : { encoding: 'utf8', mode });
   if (mode !== undefined) {
     chmodSync(tmp, mode);
@@ -501,6 +505,7 @@ export function readProcessedAt(cwd?: string): Map<number, string> {
     return new Map();
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, string>;
     return new Map(
       Object.entries(raw)

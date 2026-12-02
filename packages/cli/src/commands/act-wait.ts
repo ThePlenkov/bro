@@ -403,12 +403,14 @@ function waitLogFd(dir: string, pr: number): number | undefined {
   try {
     mkdirSync(dirname(p), { recursive: true });
     if (statSync(p).size > WAIT_LOG_CAP) {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(p, readFileSync(p, 'utf8').slice(-WAIT_LOG_CAP / 2));
     }
   } catch {
     // no log yet or unreadable — the append below creates/keeps it
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return openSync(p, 'a');
   } catch {
     return undefined;

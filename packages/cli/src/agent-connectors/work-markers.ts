@@ -70,6 +70,7 @@ export function writeWorkMarker(dir: string, agentId: string, molStep: string, p
     // no starttime = no reuse identity — better an ownerless marker on
     // the mtime window than a tag a recycled pid can impersonate
     const tag = start ? ` ${pid} ${start}` : '';
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(marker, `${Date.now()}${tag}\n${molStep}\n`);
   } catch {
     // marker is advisory — never break a spawn over detection cosmetics

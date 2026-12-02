@@ -280,6 +280,7 @@ export function busSocketPathForCommon(common: string): string {
  *  honored; a relative or missing value is no record at all. */
 export function busRecordedSocketPath(common: string): string | null {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const rec: unknown = JSON.parse(readFileSync(join(common, 'bro', 'bus.json'), 'utf8'));
     const sock = (rec as { socketPath?: unknown } | null)?.socketPath;
     return typeof sock === 'string' && isAbsolute(sock) ? sock : null;
@@ -682,6 +683,7 @@ export async function startBusBroker(dir: string, opts: BusBrokerOptions = {}): 
     // mkdir lives inside the guard too — its failure must not leave a
     // broker listening without discovery, same rule as the write
     mkdirSync(dirname(statePath), { recursive: true });
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(statePath, record, { mode: 0o600 });
   } catch (err) {
     // Discovery state is how a client finds the socket without
@@ -709,6 +711,7 @@ export async function startBusBroker(dir: string, opts: BusBrokerOptions = {}): 
       // replacement may already have rewritten the file, so unlink
       // only the record this broker wrote.
       try {
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         if (readFileSync(statePath, 'utf8') === record) {
           rmSync(statePath, { force: true });
         }

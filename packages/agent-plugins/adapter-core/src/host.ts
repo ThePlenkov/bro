@@ -801,6 +801,7 @@ async function runBro(
 
 function spawnBro(command: Command, args: string[], cwd: string): ChildProcess | null {
   try {
+    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     return spawn(command.cmd, [...command.args, ...args], {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],

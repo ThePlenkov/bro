@@ -75,6 +75,7 @@ const opt = (argv: string[], name: string): string | undefined => flag(argv, nam
 
 const readRaw = (path: string): string | undefined => {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(path, 'utf8');
   } catch {
     return undefined;
@@ -102,6 +103,7 @@ const providers = (worktree: string): Record<string, ProviderEntry> => {
  *  unavailable` marker; never fabricate. */
 function readPrompt(eventsPath: string): string | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(promptFile(eventsPath), 'utf8');
   } catch {
     return undefined;

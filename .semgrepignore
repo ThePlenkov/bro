@@ -1,0 +1,30 @@
+# Aikido/opengrep SAST scope.
+# This file does not affect the independent secrets scanner.
+
+# Generated adapter bundles are byte-for-byte materializations of
+# packages/agent-plugins/adapter-core and packages/agent-plugins/src.
+# Scan those sources once; scanning every generated copy only duplicates
+# the same finding and the copies must never be hand-edited.
+integrations/**/*.ts
+integrations/**/*.tsx
+plugins/kilo/bro/*.ts
+plugins/omp/bro/*.ts
+plugins/opencode/bro/*.ts
+plugins/opencode/bro/*.tsx
+plugins/pi/bro/*.ts
+
+# Test code, fixtures, and the private agent-e2e harness are not shipped
+# runtime attack surface. They intentionally construct temporary paths,
+# fake executables, malformed input, and boundary cases. Secrets scanning
+# still covers these files because betterleaks does not consume this file.
+**/*.test.ts
+**/*.test.tsx
+**/*.e2e.test.ts
+**/test/**
+**/tests/**
+**/__tests__/**
+**/fixtures/**
+packages/agent-e2e/**
+
+# Evidence output is scanner/reviewer telemetry, not application source.
+.evidence/**

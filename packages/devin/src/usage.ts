@@ -27,95 +27,93 @@
  * Reading is read-only and best-effort: a missing store, an unreadable
  * store or a Node without node:sqlite costs the numbers, never the run.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { otelEvent } from '@broject/providers'
-import { gitCommonDir } from '@broject/core'
-import { devinSessionPlane } from './plane.ts'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { otelEvent } from '@broject/providers';
+import { gitCommonDir } from '@broject/core';
+import { devinSessionPlane } from './plane.ts';
 
 /** One model's usage in a sample. */
 export interface DevinModelUsage {
-  model: string
+  model: string;
   /** DISTINCT request ids in this sample */
-  requests: number
+  requests: number;
   /** distinct sessions that made them */
-  sessions: number
+  sessions: number;
 }
 
 /** The live lane counts the plane already knows. */
 export interface DevinLaneCounts {
-  sessions: number
-  workers: number
-  batchWorkers: number
+  sessions: number;
+  workers: number;
+  batchWorkers: number;
 }
 
 /** The sampler's own state — the cursor and the cumulative counters. */
 export interface DevinUsageState {
   /** the last message_nodes row_id counted */
-  lastRowId: number
+  lastRowId: number;
   /** cumulative distinct requests per model */
-  models: Record<string, { requests: number; sessions: number }>
+  models: Record<string, { requests: number; sessions: number }>;
 }
 
 /** devin's store — the sibling of the session-locks dir the plane
  *  already derives (`<base>/devin/cli/`). */
-export function devinStorePath(
-  env: Record<string, string | undefined> = process.env
-): string {
-  const xdg = env['XDG_DATA_HOME']
-  const home = env['HOME'] !== undefined && env['HOME'] !== '' ? env['HOME'] : homedir()
-  const base = xdg !== undefined && xdg.trim() !== '' ? xdg : join(home, '.local', 'share')
-  return join(base, 'devin', 'cli', 'sessions.db')
+export function devinStorePath(env: Record<string, string | undefined> = process.env): string {
+  const xdg = env['XDG_DATA_HOME'];
+  const home = env['HOME'] !== undefined && env['HOME'] !== '' ? env['HOME'] : homedir();
+  const base = xdg !== undefined && xdg.trim() !== '' ? xdg : join(home, '.local', 'share');
+  return join(base, 'devin', 'cli', 'sessions.db');
 }
 
 /** How many message rows a sample looks at. The tail covers far more
  *  requests than one sampling window (20k rows ≈ 4.5k requests); a
  *  bigger tail costs seconds, not minutes. */
-const SAMPLE_ROWS = 20_000
+const SAMPLE_ROWS = 20_000;
 
 /** The sampler's state file — bro's own state, next to the other
  *  lane state. */
 export function devinUsageStatePath(root: string): string | null {
-  const common = gitCommonDir(root)
+  const common = gitCommonDir(root);
   if (common === null || common === '') {
-    return null
+    return null;
   }
-  return join(common, 'bro', 'devin-usage.json')
+  return join(common, 'bro', 'devin-usage.json');
 }
 
 export function readDevinUsageState(root: string): DevinUsageState {
-  const path = devinUsageStatePath(root)
-  const empty: DevinUsageState = { lastRowId: 0, models: {} }
+  const path = devinUsageStatePath(root);
+  const empty: DevinUsageState = { lastRowId: 0, models: {} };
   if (path === null) {
-    return empty
+    return empty;
   }
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    const lastRowId = (parsed as { lastRowId?: unknown } | null)?.lastRowId
-    const models = (parsed as { models?: unknown } | null)?.models
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const lastRowId = (parsed as { lastRowId?: unknown } | null)?.lastRowId;
+    const models = (parsed as { models?: unknown } | null)?.models;
     return {
       lastRowId: typeof lastRowId === 'number' ? lastRowId : 0,
       models:
-        typeof models === 'object' && models !== null
-          ? (models as DevinUsageState['models'])
-          : {},
-    }
+        typeof models === 'object' && models !== null ? (models as DevinUsageState['models']) : {},
+    };
   } catch {
-    return empty
+    return empty;
   }
 }
 
 export function writeDevinUsageState(root: string, state: DevinUsageState): void {
-  const path = devinUsageStatePath(root)
+  const path = devinUsageStatePath(root);
   if (path === null) {
-    return
+    return;
   }
   try {
-    mkdirSync(dirname(path), { recursive: true })
-    const tmp = `${path}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(state))
-    renameSync(tmp, path)
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
+    writeFileSync(tmp, JSON.stringify(state));
+    renameSync(tmp, path);
   } catch {
     // fail-open — the numbers cost the next sample, never the run
   }
@@ -133,17 +131,17 @@ const USAGE_SQL = `SELECT s.model AS model,
           WHERE m.row_id > ?
             AND m.row_id <= ?
             AND json_extract(m.chat_message, '$.metadata.request_id') IS NOT NULL
-          GROUP BY s.model`
+          GROUP BY s.model`;
 
 /** The sqlite handle — node:sqlite's shape, narrowed to what the
  *  sampler uses. */
 type SqliteDatabase = {
   prepare: (sql: string) => {
-    all: (...p: unknown[]) => unknown[]
-    get: (...p: unknown[]) => unknown
-  }
-  close: () => void
-}
+    all: (...p: unknown[]) => unknown[];
+    get: (...p: unknown[]) => unknown;
+  };
+  close: () => void;
+};
 
 /** Open the store read-only. node:sqlite is unflagged from Node 23 on;
  *  on 22.x it needs a flag, so the import is dynamic and its failure is
@@ -153,35 +151,35 @@ async function openSqlite(
 ): Promise<SqliteDatabase | undefined> {
   try {
     const mod = (await import('node:sqlite')) as unknown as {
-      DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => SqliteDatabase
-    }
-    return new mod.DatabaseSync(devinStorePath(env), { readOnly: true })
+      DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => SqliteDatabase;
+    };
+    return new mod.DatabaseSync(devinStorePath(env), { readOnly: true });
   } catch {
-    return undefined
+    return undefined;
   }
 }
 
 /** One sample: the distinct requests and sessions per model among the
  *  rows AFTER `sinceRowId`, plus the newest row id seen. */
 export interface DevinUsageSample {
-  lastRowId: number
-  usage: DevinModelUsage[]
+  lastRowId: number;
+  usage: DevinModelUsage[];
   /** false when the store could not be read at all — 'no requests' and
    *  'could not look' are different facts and must not look alike. */
-  ok: boolean
+  ok: boolean;
 }
 
 export async function sampleDevinUsage(opts: {
-  sinceRowId?: number
-  limit?: number
-  env?: Record<string, string | undefined>
+  sinceRowId?: number;
+  limit?: number;
+  env?: Record<string, string | undefined>;
 }): Promise<DevinUsageSample> {
-  const env = opts.env ?? process.env
-  const since = opts.sinceRowId ?? 0
-  const limit = opts.limit ?? SAMPLE_ROWS
-  const db = await openSqlite(env)
+  const env = opts.env ?? process.env;
+  const since = opts.sinceRowId ?? 0;
+  const limit = opts.limit ?? SAMPLE_ROWS;
+  const db = await openSqlite(env);
   if (db === undefined) {
-    return { lastRowId: since, usage: [], ok: false }
+    return { lastRowId: since, usage: [], ok: false };
   }
   try {
     // The cursor is the TAIL's boundary — every row scanned, including
@@ -194,32 +192,30 @@ export async function sampleDevinUsage(opts: {
         `SELECT MAX(row_id) AS last_row FROM (
            SELECT row_id FROM message_nodes ORDER BY row_id DESC LIMIT ?)`
       )
-      .get(limit) as { last_row: number | null } | undefined
-    const boundary = tail?.last_row ?? since
+      .get(limit) as { last_row: number | null } | undefined;
+    const boundary = tail?.last_row ?? since;
     if (boundary <= since) {
-      return { lastRowId: since, usage: [], ok: true }
+      return { lastRowId: since, usage: [], ok: true };
     }
-    const rows = db
-      .prepare(USAGE_SQL)
-      .all(limit, since, boundary) as Array<{
-      model: string | null
-      requests: number
-      sessions: number
-    }>
+    const rows = db.prepare(USAGE_SQL).all(limit, since, boundary) as Array<{
+      model: string | null;
+      requests: number;
+      sessions: number;
+    }>;
     return {
       lastRowId: boundary,
-      usage: rows.map((r) => ({
+      usage: rows.map(r => ({
         model: r.model ?? '(none)',
         requests: Number(r.requests),
         sessions: Number(r.sessions),
       })),
       ok: true,
-    }
+    };
   } catch {
-    return { lastRowId: since, usage: [], ok: false }
+    return { lastRowId: since, usage: [], ok: false };
   } finally {
     try {
-      db.close()
+      db.close();
     } catch {
       // closing a read-only handle never fails the read
     }
@@ -240,42 +236,42 @@ export async function emitDevinUsage(
 ): Promise<void> {
   // the live counts — the plane already knows them
   try {
-    const plane = devinSessionPlane
+    const plane = devinSessionPlane;
     const counts: DevinLaneCounts = {
       sessions: plane.countLive(bag),
       workers: plane.countWorkers?.(bag) ?? 0,
       batchWorkers: plane.countBatchWorkers?.(bag) ?? 0,
-    }
+    };
     otelEvent('lane.devin.lane', {
       sessions: counts.sessions,
       workers: counts.workers,
       batch_workers: counts.batchWorkers,
-    })
+    });
   } catch {
     // the counts are lost, the rate is not
   }
   // the account's request rate — an incremental sample of devin's store
   try {
-    const state = readDevinUsageState(root)
+    const state = readDevinUsageState(root);
     // the env the WORKERS run under — the bag is devin's config, not the
     // environment: a worker with its own XDG_DATA_HOME writes its
     // requests to its own store, and sampling the wrong one reports
     // someone else's account
-    const sample = await sampleDevinUsage({ sinceRowId: state.lastRowId, env })
+    const sample = await sampleDevinUsage({ sinceRowId: state.lastRowId, env });
     if (!sample.ok) {
       // the store could not be read — the numbers are UNKNOWN, and the
       // cursor must not advance (or the next sample would skip the rows
       // in between). Say so instead of reporting a rate of zero.
-      otelEvent('lane.devin.usage.unavailable', { since_row_id: state.lastRowId })
-      return
+      otelEvent('lane.devin.usage.unavailable', { since_row_id: state.lastRowId });
+      return;
     }
     for (const u of sample.usage) {
-      const prior = state.models[u.model] ?? { requests: 0, sessions: 0 }
+      const prior = state.models[u.model] ?? { requests: 0, sessions: 0 };
       const cumulative = {
         requests: prior.requests + u.requests,
         sessions: Math.max(prior.sessions, u.sessions),
-      }
-      state.models[u.model] = cumulative
+      };
+      state.models[u.model] = cumulative;
       // the DELTA over the sampling window — a rate, not a level: the
       // dashboard sums the deltas per interval
       otelEvent('lane.devin.model.usage', {
@@ -284,10 +280,10 @@ export async function emitDevinUsage(
         sessions: u.sessions,
         total_requests: cumulative.requests,
         sampled_at: new Date(now).toISOString(),
-      })
+      });
     }
-    state.lastRowId = Math.max(state.lastRowId, sample.lastRowId)
-    writeDevinUsageState(root, state)
+    state.lastRowId = Math.max(state.lastRowId, sample.lastRowId);
+    writeDevinUsageState(root, state);
   } catch {
     // the rate is lost, the counts are not
   }

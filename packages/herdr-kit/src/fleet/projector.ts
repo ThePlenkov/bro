@@ -201,8 +201,10 @@ function scanLedgerFile(
 ): void {
   let fd: number | undefined;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(p, 'r');
     const mtime = fstatSync(fd).mtimeMs;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed = JSON.parse(readFileSync(fd, 'utf8')) as PluginLedgerFile;
     for (const [path, rec] of Object.entries(parsed.workspaces ?? {})) {
       add(out.ws, path, { rec, mtime, live: rec.ws !== undefined && liveWs.has(rec.ws) });
@@ -618,10 +620,7 @@ function stateOf(j: PaneJob, path: string, led: PaneLed): FleetPaneState {
   const prev = readFleetState(path);
   const degraded = j.title === basename(j.ws.tree.path);
   const title =
-    degraded &&
-    prev?.title !== undefined &&
-    prev.title !== '' &&
-    prev.slug === j.slug
+    degraded && prev?.title !== undefined && prev.title !== '' && prev.slug === j.slug
       ? prev.title
       : j.title;
   return {

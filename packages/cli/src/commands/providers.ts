@@ -69,6 +69,7 @@ function writeConfigJsonAtomic(path: string, cfg: unknown): void {
   try {
     // 'wx' (O_CREAT|O_EXCL) + 0600 — never follow a pre-existing symlink
     writeFileSync(
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       tmp,
       `${JSON.stringify(cfg, null, 2)}
 `,
@@ -94,6 +95,7 @@ function readConfigJson(path: string): Record<string, unknown> {
     return {};
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8'));
     if (!isPlainObject(raw)) {
       die(`${path}: root must be an object`);

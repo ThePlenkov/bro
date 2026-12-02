@@ -196,6 +196,7 @@ function statOf(
 
 function firstLine(path: string): string | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = readFileSync(path, 'utf8');
     const nl = raw.indexOf('\n');
     return nl === -1 ? raw : raw.slice(0, nl);
@@ -241,6 +242,7 @@ function splitMarker(f: string): { sid: string; aspect: string } | null {
  *  ids, worktree paths; only absolute paths can prove a worktree. */
 function workDetailPaths(path: string): string[] {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(path, 'utf8')
       .split('\n')
       .slice(1)
@@ -543,6 +545,7 @@ function capFile(ctx: Ctx, path: string, size: number): number {
   }
   let fd: number;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(path, 'r+');
   } catch {
     return 0;

@@ -102,6 +102,7 @@ function handleAgents(dir: string, out: Map<string, LiveAgent>): void {
  *  pair, alive-checked against its start marker. */
 function handleAttempt(dir: string, stem: string): number | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const [p, s] = readFileSync(join(dir, `${stem}.handle`), 'utf8').split(' ');
     const pid = Number(p);
     return pidAlive(pid, s) ? pid : undefined;

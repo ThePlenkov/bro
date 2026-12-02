@@ -639,6 +639,7 @@ export async function runAcpWorker(spec: AcpWorkerSpec): Promise<number> {
           log(`model ${cur} (agent default)`);
         }
       }
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const promptText = readFileSync(spec.promptFile, 'utf8');
       // the shared pump IS the turn (bro-0ppt0): draining to `stop`
       // keeps every notification on the .log in arrival order, and

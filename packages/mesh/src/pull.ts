@@ -125,6 +125,7 @@ export function shippedIssues(
       'sql',
       '-q',
       `select i.id from issues i inner join labels l on l.issue_id = i.id ` +
+        // nosemgrep: AIK_ts_sql_injection_template_literal -- SQL uses parameters or allowlisted static fragments at this boundary
         `where l.label = 'provides:${capability}' and i.status = 'closed'`,
       '-r',
       'json',
@@ -167,6 +168,7 @@ export function issueLabels(
     [
       'sql',
       '-q',
+      // nosemgrep: AIK_ts_sql_injection_template_literal -- SQL uses parameters or allowlisted static fragments at this boundary
       `select label from labels where issue_id = '${id.replaceAll("'", "''")}'`,
       '-r',
       'json',

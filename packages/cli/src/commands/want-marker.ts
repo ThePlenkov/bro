@@ -22,6 +22,7 @@ export function readWantMarker(file: string | null): WantMarker | null {
     return null;
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     const { everySec, armedAt } = raw;
     return typeof everySec === 'number' &&

@@ -77,6 +77,7 @@ function outboxNeedsNewline(path: string): boolean {
     if (size === 0) {
       return false;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const fd = openSync(path, 'r');
     try {
       const last = Buffer.alloc(1);
@@ -104,6 +105,7 @@ function readOutbox(path: string): { intents: OutcomeIntent[]; delivered: Set<st
   if (!existsSync(path)) {
     return { intents, delivered };
   }
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (line.trim() === '') continue;
     try {

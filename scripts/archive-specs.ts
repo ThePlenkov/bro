@@ -112,6 +112,7 @@ class Repository {
   private read(path: string): string | undefined {
     let descriptor: number | undefined;
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       descriptor = fs.openSync(path, 'r');
       const size = fs.fstatSync(descriptor).size;
       if (!Number.isSafeInteger(size) || size > 64 * 1024 * 1024) return undefined;
@@ -138,10 +139,7 @@ class Repository {
   }
 
   private referrerFiles(): string[] {
-    const roots = [
-      join(this.root, 'docs'),
-      join(this.root, 'site', 'content'),
-    ];
+    const roots = [join(this.root, 'docs'), join(this.root, 'site', 'content')];
     const files = roots.flatMap(root => this.filesIn(root));
     const specs = join(this.root, 'specs');
     try {
@@ -166,7 +164,7 @@ class Repository {
     if (relativePath.startsWith(`specs${sep}archive${sep}`)) return [];
     const words = this.read(file)?.match(WORDS) ?? [];
     return words
-      .map(word => word.endsWith('.md') ? word.slice(0, -3) : word)
+      .map(word => (word.endsWith('.md') ? word.slice(0, -3) : word))
       .filter(word => ids.has(word) && relativePath !== candidate);
   }
 

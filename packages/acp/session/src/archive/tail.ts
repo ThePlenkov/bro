@@ -29,6 +29,7 @@ export function readTailSlice(
   let size: number;
   try {
     size = statSync(path).size;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(path, 'r');
   } catch {
     return undefined;

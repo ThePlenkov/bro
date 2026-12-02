@@ -155,6 +155,7 @@ function markerInfo(
     if (!st.isFile() || dot <= 0) {
       return null;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const head = readFileSync(path, 'utf8').split('\n')[0];
     if (!markerLive(head, st.mtimeMs, LIVE_SESSION_MS, now)) {
       return null;
@@ -201,6 +202,7 @@ export function liveSessionClaims(
     try {
       const beads = [
         ...new Set(
+          // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
           readFileSync(join(hooksDir, f), 'utf8')
             .split('\n')
             .slice(1)
@@ -490,12 +492,14 @@ function installHookShim(cwd: string, spec: HookShimSpec): InstallResult {
   const local = join(dir, spec.localName);
   try {
     if (existsSync(hook)) {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const cur = readFileSync(hook, 'utf8');
       if (cur.includes(spec.mark)) {
         if (cur === spec.shim) {
           return { state: 'already', path: hook };
         }
         // stale bro shim — refresh in place (a .local chain survives)
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         writeFileSync(hook, spec.shim);
         chmodSync(hook, 0o755);
         return { state: 'installed', path: hook };
@@ -508,6 +512,7 @@ function installHookShim(cwd: string, spec: HookShimSpec): InstallResult {
       }
       renameSync(hook, local);
       try {
+        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         writeFileSync(hook, spec.shim);
         chmodSync(hook, 0o755);
       } catch (e) {
@@ -519,6 +524,7 @@ function installHookShim(cwd: string, spec: HookShimSpec): InstallResult {
       return { state: 'chained', path: hook };
     }
     mkdirSync(dir, { recursive: true });
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(hook, spec.shim);
     chmodSync(hook, 0o755);
     return { state: 'installed', path: hook };
@@ -544,6 +550,7 @@ function uninstallHookShim(
   try {
     const had = existsSync(hook);
     if (had) {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       if (!readFileSync(hook, 'utf8').includes(mark)) {
         return { state: 'error', err: `${name} is not bro's — refusing to remove it` };
       }

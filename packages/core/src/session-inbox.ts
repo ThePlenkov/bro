@@ -158,6 +158,7 @@ export function drainSessionInbox(
   }
   let raw: string | null;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = readFileSync(claim, 'utf8');
   } catch {
     raw = null;

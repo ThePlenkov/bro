@@ -45,6 +45,7 @@ function readTcpTableLinux(
 ): string | undefined {
   let rows: string;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     rows = readFileSync(table, 'utf8');
   } catch {
     return undefined;

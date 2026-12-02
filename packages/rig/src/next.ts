@@ -109,6 +109,7 @@ function markerArmed(file: string): boolean {
     // checkout being probed. Open it without following a final symlink and
     // read through the descriptor so a replaced path cannot turn this probe
     // into an arbitrary file read.
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       if (!fstatSync(fd).isFile()) {

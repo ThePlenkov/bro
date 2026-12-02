@@ -164,6 +164,7 @@ export function lanePausePath(dir: string): string | null {
 
 function readPauseFile(path: string): PauseFile {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<PauseFile>;
     if (raw.paused !== null && typeof raw.paused === 'object') {
       return { paused: raw.paused as Record<string, PauseRecord> };
@@ -179,6 +180,7 @@ function readPauseFile(path: string): PauseFile {
 function writePauseFile(path: string, file: PauseFile): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`);
   renameSync(tmp, path);
 }

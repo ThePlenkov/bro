@@ -37,6 +37,7 @@ function gitDirFromFile(dot: string): string | undefined {
   // the gitdir line, read without backtracking: a character class (not
   // `\s`, which crosses a line) and no `$` after the capture — the
   // capture stops at the line end by itself
+  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const named = /^gitdir:[ \t]*(.*)/m.exec(readFileSync(dot, 'utf8'));
   if (named?.[1] === undefined) return undefined;
   const path = named[1].trim();
@@ -87,6 +88,7 @@ export function readRouterEndpoint(dir: string): RouterEndpoint | undefined {
   if (path === undefined) return undefined;
   let raw: unknown;
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
     return undefined;

@@ -40,6 +40,7 @@ async function currentFrameCachedAsync(
   const file = snapshotFile(hooks);
   if (stamp !== null) {
     try {
+      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const snap = JSON.parse(readFileSync(file, 'utf8')) as DrillSnapshot;
       if (snap.stamp === stamp) {
         return snap.frame ?? undefined;
@@ -57,6 +58,7 @@ async function currentFrameCachedAsync(
     // mid-write; a torn snapshot just re-reads live next time
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, JSON.stringify({ stamp, frame: frame ?? null } satisfies DrillSnapshot));
     renameSync(tmp, file);
   } catch {

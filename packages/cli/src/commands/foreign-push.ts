@@ -56,6 +56,7 @@ export async function readHeadMemory(
     return undefined;
   }
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
     const sha = (parsed as { sha?: unknown } | null)?.sha;
     return typeof sha === 'string' && sha !== '' ? sha : undefined;
@@ -79,6 +80,7 @@ export async function writeHeadMemory(
   try {
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     await writeFile(tmp, JSON.stringify({ sha, at: new Date().toISOString() }));
     await rename(tmp, path);
   } catch {

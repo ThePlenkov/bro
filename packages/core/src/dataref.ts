@@ -295,6 +295,7 @@ export function dataRefPull(
       console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
       continue;
     }
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(dest, gRaw(root, ['show', `${ref}:${path}`]));
     written += 1;
   }

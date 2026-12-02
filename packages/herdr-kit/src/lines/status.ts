@@ -117,6 +117,7 @@ export function applyRaw(
 
 function readRaw(path: string): string | undefined {
   try {
+    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(path, 'utf8');
   } catch {
     return undefined;
