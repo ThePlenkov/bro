@@ -107,9 +107,7 @@ const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as Record<string, unknow
 // $HOME-confined, and metadata.json-validated in resolveBeads(); the
 // sinks below are the whole point of the tool.
 const beadPath = (...p: string[]) => join(beads, ...p);
-// nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
 const rd = (p: string) => readFileSync(beadPath(p), 'utf8'); // NOSONAR — canonicalized at resolveBeads
-// nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
 const wr = (p: string, c: string) => writeFileSync(beadPath(p), c); // NOSONAR — canonicalized at resolveBeads
 const ex = (p: string) => existsSync(beadPath(p)); // NOSONAR — canonicalized at resolveBeads
 const mv = (a: string, b: string) => renameSync(beadPath(a), beadPath(b)); // NOSONAR — canonicalized at resolveBeads

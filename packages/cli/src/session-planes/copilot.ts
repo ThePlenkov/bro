@@ -65,7 +65,6 @@ export function copilotCountFile(resDir?: string): string {
  *  a fabricated zero. */
 export function readCopilotCount(file: string): CopilotCountCache | undefined {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
     if (typeof v !== 'object' || v === null || Array.isArray(v)) {
       return undefined;
@@ -107,7 +106,6 @@ export function writeCopilotCount(
     }
     try {
       mkdirSync(dirname(file), { recursive: true });
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(file, `${JSON.stringify(cache)}\n`);
     } catch {
       // a cache that can't persist just stays absent — the next count

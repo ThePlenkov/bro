@@ -96,7 +96,6 @@ function writeBacklogSnapshot(root: string): void {
       .filter(l => l.trim() !== '')
       .map(l => JSON.parse(l));
     const snap = compactBacklog(rows);
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(root, '.agents', 'backlog.json'), JSON.stringify(snap));
     console.log(`bro sync: backlog snapshot — ${snap.total_open} open → .agents/backlog.json`);
   } catch (err) {

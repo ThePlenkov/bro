@@ -105,7 +105,6 @@ export function writeReport(dir: string, input: DrillReportInput): string {
   const path = join(dir, `${input.frame.id}.md`);
   const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, renderReport(input));
     renameSync(tmp, path);
   } catch (err) {
@@ -131,7 +130,6 @@ export function listReports(dir: string): DrillReportEntry[] {
     .filter(f => f.endsWith('.md'))
     .sort()) {
     const path = join(dir, name);
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const text = readFileSync(path, 'utf8');
     // the key must sit inside the delimited frontmatter — a `drill:`
     // line in the body doesn't make a file a report

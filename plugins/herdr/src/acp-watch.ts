@@ -21,7 +21,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   AcpRenderer,
@@ -83,7 +83,6 @@ export function occupyAcpWatchLane(worktree: string, stateDir = ACP_WATCH_STATE_
   };
   for (;;) {
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(marker, `${JSON.stringify(owner, null, 2)}\n`, { flag: 'wx' });
       return { marker, worktree: resolved, owner };
     } catch (err) {
@@ -107,7 +106,6 @@ export function occupyAcpWatchLane(worktree: string, stateDir = ACP_WATCH_STATE_
 
 function readLaneMarker(marker: string): LaneMarker | undefined {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const value = JSON.parse(readFileSync(marker, 'utf8')) as Partial<LaneMarker>;
     if (
       !Number.isInteger(value.pid) ||
@@ -265,6 +263,7 @@ const dim = (text: string, color: boolean): string => (color ? `\u001b[2m${text}
 export class Wire {
   readonly renderer: AcpRenderer;
   private readonly write: (msg: RpcMessage) => void;
+  private readonly cwd: string;
   private readonly pending = new Map<
     number | string,
     { res: (v: unknown) => void; rej: (e: Error) => void; method: string }
@@ -282,9 +281,14 @@ export class Wire {
   private turnSettled: ((reason: string | undefined) => void) | undefined;
   private turnDone = false;
 
-  constructor(write: (msg: RpcMessage) => void, renderer: AcpRenderer) {
+  constructor(write: (msg: RpcMessage) => void, renderer: AcpRenderer, cwd = process.cwd()) {
     this.write = write;
     this.renderer = renderer;
+    try {
+      this.cwd = realpathSync(resolve(cwd));
+    } catch {
+      this.cwd = resolve(cwd);
+    }
   }
 
   /** The turn boundary fires once — a real prompt response draws the
@@ -315,11 +319,20 @@ export class Wire {
       return { error: { code: -32602, message: 'fs/read_text_file: path must be a string' } };
     }
     try {
-      if (!statSync(p.path).isFile()) {
+      // The backend is a protocol peer, not the local operator. A read
+      // capability must not become a host-file oracle: resolve relative
+      // paths against the session cwd, then confine the real target to it.
+      const candidate = resolve(this.cwd, p.path);
+      const real = realpathSync(candidate);
+      if (real !== this.cwd && !real.startsWith(this.cwd + sep)) {
+        return {
+          error: { code: -32000, message: 'fs/read_text_file: path escapes the session cwd' },
+        };
+      }
+      if (!statSync(real).isFile()) {
         return { error: { code: -32000, message: 'fs/read_text_file: path is not a file' } };
       }
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
-      return { result: { content: readFileSync(p.path, 'utf8') } };
+      return { result: { content: readFileSync(real, 'utf8') } };
     } catch (err) {
       return { error: { code: -32000, message: `fs/read_text_file: ${errMsg(err)}` } };
     }
@@ -487,7 +500,6 @@ function spawnPump(cli: Cli, renderer: AcpRenderer, out: (s: string) => void): P
   // --cmd IS this watcher's job (a pane supervisor); shellWords keeps it argv-only
   // with no shell re-parse, so the spawned program cannot differ from what the
   // operator typed. Same seam class as the .codacy.yml exclude-path entries.
-  // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
   const child: ChildProcess = spawn(cli.cmdArgv[0] as string, cli.cmdArgv.slice(1), {
     cwd: cli.cwd,
     // BRO_HOOKS=0 — a machine backend: bro hooks no-op in the child
@@ -716,7 +728,6 @@ async function runOccupied(
 export function runFixture(file: string, renderer: AcpRenderer): number {
   const wire = new Wire(() => {}, renderer);
   wire.onTurnEnd = reason => renderer.turnEnd(reason);
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     wire.onLine(line);
   }

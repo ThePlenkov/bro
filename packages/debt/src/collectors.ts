@@ -423,7 +423,6 @@ export function importSarifFiles(ctx: CollectCtx, root: string, files: string[])
 function collectSarifFile(ctx: CollectCtx, root: string, file: string): DebtRecord[] {
   let raw: string;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = readFileSync(file, 'utf8');
   } catch (err) {
     throw new SourceSkipped(

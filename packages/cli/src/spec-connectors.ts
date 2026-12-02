@@ -116,7 +116,6 @@ export const nativeSpecConnector: Connector = {
         }
         mkdirSync(dirname(path), { recursive: true });
         writeFileSync(
-          // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
           path,
           scaffoldBody(id, opts.title ?? '', parent?.dirSpec === true ? undefined : opts.parent)
         );

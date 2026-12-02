@@ -301,7 +301,6 @@ function archiveBurn(
       provFailed.push(r.id);
     }
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(provFile, provLines.join('\n') + (provLines.length > 0 ? '\n' : ''));
   console.log(`archive: ${cfg.dir}/${ts}.jsonl (+${provRows} provenance rows)`);
   return { issuesFile, provFailed };

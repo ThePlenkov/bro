@@ -137,7 +137,6 @@ export function watchBegin(dir: string, w: Omit<PendingWatch, 'pid' | 'startedAt
     const path = join(wd, `${w.pr}-${process.pid}-${randomBytes(6).toString('hex')}.json`);
     const tmp = `${path}.tmp`;
     writeFileSync(
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       tmp,
       JSON.stringify(
         {
@@ -210,7 +209,6 @@ export function watchHeartbeat(
     const path = join(wd, `${w.pr}-${kind}-${process.pid}.json`);
     const tmp = `${path}.tmp`;
     writeFileSync(
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       tmp,
       JSON.stringify(
         {
@@ -248,7 +246,6 @@ export function watchRefresh(path: string | null): void {
   }
   const tmp = `${path}.tmp`;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, JSON.stringify({ ...w, startedAt: Date.now() }, null, 2));
     renameSync(tmp, path);
   } catch {
@@ -277,7 +274,6 @@ export function watchVerdict(
     const path = join(wd, `${w.pr}-blocked-${process.pid}-${randomBytes(6).toString('hex')}.json`);
     const tmp = `${path}.tmp`;
     writeFileSync(
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       tmp,
       JSON.stringify(
         {
@@ -343,7 +339,6 @@ export function watchRetire(file: string): boolean {
 
 function readMarker(file: string): PendingWatch | null {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const w = JSON.parse(readFileSync(file, 'utf8')) as PendingWatch;
     return typeof w.pr === 'number' &&
       typeof w.link === 'string' &&

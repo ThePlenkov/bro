@@ -1894,7 +1894,6 @@ export async function runAcpProxy(command: string[], opts: AcpProxyOptions = {})
     return 2;
   }
   const bin = command[0];
-  // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
   const child: ChildProcess = spawn(bin, command.slice(1), {
     stdio: ['pipe', 'pipe', 'inherit'],
     env: acpChildEnv(),

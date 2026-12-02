@@ -89,7 +89,6 @@ export function readDevinUsageState(root: string): DevinUsageState {
     return empty;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
     const lastRowId = (parsed as { lastRowId?: unknown } | null)?.lastRowId;
     const models = (parsed as { models?: unknown } | null)?.models;
@@ -111,7 +110,6 @@ export function writeDevinUsageState(root: string, state: DevinUsageState): void
   try {
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, JSON.stringify(state));
     renameSync(tmp, path);
   } catch {

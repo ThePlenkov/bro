@@ -116,7 +116,6 @@ export function resolveSessionId(dir: string, explicit?: string): string {
         if (!st.isFile()) {
           continue;
         }
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         const first = readFileSync(p, 'utf8').split('\n', 1)[0];
         if (!markerLive(first, st.mtimeMs, LIVE_SESSION_MS, now)) {
           continue;
@@ -241,7 +240,6 @@ function traceCandidates(hooks: string, sid: string, terms: string[], cap: numbe
   }
   const out: string[] = [];
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     for (const line of readFileSync(file, 'utf8')
       .split('\n')
       .filter(l => l.trim() !== '')
@@ -298,7 +296,6 @@ function logGap(hooks: string, sid: string, question: string): boolean {
     const path = join(dir, safeId(sid) || 'cli');
     const run = (): boolean => {
       try {
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         if (readFileSync(path, 'utf8').split('\n').includes(line)) {
           return false;
         }

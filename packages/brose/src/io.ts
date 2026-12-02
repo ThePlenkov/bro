@@ -15,14 +15,12 @@ import { dirname } from 'node:path';
 
 export const ioExists = (path: string): boolean => existsSync(path);
 
-// nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
 export const ioRead = (path: string): string => readFileSync(path, 'utf8');
 
 export const ioWrite = (path: string, content: string, opts?: { exclusive?: boolean }): void => {
   mkdirSync(dirname(path), { recursive: true });
   // `wx` makes the no-overwrite check atomic — an existsSync pre-check
   // leaves a window where another writer lands first.
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(path, content, opts?.exclusive === true ? { flag: 'wx' } : {});
 };
 

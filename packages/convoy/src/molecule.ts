@@ -209,7 +209,6 @@ export function formulaSteps(formula: string): MolIssue[] {
         return false;
       }
       try {
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         readFileSync(path);
         return true;
       } catch {
@@ -217,7 +216,6 @@ export function formulaSteps(formula: string): MolIssue[] {
       }
     });
     if (file === undefined) throw error;
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     doc = parse(readFileSync(file, 'utf8')) as typeof doc;
   }
   return (doc.steps ?? []).map(s => ({

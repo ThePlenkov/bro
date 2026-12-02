@@ -51,7 +51,6 @@ const QUESTION_TYPES = ['choice', 'score', 'noul'] as const;
  *  content goes in structured (state may be a string, object, or array);
  *  anything else is the raw string. */
 export function loadState(spec: string): unknown {
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const text = spec === '-' ? readFileSync(0, 'utf8') : readFileSync(spec, 'utf8');
   try {
     return JSON.parse(text);
@@ -120,7 +119,6 @@ function questionProblems(id: string, q: unknown): string[] {
 export function loadQuestions(path: string): Record<string, JudgeQuestion> {
   let parsed: unknown;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     console.error(`error: --questions ${path}: ${err instanceof Error ? err.message : err}`);

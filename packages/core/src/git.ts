@@ -622,7 +622,6 @@ function markerVerdict(
     if (!statSync(marker).isFile()) {
       return 'prune'; // .git dir — sub is a checkout; prune
     }
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(marker, 'utf8'));
     return m !== null && real(resolve(sub, m[1].trim())) === realCommon ? 'hit' : 'prune';
   } catch {

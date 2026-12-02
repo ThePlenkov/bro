@@ -10,7 +10,16 @@
  * leak into the data ref by construction.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { git, gitTry } from './git.ts';
@@ -295,8 +304,18 @@ export function dataRefPull(
       console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
       continue;
     }
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
-    writeFileSync(dest, gRaw(root, ['show', `${ref}:${path}`]));
+    // The leaf itself may be an untracked symlink even when every parent is
+    // inside the checkout. O_NOFOLLOW refuses that leaf instead of letting
+    // writeFileSync chase it outside the worktree.
+    const fd = openSync(
+      dest,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
+    );
+    try {
+      writeFileSync(fd, gRaw(root, ['show', `${ref}:${path}`]));
+    } finally {
+      closeSync(fd);
+    }
     written += 1;
   }
   return written;

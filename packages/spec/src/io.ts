@@ -16,7 +16,6 @@ import {
 
 export const ioExists = (path: string): boolean => existsSync(path);
 
-// nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
 export const ioRead = (path: string): string => readFileSync(path, 'utf8');
 
 export const ioReadDir = (path: string): Dirent[] => readdirSync(path, { withFileTypes: true });
@@ -30,6 +29,5 @@ export const ioMkdir = (path: string, recursive = false): void => {
 };
 
 export const ioWrite = (path: string, content: string): void => {
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(path, content, 'utf8');
 };

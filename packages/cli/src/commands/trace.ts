@@ -259,7 +259,6 @@ const cursorPath = (traceDir: string): string => join(traceDir, CURSOR_NAME);
 
 function readCursor(path: string): ExportCursor {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const v: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
       const c = v as Partial<ExportCursor>;
@@ -284,7 +283,6 @@ function writeCursor(path: string, cursor: ExportCursor): void {
   try {
     mkdirSync(dirname(path), { recursive: true });
     withFileLock(`${path}.lock`, () => {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(path, JSON.stringify(cursor));
     });
   } catch {
@@ -345,7 +343,6 @@ function scanJournals(
   for (const j of journalFiles(traceDir, session)) {
     let lines: string[];
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       lines = readFileSync(j.path, 'utf8')
         .split('\n')
         .filter(l => l.trim() !== '');

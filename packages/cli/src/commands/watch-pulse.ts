@@ -76,7 +76,6 @@ export function armPulse(dir: string, everySec: number): { state: ArmState; mark
   const marker: PulseMarker = { everySec, armedAt: new Date().toISOString() };
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, JSON.stringify(marker, null, 2));
   renameSync(tmp, file);
   return { state: cur === null ? 'armed' : 'updated', marker };
@@ -166,7 +165,6 @@ export function readPulseSpawn(dir: string): PulseSpawn | null {
     return null;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return parsePulseSpawn(JSON.parse(readFileSync(file, 'utf8')));
   } catch {
     return null;
@@ -180,7 +178,6 @@ export function writePulseSpawn(dir: string, record: PulseSpawn): void {
   }
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, JSON.stringify(record, null, 2));
   renameSync(tmp, file);
 }

@@ -88,7 +88,6 @@ function ledgerPath(dir: string, kind: string): string {
  *  ledger, not a stall (the lane-gate convention). */
 function readLedger(path: string): LaneBudgetLedger {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<LaneBudgetLedger>;
     if (raw.workers !== null && typeof raw.workers === 'object') {
       return { workers: raw.workers as Record<string, BudgetWorker> };
@@ -102,7 +101,6 @@ function readLedger(path: string): LaneBudgetLedger {
 function writeLedger(path: string, ledger: LaneBudgetLedger): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(ledger)}\n`);
   renameSync(tmp, path);
 }

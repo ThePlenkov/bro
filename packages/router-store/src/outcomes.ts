@@ -944,7 +944,6 @@ export async function recallOutcomeRows(
   try {
     const rows = db.$client
       .prepare(
-        // nosemgrep: AIK_ts_sql_injection_template_literal -- SQL uses parameters or allowlisted static fragments at this boundary
         `select o.route, o.result, o.rounds, o.at
          from outcomes_fts f
          join outcomes o on o.decision_id = f.decision_id

@@ -39,7 +39,6 @@ function collectDir(root: string, dir: string, prefix = ''): Record<string, stri
       if (st.isDirectory()) {
         walk(path, r);
       } else if (st.isFile()) {
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         files[prefix + r] = readFileSync(path, 'utf8');
       }
     }

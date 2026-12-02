@@ -28,12 +28,10 @@ export function compactLedger(file: string): void {
     if (statSync(file).size <= MAX_LEDGER_BYTES) {
       return;
     }
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = readFileSync(file, 'utf8');
     const tail = raw.slice(raw.length - KEEP_LEDGER_BYTES);
     // cut to the first whole line — a half-line is not a record
     const cut = tail.indexOf('\n');
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(`${file}.tmp`, cut >= 0 ? tail.slice(cut + 1) : tail);
     renameSync(`${file}.tmp`, file);
   } catch {
@@ -50,7 +48,6 @@ export function compactLedger(file: string): void {
 export function parseLedger<T>(file: string, isRecord: (e: unknown) => e is T): T[] {
   let raw: string;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = readFileSync(file, 'utf8');
   } catch {
     return [];

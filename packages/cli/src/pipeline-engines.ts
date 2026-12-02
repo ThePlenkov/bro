@@ -286,7 +286,6 @@ function exitRecordFor(dir: string, entry: AgentRegistryEntry): { code?: number 
     return undefined;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const text = readFileSync(file, 'utf8').trim();
     const code = Number(text.split(/\s+/)[0]);
     return { code: Number.isFinite(code) ? code : undefined };
@@ -513,7 +512,6 @@ function retroReceipt(dir: string, call: StageCall, _ctx: LandContext): RetroRec
   const plane = pipelinePlaneDir(dir) ?? notifyDir(dir);
   const marker = join(plane, `.retro-${call.runId}-${call.item}`);
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(marker, `${call.item}\n${new Date().toISOString()}\n`);
   } catch {
     // best-effort — the receipt still reports the intent

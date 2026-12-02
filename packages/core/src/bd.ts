@@ -135,7 +135,6 @@ export function bdTry(
   cwd?: string
 ): { code: number; out: string; err: string } {
   const s = supervised(args, timeoutMs);
-  // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
   const proc = spawnSync(s.cmd, s.argv, {
     // NOSONAR — PATH lookup is the contract (same as gh/git)
     cwd,

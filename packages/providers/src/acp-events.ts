@@ -196,7 +196,6 @@ const capArchive = (file: string): void => {
   if (sizeOf(file) <= AGENT_ARCHIVE_MAX_BYTES) {
     return;
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const fd = openSync(file, constants.O_RDONLY | NOFOLLOW);
   let tail: Buffer;
   try {

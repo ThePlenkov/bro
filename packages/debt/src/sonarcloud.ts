@@ -87,7 +87,6 @@ export function resolveSonarProject(
   let propsFile: { projectKey?: string; host?: string } = {};
   for (const name of PROPERTIES_FILES) {
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const p = parseSonarProperties(readFileSync(join(dir, name), 'utf8'));
       // the earlier convention wins per key; the later one fills gaps
       propsFile = {

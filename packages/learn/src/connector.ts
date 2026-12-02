@@ -97,7 +97,6 @@ interface TraceTail {
 /** The last TRACE_TAIL_LINES journal entries — malformed lines skip. */
 export function readTraceTail(path: string, max = TRACE_TAIL_LINES): TraceTail {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const lines = readFileSync(path, 'utf8')
       .split('\n')
       .filter(l => l.trim() !== '')
@@ -129,7 +128,6 @@ function sessionStillLive(hooks: string, safe: string, now: number): boolean {
         if (!st.isFile()) {
           continue;
         }
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         const first = readFileSync(p, 'utf8').split('\n', 1)[0];
         if (markerLive(first, st.mtimeMs, LIVE_SESSION_MS, now)) {
           return true;
@@ -185,7 +183,6 @@ export function previousTraceFile(hooks: string, sessionId: string): string | nu
 export function firedCounts(path: string): Map<string, number> {
   const counts = new Map<string, number>();
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     for (const id of readFileSync(path, 'utf8').split('\n')) {
       const k = id.trim();
       if (k !== '') {
@@ -403,7 +400,6 @@ function readSnapshot(file: string, stamp: string | null): Lesson[] | null {
     return null;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const snap = JSON.parse(readFileSync(file, 'utf8')) as LessonSnapshot;
     return snap.stamp === stamp && Array.isArray(snap.lessons) ? snap.lessons : null;
   } catch {
@@ -421,7 +417,6 @@ function writeSnapshot(file: string, stamp: string | null, lessons: Lesson[]): v
     // mid-write; a torn snapshot just re-reads live next time
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, JSON.stringify({ stamp, lessons } satisfies LessonSnapshot));
     renameSync(tmp, file);
   } catch {

@@ -269,7 +269,6 @@ export function scanLog(readChunk: (buffer: Buffer) => number): {
 function scanLogFile(f: ProbeFile): { lines: number; etimedout: number | null } | null {
   let fd: number;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(f.path, 'r');
   } catch {
     return null;
@@ -292,7 +291,6 @@ function scanLogFile(f: ProbeFile): { lines: number; etimedout: number | null } 
 
 const readText = (f: ProbeFile): string | null => {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(f.path, 'utf8');
   } catch {
     return null;

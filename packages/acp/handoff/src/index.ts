@@ -18,7 +18,6 @@ export {
  *  in the package. Malformed lines skip silently, matching transcode's
  *  contract for unknown rows. */
 export function transcodeJournalFile(path: string, opts: TranscodeOpts = {}): SeedPackage {
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const text = readFileSync(path, 'utf8');
   const rows: unknown[] = [];
   for (const line of text.split('\n')) {

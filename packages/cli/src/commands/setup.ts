@@ -98,7 +98,6 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
   }
   let parsed: unknown;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     console.error(`error: ${basename(path)} is not valid JSON — ${(err as Error).message}`);
@@ -353,7 +352,6 @@ function findSymlinks(root: string, relative = ''): string[] {
 
 function installFile(root: string, rel: string, content: string, what: string): number {
   const path = join(process.cwd(), root, rel);
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   if (existsSync(path) && readFileSync(path, 'utf8') === content) {
     return 0;
   }
@@ -361,7 +359,6 @@ function installFile(root: string, rel: string, content: string, what: string): 
     console.error(`  warning: overwriting modified ${what} ${rel}`);
   }
   mkdirSync(join(path, '..'), { recursive: true });
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(path, content, 'utf8');
   console.error(`  installed ${root}/${rel}`);
   return 1;
@@ -406,7 +403,6 @@ export function readPackTree(dir: string): Record<string, string> {
         walk(path, rel);
       } else if (st.isFile()) {
         try {
-          // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
           out[rel] = readFileSync(path, 'utf8');
         } catch {}
       }
@@ -639,7 +635,6 @@ function installLockedSkillsPreservingLock(
   const lockPath = join(dir, 'skills-lock.json');
   let originalLock: string | null = null;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     originalLock = readFileSync(lockPath, 'utf8');
   } catch {
     originalLock = null;
@@ -652,7 +647,6 @@ function installLockedSkillsPreservingLock(
     // tmp+rename — an interrupted direct write would leave a torn lockfile,
     // and a torn lock is worse than the installer's rewrite it replaces
     const tmpLock = `${lockPath}.tmp-${process.pid}`;
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmpLock, originalLock);
     renameSync(tmpLock, lockPath);
   } catch {

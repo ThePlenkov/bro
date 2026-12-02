@@ -30,7 +30,6 @@ export function readSettings(path: string): Record<string, unknown> {
   if (!existsSync(path)) return {};
   let raw: unknown;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     throw new Error(`${path} is not valid JSON — fix it by hand (${String(err)})`);
@@ -46,7 +45,6 @@ export function writeSettings(path: string, settings: Record<string, unknown>): 
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
   rmSync(tmp, { force: true });
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
   renameSync(tmp, path);
 }

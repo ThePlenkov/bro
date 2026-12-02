@@ -178,7 +178,6 @@ export function parseFleetState(raw: string): FleetPaneState | undefined {
 /** Read the state file — absent/corrupt is undefined, not an error. */
 export function readFleetState(path: string): FleetPaneState | undefined {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return parseFleetState(readFileSync(path, 'utf8'));
   } catch {
     return undefined;
@@ -191,14 +190,12 @@ export function readFleetState(path: string): FleetPaneState | undefined {
 export function writeFleetState(path: string, s: FleetPaneState): boolean {
   const body = `${JSON.stringify(s)}\n`;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     if (readFileSync(path, 'utf8') === body) return false;
   } catch {
     // absent or unreadable — write it
   }
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, body);
   renameSync(tmp, path);
   return true;

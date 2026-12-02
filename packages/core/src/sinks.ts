@@ -207,7 +207,6 @@ function dedupHash(sinkId: string, event: EventInput, text: string): string {
 
 function readState(path: string): Record<string, string> {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
       return raw as Record<string, string>;
@@ -241,7 +240,6 @@ function writeState(
       })
     );
     const tmp = `${path}.tmp-${process.pid}`;
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, JSON.stringify(pruned));
     renameSync(tmp, path);
   } catch {

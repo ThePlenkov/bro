@@ -95,7 +95,6 @@ function describeKind(kind: string, plugins: readonly BroPlugin[], json: boolean
       `plan describe: kind "${kind}" has no shipped schema — expected schemas/plans/${kind}.schema.json`
     );
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const schema = JSON.parse(readFileSync(file, 'utf8')) as { examples?: unknown[] };
   const version = plugin.planVersion ?? 1;
   if (json) {

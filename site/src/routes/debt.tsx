@@ -313,7 +313,6 @@ async function fetchHarvests(sha: string): Promise<Finding[]> {
     .sort((a, b) => a.localeCompare(b))
     .slice(-HARVEST_FETCH);
   const texts = await Promise.all(
-    // nosemgrep: AIK_js_ssrf -- URL host is fixed to the GitHub raw content endpoint; only repo blob coordinates vary
     paths.map(p => fetch(`${RAW}/${sha}/${p}`).then(r => (r.ok ? r.text() : '')))
   );
   return texts.flatMap(t => parseJsonl<Finding>(t));

@@ -28,7 +28,6 @@ const NAME_RE = /^name:\s*["']?([^\s"']+)["']?\s*$/m;
 export function localSkillName(root: string, rel: string): string {
   const dir = resolve(root, rel);
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const md = readFileSync(join(dir, 'SKILL.md'), 'utf8');
     const m = NAME_RE.exec(md);
     if (m?.[1] !== undefined && SAFE_NAME.test(m[1])) {

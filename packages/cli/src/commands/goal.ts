@@ -133,7 +133,6 @@ export function readGoal(dir: string, session: string): GoalRecord | null {
     return null;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<GoalRecord>;
     if (typeof raw.condition !== 'string' || raw.condition === '') {
       return null;
@@ -159,7 +158,6 @@ function writeGoal(dir: string, session: string, goal: GoalRecord): void {
     throw new Error('not inside a git worktree — goal state needs the common git dir');
   }
   mkdirSync(goalDir(dir)!, { recursive: true }); // NOSONAR — goalPath proved non-null
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(path, `${JSON.stringify(goal, null, 2)}\n`, 'utf8');
 }
 

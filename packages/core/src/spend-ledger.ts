@@ -87,7 +87,6 @@ function parseRow(line: string): SpendRow | undefined {
 /** Read only the tail needed for the bounded ledger. Writes therefore do
  * not become slower as old rows accumulate. */
 function tailLines(path: string): string[] {
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const fd = openSync(path, 'r');
   try {
     const size = fstatSync(fd).size;
@@ -127,7 +126,6 @@ export function recordSpend(row: SpendRow, path = spendLedgerPath()): void {
     rows.push(row);
     const kept = rows.slice(-MAX_ROWS);
     if (kept.length === MAX_ROWS) {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(path, `${kept.map(value => JSON.stringify(value)).join('\n')}\n`, {
         mode: 0o600,
       });

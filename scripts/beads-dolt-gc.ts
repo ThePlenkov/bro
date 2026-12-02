@@ -87,7 +87,6 @@ export function acquireLock(beads: string): () => void {
   const path = join(beads, lockName);
   try {
     mkdirSync(path); // NOSONAR -- path is realpathed from the operator-selected beads store and ends in a fixed lock name.
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(path, 'pid'), `${process.pid}\n`); // NOSONAR -- path is the realpathed operator-selected beads store plus a fixed lock filename.
   } catch {
     recoverLock(path);
@@ -102,14 +101,12 @@ function recoverLock(path: string): void {
   }
   rmSync(path, { recursive: true, force: true });
   mkdirSync(path);
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(join(path, 'pid'), `${process.pid}\n`); // NOSONAR -- path is the realpathed operator-selected beads store plus a fixed lock filename.
 }
 
 function lockOwner(path: string): number | undefined {
   let fd: number | undefined;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     fd = openSync(join(path, 'pid'), 'r'); // NOSONAR -- path is the realpathed operator-selected beads store plus a fixed lock filename.
     const buffer = Buffer.alloc(32);
     const bytes = readSync(fd, buffer, 0, buffer.length, 0);

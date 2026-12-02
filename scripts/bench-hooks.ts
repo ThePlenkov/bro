@@ -226,7 +226,6 @@ function loadBudget(opts: Options): Record<string, number> {
     return BUDGET_P50_MS;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const parsed = JSON.parse(readFileSync(opts.budgetFile, 'utf8')) as Record<string, unknown>;
     for (const [key, cap] of Object.entries(parsed)) {
       if (typeof cap !== 'number' || !Number.isFinite(cap)) {
@@ -264,7 +263,6 @@ type FixtureKind = 'armed' | 'fast';
 function writeNodeShim(binDir: string, nodeLog: string): void {
   const shim = join(binDir, 'node');
   writeFileSync(
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     shim,
     '#!/bin/sh\n' +
       'case "$1" in\n' +
@@ -280,11 +278,9 @@ function writeNodeShim(binDir: string, nodeLog: string): void {
 
 function buildFixture(kind: FixtureKind): Fixture {
   const { root, main } = initRepo(`bro-bench-hooks-${kind}-`, m => {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(m, 'bro.config.json'), '{}\n');
     if (kind === 'armed') {
       mkdirSync(join(m, '.beads'), { recursive: true });
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(join(m, '.beads', 'beads.json'), '{"rows":[]}\n');
     }
     mkdirSync(join(m, 'home'), { recursive: true });
@@ -294,7 +290,6 @@ function buildFixture(kind: FixtureKind): Fixture {
     // its own .git
     const gdir = join(main, '.git', 'bro', 'hooks', 'guards');
     mkdirSync(gdir, { recursive: true });
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(gdir, '.stamp'), '\n');
   }
   const { binDir, db } = installFakeBd(root, []);
@@ -306,7 +301,6 @@ function buildFixture(kind: FixtureKind): Fixture {
     // prompt-submit line is proof the fast path fell through to Node
     // inside the latency budget (sourcery finding on the PR)
     nodeLog = join(root, 'node-dispatch.log');
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(nodeLog, '');
     writeNodeShim(binDir, nodeLog);
   }
@@ -500,7 +494,6 @@ function dispatchCount(nodeLog: string | undefined, event: string): number {
   if (nodeLog === undefined || !existsSync(nodeLog)) {
     return 0;
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   return readFileSync(nodeLog, 'utf8')
     .split('\n')
     .filter(l => l === event).length;
@@ -583,7 +576,6 @@ function writeReport(rows: Map<string, Row>, budget: Record<string, number>, opt
   };
   const json = `${JSON.stringify(report, null, 2)}\n`;
   if (opts.out !== undefined) {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(opts.out, json);
   }
   if (opts.asJson) {

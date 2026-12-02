@@ -141,7 +141,6 @@ function parseLines(agent: string, lines: string): UsageRow[] {
 function readJournal(agent: string, file: string, degraded: string[]): UsageRow[] {
   if (!existsSync(file)) return [];
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return parseLines(agent, readFileSync(file, 'utf8'));
   } catch (e) {
     degraded.push(`journal for ${agent} unreadable: ${(e as Error).message}`);

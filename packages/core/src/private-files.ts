@@ -113,7 +113,6 @@ function refuseForeignFile({ fd, path }: PrivateDescriptor): void {
  *  descriptor before the caller's first byte. A refusal closes the fd
  *  and throws — a planted artifact fails the spawn loudly. */
 function openPrivateSync({ path, flags }: PrivateOpen): number {
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const fd = openSync(path, flags | NOFOLLOW, PRIVATE_FILE_MODE);
   try {
     const descriptor = { fd, path };
@@ -146,7 +145,6 @@ export function writePrivateFileSync({ path, data }: PrivateFileWrite): void {
 export function readPrivateFileSync({ path }: PrivatePath): string {
   const fd = openPrivateSync({ path, flags: constants.O_RDONLY });
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(fd, 'utf8');
   } finally {
     closeSync(fd);

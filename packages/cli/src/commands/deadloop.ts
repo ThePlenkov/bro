@@ -126,7 +126,6 @@ export function trailingLoop(
   }
   let lines: string[];
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     lines = readFileSync(path, 'utf8')
       .split('\n')
       .filter(l => l !== '');
@@ -152,7 +151,6 @@ export function trailingFailingStreak(
   }
   let lines: string[];
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     lines = readFileSync(path, 'utf8')
       .split('\n')
       .filter(l => l !== '');

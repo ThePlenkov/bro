@@ -25,7 +25,6 @@ export function lanesRead(common: string): Record<string, Lane> {
   }
   for (const f of files) {
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const d = JSON.parse(readFileSync(join(common, 'bro', 'fleet-status', f), 'utf8')) as {
         worktree?: unknown;
         lane?: unknown;

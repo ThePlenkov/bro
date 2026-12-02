@@ -63,7 +63,6 @@ export function readStamp(dir: string): BuildStamp | null {
     return null;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<BuildStamp>;
     if (typeof raw.ts !== 'number' || typeof raw.via !== 'string') {
       return null;
@@ -136,7 +135,6 @@ export function writeStamp(
   };
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(stamp, null, 2)}\n`, 'utf8');
   renameSync(tmp, path);
   return stamp;

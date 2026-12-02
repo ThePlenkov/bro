@@ -54,7 +54,6 @@ export function cacheKey(input: string): string {
 /** Parse one cache record; undefined on missing/corrupt/wrong-shape. */
 export function readCacheFile(file: string): Record<string, unknown> | undefined {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
     return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)

@@ -105,7 +105,6 @@ LAND_SCHEMA = {
 
 def open_rows_in(path):
     rows = []
-    # nosemgrep: AIK_py_LFI -- workflow utility reads an operator-selected local JSONL path
     with open(path) as fh:
         for line in fh:
             line = line.strip()

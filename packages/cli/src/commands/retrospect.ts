@@ -91,7 +91,6 @@ function readPlan(rest: string[]): RetroPlan {
   const file = files[0] ?? '';
   let text: string;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (err) {
     console.error(

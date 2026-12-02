@@ -212,7 +212,6 @@ export async function exitsZero(cmd: string, args: string[]): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
   let child: ChildProcess;
   try {
-    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     child = spawn(cmd, args, {
       stdio: ['pipe', 'ignore', 'ignore'],
       windowsHide: true,
@@ -429,7 +428,6 @@ export async function callHookDetailed(command: Command, call: HookCall): Promis
   const { promise, resolve } = Promise.withResolvers<HookResult>();
   let child: ChildProcess;
   try {
-    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     child = spawn(command.cmd, [...command.args, HOOKS_COMMAND, event], {
       cwd,
       env: extraEnv === undefined ? undefined : { ...process.env, ...extraEnv },
@@ -544,7 +542,6 @@ export async function statusJson(command: Command, cwd: string): Promise<BoardSt
   const { promise, resolve } = Promise.withResolvers<BoardStatus | null>();
   let child: ChildProcess;
   try {
-    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     child = spawn(command.cmd, [...command.args, STATUS_COMMAND, JSON_FLAG], {
       cwd,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -742,7 +739,6 @@ export function runCommand(
   return new Promise(resolve => {
     let child: ChildProcess;
     try {
-      // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
       child = spawn(command, args, {
         cwd: options.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],

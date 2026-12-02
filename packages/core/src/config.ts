@@ -2361,7 +2361,6 @@ function readConfigFile(name: string, path: string): unknown {
     if (name.endsWith('.ts')) {
       return loadTsConfig(name, path);
     }
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2445,7 +2444,6 @@ function mainWorktreeRoot(cwd: string): string | null {
       if (!statSync(gitfile).isFile()) {
         continue;
       }
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitfile, 'utf8'));
       if (m && resolve(dir, m[1].trim()) === common) {
         return dir;

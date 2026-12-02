@@ -578,7 +578,6 @@ function quickRun(
   timeoutMs = 2000
 ): { code: number; out: string; err: string } {
   try {
-    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     const r = spawnSync(cmd, args, {
       cwd,
       encoding: 'utf8',
@@ -603,7 +602,6 @@ export async function quickRunAsync(
   timeoutMs = 2000
 ): Promise<{ code: number; out: string; err: string }> {
   return new Promise(resolve => {
-    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     const child = spawn(cmd, args, {
       cwd,
       env: process.env,
@@ -1264,7 +1262,6 @@ const OPEN_GRACE_MS = 60_000;
  *  free. */
 function syncPidLiveOrPending(pidFile: string): boolean {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const text = readFileSync(pidFile, 'utf8').trim();
     const owner = handleOwner(text);
     if (owner !== null) return pidAlive(owner.pid, owner.start);
@@ -1283,7 +1280,6 @@ function syncPidLiveOrPending(pidFile: string): boolean {
 function claimSyncSlot(pidFile: string, live: () => boolean): boolean {
   try {
     mkdirSync(STATE_DIR, { recursive: true });
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(pidFile, 'pending\n', { flag: 'wx' });
     return true;
   } catch (e) {
@@ -1291,7 +1287,6 @@ function claimSyncSlot(pidFile: string, live: () => boolean): boolean {
     if (live()) return false; // a live pid or a fresh pending owns the slot
     try {
       rmSync(pidFile, { force: true });
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(pidFile, 'pending\n', { flag: 'wx' });
       return true;
     } catch {
@@ -1328,7 +1323,6 @@ function syncHusk(p: HerdrPane): boolean {
  *  loop's, not ours to erase. */
 function releasePending(pidFile: string): void {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     if (handleOwner(readFileSync(pidFile, 'utf8').trim()) === null) {
       rmSync(pidFile, { force: true });
     }
@@ -1347,7 +1341,6 @@ export type SyncLauncher = (scope: string) => boolean;
 const spawnSyncLoop: SyncLauncher = scope => {
   try {
     mkdirSync(STATE_DIR, { recursive: true });
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const out = openSync(join(STATE_DIR, `sync-${scope}.log`), 'a');
     const child = spawn(process.execPath, [join(PLUGIN_ROOT, 'src', 'sync.ts')], {
       cwd: PLUGIN_ROOT,

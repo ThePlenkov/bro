@@ -169,7 +169,6 @@ const FORMULA_KEYS = new Set([
 export function readFormula(file: string): Formula {
   let text: string;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -596,7 +596,6 @@ export interface DocLine {
 export function extractDocLines(file: string): DocLine[] {
   const out: DocLine[] = [];
   let inFence = false;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const lines = readFileSync(file, 'utf8').split('\n');
   for (const [i, line] of lines.entries()) {
     if (/^\s*```/.test(line)) {

@@ -391,7 +391,6 @@ function readRunReport(
       continue;
     }
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
         schema?: string;
         data?: unknown;

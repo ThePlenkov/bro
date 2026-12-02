@@ -64,7 +64,6 @@ function targetForCheckout(checkout: string, peer?: MeshPeer): ResolvedTarget | 
   if (existsSync(descriptorPath)) {
     try {
       const descriptor = parseRigDescriptor(
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         JSON.parse(readFileSync(descriptorPath, 'utf8')) as unknown
       );
       if (descriptor !== null && descriptor.rig !== rig) {
@@ -228,14 +227,12 @@ export function withMeshConfig<T>(dir: string, mutate: (cfg: MeshConfigFile) => 
   const path = join(dir, 'bro.config.json');
   return withFileLock(`${path}.lock`, () => {
     const cfg = existsSync(path)
-      ? // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
-        (JSON.parse(readFileSync(path, 'utf8')) as MeshConfigFile)
+      ? (JSON.parse(readFileSync(path, 'utf8')) as MeshConfigFile)
       : ({} as MeshConfigFile);
     const out = mutate(cfg);
     // atomic write: temp file in the same dir + rename, so a crash
     // mid-write can't leave a truncated config
     const tmp = join(dir, `.bro.config.json.tmp.${process.pid}`);
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`);
     renameSync(tmp, path);
     return out;

@@ -1210,7 +1210,6 @@ function readSpoolBatch(path: string, cursor: Record<string, number>): FileBatch
 
 function readSpoolSlice(path: string, offset: number, length: number): Buffer | undefined {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const fd = openSync(path, 'r');
     try {
       const buf = Buffer.alloc(length);

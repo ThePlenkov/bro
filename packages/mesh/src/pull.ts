@@ -125,7 +125,6 @@ export function shippedIssues(
       'sql',
       '-q',
       `select i.id from issues i inner join labels l on l.issue_id = i.id ` +
-        // nosemgrep: AIK_ts_sql_injection_template_literal -- SQL uses parameters or allowlisted static fragments at this boundary
         `where l.label = 'provides:${capability}' and i.status = 'closed'`,
       '-r',
       'json',
@@ -164,11 +163,16 @@ export function issueLabels(
   id: string,
   timeoutMs?: number
 ): { labels: string[]; error?: string } {
+  // Replica rows are peer-controlled input. The dolt CLI has no bind
+  // parameters, so only the bead-id token charset may reach the raw SQL
+  // literal — quote escaping alone is not an escaping contract.
+  if (!CAPABILITY_RE.test(id)) {
+    return { labels: [], error: `unsafe issue id "${id}" — refusing the query` };
+  }
   const r = dolt(
     [
       'sql',
       '-q',
-      // nosemgrep: AIK_ts_sql_injection_template_literal -- SQL uses parameters or allowlisted static fragments at this boundary
       `select label from labels where issue_id = '${id.replaceAll("'", "''")}'`,
       '-r',
       'json',

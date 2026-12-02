@@ -157,12 +157,10 @@ function writeFileSink(write: { path: string; record: OtelHookRecord }): void {
   const append = (): void => {
     appendFileSync(path, line);
     if (statSync(path).size > SINK_MAX_BYTES) {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const kept = readFileSync(path, 'utf8')
         .split('\n')
         .filter(l => l !== '')
         .slice(-SINK_KEEP_LINES);
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(path, `${kept.join('\n')}\n`);
     }
   };
@@ -382,7 +380,6 @@ export function readSinkRows(path: string): OtelHookRecord[] {
   if (!existsSync(path)) {
     return rows;
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (line.trim() === '') {
       continue;

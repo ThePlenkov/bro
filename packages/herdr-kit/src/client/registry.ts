@@ -20,7 +20,6 @@ export interface AgentEntry {
  *  absent or unreadable. */
 export function agentsJson(base: string): Record<string, AgentEntry> {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return JSON.parse(readFileSync(join(base, 'bro', 'agents.json'), 'utf8')) as Record<
       string,
       AgentEntry
@@ -180,7 +179,6 @@ function exitFileName(entry: AgentEntry, eventsPath: string): string {
 function exitCodeOf(entry: AgentEntry, eventsPath: string | undefined): number | undefined {
   if (eventsPath === undefined) return undefined;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const v = readFileSync(join(dirname(eventsPath), exitFileName(entry, eventsPath)), 'utf8')
       .trim()
       .split(/\s+/)[0];

@@ -117,7 +117,6 @@ function cmdSetEnabled(toggle: { dir: string; enabled: boolean }): void {
   let cfg: Record<string, unknown> = {};
   if (existsSync(path)) {
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
       if (!isObj(raw)) throw new Error('top-level value is not an object');
       cfg = raw;
@@ -137,7 +136,6 @@ function cmdSetEnabled(toggle: { dir: string; enabled: boolean }): void {
     // mid-write crash; operator config loses every sibling section.
     const tmp = `${path}.tmp-${process.pid}`;
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`);
       // preserve the existing file's mode across the rename — exporter
       // headers can carry tokens, and a fresh tempfile wears the umask

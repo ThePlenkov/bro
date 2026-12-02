@@ -168,7 +168,6 @@ export function resolveSteps(cwd: string, cfg: FreshnessConfig, changed: boolean
 
 function hasBuildScript(cwd: string): boolean {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')) as {
       scripts?: Record<string, unknown>;
     };
@@ -188,9 +187,7 @@ function logPath(stateDir: string): string {
   const p = join(stateDir, 'post-merge.log');
   try {
     if (statSync(p).size > LOG_CAP) {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const tail = readFileSync(p, 'utf8').slice(-LOG_CAP / 2);
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       writeFileSync(p, tail);
     }
   } catch {
@@ -217,7 +214,6 @@ export function emitPostMerge(cwd: string, spawnWorker?: (logFd: number) => void
     mkdirSync(stateDir, { recursive: true });
     const log = logPath(stateDir);
     appendFileSync(log, `\n--- post-merge ${new Date().toISOString()} cwd=${cwd}\n`);
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const fd = openSync(log, 'a');
     try {
       (spawnWorker ?? (fd2 => spawnDetached(cwd, fd2)))(fd);
@@ -269,7 +265,6 @@ const defaultRun =
 
 const readDoneSha = (doneFile: string): string => {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return readFileSync(doneFile, 'utf8').trim();
   } catch {
     return '';
@@ -321,7 +316,6 @@ function refreshPass(
       return false;
     }
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(doneFile, `${head}\n`);
   if (steps.length > 0) {
     // attribute the write — the rebuild's dist rewrite is exactly the

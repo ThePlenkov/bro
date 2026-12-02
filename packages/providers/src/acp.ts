@@ -600,7 +600,6 @@ async function withAcp<T>(
     if (bin === undefined) {
       throw new AcpConfigError(`${by}: acp command is empty`);
     }
-    // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
     const proc = spawn(bin, argv.slice(1), { stdio: 'pipe', env: acpChildEnv() });
     child = proc;
     // a binary that can't exec is operator misconfig — name it as such
@@ -1118,7 +1117,6 @@ function spawnAcpChild(
   // detached: the child leads its own process group — the pool's close
   // must take the whole group: a backend that forked children holding
   // an account lane frees it only when every descendant dies
-  // nosemgrep: AIK_js_shell_injection_child_process -- argv-array child process without shell; command is explicit operator/provider configuration
   const proc = spawn(bin, argv.slice(1), {
     stdio: 'pipe',
     env: acpChildEnv(seam),

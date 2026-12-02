@@ -516,7 +516,6 @@ export function doltHeadHealth(gitDir: string, ref: string, ms: number = PROBE_M
 export function doltDirHealth(dir: string): DoltHeadHealth {
   let text: string;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(join(dir, 'manifest'), 'utf8');
   } catch {
     return { head: '', tables: 0, missing: [], error: 'no manifest' };

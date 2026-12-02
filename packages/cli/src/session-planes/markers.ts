@@ -45,7 +45,6 @@ function ownerIsExternal(pid: number, start: string, procDir: string): boolean {
     return false;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return !ownedEnviron(readFileSync(join(procDir, String(pid), 'environ'), 'utf8'));
   } catch {
     return true;
@@ -99,7 +98,6 @@ function externalArm(
   }
   const path = join(dir, name);
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const firstLine = readFileSync(path, 'utf8').split('\n', 1)[0] ?? '';
     const owner = markerOwner(firstLine);
     // ownerless: no verifiable agent owner — a shell's arm, not a session

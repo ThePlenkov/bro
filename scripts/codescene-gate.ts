@@ -154,7 +154,6 @@ function main(argv: string[]): void {
     console.error('usage: node scripts/codescene-gate.ts <delta.json> [--strict]');
     process.exit(2);
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const raw = path === '-' ? readFileSync(0, 'utf8') : readFileSync(path, 'utf8');
   let result: GateResult;
   try {

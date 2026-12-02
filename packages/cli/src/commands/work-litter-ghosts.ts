@@ -136,11 +136,8 @@ function rebindGhostAdmin(
 ): string | undefined {
   try {
     mkdirSync(admin, { recursive: true });
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(admin, 'gitdir'), `${join(g.path, '.git')}\n`);
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(admin, 'commondir'), '../..\n');
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(admin, 'HEAD'), `ref: refs/heads/${branch}\n`);
   } catch (err) {
     return `admin recreate failed — ${err instanceof Error ? err.message : err}`;

@@ -15,7 +15,6 @@ import '../planes/index.ts';
  *  when process.exit is stubbed. */
 function readJsonFile<T>(path: string): T {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     return JSON.parse(readFileSync(path, 'utf8')) as T;
   } catch (err) {
     console.error(`contract: ${path} — ${err instanceof Error ? err.message : String(err)}`);
@@ -29,7 +28,6 @@ function readJsonFile<T>(path: string): T {
 function writeDocAtomic(path: string, doc: ContractDoc): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
   renameSync(tmp, path);
 }
@@ -84,7 +82,6 @@ function cmdGen(
   }
   // optimistic CAS — a second gen or a hand edit landing mid-run must
   // not be silently clobbered
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   if (existsSync(contractPath) && readFileSync(contractPath, 'utf8') !== committedRaw) {
     console.error(`contract: ${contractPath} changed mid-gen — rerun`);
     process.exit(1);
@@ -111,12 +108,10 @@ function cmdGate(
           plugins.filter(p => p.external !== true),
           groupMeta
         );
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const committedRaw = existsSync(contractPath) ? readFileSync(contractPath, 'utf8') : undefined;
   const committed =
     committedRaw === undefined ? emptyDoc() : asDoc(readJsonFile<ContractDoc>(contractPath));
   const announced = parseBreaking(
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     existsSync(breakingPath) ? readFileSync(breakingPath, 'utf8') : ''
   );
   const { doc, problems } = reconcileContract(committed, live, announced);

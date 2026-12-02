@@ -97,12 +97,10 @@ export function ensureReporterToken(dbPath: string): string | undefined {
   const path = reporterTokenPath(dbPath);
   try {
     if (existsSync(path)) {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const token = readFileSync(path, 'utf8').trim();
       return token === '' ? undefined : token;
     }
     const token = randomBytes(32).toString('hex');
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(path, `${token}\n`, { mode: FILE_MODE });
     tryChmod(path, FILE_MODE);
     return token;
@@ -114,7 +112,6 @@ export function ensureReporterToken(dbPath: string): string | undefined {
 /** The credential a reporter presents — read-only; never creates. */
 export function readReporterToken(dbPath: string): string | undefined {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const token = readFileSync(reporterTokenPath(dbPath), 'utf8').trim();
     return token === '' ? undefined : token;
   } catch {

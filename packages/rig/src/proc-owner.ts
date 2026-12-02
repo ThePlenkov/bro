@@ -126,7 +126,6 @@ function readProcText(dir: string, file: string): string {
   // can never collide with the host's live process table.
   if (process.platform === 'linux' || dirname(dir) !== '/proc') {
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       return readFileSync(join(dir, file), 'utf8');
     } catch {
       return '';
@@ -844,7 +843,6 @@ function markerEntries(dir: string, file: string, now: number): WorkEntry[] {
   try {
     const path = join(dir, file);
     const mtimeMs = statSync(path).mtimeMs;
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const lines = readFileSync(path, 'utf8').split('\n');
     if (!markerLive(lines[0], mtimeMs, LIVE_MARKER_MS, now)) {
       return [];
@@ -911,7 +909,6 @@ function exitFileProves(home: string | null, e: AgentRegistryEntry): boolean {
     return false;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const v = readFileSync(join(home, agentExitFileName(e.agentId, entryRunId(e))), 'utf8').trim();
     return v !== '' && Number.isInteger(Number(v));
   } catch {
@@ -938,7 +935,6 @@ function handleFileProves(home: string | null, e: AgentRegistryEntry): boolean {
     return false;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const owner = handleOwner(readFileSync(join(home, `${e.agentId}.${runId}.handle`), 'utf8'));
     return owner !== null && pidAlive(owner.pid, owner.start);
   } catch {

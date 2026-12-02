@@ -162,7 +162,6 @@ export function prStateCache(
     read(t) {
       const file = fileFor(root, t);
       try {
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
         if (
           typeof rec.fetchedAt !== 'number' ||
@@ -184,7 +183,6 @@ export function prStateCache(
     fetchedAt(t) {
       const file = fileFor(root, t);
       try {
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
         return typeof rec.fetchedAt === 'number' &&
           Number.isInteger(rec.fetchedAt) &&
@@ -199,7 +197,6 @@ export function prStateCache(
       try {
         mkdirSync(root, { recursive: true });
         const file = fileFor(root, t);
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         writeFileSync(`${file}.tmp`, JSON.stringify({ fetchedAt: Date.now(), state }));
         renameSync(`${file}.tmp`, file);
         sweep(root);

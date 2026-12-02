@@ -484,7 +484,6 @@ export function loadPipelineFormula(file: string): {
 } {
   let bytes: Buffer;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     bytes = readFileSync(file);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

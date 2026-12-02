@@ -139,7 +139,6 @@ export function readDaemonRecord(dir: string, opts: { loop?: boolean } = {}): Da
     return null;
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<DaemonRecord>;
     return typeof rec.pid === 'number' && typeof rec.everySec === 'number'
       ? {
@@ -162,7 +161,6 @@ function writeDaemonRecord(dir: string, rec: DaemonRecord, opts: { loop?: boolea
   }
   mkdirSync(join(file, '..'), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, JSON.stringify(rec, null, 2) + '\n');
   renameSync(tmp, file);
 }
@@ -289,7 +287,6 @@ export function spawnDaemon(
   if (broDir !== null) {
     mkdirSync(join(broDir, '..'), { recursive: true });
   }
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   const out = log === null ? 'ignore' : openSync(log, 'a');
   const args = opts.loop
     ? [SELF_ENTRY!, 'daemon', 'run', '--loop', '--every', String(everySec)]
@@ -689,7 +686,6 @@ export function armDrive(dir: string, everySec: number): { state: ArmState; mark
   const marker: DriveMarker = { everySec, armedAt: new Date().toISOString() };
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, JSON.stringify(marker, null, 2));
   renameSync(tmp, file);
   return { state: cur === null ? 'armed' : 'updated', marker };
@@ -863,7 +859,6 @@ export function armLoop(dir: string, everySec: number): { state: ArmState; marke
   const marker: LoopMarker = { everySec, armedAt: new Date().toISOString() };
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, JSON.stringify(marker, null, 2));
   renameSync(tmp, file);
   return { state: cur === null ? 'armed' : 'updated', marker };

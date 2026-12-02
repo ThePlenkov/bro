@@ -233,7 +233,6 @@ export function readPackManifest(packDir: string): PackParseResult {
     return { ok: false, error: 'pack.json not found' };
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(manifestPath, 'utf8'));
     return parsePack(raw);
   } catch (e: any) {

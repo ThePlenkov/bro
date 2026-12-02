@@ -145,7 +145,6 @@ function takeInitLock(dir: string): { release: () => void } {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     let owner: number | undefined;
     try {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       owner = Number(readFileSync(join(lock, 'pid'), 'utf8').trim());
     } catch {
       owner = undefined;
@@ -174,7 +173,6 @@ function takeInitLock(dir: string): { release: () => void } {
     );
   }
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     writeFileSync(join(lock, 'pid'), String(process.pid));
   } catch {
     // best effort — an unstamped lock is still a lock, it just can't

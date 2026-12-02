@@ -68,7 +68,6 @@ function ledgerPath(dir: string, lane: string, model: string): string {
  *  recovery is to start full, not to stall forever. */
 function readLedger(path: string, cfg: LaneRateGate, now: number): LaneGateLedger {
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<LaneGateLedger>;
     if (typeof raw.tokens === 'number' && Number.isFinite(raw.tokens)) {
       const updatedAt =
@@ -84,7 +83,6 @@ function readLedger(path: string, cfg: LaneRateGate, now: number): LaneGateLedge
 function writeLedger(path: string, ledger: LaneGateLedger): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   writeFileSync(tmp, `${JSON.stringify(ledger)}\n`);
   renameSync(tmp, path);
 }

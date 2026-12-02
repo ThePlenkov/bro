@@ -94,7 +94,6 @@ function readThreadIdsFile(path: string): string[] {
   const f = resolve(process.cwd(), path);
   const root = gitTry(['rev-parse', '--show-toplevel']).out.trim() || process.cwd();
   assertThreadsFile(root, f);
-  // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
   return readFileSync(f, 'utf8')
     .split('\n')
     .map(l => l.trim())

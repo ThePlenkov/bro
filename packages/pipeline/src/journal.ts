@@ -200,7 +200,6 @@ export function appendJsonlRow(file: string, row: unknown): void {
   try {
     const size = statSync(file).size;
     if (size > 0) {
-      // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
       const fd = openSync(file, 'r');
       try {
         const last = Buffer.alloc(1);
@@ -257,7 +256,6 @@ function isJournalRow(v: unknown): v is JournalRow {
 export function readJournalFile(file: string): JournalRow[] {
   let text: string;
   try {
-    // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
     text = readFileSync(file, 'utf8');
   } catch (e) {
     // Only a missing file means "empty journal" — an unreadable file

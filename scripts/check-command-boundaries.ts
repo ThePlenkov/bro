@@ -161,7 +161,6 @@ const findings = (
     files.map(async file =>
       scan(
         file,
-        // nosemgrep: AIK_ts_generic_path_traversal -- operator/repo-scoped local CLI path; see SECURITY.md trust boundaries
         await readFile(resolve(root, 'packages', relative(resolve(root, 'packages'), file)), 'utf8')
       )
     )
