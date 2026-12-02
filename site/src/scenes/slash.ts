@@ -46,7 +46,7 @@ const retro: AgentScene = {
     cmd('bro self retrospect record retro.toml'),
     ...out('retro bro-mot recorded\n  prevention → bro-st5\n  prevention → bro-676', 'ok'),
     ...out('  wtf bro-1e4 answered', 'ok'),
-    say('Each action is a prevention bead — a guardrail to build, not an apology.'),
+    say('Each action is a prevention bead, not an apology.'),
   ],
 };
 
