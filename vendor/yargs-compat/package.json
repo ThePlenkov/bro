@@ -1,0 +1,10 @@
+{
+  "name": "yargs",
+  "version": "18.2.0",
+  "private": true,
+  "description": "Compatibility shim exposing yargs 18 through the yargs 17 CommonJS singleton surface required by Nx",
+  "main": "index.js",
+  "dependencies": {
+    "yargs18": "npm:yargs@18.2.0"
+  }
+}

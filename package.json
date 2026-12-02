@@ -93,7 +93,11 @@
     "cross-spawn": "^7.1.2",
     "@opentelemetry/resources": "^2.12.1",
     "bundle-name": "^4.1.1",
-    "raw-body": "^4.0.0"
+    "raw-body": "^4.0.0",
+    "yargs": "^18.2.0",
+    "nx": {
+      "yargs": "file:../../vendor/yargs-compat"
+    }
   },
   "allowScripts": {
     "nx@24.1.0": true,
