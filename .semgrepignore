@@ -1,14 +1,11 @@
 # Aikido/opengrep SAST scope.
 # This file does not affect the independent secrets scanner.
 
-# Generated adapter bundles are mechanical materializations of
-# packages/agent-plugins/adapter-core and packages/agent-plugins/src.
-# They can be transformed or wrapped rather than byte-for-byte copies,
-# but they are still regenerated artifacts that must never be hand-edited.
-# Scan the sources once; scanning every generated output only duplicates
-# the same finding.
-integrations/**/*.ts
-integrations/**/*.tsx
+# Generated adapter bundles under plugins/*/bro are mechanical materializations of
+# packages/agent-plugins/adapter-core and packages/agent-plugins/src. They are
+# regenerated artifacts that must never be hand-edited. Scan the sources once;
+# scanning every generated output only duplicates the same finding. The
+# integrations/ entrypoints are live runtime sources and stay in scope.
 plugins/kilo/bro/**/*.ts
 plugins/omp/bro/**/*.ts
 plugins/opencode/bro/**/*.ts

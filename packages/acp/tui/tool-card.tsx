@@ -143,6 +143,7 @@ function ToolBody(props: {
             syntaxStyle={props.syntax}
             conceal
             streaming
+            internalBlockMode="top-level"
             flexShrink={0}
             maxWidth={props.width() - 2}
           />

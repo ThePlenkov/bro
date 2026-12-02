@@ -11,6 +11,24 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { PEER_ALIAS_RE } from './peers.ts';
 
+export interface PeerReplica {
+  gitCommon: string;
+  alias: string;
+}
+
+export interface ReplicaQuery {
+  dir: string;
+  timeoutMs?: number;
+}
+
+export interface CapabilityQuery extends ReplicaQuery {
+  capability: string;
+}
+
+export interface IssueQuery extends ReplicaQuery {
+  id: string;
+}
+
 export interface DoltResult {
   code: number;
   out: string;
@@ -51,11 +69,11 @@ function dolt(args: string[], cwd?: string, timeoutMs = 120_000): DoltResult {
   };
 }
 
-export function replicaDir(gitCommon: string, alias: string): string {
-  if (!PEER_ALIAS_RE.test(alias)) {
-    throw new Error(`unsafe peer alias "${alias}" — refusing a replica path`);
+export function replicaDir(replica: PeerReplica): string {
+  if (!PEER_ALIAS_RE.test(replica.alias)) {
+    throw new Error(`unsafe peer alias "${replica.alias}" — refusing a replica path`);
   }
-  return join(gitCommon, 'bro', 'mesh', 'peers', alias);
+  return join(replica.gitCommon, 'bro', 'mesh', 'peers', replica.alias);
 }
 
 /** Clone when absent, pull when present. Returns the replica path on
@@ -67,7 +85,7 @@ export function syncReplica(
   remote: string,
   timeoutMs?: number
 ): { path?: string; error?: string } {
-  const dir = replicaDir(gitCommon, alias);
+  const dir = replicaDir({ gitCommon, alias });
   if (remote.startsWith('-')) {
     return { error: `${alias}: invalid remote '${remote}' — must not start with '-'` };
   }
@@ -97,8 +115,8 @@ const MESH_SQL = `select id, title, description, status, priority, external_ref 
 /** All mesh-labelled issues in a replica — labels are fetched per row
  *  (the fan-out is small by definition: mesh traffic is requests, not
  *  bulk). JSON rows come from `dolt sql -r json`. */
-export function meshIssues(dir: string, timeoutMs?: number): { rows: IssueRow[]; error?: string } {
-  const r = dolt(['sql', '-q', MESH_SQL, '-r', 'json'], dir, timeoutMs);
+export function meshIssues(query: ReplicaQuery): { rows: IssueRow[]; error?: string } {
+  const r = dolt(['sql', '-q', MESH_SQL, '-r', 'json'], query.dir, query.timeoutMs);
   if (r.code !== 0) {
     return { rows: [], error: r.err || r.out };
   }
@@ -118,26 +136,36 @@ export function meshIssues(dir: string, timeoutMs?: number): { rows: IssueRow[];
 /** a provides:<capability> id is a bead-id token — the charset is the
  *  allowlist the SQL interpolation boundary checks against */
 export const CAPABILITY_RE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
+/** Replica issue ids are a different domain value from capabilities even
+ *  when both use bd's portable token charset. Keep the validators and
+ *  branded tokens separate so one cannot be passed where the other is
+ *  required by accident. */
+export const ISSUE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
 
-function sanitizeCapabilityToken(value: string): string | null {
-  return CAPABILITY_RE.test(value) ? value : null;
+declare const capabilityBrand: unique symbol;
+declare const issueIdBrand: unique symbol;
+export type CapabilityToken = string & { readonly [capabilityBrand]: 'capability' };
+export type IssueId = string & { readonly [issueIdBrand]: 'issue-id' };
+
+export function capabilityToken(value: string): CapabilityToken | null {
+  return CAPABILITY_RE.test(value) ? (value as CapabilityToken) : null;
+}
+
+export function issueIdToken(value: string): IssueId | null {
+  return ISSUE_ID_RE.test(value) ? (value as IssueId) : null;
 }
 
 function escapeSqlString(value: string): string {
   return value.replaceAll("'", "''");
 }
 
-export function shippedIssues(
-  dir: string,
-  capability: string,
-  timeoutMs?: number
-): { shipped?: boolean; error?: string } {
+export function shippedIssues(query: CapabilityQuery): { shipped?: boolean; error?: string } {
   // allowlist at the SQL boundary — the value is interpolated raw,
   // so anything outside the bead-id token charset refuses to query
   // rather than leaning on quote-escaping alone
-  const safeCapability = sanitizeCapabilityToken(capability);
+  const safeCapability = capabilityToken(query.capability);
   if (safeCapability === null) {
-    return { error: `unsafe capability "${capability}" — refusing the query` };
+    return { error: `unsafe capability "${query.capability}" — refusing the query` };
   }
   const r = dolt(
     [
@@ -148,8 +176,8 @@ export function shippedIssues(
       '-r',
       'json',
     ],
-    dir,
-    timeoutMs
+    query.dir,
+    query.timeoutMs
   );
   if (r.code !== 0) {
     return { error: r.err || r.out };
@@ -178,17 +206,13 @@ export function replicaAgeMs(dir: string, now: number = Date.now()): number | un
   return undefined;
 }
 
-export function issueLabels(
-  dir: string,
-  id: string,
-  timeoutMs?: number
-): { labels: string[]; error?: string } {
+export function issueLabels(query: IssueQuery): { labels: string[]; error?: string } {
   // Replica rows are peer-controlled input. The dolt CLI has no bind
-  // parameters, so only the bead-id token charset may reach the raw SQL
+  // parameters, so only a validated issue-id token may reach the raw SQL
   // literal — quote escaping alone is not an escaping contract.
-  const safeId = sanitizeCapabilityToken(id);
+  const safeId = issueIdToken(query.id);
   if (safeId === null) {
-    return { labels: [], error: `unsafe issue id "${id}" — refusing the query` };
+    return { labels: [], error: `unsafe issue id "${query.id}" — refusing the query` };
   }
   const r = dolt(
     [
@@ -198,8 +222,8 @@ export function issueLabels(
       '-r',
       'json',
     ],
-    dir,
-    timeoutMs
+    query.dir,
+    query.timeoutMs
   );
   if (r.code !== 0) {
     return { labels: [], error: r.err || r.out };

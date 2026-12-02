@@ -20,8 +20,8 @@
  * — a github-hosted remote that IS a dolt replica source pins
  * `beads-remote` back explicitly.
  */
-import { existsSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { parseGithubRemote } from './github.ts';
 import { formatRigUri, parseRigUri } from './identity.ts';
 
@@ -45,12 +45,6 @@ export interface MeshPeer {
   credentialsRef?: string;
 }
 
-/** remote → transport. A filesystem path (or file:// URL) naming a
- *  live checkout — `.beads` present — is the `local` binding; a path
- *  naming a bare git remote is `beads-remote` (its refs/dolt/data is
- *  what gets cloned). A github.com URL is the `github` issue plane;
- *  `wl://`/`wasteland://` names a commons board. Everything else
- *  URL-shaped is beads-remote. */
 function explicitTransport(explicit: string): MeshTransport | null {
   return (TRANSPORTS as readonly string[]).includes(explicit) ? (explicit as MeshTransport) : null;
 }
@@ -63,11 +57,26 @@ function unwrapFileUrl(remote: string): string {
   return remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
 }
 
-function checkoutTransport(remote: string): MeshTransport {
-  const path = unwrapFileUrl(remote);
-  return [path, `${path}/.beads`].every(existsSync) ? 'local' : 'beads-remote';
+function directoryExists(path: string): boolean {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- peer config names the local checkout being probed; this seam checks type/existence only and never reads or writes its contents
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
+function checkoutTransport(remote: string): MeshTransport {
+  const path = unwrapFileUrl(remote);
+  return directoryExists(path) && directoryExists(join(path, '.beads')) ? 'local' : 'beads-remote';
+}
+
+/** remote → transport. A filesystem path (or file:// URL) naming a
+ *  live checkout — `.beads` present — is the `local` binding; a path
+ *  naming a bare git remote is `beads-remote` (its refs/dolt/data is
+ *  what gets cloned). A github.com URL is the `github` issue plane;
+ *  `wl://`/`wasteland://` names a commons board. Everything else
+ *  URL-shaped is beads-remote. */
 export function transportOf(remote: string, explicit?: string): MeshTransport | null {
   if (explicit !== undefined) {
     return explicitTransport(explicit);
@@ -92,7 +101,7 @@ export function transportOf(remote: string, explicit?: string): MeshTransport | 
  *  error the caller reports, not a silent skip. */
 export function localCheckout(remote: string): string | null {
   const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
-  return existsSync(path) ? path : null;
+  return directoryExists(path) && directoryExists(join(path, '.beads')) ? path : null;
 }
 
 interface RawPeerEntry {

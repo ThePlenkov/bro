@@ -324,7 +324,8 @@ export class Wire {
       // paths against the session cwd, then confine the real target to it.
       const candidate = resolve(this.cwd, p.path);
       const real = realpathSync(candidate);
-      if (real !== this.cwd && !real.startsWith(this.cwd + sep)) {
+      const rootPrefix = this.cwd.endsWith(sep) ? this.cwd : this.cwd + sep;
+      if (real !== this.cwd && !real.startsWith(rootPrefix)) {
         return {
           error: { code: -32000, message: 'fs/read_text_file: path escapes the session cwd' },
         };

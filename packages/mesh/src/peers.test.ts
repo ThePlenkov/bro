@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { parsePeer, transportOf } from './peers.ts';
+import { localCheckout, parsePeer, transportOf } from './peers.ts';
 
 describe('transportOf', () => {
   test('a live checkout on the filesystem is local; non-repo paths stay beads-remote', () => {
@@ -24,6 +24,10 @@ describe('transportOf', () => {
       assert.equal(transportOf(join(root, 'missing')), 'beads-remote');
       assert.equal(transportOf('https://gitlab.com/acme/rig.git'), 'beads-remote');
       assert.equal(transportOf('git@gitlab.com:acme/rig.git'), 'beads-remote');
+      assert.equal(localCheckout(checkout), checkout);
+      assert.equal(localCheckout(`file://${checkout}`), checkout);
+      assert.equal(localCheckout(bare), null);
+      assert.equal(localCheckout(join(root, 'missing')), null);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

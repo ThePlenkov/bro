@@ -93,6 +93,7 @@ function MessageRow(props: RowProps) {
               syntaxStyle={props.syntax}
               conceal
               streaming
+              internalBlockMode="top-level"
               flexShrink={0}
               maxWidth={props.width() - 3}
             />
@@ -151,6 +152,7 @@ function ThoughtRow(props: RowProps) {
             syntaxStyle={props.syntax}
             conceal
             streaming
+            internalBlockMode="top-level"
             flexShrink={0}
             maxWidth={props.width() - 2}
           />
@@ -216,6 +218,7 @@ function SideMarkdown(props: RowProps) {
         syntaxStyle={props.syntax}
         conceal
         streaming
+        internalBlockMode="top-level"
         flexShrink={0}
         maxWidth={props.width() - 1}
       />
