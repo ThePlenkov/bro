@@ -48,34 +48,13 @@ import { acpChildEnv } from './acp.ts';
 import { agentTurnPlane, type AgentTurnPlane } from './acp-events.ts';
 
 import {
-  ACP_PROXY_READ_HIGH_WATER,
-  ACP_PROXY_WRITE_HIGH_WATER,
-  ACP_PROXY_WRITE_STALL_MS,
-  CLOSE_GRACE_MS,
-  latch,
-  wire,
-  isRecord,
-  isRequest,
-  isNotification,
-  isResponse,
-  str,
-  errText,
-  paramsOf,
-  sessionIdOf,
-  promptText,
-  runStopGateProbe,
+  ACP_PROXY_READ_HIGH_WATER, ACP_PROXY_WRITE_HIGH_WATER, ACP_PROXY_WRITE_STALL_MS,
+  CLOSE_GRACE_MS, latch, wire, isRecord, isRequest, isNotification, isResponse, str, errText,
+  paramsOf, sessionIdOf, promptText, runStopGateProbe,
 } from './acp-proxy-types.ts';
 import type {
-  AcpProxyOptions,
-  AcpProxySeam,
-  AcpProxyPermissionCall,
-  AcpProxyPermissionVerdict,
-  AcpProxyToolCall,
-  AcpAgentTurn,
-  AcpAgentOverlay,
-  ProxySession,
-  PendingRequest,
-  PendingA2C,
+  AcpProxyOptions, AcpProxySeam, AcpProxyPermissionCall, AcpProxyPermissionVerdict,
+  AcpProxyToolCall, AcpAgentTurn, AcpAgentOverlay, ProxySession, PendingRequest, PendingA2C,
   OverlayPrompt,
 } from './acp-proxy-types.ts';
 import { outbound, type Outbound } from './acp-proxy-outbound.ts';
@@ -92,11 +71,9 @@ export async function acpProxy(
   downstream: Stream,
   opts: AcpProxyOptions = {}
 ): Promise<number> {
-  const log =
-    opts.log ??
-    ((line: string) => {
-      console.error(line);
-    });
+  const log = opts.log ?? ((line: string) => {
+    console.error(line);
+  });
   const sessions = new Map<string, ProxySession>();
   const pending = new Map<JsonRpcId, PendingRequest>();
   /** a2c requests in flight — the second pending table (spec
@@ -1884,11 +1861,9 @@ export async function acpProxy(
  * exec'd directly — never through a shell.
  */
 export async function runAcpProxy(command: string[], opts: AcpProxyOptions = {}): Promise<number> {
-  const log =
-    opts.log ??
-    ((line: string) => {
-      console.error(line);
-    });
+  const log = opts.log ?? ((line: string) => {
+    console.error(line);
+  });
   if (command.length === 0) {
     log('acp proxy: empty downstream command');
     return 2;

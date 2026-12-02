@@ -5,7 +5,7 @@
  * substrate; the file is the *output* — it rides the branch like any
  * source file and `drill up` never commits it.
  */
-import { randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -14,42 +14,42 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
-} from 'node:fs';
-import { join } from 'node:path';
-import type { DrillRow } from './types.ts';
+} from 'node:fs'
+import { join } from 'node:path'
+import type { DrillRow } from './types.ts'
 
 export interface DrillReportInput {
   /** The frame being closed — id, title, description (scope), ephemeral. */
-  frame: DrillRow;
+  frame: DrillRow
   /** Descent path [root, …, frame]. */
-  chain: string[];
+  chain: string[]
   /** Sub-frames drilled under this frame. */
-  children: DrillRow[];
-  result: string;
+  children: DrillRow[]
+  result: string
   /** Normalized `--prevent` items. */
-  prevention: string[];
+  prevention: string[]
   /** Per-item bead ids, aligned with `prevention`. */
-  preventionIds: string[];
+  preventionIds: string[]
   /** `--evidence` refs. */
-  evidence: string[];
+  evidence: string[]
   /** Defaults to now — injectable for tests. */
-  date?: string;
+  date?: string
 }
 
 export interface DrillReportEntry {
-  id: string;
-  title: string;
+  id: string
+  title: string
   /** Absolute path to the report file. */
-  path: string;
+  path: string
 }
 
 /** Frontmatter scalar — JSON.stringify output is a YAML 1.2 double-quoted
  *  scalar, so colons/newlines/markers in result or prevention text can't
  *  break the document. */
-const yamlStr = (s: string): string => JSON.stringify(s);
+const yamlStr = (s: string): string => JSON.stringify(s)
 
 export function renderReport(input: DrillReportInput): string {
-  const date = input.date ?? new Date().toISOString();
+  const date = input.date ?? new Date().toISOString()
   const fm = [
     '---',
     `drill: ${yamlStr(input.frame.id)}`,
@@ -59,20 +59,21 @@ export function renderReport(input: DrillReportInput): string {
     `result: ${yamlStr(input.result)}`,
     `prevention: [${input.prevention.map(yamlStr).join(', ')}]`,
     '---',
-  ];
+  ]
   const prevention =
     input.prevention.length === 0
       ? ['(none)']
       : input.prevention.map((p, i) => {
-          const id = input.preventionIds[i] ?? '';
-          const suffix = id ? ` (${id})` : '';
-          return `- ${p}${suffix}`;
-        });
+          const id = input.preventionIds[i] ?? ''
+          const suffix = id ? ` (${id})` : ''
+          return `- ${p}${suffix}`
+        })
   const children =
     input.children.length === 0
       ? ['  (none)']
-      : input.children.map(c => `  - \`${c.id}\` — ${c.title}`);
-  const evidence = input.evidence.length === 0 ? ['  (none)'] : input.evidence.map(e => `  - ${e}`);
+      : input.children.map((c) => `  - \`${c.id}\` — ${c.title}`)
+  const evidence =
+    input.evidence.length === 0 ? ['  (none)'] : input.evidence.map((e) => `  - ${e}`)
   return [
     ...fm,
     '',
@@ -93,7 +94,7 @@ export function renderReport(input: DrillReportInput): string {
     '- evidence:',
     ...evidence,
     '',
-  ].join('\n');
+  ].join('\n')
 }
 
 /** Writes `<dir>/<frame-id>.md`, creating the dir — returns the path. A
@@ -101,21 +102,21 @@ export function renderReport(input: DrillReportInput): string {
  *  write lands via a sibling tmp + rename — an interrupted write must
  *  not leave a truncated "durable" report. */
 export function writeReport(dir: string, input: DrillReportInput): string {
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${input.frame.id}.md`);
-  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${input.frame.id}.md`)
+  const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, renderReport(input));
-    renameSync(tmp, path);
+    writeFileSync(tmp, renderReport(input))
+    renameSync(tmp, path)
   } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
+    rmSync(tmp, { force: true })
+    throw err
   }
-  return path;
+  return path
 }
 
-const FM_DRILL = /^drill:\s*"?([^"\n]+)"?\s*$/m;
-const TITLE = /^# drill report — ([^\n]+)$/m;
+const FM_DRILL = /^drill:\s*"?([^"\n]+)"?\s*$/m
+const TITLE = /^# drill report — ([^\n]+)$/m
 
 /** Reports under `dir` — files without a `drill:` frontmatter key aren't
  *  reports and are skipped; an unreadable file fails loudly. The key
@@ -123,27 +124,25 @@ const TITLE = /^# drill report — ([^\n]+)$/m;
  *  body doesn't make a file a report. */
 export function listReports(dir: string): DrillReportEntry[] {
   if (!existsSync(dir)) {
-    return [];
+    return []
   }
-  const out: DrillReportEntry[] = [];
-  for (const name of readdirSync(dir)
-    .filter(f => f.endsWith('.md'))
-    .sort()) {
-    const path = join(dir, name);
-    const text = readFileSync(path, 'utf8');
+  const out: DrillReportEntry[] = []
+  for (const name of readdirSync(dir).filter((f) => f.endsWith('.md')).sort()) {
+    const path = join(dir, name)
+    const text = readFileSync(path, 'utf8')
     // the key must sit inside the delimited frontmatter — a `drill:`
     // line in the body doesn't make a file a report
-    const lines = text.split('\n');
+    const lines = text.split('\n')
     const fmEnd =
       lines[0]?.trimEnd() === '---'
         ? lines.findIndex((l, i) => i > 0 && l.trimEnd() === '---')
-        : -1;
-    const fm = fmEnd === -1 ? null : FM_DRILL.exec(lines.slice(1, fmEnd).join('\n'));
+        : -1
+    const fm = fmEnd === -1 ? null : FM_DRILL.exec(lines.slice(1, fmEnd).join('\n'))
     if (!fm) {
-      continue;
+      continue
     }
-    const id = fm[1]!.trim();
-    out.push({ id, title: TITLE.exec(text)?.[1]?.trim() ?? id, path });
+    const id = fm[1]!.trim()
+    out.push({ id, title: TITLE.exec(text)?.[1]?.trim() ?? id, path })
   }
-  return out;
+  return out
 }

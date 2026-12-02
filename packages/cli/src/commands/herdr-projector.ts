@@ -347,11 +347,8 @@ export function projectFleet(mainRoot: string, now = Date.now()): ProjectResult 
       degraded: 'registry read',
     };
   }
-  return runFleetPass(
-    { ...ctx, armedWorktrees: armedWorktrees(ctx) },
-    {
-      planes: () => readPlanes(ctx),
-      input: (t, planes) => treeInput(t, planes, ctx),
-    }
-  );
+  return runFleetPass({ ...ctx, armedWorktrees: armedWorktrees(ctx) }, {
+    planes: () => readPlanes(ctx),
+    input: (t, planes) => treeInput(t, planes, ctx),
+  });
 }

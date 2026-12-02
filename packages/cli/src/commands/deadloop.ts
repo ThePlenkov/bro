@@ -305,7 +305,10 @@ function matchingLoop(
  *  success breaks the run and a later wedge re-detects from scratch.
  *  Marker-less on purpose — the exact-signature marker is the veto's
  *  state, and sharing it would couple the two detections. */
-function failingStreakWarning(t: DeadTarget, input: { tool_name?: unknown }): string[] {
+function failingStreakWarning(
+  t: DeadTarget,
+  input: { tool_name?: unknown }
+): string[] {
   if (t.sessionId === '') {
     return [];
   }

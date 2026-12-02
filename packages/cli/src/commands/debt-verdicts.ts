@@ -30,10 +30,7 @@ export function cmdMark(argv: string[]): void {
   const [prRaw, stateRaw, ...rest] = positional;
   const pr = Number(prRaw);
   if (!Number.isFinite(pr) || !stateRaw) {
-    throw new CommandError(
-      `Usage: bro debt mark PR <${[...DEBT_STATES, 'none'].join('|')}> [OWNER REPO]`,
-      { kind: 'usage' }
-    );
+    throw new CommandError(`Usage: bro debt mark PR <${[...DEBT_STATES, 'none'].join('|')}> [OWNER REPO]`, { kind: 'usage' });
   }
   const rev = reviewHost(undefined, loadBroConfig().connectors);
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
@@ -71,10 +68,7 @@ function assertThreadsFile(root: string, f: string): void {
   try {
     st = statSync(f);
   } catch (err) {
-    throw new CommandError(
-      `error: cannot read ${f} — ${err instanceof Error ? err.message : err}`,
-      { kind: 'runtime' }
-    );
+    throw new CommandError(`error: cannot read ${f} — ${err instanceof Error ? err.message : err}`, { kind: 'runtime' });
   }
   if (!st.isFile()) {
     throw new CommandError(`error: ${f} is not a file`, { kind: 'usage' });
@@ -152,8 +146,6 @@ export function applyVerdicts(verdicts: DebtVerdict[]): void {
   writeSummary(buildSummary(readDebtRecords()));
   console.error(`debt set: ${applied} row(s) updated`);
   if (missing.length > 0) {
-    throw new CommandError(`warning: thread id(s) not in ledger: ${missing.join(', ')}`, {
-      kind: 'runtime',
-    });
+    throw new CommandError(`warning: thread id(s) not in ledger: ${missing.join(', ')}`, { kind: 'runtime' });
   }
 }

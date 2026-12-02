@@ -184,9 +184,11 @@ export function prStateCache(
       const file = fileFor(root, t);
       try {
         const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
-        return typeof rec.fetchedAt === 'number' &&
+        return (
+          typeof rec.fetchedAt === 'number' &&
           Number.isInteger(rec.fetchedAt) &&
           Number.isFinite(rec.fetchedAt)
+        )
           ? rec.fetchedAt
           : null;
       } catch {
