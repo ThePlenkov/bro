@@ -1,7 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { products } from '../components/SiteNav';
+import { AgentTerminal } from '../components/AgentTerminal';
 import { Dogfood } from '../components/Dogfood';
 import { ScenarioSteps } from '../components/ScenarioSteps';
+import { products } from '../components/SiteNav';
+import { scenes } from '../scenes/index.ts';
 import css from '../styles.css?url';
 
 export const Route = createFileRoute('/')({
@@ -13,42 +15,8 @@ function Home() {
   const base = import.meta.env.BASE_URL;
   return (
     <main className="toolkit-page">
-      <section className="hero hub-hero">
-        <p className="kicker">
-          <span className="live-dot" /> your agents. your systems. your workflow.
-        </p>
-        <h1>
-          A toolkit for
-          <br />
-          <em>agent workflows.</em>
-        </h1>
-        <p className="lede">
-          bro stays the core. Connectors extend it; brouter is an independent way in.
-          <br />
-          Close the loop, carry the policy, bring your own agents.
-        </p>
-        <p className="lede">
-          <strong>ICP:</strong> maintainers and small teams with existing agents, a task store, and
-          PR/CI. <strong>JTBD:</strong> deterministic lifecycle closure —{' '}
-          <code>task → agent → PR → gate → debt</code>. <strong>Wedge:</strong> portable{' '}
-          <code>task → agent → PR → gate → debt</code> contract. Start with the review gate and debt
-          ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is
-          optional and progressive, not a replacement runtime.
-        </p>
-        <div className="hero-actions">
-          <a className="button-primary" href={`${base}cli`}>
-            Start with the CLI →
-          </a>
-          <a href={`${base}marketplace`}>Explore the marketplace ↗</a>
-        </div>
-      </section>
-      <section className="product-section" id="scenario">
-        <div className="section-heading">
-          <h2>End-to-end scenario (no fleet/model gateway required)</h2>
-          <span>task → agent → PR → gate → debt</span>
-        </div>
-        <ScenarioSteps />
-      </section>
+      <AgentHero base={base} />
+      <Scenario />
       <section className="product-section" id="products">
         <div className="section-heading">
           <h2>Ways in.</h2>
@@ -85,5 +53,52 @@ function Home() {
         <a href={`${base}docs`}>Read the docs →</a>
       </footer>
     </main>
+  );
+}
+
+// First viewport: the agent terminal is the hero; the pitch sits under it.
+function AgentHero({ base }: { base: string }) {
+  return (
+    <section className="agent-hero" aria-labelledby="hero-title">
+      <p className="kicker">
+        <span className="live-dot" /> replay · real bro runs · dramatized agents
+      </p>
+      <AgentTerminal scenes={scenes} />
+      <div className="hero-pitch">
+        <h1 id="hero-title">
+          A toolkit for <em>agent workflows.</em>
+        </h1>
+        <p className="lede">
+          bro stays the core. Connectors extend it; brouter is an independent way in. Close the
+          loop, carry the policy, bring your own agents.
+        </p>
+        <div className="hero-actions">
+          <a className="button-primary" href={`${base}cli`}>
+            Start with the CLI →
+          </a>
+          <a href={`${base}marketplace`}>Explore the marketplace ↗</a>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Scenario() {
+  return (
+    <section className="product-section" id="scenario">
+      <div className="section-heading">
+        <h2>End-to-end scenario (no fleet/model gateway required)</h2>
+        <span>task → agent → PR → gate → debt</span>
+      </div>
+      <p className="hub-intro">
+        <strong>ICP:</strong> maintainers and small teams with existing agents, a task store, and
+        PR/CI. <strong>JTBD:</strong> deterministic lifecycle closure —{' '}
+        <code>task → agent → PR → gate → debt</code>. <strong>Wedge:</strong> portable{' '}
+        <code>task → agent → PR → gate → debt</code> contract. Start with the review gate and debt
+        ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is optional
+        and progressive, not a replacement runtime.
+      </p>
+      <ScenarioSteps />
+    </section>
   );
 }
