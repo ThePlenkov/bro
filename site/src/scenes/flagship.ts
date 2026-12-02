@@ -9,6 +9,8 @@ const pr = (n: number) => ({ label: `#${n}`, href: `https://github.com/ThePlenko
 
 export const flagship: AgentScene = {
   id: 'flagship',
+  label: 'The loop',
+  blurb: 'task → agent → PR → gate → debt',
   title: 'task → agent → PR → gate → debt',
   cwd: '~/bro',
   source:

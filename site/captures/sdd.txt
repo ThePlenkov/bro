@@ -1,0 +1,58 @@
+# captured 2026-12-02T12:46:39Z · bro 0.3.0 (built from ThePlenkov/bro main @ b472b192) · bd version 1.3.1 (c1c4b642a) · cwd /tmp/s7sdd (scratch repo, origin=ThePlenkov/bro, stealth bd store, modes.default=code; the spec frontmatter edit between the two lints is the agent's file edit)
+
+$ bro spec init
+spec: wrote /tmp/s7sdd/specs/project.spec.md
+spec init: native — sdd.mode=remind written to /tmp/s7sdd/bro.config.json; managed SDD block written to /tmp/s7sdd/REVIEW.md
+[exit=0]
+
+$ bd create "rate-limit the webhook relay" -p 1 -t feature
+✓ Created issue: bro-2wl — rate-limit the webhook relay
+  Priority: P1
+  Status: open
+
+[exit=0]
+
+$ bd update bro-2wl --claim
+✓ Updated issue: bro-2wl — rate-limit the webhook relay
+[exit=0]
+
+$ bro spec check
+bro-2wl	MISSING	rate-limit the webhook relay
+spec check: 1 bead(s) without a spec — spec before code — *.spec.md docs on the Brotocol spec protocol (KEY-N ids, template: brotocol/spec@N), policy specs carry bro:sdd identity regions, or a spec: link in the bead (exempt: chore / molecule / 'trivial' / 'debt')
+[exit=1]
+
+$ bro spec new bro-2wl
+spec: wrote /tmp/s7sdd/specs/bro-2wl.spec.md
+[exit=0]
+
+$ bro spec lint
+spec lint invalid-spec: specs/bro-2wl.spec.md: native spec: id must be a KEY-N product id; area Invalid input: expected string, received undefined; owns Invalid input: expected array, received undefined; beads Invalid input: expected array, received undefined; aliases Invalid input: expected array, received undefined
+[exit=1]
+
+$ head -11 specs/bro-2wl.spec.md
+---
+template: brotocol/spec@2
+id: WEB-1
+title: rate-limit the webhook relay
+status: draft
+area: relay
+owns:
+  - src/relay/**
+beads:
+  - bro-2wl
+aliases: []
+[exit=0]
+
+$ bro spec lint
+spec lint: 1 specs valid
+[exit=0]
+
+$ bro spec check
+bro-2wl	spec	rate-limit the webhook relay
+[exit=0]
+
+$ bro spec tree
+project  specs/project.spec.md
+WEB-1  specs/bro-2wl.spec.md
+[exit=0]
+

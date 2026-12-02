@@ -13,12 +13,11 @@ interface Block {
 
 // Each scene's capture: the transcript of the real runs it replays. A scene
 // with no entry here fails the honesty test rather than skipping it.
-const captures = new Map<string, () => string>([
-  [
-    'flagship',
-    () => readFileSync(join(import.meta.dirname, '../site/captures/flagship.txt'), 'utf8'),
-  ],
-]);
+const fromFile = (id: string) => () =>
+  readFileSync(join(import.meta.dirname, `../site/captures/${id}.txt`), 'utf8');
+const captures = new Map<string, () => string>(
+  ['flagship', 'brouter', 'hooks', 'sdd', 'events'].map(id => [id, fromFile(id)])
+);
 
 // A capture is a transcript of real runs: "$ <command>" then its output.
 function readCapture(id: string): Block[] {
@@ -102,6 +101,24 @@ for (const scene of scenes) {
     assert.equal(ticks, frames.length + chars);
   });
 }
+
+// Gallery cases (all but the flagship) are short features: 20–45 s each.
+for (const scene of scenes.slice(1)) {
+  test(`${scene.id}: the case plays in 20–45 seconds`, () => {
+    const ms = duration(compile(scene));
+    assert.ok(ms >= 20_000 && ms <= 45_000, `${scene.id} runs ${ms}ms`);
+  });
+}
+
+test('every case has a unique id and a sidebar label', () => {
+  assert.equal(new Set(scenes.map(s => s.id)).size, scenes.length);
+  for (const s of scenes) assert.ok(s.label.trim() && s.blurb.trim(), s.id);
+});
+
+test('the gallery opens on the flagship and ships brouter', () => {
+  assert.equal(scenes[0]?.id, 'flagship');
+  assert.ok(scenes.some(s => s.id === 'brouter'));
+});
 
 test('flagship plays in 30–45 seconds', () => {
   const flagship = scenes[0];

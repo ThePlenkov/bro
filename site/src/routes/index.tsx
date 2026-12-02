@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { AgentTerminal } from '../components/AgentTerminal';
+import { CaseGallery } from '../components/CaseGallery';
 import { Dogfood } from '../components/Dogfood';
 import { ScenarioSteps } from '../components/ScenarioSteps';
 import { products } from '../components/SiteNav';
@@ -63,7 +63,7 @@ function AgentHero({ base }: { base: string }) {
       <p className="kicker">
         <span className="live-dot" /> replay · real bro runs · dramatized agents
       </p>
-      <AgentTerminal scenes={scenes} />
+      <CaseGallery scenes={scenes} />
       <div className="hero-pitch">
         <h1 id="hero-title">
           A toolkit for <em>agent workflows.</em>

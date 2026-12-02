@@ -1,0 +1,46 @@
+# captured 2026-12-02T12:47:08Z · bro 0.3.0 (built from ThePlenkov/bro main @ b472b192) · bd version 1.3.1 (c1c4b642a) · cwd /tmp/s7events (scratch repo, origin=ThePlenkov/bro; 'bro bus serve &' backgrounds the broker and its first output is recorded after 2s; tool.json is the PostToolUse payload an agent host pipes on stdin)
+
+$ bro bus serve &
+bus listening /tmp/bro-bus/b3ccb81b0df8d439.sock
+  pid 1734281
+  subscribe: bro bus subscribe --topic 'agent:*'
+
+$ bro bus publish --topic pr.1558 --kind gate.blocked --key 1558 --source worker-1
+published seq 1
+[exit=0]
+
+$ bro bus publish --topic pr.1558 --kind thread.resolved --to orchestrator --ref PRRT_kwDOUamqtM69uBUx
+published seq 2
+[exit=0]
+
+$ bro bus publish --topic pr.1558 --kind gate.ok --key 1558 --source worker-1
+published seq 3
+[exit=0]
+
+$ timeout 2 bro bus subscribe --topic 'pr.*' --since 0
+[1] pr.1558/gate.blocked 1558
+[3] pr.1558/gate.ok 1558
+[exit=124]
+
+$ timeout 2 bro bus subscribe --to orchestrator --since 0
+[1] pr.1558/gate.blocked 1558
+[2] pr.1558/thread.resolved
+[3] pr.1558/gate.ok 1558
+[exit=124]
+
+$ bro bus status
+up /tmp/bro-bus/b3ccb81b0df8d439.sock
+  seq        3
+  subscribers 0
+  ring       3
+[exit=0]
+
+$ bro msg --kind ask demo-1 "rebase on main before the gate"
+msg → unknown:demo-1 — mailbox (/tmp/s7events/.git/bro/notify/note-1796215636877-a3618409e1865339f77c8b2b3374e919.txt)
+[exit=0]
+
+$ bro hooks post-tool < tool.json | jq -r .hookSpecificOutput.additionalContext
+bro notify — 1 mailbox message(s):
+[ask unknown → demo-1] rebase on main before the gate
+[exit=0]
+
