@@ -27,13 +27,12 @@ const wiring: AgentScene = {
   steps: [
     cmd("jq -r 'keys_unsorted[]' hooks.json"),
     ...out('SessionStart\nPostCompaction\nUserPromptSubmit\nPostToolUse\nStop\nPermissionRequest'),
-    say('The host fires these. Each one runs the same launcher:'),
+    say('Every event runs the same launcher:'),
     cmd("jq -r '.Stop[0].hooks[0].command' hooks.json"),
     // The captured line is shell text: the host expands the variable, not JS.
     // eslint-disable-next-line no-template-curly-in-string
     // biome-ignore lint/suspicious/noTemplateCurlyInString: verbatim captured output
     ...out('"${DEVIN_PLUGIN_ROOT}/hooks/run.sh" stop || true', 'ok'),
-    say('…which hands the event to bro hooks. The || true: a hook never breaks the session.'),
   ],
 };
 
@@ -114,15 +113,12 @@ const armed: AgentScene = {
     turn('host', 'PostToolUse → bro hooks post-tool'),
     cmd('bro hooks post-tool < tool.json | wc -c'),
     ...out('0', 'dim'),
-    say('Silent — yet the drill armed this stop gate.'),
+    say('Silent, but the drill armed the gate.'),
     cmd('bro hooks stop < other-stop.json | jq -r .hookSpecificOutput.additionalContext'),
-    ...out(
-      'bro: drill frame open: bro-32q "CI: webhook relay test times out" [depth=0] — close with `bro drill up --result "…"` (opened outside this session — informational)',
-      'dim'
-    ),
+    ...out('bro: drill frame open: bro-32q…', 'dim'),
     cmd('bro hooks stop < stop.json'),
     ...out(`{"decision":"block","reason":"bro: drill frame open: bro-32q ${ELLIPSIS}`, 'bad'),
-    say('A sibling gets context; the opener gets a block.'),
+    say('A sibling gets context; the opener gets blocked.'),
   ],
 };
 

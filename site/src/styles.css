@@ -414,6 +414,35 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
   overflow: hidden;
   box-shadow: 0 30px 80px -30px rgba(94, 234, 154, 0.22);
 }
+/* Native fullscreen keeps playback state in React; the fallback covers
+   browsers/webviews without the Fullscreen API. */
+.at:fullscreen,
+.at.at-fullscreen-fallback {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.at.at-fullscreen-fallback {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+.at:fullscreen .at-body,
+.at.at-fullscreen-fallback .at-body {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  font-size: clamp(13px, 1.35vw, 17px);
+}
+.at:fullscreen .at-caption,
+.at.at-fullscreen-fallback .at-caption {
+  flex: 0 0 auto;
+}
 .at-c-orchestrator { --pc: var(--orchestrator); }
 .at-c-worker { --pc: var(--worker); }
 .at-c-host { --pc: var(--host); }

@@ -158,14 +158,55 @@ export function usePlayer(scenes: AgentScene[]) {
 
 export function AgentTerminal({ player, id }: { player: Player; id?: string }) {
   const { index, scene, frames, cursor, playing, replay, toggle } = player;
+  const terminal = useRef<HTMLElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setFullscreen(document.fullscreenElement === terminal.current);
+      setFallbackFullscreen(false);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
   if (!scene) return null;
   const rows = rowsAt(frames, cursor);
   const active = rows.at(-1)?.frame.persona ?? 'orchestrator';
   const done = cursor.at >= frames.length;
   const progress = frames.length > 0 ? cursor.at / frames.length : 1;
 
+  const toggleFullscreen = () => {
+    const element = terminal.current;
+    if (!element) return;
+    if (fallbackFullscreen) {
+      setFallbackFullscreen(false);
+      setFullscreen(false);
+      return;
+    }
+    if (document.fullscreenElement === element) {
+      void document.exitFullscreen();
+      return;
+    }
+    if (document.fullscreenEnabled && element.requestFullscreen) {
+      void element.requestFullscreen().catch(() => {
+        setFallbackFullscreen(true);
+        setFullscreen(true);
+      });
+    } else {
+      setFallbackFullscreen(true);
+      setFullscreen(current => !current);
+    }
+  };
+
   return (
-    <figure className="at" id={id} aria-label={`Animated agent terminal: ${scene.title}`}>
+    <figure
+      ref={terminal}
+      className={`at${fallbackFullscreen ? ' at-fullscreen-fallback' : ''}`}
+      id={id}
+      aria-label={`Animated agent terminal: ${scene.title}`}
+    >
       <TerminalBar scene={scene} active={active}>
         <span className="at-controls">
           <button
@@ -179,6 +220,14 @@ export function AgentTerminal({ player, id }: { player: Player; id?: string }) {
           </button>
           <button type="button" onClick={replay} aria-label="Replay from the start">
             ↺
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-pressed={fullscreen}
+            aria-label={fullscreen ? 'Exit fullscreen' : 'Open fullscreen'}
+          >
+            ⛶
           </button>
         </span>
       </TerminalBar>
