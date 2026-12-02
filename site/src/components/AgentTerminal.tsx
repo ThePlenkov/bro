@@ -21,7 +21,7 @@ const render = new Map<Step['kind'], (row: Row) => ReactNode>([
     ({ frame, text }) => (
       <div className={`at-turn at-c-${frame.persona}`}>
         <span className="at-badge">
-          {personas[frame.persona].glyph} {personas[frame.persona].label}
+          {personas.get(frame.persona)?.glyph} {personas.get(frame.persona)?.label}
         </span>
         <span className="at-turn-note">{text}</span>
       </div>
@@ -93,7 +93,8 @@ function turnsOf(rows: Row[]): Row[][] {
 
 // Screen-reader transcript: the whole scene as plain text, no animation.
 const prefix: Record<Step['kind'], string> = { turn: '— ', say: '', cmd: '$ ', out: '', pause: '' };
-const speaker = (step: Step) => ('persona' in step ? `${personas[step.persona].label}: ` : '');
+const speaker = (step: Step) =>
+  'persona' in step ? `${personas.get(step.persona)?.label ?? step.persona}: ` : '';
 const transcript = (scene: AgentScene) =>
   scene.steps
     .flatMap(step => ('text' in step ? [`${prefix[step.kind]}${speaker(step)}${step.text}`] : []))
@@ -261,7 +262,7 @@ function TerminalBar({ scene, active, children }: BarProps) {
       <span className="at-cast" aria-hidden="true">
         {castOf(scene).map(id => (
           <span key={id} className={`at-chip at-c-${id}${id === active ? ' on' : ''}`}>
-            {personas[id].glyph} {personas[id].label}
+            {personas.get(id)?.glyph} {personas.get(id)?.label}
           </span>
         ))}
       </span>

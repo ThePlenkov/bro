@@ -63,11 +63,13 @@ function CaseTab({ scene, selected, live, tabRef, onPick, onKeyDown }: TabProps)
 // Tab behaviour: picking a case (click or key) selects it, pins it, and
 // records it in the URL hash; arrow keys also move focus.
 function useCaseTabs(scenes: AgentScene[], player: Player) {
-  const tabs = useRef<(HTMLAnchorElement | null)[]>([]);
+  const tabs = useRef(new Map<number, HTMLAnchorElement>());
   // false on the server and the first client render (every anchor stays
   // tabbable without JS); true once the roving tabindex is live
   const [live, setLive] = useState(false);
-  useEffect(() => setLive(true), []);
+  useEffect(() => {
+    setLive(true);
+  }, []);
 
   const pick = (at: number) => {
     const scene = scenes.at(at);
@@ -82,17 +84,21 @@ function useCaseTabs(scenes: AgentScene[], player: Player) {
     event.preventDefault();
     const at = move(player.index, scenes.length);
     pick(at);
-    tabs.current[at]?.focus();
+    tabs.current.get(at)?.focus();
   };
   const tabRef = (at: number) => (el: HTMLAnchorElement | null) => {
-    tabs.current[at] = el;
+    if (el) tabs.current.set(at, el);
+    else tabs.current.delete(at);
   };
-  return { live, pick, onKeyDown, tabRef };
+  const pickTab = (at: number) => () => {
+    pick(at);
+  };
+  return { live, pick, onKeyDown, tabRef, pickTab };
 }
 
 export function CaseGallery({ scenes }: { scenes: AgentScene[] }) {
   const player = usePlayer(scenes);
-  const { live, pick, onKeyDown, tabRef } = useCaseTabs(scenes, player);
+  const { live, pickTab, onKeyDown, tabRef } = useCaseTabs(scenes, player);
   const current = player.scene;
   return (
     <div className="at-gallery">
@@ -105,7 +111,7 @@ export function CaseGallery({ scenes }: { scenes: AgentScene[] }) {
               selected={at === player.index}
               live={live}
               tabRef={tabRef(at)}
-              onPick={() => pick(at)}
+              onPick={pickTab(at)}
               onKeyDown={onKeyDown}
             />
           ))}

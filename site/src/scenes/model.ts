@@ -39,11 +39,11 @@ export interface AgentScene {
   steps: Step[];
 }
 
-export const personas: Record<Persona, { label: string; glyph: string }> = {
-  orchestrator: { label: 'orchestrator', glyph: '◆' },
-  worker: { label: 'worker', glyph: '▲' },
-  host: { label: 'agent host', glyph: '◇' },
-};
+export const personas = new Map<Persona, { label: string; glyph: string }>([
+  ['orchestrator', { label: 'orchestrator', glyph: '◆' }],
+  ['worker', { label: 'worker', glyph: '▲' }],
+  ['host', { label: 'agent host', glyph: '◇' }],
+]);
 
 /** The personas a scene actually casts, in first-appearance order. */
 export const castOf = (scene: AgentScene): Persona[] => [
