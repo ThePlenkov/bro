@@ -10,8 +10,11 @@ const pacing: Record<StepKind, { type: number; hold: number }> = {
   pause: { type: 0, hold: 0 },
 };
 
-/** Hold on the finished transcript before the next scene (or a replay). */
-export const END_HOLD = 5200;
+/** Hold on the finished transcript before the next scene (or the loop). */
+export const END_HOLD = 2800;
+
+/** A case is one feature, understood at a glance: its whole play fits here. */
+export const SCENE_BUDGET = 10_000;
 
 export interface Frame {
   step: Step;

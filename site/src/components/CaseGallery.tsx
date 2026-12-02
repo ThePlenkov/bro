@@ -1,15 +1,26 @@
-import { type KeyboardEvent, type MouseEvent, useEffect, useRef, useState } from 'react';
-import type { AgentScene } from '../scenes/model.ts';
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { AgentScene, CaseGroup } from '../scenes/model.ts';
 import { AgentTerminal, type Player, StaticTerminal, usePlayer } from './AgentTerminal';
 
-// The hero's case gallery: a sidebar of cases beside the agent terminal.
+// The hero's case gallery: a sidebar of grouped cases beside the agent
+// terminal. Each group is a mechanism; each case under it is one feature.
 // The tabs are anchors: without JS each one jumps to its case — the first is
 // server-rendered in the terminal, the rest render as static transcripts in
-// <noscript>, each at #case-<id>. With JS the tablist goes live (roving
-// tabindex, arrows / Home / End) and drives one shared player.
+// noscript, each at #case-{id}. With JS the tablists go live (roving
+// tabindex, arrows / Home / End across every group) and drive one shared
+// player. The sidebar scrolls on its own and follows the playing case.
 
 const caseId = (scene: AgentScene) => `case-${scene.id}`;
 const tabId = (scene: AgentScene) => `case-tab-${scene.id}`;
+const groupId = (group: CaseGroup) => `case-group-${group.id}`;
 const PANEL = 'case-panel';
 
 // key → the tab it moves to (automatic activation: moving selects)
@@ -93,29 +104,92 @@ function useCaseTabs(scenes: AgentScene[], player: Player) {
   const pickTab = (at: number) => () => {
     pick(at);
   };
-  return { live, pick, onKeyDown, tabRef, pickTab };
+  return { live, pick, onKeyDown, tabRef, pickTab, tabs };
 }
 
-export function CaseGallery({ scenes }: { scenes: AgentScene[] }) {
+// Keep the playing case in view inside the sidebar's own scroll box — never
+// scrolls the page (scrollIntoView would).
+function useFollowTab(
+  nav: RefObject<HTMLElement | null>,
+  tabs: RefObject<Map<number, HTMLAnchorElement>>,
+  index: number
+) {
+  useEffect(() => {
+    const box = nav.current;
+    const tab = tabs.current.get(index);
+    if (!box || !tab) return;
+    const top = tab.offsetTop;
+    const bottom = top + tab.offsetHeight;
+    if (top >= box.scrollTop && bottom <= box.scrollTop + box.clientHeight) return;
+    box.scrollTop = Math.max(0, top - (box.clientHeight - tab.offsetHeight) / 2);
+  }, [nav, tabs, index]);
+}
+
+interface GroupProps {
+  group: CaseGroup;
+  first: number;
+  selected: number;
+  live: boolean;
+  tabRef: (at: number) => (el: HTMLAnchorElement | null) => void;
+  pickTab: (at: number) => () => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+}
+
+function CaseGroupTabs({ group, first, selected, live, tabRef, pickTab, onKeyDown }: GroupProps) {
+  return (
+    <div className="at-group">
+      <div className="at-group-label" id={groupId(group)}>
+        {group.label}
+      </div>
+      <div
+        role="tablist"
+        aria-orientation="vertical"
+        aria-labelledby={groupId(group)}
+        className="at-tabs"
+      >
+        {group.scenes.map((scene, i) => (
+          <CaseTab
+            key={scene.id}
+            scene={scene}
+            selected={first + i === selected}
+            live={live}
+            tabRef={tabRef(first + i)}
+            onPick={pickTab(first + i)}
+            onKeyDown={onKeyDown}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Each group's offset into the flat scene list. */
+const offsets = (groups: CaseGroup[]): number[] =>
+  groups.map((_, g) => groups.slice(0, g).reduce((n, group) => n + group.scenes.length, 0));
+
+export function CaseGallery({ groups }: { groups: CaseGroup[] }) {
+  const scenes = useMemo(() => groups.flatMap(group => group.scenes), [groups]);
   const player = usePlayer(scenes);
-  const { live, pickTab, onKeyDown, tabRef } = useCaseTabs(scenes, player);
+  const { live, pickTab, onKeyDown, tabRef, tabs } = useCaseTabs(scenes, player);
+  const nav = useRef<HTMLElement>(null);
+  useFollowTab(nav, tabs, player.index);
   const current = player.scene;
+  const firsts = offsets(groups);
   return (
     <div className="at-gallery">
-      <nav className="at-cases" aria-label="Cases">
-        <div role="tablist" aria-orientation="vertical" aria-label="bro cases" className="at-tabs">
-          {scenes.map((scene, at) => (
-            <CaseTab
-              key={scene.id}
-              scene={scene}
-              selected={at === player.index}
-              live={live}
-              tabRef={tabRef(at)}
-              onPick={pickTab(at)}
-              onKeyDown={onKeyDown}
-            />
-          ))}
-        </div>
+      <nav className="at-cases" aria-label="Cases" ref={nav}>
+        {groups.map((group, g) => (
+          <CaseGroupTabs
+            key={group.id}
+            group={group}
+            first={firsts[g] ?? 0}
+            selected={player.index}
+            live={live}
+            tabRef={tabRef}
+            pickTab={pickTab}
+            onKeyDown={onKeyDown}
+          />
+        ))}
       </nav>
       <div
         className="at-panel"

@@ -1,0 +1,19 @@
+# captured 2026-12-02T20:00:50Z · ThePlenkov/bro main @ 5b0cb1c3 · cwd ~/bro (the plugin root: hooks.json is what the agent host reads; hooks/run.sh is the launcher it calls)
+
+$ jq -r 'keys_unsorted[]' hooks.json
+SessionStart
+PostCompaction
+UserPromptSubmit
+PostToolUse
+Stop
+PermissionRequest
+[exit=0]
+
+$ jq -r '.Stop[0].hooks[0].command' hooks.json
+"${DEVIN_PLUGIN_ROOT}/hooks/run.sh" stop || true
+[exit=0]
+
+$ grep -n 'run_bounded bro hooks' hooks/run.sh
+1249:    run_bounded bro hooks "$@" || _rc=$?
+[exit=0]
+

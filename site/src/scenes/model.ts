@@ -2,8 +2,12 @@
 // streamed output, agent turns, and pauses. The player (timeline.ts) owns
 // pacing; a scene owns only what is said and shown.
 //
+// Granularity rule: one scene shows ONE feature in under 10 seconds, then
+// loops. A mechanism with several features is a group of scenes, never one
+// long play — the `say` lines (the › voice) explain what the mechanism did.
+//
 // Honesty rule: every `cmd` and `out` line must come from a real CLI run —
-// the scene's capture file (site/captures/<id>.txt) is the evidence, and
+// the scene's capture file (site/captures/{capture}.txt) is the evidence, and
 // scripts/site-agent-terminal.test.ts checks each line against it. An `out` line
 // ending in "…" is a trimmed prefix of a real line; a bare "…" elides lines.
 // `turn` and `say` are the dramatization — framing, never tool output.
@@ -26,7 +30,10 @@ export interface SourceLink {
 }
 
 export interface AgentScene {
+  /** unique across the gallery — the deep link is #case-{id} */
   id: string;
+  /** the capture file under site/captures/ this scene replays */
+  capture: string;
   /** the case's name in the gallery sidebar */
   label: string;
   /** one line under the label — what the case shows */
@@ -37,6 +44,13 @@ export interface AgentScene {
   source: string;
   links: SourceLink[];
   steps: Step[];
+}
+
+/** A sidebar group: one mechanism, its features as separate scenes. */
+export interface CaseGroup {
+  id: string;
+  label: string;
+  scenes: AgentScene[];
 }
 
 export const personas = new Map<Persona, { label: string; glyph: string }>([
@@ -60,3 +74,19 @@ export const out = (block: string, tone: Tone = 'plain'): Step[] =>
   block.split('\n').map(text => ({ kind: 'out', text, tone }));
 
 export const ELLIPSIS = '…';
+
+/** A source link into ThePlenkov/bro main (a file, or a tree). */
+export const repoLink = (
+  path: string,
+  label: string,
+  kind: 'blob' | 'tree' = 'blob'
+): SourceLink => ({
+  label,
+  href: `https://github.com/ThePlenkov/bro/${kind}/main/${path}`,
+});
+
+/** A link to a ThePlenkov/bro pull request, labelled as a link. */
+export const prLink = (n: number): SourceLink => ({
+  label: `#${n}`,
+  href: `https://github.com/ThePlenkov/bro/pull/${n}`,
+});

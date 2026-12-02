@@ -1,66 +1,129 @@
-import { type AgentScene, cmd, pause, say, turn, type Tone, type Step } from './model.ts';
+import { type AgentScene, cmd, ELLIPSIS, out, repoLink, say, turn } from './model.ts';
 
-// Hooks at work: the agent host fires bro's lifecycle hooks and pipes each
-// one its JSON payload. Every cmd/out line is from site/captures/hooks.txt —
-// bro built from ThePlenkov/bro main in a scratch repo (origin
-// ThePlenkov/bro, so the prompt-submit gate line reads the live PR).
-const gh = (path: string, label: string) => ({
-  label,
-  href: `https://github.com/ThePlenkov/bro/blob/main/${path}`,
-});
+// Hooks: the session lifecycle, one event per scene. The agent host fires an
+// event, pipes its JSON payload to `bro hooks`, and acts on the JSON that
+// comes back — extra context, or a block. Captures:
+//   hooks-wiring.txt — the plugin root: hooks.json and its launcher
+//   hooks.txt        — bro hooks in a scratch repo (origin ThePlenkov/bro,
+//                      so the prompt-submit gate line reads the live PR)
+//   hooks-armed.txt  — one open drill frame seen from two sessions
+const source =
+  'Real commands, real output: bro hooks from ThePlenkov/bro main in a scratch repo; payloads are the JSON an agent host pipes on stdin, jq unwraps hookSpecificOutput. Host and agent turns are dramatized; long lines are trimmed with …';
+const links = [
+  repoLink('hooks.json', 'hooks.json'),
+  repoLink('packages/cli/src/commands/hooks.ts', 'hooks.ts'),
+];
 
-// Hook output is deliberately kept as text-only scene data. It is rendered by
-// React as text, never interpreted as markup.
-const textOutput = (block: string, tone: Tone = 'plain'): Step[] =>
-  block.split('\n').map(text => ({ kind: 'out', text, tone }));
-
-export const hooks: AgentScene = {
-  id: 'hooks',
-  label: 'hooks',
-  blurb: 'context in on start, a gate on stop',
-  title: 'bro hooks — the session lifecycle, wired',
+const wiring: AgentScene = {
+  id: 'hook-wiring',
+  capture: 'hooks-wiring',
+  label: 'the wiring',
+  blurb: 'every host event runs one bro command',
+  title: 'hooks.json — host events, wired to bro',
   cwd: '~/bro',
   source:
-    'Real commands, real output: bro hooks from ThePlenkov/bro main in a scratch repo; payloads are the JSON an agent host pipes on stdin, jq unwraps hookSpecificOutput. The host and agent turns are dramatized.',
-  links: [gh('packages/cli/src/commands/hooks.ts', 'hooks.ts')],
+    'Real commands, real output: jq and grep over hooks.json and hooks/run.sh at the ThePlenkov/bro plugin root. The narration is dramatized.',
+  links: [repoLink('hooks.json', 'hooks.json'), repoLink('hooks/run.sh', 'run.sh')],
+  steps: [
+    cmd("jq -r 'keys_unsorted[]' hooks.json"),
+    ...out('SessionStart\nPostCompaction\nUserPromptSubmit\nPostToolUse\nStop\nPermissionRequest'),
+    say('The host fires these. Each one runs the same launcher:'),
+    cmd("jq -r '.Stop[0].hooks[0].command' hooks.json"),
+    // The captured line is shell text: the host expands the variable, not JS.
+    // eslint-disable-next-line no-template-curly-in-string
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: verbatim captured output
+    ...out('"${DEVIN_PLUGIN_ROOT}/hooks/run.sh" stop || true', 'ok'),
+    say('…which hands the event to bro hooks. The || true: a hook never breaks the session.'),
+  ],
+};
+
+const sessionStart: AgentScene = {
+  id: 'session-start',
+  capture: 'hooks',
+  label: 'session-start',
+  blurb: 'state injected before the first prompt',
+  title: 'bro hooks session-start — resume, not rediscover',
+  cwd: '~/bro',
+  source,
+  links,
   steps: [
     turn('host', 'SessionStart → bro hooks session-start'),
     cmd('bro hooks session-start < start.json | jq -r .hookSpecificOutput.additionalContext'),
-    ...textOutput('bro state — resume from here:\nbeads ready:'),
-    ...textOutput('  bro-ehs add sweep open staleness leg', 'ok'),
-    ...textOutput(
-      'parallel-friendly: run work in a linked worktree — `bro work enter <slug>`; finish with `bro work leave`; `bro work list` shows siblings',
-      'dim'
-    ),
+    ...out('bro state — resume from here:\nbeads ready:'),
+    ...out('  bro-ehs add sweep open staleness leg', 'ok'),
+    ...out(ELLIPSIS, 'dim'),
+    say('Ready beads, open frames, PR gates — in context before the agent reads a word.'),
+  ],
+};
+
+const promptSubmit: AgentScene = {
+  id: 'prompt-submit',
+  capture: 'hooks',
+  label: 'prompt-submit',
+  blurb: 'name a PR, get its live gate',
+  title: 'bro hooks prompt-submit — the prompt, enriched',
+  cwd: '~/bro',
+  source,
+  links,
+  steps: [
     turn('host', 'UserPromptSubmit → bro hooks prompt-submit'),
     cmd('cat prompt.json'),
-    ...textOutput(
+    ...out(
       '{"session_id":"demo-1","prompt":"fix the review threads on https://github.com/ThePlenkov/bro/pull/1558"}',
       'dim'
     ),
     cmd('bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext'),
-    ...textOutput(
-      'pr [#1558](https://github.com/ThePlenkov/bro/pull/1558): gate BLOCKED (14 unresolved review thread(s); 1 failing check(s); merge conflicts) — `bro act status`',
+    ...out(
+      `pr [#1558](https://github.com/ThePlenkov/bro/pull/1558): gate BLOCKED (14 unresolved review thread(s); ${ELLIPSIS}`,
       'warn'
     ),
-    say('The prompt named a PR — the hook added its live gate before the agent read a word.'),
-    turn('worker', 'claiming the ready bead'),
-    cmd('bd update bro-ehs --claim'),
-    ...textOutput('✓ Updated issue: bro-ehs — add sweep open staleness leg', 'ok'),
-    pause(400),
-    say('…and trying to call it a day with the claim still open.'),
-    turn('host', 'Stop → bro hooks stop'),
-    cmd('bro hooks stop < stop.json'),
-    ...textOutput(
-      '{"decision":"block","reason":"bro: claimed beads open: bro-ehs add sweep open staleness leg — close (`bd close <id>`) or release the claim before stopping"}',
-      'bad'
-    ),
-    turn('worker', 'blocked — close the claim first'),
-    cmd('bd close bro-ehs --reason shipped'),
-    ...textOutput('✓ Closed bro-ehs — add sweep open staleness leg: shipped', 'ok'),
-    turn('host', 'Stop → bro hooks stop'),
-    cmd('bro hooks stop < stop.json | wc -c'),
-    ...textOutput('0', 'ok'),
-    say('Zero bytes: nothing open, nothing to say. The session ends clean.'),
+    say('The prompt named a PR, so the hook attached its live gate.'),
   ],
 };
+
+const stop: AgentScene = {
+  id: 'stop-gate',
+  capture: 'hooks',
+  label: 'stop gate',
+  blurb: 'no “done” with a claim still open',
+  title: 'bro hooks stop — the session can’t quit on open work',
+  cwd: '~/bro',
+  source,
+  links,
+  steps: [
+    turn('worker', 'claims a bead… then tries to stop'),
+    cmd('bd update bro-ehs --claim'),
+    ...out('✓ Updated issue: bro-ehs — add sweep open staleness leg', 'ok'),
+    turn('host', 'Stop → bro hooks stop'),
+    cmd('bro hooks stop < stop.json'),
+    ...out(`{"decision":"block","reason":"bro: claimed beads open: bro-ehs ${ELLIPSIS}`, 'bad'),
+    say('Stop answers block: the agent keeps working until the claim is closed.'),
+  ],
+};
+
+const armed: AgentScene = {
+  id: 'armed',
+  capture: 'hooks-armed',
+  label: 'armed, not ambient',
+  blurb: 'the gate blocks only what this session started',
+  title: 'bro hooks post-tool + stop — armed by the session’s own work',
+  cwd: '~/relay',
+  source,
+  links,
+  steps: [
+    turn('host', 'PostToolUse → bro hooks post-tool'),
+    cmd('bro hooks post-tool < tool.json | wc -c'),
+    ...out('0', 'dim'),
+    say('Silent — yet the drill armed this stop gate.'),
+    cmd('bro hooks stop < other-stop.json | jq -r .hookSpecificOutput.additionalContext'),
+    ...out(
+      'bro: drill frame open: bro-32q "CI: webhook relay test times out" [depth=0] — close with `bro drill up --result "…"` (opened outside this session — informational)',
+      'dim'
+    ),
+    cmd('bro hooks stop < stop.json'),
+    ...out(`{"decision":"block","reason":"bro: drill frame open: bro-32q ${ELLIPSIS}`, 'bad'),
+    say('A sibling gets context; the opener gets a block.'),
+  ],
+};
+
+export const hooks: AgentScene[] = [wiring, sessionStart, promptSubmit, stop, armed];
