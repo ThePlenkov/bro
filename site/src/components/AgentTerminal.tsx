@@ -1,4 +1,12 @@
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { type AgentScene, castOf, type Persona, personas, type Step } from '../scenes/model.ts';
 import { advance, type Cursor, compile, type Frame, finished, START } from '../scenes/timeline.ts';
 
@@ -156,20 +164,34 @@ export function usePlayer(scenes: AgentScene[]) {
   return { index, scene, frames, cursor, playing, replay, toggle, select };
 }
 
-export function AgentTerminal({ player, id }: { player: Player; id?: string }) {
+interface TerminalProps {
+  player: Player;
+  id?: string;
+  fullscreenTarget?: RefObject<HTMLElement | null>;
+  onFallbackFullscreenChange?: (active: boolean) => void;
+}
+
+export function AgentTerminal({
+  player,
+  id,
+  fullscreenTarget,
+  onFallbackFullscreenChange,
+}: TerminalProps) {
   const { index, scene, frames, cursor, playing, replay, toggle } = player;
   const terminal = useRef<HTMLElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
+  const fullscreenTargetRef = fullscreenTarget ?? terminal;
 
   useEffect(() => {
     const onFullscreenChange = () => {
-      setFullscreen(document.fullscreenElement === terminal.current);
+      setFullscreen(document.fullscreenElement === fullscreenTargetRef.current);
       setFallbackFullscreen(false);
+      onFallbackFullscreenChange?.(false);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
-  }, []);
+  }, [fullscreenTargetRef, onFallbackFullscreenChange]);
 
   if (!scene) return null;
   const rows = rowsAt(frames, cursor);
@@ -183,20 +205,24 @@ export function AgentTerminal({ player, id }: { player: Player; id?: string }) {
     if (fallbackFullscreen) {
       setFallbackFullscreen(false);
       setFullscreen(false);
+      onFallbackFullscreenChange?.(false);
       return;
     }
-    if (document.fullscreenElement === element) {
+    const target = fullscreenTargetRef.current ?? element;
+    if (document.fullscreenElement === target) {
       void document.exitFullscreen();
       return;
     }
-    if (document.fullscreenEnabled && element.requestFullscreen) {
-      void element.requestFullscreen().catch(() => {
+    if (document.fullscreenEnabled && target.requestFullscreen) {
+      void target.requestFullscreen().catch(() => {
         setFallbackFullscreen(true);
         setFullscreen(true);
+        onFallbackFullscreenChange?.(true);
       });
     } else {
       setFallbackFullscreen(true);
       setFullscreen(current => !current);
+      onFallbackFullscreenChange?.(!fallbackFullscreen);
     }
   };
 

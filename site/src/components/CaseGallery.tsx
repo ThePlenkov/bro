@@ -172,11 +172,16 @@ export function CaseGallery({ groups }: { groups: CaseGroup[] }) {
   const player = usePlayer(scenes);
   const { live, pickTab, onKeyDown, tabRef, tabs } = useCaseTabs(scenes, player);
   const nav = useRef<HTMLElement>(null);
+  const gallery = useRef<HTMLDivElement>(null);
+  const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
   useFollowTab(nav, tabs, player.index);
   const current = player.scene;
   const firsts = offsets(groups);
   return (
-    <div className="at-gallery">
+    <div
+      ref={gallery}
+      className={`at-gallery${fallbackFullscreen ? ' at-fullscreen-fallback' : ''}`}
+    >
       <nav className="at-cases" aria-label="Cases" ref={nav}>
         {groups.map((group, g) => (
           <CaseGroupTabs
@@ -197,7 +202,12 @@ export function CaseGallery({ groups }: { groups: CaseGroup[] }) {
         role="tabpanel"
         aria-labelledby={current ? tabId(current) : undefined}
       >
-        <AgentTerminal player={player} id={current ? caseId(current) : undefined} />
+        <AgentTerminal
+          player={player}
+          id={current ? caseId(current) : undefined}
+          fullscreenTarget={gallery}
+          onFallbackFullscreenChange={setFallbackFullscreen}
+        />
         <noscript>
           {scenes.slice(1).map(scene => (
             <StaticTerminal key={scene.id} scene={scene} id={caseId(scene)} />

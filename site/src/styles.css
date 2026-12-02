@@ -415,32 +415,54 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
   box-shadow: 0 30px 80px -30px rgba(94, 234, 154, 0.22);
 }
 /* Native fullscreen keeps playback state in React; the fallback covers
-   browsers/webviews without the Fullscreen API. */
-.at:fullscreen,
-.at.at-fullscreen-fallback {
+   browsers/webviews without the Fullscreen API. The gallery is the fullscreen
+   target so the case sidebar remains available while a transcript plays. */
+.at-gallery:fullscreen,
+.at-gallery.at-fullscreen-fallback {
   width: 100vw;
   height: 100vh;
   max-width: none;
   margin: 0;
   border-radius: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--panel);
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+  padding: 18px;
+  box-sizing: border-box;
+  background: var(--bg);
 }
-.at.at-fullscreen-fallback {
+.at-gallery.at-fullscreen-fallback {
   position: fixed;
   inset: 0;
   z-index: 100;
 }
-.at:fullscreen .at-body,
-.at.at-fullscreen-fallback .at-body {
+.at-gallery:fullscreen .at-cases,
+.at-gallery.at-fullscreen-fallback .at-cases {
+  max-height: none;
+  height: 100%;
+}
+.at-gallery:fullscreen .at-panel,
+.at-gallery.at-fullscreen-fallback .at-panel {
+  min-height: 0;
+}
+.at-gallery:fullscreen .at,
+.at-gallery.at-fullscreen-fallback .at {
+  height: 100%;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.at-gallery:fullscreen .at-body,
+.at-gallery.at-fullscreen-fallback .at-body {
   flex: 1;
   height: auto;
   min-height: 0;
   font-size: clamp(13px, 1.35vw, 17px);
 }
-.at:fullscreen .at-caption,
-.at.at-fullscreen-fallback .at-caption {
+.at-gallery:fullscreen .at-caption,
+.at-gallery.at-fullscreen-fallback .at-caption {
   flex: 0 0 auto;
 }
 .at-c-orchestrator { --pc: var(--orchestrator); }
@@ -591,6 +613,17 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
   .at-tab { flex: 0 0 auto; border-left-width: 1px; border-bottom: 3px solid var(--line); }
   .at-tab.on { border-left-color: color-mix(in srgb, var(--accent) 35%, var(--line)); border-bottom-color: var(--accent); }
   .at-tab-blurb, .at-tab.on .at-tab-blurb { display: none; }
+  .at-gallery:fullscreen,
+  .at-gallery.at-fullscreen-fallback {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  .at-gallery:fullscreen .at-cases,
+  .at-gallery.at-fullscreen-fallback .at-cases {
+    height: auto;
+    max-height: 30vh;
+  }
 }
 @media (max-width: 680px) {
   .agent-hero { padding-top: 16px; }
