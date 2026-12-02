@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { products } from '../components/SiteNav';
 import { Dogfood } from '../components/Dogfood';
+import { ScenarioSteps } from '../components/ScenarioSteps';
 import css from '../styles.css?url';
 
 export const Route = createFileRoute('/')({
@@ -46,32 +47,7 @@ function Home() {
           <h2>End-to-end scenario (no fleet/model gateway required)</h2>
           <span>task → agent → PR → gate → debt</span>
         </div>
-        <pre className="code-block">{`# 1) Claim work from your task store
-npx @broject/bro next
-BEAD="<bead-id>"  # replace <bead-id> with the ID from the claimed work order
-git switch -c "work/$BEAD"  # bro next does not cut a branch — create one first
-
-# 2) Implement and open a PR for the claimed work
-git add -A
-git diff --cached  # skim what's staged — intended changes only, no secrets
-git commit -m "$BEAD: <summary>"
-git push -u origin HEAD
-gh pr create --fill  # GitHub; GitLab remotes: glab mr create — the gate inspects either
-
-# 3) Drive the PR through the review gate
-PR="<pr-number>"  # replace with the PR opened above; an explicit target is required
-npx @broject/bro act status "$PR"   # prints exit_gate=OK|BLOCKED; BLOCKED exits nonzero
-npx @broject/bro act threads "$PR"  # work unresolved threads
-#    resolve with: bro act resolve --thread <THREAD_ID> [--comment "..."]
-#    or reply with: bro act reply --thread <THREAD_ID> --comment "..."
-#    then re-check bro act status "$PR" until exit_gate=OK
-npx @broject/bro act merge "$PR" --bead "$BEAD"  # merge only when green; closes the bead
-
-# 4) Sweep leftovers from earlier merged PRs into debt
-npx @broject/bro debt prs
-npx @broject/bro debt collect
-npx @broject/bro debt status
-npx @broject/bro debt next`}</pre>
+        <ScenarioSteps />
       </section>
       <section className="product-section" id="products">
         <div className="section-heading">
