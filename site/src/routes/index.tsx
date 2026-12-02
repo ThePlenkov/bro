@@ -56,14 +56,10 @@ function Home() {
   );
 }
 
-// First viewport: the agent terminal is the hero; the pitch sits under it.
+// First viewport: the product pitch comes first; the agent terminal demonstrates it below.
 function AgentHero({ base }: { base: string }) {
   return (
     <section className="agent-hero" aria-labelledby="hero-title">
-      <p className="kicker">
-        <span className="live-dot" /> replay · real bro runs · dramatized agents
-      </p>
-      <CaseGallery groups={groups} />
       <div className="hero-pitch">
         <h1 id="hero-title">
           A toolkit for <em>agent workflows.</em>
@@ -79,6 +75,10 @@ function AgentHero({ base }: { base: string }) {
           <a href={`${base}marketplace`}>Explore the marketplace ↗</a>
         </div>
       </div>
+      <p className="kicker">
+        <span className="live-dot" /> replay · real bro runs · dramatized agents
+      </p>
+      <CaseGallery groups={groups} />
     </section>
   );
 }
