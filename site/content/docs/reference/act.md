@@ -10,8 +10,9 @@ description: "Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|
 | | |
 | --- | --- |
 | group | `review` |
-| npm latest | `0.3.0` — new in `0.4.0`: annotations, dismiss |
+| npm latest | `0.3.0` — new in `0.4.0`: annotations, defer, dismiss |
 | skill | `act` |
 | config | `act` in bro.config |
 | plan | `kind = "act"` (v1) |
 | guide | [commands/act](/docs/commands/act) |
+
