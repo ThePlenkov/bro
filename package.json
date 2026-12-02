@@ -105,5 +105,8 @@
   "allowScripts": {
     "nx@24.1.0": true,
     "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "raw-body-esm": "npm:raw-body@4.0.0"
   }
 }

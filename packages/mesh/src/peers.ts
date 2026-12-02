@@ -51,15 +51,29 @@ export interface MeshPeer {
  *  what gets cloned). A github.com URL is the `github` issue plane;
  *  `wl://`/`wasteland://` names a commons board. Everything else
  *  URL-shaped is beads-remote. */
+function explicitTransport(explicit: string): MeshTransport | null {
+  return (TRANSPORTS as readonly string[]).includes(explicit) ? (explicit as MeshTransport) : null;
+}
+
+function filesystemRemote(remote: string): boolean {
+  return [isAbsolute(remote), remote.startsWith('file://'), remote.startsWith('.')].some(Boolean);
+}
+
+function unwrapFileUrl(remote: string): string {
+  return remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
+}
+
+function checkoutTransport(remote: string): MeshTransport {
+  const path = unwrapFileUrl(remote);
+  return [path, `${path}/.beads`].every(existsSync) ? 'local' : 'beads-remote';
+}
+
 export function transportOf(remote: string, explicit?: string): MeshTransport | null {
   if (explicit !== undefined) {
-    return (TRANSPORTS as readonly string[]).includes(explicit)
-      ? (explicit as MeshTransport)
-      : null;
+    return explicitTransport(explicit);
   }
-  if (isAbsolute(remote) || remote.startsWith('file://') || remote.startsWith('.')) {
-    const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
-    return existsSync(path) && existsSync(`${path}/.beads`) ? 'local' : 'beads-remote';
+  if (filesystemRemote(remote)) {
+    return checkoutTransport(remote);
   }
   if (parseGithubRemote({ remote }) !== null) {
     return 'github';
@@ -81,49 +95,72 @@ export function localCheckout(remote: string): string | null {
   return existsSync(path) ? path : null;
 }
 
-export function parsePeer(alias: string, raw: unknown): MeshPeer | null {
-  if (!PEER_ALIAS_RE.test(alias)) {
-    return null;
+interface RawPeerEntry {
+  rig?: unknown;
+  remote?: unknown;
+  transport?: unknown;
+  login?: unknown;
+  url?: unknown;
+  credentials?: unknown;
+  credentialsRef?: unknown;
+}
+
+function rawPeerEntry(raw: unknown): RawPeerEntry | null {
+  return typeof raw === 'object' && raw !== null ? (raw as RawPeerEntry) : null;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function presentString(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text === '' ? undefined : text;
+}
+
+function firstPresentString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    const text = presentString(value);
+    if (text !== undefined) return text;
   }
-  if (typeof raw !== 'object' || raw === null) {
-    return null;
-  }
-  const e = raw as {
-    rig?: unknown;
-    remote?: unknown;
-    transport?: unknown;
-    login?: unknown;
-    url?: unknown;
-    credentials?: unknown;
-    credentialsRef?: unknown;
+  return undefined;
+}
+
+function peerRig(value: unknown): ReturnType<typeof parseRigUri> {
+  const text = stringValue(value);
+  return text === undefined ? null : parseRigUri(text);
+}
+
+function credentialRefOf(entry: RawPeerEntry): string | undefined {
+  return firstPresentString(entry.credentialsRef, entry.credentials);
+}
+
+function optionalPeerFields(entry: RawPeerEntry): Partial<MeshPeer> {
+  return {
+    ...(presentString(entry.login) === undefined ? {} : { login: presentString(entry.login) }),
+    ...(presentString(entry.url) === undefined ? {} : { url: presentString(entry.url) }),
+    ...(credentialRefOf(entry) === undefined ? {} : { credentialsRef: credentialRefOf(entry) }),
   };
-  if (typeof e.rig !== 'string') {
+}
+
+export function parsePeer(alias: string, raw: unknown): MeshPeer | null {
+  const entry = rawPeerEntry(raw);
+  if (!PEER_ALIAS_RE.test(alias) || entry === null) {
     return null;
   }
-  const rig = parseRigUri(e.rig);
+  const rig = peerRig(entry.rig);
   if (rig === null) return null;
-  const remote = typeof e.remote === 'string' && e.remote !== '' ? e.remote : e.url;
-  if (typeof remote !== 'string' || remote === '') return null;
-  const explicit = typeof e.transport === 'string' ? e.transport : undefined;
-  const transport = transportOf(remote, explicit);
+  const remote = firstPresentString(entry.remote, entry.url);
+  if (remote === undefined) return null;
+  const transport = transportOf(remote, stringValue(entry.transport));
   if (transport === null) {
     return null;
   }
-  const login = typeof e.login === 'string' && e.login !== '' ? e.login : undefined;
-  const url = typeof e.url === 'string' && e.url !== '' ? e.url : undefined;
-  const credentialsRef =
-    typeof e.credentialsRef === 'string' && e.credentialsRef !== ''
-      ? e.credentialsRef
-      : typeof e.credentials === 'string' && e.credentials !== ''
-        ? e.credentials
-        : undefined;
   return {
     alias,
     rig: formatRigUri(rig),
     remote,
     transport,
-    ...(login === undefined ? {} : { login }),
-    ...(url === undefined ? {} : { url }),
-    ...(credentialsRef === undefined ? {} : { credentialsRef }),
+    ...optionalPeerFields(entry),
   };
 }
