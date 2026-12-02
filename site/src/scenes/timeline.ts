@@ -1,17 +1,18 @@
 import type { AgentScene, Persona, Step, StepKind } from './model.ts';
 
-// Pacing table — the only place timing lives. Typed kinds reveal one code
-// point per `type` ms; every step then holds for `hold` ms before the next.
-const pacing: Record<StepKind, { type: number; hold: number }> = {
-  turn: { type: 0, hold: 650 },
-  say: { type: 16, hold: 750 },
-  cmd: { type: 34, hold: 420 },
-  out: { type: 0, hold: 60 },
-  pause: { type: 0, hold: 0 },
+// Pacing table — the only place timing lives. Typing is deliberately brisk;
+// the hold after a line lands is what gives visitors time to read it.
+type Pacing = { type: number; base: number; perCharacter: number; cap: number };
+const pacing: Record<StepKind, Pacing> = {
+  turn: { type: 0, base: 650, perCharacter: 0, cap: 650 },
+  say: { type: 8, base: 900, perCharacter: 18, cap: 3_600 },
+  cmd: { type: 14, base: 180, perCharacter: 0, cap: 180 },
+  out: { type: 0, base: 500, perCharacter: 12, cap: 2_400 },
+  pause: { type: 0, base: 0, perCharacter: 0, cap: 0 },
 };
 
 /** Hold on the finished transcript before the next scene (or the loop). */
-export const END_HOLD = 2800;
+export const END_HOLD = 3500;
 
 /** A case is one feature, understood at a glance: its whole play fits here. */
 export const SCENE_BUDGET = 10_000;
@@ -36,7 +37,11 @@ export interface Tick {
 }
 
 const textOf = (step: Step): string => ('text' in step ? step.text : '');
-const holdOf = (step: Step): number => (step.kind === 'pause' ? step.ms : pacing[step.kind].hold);
+const holdOf = (step: Step): number => {
+  if (step.kind === 'pause') return step.ms;
+  const { base, cap, perCharacter } = pacing[step.kind];
+  return Math.min(cap, base + Array.from(textOf(step)).length * perCharacter);
+};
 
 /** Flatten a scene into frames, carrying the active persona forward. */
 export function compile(scene: AgentScene): Frame[] {
