@@ -510,13 +510,17 @@ function spawnPump(cli: Cli, renderer: AcpRenderer, out: (s: string) => void): P
   });
   const exit = { done: false, detail: 'transport closed' };
   const stallTimeoutMs = cli.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
-  const wire = new Wire(msg => {
-    try {
-      child.stdin?.write(`${JSON.stringify(msg)}\n`);
-    } catch {
-      /* transport already gone */
-    }
-  }, renderer);
+  const wire = new Wire(
+    msg => {
+      try {
+        child.stdin?.write(`${JSON.stringify(msg)}\n`);
+      } catch {
+        /* transport already gone */
+      }
+    },
+    renderer,
+    cli.cwd
+  );
   let stallTimer: NodeJS.Timeout | undefined;
   const clearStallWatchdog = (): void => {
     if (stallTimer !== undefined) {

@@ -66,10 +66,11 @@
   "overrides": {
     "axios": "^1.20.0",
     "babel-plugin-module-resolver": {
-      "glob": "14.0.6",
+      "glob": "^14.0.6",
       "minimatch": "11.0.10"
     },
     "body-parser": {
+      ".": "^2.4.0",
       "raw-body": "4.0.0"
     },
     "brace-expansion": "^5.0.12",
@@ -77,6 +78,7 @@
     "follow-redirects": "1.16.1",
     "katex": "^0.19.0",
     "@modelcontextprotocol/sdk": {
+      ".": "^1.31.0",
       "raw-body": "4.0.0"
     },
     "qs": "^6.16.1",
@@ -90,10 +92,10 @@
     "effect": "^4.1.5",
     "seroval": "^1.8.4",
     "seroval-plugins": "^1.8.1",
-    "glob": "14.0.6",
+    "glob": "^14.0.6",
     "@opencode/util": {
       "minimatch": "11.0.10",
-      "glob": "14.0.6"
+      "glob": "^14.0.6"
     },
     "cross-spawn": "^7.1.2",
     "@opentelemetry/resources": "^2.12.1",

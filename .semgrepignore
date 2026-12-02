@@ -31,21 +31,9 @@ packages/agent-e2e/**
 # Evidence output is scanner/reviewer telemetry, not application source.
 .evidence/**
 
-# Files already adjudicated as trust-boundary implementations in .codacy.yml.
-# The detailed rationale lives beside each exclude_paths entry there; mirror
-# only the entries whose dominant finding is the same generic computed-path
-# false positive Aikido raises. Keep this list exact rather than widening it
-# into package-level silence.
-packages/brose/src/io.ts
-packages/brotocol/src/io.ts
-packages/cli/src/commands/foreign-push.ts
-packages/core/src/private-files.ts
-packages/pipeline/src/starter.ts
-packages/router-store/src/privacy.ts
-packages/spec/src/io.ts
-packages/spec/src/review-policy.ts
 
-# Skill pointers are symlinks into canonical .agents/skills sources.
-# Scan the canonical files once; the compatibility links are not separate
-# runtime source and the scanner refuses to traverse them at all.
-.claude/skills/**
+# The only committed Claude skill pointer is a symlink into the canonical
+# .agents skill source. Scan the canonical file once; the compatibility
+# symlink is not separate runtime source and the scanner refuses to
+# traverse it at all.
+.claude/skills/typesafe-ai

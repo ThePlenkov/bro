@@ -13,10 +13,12 @@ import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -78,6 +80,21 @@ function withIndex<T>(root: string, fn: (ix: (args: string[], input?: string) =>
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function nearestExistingPath(path: string): string {
+  let current = path;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- walks the already root-contained lexical parent chain
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) return current;
+    current = parent;
+  }
+  return current;
+}
+
+function insideRoot(path: string, root: string): boolean {
+  return path === root || path.startsWith(root + sep);
 }
 
 interface TreeEntry {
@@ -243,6 +260,68 @@ export function dataRefPush(
   return false;
 }
 
+interface MaterializeContext {
+  root: string;
+  ref: string;
+  realRoot: string;
+  tracked: ReadonlySet<string>;
+}
+
+function materializeEntry(ctx: MaterializeContext, path: string, written: number): boolean {
+  const { root, ref, realRoot, tracked } = ctx;
+  // hostile remote: '..' segments in tree names could escape the root
+  const dest = resolve(root, path);
+  if (dest !== root && !dest.startsWith(root + sep)) {
+    console.error(`warning: skipping out-of-root data ref path: ${path}`);
+    return false;
+  }
+  if (tracked.has(path)) {
+    console.error(`warning: skipping tracked path in data ref: ${path}`);
+    return false;
+  }
+  const parentDir = dirname(dest);
+  // Validate the nearest existing ancestor BEFORE mkdir: a symlinked
+  // parent must not receive new directories outside the checkout.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes the already root-contained parent before comparing
+  const realAnchor = realpathSync(nearestExistingPath(parentDir));
+  if (!insideRoot(realAnchor, realRoot)) {
+    console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
+    return false;
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest passed lexical and nearest-ancestor containment checks
+  mkdirSync(parentDir, { recursive: true });
+  // lexical check isn't enough — a symlinked parent dir still writes
+  // outside the worktree, so verify the real parent after creation too
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes the already root-contained parent before comparing
+  const realParent = realpathSync(parentDir);
+  if (!insideRoot(realParent, realRoot)) {
+    console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
+    return false;
+  }
+  // Read before touching the destination: a git-show failure must never
+  // truncate the artifact already on disk. Write through a same-directory
+  // temporary file and rename it over the leaf — rename replaces a hostile
+  // symlink itself instead of following it, on every supported platform.
+  const data = gRaw(root, ['show', `${ref}:${path}`]);
+  const tmp = join(parentDir, `.dataref-${process.pid}-${written}.tmp`);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- tmp is a fresh sibling inside the validated parent
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- descriptor belongs to the guarded O_EXCL temporary sibling
+    writeFileSync(fd, data);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- destination is root-contained; rename replaces rather than follows a leaf symlink
+    renameSync(tmp, dest);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+  return true;
+}
+
 /**
  * Pull the remote data ref and write its files under the worktree —
  * restores artifacts on a fresh clone. Local-only files are left alone;
@@ -287,41 +366,7 @@ export function dataRefPull(
   const realRoot = realpathSync(root);
   let written = 0;
   for (const [path] of treeEntries(root, ref)) {
-    // hostile remote: '..' segments in tree names could escape the root
-    const dest = resolve(root, path);
-    if (dest !== root && !dest.startsWith(root + sep)) {
-      console.error(`warning: skipping out-of-root data ref path: ${path}`);
-      continue;
-    }
-    if (tracked.has(path)) {
-      console.error(`warning: skipping tracked path in data ref: ${path}`);
-      continue;
-    }
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest passed both lexical and real-parent containment checks
-    mkdirSync(dirname(dest), { recursive: true });
-    // lexical check isn't enough — a symlinked parent dir still writes
-    // outside the worktree, so verify the real parent too
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes the already root-contained parent before comparing
-    const realParent = realpathSync(dirname(dest));
-    if (realParent !== realRoot && !realParent.startsWith(realRoot + sep)) {
-      console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
-      continue;
-    }
-    // The leaf itself may be an untracked symlink even when every parent is
-    // inside the checkout. O_NOFOLLOW refuses that leaf instead of letting
-    // writeFileSync chase it outside the worktree.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest is root-contained and opened O_NOFOLLOW
-    const fd = openSync(
-      dest,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
-    );
-    try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- descriptor belongs to the guarded O_NOFOLLOW open
-      writeFileSync(fd, gRaw(root, ['show', `${ref}:${path}`]));
-    } finally {
-      closeSync(fd);
-    }
-    written += 1;
+    if (materializeEntry({ root, ref, realRoot, tracked }, path, written)) written += 1;
   }
   return written;
 }

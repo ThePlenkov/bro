@@ -1,6 +1,13 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpDir } from './testtmp.ts';
 import { DATA_REF, dataRefCommit, dataRefPull, dataRefPush, dataRefRoot } from './dataref.ts';
@@ -126,6 +133,54 @@ describe('dataRefPush / dataRefPull', () => {
     git(clone, ['commit', '-m', 'init']);
     dataRefPull(clone);
     assert.equal(readFileSync(join(clone, '.gitignore'), 'utf8'), 'mine\n');
+  });
+
+  test('materialize replaces a hostile leaf symlink instead of writing its target', {
+    skip: process.platform === 'win32',
+  }, () => {
+    const root = makeRepo();
+    const remote = makeBare();
+    git(root, ['remote', 'add', 'origin', remote]);
+    dataRefCommit(root, '.agents', 'sync');
+    assert.ok(dataRefPush(root));
+
+    const clone = tmpDir('bro-dataref-clone-leaf-');
+    git(clone, ['init', '-b', 'main']);
+    git(clone, ['config', 'user.email', 't@t']);
+    git(clone, ['config', 'user.name', 't']);
+    git(clone, ['remote', 'add', 'origin', remote]);
+    mkdirSync(join(clone, '.agents/review-debt'), { recursive: true });
+    const outside = join(tmpDir('bro-dataref-outside-'), 'ledger.jsonl');
+    writeFileSync(outside, 'outside\n');
+    symlinkSync(outside, join(clone, '.agents/review-debt/ledger.jsonl'));
+
+    assert.equal(dataRefPull(clone), 1);
+    assert.equal(readFileSync(outside, 'utf8'), 'outside\n');
+    assert.equal(
+      readFileSync(join(clone, '.agents/review-debt/ledger.jsonl'), 'utf8'),
+      '{"a":1}\n'
+    );
+  });
+
+  test('materialize rejects a symlinked parent before creating directories', {
+    skip: process.platform === 'win32',
+  }, () => {
+    const root = makeRepo();
+    const remote = makeBare();
+    git(root, ['remote', 'add', 'origin', remote]);
+    dataRefCommit(root, '.agents', 'sync');
+    assert.ok(dataRefPush(root));
+
+    const clone = tmpDir('bro-dataref-clone-parent-');
+    git(clone, ['init', '-b', 'main']);
+    git(clone, ['config', 'user.email', 't@t']);
+    git(clone, ['config', 'user.name', 't']);
+    git(clone, ['remote', 'add', 'origin', remote]);
+    const outside = tmpDir('bro-dataref-parent-outside-');
+    symlinkSync(outside, join(clone, '.agents'));
+
+    assert.equal(dataRefPull(clone), 0);
+    assert.equal(existsSync(join(outside, 'review-debt/ledger.jsonl')), false);
   });
 
   test('pull with no remote ref reports -1', () => {

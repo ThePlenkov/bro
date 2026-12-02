@@ -857,17 +857,19 @@ function ftsQueryText(text: string): string {
   return out.map(term => `"${term}"`).join(' OR ');
 }
 
+// Constant SQL fragments selected by presence flags. Data never enters
+// these strings; every runtime value stays in the bind-parameter array.
+const ROUTE_FILTER_CLAUSE = ' and o.route in (select value from json_each(?))';
+const BEFORE_VERIFIED_CLAUSE =
+  ' and (select min(r.at) from outcome_reports r where r.decision_id = o.decision_id and r.accepted = 1 and r.verified = 1) < ?';
+const EXCLUDE_DECISION_CLAUSE = ' and o.decision_id <> ?';
+
 /** The SQL mirror of labelOutcome's unlabelled shape — under
  *  merged_first_round the ONLY rows that cannot vote are merged rows
  *  with unknown rounds, so the recall window excludes exactly them
  *  BEFORE the limit; 'merged' labels every row and adds nothing. The
  *  clause must stay in lockstep with labelOutcome — one definition,
  *  two renderings (bro-0ykhg.2 review). */
-const ROUTE_FILTER_CLAUSE = ' and o.route in (select value from json_each(?))';
-const BEFORE_VERIFIED_CLAUSE =
-  ' and (select min(r.at) from outcome_reports r where r.decision_id = o.decision_id and r.accepted = 1 and r.verified = 1) < ?';
-const EXCLUDE_DECISION_CLAUSE = ' and o.decision_id <> ?';
-
 function votableClause(predicate: SuccessPredicate): string {
   return predicate === 'merged_first_round'
     ? " and not (o.result = 'merged' and o.rounds is null)"

@@ -17,6 +17,10 @@ export interface DoltResult {
   err: string;
 }
 
+function outputText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
 function dolt(args: string[], cwd?: string, timeoutMs = 120_000): DoltResult {
   const p = spawnSync(
     'dolt', // NOSONAR — PATH lookup is the contract (same as core/git.ts)
@@ -31,7 +35,7 @@ function dolt(args: string[], cwd?: string, timeoutMs = 120_000): DoltResult {
       maxBuffer: 32 * 1024 * 1024,
     }
   );
-  const stderr = p.stderr.trim();
+  const stderr = outputText(p.stderr).trim();
   const msg = (p.error?.message ?? '').trim();
   let err = stderr;
   if (err === '') {
@@ -42,7 +46,7 @@ function dolt(args: string[], cwd?: string, timeoutMs = 120_000): DoltResult {
   }
   return {
     code: p.status ?? 1,
-    out: p.stdout,
+    out: outputText(p.stdout),
     err,
   };
 }
