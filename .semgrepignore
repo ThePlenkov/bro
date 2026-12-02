@@ -1,17 +1,19 @@
 # Aikido/opengrep SAST scope.
 # This file does not affect the independent secrets scanner.
 
-# Generated adapter bundles are byte-for-byte materializations of
+# Generated adapter bundles are mechanical materializations of
 # packages/agent-plugins/adapter-core and packages/agent-plugins/src.
-# Scan those sources once; scanning every generated copy only duplicates
-# the same finding and the copies must never be hand-edited.
+# They can be transformed or wrapped rather than byte-for-byte copies,
+# but they are still regenerated artifacts that must never be hand-edited.
+# Scan the sources once; scanning every generated output only duplicates
+# the same finding.
 integrations/**/*.ts
 integrations/**/*.tsx
-plugins/kilo/bro/*.ts
-plugins/omp/bro/*.ts
-plugins/opencode/bro/*.ts
-plugins/opencode/bro/*.tsx
-plugins/pi/bro/*.ts
+plugins/kilo/bro/**/*.ts
+plugins/omp/bro/**/*.ts
+plugins/opencode/bro/**/*.ts
+plugins/opencode/bro/**/*.tsx
+plugins/pi/bro/**/*.ts
 
 # Test code, fixtures, and the private agent-e2e harness are not shipped
 # runtime attack surface. They intentionally construct temporary paths,

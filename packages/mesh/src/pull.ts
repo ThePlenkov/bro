@@ -9,6 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { PEER_ALIAS_RE } from './peers.ts';
 
 export interface DoltResult {
   code: number;
@@ -30,7 +31,7 @@ function dolt(args: string[], cwd?: string, timeoutMs = 120_000): DoltResult {
       maxBuffer: 32 * 1024 * 1024,
     }
   );
-  const stderr = (p.stderr ?? '').trim();
+  const stderr = p.stderr.trim();
   const msg = (p.error?.message ?? '').trim();
   let err = stderr;
   if (err === '') {
@@ -41,12 +42,15 @@ function dolt(args: string[], cwd?: string, timeoutMs = 120_000): DoltResult {
   }
   return {
     code: p.status ?? 1,
-    out: p.stdout ?? '',
+    out: p.stdout,
     err,
   };
 }
 
 export function replicaDir(gitCommon: string, alias: string): string {
+  if (!PEER_ALIAS_RE.test(alias)) {
+    throw new Error(`unsafe peer alias "${alias}" — refusing a replica path`);
+  }
   return join(gitCommon, 'bro', 'mesh', 'peers', alias);
 }
 
@@ -63,9 +67,11 @@ export function syncReplica(
   if (remote.startsWith('-')) {
     return { error: `${alias}: invalid remote '${remote}' — must not start with '-'` };
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is confined by replicaDir's validated alias
   const r = existsSync(join(dir, '.dolt'))
     ? dolt(['pull'], dir, timeoutMs)
     : dolt(['clone', remote, dir], undefined, timeoutMs);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is confined by replicaDir's validated alias
   if (r.code !== 0 || !existsSync(join(dir, '.dolt'))) {
     return { error: `${alias}: replica sync failed — ${r.err || r.out}`.trim() };
   }
@@ -150,6 +156,7 @@ export function shippedIssues(
 export function replicaAgeMs(dir: string, now: number = Date.now()): number | undefined {
   for (const p of [join(dir, '.dolt', 'noms', 'manifest'), join(dir, '.dolt'), dir]) {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is a fixed stamp inside replicaDir's validated replica path
       return Math.max(0, now - statSync(p).mtimeMs);
     } catch {
       // absent — try the shallower stamp

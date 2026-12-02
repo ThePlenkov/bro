@@ -282,6 +282,14 @@ exclude_paths:
   # TypeScript, Biome, and mesh test gates continue scanning the file.
   - 'packages/mesh/src/nats-bridge.ts'
 
+  # The mesh peer parser is the trust-boundary implementation: aliases are
+  # constrained before they become replica path components, while remote
+  # strings are only probed for local-checkout shape. Its existsSync calls
+  # read operator/config paths by design and never execute or follow remote
+  # content. Keep the validation visible to TypeScript while excluding the
+  # analyzer's generic computed-path false positive.
+  - 'packages/mesh/src/peers.ts'
+
   # CaseGallery's HTMLAnchorElement is a TypeScript DOM type argument to a
   # Map held by useRef; no HTML content is passed to the function and no
   # markup is constructed. Codacy's HTML/object-injection heuristic matches

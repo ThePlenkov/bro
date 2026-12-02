@@ -114,4 +114,10 @@ describe('parsePeer', () => {
       assert.equal(parsePeer('p', raw), null, JSON.stringify(raw));
     }
   });
+
+  test('rejects aliases that could escape the replica path', () => {
+    for (const alias of ['../x', 'a/b', 'a\\b', '', '-x']) {
+      assert.equal(parsePeer(alias, { rig: 'mesh://a/b', remote: '/tmp/x' }), null, alias);
+    }
+  });
 });

@@ -26,6 +26,10 @@ import { parseGithubRemote } from './github.ts';
 import { formatRigUri, parseRigUri } from './identity.ts';
 
 export const TRANSPORTS = ['local', 'beads-remote', 'github', 'wasteland', 'nats'] as const;
+/** Peer aliases become path components under the git common dir. Keep the
+ *  charset to the bead-id-like token alphabet so config cannot traverse out
+ *  of the replica root or smuggle separators into shell/display paths. */
+export const PEER_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
 export type MeshTransport = (typeof TRANSPORTS)[number];
 
 export interface MeshPeer {
@@ -78,6 +82,9 @@ export function localCheckout(remote: string): string | null {
 }
 
 export function parsePeer(alias: string, raw: unknown): MeshPeer | null {
+  if (!PEER_ALIAS_RE.test(alias)) {
+    return null;
+  }
   if (typeof raw !== 'object' || raw === null) {
     return null;
   }

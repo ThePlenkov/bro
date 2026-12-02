@@ -283,6 +283,7 @@ export function dataRefPull(
   // a polluted ref must not clobber repo content: tracked files are
   // skipped outright — the ref only ever carries artifacts
   const tracked = new Set(g(root, ['ls-files', '-z']).split('\0').filter(Boolean));
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- root is the operator-selected checkout being canonicalized
   const realRoot = realpathSync(root);
   let written = 0;
   for (const [path] of treeEntries(root, ref)) {
@@ -296,9 +297,11 @@ export function dataRefPull(
       console.error(`warning: skipping tracked path in data ref: ${path}`);
       continue;
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest passed both lexical and real-parent containment checks
     mkdirSync(dirname(dest), { recursive: true });
     // lexical check isn't enough — a symlinked parent dir still writes
     // outside the worktree, so verify the real parent too
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes the already root-contained parent before comparing
     const realParent = realpathSync(dirname(dest));
     if (realParent !== realRoot && !realParent.startsWith(realRoot + sep)) {
       console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
@@ -307,11 +310,13 @@ export function dataRefPull(
     // The leaf itself may be an untracked symlink even when every parent is
     // inside the checkout. O_NOFOLLOW refuses that leaf instead of letting
     // writeFileSync chase it outside the worktree.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest is root-contained and opened O_NOFOLLOW
     const fd = openSync(
       dest,
       constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
     );
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- descriptor belongs to the guarded O_NOFOLLOW open
       writeFileSync(fd, gRaw(root, ['show', `${ref}:${path}`]));
     } finally {
       closeSync(fd);
