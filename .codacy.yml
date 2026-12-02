@@ -281,3 +281,17 @@ exclude_paths:
   # code, so keep this analyzer-position residue out of Codacy while the
   # TypeScript, Biome, and mesh test gates continue scanning the file.
   - 'packages/mesh/src/nats-bridge.ts'
+
+  # CaseGallery's HTMLAnchorElement is a TypeScript DOM type argument to a
+  # Map held by useRef; no HTML content is passed to the function and no
+  # markup is constructed. Codacy's HTML/object-injection heuristic matches
+  # the type name rather than a content sink, so this file-level exclusion is
+  # the narrowest scope available in exclude_paths.
+  - 'site/src/components/CaseGallery.tsx'
+
+  # hooks.ts preserves the captured terminal line `bro work enter <slug>` as
+  # literal text from the real transcript. textOutput splits it into React
+  # text nodes; it does not interpret the angle brackets as markup. Codacy's
+  # HTML-injection heuristic cannot distinguish this honest terminal output
+  # from HTML input, and exclude_paths has file-level (not rule-level) scope.
+  - 'site/src/scenes/hooks.ts'
