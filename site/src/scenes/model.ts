@@ -8,7 +8,7 @@
 // ending in "…" is a trimmed prefix of a real line; a bare "…" elides lines.
 // `turn` and `say` are the dramatization — framing, never tool output.
 
-export type Persona = 'orchestrator' | 'worker';
+export type Persona = 'orchestrator' | 'worker' | 'host';
 export type Tone = 'plain' | 'ok' | 'bad' | 'warn' | 'dim';
 
 export type Step =
@@ -27,6 +27,10 @@ export interface SourceLink {
 
 export interface AgentScene {
   id: string;
+  /** the case's name in the gallery sidebar */
+  label: string;
+  /** one line under the label — what the case shows */
+  blurb: string;
   title: string;
   cwd: string;
   /** one-line provenance shown under the terminal */
@@ -35,10 +39,16 @@ export interface AgentScene {
   steps: Step[];
 }
 
-export const personas: Record<Persona, { label: string; glyph: string }> = {
-  orchestrator: { label: 'orchestrator', glyph: '◆' },
-  worker: { label: 'worker', glyph: '▲' },
-};
+export const personas = new Map<Persona, { label: string; glyph: string }>([
+  ['orchestrator', { label: 'orchestrator', glyph: '◆' }],
+  ['worker', { label: 'worker', glyph: '▲' }],
+  ['host', { label: 'agent host', glyph: '◇' }],
+]);
+
+/** The personas a scene actually casts, in first-appearance order. */
+export const castOf = (scene: AgentScene): Persona[] => [
+  ...new Set(scene.steps.flatMap(s => (s.kind === 'turn' ? [s.persona] : []))),
+];
 
 export const turn = (persona: Persona, text: string): Step => ({ kind: 'turn', persona, text });
 export const say = (text: string): Step => ({ kind: 'say', text });

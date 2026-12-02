@@ -1,0 +1,102 @@
+# captured 2026-12-02T12:47:47Z · bro 0.3.0 (built from ThePlenkov/bro main @ b472b192) · bd version 1.3.1 (c1c4b642a) · cwd /tmp/s7route (scratch dir: routes.toml + formula.md wired via bro.config.json brouter.routes/formula; no decision model configured)
+
+$ bro router routes list
+review-fix	type=fix labels=review	devin-acp/swe-2-max
+site-ui	paths=site/**	claude-acp/claude-opus-5
+deep-plan	complexity=high	claude-acp/claude-opus-5 → devin-acp/swe-2-max	fallthrough
+quick-edit	complexity=low	kilo-free
+[exit=0]
+
+$ bro router routes validate
+the table is valid — 4 route(s), schema v1, formula "features" — 1 question(s), 1 filter(s)
+[exit=0]
+
+$ cat formula.md
+---
+kind: formula
+version: 1
+shape: features
+questions:
+  risk: { type: choice, options: [low, high] }
+filters:
+  - route: quick-edit
+    unless: { risk: [high] }
+---
+HIGH risk: security, data loss, a protocol boundary.
+Free lanes never take high-risk work.
+[exit=0]
+
+$ bro router route "fix the 14 review threads on #1558" --type fix --labels review
+decision: a2cc24b3-392a-451e-973c-e22697d27e43
+route: review-fix
+chain: devin-acp/swe-2-max
+picked: static — the table's own order — review-fix (type=fix, label=review)
+decided by: rules
+  T0: 1 in, 1 out (1ms) — 1 candidate(s) survived rules + health
+  T1: 1 in, 1 out (7ms) — no verified successes recalled
+  T2: 0 in, 0 out (0ms) — invoke=ambiguous — one candidate survived T0/T1, decided by rules — no decision model configured
+formula: features — no answers, 1 filter(s) fired
+  filtered: quick-edit — hard filter — risk unanswered, the route cannot dispatch
+  note: no decision model configured — the formula's inputs stay unresolved
+candidate: review-fix (2)
+rejected: site-ui — the task carries no paths
+rejected: deep-plan — the task carries no complexity
+rejected: quick-edit — the task carries no complexity
+[exit=0]
+
+$ bro router route "redesign the case gallery sidebar" --paths site/src/components/AgentTerminal.tsx --explain=route,model
+decision: b987b281-cc52-4b90-b76f-61993eb18ae1
+route
+  route: site-ui — the table's own order — site-ui (path~site/** (site/src/components/AgentTerminal.tsx)) (the table)
+  chain: claude-acp/claude-opus-5 — the chain the route names — the head serves first (the table)
+  decided by: rules — no trusted model pick — the rules left the safe order standing (the cascade)
+  T0: 1 of 1 contender(s) — 1 candidate(s) survived rules + health (cascade 1ms)
+  T1: 1 of 1 contender(s) — no verified successes recalled (cascade 7ms)
+  T2: 0 of 0 contender(s) — invoke=ambiguous — one candidate survived T0/T1, decided by rules — no decision model configured (cascade 0ms)
+  formula: features — the routing formula (formula.md) decided this task (the formula)
+  filtered: quick-edit: hard filter — risk unanswered, the route cannot dispatch — a hard filter removed it — code-owned, the model cannot override (the formula)
+  candidate: site-ui: 1 — it pins path~site/** (site/src/components/AgentTerminal.tsx) (the table)
+  rejected: review-fix: the task carries no type — the route does not fit this task (the table)
+  rejected: deep-plan: the task carries no complexity — the route does not fit this task (the table)
+  rejected: quick-edit: the task carries no complexity — the route does not fit this task (the table)
+  formula note: no decision model configured — the formula's inputs stay unresolved — why the formula did not decide outright (the formula)
+model
+  agent: claude-acp — the route "site-ui" — the chain's head serves first (the table)
+  model: claude-opus-5 — the route "site-ui" pins it (the table)
+[exit=0]
+
+$ bro router route "harden the webhook signature check" --complexity low --features '{"risk":"high"}'
+decision: 7f9450a7-ea8d-4e0e-b9fd-8a64beb75e83
+route: (none)
+chain: (empty)
+picked: static — no route fits — review-fix: the task carries no type; site-ui: the task carries no paths; deep-plan: complexity=high does not fit complexity=low; quick-edit: hard filter — unless matched (risk=high)
+decided by: rules
+  T0: 0 in, 0 out (1ms) — 0 candidate(s) survived rules + health
+  T1: 0 in, 0 out (7ms) — no verified successes recalled
+  T2: 0 in, 0 out (0ms) — invoke=ambiguous — no eligible route, the judge is not asked — no decision model configured
+formula: features — no answers, 1 filter(s) fired
+  filtered: quick-edit — hard filter — unless matched (risk=high)
+  note: no decision model configured — the formula's inputs stay unresolved
+rejected: review-fix — the task carries no type
+rejected: site-ui — the task carries no paths
+rejected: deep-plan — complexity=high does not fit complexity=low
+rejected: quick-edit — hard filter — unless matched (risk=high)
+[exit=0]
+
+$ bro router route "fix a typo in the README" --complexity low --features '{"risk":"low"}'
+decision: 3a7ca449-a3ae-4b1a-ab9c-bc33b11eb871
+route: quick-edit
+chain: kilo-free/
+picked: static — the table's own order — quick-edit (complexity=low)
+decided by: rules
+  T0: 1 in, 1 out (1ms) — 1 candidate(s) survived rules + health
+  T1: 1 in, 1 out (7ms) — no verified successes recalled
+  T2: 0 in, 0 out (0ms) — invoke=ambiguous — one candidate survived T0/T1, decided by rules — no decision model configured
+formula: features — no answers
+  note: no decision model configured — the formula's inputs stay unresolved
+candidate: quick-edit (1)
+rejected: review-fix — the task carries no type
+rejected: site-ui — the task carries no paths
+rejected: deep-plan — complexity=high does not fit complexity=low
+[exit=0]
+

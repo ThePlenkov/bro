@@ -1,10 +1,11 @@
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { type AgentScene, type Persona, personas, type Step } from '../scenes/model.ts';
+import { type AgentScene, castOf, type Persona, personas, type Step } from '../scenes/model.ts';
 import { advance, type Cursor, compile, type Frame, finished, START } from '../scenes/timeline.ts';
 
 // Hand-rolled agent-terminal player. The server (and no-JS / reduced-motion
 // visitors) get the finished transcript as a static frame; on the client
 // the scene replays from the top unless the visitor prefers reduced motion.
+// CaseGallery owns the player and the case tabs; this file owns rendering.
 
 type Row = { frame: Frame; at: number; text: string; live: boolean };
 
@@ -14,34 +15,48 @@ const prompt = (frame: Frame) => (
   </span>
 );
 
-const render: Record<Step['kind'], (row: Row) => ReactNode> = {
-  turn: ({ frame, text }) => (
-    <div className={`at-turn at-c-${frame.persona}`}>
-      <span className="at-badge">
-        {personas[frame.persona].glyph} {personas[frame.persona].label}
-      </span>
-      <span className="at-turn-note">{text}</span>
-    </div>
-  ),
-  say: ({ frame, text, live }) => (
-    <div className="at-line at-say">
-      <span className={`at-c-${frame.persona}`}>›</span> {text}
-      {live && <Caret />}
-    </div>
-  ),
-  cmd: ({ frame, text, live }) => (
-    <div className="at-line at-cmd">
-      {prompt(frame)} {text}
-      {live && <Caret />}
-    </div>
-  ),
-  out: ({ frame, text }) => (
-    <div className={`at-line at-out at-t-${frame.step.kind === 'out' ? frame.step.tone : 'plain'}`}>
-      {text}
-    </div>
-  ),
-  pause: () => null,
-};
+const render = new Map<Step['kind'], (row: Row) => ReactNode>([
+  [
+    'turn',
+    ({ frame, text }) => (
+      <div className={`at-turn at-c-${frame.persona}`}>
+        <span className="at-badge">
+          {personas.get(frame.persona)?.glyph} {personas.get(frame.persona)?.label}
+        </span>
+        <span className="at-turn-note">{text}</span>
+      </div>
+    ),
+  ],
+  [
+    'say',
+    ({ frame, text, live }) => (
+      <div className="at-line at-say">
+        <span className={`at-c-${frame.persona}`}>›</span> {text}
+        {live && <Caret />}
+      </div>
+    ),
+  ],
+  [
+    'cmd',
+    ({ frame, text, live }) => (
+      <div className="at-line at-cmd">
+        {prompt(frame)} {text}
+        {live && <Caret />}
+      </div>
+    ),
+  ],
+  [
+    'out',
+    ({ frame, text }) => (
+      <div
+        className={`at-line at-out at-t-${frame.step.kind === 'out' ? frame.step.tone : 'plain'}`}
+      >
+        {text}
+      </div>
+    ),
+  ],
+  ['pause', () => null],
+]);
 
 function Caret() {
   return (
@@ -78,30 +93,52 @@ function turnsOf(rows: Row[]): Row[][] {
 
 // Screen-reader transcript: the whole scene as plain text, no animation.
 const prefix: Record<Step['kind'], string> = { turn: '— ', say: '', cmd: '$ ', out: '', pause: '' };
-const speaker = (step: Step) => ('persona' in step ? `${personas[step.persona].label}: ` : '');
+const speaker = (step: Step) =>
+  'persona' in step ? `${personas.get(step.persona)?.label ?? step.persona}: ` : '';
 const transcript = (scene: AgentScene) =>
   scene.steps
     .flatMap(step => ('text' in step ? [`${prefix[step.kind]}${speaker(step)}${step.text}`] : []))
     .join('\n');
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sceneFrames = (scene: AgentScene | undefined) => (scene ? compile(scene) : []);
 
-function usePlayer(scenes: AgentScene[]) {
+export type Player = ReturnType<typeof usePlayer>;
+
+/**
+ * The gallery's player. Unpinned, it rotates through every case; once the
+ * visitor picks a case (a tab, or a #case-<id> link) it plays that case
+ * and holds on its finished transcript.
+ */
+export function usePlayer(scenes: AgentScene[]) {
   const [index, setIndex] = useState(0);
+  const [pinned, setPinned] = useState(false);
   const scene = scenes.at(index % scenes.length);
-  const frames = useMemo(() => (scene ? compile(scene) : []), [scene]);
+  const frames = useMemo(() => sceneFrames(scene), [scene]);
   const [cursor, setCursor] = useState<Cursor>(() => finished(frames));
   const [playing, setPlaying] = useState(false);
 
+  const play = (at: number, pin: boolean) => {
+    const still = reducedMotion();
+    setIndex(at);
+    setPinned(pin);
+    setCursor(still ? finished(sceneFrames(scenes.at(at))) : START);
+    setPlaying(!still);
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount only — a #case-<id> link picks the case
   useEffect(() => {
-    if (reducedMotion()) return;
-    setCursor(START);
-    setPlaying(true);
+    const picked = scenes.findIndex(s => `#case-${s.id}` === window.location.hash);
+    play(Math.max(picked, 0), picked >= 0);
   }, []);
 
   useEffect(() => {
     if (!playing) return;
     const tick = advance(frames, cursor);
+    if (tick.next === null && pinned) {
+      setPlaying(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       if (tick.next === null) {
         setIndex(i => (i + 1) % scenes.length);
@@ -111,18 +148,19 @@ function usePlayer(scenes: AgentScene[]) {
       }
     }, tick.wait);
     return () => window.clearTimeout(timer);
-  }, [playing, cursor, frames, scenes.length]);
+  }, [playing, pinned, cursor, frames, scenes.length]);
 
   const replay = () => {
     setCursor(START);
     setPlaying(true);
   };
   const toggle = () => setPlaying(p => !p);
-  return { index, scene, frames, cursor, playing, replay, toggle };
+  const select = (at: number) => play(at, true);
+  return { index, scene, frames, cursor, playing, replay, toggle, select };
 }
 
-export function AgentTerminal({ scenes }: { scenes: AgentScene[] }) {
-  const { index, scene, frames, cursor, playing, replay, toggle } = usePlayer(scenes);
+export function AgentTerminal({ player, id }: { player: Player; id?: string }) {
+  const { index, scene, frames, cursor, playing, replay, toggle } = player;
   if (!scene) return null;
   const rows = rowsAt(frames, cursor);
   const active = rows.at(-1)?.frame.persona ?? 'orchestrator';
@@ -130,20 +168,42 @@ export function AgentTerminal({ scenes }: { scenes: AgentScene[] }) {
   const progress = frames.length > 0 ? cursor.at / frames.length : 1;
 
   return (
-    <figure className="at" aria-label={`Animated agent terminal: ${scene.title}`}>
-      <TerminalBar
-        scene={scene}
-        active={active}
-        playing={playing}
-        done={done}
-        onToggle={toggle}
-        onReplay={replay}
-      />
+    <figure className="at" id={id} aria-label={`Animated agent terminal: ${scene.title}`}>
+      <TerminalBar scene={scene} active={active}>
+        <span className="at-controls">
+          <button
+            type="button"
+            onClick={toggle}
+            aria-pressed={playing}
+            aria-label={playing ? 'Pause animation' : 'Play animation'}
+            disabled={done && !playing}
+          >
+            {playing ? '❚❚' : '▶'}
+          </button>
+          <button type="button" onClick={replay} aria-label="Replay from the start">
+            ↺
+          </button>
+        </span>
+      </TerminalBar>
       <TerminalBody rows={rows} scene={index} active={active} done={done} follow={playing} />
       <div className="at-progress" aria-hidden="true">
         <span style={{ width: `${Math.min(progress, 1) * 100}%` }} />
       </div>
       <pre className="sr-only">{transcript(scene)}</pre>
+      <Caption scene={scene} />
+    </figure>
+  );
+}
+
+/** A case's finished transcript, no player — the no-JS fallback for a tab. */
+export function StaticTerminal({ scene, id }: { scene: AgentScene; id: string }) {
+  const frames = compile(scene);
+  const rows = rowsAt(frames, finished(frames));
+  const active = rows.at(-1)?.frame.persona ?? 'orchestrator';
+  return (
+    <figure className="at" id={id} aria-label={`Agent terminal transcript: ${scene.title}`}>
+      <TerminalBar scene={scene} active={active} />
+      <TerminalBody rows={rows} scene={0} active={active} done follow={false} />
       <Caption scene={scene} />
     </figure>
   );
@@ -169,7 +229,7 @@ function TerminalBody({ rows, scene, active, done, follow }: BodyProps) {
       {turnsOf(rows).map(turn => (
         <div className={`at-block at-c-${turn[0]?.frame.persona}`} key={`${scene}-${turn[0]?.at}`}>
           {turn.map(row => (
-            <Fragment key={row.at}>{render[row.frame.step.kind](row)}</Fragment>
+            <Fragment key={row.at}>{render.get(row.frame.step.kind)?.(row)}</Fragment>
           ))}
         </div>
       ))}
@@ -185,13 +245,10 @@ function TerminalBody({ rows, scene, active, done, follow }: BodyProps) {
 interface BarProps {
   scene: AgentScene;
   active: Persona;
-  playing: boolean;
-  done: boolean;
-  onToggle: () => void;
-  onReplay: () => void;
+  children?: ReactNode;
 }
 
-function TerminalBar({ scene, active, playing, done, onToggle, onReplay }: BarProps) {
+function TerminalBar({ scene, active, children }: BarProps) {
   return (
     <div className="at-bar">
       <span className="dots" aria-hidden="true">
@@ -203,26 +260,13 @@ function TerminalBar({ scene, active, playing, done, onToggle, onReplay }: BarPr
         {scene.cwd} · {scene.title}
       </span>
       <span className="at-cast" aria-hidden="true">
-        {Object.entries(personas).map(([id, p]) => (
+        {castOf(scene).map(id => (
           <span key={id} className={`at-chip at-c-${id}${id === active ? ' on' : ''}`}>
-            {p.glyph} {p.label}
+            {personas.get(id)?.glyph} {personas.get(id)?.label}
           </span>
         ))}
       </span>
-      <span className="at-controls">
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-pressed={playing}
-          aria-label={playing ? 'Pause animation' : 'Play animation'}
-          disabled={done && !playing}
-        >
-          {playing ? '❚❚' : '▶'}
-        </button>
-        <button type="button" onClick={onReplay} aria-label="Replay from the start">
-          ↺
-        </button>
-      </span>
+      {children}
     </div>
   );
 }
@@ -230,7 +274,7 @@ function TerminalBar({ scene, active, playing, done, onToggle, onReplay }: BarPr
 function Caption({ scene }: { scene: AgentScene }) {
   return (
     <figcaption className="at-caption">
-      {scene.source} PRs:{' '}
+      {scene.source} See:{' '}
       {scene.links.map((link, i) => (
         <span key={link.href}>
           {i > 0 && ', '}
