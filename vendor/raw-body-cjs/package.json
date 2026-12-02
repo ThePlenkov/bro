@@ -1,0 +1,8 @@
+{
+  "name": "raw-body",
+  "version": "4.0.0",
+  "private": true,
+  "description": "CommonJS build of raw-body 4.0.0 for transitive consumers that still require the raw-body 3 callable interface.",
+  "main": "index.js",
+  "license": "MIT"
+}
