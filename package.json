@@ -6,7 +6,8 @@
   "workspaces": [
     "packages/*",
     "packages/acp/*",
-    "packages/agent-plugins/*"
+    "packages/agent-plugins/*",
+    "vendor/raw-body-cjs"
   ],
   "scripts": {
     "build": "node scripts/gen-plugins.ts && node scripts/nx-parallel.ts run-many -t build --exclude=skills-*,plugins-*-skills-*,.devin-*",
@@ -65,18 +66,18 @@
   "overrides": {
     "axios": "^1.20.0",
     "babel-plugin-module-resolver": {
-      "glob": "^14.0.2",
-      "minimatch": "^11.0.0"
+      "glob": "14.0.6",
+      "minimatch": "11.0.10"
     },
     "body-parser": {
-      "raw-body": "file:../../vendor/raw-body-cjs"
+      "raw-body": "4.0.0"
     },
     "brace-expansion": "^5.0.12",
     "fast-uri": "3.1.9",
     "follow-redirects": "1.16.1",
     "katex": "^0.19.0",
     "@modelcontextprotocol/sdk": {
-      "raw-body": "file:../../../vendor/raw-body-cjs"
+      "raw-body": "4.0.0"
     },
     "qs": "^6.16.1",
     "smol-toml": "^1.9.0",
@@ -89,10 +90,10 @@
     "effect": "^4.1.5",
     "seroval": "^1.8.4",
     "seroval-plugins": "^1.8.1",
-    "glob": "^14.0.2",
+    "glob": "14.0.6",
     "@opencode/util": {
-      "minimatch": "^11.0.1",
-      "glob": "^14.0.2"
+      "minimatch": "11.0.10",
+      "glob": "14.0.6"
     },
     "cross-spawn": "^7.1.2",
     "@opentelemetry/resources": "^2.12.1",
@@ -100,13 +101,21 @@
     "yargs": "^18.2.0",
     "nx": {
       "yargs": "file:../../vendor/yargs-compat"
+    },
+    "minimatch": "11.0.10",
+    "ws": "8.23.1",
+    "yaml": "2.9.1",
+    "highlight.js": "11.12.0",
+    "@opentui/core": {
+      "marked": "17.0.5"
+    },
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.10",
+      "yaml": "2.9.1"
     }
   },
   "allowScripts": {
     "nx@24.1.0": true,
     "esbuild@0.28.2": true
-  },
-  "dependencies": {
-    "raw-body-esm": "npm:raw-body@4.0.0"
   }
 }
