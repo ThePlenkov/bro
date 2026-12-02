@@ -5,11 +5,10 @@ title: OpenCode — v2 plugin bus, RPC channel, 8 bro_* tools, /bro + /act, TUI 
 status: draft
 area: agents
 parent: AGT-1
-owns:
-  - plugins/opencode/
-  - packages/agent-plugins/opencode/
+owns: []
 aliases:
   - opencode
+beads: []
 ---
 
 # AGT-6 — OpenCode: v2 plugin bus, RPC channel, 8 bro_* tools, /bro + /act, TUI slots

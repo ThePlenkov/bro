@@ -5,12 +5,13 @@ title: Kilo — plugin bus, write-capable bro tool, notify-only stop, context tr
 status: draft
 area: agents
 parent: AGT-1
-owns:
-  - plugins/kilo/
-  - packages/agent-plugins/kilo/
+owns: []
 aliases:
   - kilo
+beads: []
 ---
+
+<!-- bro:migrated-content -->
 
 # AGT-9 — Kilo: plugin bus, write-capable bro tool, notify-only stop, context transform
 

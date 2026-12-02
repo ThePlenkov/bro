@@ -4222,7 +4222,8 @@ const js = {
 		type: "object",
 		properties,
 		additionalProperties: opts?.additional ?? false,
-		...opts?.required === void 0 ? {} : { required: [...opts.required] }
+		...opts?.required === void 0 ? {} : { required: [...opts.required] },
+		...opts?.anyOf === void 0 ? {} : { anyOf: opts.anyOf }
 	}),
 	map: (values, opts) => ({
 		type: "object",
@@ -5221,13 +5222,18 @@ querySection.jsonSchema = js.obj({
 function meshPeerEntry(entry) {
 	if (typeof entry !== "object" || entry === null) return null;
 	const e = entry;
-	if (typeof e.rig !== "string" || !e.rig.startsWith("mesh://") || typeof e.remote !== "string" || e.remote === "") return null;
+	if (typeof e.rig !== "string" || !e.rig.startsWith("mesh://")) return null;
+	const remote = typeof e.remote === "string" && e.remote !== "" ? e.remote : e.url;
+	if (typeof remote !== "string" || remote === "") return null;
 	const p = {
 		rig: e.rig,
-		remote: e.remote
+		remote
 	};
 	if (typeof e.transport === "string" && e.transport !== "") p.transport = e.transport;
 	if (typeof e.login === "string" && e.login !== "") p.login = e.login;
+	if (typeof e.url === "string" && e.url !== "") p.url = e.url;
+	const credentials = typeof e.credentialsRef === "string" && e.credentialsRef !== "" ? e.credentialsRef : e.credentials;
+	if (typeof credentials === "string" && credentials !== "") p.credentialsRef = credentials;
 	return p;
 }
 /** bro.config.json `mesh` section — the federation seam (specs/mesh).
@@ -5250,6 +5256,21 @@ const meshSection = (raw) => {
 	}
 	const out = { peers };
 	if (typeof obj.rig === "string" && obj.rig.startsWith("mesh://")) out.rig = obj.rig;
+	if (typeof obj.nats === "object" && obj.nats !== null) {
+		const n = obj.nats;
+		const nats = {
+			url: typeof n.url === "string" && n.url !== "" ? n.url : "nats://127.0.0.1:4222",
+			enabled: n.enabled !== false,
+			allowSpawn: n.allowSpawn === true,
+			required: n.required === true
+		};
+		if (typeof n.serverCommand === "string" && n.serverCommand !== "") nats.serverCommand = n.serverCommand;
+		if (typeof n.credentialsEnv === "string" && n.credentialsEnv !== "") nats.credentialsEnv = n.credentialsEnv;
+		if (typeof n.credentialsRef === "string" && n.credentialsRef !== "") nats.credentialsRef = n.credentialsRef;
+		if (typeof n.account === "string" && n.account !== "") nats.account = n.account;
+		if (typeof n.accountRef === "string" && n.accountRef !== "") nats.accountRef = n.accountRef;
+		out.nats = nats;
+	}
 	return out;
 };
 const meshUri = {
@@ -5262,8 +5283,25 @@ meshSection.jsonSchema = js.obj({
 		rig: meshUri,
 		remote: js.str,
 		transport: js.str,
-		login: js.str
-	}, { required: ["rig", "remote"] }))
+		login: js.str,
+		url: js.str,
+		credentials: js.str,
+		credentialsRef: js.str
+	}, {
+		required: ["rig"],
+		anyOf: [{ required: ["remote"] }, { required: ["url"] }]
+	})),
+	nats: js.obj({
+		url: js.str,
+		enabled: js.bool,
+		allowSpawn: js.bool,
+		serverCommand: js.str,
+		credentialsEnv: js.str,
+		credentialsRef: js.str,
+		account: js.str,
+		accountRef: js.str,
+		required: js.bool
+	})
 });
 /** bro.config.json `mcp` section — the `bro mcp` stdio server's plane
 *  exposure (specs/bro-9rls.1.md). Absent/empty section = every read

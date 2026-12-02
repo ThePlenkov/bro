@@ -328,6 +328,11 @@ need the full operational context:
   still misfires, the exclusion lives in `.codacy.yml` /
   `.markdownlint.json` next to a written justification — pattern-wide,
   never a per-line suppression.
+- **Regex and validation** — Codacy `security/detect-unsafe-regex` expands
+  even bounded quantifiers: never use regex for branchy validation; prefer
+  string operations or compositional zod. Bounded input still forbids
+  unbounded `*`/`+`; analyzer-proof cases belong in `.codacy.yml`
+  `exclude_paths` with substantive justification, matching existing entries.
 - **Green on first write** — CodeScene and SonarCloud grade every new
   file in the delta; write code that passes them the first time, not
   code that needs a refactor PR after the gates complain. Concretely:
@@ -338,6 +343,12 @@ need the full operational context:
   guards). When a gate does flag new code, redesign the shape — do not
   split a long function into five trivial ones to game the metric;
   that is worse code, not better code.
+  New-file health is perfect-10: start simple with rule registries
+  (`{name, check}`), typed options objects instead of multi-string args,
+  zod at boundaries (never parallel hand-rolled validation), and never fix
+  one scanner by tripping another (regex-to-char-loop whack-a-mole).
+  Dynamic dispatch uses `Map` plus a literal union or `hasOwn` narrowing,
+  not unchecked object indexing.
   Shapes the gates keep flagging (learned the hard way — write the
   right side first): a function carrying >4 positional args → take one
   context object; a discriminator `if/else` or `switch` → a handler map
@@ -361,6 +372,20 @@ need the full operational context:
   result);
   interactive viewport state (zoom/pan/drag) → a `useViewport` hook +
   a render-only `*Svg`/`*Canvas` component, not all inside the parent.
+- **Verify scanners locally before pushing** — do not use a pushed PR as the
+  first scanner run. In a clean clone, run `npm ci --no-audit --no-fund` and
+  `npm run check:sast`; this analyzes changed TypeScript with the repository's
+  ESLint security rules, changed Markdown with markdownlint, and changed
+  source with jscpd. Then commit the intended changes locally and run
+  `npm run check:codescene`
+  (with `CS_ACCESS_TOKEN` or an existing `cs auth login` session); CodeScene's
+  delta command analyzes committed ranges, not merely staged or uncommitted
+  edits. Fix every introduced or degraded finding and rerun both commands
+  before `git push`. `codacy-analysis-cli` is not a repository dependency or
+  an installed command in a clean clone; the `codacy` command is the cloud
+  API CLI, not a local analyzer. Treat `check:sast` as the verified local
+  substitute and the Codacy app/CI result as a remaining remote check rather
+  than claiming local Codacy parity.
 
   Reviewer bots flag a second class — semantics, not shape. Learned
   the same way, same contract (write the right side first): enum-like

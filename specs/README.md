@@ -5,17 +5,14 @@ records: see [bro-y1jtm](sdd/bro-y1jtm.md). That design introduces KEY-N
 identity, lifecycle and conformance; its dogfood migration replaces the
 legacy conventions below. Product specs are never archived on bead closure.
 
-## Legacy layout (superseded policy)
+## Product-spec layout
 
-The following records the pre-migration convention, not current product
-policy. Do not archive specs on bead closure; existing archive entries are
-migration sources. Bead-based paths remain supported until the dogfood
-migration in bro-y1jtm.8 installs KEY-N identities and aliases.
-
-Specs are **per-bead design artifacts**: written before code, merged
-with the PR, and left as the decision record. They are not
-documentation — the site (`site/content/docs/`) is for readers; these
-are for the mechanics of what was decided and why.
+Product specs are enduring contracts, not per-bead design records. Each
+product has one `KEY-N` identity, a lifecycle (`draft`, `active`,
+`deprecated`, or `removed`), explicit ownership, and aliases for legacy
+bead citations. A bead links the product spec it changes; closing the bead
+does not move or delete the spec. A removed product is marked `removed` in
+git before its files are deleted.
 
 ## What lives at the top level
 
@@ -25,18 +22,11 @@ are for the mechanics of what was decided and why.
 - **Topic dirs** (`mesh/`, `cross-repo/`, `sdd/`, `plans/`, …) —
   curated spec areas, kept whole.
 
-## What gets archived
+## Adding or changing a spec
 
-`archive/` holds closed-bead specs nothing references — provenance,
-not reading material. `git mv` keeps history attached; nobody curates
-archive rows, nobody deletes them.
-
-Rule of thumb: if a code comment or a skill says `spec bro-x`, that
-spec stays top-level for as long as the citation lives. When the last
-reference dies and the bead is closed, the spec retires to `archive/`.
-
-## Adding a spec
-
-`specs/<bead-id>.md`, `# <bead-id> — <title>` heading, problem →
-design → verify. Reference the parent spec when you're a child bead —
-that's how the normative set stays discoverable.
+Use `bro spec new` to allocate a `KEY-N` identity, then link the bead to
+that product or one of its parts. Consolidation uses `bro spec migrate`
+with a reviewed mapping: every legacy source is preserved verbatim in its
+target, aliases keep old citations resolving, and originals are removed
+only after target validation. Reference the parent product spec when
+appropriate; child specs own independent lifecycle and ownership.

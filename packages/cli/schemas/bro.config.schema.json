@@ -1155,14 +1155,85 @@
                 "type": "string",
                 "minLength": 1,
                 "pattern": "\\S"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "credentials": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "credentialsRef": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
               }
             },
             "additionalProperties": false,
             "required": [
-              "rig",
-              "remote"
+              "rig"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "remote"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
             ]
           }
+        },
+        "nats": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "allowSpawn": {
+              "type": "boolean"
+            },
+            "serverCommand": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "credentialsEnv": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "credentialsRef": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "account": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "accountRef": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

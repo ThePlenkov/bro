@@ -239,7 +239,8 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'act',
     group: 'review',
-    summary: 'Open-PR loop: status|annotations|threads|resolve|reply|merge|dismiss',
+    summary:
+      'Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss',
     run: runActCommand,
     skill: 'act',
     configKey: 'act',
@@ -1042,7 +1043,8 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'spec',
     group: 'spec',
-    summary: 'Spec-driven development policy: check|new (sdd.mode gates hooks)',
+    summary:
+      'Spec-driven development policy: status|show|list|check|drift|lint|new|migrate|tree|init',
     run: runSpecCommand,
     skill: 'sdd',
     configKey: 'sdd',
@@ -1253,7 +1255,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'mesh',
     group: 'mesh',
     summary:
-      'Inter-rig work federation: me|peers|pull|inbox|request|claim|done|accept|reject|wait (specs/mesh)',
+      'Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings',
     run: runMeshCommand,
     skill: 'mesh',
     configKey: 'mesh',

@@ -4,12 +4,9 @@ id: BRO-2
 title: Policy specs — agent docs join the spec tree; sdd skill rewrite
 status: draft
 area: sdd
-owns:
-  - AGENTS.md
-  - REVIEW.md
-  - CONTRIBUTING.md
-  - skills/sdd/
+owns: []
 aliases: []
+beads: []
 ---
 
 # BRO-2 — Policy specs — agent docs join the spec tree; sdd skill rewrite
