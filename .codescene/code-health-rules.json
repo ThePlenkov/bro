@@ -3340,6 +3340,20 @@
       ]
     },
     {
+      "matching_content_path": "packages/mesh/src/pull.ts",
+      "matching_content_path_doc": "The dolt SQL CLI seam \u2014 bead ids, labels, replica paths, argv tokens and SQL literals are string primitives by contract here (sibling of peers.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "rules": [
+        {
+          "name": "Primitive Obsession",
+          "weight": 0
+        },
+        {
+          "name": "String Heavy Function Arguments",
+          "weight": 0
+        }
+      ]
+    },
+    {
       "matching_content_path": "**/*",
       "matching_content_path_doc": "All bro source \u2014 one bar for the whole repo, so a file's rung in .codescene/custom-quality-gates.json measures the file, not its directory.",
       "rules": [
