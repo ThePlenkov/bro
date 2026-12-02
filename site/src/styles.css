@@ -295,6 +295,11 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
 .status { display: inline-block; padding: 3px 8px; border-radius: 4px; font: 10px/1.5 var(--mono); border: 1px solid #3f5147; color: #a9d7bc; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
 .status.planned { border-color: #68512b; color: var(--warn); background: #251f13; }
 .code-block { padding: 20px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; color: var(--accent); background: var(--panel); font: 14px/1.6 var(--mono); }
+.scenario-steps { display: grid; gap: 28px; }
+.scenario-step { padding-left: 20px; border-left: 2px solid #2b4836; }
+.scenario-step h3 { margin: 0 0 8px; font-size: 20px; }
+.scenario-step p { margin: 0 0 14px; color: var(--dim); }
+.scenario-step .code-block { margin: 0; }
 .routing-flow { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; font: 12px var(--mono); margin: 28px 0; }
 .routing-flow span { padding: 12px 16px; border: 1px solid #3d483e; background: var(--panel); border-radius: 4px; }
 .routing-flow b { color: var(--accent); }
