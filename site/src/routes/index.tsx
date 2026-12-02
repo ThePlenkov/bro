@@ -3,7 +3,7 @@ import { CaseGallery } from '../components/CaseGallery';
 import { Dogfood } from '../components/Dogfood';
 import { ScenarioSteps } from '../components/ScenarioSteps';
 import { products } from '../components/SiteNav';
-import { scenes } from '../scenes/index.ts';
+import { groups } from '../scenes/index.ts';
 import css from '../styles.css?url';
 
 export const Route = createFileRoute('/')({
@@ -63,7 +63,7 @@ function AgentHero({ base }: { base: string }) {
       <p className="kicker">
         <span className="live-dot" /> replay · real bro runs · dramatized agents
       </p>
-      <CaseGallery scenes={scenes} />
+      <CaseGallery groups={groups} />
       <div className="hero-pitch">
         <h1 id="hero-title">
           A toolkit for <em>agent workflows.</em>

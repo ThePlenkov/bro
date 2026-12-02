@@ -510,10 +510,27 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
 }
 .at-gallery .at { max-width: none; margin: 0; scroll-margin-top: 96px; }
 .at-panel, .at-cases { min-width: 0; }
-.at-tabs { display: flex; flex-direction: column; gap: 6px; }
+/* the sidebar never outgrows the terminal: it scrolls on its own */
+.at-cases {
+  position: relative;
+  max-height: 560px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 4px;
+}
+.at-group + .at-group { margin-top: 12px; }
+.at-group-label {
+  margin: 0 0 5px 2px;
+  font: 600 10px/1.4 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  color: var(--faint);
+}
+.at-tabs { display: flex; flex-direction: column; gap: 4px; }
 .at-tab {
   display: block;
-  padding: 9px 12px 10px;
+  padding: 6px 10px 7px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--line);
   border-radius: 8px;
@@ -530,17 +547,22 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
   background: color-mix(in srgb, var(--accent) 7%, var(--panel));
 }
 .at-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.at-tab-label { display: block; font: 700 13px/1.3 var(--mono); }
+.at-tab-label { display: block; font: 700 12.5px/1.3 var(--mono); }
 .at-tab.on .at-tab-label { color: var(--accent); }
-.at-tab-blurb { display: block; margin-top: 3px; font-size: 12px; line-height: 1.35; color: var(--faint); }
+/* compact: only the playing case shows its one-line blurb */
+.at-tab-blurb { display: none; margin-top: 3px; font-size: 12px; line-height: 1.35; color: var(--faint); }
+.at-tab.on .at-tab-blurb { display: block; }
 .at-tab.on .at-tab-blurb { color: var(--dim); }
 .at-panel noscript .at { margin-top: 14px; }
 @media (max-width: 860px) {
   .at-gallery { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .at-tabs { flex-direction: row; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+  .at-cases { display: flex; gap: 14px; max-height: none; overflow-x: auto; overflow-y: visible; padding: 0 0 4px; }
+  .at-group { flex: 0 0 auto; }
+  .at-group + .at-group { margin-top: 0; }
+  .at-tabs { flex-direction: row; }
   .at-tab { flex: 0 0 auto; border-left-width: 1px; border-bottom: 3px solid var(--line); }
   .at-tab.on { border-left-color: color-mix(in srgb, var(--accent) 35%, var(--line)); border-bottom-color: var(--accent); }
-  .at-tab-blurb { display: none; }
+  .at-tab-blurb, .at-tab.on .at-tab-blurb { display: none; }
 }
 @media (max-width: 680px) {
   .agent-hero { padding-top: 16px; }

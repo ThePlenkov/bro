@@ -1,28 +1,45 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { scenes } from '../site/src/scenes/index.ts';
+import { groups, scenes } from '../site/src/scenes/index.ts';
 import { type AgentScene, ELLIPSIS, type Step } from '../site/src/scenes/model.ts';
-import { advance, compile, duration, finished, START } from '../site/src/scenes/timeline.ts';
+import {
+  advance,
+  compile,
+  duration,
+  finished,
+  SCENE_BUDGET,
+  START,
+} from '../site/src/scenes/timeline.ts';
 
 interface Block {
   cmd: string;
   lines: string[];
 }
 
-// Each scene's capture: the transcript of the real runs it replays. A scene
-// with no entry here fails the honesty test rather than skipping it.
-const fromFile = (id: string) => () =>
-  readFileSync(join(import.meta.dirname, `../site/captures/${id}.txt`), 'utf8');
-const captures = new Map<string, () => string>(
-  ['flagship', 'brouter', 'hooks', 'sdd', 'events'].map(id => [id, fromFile(id)])
-);
+// The captures: transcripts of the real runs the scenes replay. Several
+// one-feature scenes may replay one capture. A scene naming a capture not
+// listed here fails the honesty test rather than skipping it.
+const CAPTURES = [
+  'flagship',
+  'brouter',
+  'hooks',
+  'hooks-wiring',
+  'hooks-armed',
+  'wtf',
+  'drill',
+  'sdd',
+  'events',
+];
+const captureDir = join(import.meta.dirname, '../site/captures');
+const fromFile = (id: string) => () => readFileSync(join(captureDir, `${id}.txt`), 'utf8');
+const captures = new Map<string, () => string>(CAPTURES.map(id => [id, fromFile(id)]));
 
 // A capture is a transcript of real runs: "$ <command>" then its output.
 function readCapture(id: string): Block[] {
   const read = captures.get(id);
-  if (!read) throw new Error(`no capture for scene ${id} — add site/captures/${id}.txt`);
+  if (!read) throw new Error(`no capture ${id} — add site/captures/${id}.txt and list it`);
   const text = read();
   const blocks: Block[] = [];
   for (const line of text.split('\n')) {
@@ -65,7 +82,7 @@ const checkOut: Check = (capture, walk, text) => {
 const checks: Partial<Record<Step['kind'], Check>> = { cmd: checkCmd, out: checkOut };
 
 function firstFabrication(scene: AgentScene): string | undefined {
-  const capture = readCapture(scene.id);
+  const capture = readCapture(scene.capture);
   let walk: Walk = { block: -1, line: -1 };
   for (const step of scene.steps) {
     const check = checks[step.kind];
@@ -102,11 +119,17 @@ for (const scene of scenes) {
   });
 }
 
-// Gallery cases (all but the flagship) are short features: 20–45 s each.
-for (const scene of scenes.slice(1)) {
-  test(`${scene.id}: the case plays in 20–45 seconds`, () => {
+// One feature per case, understood at a glance: every case plays in under
+// SCENE_BUDGET, then loops — a longer story is a group of cases.
+for (const scene of scenes) {
+  test(`${scene.id}: the case plays in 3–10 seconds`, () => {
     const ms = duration(compile(scene));
-    assert.ok(ms >= 20_000 && ms <= 45_000, `${scene.id} runs ${ms}ms`);
+    assert.ok(ms >= 3_000 && ms <= SCENE_BUDGET, `${scene.id} runs ${ms}ms`);
+  });
+
+  test(`${scene.id}: one feature — at most three commands`, () => {
+    const cmds = scene.steps.filter(s => s.kind === 'cmd').length;
+    assert.ok(cmds >= 1 && cmds <= 3, `${scene.id} types ${cmds} commands`);
   });
 }
 
@@ -115,31 +138,41 @@ test('every case has a unique id and a sidebar label', () => {
   for (const s of scenes) assert.ok(s.label.trim() && s.blurb.trim(), s.id);
 });
 
-test('the gallery opens on the flagship and ships brouter', () => {
-  assert.equal(scenes[0]?.id, 'flagship');
-  assert.ok(scenes.some(s => s.id === 'brouter'));
+test('every group is labelled, non-empty, with unique labels inside', () => {
+  assert.equal(new Set(groups.map(g => g.id)).size, groups.length);
+  for (const g of groups) {
+    assert.ok(g.label.trim() && g.scenes.length > 0, g.id);
+    assert.equal(new Set(g.scenes.map(s => s.label)).size, g.scenes.length, g.id);
+  }
 });
 
-test('flagship plays in 30–45 seconds', () => {
-  const flagship = scenes[0];
-  assert.ok(flagship);
-  const ms = duration(compile(flagship));
-  assert.ok(ms >= 30_000 && ms <= 45_000, `flagship runs ${ms}ms`);
+test('the gallery groups behavior, routing, hooks and slash commands', () => {
+  const ids = groups.map(g => g.id);
+  for (const id of ['behavior', 'routing', 'hooks', 'slash']) assert.ok(ids.includes(id), id);
+  assert.equal(groups[0]?.id, 'behavior');
 });
 
-test('the flagship frames at least two agent personas', () => {
-  const flagship = scenes[0];
-  assert.ok(flagship);
-  const personas = new Set(flagship.steps.flatMap(s => (s.kind === 'turn' ? [s.persona] : [])));
-  assert.ok(personas.size >= 2);
+test('the slash group ships /wtf', () => {
+  const slash = groups.find(g => g.id === 'slash');
+  assert.ok(slash?.scenes.some(s => s.label === '/wtf'));
+});
+
+test('every committed capture is listed, and every listed capture is replayed', () => {
+  const files = readdirSync(captureDir)
+    .filter(f => f.endsWith('.txt'))
+    .map(f => f.slice(0, -'.txt'.length))
+    .sort();
+  assert.deepEqual(files, [...CAPTURES].sort());
+  const used = new Set(scenes.map(s => s.capture));
+  for (const id of CAPTURES) assert.ok(used.has(id), `capture ${id} is replayed by no scene`);
 });
 
 test('a fabricated output line is caught', () => {
-  const flagship = scenes[0];
-  assert.ok(flagship);
+  const first = scenes[0];
+  assert.ok(first);
   const forged: AgentScene = {
-    ...flagship,
-    steps: [...flagship.steps, { kind: 'out', text: 'exit_gate=OK — merged', tone: 'ok' }],
+    ...first,
+    steps: [...first.steps, { kind: 'out', text: 'exit_gate=OK — merged', tone: 'ok' }],
   };
   assert.ok(firstFabrication(forged)?.startsWith('output not in capture'));
 });

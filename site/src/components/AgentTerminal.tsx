@@ -107,8 +107,8 @@ export type Player = ReturnType<typeof usePlayer>;
 
 /**
  * The gallery's player. Unpinned, it rotates through every case; once the
- * visitor picks a case (a tab, or a #case-<id> link) it plays that case
- * and holds on its finished transcript.
+ * visitor picks a case (a tab, or a #case-{id} link) it loops that one
+ * case — each is a single feature, short enough to watch twice.
  */
 export function usePlayer(scenes: AgentScene[]) {
   const [index, setIndex] = useState(0);
@@ -135,13 +135,10 @@ export function usePlayer(scenes: AgentScene[]) {
   useEffect(() => {
     if (!playing) return;
     const tick = advance(frames, cursor);
-    if (tick.next === null && pinned) {
-      setPlaying(false);
-      return;
-    }
     const timer = window.setTimeout(() => {
       if (tick.next === null) {
-        setIndex(i => (i + 1) % scenes.length);
+        // pinned: loop the picked case; unpinned: on to the next case
+        if (!pinned) setIndex(i => (i + 1) % scenes.length);
         setCursor(START);
       } else {
         setCursor(tick.next);

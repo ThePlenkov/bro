@@ -1,0 +1,34 @@
+# captured 2026-12-02T20:00:20Z · bro 0.3.0 (built from ThePlenkov/bro main @ 5b0cb1c3) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s8armed (scratch repo, origin=ThePlenkov/bro, stealth bd store; payloads are the JSON an agent host pipes on stdin — demo-2 is the session that ran the drill, other-1 a sibling session in the same repo)
+
+$ bro work drill down 'CI: webhook relay test times out'
+drill ↓ bro-32q CI: webhook relay test times out
+[exit=0]
+
+$ cat tool.json
+{"session_id":"demo-2","tool_name":"exec","tool_input":{"command":"bro work drill down 'CI: webhook relay test times out'"},"tool_response":{"success":true}}
+[exit=0]
+
+$ bro hooks post-tool < tool.json | wc -c
+0
+[exit=0]
+
+$ bro hooks stop < other-stop.json | jq -r .hookSpecificOutput.additionalContext
+bro: drill frame open: bro-32q "CI: webhook relay test times out" [depth=0] — close with `bro drill up --result "…"` (opened outside this session — informational)
+bro guard retro-on-stop: session ending — run the retro checklist (skills/retro)
+[exit=0]
+
+$ bro hooks stop < stop.json
+{"decision":"block","reason":"bro: drill frame open: bro-32q \"CI: webhook relay test times out\" [depth=0] — close with `bro drill up --result \"…\"`"}
+[exit=0]
+
+$ bro work drill up --result 'relay test green once the clock is injected'
+drill ↑ bro-32q closed
+[exit=0]
+
+$ bro hooks stop < stop.json | jq -r '.decision // "allow"'
+[exit=0]
+
+$ bro hooks stop < stop.json | wc -c
+0
+[exit=0]
+

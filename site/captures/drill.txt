@@ -1,0 +1,47 @@
+# captured 2026-12-02T19:59:50Z · bro 0.3.0 (built from ThePlenkov/bro main @ 5b0cb1c3) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s8drill (scratch repo, origin=ThePlenkov/bro, stealth bd store)
+
+$ bro work drill down 'CI: webhook relay test times out'
+drill ↓ bro-8pi CI: webhook relay test times out
+[exit=0]
+
+$ bro work drill down 'retry test hangs on the fake clock'
+drill ↓ bro-8pi.1 retry test hangs on the fake clock
+[exit=0]
+
+$ bro work drill current
+bro-8pi.1 retry test hangs on the fake clock [depth=1 parent=bro-8pi]
+[exit=0]
+
+$ bro work drill up
+error: drill up requires --result — a frame must return a curated finding
+[exit=2]
+
+$ bro work drill up --result 'backoff uses a real timer; the fake clock never fires it' --prevent 'inject the clock into relay backoff'
+drill ↑ bro-8pi.1 closed
+  prevention → bro-9o4
+[exit=0]
+
+$ bro work drill tree
+● bro-8pi CI: webhook relay test times out [open]
+  ○ bro-8pi.1 retry test hangs on the fake clock [closed]
+[exit=0]
+
+$ bd list --label prevention
+○ bro-9o4 P2 inject the clock into relay backoff
+
+--------------------------------------------------------------------------------
+Total: 1 issues (1 open, 0 in progress)
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+[exit=0]
+
+$ bro work drill up --result 'relay test green once the clock is injected'
+drill ↑ bro-8pi closed
+[exit=0]
+
+$ bro work drill tree
+○ bro-8pi CI: webhook relay test times out [closed]
+  ○ bro-8pi.1 retry test hangs on the fake clock [closed]
+[exit=0]
+
