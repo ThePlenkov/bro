@@ -551,8 +551,7 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
 .at-tab.on .at-tab-label { color: var(--accent); }
 /* compact: only the playing case shows its one-line blurb */
 .at-tab-blurb { display: none; margin-top: 3px; font-size: 12px; line-height: 1.35; color: var(--faint); }
-.at-tab.on .at-tab-blurb { display: block; }
-.at-tab.on .at-tab-blurb { color: var(--dim); }
+.at-tab.on .at-tab-blurb { display: block; color: var(--dim); }
 .at-panel noscript .at { margin-top: 14px; }
 @media (max-width: 860px) {
   .at-gallery { grid-template-columns: minmax(0, 1fr); gap: 10px; }
