@@ -19,7 +19,18 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -33,6 +44,13 @@ import { pidAlive } from '../../../packages/herdr-kit/src/index.ts';
 import { shellWords } from './lib.ts';
 
 const PROTOCOL_VERSION = 1;
+
+function openedFileReplaced(
+  opened: { dev: number; ino: number },
+  current: { dev: number; ino: number } | undefined
+): boolean {
+  return current?.dev !== opened.dev || current.ino !== opened.ino;
+}
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_STALL_TIMEOUT_MS = HANDSHAKE_TIMEOUT_MS;
 const ACP_WATCH_STATE_DIR =
@@ -330,10 +348,31 @@ export class Wire {
           error: { code: -32000, message: 'fs/read_text_file: path escapes the session cwd' },
         };
       }
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- real is realpath-confined to the session cwd immediately above
       if (!statSync(real).isFile()) {
         return { error: { code: -32000, message: 'fs/read_text_file: path is not a file' } };
       }
-      return { result: { content: readFileSync(real, 'utf8') } };
+      // Read the same opened object that the race check validates. O_NOFOLLOW
+      // stops a leaf-symlink swap; the post-open inode comparison catches a
+      // parent/leaf replacement before any bytes are returned. Node has no
+      // portable openat/path-of-fd primitive, so this descriptor recheck is
+      // the narrowest portable confinement seam available here.
+      const nofollow = constants.O_NOFOLLOW ?? 0;
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- real is realpath-confined to the session cwd and the opened inode is rechecked below
+      const fd = openSync(real, constants.O_RDONLY | nofollow);
+      try {
+        const opened = fstatSync(fd);
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- post-open race probe for the already realpath-confined path
+        const current = statSync(real, { throwIfNoEntry: false });
+        if (!opened.isFile() || openedFileReplaced(opened, current)) {
+          return {
+            error: { code: -32000, message: 'fs/read_text_file: path changed while opening' },
+          };
+        }
+        return { result: { content: readFileSync(fd, 'utf8') } };
+      } finally {
+        closeSync(fd);
+      }
     } catch (err) {
       return { error: { code: -32000, message: `fs/read_text_file: ${errMsg(err)}` } };
     }

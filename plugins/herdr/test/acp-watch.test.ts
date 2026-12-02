@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -191,9 +191,12 @@ describe('Wire — inbound requests', () => {
   });
 
   test('fs/read_text_file is confined to the session cwd it was given', () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'acp-watch-fs-root-'));
+    const parent = mkdtempSync(join(tmpdir(), 'acp-watch-fs-root-'));
+    const cwd = join(parent, 'session');
+    mkdirSync(cwd);
     try {
       writeFileSync(join(cwd, 'inside.txt'), 'inside');
+      writeFileSync(join(parent, 'outside.txt'), 'outside');
       const sent: unknown[] = [];
       const { r } = plain();
       const w = new Wire(m => sent.push(m), r, cwd);
@@ -216,9 +219,9 @@ describe('Wire — inbound requests', () => {
       );
       const err = (sent[1] as { error: { code: number; message: string } }).error;
       assert.equal(err.code, -32000);
-      assert.match(err.message, /escapes the session cwd|ENOENT/);
+      assert.match(err.message, /escapes the session cwd/);
     } finally {
-      rmSync(cwd, { recursive: true, force: true });
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 });

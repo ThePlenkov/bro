@@ -13,7 +13,9 @@ import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   constants,
+  fchmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -23,10 +25,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { git, gitTry } from './git.ts';
 
 export const DATA_REF = 'refs/bro/data';
+
+let materializeTempCounter = 0;
 
 function g(root: string, args: string[], input?: string): string {
   const proc = execFileSync('git', ['-C', root, ...args], {
@@ -267,7 +271,7 @@ interface MaterializeContext {
   tracked: ReadonlySet<string>;
 }
 
-function materializeEntry(ctx: MaterializeContext, path: string, written: number): boolean {
+function materializeEntry(ctx: MaterializeContext, path: string): boolean {
   const { root, ref, realRoot, tracked } = ctx;
   // hostile remote: '..' segments in tree names could escape the root
   const dest = resolve(root, path);
@@ -275,7 +279,12 @@ function materializeEntry(ctx: MaterializeContext, path: string, written: number
     console.error(`warning: skipping out-of-root data ref path: ${path}`);
     return false;
   }
-  if (tracked.has(path)) {
+  const normalizedPath = relative(root, dest).split(sep).join('/');
+  if (normalizedPath.split('/').includes('.git')) {
+    console.error(`warning: skipping git-metadata path in data ref: ${path}`);
+    return false;
+  }
+  if (tracked.has(normalizedPath)) {
     console.error(`warning: skipping tracked path in data ref: ${path}`);
     return false;
   }
@@ -303,19 +312,26 @@ function materializeEntry(ctx: MaterializeContext, path: string, written: number
   // temporary file and rename it over the leaf — rename replaces a hostile
   // symlink itself instead of following it, on every supported platform.
   const data = gRaw(root, ['show', `${ref}:${path}`]);
-  const tmp = join(parentDir, `.dataref-${process.pid}-${written}.tmp`);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- tmp is a fresh sibling inside the validated parent
-  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  const tmp = join(parentDir, `.dataref-${process.pid}-${materializeTempCounter++}.tmp`);
+  let fd: number | undefined;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- tmp is a fresh sibling inside the validated parent
+    fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspects the destination leaf without following a symlink so replacement preserves regular-file permissions only
+    const existing = lstatSync(dest, { throwIfNoEntry: false });
+    if (existing?.isFile() === true) {
+      fchmodSync(fd, existing.mode & 0o777);
+    }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- descriptor belongs to the guarded O_EXCL temporary sibling
     writeFileSync(fd, data);
-  } finally {
     closeSync(fd);
-  }
-  try {
+    fd = undefined;
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- destination is root-contained; rename replaces rather than follows a leaf symlink
     renameSync(tmp, dest);
   } catch (error) {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
     rmSync(tmp, { force: true });
     throw error;
   }
@@ -366,7 +382,7 @@ export function dataRefPull(
   const realRoot = realpathSync(root);
   let written = 0;
   for (const [path] of treeEntries(root, ref)) {
-    if (materializeEntry({ root, ref, realRoot, tracked }, path, written)) written += 1;
+    if (materializeEntry({ root, ref, realRoot, tracked }, path)) written += 1;
   }
   return written;
 }

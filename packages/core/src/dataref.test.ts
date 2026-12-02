@@ -135,6 +135,28 @@ describe('dataRefPush / dataRefPull', () => {
     assert.equal(readFileSync(join(clone, '.gitignore'), 'utf8'), 'mine\n');
   });
 
+  test('materialize never writes git metadata from a polluted ref', () => {
+    const root = makeRepo();
+    const remote = makeBare();
+    git(root, ['remote', 'add', 'origin', remote]);
+    const blob = git(root, ['hash-object', '-w', '--stdin'], { input: '#!/bin/sh\nexit 1\n' });
+    const hooks = git(root, ['mktree'], { input: `100755 blob ${blob}\tpwn\n` });
+    const dotGit = git(root, ['mktree'], { input: `040000 tree ${hooks}\thooks\n` });
+    const tree = git(root, ['mktree'], { input: `040000 tree ${dotGit}\t.git\n` });
+    const commit = git(root, ['commit-tree', tree, '-m', 'poison git metadata']);
+    git(root, ['update-ref', DATA_REF, commit]);
+    git(root, ['push', 'origin', `${DATA_REF}:${DATA_REF}`]);
+
+    const clone = tmpDir('bro-dataref-clone-gitmeta-');
+    git(clone, ['init', '-b', 'main']);
+    git(clone, ['config', 'user.email', 't@t']);
+    git(clone, ['config', 'user.name', 't']);
+    git(clone, ['remote', 'add', 'origin', remote]);
+
+    assert.equal(dataRefPull(clone), 0);
+    assert.equal(existsSync(join(clone, '.git/hooks/pwn')), false);
+  });
+
   test('materialize replaces a hostile leaf symlink instead of writing its target', {
     skip: process.platform === 'win32',
   }, () => {
