@@ -1,11 +1,11 @@
 ---
 title: "bro act"
-description: "Open-PR loop: status|annotations|threads|resolve|reply|merge|dismiss"
+description: "Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss"
 ---
 
-**`bro act`** — Open-PR loop: status|annotations|threads|resolve|reply|merge|dismiss
+**`bro act`** — Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss
 
-`bro act status|annotations|threads|resolve|reply|merge|dismiss`
+`bro act status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss`
 
 | | |
 | --- | --- |
@@ -15,4 +15,3 @@ description: "Open-PR loop: status|annotations|threads|resolve|reply|merge|dismi
 | config | `act` in bro.config |
 | plan | `kind = "act"` (v1) |
 | guide | [commands/act](/docs/commands/act) |
-

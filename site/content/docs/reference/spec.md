@@ -1,11 +1,11 @@
 ---
 title: "bro spec"
-description: "Spec-driven development policy: check|new|migrate (sdd.mode gates hooks)"
+description: "Spec-driven development policy: status|show|list|check|drift|lint|new|migrate|tree|init"
 ---
 
-**`bro spec`** — Spec-driven development policy: check|new|migrate (sdd.mode gates hooks)
+**`bro spec`** — Spec-driven development policy: status|show|list|check|drift|lint|new|migrate|tree|init
 
-`bro spec check|new|migrate`
+`bro spec status|show|list|check|drift|lint|new|migrate|tree|init`
 
 | | |
 | --- | --- |
@@ -14,4 +14,3 @@ description: "Spec-driven development policy: check|new|migrate (sdd.mode gates 
 | skill | `sdd` |
 | config | `sdd` in bro.config |
 | guide | [commands/spec](/docs/commands/spec) |
-
