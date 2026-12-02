@@ -350,7 +350,7 @@ async function invalidateForOutcome(
   report: OutcomeReport
 ): Promise<void> {
   const key = decision.cacheKey;
-  if (key === null || key === undefined || key === '') {
+  if (key === null || key === '') {
     return;
   }
   const predicate = (SUCCESS_PREDICATES as readonly string[]).includes(
@@ -552,10 +552,12 @@ function featureBucket(featuresJson: string | null, keys: readonly string[]): st
   } catch {
     return '{}';
   }
-  const picked: Record<string, unknown> = {};
-  for (const key of [...keys].sort()) {
-    if (key in features) picked[key] = features[key];
-  }
+  const picked = Object.fromEntries(
+    [...keys].sort().flatMap(key => {
+      const value = Object.getOwnPropertyDescriptor(features, key);
+      return value === undefined ? [] : [[key, value.value]];
+    })
+  );
   return canonicalJson(picked);
 }
 
@@ -573,7 +575,7 @@ export function labelOutcome(
   if (row.result !== 'merged') return 'failure';
   if (predicate === 'merged') return 'success';
   // merged_first_round
-  if (row.rounds === null || row.rounds === undefined) return 'unlabelled';
+  if (row.rounds === null) return 'unlabelled';
   return row.rounds === 1 ? 'success' : 'failure';
 }
 
@@ -774,18 +776,16 @@ export async function expireTaskText(
       client.prepare('delete from outcomes_fts where decision_id = ?').run(id);
     }
     result.fts = ftsIds.length;
-    if (DECISION_TEXT_COLS.length > 0) {
-      const setClause = DECISION_TEXT_COLS.map(c => `${c} = null`).join(', ');
-      const info = client
-        .prepare(`update decisions set ${setClause} where created_at < ?`)
-        .run(cutoff);
-      result.decisions = Number(info.changes);
-    }
-    if (OUTCOME_TEXT_COLS.length > 0) {
-      const setClause = OUTCOME_TEXT_COLS.map(c => `${c} = null`).join(', ');
-      const info = client.prepare(`update outcomes set ${setClause} where at < ?`).run(cutoff);
-      result.outcomes = Number(info.changes);
-    }
+    const decisionSetClause = DECISION_TEXT_COLS.map(c => `${c} = null`).join(', ');
+    const decisionInfo = client
+      .prepare(`update decisions set ${decisionSetClause} where created_at < ?`)
+      .run(cutoff);
+    result.decisions = Number(decisionInfo.changes);
+    const outcomeSetClause = OUTCOME_TEXT_COLS.map(c => `${c} = null`).join(', ');
+    const outcomeInfo = client
+      .prepare(`update outcomes set ${outcomeSetClause} where at < ?`)
+      .run(cutoff);
+    result.outcomes = Number(outcomeInfo.changes);
     client.exec('commit');
     tightenStoreFiles(store.path);
     return result;
@@ -863,6 +863,11 @@ function ftsQueryText(text: string): string {
  *  BEFORE the limit; 'merged' labels every row and adds nothing. The
  *  clause must stay in lockstep with labelOutcome — one definition,
  *  two renderings (bro-0ykhg.2 review). */
+const ROUTE_FILTER_CLAUSE = ' and o.route in (select value from json_each(?))';
+const BEFORE_VERIFIED_CLAUSE =
+  ' and (select min(r.at) from outcome_reports r where r.decision_id = o.decision_id and r.accepted = 1 and r.verified = 1) < ?';
+const EXCLUDE_DECISION_CLAUSE = ' and o.decision_id <> ?';
+
 function votableClause(predicate: SuccessPredicate): string {
   return predicate === 'merged_first_round'
     ? " and not (o.result = 'merged' and o.rounds is null)"
@@ -916,15 +921,12 @@ export async function recallOutcomeRows(
   const predicate = query.predicate ?? DEFAULT_SUCCESS_PREDICATE;
   // the contender names ride as ONE json_each parameter — the SQL text
   // never interpolates data, so there is no injection surface at all
-  const routeFilter = routes.length === 0 ? '' : ' and o.route in (select value from json_each(?))';
+  const routeFilter = routes.length === 0 ? '' : ROUTE_FILTER_CLAUSE;
   // the freeze compares the first VERIFIED-accepted time — outcomes.at
   // is the last accepted update, which a post-cutoff correction
   // rewrites; a row pending until after the cutoff was never evidence
-  const beforeClause =
-    query.before === undefined
-      ? ''
-      : ' and (select min(r.at) from outcome_reports r where r.decision_id = o.decision_id and r.accepted = 1 and r.verified = 1) < ?';
-  const excludeClause = query.excludeDecisionId === undefined ? '' : ' and o.decision_id <> ?';
+  const beforeClause = query.before === undefined ? '' : BEFORE_VERIFIED_CLAUSE;
+  const excludeClause = query.excludeDecisionId === undefined ? '' : EXCLUDE_DECISION_CLAUSE;
   const args: Array<string | number | null> = [
     fts,
     query.contextId,
@@ -942,17 +944,22 @@ export async function recallOutcomeRows(
   }
   args.push(query.limit ?? 20);
   try {
-    const rows = db.$client
-      .prepare(
-        `select o.route, o.result, o.rounds, o.at
-         from outcomes_fts f
-         join outcomes o on o.decision_id = f.decision_id
-         where outcomes_fts match ? and o.context_id = ? and o.verified = 1
-           and o.table_hash = ? and o.formula_hash is ?${routeFilter}${votableClause(predicate)}${beforeClause}${excludeClause}
-         order by bm25(outcomes_fts), o.at desc, o.decision_id
-         limit ?`
-      )
-      .all(...args) as Array<{
+    // Clause strings are module constants selected by presence flags; every
+    // data value stays in `args` as a bind parameter. Keep the composition
+    // explicit rather than interpolating the fragments into one SQL template.
+    const sql = [
+      'select o.route, o.result, o.rounds, o.at',
+      'from outcomes_fts f',
+      'join outcomes o on o.decision_id = f.decision_id',
+      'where outcomes_fts match ? and o.context_id = ? and o.verified = 1',
+      `and o.table_hash = ? and o.formula_hash is ?${routeFilter}`,
+      votableClause(predicate),
+      beforeClause,
+      excludeClause,
+      'order by bm25(outcomes_fts), o.at desc, o.decision_id',
+      'limit ?',
+    ].join('\n');
+    const rows = db.$client.prepare(sql).all(...args) as Array<{
       route: string | null;
       result: string;
       rounds: number | null;

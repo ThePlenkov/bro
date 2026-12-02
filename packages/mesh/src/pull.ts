@@ -115,6 +115,14 @@ export function meshIssues(dir: string, timeoutMs?: number): { rows: IssueRow[];
  *  allowlist the SQL interpolation boundary checks against */
 export const CAPABILITY_RE = /^[A-Za-z0-9][A-Za-z0-9._~-]*$/;
 
+function sanitizeCapabilityToken(value: string): string | null {
+  return CAPABILITY_RE.test(value) ? value : null;
+}
+
+function escapeSqlString(value: string): string {
+  return value.replaceAll("'", "''");
+}
+
 export function shippedIssues(
   dir: string,
   capability: string,
@@ -123,7 +131,8 @@ export function shippedIssues(
   // allowlist at the SQL boundary — the value is interpolated raw,
   // so anything outside the bead-id token charset refuses to query
   // rather than leaning on quote-escaping alone
-  if (!CAPABILITY_RE.test(capability)) {
+  const safeCapability = sanitizeCapabilityToken(capability);
+  if (safeCapability === null) {
     return { error: `unsafe capability "${capability}" — refusing the query` };
   }
   const r = dolt(
@@ -131,7 +140,7 @@ export function shippedIssues(
       'sql',
       '-q',
       `select i.id from issues i inner join labels l on l.issue_id = i.id ` +
-        `where l.label = 'provides:${capability}' and i.status = 'closed'`,
+        `where l.label = 'provides:${safeCapability}' and i.status = 'closed'`,
       '-r',
       'json',
     ],
@@ -173,14 +182,15 @@ export function issueLabels(
   // Replica rows are peer-controlled input. The dolt CLI has no bind
   // parameters, so only the bead-id token charset may reach the raw SQL
   // literal — quote escaping alone is not an escaping contract.
-  if (!CAPABILITY_RE.test(id)) {
+  const safeId = sanitizeCapabilityToken(id);
+  if (safeId === null) {
     return { labels: [], error: `unsafe issue id "${id}" — refusing the query` };
   }
   const r = dolt(
     [
       'sql',
       '-q',
-      `select label from labels where issue_id = '${id.replaceAll("'", "''")}'`,
+      `select label from labels where issue_id = '${escapeSqlString(safeId)}'`,
       '-r',
       'json',
     ],
