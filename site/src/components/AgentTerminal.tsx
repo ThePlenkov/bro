@@ -7,7 +7,13 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type AgentScene, castOf, type Persona, personas, type Step } from '../scenes/model.ts';
+import {
+  type AgentScene,
+  type BlockKind,
+  blockLabels,
+  kindsOf,
+  type Step,
+} from '../scenes/model.ts';
 import { advance, type Cursor, compile, type Frame, finished, START } from '../scenes/timeline.ts';
 
 // Hand-rolled agent-terminal player. The server (and no-JS / reduced-motion
@@ -17,51 +23,51 @@ import { advance, type Cursor, compile, type Frame, finished, START } from '../s
 
 type Row = { frame: Frame; at: number; text: string; live: boolean };
 
-const prompt = (frame: Frame) => (
-  <span className={`at-prompt at-c-${frame.persona}`} aria-hidden="true">
-    $
-  </span>
-);
+const outTone = (step: Step) => (step.kind === 'out' ? step.tone : 'plain');
+const hookEvent = (step: Step) => (step.kind === 'hook' ? step.event : '');
 
+// One renderer per step kind; the block around it (colour, chip, tint)
+// comes from the step's block kind — see TerminalBody.
 const render = new Map<Step['kind'], (row: Row) => ReactNode>([
   [
-    'turn',
+    'user',
+    ({ text, live }) => (
+      <div className="at-line at-user">
+        <span className="at-user-prompt">❯</span> {text}
+        {live && <Caret />}
+      </div>
+    ),
+  ],
+  ['think', ({ text }) => <div className="at-line at-think">{text}</div>],
+  [
+    'hook',
     ({ frame, text }) => (
-      <div className={`at-turn at-c-${frame.persona}`}>
-        <span className="at-badge">
-          {personas.get(frame.persona)?.glyph} {personas.get(frame.persona)?.label}
-        </span>
-        <span className="at-turn-note">{text}</span>
+      <div className="at-line at-hook">
+        <span className="at-hook-event">{hookEvent(frame.step)}</span> {text}
       </div>
     ),
   ],
   [
-    'say',
-    ({ frame, text, live }) => (
-      <div className="at-line at-say">
-        <span className={`at-c-${frame.persona}`}>›</span> {text}
+    'agent',
+    ({ text, live }) => (
+      <div className="at-line at-agent">
+        {text}
         {live && <Caret />}
       </div>
     ),
   ],
   [
     'cmd',
-    ({ frame, text, live }) => (
+    ({ text, live }) => (
       <div className="at-line at-cmd">
-        {prompt(frame)} {text}
+        <span className="at-prompt">$</span> {text}
         {live && <Caret />}
       </div>
     ),
   ],
   [
     'out',
-    ({ frame, text }) => (
-      <div
-        className={`at-line at-out at-t-${frame.step.kind === 'out' ? frame.step.tone : 'plain'}`}
-      >
-        {text}
-      </div>
-    ),
+    ({ frame, text }) => <div className={`at-line at-out at-t-${outTone(frame.step)}`}>{text}</div>,
   ],
   ['pause', () => null],
 ]);
@@ -88,24 +94,46 @@ function rowsAt(frames: Frame[], cursor: Cursor): Row[] {
   return rows;
 }
 
-// Group consecutive rows by persona so each agent turn is one framed block.
-function turnsOf(rows: Row[]): Row[][] {
-  const turns: Row[][] = [];
-  for (const row of rows) {
-    const last = turns.at(-1);
-    if (last !== undefined && row.frame.step.kind !== 'turn') last.push(row);
-    else turns.push([row]);
-  }
-  return turns;
+interface Block {
+  kind: BlockKind;
+  rows: Row[];
 }
 
+// Group rows into visual blocks: consecutive rows of one kind share a block,
+// except that every tool call (a cmd and its output) is a block of its own.
+// Pauses render nothing and join no block.
+const opensBlock = (last: Block | undefined, row: Row): boolean =>
+  last?.kind !== row.frame.block || row.frame.step.kind === 'cmd';
+
+function blocksOf(rows: Row[]): Block[] {
+  const blocks: Block[] = [];
+  for (const row of rows) {
+    const kind = row.frame.block;
+    if (kind === null) continue;
+    const last = blocks.at(-1);
+    if (opensBlock(last, row)) blocks.push({ kind, rows: [row] });
+    else last?.rows.push(row);
+  }
+  return blocks;
+}
+
+/** The block kind on screen right now — the legend lights it. */
+const activeKind = (rows: Row[]): BlockKind | null =>
+  rows.filter(row => row.frame.block !== null).at(-1)?.frame.block ?? null;
+
 // Screen-reader transcript: the whole scene as plain text, no animation.
-const prefix: Record<Step['kind'], string> = { turn: '— ', say: '', cmd: '$ ', out: '', pause: '' };
-const speaker = (step: Step) =>
-  'persona' in step ? `${personas.get(step.persona)?.label ?? step.persona}: ` : '';
+const speaker = new Map<Step['kind'], (step: Step) => string>([
+  ['user', () => 'you: '],
+  ['think', () => 'thinking: '],
+  ['hook', step => `hook ${hookEvent(step)}: `],
+  ['agent', () => 'agent: '],
+  ['cmd', () => '$ '],
+]);
 const transcript = (scene: AgentScene) =>
   scene.steps
-    .flatMap(step => ('text' in step ? [`${prefix[step.kind]}${speaker(step)}${step.text}`] : []))
+    .flatMap(step =>
+      'text' in step ? [`${speaker.get(step.kind)?.(step) ?? ''}${step.text}`] : []
+    )
     .join('\n');
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -195,7 +223,7 @@ export function AgentTerminal({
 
   if (!scene) return null;
   const rows = rowsAt(frames, cursor);
-  const active = rows.at(-1)?.frame.persona ?? 'orchestrator';
+  const active = activeKind(rows);
   const done = cursor.at >= frames.length;
   const progress = frames.length > 0 ? cursor.at / frames.length : 1;
 
@@ -257,7 +285,7 @@ export function AgentTerminal({
           </button>
         </span>
       </TerminalBar>
-      <TerminalBody rows={rows} scene={index} active={active} done={done} follow={playing} />
+      <TerminalBody rows={rows} scene={index} done={done} follow={playing} />
       <div className="at-progress" aria-hidden="true">
         <span style={{ width: `${Math.min(progress, 1) * 100}%` }} />
       </div>
@@ -271,11 +299,11 @@ export function AgentTerminal({
 export function StaticTerminal({ scene, id }: { scene: AgentScene; id: string }) {
   const frames = compile(scene);
   const rows = rowsAt(frames, finished(frames));
-  const active = rows.at(-1)?.frame.persona ?? 'orchestrator';
+  const active = activeKind(rows);
   return (
     <figure className="at" id={id} aria-label={`Agent terminal transcript: ${scene.title}`}>
       <TerminalBar scene={scene} active={active} />
-      <TerminalBody rows={rows} scene={0} active={active} done follow={false} />
+      <TerminalBody rows={rows} scene={0} done follow={false} />
       <Caption scene={scene} />
     </figure>
   );
@@ -284,12 +312,11 @@ export function StaticTerminal({ scene, id }: { scene: AgentScene; id: string })
 interface BodyProps {
   rows: Row[];
   scene: number;
-  active: Persona;
   done: boolean;
   follow: boolean;
 }
 
-function TerminalBody({ rows, scene, active, done, follow }: BodyProps) {
+function TerminalBody({ rows, scene, done, follow }: BodyProps) {
   const body = useRef<HTMLDivElement>(null);
   // follow the newest line while playing (runs after every render)
   useEffect(() => {
@@ -298,16 +325,21 @@ function TerminalBody({ rows, scene, active, done, follow }: BodyProps) {
   });
   return (
     <div className="at-body" ref={body} aria-hidden="true">
-      {turnsOf(rows).map(turn => (
-        <div className={`at-block at-c-${turn[0]?.frame.persona}`} key={`${scene}-${turn[0]?.at}`}>
-          {turn.map(row => (
+      {blocksOf(rows).map(block => (
+        <div className={`at-block at-k-${block.kind}`} key={`${scene}-${block.rows[0]?.at}`}>
+          <span className="at-label">
+            {blockLabels.get(block.kind)?.glyph} {blockLabels.get(block.kind)?.label}
+          </span>
+          {block.rows.map(row => (
             <Fragment key={row.at}>{render.get(row.frame.step.kind)?.(row)}</Fragment>
           ))}
         </div>
       ))}
       {done && (
-        <div className="at-line at-cmd">
-          <span className={`at-prompt at-c-${active}`}>$</span> <Caret />
+        <div className="at-block at-k-user at-await">
+          <div className="at-line at-user">
+            <span className="at-user-prompt">❯</span> <Caret />
+          </div>
         </div>
       )}
     </div>
@@ -316,7 +348,7 @@ function TerminalBody({ rows, scene, active, done, follow }: BodyProps) {
 
 interface BarProps {
   scene: AgentScene;
-  active: Persona;
+  active: BlockKind | null;
   children?: ReactNode;
 }
 
@@ -332,9 +364,9 @@ function TerminalBar({ scene, active, children }: BarProps) {
         {scene.cwd} · {scene.title}
       </span>
       <span className="at-cast" aria-hidden="true">
-        {castOf(scene).map(id => (
-          <span key={id} className={`at-chip at-c-${id}${id === active ? ' on' : ''}`}>
-            {personas.get(id)?.glyph} {personas.get(id)?.label}
+        {kindsOf(scene).map(kind => (
+          <span key={kind} className={`at-chip at-k-${kind}${kind === active ? ' on' : ''}`}>
+            {blockLabels.get(kind)?.glyph} {blockLabels.get(kind)?.label}
           </span>
         ))}
       </span>

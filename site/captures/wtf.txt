@@ -1,13 +1,41 @@
-# captured 2026-12-02T19:59:33Z · bro 0.3.0 (built from ThePlenkov/bro main @ 5b0cb1c3) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s8wtf (scratch repo, origin=ThePlenkov/bro, stealth bd store; retro.toml is the plan the agent wrote after reading bro self retrospect schema)
+# captured 2026-12-03T12:07:14Z · bro 0.3.0 (built from ThePlenkov/bro main @ 322550f9) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s11wtf (scratch repo, origin=ThePlenkov/bro, stealth bd store; payloads are the JSON an agent host pipes on stdin — demo-3 is the session the user typed /wtf into; retro.toml is the plan the agent wrote after reading bro self retrospect schema)
 
-$ bro wtf 'you said the tests pass — you never ran them'
-wtf bro-1e4 captured — now analyze, plan, and `bro retrospect record`
+$ cat prompt.json
+{"session_id":"demo-3","prompt":"/wtf why did you do this"}
+[exit=0]
+
+$ bro hooks prompt-submit < prompt.json | wc -c
+0
+[exit=0]
+
+$ bro wtf 'why did you do this'
+wtf bro-bsh captured — now analyze, plan, and `bro retrospect record`
+[exit=0]
+
+$ cat tool.json
+{"session_id":"demo-3","tool_name":"exec","tool_input":{"command":"bro wtf 'why did you do this'"},"tool_response":{"success":true}}
+[exit=0]
+
+$ bro hooks post-tool < tool.json | jq -r .hookSpecificOutput.additionalContext
+bro notify — 1 mailbox message(s):
+[retrospect] wtf bro-bsh captured — wtf: why did you do this
 [exit=0]
 
 $ bro self retrospect status
-bro-1e4	wtf: you said the tests pass — you never ran them
+bro-bsh	wtf: why did you do this
 1 unanswered wtf — record a retro plan to clear
 [exit=1]
+
+$ bro work drill down 'why did I claim green without a test run?'
+drill ↓ bro-sjp why did I claim green without a test run?
+[exit=0]
+
+$ bro hooks stop < stop.json
+[exit=0]
+
+$ bro work drill up --result 'I reported a run from before this diff — no test ran this session'
+drill ↑ bro-sjp closed
+[exit=0]
 
 $ bro self retrospect schema | grep -E '^(what|why|sink) '
 what = ""            # required — what went wrong, one line
@@ -30,27 +58,33 @@ sink = "workaround"
 [[actions]]
 title = "AGENTS.md: never claim green unrun"
 sink = "agentic-documents"
+
+[[actions]]
+title = "hook: flag a 'tests pass' reply with no test run in the session trace"
+sink = "backlog"
 [exit=0]
 
 $ bro self retrospect record retro.toml
-retro bro-mot recorded
-  prevention → bro-st5
-  prevention → bro-676
-  wtf bro-1e4 answered
+retro bro-755 recorded
+  prevention → bro-95s
+  prevention → bro-u02
+  prevention → bro-uu6
+  wtf bro-bsh answered
 [exit=0]
 
 $ bd list --label prevention
-○ bro-676 P2 AGENTS.md: never claim green unrun
-○ bro-st5 P2 stop gate: no green claim without a test run this session
+○ bro-95s P2 stop gate: no green claim without a test run this session
+○ bro-u02 P2 AGENTS.md: never claim green unrun
+○ bro-uu6 P2 hook: flag a 'tests pass' reply with no test run in the session trace
 
 --------------------------------------------------------------------------------
-Total: 2 issues (2 open, 0 in progress)
+Total: 3 issues (3 open, 0 in progress)
 
 Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
 Priority: P0–P4 (label only; not a status icon)
 [exit=0]
 
 $ bro self retrospect status
-no unanswered wtf · 2 open prevention
+no unanswered wtf · 3 open prevention
 [exit=0]
 

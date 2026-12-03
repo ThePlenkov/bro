@@ -3,7 +3,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { groups, scenes } from '../site/src/scenes/index.ts';
-import { type AgentScene, ELLIPSIS, type Step } from '../site/src/scenes/model.ts';
+import {
+  type AgentScene,
+  blockOf,
+  ELLIPSIS,
+  provenance,
+  type StepKind,
+} from '../site/src/scenes/model.ts';
 import {
   advance,
   compile,
@@ -78,14 +84,23 @@ const checkOut: Check = (capture, walk, text) => {
   return line < 0 ? { ...walk, error: `output not in capture: ${text}` } : { ...walk, line };
 };
 
-// turn/say/pause are framing — only cmd and out lines claim to be real
-const checks: Partial<Record<Step['kind'], Check>> = { cmd: checkCmd, out: checkOut };
+// Only the kinds the model classifies as `captured` claim to be real; the
+// dramatized kinds (user, think, hook, agent) are framing by design. A
+// captured kind with no check would pass anything, so the table is total
+// over captured kinds — see 'every captured kind has a check' below.
+const checks = new Map<StepKind, Check>([
+  ['cmd', checkCmd],
+  ['out', checkOut],
+]);
+const capturedKinds = (Object.keys(provenance) as StepKind[]).filter(
+  kind => provenance[kind] === 'captured'
+);
 
 function firstFabrication(scene: AgentScene): string | undefined {
   const capture = readCapture(scene.capture);
   let walk: Walk = { block: -1, line: -1 };
   for (const step of scene.steps) {
-    const check = checks[step.kind];
+    const check = checks.get(step.kind);
     if (check && 'text' in step) walk = check(capture, walk, step.text);
     if (walk.error) return walk.error;
   }
@@ -97,12 +112,25 @@ for (const scene of scenes) {
     assert.equal(firstFabrication(scene), undefined);
   });
 
-  test(`${scene.id}: frames carry the active persona forward`, () => {
-    const frames = compile(scene);
-    for (const [i, f] of frames.entries()) {
-      if (f.step.kind === 'turn') assert.equal(f.persona, f.step.persona);
-      else if (i > 0) assert.equal(f.persona, frames[i - 1]?.persona);
+  test(`${scene.id}: first person — you type before the system reacts`, () => {
+    const first = scene.steps.findIndex(s => blockOf[s.kind] !== null);
+    assert.equal(
+      scene.steps[first]?.kind,
+      'user',
+      `${scene.id} opens with ${scene.steps[first]?.kind}`
+    );
+  });
+
+  test(`${scene.id}: every output line belongs to a tool call`, () => {
+    let inTool = false;
+    for (const step of scene.steps) {
+      if (step.kind === 'out') assert.ok(inTool, `${scene.id}: orphan output ${step.text}`);
+      inTool = step.kind === 'cmd' || (inTool && step.kind === 'out');
     }
+  });
+
+  test(`${scene.id}: frames carry their block kind`, () => {
+    for (const f of compile(scene)) assert.equal(f.block, blockOf[f.step.kind]);
   });
 
   test(`${scene.id}: playback steps through every frame, then finishes`, () => {
@@ -152,9 +180,13 @@ test('the gallery groups behavior, routing, hooks and slash commands', () => {
   assert.equal(groups[0]?.id, 'behavior');
 });
 
-test('the slash group ships /wtf', () => {
+test('the slash group ships /wtf, typed by you', () => {
   const slash = groups.find(g => g.id === 'slash');
-  assert.ok(slash?.scenes.some(s => s.label === '/wtf'));
+  const wtf = slash?.scenes.find(s => s.label === '/wtf');
+  assert.ok(wtf);
+  const typed = wtf.steps.find(s => s.kind === 'user');
+  assert.ok(typed && 'text' in typed && typed.text.startsWith('/wtf '));
+  assert.ok(compile(wtf).some(f => f.step.kind === 'user' && f.chars.length > 0));
 });
 
 test('every committed capture is listed, and every listed capture is replayed', () => {
@@ -165,6 +197,51 @@ test('every committed capture is listed, and every listed capture is replayed', 
   assert.deepEqual(files, [...CAPTURES].sort());
   const used = new Set(scenes.map(s => s.capture));
   for (const id of CAPTURES) assert.ok(used.has(id), `capture ${id} is replayed by no scene`);
+});
+
+test('every captured kind has a check, and only captured kinds are checked', () => {
+  assert.deepEqual([...checks.keys()].sort(), [...capturedKinds].sort());
+});
+
+test('dramatized kinds pass unchecked — the narration is framing by design', () => {
+  const first = scenes[0];
+  assert.ok(first);
+  const framed: AgentScene = {
+    ...first,
+    steps: [
+      { kind: 'user', text: 'a prompt no capture holds' },
+      { kind: 'think', text: 'reasoning no capture holds' },
+      { kind: 'hook', event: 'Stop', text: 'a trace no capture holds' },
+      ...first.steps,
+      { kind: 'agent', text: 'a reply no capture holds' },
+    ],
+  };
+  assert.equal(firstFabrication(framed), undefined);
+});
+
+test('a fabricated command is caught', () => {
+  const first = scenes[0];
+  assert.ok(first);
+  const forged: AgentScene = {
+    ...first,
+    steps: [...first.steps, { kind: 'cmd', text: 'bro act merge --force' }],
+  };
+  assert.ok(firstFabrication(forged)?.startsWith('command not in capture'));
+});
+
+test('a fabricated output line is caught behind dramatized bits', () => {
+  const first = scenes[0];
+  assert.ok(first);
+  const forged: AgentScene = {
+    ...first,
+    steps: [
+      ...first.steps,
+      { kind: 'hook', event: 'Stop', text: 'gate check' },
+      { kind: 'agent', text: 'all green' },
+      { kind: 'out', text: 'exit_gate=OK — merged', tone: 'ok' },
+    ],
+  };
+  assert.ok(firstFabrication(forged)?.startsWith('output not in capture'));
 });
 
 test('a fabricated output line is caught', () => {
