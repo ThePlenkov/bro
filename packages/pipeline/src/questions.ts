@@ -117,7 +117,7 @@ const optionsWellFormed: Rule = raw => {
   if (!Array.isArray(raw.options)) {
     return ['options must be an array'];
   }
-  const issues = raw.options.flatMap(optionIssues);
+  const issues = raw.options.flatMap((o, i) => optionIssues(o, i));
   const ids = optionIds(raw);
   const dup = ids.find((id, i) => id !== '' && ids.indexOf(id) !== i);
   return dup === undefined ? issues : [...issues, `option id ${JSON.stringify(dup)} is not unique`];
@@ -143,6 +143,23 @@ const defaultNamesOption: Rule = raw => {
     : [`default ${JSON.stringify(raw.default)} names no option`];
 };
 
+/** The option the core appends — its id, label and consequence are
+ *  all core-owned, so a journaled question cannot carry a look-alike. */
+const JUDGE_OPTION_RECORD: Readonly<QuestionOption> = {
+  id: JUDGE_OPTION,
+  label: JUDGE_OPTION_LABEL,
+  consequence: JUDGE_OPTION_CONSEQUENCE,
+};
+
+/** The closing option is the core's own judge option, field for
+ *  field — the right id under a rewritten label or consequence would
+ *  let a journaled question impersonate the appended option. */
+const isCoreJudgeOption = (o: unknown): boolean =>
+  isRecord(o) &&
+  o.id === JUDGE_OPTION_RECORD.id &&
+  o.label === JUDGE_OPTION_RECORD.label &&
+  o.consequence === JUDGE_OPTION_RECORD.consequence;
+
 /** The core-appended judge: the marker AND the option, last. */
 const judgeOffered: Rule = raw => {
   const issues: string[] = [];
@@ -151,6 +168,11 @@ const judgeOffered: Rule = raw => {
   }
   if (optionIds(raw).at(-1) !== JUDGE_OPTION) {
     issues.push(`the judge option (id ${JSON.stringify(JUDGE_OPTION)}) must close the options`);
+  } else if (Array.isArray(raw.options) && !isCoreJudgeOption(raw.options.at(-1))) {
+    issues.push(
+      `the judge option must carry the core's label and consequence — ` +
+        `${JSON.stringify(JUDGE_OPTION_LABEL)}, never an author rewrite`
+    );
   }
   return issues;
 };
@@ -220,10 +242,7 @@ export function askQuestion(draft: QuestionDraft): Question {
   }
   return validateQuestion({
     ...draft,
-    options: [
-      ...draft.options,
-      { id: JUDGE_OPTION, label: JUDGE_OPTION_LABEL, consequence: JUDGE_OPTION_CONSEQUENCE },
-    ],
+    options: [...draft.options, { ...JUDGE_OPTION_RECORD }],
     judge: { offered: true },
   });
 }
@@ -263,7 +282,10 @@ export interface DelegateOpts {
   state: unknown;
 }
 
-const validThreshold = (c: number): boolean => Number.isFinite(c) && c >= 0 && c <= 1;
+/** A probability — finite and in [0, 1]. Guards the threshold AND
+ *  the judge's own confidence: `NaN < t` is false, so an unguarded
+ *  comparison would honor a non-finite or out-of-range answer. */
+const isProbability = (c: number): boolean => Number.isFinite(c) && c >= 0 && c <= 1;
 
 /** decide() under the unavailability contract: no judge or an
  *  unreachable one → `{unavailable}` (hand back); a caller bug
@@ -289,14 +311,21 @@ async function decideOrUnavailable(
 
 /** The decide's answer → honored option or abstention. Honored only
  *  when the answer is a choice naming an author option, the chain
- *  did not flag it under-confident, and its confidence is at/above
- *  the threshold. */
+ *  did not flag it under-confident, and its confidence is a
+ *  probability at/above the threshold. */
 function interpret(opts: DelegateOpts, res: DecideResult): JudgeDecision {
   const qid = opts.question.id;
   const a = Object.hasOwn(res.answers, qid) ? res.answers[qid] : undefined;
   const ids = authorOptions(opts.question).map(o => o.id);
   if (a?.type !== 'choice' || !ids.includes(a.choice)) {
     return { status: 'judge-abstained', detail: 'the judge named no option', model: res.model };
+  }
+  if (!isProbability(a.confidence)) {
+    return {
+      status: 'judge-abstained',
+      detail: `judge leaned ${a.choice} at confidence ${a.confidence} — not a probability in 0..1`,
+      model: res.model,
+    };
   }
   const prov = { model: res.model, confidence: a.confidence };
   if (res.lowConfidence.includes(qid) || a.confidence < opts.confidence) {
@@ -312,7 +341,7 @@ function interpret(opts: DelegateOpts, res: DecideResult): JudgeDecision {
 /** The requester-authorized delegation (R3) — one explicit decide;
  *  `judge.mode` does not apply. */
 export async function delegateQuestion(opts: DelegateOpts): Promise<JudgeDecision> {
-  if (!validThreshold(opts.confidence)) {
+  if (!isProbability(opts.confidence)) {
     throw new Error(
       `judge delegation: confidence must be a number in 0..1, got ${opts.confidence}`
     );
@@ -346,6 +375,9 @@ export async function answerQuestion(
   option: string,
   delegate: Omit<DelegateOpts, 'question'>
 ): Promise<QuestionResolution> {
+  // every resolution enforces the schema — a customer answer to a
+  // question without the judge option is as invalid as a delegation
+  validateQuestion(q);
   if (option === JUDGE_OPTION) {
     return delegateQuestion({ ...delegate, question: q });
   }

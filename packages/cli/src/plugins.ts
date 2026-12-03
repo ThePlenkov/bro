@@ -493,6 +493,8 @@ export const PLUGINS: BroPlugin[] = [
         },
         delegate: {
           flags: {
+            '<item>': 'the pipeline item whose run is parked at accept',
+            '<spec>': 'judge (every stage), judge=<stage>,… (listed stages) or none (revoke)',
             '--by <id>': 'signer identity — must be the run customer for the record to bind',
             '--run <id>': 'the run to write to — default: the sole run parked at accept',
           },

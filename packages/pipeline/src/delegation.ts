@@ -19,10 +19,12 @@
  */
 import {
   type CustomerDelegation,
+  contentDigest,
   delegationDigest,
   recordSignatureValid,
   signCustomerRecord,
 } from './customer.ts';
+import { TERMINAL_ACTIONS } from './formula.ts';
 
 /** The parsed `--delegate` value. */
 export interface DelegationSpec {
@@ -37,14 +39,23 @@ export class DelegationError extends Error {
   override name = 'DelegationError';
 }
 
-const STAGE_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const TERMINAL: ReadonlySet<string> = new Set<string>(TERMINAL_ACTIONS);
+
+/** A delegable stage name — the formula's own stage-name contract
+ *  (formula.ts `stageName`: any non-empty string that is not a
+ *  terminal action, so `g3_review` and `QA` are stages), narrowed
+ *  only by what the `judge=<stage>,…` list syntax cannot carry: the
+ *  `,` separator and the edge whitespace the parser trims. */
+const isStageName = (s: unknown): s is string =>
+  typeof s === 'string' && s !== '' && s.trim() === s && !s.includes(',') && !TERMINAL.has(s);
 
 function parseStages(list: string): string[] {
   const stages = list.split(',').map(s => s.trim());
-  const bad = stages.filter(s => !STAGE_RE.test(s));
+  const bad = stages.filter(s => !isStageName(s));
   if (bad.length > 0) {
     throw new DelegationError(
-      `--delegate: stage names must match ${STAGE_RE.source} — got ${JSON.stringify(bad)}`
+      '--delegate: stage names must be non-empty formula stage names, never a terminal ' +
+        `action (${TERMINAL_ACTIONS.join('|')}) — got ${JSON.stringify(bad)}`
     );
   }
   if (new Set(stages).size !== stages.length) {
@@ -119,18 +130,21 @@ export interface DelegationQuery {
   key: string | undefined;
 }
 
-/** The delegation in force for one question. `ts` is the record's
- *  parsed time (ms) — callers compare it against journal rows. */
+/** The delegation in force for one question. `fingerprint` is the
+ *  content hash of the latest delegation row itself — the identity a
+ *  consumer journals when it acts on (or hands back) that row, so the
+ *  same row is consumed once while ANY newly appended row — valid or
+ *  not, whatever its `ts` claims — is evaluated afresh. */
 export type DelegationStatus =
   | { status: 'none' }
-  | { status: 'active'; record: CustomerDelegation; tsMs: number }
-  | { status: 'invalid'; detail: string; tsMs: number };
+  | { status: 'active'; record: CustomerDelegation; fingerprint: string }
+  | { status: 'invalid'; detail: string; fingerprint: string };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const isStageList = (v: unknown): boolean =>
-  Array.isArray(v) && v.length > 0 && v.every(s => typeof s === 'string' && STAGE_RE.test(s));
+  Array.isArray(v) && v.length > 0 && v.every(isStageName);
 
 /** One record rule — `ok` passes the row, `why` is the complaint. */
 interface DelegationRule {
@@ -187,6 +201,13 @@ function latestDelegation(rows: readonly unknown[]): Record<string, unknown> | u
 export const hasDelegation = (rows: readonly unknown[]): boolean =>
   latestDelegation(rows) !== undefined;
 
+/** A delegation row's identity — sha256 over the canonical JSON of
+ *  its fields in sorted key order (never a bare concat), so two rows
+ *  differing in any field — `ts`, `signature`, `stages` — differ. */
+export const delegationFingerprint = (raw: Record<string, unknown>): string =>
+  // object keys are unique — the comparator never sees a tie
+  contentDigest(Object.entries(raw).sort(([a], [b]) => (a < b ? -1 : 1)));
+
 /** The delegation in force for `q.stage` — the latest delegation
  *  row, validated (shape → MAC → signer). `none`, a revoke, or a
  *  delegation that does not list the stage resolve `none`; a row that
@@ -197,16 +218,19 @@ export function resolveDelegation(rows: readonly unknown[], q: DelegationQuery):
   if (raw === undefined) {
     return { status: 'none' };
   }
+  const fingerprint = delegationFingerprint(raw);
   const tsMs = typeof raw.ts === 'string' ? Date.parse(raw.ts) : Number.NaN;
   if (!Number.isFinite(tsMs)) {
-    return { status: 'invalid', detail: 'delegation ts is missing or unparseable', tsMs: 0 };
+    return { status: 'invalid', detail: 'delegation ts is missing or unparseable', fingerprint };
   }
   const detail = ruleFailure(q, raw);
   if (detail !== undefined) {
-    return { status: 'invalid', detail, tsMs };
+    return { status: 'invalid', detail, fingerprint };
   }
   const record = raw as unknown as CustomerDelegation;
-  return coversStage(record, q.stage) ? { status: 'active', record, tsMs } : { status: 'none' };
+  return coversStage(record, q.stage)
+    ? { status: 'active', record, fingerprint }
+    : { status: 'none' };
 }
 
 /** The first rule a delegation row breaks, in RULES order. */

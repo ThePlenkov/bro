@@ -477,12 +477,12 @@ const HANDBACK_ALERTS = new Set<string>([
   PARK_ALERTS.delegationInvalid,
 ]);
 
-/** The handback alert's parsed time when the last DECIDED row for
- *  this (run, item, stage) is one — undecided intent anchors are
+/** The handback detail when the last DECIDED row for this (run,
+ *  item, stage) is a handback alert — undecided intent anchors are
  *  skipped (the wake's own write-ahead intent sits on top). Any other
  *  decided row (a settle from an earlier entry, another alert) means
  *  this entry was never handed back. */
-function handedBackAt(call: StageCall): number | undefined {
+function handbackDetail(call: StageCall): string | undefined {
   const rows = call.journal
     .rows()
     .filter(r => r.run_id === call.runId && r.item === call.item && r.stage === call.stage.name);
@@ -491,10 +491,17 @@ function handedBackAt(call: StageCall): number | undefined {
     if (r.alert === undefined && r.verdict === undefined) {
       continue; // pending intent anchor — no decision yet
     }
-    return r.alert !== undefined && HANDBACK_ALERTS.has(r.alert) ? Date.parse(r.ts) : undefined;
+    return r.alert !== undefined && HANDBACK_ALERTS.has(r.alert) ? (r.detail ?? '') : undefined;
   }
   return undefined;
 }
+
+/** The consumption stamp a handback detail ends with — the
+ *  fingerprint of the delegation row it consumed. Identity, not
+ *  time: a row's `ts` is self-asserted text (unparseable, or
+ *  backdated by a worker), so a freshness compare on it would let a
+ *  NEW invalid row read as already consumed and stall silently. */
+const consumedStamp = (fingerprint: string): string => ` [delegation ${fingerprint}]`;
 
 /** What each accept verdict does — the consequence the judge (and the
  *  customer reading the question) decides on. */
@@ -538,21 +545,39 @@ const RETURN_ALERTS = new Map<QuestionReturn, string>([
   ['judge-unavailable', PARK_ALERTS.judgeUnavailable],
 ]);
 
-const handback = (alert: string, detail: string): EngineAlert => ({ alert, detail });
+/** A handback park — the detail carries the consumption stamp of the
+ *  delegation row it answers for. */
+const handback = (alert: string, detail: string, stamp: string): EngineAlert => ({
+  alert,
+  detail: `${detail}${stamp}`,
+});
 
-/** Ask the judge under a valid delegation. Only a confident
- *  `accepted` settles: `rejected` needs the customer's fix scope and
+/** Ask the judge under a valid delegation. A stage with fewer than
+ *  two verdicts has nothing to delegate and hands back unasked. Only
+ *  a confident `accepted` settles: `rejected` needs the customer's fix scope and
  *  `abandon` is terminal — the judge may lean there, but the customer
  *  signs it. */
 async function judgeAccept(
   call: StageCall,
   d: AcceptDelegate,
-  question: Question
+  stamp: string
 ): Promise<EngineOutcome> {
+  const verdicts = call.stage.verdicts;
+  if (verdicts.length < 2) {
+    // a one-verdict accept stage is valid formula, but a question
+    // needs two author options — there is no choice to delegate
+    return handback(
+      PARK_ALERTS.judgeUnavailable,
+      `accept stage ${call.stage.name} declares one verdict (${verdicts.join(', ')}) — ` +
+        'no choice to delegate; the customer signs this one',
+      stamp
+    );
+  }
   const j = await resolveJudge(d);
   if ('unavailable' in j) {
-    return handback(PARK_ALERTS.judgeUnavailable, j.unavailable);
+    return handback(PARK_ALERTS.judgeUnavailable, j.unavailable, stamp);
   }
+  const question: Question = acceptQuestion(call);
   const opts: DelegateOpts = {
     judge: j.judge,
     confidence: j.confidence,
@@ -563,14 +588,16 @@ async function judgeAccept(
   if (decision.status !== 'decided') {
     return handback(
       RETURN_ALERTS.get(decision.status) ?? PARK_ALERTS.judgeAbstained,
-      decision.detail
+      decision.detail,
+      stamp
     );
   }
   if (decision.option !== 'accepted') {
     return handback(
       PARK_ALERTS.judgeAbstained,
       `judge leaned ${decision.option} (confidence ${decision.confidence}) — ` +
-        'only an accept is delegable; the customer signs this one'
+        'only an accept is delegable; the customer signs this one',
+      stamp
     );
   }
   const payload: AcceptPayload = {
@@ -583,11 +610,14 @@ async function judgeAccept(
 }
 
 /** No customer verdict waiting → consult the standing delegation.
- *  None in force → 'pending' (the customer decides). Handed back on
- *  this entry and no delegation record newer than the handback →
- *  'pending': the question is the customer's now, and the judge is
- *  never re-asked every wake. An invalid latest delegation hands back
- *  as `delegation-invalid` — a worker cannot delegate. */
+ *  None in force → 'pending' (the customer decides). This entry was
+ *  handed back for the SAME latest delegation row → 'pending': the
+ *  question is the customer's now, so neither the judge nor the
+ *  invalid-row alert repeats every wake. Any other latest row — one
+ *  appended after the handback, whatever its `ts` says — is evaluated
+ *  afresh: an invalid one hands back as `delegation-invalid` (a
+ *  worker cannot delegate, and a malformed row never stalls
+ *  silently), a valid one asks the judge. */
 async function delegatedAccept(
   call: StageCall,
   d: AcceptDelegate,
@@ -603,14 +633,14 @@ async function delegatedAccept(
   if (status.status === 'none') {
     return 'pending';
   }
-  const backAt = handedBackAt(call);
-  if (backAt !== undefined && !(status.tsMs > backAt)) {
+  const stamp = consumedStamp(status.fingerprint);
+  if (handbackDetail(call)?.endsWith(stamp) === true) {
     return 'pending';
   }
   if (status.status === 'invalid') {
-    return handback(PARK_ALERTS.delegationInvalid, status.detail);
+    return handback(PARK_ALERTS.delegationInvalid, status.detail, stamp);
   }
-  return judgeAccept(call, d, acceptQuestion(call));
+  return judgeAccept(call, d, stamp);
 }
 
 /** The gate's full read — the customer's verdict first; with no
@@ -666,13 +696,16 @@ export function acceptStage(deps: AcceptDeps): EngineHandler {
         return denied;
       }
       const key = await keyFor();
-      const raw = await deps.verdictStore(call);
+      let raw = await deps.verdictStore(call);
       if (raw === undefined) {
         // the emit may have died inside the pending intent's crash
         // window — re-emit (the channel dedups on run+stage); with no
         // delegation in force the gate stays suspended and the intent
-        // remains the resume anchor
+        // remains the resume anchor. The store is re-read after the
+        // emit (as invoke does): a verdict the customer signed while
+        // it was in flight outranks the standing delegation.
         await deps.emit(call, evidenceBundle(call));
+        raw = await deps.verdictStore(call);
       }
       return settle(call, deps, raw, key);
     },

@@ -177,9 +177,12 @@ const flagsOf = (argv: string[]): Flags => ({
 /** The signer identity — explicit --by wins, else the env badge a
  *  spawned agent-customer carries, else the store's actor chain. An
  *  unresolvable identity is a hard fail: a verdict with no signer
- *  can never pass the gate, so recording it is worse than refusing. */
+ *  can never pass the gate, so recording it is worse than refusing.
+ *  An explicit but blank `--by` is that same unresolvable identity —
+ *  it never falls through to the env badge, and never reaches the
+ *  record builder's throw. */
 function signer(ctx: CmdCtx, f: Flags): string {
-  const by = f.by ?? envSigner() ?? bdActor(ctx.dir);
+  const by = (f.by ?? envSigner() ?? bdActor(ctx.dir)).trim();
   if (by === '') {
     fail('cannot resolve the signer — pass --by or set BRO_AGENT_ID');
   }
@@ -443,8 +446,8 @@ function cmdDelegate(argv: string[]): void {
   }
   const f = flagsOf(argv);
   const ctx: CmdCtx = { argv, dir: process.cwd() };
-  const run = targetRun(ctx, { item, stage: 'accept' }, f);
   const by = signer(ctx, f);
+  const run = targetRun(ctx, { item, stage: 'accept' }, f);
   const key = pipelineKey();
   appendToRun(
     ctx,

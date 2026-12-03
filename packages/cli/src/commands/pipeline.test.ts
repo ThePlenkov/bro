@@ -405,6 +405,33 @@ describe('bro pipeline delegate', () => {
     );
   });
 
+  test('a blank --by is the controlled signer failure — nothing lands, no record throw', () => {
+    const { root, main } = initRepo('bro-pipeline-del4-');
+    inside(main, root, () =>
+      cleanSessionEnv(() => {
+        parkAtAccept(main, 'run-1');
+        process.env.BRO_AGENT_ID = 'worker-7'; // a blank --by never falls through to the badge
+        // `--by '   '` is refused by the flag parser; the `=` form reaches the signer
+        const r = exits(() => runPipelineCommand(['delegate', ITEM, 'judge', '--by=   ']));
+        assert.equal(r.code, 1);
+        assert.match(r.err.join('\n'), /cannot resolve the signer/);
+        assert.equal(channel(main, 'run-1').length, 0);
+      })
+    );
+  });
+
+  test('a padded --by signs the trimmed identity', () => {
+    const { root, main } = initRepo('bro-pipeline-del5-');
+    inside(main, root, () =>
+      cleanSessionEnv(() => {
+        parkAtAccept(main, 'run-1');
+        const r = exits(() => runPipelineCommand(['delegate', ITEM, 'judge', '--by', ' cust-1 ']));
+        assert.equal(r.code, -1);
+        assert.equal((channel(main, 'run-1')[0] as Record<string, unknown>).by, 'cust-1');
+      })
+    );
+  });
+
   test('no run parked at accept → refused', () => {
     const { root, main } = initRepo('bro-pipeline-del3-');
     inside(main, root, () =>

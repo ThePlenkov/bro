@@ -222,14 +222,21 @@ const isUpto = (v: unknown): v is number => typeof v === 'number' && Number.isIn
 const markerBound = (r: Record<string, unknown>, i: number): number =>
   isUpto(r.upto) ? r.upto : i + 1;
 
-/** The durable channel-rows binding — every parsed row of THIS
- *  run's customer channel (empty outside a repo or before the first
- *  record). The delegation reader resolves the latest delegation over
- *  it. */
+/** The durable channel-rows binding — THIS run's customer channel
+ *  rows scoped to the call's item (empty outside a repo or before the
+ *  first record). A channel is per-run but records carry `item`: a
+ *  sibling item's later delegation must neither override nor
+ *  invalidate this item's — the same scoping the waker's channel read
+ *  applies. Item-less rows stay in, so the delegation reader still
+ *  rejects them loud. */
 export function fileChannelRows(dir: string) {
   return (call: StageCall): unknown[] => {
     const file = customerChannelPath({ dir, runId: call.runId });
-    return file === null ? [] : readCustomerFile(file);
+    return file === null
+      ? []
+      : readCustomerFile(file).filter(
+          r => !isRecord(r) || typeof r.item !== 'string' || r.item === call.item
+        );
   };
 }
 

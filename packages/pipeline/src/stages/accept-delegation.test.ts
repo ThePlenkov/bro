@@ -68,11 +68,15 @@ const judgeSaying = (choice: string, confidence: number) => {
 
 /** One delegated-accept harness — the channel rows, the verdict the
  *  store answers, and the judge resolver. */
-const harness = (resolve: () => AcceptJudge | Promise<AcceptJudge>) => {
+const harness = (
+  resolve: () => AcceptJudge | Promise<AcceptJudge>,
+  over: { emit?: () => void; formula?: typeof SLICE } = {}
+) => {
+  const formula = over.formula ?? SLICE;
   const channel: unknown[] = [];
   const store: { current: unknown } = { current: undefined };
   const accept = acceptStage({
-    emit: () => {},
+    emit: over.emit ?? (() => {}),
     verdictStore: () => store.current,
     keyFor: () => KEY,
     delegate: { resolve, channel: () => channel },
@@ -90,8 +94,8 @@ const harness = (resolve: () => AcceptJudge | Promise<AcceptJudge>) => {
   return {
     channel,
     store,
-    run: (j: PipelineJournal) => runPipeline(SLICE, ITEM, opts(j)),
-    resume: (j: PipelineJournal) => resumePipeline(SLICE, ITEM, j, opts(j)),
+    run: (j: PipelineJournal) => runPipeline(formula, ITEM, opts(j)),
+    resume: (j: PipelineJournal) => resumePipeline(formula, ITEM, j, opts(j)),
   };
 };
 
@@ -104,6 +108,24 @@ const delegation = (by = CUSTOMER, ts = '2026-12-03T10:00:00.000Z', stages?: str
     key: KEY,
     ts,
   });
+
+/** A customer-signed accept verdict record for run r1. */
+const signedVerdict = (verdict: string, notes?: string, ts = '2026-12-03T12:00:00.000Z') => ({
+  kind: 'verdict',
+  item: ITEM,
+  verdict,
+  ...(notes !== undefined ? { notes } : {}),
+  accepted_by: CUSTOMER,
+  ts,
+  signature: signCustomerRecord(KEY, {
+    runId: 'r1',
+    item: ITEM,
+    kind: 'verdict',
+    content: verdictDigest({ verdict, notes }),
+    signer: CUSTOMER,
+    ts,
+  }),
+});
 
 const acceptRows = (j: PipelineJournal): JournalRow[] =>
   journalRecords(j.rows()).filter(r => r.stage === 'accept');
@@ -266,6 +288,109 @@ describe('accept — standing judge delegation (R3)', () => {
     const res = await h.run(memoryJournal('r1'));
     assert.equal(res.alert, PARK_ALERTS.delegationInvalid);
     assert.equal(seen.length, 0);
+  });
+
+  test('a NEW invalid row after a handback alerts — an unparseable ts never stalls silently', async () => {
+    const { judge, seen } = judgeSaying('accepted', 0.4);
+    const h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).alert, PARK_ALERTS.judgeAbstained);
+    h.channel.push({ ...delegation(), ts: 'not-a-time' });
+    const res = await h.resume(j);
+    assert.equal(res.alert, PARK_ALERTS.delegationInvalid);
+    assert.match(acceptRows(j).at(-1)?.detail ?? '', /unparseable/);
+    assert.equal(seen.length, 1);
+  });
+
+  test('a backdated worker row after a handback alerts — ts is never the freshness proof', async () => {
+    const { judge, seen } = judgeSaying('accepted', 0.4);
+    const h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).alert, PARK_ALERTS.judgeAbstained);
+    h.channel.push(delegation('worker-7', '2020-01-01T00:00:00.000Z'));
+    assert.equal((await h.resume(j)).alert, PARK_ALERTS.delegationInvalid);
+    assert.equal(seen.length, 1);
+  });
+
+  test('the SAME invalid row alerts once — later wakes wait for the customer', async () => {
+    const h = harness(() => ({ judge: undefined, confidence: 0.6 }));
+    h.channel.push(delegation('worker-7'));
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).alert, PARK_ALERTS.delegationInvalid);
+    assert.equal((await h.resume(j)).outcome, 'park');
+    assert.equal((await h.resume(j)).outcome, 'park');
+    const alerts = acceptRows(j).filter(r => r.alert === PARK_ALERTS.delegationInvalid);
+    assert.equal(alerts.length, 1);
+  });
+
+  test('a standing delegation covers the NEXT accept entry after a customer rejection', async () => {
+    const { judge, seen } = judgeSaying('accepted', 0.4);
+    const h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).alert, PARK_ALERTS.judgeAbstained);
+    assert.equal(seen.length, 1);
+    // the customer takes the handed-back question and rejects with a
+    // fix scope — the run re-enters accept through verify
+    h.store.current = signedVerdict('rejected', 'tighten the AC');
+    await h.resume(j);
+    assert.ok(acceptRows(j).some(r => r.verdict === 'rejected'));
+    // the re-entry is a fresh question over fresh evidence: the
+    // standing delegation answers it ("every question", spec
+    // §Interview contract) until the customer revokes with `none`
+    assert.equal(seen.length, 2);
+  });
+
+  test('a one-verdict accept stage hands back unasked — never a schema throw', async () => {
+    const ONE = parsePipelineFormula(
+      parse(`
+version = 1
+[[stages]]
+name = "verify"
+engine = "e2e"
+verdicts = ["verified", "failed"]
+[[stages]]
+name = "accept"
+engine = "accept"
+verdicts = ["accepted"]
+[transitions]
+verify = { verified = "accept", failed = "park" }
+accept = { accepted = "end" }
+`)
+    );
+    const { judge, seen } = judgeSaying('accepted', 0.9);
+    const h = harness(() => ({ judge, confidence: 0.6 }), { formula: ONE });
+    h.channel.push(delegation());
+    const res = await h.run(memoryJournal('r1'));
+    assert.equal(res.alert, PARK_ALERTS.judgeUnavailable);
+    assert.match(res.detail ?? '', /no choice to delegate/);
+    assert.equal(seen.length, 0);
+  });
+
+  test('a verdict signed while the recheck re-emits outranks the delegation', async () => {
+    const { judge, seen } = judgeSaying('accepted', 0.9);
+    let emits = 0;
+    const h = harness(() => ({ judge, confidence: 0.6 }), {
+      emit: () => {
+        emits += 1;
+        if (emits === 2) {
+          // the customer signs a rejection while the recheck's emit is in flight
+          h.store.current = signedVerdict('rejected', 'tighten the AC');
+        }
+      },
+    });
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).outcome, 'park'); // no delegation yet — the customer's question
+    h.channel.push(delegation());
+    await h.resume(j);
+    assert.equal(emits >= 2, true);
+    // the in-flight rejection settles THIS entry; the judge only sees
+    // the re-entry the rejection opened (the standing delegation)
+    const settled = acceptRows(j).filter(r => r.verdict !== undefined);
+    assert.equal(settled[0]?.verdict, 'rejected');
+    assert.equal(seen.length, settled.length - 1);
   });
 
   test('a stale rejection stays spent after a delegated settle — any entry consumes', async () => {

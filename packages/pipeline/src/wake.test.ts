@@ -345,6 +345,35 @@ describe('wakePipeline — customer channel', () => {
     assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');
   });
 
+  test("the delegation channel read is item-scoped — a sibling item's row never overrides", () => {
+    const { dir } = repo();
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    // a later row for a sibling item on the same run's channel
+    appendCustomerRecord(
+      channel,
+      delegationRecord({
+        runId: 'R1',
+        item: 'bro-sibling',
+        spec: { delegate: 'none' },
+        by: CUSTOMER,
+        ts: '2026-01-01T00:00:02.000Z',
+      })
+    );
+    const itemless = { kind: 'delegation', delegate: 'judge' };
+    appendCustomerRecord(
+      channel,
+      itemless as unknown as Parameters<typeof appendCustomerRecord>[1]
+    );
+    const rows = fileChannelRows(dir)({ runId: 'R1', item: ITEM } as StageCall);
+    assert.deepEqual(
+      rows.map(r => (r as { item?: string }).item),
+      [ITEM, undefined],
+      'own item + item-less rows (rejected loud by the reader), never the sibling'
+    );
+  });
+
   test('a stale pending emit re-fires on the re-emit cadence (crash-window emit)', async () => {
     const { dir, d } = repo();
     acceptPending(d);

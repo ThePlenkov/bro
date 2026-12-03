@@ -6,10 +6,13 @@
  *  require a configured judge or review connector (both resolve lazily
  *  on first use). */
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { JudgeUnavailable, UnknownProviderError } from '@broject/core';
 import type { EngineHandler, EngineMap } from '@broject/pipeline';
-import { engines } from './pipeline-engines.ts';
 import { initRepo, inside } from './commands/testrepo.ts';
+import { delegatedJudge, engines } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
 
@@ -78,6 +81,19 @@ describe('production engines(dir)', () => {
         admitIntents: ['spawn', 'gate'],
       });
       assert.ok(map.judge !== undefined);
+    });
+  });
+});
+
+describe('delegatedJudge — a misconfigured judge fails loud (BRO-21 R3)', () => {
+  test('an unknown provider is a config error — it propagates, never a hand-back', () => {
+    const { root, main } = initRepo('bro-engines-deleg-bad-');
+    writeFileSync(join(main, 'bro.config.json'), JSON.stringify({ judge: { provider: 'nope' } }));
+    inside(main, root, () => {
+      assert.throws(
+        () => delegatedJudge(main),
+        (e: unknown) => e instanceof UnknownProviderError && !(e instanceof JudgeUnavailable)
+      );
     });
   });
 });

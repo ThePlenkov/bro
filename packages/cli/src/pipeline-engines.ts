@@ -42,6 +42,7 @@ import {
   loadConfig,
   notifyDir,
   type ProviderEntry,
+  ProviderSurfaceError,
   type ProviderWall,
   type PrTarget,
   pidAlive,
@@ -51,6 +52,7 @@ import {
   reviewHost,
   taskSpecFacade,
   taskStore,
+  UnknownProviderError,
 } from '@broject/core';
 import { judgeConfig, judgeFacade } from '@broject/judge';
 import { captureLessons, probeQuestion } from '@broject/learn';
@@ -415,13 +417,21 @@ function acceptEngine(dir: string): EngineMap['accept'] {
 /** The judge a standing delegation asks (specs/BRO-21-ship.spec.md
  *  R3) — an explicit, requester-authorized decide, so `judge.mode`
  *  does not gate it; `judge.confidence` is the honor threshold. A
- *  judge that cannot be built (no connector, no provider) is
+ *  judge with nothing configured (no connector, no provider) is
  *  unavailable — the accept gate hands the question back to the
- *  customer as `judge-unavailable`, never a silent default. */
-function delegatedJudge(dir: string): AcceptJudge {
+ *  customer as `judge-unavailable`, never a silent default. A judge
+ *  configured WRONG (an unknown provider, a provider without the
+ *  call surface) is a project error, not an absence: it propagates
+ *  so the command fails loud and the pending intent stays the resume
+ *  anchor, instead of parking the run for a customer who cannot fix
+ *  the config. Exported for the regression test. */
+export function delegatedJudge(dir: string): AcceptJudge {
   try {
     return { judge: judgeFacade(dir), confidence: judgeConfig(dir).judge.confidence };
   } catch (e) {
+    if (e instanceof UnknownProviderError || e instanceof ProviderSurfaceError) {
+      throw e;
+    }
     throw new JudgeUnavailable(`judge not configured: ${e instanceof Error ? e.message : e}`);
   }
 }

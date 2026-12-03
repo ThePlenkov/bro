@@ -131,6 +131,19 @@ describe('question schema — the judge option is mandatory (R2)', () => {
     });
   }
 
+  test('the schema rejects a forged judge option — right id, rewritten label or consequence', () => {
+    const q = askQuestion(DRAFT);
+    const judgeOpt = q.options.at(-1);
+    assert.ok(judgeOpt !== undefined);
+    for (const over of [{ label: 'accept for me' }, { consequence: 'the run merges silently' }]) {
+      const forged = { ...q, options: [...q.options.slice(0, -1), { ...judgeOpt, ...over }] };
+      assert.throws(
+        () => validateQuestion(forged),
+        (e: unknown) => e instanceof QuestionSchemaError && /core's label/.test(e.message)
+      );
+    }
+  });
+
   test('the default can never be the judge — no silent delegation', () => {
     const q = { ...askQuestion(DRAFT), default: JUDGE_OPTION };
     assert.throws(() => validateQuestion(q), /default/);
@@ -165,6 +178,14 @@ describe('judge delegation — confidence gating (R3)', () => {
     const d = await delegateQuestion({ judge, confidence: 0.6, question: q, state: {} });
     assert.ok(d.status === 'judge-abstained' && /0\.59/.test(d.detail));
   });
+
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1.5, -0.1]) {
+    test(`a judge confidence outside 0..1 is never honored — ${bad}`, async () => {
+      const { judge } = judgeAnswering('dup', 'link', bad);
+      const d = await delegateQuestion({ judge, confidence: 0, question: q, state: {} });
+      assert.ok(d.status === 'judge-abstained' && /not a probability/.test(d.detail));
+    });
+  }
 
   test('a chain-flagged lowConfidence answer is never honored', async () => {
     const { judge } = judgeAnswering('dup', 'link', 0.9, { lowConfidence: ['dup'] });
@@ -246,7 +267,21 @@ describe('answerQuestion — customer answers, judge-backed when delegated', () 
   test('answering judge delegates through decide', async () => {
     const { judge } = judgeAnswering('dup', 'link', 0.9);
     const r = await answerQuestion(q, JUDGE_OPTION, { judge, confidence: 0.6, state: {} });
-    assert.equal(r.status, 'decided');
+    assert.deepEqual(r, {
+      status: 'decided',
+      option: 'link',
+      decided_by: 'judge',
+      model: 'jev-1',
+      confidence: 0.9,
+    });
+  });
+
+  test('a customer answer to an invalid question fails the schema — no judge option', async () => {
+    const stripped = { ...q, options: q.options.filter(o => o.id !== JUDGE_OPTION) };
+    await assert.rejects(
+      answerQuestion(stripped, 'proceed', { judge: undefined, confidence: 0.6, state: {} }),
+      (e: unknown) => e instanceof QuestionSchemaError && /judge option/.test(e.message)
+    );
   });
 
   test('an answer naming no option fails loud', async () => {

@@ -9,6 +9,7 @@ import { describe, test } from 'node:test';
 import {
   DelegationError,
   type DelegationQuery,
+  delegationFingerprint,
   delegationRecord,
   hasDelegation,
   parseDelegateSpec,
@@ -48,7 +49,22 @@ describe('parseDelegateSpec — --delegate judge[=<stage>,…]', () => {
   test('none revokes', () => {
     assert.deepEqual(parseDelegateSpec('none'), { delegate: 'none' });
   });
-  for (const bad of ['', 'judges', 'judge=', 'judge=Accept', 'judge=accept,accept', 'human']) {
+  test('formula stage names beyond kebab-case are delegable — g3_review, QA', () => {
+    assert.deepEqual(parseDelegateSpec('judge=g3_review,QA'), {
+      delegate: 'judge',
+      stages: ['g3_review', 'QA'],
+    });
+  });
+  for (const bad of [
+    '',
+    'judges',
+    'judge=',
+    'judge=accept,,triage',
+    'judge=accept,accept',
+    'judge=end',
+    'judge=park',
+    'human',
+  ]) {
     test(`invalid input fails loud — ${JSON.stringify(bad)}`, () => {
       assert.throws(() => parseDelegateSpec(bad), DelegationError);
     });
@@ -75,7 +91,31 @@ describe('resolveDelegation — latest row wins, workers cannot delegate', () =>
     const got = resolveDelegation([rec], Q);
     assert.equal(got.status, 'active');
     assert.equal(hasDelegation([rec]), true);
-    assert.equal(got.status === 'active' ? got.tsMs : 0, Date.parse(TS));
+    assert.equal(
+      got.status === 'active' ? got.fingerprint : '',
+      delegationFingerprint(rec as unknown as Record<string, unknown>)
+    );
+    for (const stage of ['triage', 'spec-author', 'g3_review']) {
+      assert.equal(resolveDelegation([rec], { ...Q, stage }).status, 'active', stage);
+    }
+  });
+  test('a scoped record round-trips a formula stage name the old kebab rule rejected', () => {
+    const rec = signed({ spec: { delegate: 'judge', stages: ['g3_review'] } });
+    assert.equal(resolveDelegation([rec], { ...Q, stage: 'g3_review' }).status, 'active');
+  });
+  test('the fingerprint is the row identity — any field change, key order irrelevant', () => {
+    const rec = signed() as unknown as Record<string, unknown>;
+    const reordered = Object.fromEntries(Object.entries(rec).reverse());
+    assert.equal(delegationFingerprint(reordered), delegationFingerprint(rec));
+    assert.notEqual(
+      delegationFingerprint({ ...rec, ts: '2026-12-03T10:00:00.001Z' }),
+      delegationFingerprint(rec)
+    );
+  });
+  test('an unparseable ts is invalid and still carries the row fingerprint', () => {
+    const bad = { ...signed(), ts: 'yesterday' };
+    const got = resolveDelegation([bad], Q);
+    assert.equal(got.status === 'invalid' ? got.fingerprint : '', delegationFingerprint(bad));
   });
   test('a stage list covers only the listed stages', () => {
     const rec = signed({ spec: { delegate: 'judge', stages: ['triage'] } });
@@ -120,6 +160,8 @@ describe('resolveDelegation — latest row wins, workers cannot delegate', () =>
     ['foreign item', { item: 'bro-2' }],
     ['bad delegate', { delegate: 'human' }],
     ['empty stages', { stages: [] }],
+    ['terminal-action stage', { stages: ['end'] }],
+    ['blank stage', { stages: [''] }],
     ['bad ts', { ts: 'yesterday' }],
   ] as const) {
     test(`a malformed record is invalid — ${what}`, () => {
