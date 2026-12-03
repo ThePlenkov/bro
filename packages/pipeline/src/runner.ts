@@ -54,6 +54,8 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   intake: 'spec',
   e2e: 'verify',
   accept: 'emit',
+  // read-only post-merge proof — the same intent word as e2e's DoD rows
+  evidence: 'verify',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side

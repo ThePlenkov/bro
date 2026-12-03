@@ -7,14 +7,16 @@
 import { listWatches, type ExitGate, type GateWaitResult, type PrActState } from '@broject/act';
 import type { PrTarget, ReviewFacade, VetoReview } from '@broject/core';
 
-export function printStatus(state: PrActState, gate: ExitGate, stale = false): void {
-  // clickable by convention (AGENTS.md): user-facing PR refs are links —
-  // state.url is the PR's own html_url, so this is also GHE-safe
-  console.log(`pr=[#${state.pr}](${state.url}) ${state.headRef}`);
-  console.log(
-    `mergeable=${state.mergeable} merge_state=${state.mergeState} draft=${state.isDraft}`
-  );
-  console.log(
+/** The act gate's status lines — the exact text `bro review act status`
+ *  prints. Shared so a caller quoting the gate (the `bro ship` proof
+ *  bundle, BRO-21 §Evidence contract) quotes it verbatim, never a
+ *  re-rendered paraphrase. */
+export function gateLines(state: PrActState, gate: ExitGate): string[] {
+  return [
+    // clickable by convention (AGENTS.md): user-facing PR refs are links —
+    // state.url is the PR's own html_url, so this is also GHE-safe
+    `pr=[#${state.pr}](${state.url}) ${state.headRef}`,
+    `mergeable=${state.mergeable} merge_state=${state.mergeState} draft=${state.isDraft}`,
     `open_threads=${gate.open_threads} ci_pending=${gate.ci_pending} ` +
       `ci_failing=${gate.ci_failing} ` +
       `reviewers_pending=${gate.reviewers_pending} ` +
@@ -26,9 +28,15 @@ export function printStatus(state: PrActState, gate: ExitGate, stale = false): v
       // zero open threads; surface it only when it says something
       (state.reviewDecision === undefined || state.reviewDecision === 'APPROVED'
         ? ''
-        : ` review_decision=${state.reviewDecision}`)
-  );
-  console.log(`exit_gate=${gate.ok ? 'OK' : 'BLOCKED'}`);
+        : ` review_decision=${state.reviewDecision}`),
+    `exit_gate=${gate.ok ? 'OK' : 'BLOCKED'}`,
+  ];
+}
+
+export function printStatus(state: PrActState, gate: ExitGate, stale = false): void {
+  for (const line of gateLines(state, gate)) {
+    console.log(line);
+  }
   if (stale) {
     console.log('status=STALE');
   }

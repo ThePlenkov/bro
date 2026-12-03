@@ -113,6 +113,17 @@ export type {
 } from './stages/act-gate.ts';
 export { ACT_GATE_VERDICTS, actGateStage } from './stages/act-gate.ts';
 export type {
+  EvaluateOptions,
+  EvidenceCheck,
+  EvidenceDeps,
+  EvidenceCheckRow,
+  EvidenceCheckStatus,
+  EvidenceObservation,
+  EvidenceReport,
+  EvidenceVerdict,
+} from './stages/evidence.ts';
+export { EVIDENCE_VERDICTS, evaluateEvidence, evidenceStage } from './stages/evidence.ts';
+export type {
   CaptureDeps,
   CaptureMode,
   CaptureOutcome,

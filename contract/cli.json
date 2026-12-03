@@ -68,7 +68,7 @@
     },
     "pipeline": {
       "summary": "pipeline customer surface — accept verdicts, intake answers",
-      "members": ["pipeline"]
+      "members": ["ship", "pipeline"]
     }
   },
   "commands": {
@@ -240,6 +240,40 @@
           "0": "MERGED — cycle complete",
           "1": "blocked gate, closed-unmerged PR, timeout, or merge failure",
           "2": "usage"
+        }
+      },
+      "external": false
+    },
+    "ship": {
+      "name": "ship",
+      "group": "pipeline",
+      "summary": "Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle",
+      "spellings": ["ship", "pipeline ship"],
+      "aliases": [],
+      "hidden": false,
+      "configKey": "ship",
+      "plan": false,
+      "contract": {
+        "flags": {
+          "--dry-run": "print the resolved entry stage and stage plan — writes nothing",
+          "--json": "one verdict line on stdout: run, pr, verdict, stage, bundle, reasons"
+        },
+        "exits": {
+          "0": "proven — every required check green on the landed commit",
+          "1": "parked (merge did not land), red, or unverifiable",
+          "2": "usage — no/unsupported target, unknown flag (--admin is refused)"
+        },
+        "subs": {
+          "status": {
+            "flags": {
+              "--json": "machine-readable run list, or one run with its proof bundle"
+            },
+            "exits": {
+              "0": "runs listed, or the named run shown",
+              "1": "the named run is absent or unreadable",
+              "2": "usage"
+            }
+          }
         }
       },
       "external": false

@@ -2023,6 +2023,23 @@
       },
       "additionalProperties": false
     },
+    "ship": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "timeoutMin": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1440
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "skills": {
       "type": "object",
       "properties": {

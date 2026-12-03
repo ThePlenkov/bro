@@ -106,6 +106,8 @@ interface MergeCtx {
   reenterGate?: boolean;
   /** A finding class was observed on more than one reviewed head. */
   repeatedFindingClass: { value: boolean };
+  /** Programmatic watchers (runMergeCycle) — absent for the CLI entry. */
+  observer?: MergeObserver;
 }
 
 /** Status chatter: stderr under --json so stdout stays one verdict line. */
@@ -522,9 +524,35 @@ async function firstFetch(ctx: MergeCtx): Promise<Awaited<ReturnType<MergeCtx['f
   return fetchBounded(ctx, 2);
 }
 
+/** One act-gate snapshot the cycle acted on — the green gate it landed
+ *  through, or the record a re-entry found already MERGED. */
+export interface MergeGateSnapshot {
+  state: PrActState;
+  gate: GateWaitResult['gate'];
+}
+
+/** Programmatic watchers on one merge cycle (BRO-21 `bro ship`): the
+ *  composer reads what the cycle saw instead of re-deriving it. Every
+ *  hook is optional; a hook never steers the cycle. */
+export interface MergeObserver {
+  /** the gate snapshot the landing went through — fires again when a
+   *  settle re-enters the gate, so the last call is the final one */
+  onGate?(snap: MergeGateSnapshot): void;
+  /** the PR landed (this cycle or before it) — the landed state */
+  onLanded?(state: PrActState): void;
+}
+
 export async function runMergeCommand(argv: string[]): Promise<void> {
+  await runMergeCycle(argv);
+}
+
+/** `bro merge` as a callable cycle — the CLI entry and `bro ship`'s
+ *  merge stage share it, so ship composes the pinned-merge semantics
+ *  (R8) rather than reimplementing them. */
+export async function runMergeCycle(argv: string[], observer: MergeObserver = {}): Promise<void> {
   if (hasHelpFlag(argv)) usage();
   const ctx = setupCycle(argv);
+  ctx.observer = observer;
   try {
     await reconcileOutcomes(process.cwd());
   } catch {
@@ -546,6 +574,7 @@ async function landCycle(ctx: MergeCtx): Promise<void> {
   for (;;) {
     const res = await gatePhase(ctx);
     if (res === undefined) return;
+    ctx.observer?.onGate?.({ state: res.state, gate: res.gate });
     ctx.reenterGate = false;
     const landed = res.state.state === 'MERGED' ? res.state : await landPhase(ctx, res);
     if (landed !== undefined) {
@@ -563,6 +592,8 @@ async function alreadyLanded(
   first: Awaited<ReturnType<MergeCtx['fetcher']>>
 ): Promise<boolean> {
   if (first.state.state !== 'MERGED') return false;
+  ctx.observer?.onGate?.({ state: first.state, gate: first.gate });
+  ctx.observer?.onLanded?.(first.state);
   sweepMergedPrLabels(ctx.rev, ctx.t);
   note(ctx, `merge: ${termPr(ctx, ctx.t.repo, ctx.t.pr)} already MERGED`);
   emitVerdict(
@@ -590,6 +621,7 @@ async function discharge(ctx: MergeCtx, state: PrActState): Promise<void> {
  *  verdict on the LANDED state, bead close, outcome, cycle retro. */
 async function finishCycle(ctx: MergeCtx, res: GateWaitResult, landed: PrActState): Promise<void> {
   note(ctx, `merge: ${termPr(ctx, ctx.t.repo, ctx.t.pr)} MERGED`);
+  ctx.observer?.onLanded?.(landed);
   if (!ctx.mergedEventEmitted) {
     emitLifecycle(process.cwd(), {
       kind: 'merge',

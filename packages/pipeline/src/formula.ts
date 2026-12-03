@@ -55,7 +55,9 @@ export const PIPELINE_VERSION = 1;
  *  The agile-contract engines: `intake` validates the task spec before
  *  the worker commits (DoR); `e2e` verifies work against the item's
  *  declared AC (DoD, evidence rows); `accept` is the customer gate —
- *  only the recorded customer identity can pass it. */
+ *  only the recorded customer identity can pass it. `evidence` is the
+ *  post-merge proof engine (BRO-21 §Evidence contract): required checks
+ *  green on the landed commit, unknown never green. */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -64,6 +66,7 @@ export const STAGE_ENGINES = [
   'intake',
   'e2e',
   'accept',
+  'evidence',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 
