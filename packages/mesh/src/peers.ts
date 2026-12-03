@@ -66,9 +66,14 @@ function directoryExists(path: string): boolean {
   }
 }
 
+/** Does `path` name a beads-backed checkout? */
+export function isCheckout(path: string): boolean {
+  return directoryExists(path) && directoryExists(join(path, '.beads'));
+}
+
 function checkoutTransport(remote: string): MeshTransport {
   const path = unwrapFileUrl(remote);
-  return directoryExists(path) && directoryExists(join(path, '.beads')) ? 'local' : 'beads-remote';
+  return isCheckout(path) ? 'local' : 'beads-remote';
 }
 
 /** remote → transport. A filesystem path (or file:// URL) naming a
@@ -97,11 +102,12 @@ export function transportOf(remote: string, explicit?: string): MeshTransport | 
 }
 
 /** The local checkout path a `local` peer's remote names — file:// is
- *  unwrapped; anything that doesn't resolve to a directory is a config
- *  error the caller reports, not a silent skip. */
+ *  unwrapped. Anything that doesn't resolve to a beads-backed checkout
+ *  (a directory with `.beads`) is a config error the caller reports,
+ *  not a silent skip. */
 export function localCheckout(remote: string): string | null {
   const path = remote.startsWith('file://') ? remote.slice('file://'.length) : remote;
-  return directoryExists(path) && directoryExists(join(path, '.beads')) ? path : null;
+  return isCheckout(path) ? path : null;
 }
 
 interface RawPeerEntry {

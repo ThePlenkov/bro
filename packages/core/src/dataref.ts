@@ -271,23 +271,26 @@ interface MaterializeContext {
   tracked: ReadonlySet<string>;
 }
 
-function materializeEntry(ctx: MaterializeContext, path: string): boolean {
-  const { root, ref, realRoot, tracked } = ctx;
+function materializeDest(root: string, path: string, tracked: ReadonlySet<string>): string | null {
   // hostile remote: '..' segments in tree names could escape the root
   const dest = resolve(root, path);
   if (dest !== root && !dest.startsWith(root + sep)) {
     console.error(`warning: skipping out-of-root data ref path: ${path}`);
-    return false;
+    return null;
   }
   const normalizedPath = relative(root, dest).split(sep).join('/');
   if (normalizedPath.split('/').includes('.git')) {
     console.error(`warning: skipping git-metadata path in data ref: ${path}`);
-    return false;
+    return null;
   }
   if (tracked.has(normalizedPath)) {
     console.error(`warning: skipping tracked path in data ref: ${path}`);
-    return false;
+    return null;
   }
+  return dest;
+}
+
+function prepareParentDir(dest: string, realRoot: string, path: string): string | null {
   const parentDir = dirname(dest);
   // Validate the nearest existing ancestor BEFORE mkdir: a symlinked
   // parent must not receive new directories outside the checkout.
@@ -295,7 +298,7 @@ function materializeEntry(ctx: MaterializeContext, path: string): boolean {
   const realAnchor = realpathSync(nearestExistingPath(parentDir));
   if (!insideRoot(realAnchor, realRoot)) {
     console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
-    return false;
+    return null;
   }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest passed lexical and nearest-ancestor containment checks
   mkdirSync(parentDir, { recursive: true });
@@ -305,13 +308,12 @@ function materializeEntry(ctx: MaterializeContext, path: string): boolean {
   const realParent = realpathSync(parentDir);
   if (!insideRoot(realParent, realRoot)) {
     console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
-    return false;
+    return null;
   }
-  // Read before touching the destination: a git-show failure must never
-  // truncate the artifact already on disk. Write through a same-directory
-  // temporary file and rename it over the leaf — rename replaces a hostile
-  // symlink itself instead of following it, on every supported platform.
-  const data = gRaw(root, ['show', `${ref}:${path}`]);
+  return parentDir;
+}
+
+function writeReplacement(data: string, dest: string, parentDir: string): void {
   const tmp = join(parentDir, `.dataref-${process.pid}-${materializeTempCounter++}.tmp`);
   let fd: number | undefined;
   try {
@@ -335,6 +337,24 @@ function materializeEntry(ctx: MaterializeContext, path: string): boolean {
     rmSync(tmp, { force: true });
     throw error;
   }
+}
+
+function materializeEntry(ctx: MaterializeContext, path: string): boolean {
+  const { root, ref, realRoot, tracked } = ctx;
+  const dest = materializeDest(root, path, tracked);
+  if (dest === null) {
+    return false;
+  }
+  const parentDir = prepareParentDir(dest, realRoot, path);
+  if (parentDir === null) {
+    return false;
+  }
+  // Read before touching the destination: a git-show failure must never
+  // truncate the artifact already on disk. Write through a same-directory
+  // temporary file and rename it over the leaf — rename replaces a hostile
+  // symlink itself instead of following it, on every supported platform.
+  const data = gRaw(root, ['show', `${ref}:${path}`]);
+  writeReplacement(data, dest, parentDir);
   return true;
 }
 
