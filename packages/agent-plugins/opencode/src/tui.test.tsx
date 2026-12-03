@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import plugin from './tui.tsx';
+import plugin, { beadMetadata, formatBeadAge } from './tui.tsx';
 
 const dir = mkdtempSync(join(tmpdir(), 'bro-octui-'));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -23,7 +23,12 @@ interface Attention {
 /** A TUI context with just the surfaces the plugin touches. The RPC
  *  client is a stub — the contract is what matters, not the wire. */
 function harness(
-  options: { board?: unknown; boardFails?: boolean; boardFailsOnce?: boolean } = {}
+  options: {
+    board?: unknown;
+    boardFails?: boolean;
+    boardFailsOnce?: boolean;
+    location?: string | null;
+  } = {}
 ) {
   const toasts: Toast[] = [];
   const attention: Attention[] = [];
@@ -36,7 +41,7 @@ function harness(
   }[] = [];
   const slots: { claim: { append?: string }; rendered: unknown }[] = [];
   const panelOpens: string[] = [];
-  let boardCalls = 0;
+  const boardCalls: { input: unknown; options: unknown }[] = [];
   const listeners = new Map<string, (event: unknown) => void>();
   const board =
     options.board === undefined
@@ -53,8 +58,12 @@ function harness(
         }
       : options.board;
 
+  let currentLocation: { directory: string } | undefined =
+    options.location === null ? undefined : { directory: options.location ?? dir };
   const ctx = {
-    location: { directory: dir },
+    get location() {
+      return currentLocation;
+    },
     options: {},
     app: { version: '2.2.5', channel: 'latest' },
     theme: {
@@ -71,11 +80,11 @@ function harness(
     },
     client: {
       rpc: () => ({
-        board: async () => {
-          boardCalls += 1;
+        board: async (input: unknown, callOptions: unknown) => {
+          boardCalls.push({ input, options: callOptions });
           // the server half registers its RPC a moment after the TUI
           // starts — the first read can land before that
-          if (options.boardFails || (options.boardFailsOnce && boardCalls === 1)) {
+          if (options.boardFails || (options.boardFailsOnce && boardCalls.length === 1)) {
             throw new Error('server unreachable');
           }
           return board;
@@ -116,7 +125,11 @@ function harness(
     slots,
     panelOpens,
     listeners,
-    boardCalls: () => boardCalls,
+    boardCalls: () => boardCalls.length,
+    boardCallDetails: () => [...boardCalls],
+    setLocation: (directory?: string) => {
+      currentLocation = directory === undefined ? undefined : { directory };
+    },
   };
 }
 
@@ -131,6 +144,28 @@ describe('tui loader shape', () => {
   test('the TUI part declares its own id and setup', () => {
     assert.equal(plugin.id, 'bro.cli');
     assert.equal(typeof plugin.setup, 'function');
+  });
+});
+
+describe('bead metadata', () => {
+  test('age buckets are deterministic', () => {
+    const now = Date.parse('2026-02-01T00:00:00Z');
+    assert.equal(formatBeadAge(now - 2 * 60_000, now), 'just now');
+    assert.equal(formatBeadAge(now - 5 * 60 * 60_000, now), '5h');
+    assert.equal(formatBeadAge(now - 3 * 24 * 60 * 60_000, now), '3d');
+    assert.equal(formatBeadAge(Date.parse('2025-12-20T00:00:00Z'), now), '2025-12-20');
+    assert.equal(formatBeadAge(undefined, now), undefined);
+  });
+
+  test('priority and age compose only when present', () => {
+    const now = Date.parse('2026-02-01T00:00:00Z');
+    assert.equal(
+      beadMetadata({ priority: 1, createdAt: now - 3 * 24 * 60 * 60_000 }, now),
+      'P1 · 3d'
+    );
+    assert.equal(beadMetadata({ priority: 2 }, now), 'P2');
+    assert.equal(beadMetadata({ createdAt: now - 60_000 }, now), 'just now');
+    assert.equal(beadMetadata({}, now), '');
   });
 });
 
@@ -186,6 +221,7 @@ describe('tui setup', () => {
     const h = harness();
     const teardown = await setup(h);
     h.listeners.get('attention')?.({
+      location: { directory: dir },
       data: { title: 'bro', message: 'PR #42 needs a fix', severity: 'error' },
     });
     assert.equal(h.toasts.length, 1);
@@ -200,7 +236,61 @@ describe('tui setup', () => {
     const h = harness();
     const teardown = await setup(h);
     assert.ok(h.listeners.has('changed'));
-    h.listeners.get('changed')?.({ data: { inWork: 1, ready: 1, agents: 0 } });
+    h.listeners.get('changed')?.({
+      location: { directory: dir },
+      data: { inWork: 1, ready: 1, agents: 0 },
+    });
+    await teardown();
+  });
+
+  test('board RPC calls keep the input empty and route through the current location', async () => {
+    const h = harness();
+    const teardown = await setup(h);
+    assert.deepEqual(h.boardCallDetails()[0], {
+      input: {},
+      options: { location: { directory: dir } },
+    });
+    await teardown();
+  });
+
+  test('an absent host location performs no default-location fallback fetch', async () => {
+    const h = harness({ location: null });
+    const teardown = await setup(h);
+    assert.equal(h.boardCalls(), 0);
+    await teardown();
+  });
+
+  test('a cross-location attention event neither toasts nor notifies', async () => {
+    const h = harness();
+    const teardown = await setup(h);
+    h.listeners.get('attention')?.({
+      location: { directory: '/tmp/other-project' },
+      data: { title: 'bro', message: 'foreign', severity: 'error' },
+    });
+    assert.equal(h.toasts.length, 0);
+    assert.equal(h.attention.length, 0);
+    await teardown();
+  });
+
+  test('a cross-location changed event does not refresh; a matching one uses its directory', async () => {
+    const h = harness();
+    const teardown = await setup(h);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const initial = h.boardCalls();
+    h.listeners.get('changed')?.({
+      location: { directory: '/tmp/other-project' },
+      data: { inWork: 1, ready: 1, agents: 0 },
+    });
+    assert.equal(h.boardCalls(), initial);
+
+    const other = join(dir, 'other');
+    h.setLocation(other);
+    h.listeners.get('changed')?.({
+      location: { directory: other },
+      data: { inWork: 1, ready: 1, agents: 0 },
+    });
+    assert.equal(h.boardCalls(), initial + 1);
+    assert.deepEqual(h.boardCallDetails().at(-1)?.options, { location: { directory: other } });
     await teardown();
   });
 

@@ -22,8 +22,8 @@
  * a missing server degrades to "no board", never a crash.
  */
 import { Plugin } from '@opencode/plugin/tui';
-import { createSignal, For, Show } from 'solid-js';
-import { Bro, type BroBoard, boardHasContent } from './rpc.ts';
+import { createEffect, createRoot, createSignal, For, Show } from 'solid-js';
+import { Bro, type BroBead, type BroBoard, boardHasContent } from './rpc.ts';
 
 type Theme = Plugin.Context['theme'];
 
@@ -32,6 +32,8 @@ type Theme = Plugin.Context['theme'];
 interface BoardView extends BroBoard {
   /** Epoch ms of the read that produced this snapshot. */
   readAt: number;
+  /** The opencode location this snapshot was fetched for. */
+  locationDirectory: string;
 }
 
 /** Refresh cadence — the board is a local read on the server side. */
@@ -73,6 +75,33 @@ function ageStr({ milliseconds }: MillisecondsValue): string {
   return `${Math.round(m / 60)}h`;
 }
 
+/** Coarse creation-age label for backlog rows. Clock skew reads as fresh,
+ *  never as a negative age. */
+export function formatBeadAge(createdAt: number | undefined, now: number): string | undefined {
+  if (createdAt === undefined || !Number.isFinite(createdAt)) return undefined;
+  const ageMs = Math.max(0, now - createdAt);
+  if (ageMs < 5 * 60_000) return 'just now';
+  if (ageMs < 48 * 60 * 60_000) return `${Math.max(1, Math.round(ageMs / (60 * 60_000)))}h`;
+  if (ageMs < 30 * 24 * 60 * 60_000) {
+    return `${Math.max(1, Math.round(ageMs / (24 * 60 * 60_000)))}d`;
+  }
+  return new Date(createdAt).toISOString().slice(0, 10);
+}
+
+/** Compact metadata prefix shown before a bead title (`P1 · 3d`). */
+export function beadMetadata(
+  bead: Pick<BroBead, 'priority' | 'createdAt'>,
+  now = Date.now()
+): string {
+  const bits: string[] = [];
+  if (bead.priority !== undefined && Number.isInteger(bead.priority)) {
+    bits.push(`P${bead.priority}`);
+  }
+  const age = formatBeadAge(bead.createdAt, now);
+  if (age !== undefined) bits.push(age);
+  return bits.join(' · ');
+}
+
 function fmtDuration({ milliseconds }: MillisecondsValue): string {
   if (milliseconds === undefined || milliseconds <= 0) return '?';
   const s = Math.floor(milliseconds / 1000);
@@ -105,11 +134,7 @@ function splitArgs({ input }: ArgsInput): string[] {
 /* board rendering                                                       */
 /* -------------------------------------------------------------------- */
 
-function InWorkItem(props: {
-  b: { id: string; title: string };
-  board: () => BoardView | null;
-  theme: Theme;
-}) {
+function InWorkItem(props: { b: BroBead; board: () => BoardView | null; theme: Theme }) {
   const cur = props.board();
   if (cur === null) return null;
   const theme = props.theme;
@@ -120,6 +145,9 @@ function InWorkItem(props: {
       <text wrapMode="none" truncate>
         <span style={{ fg: theme.text.feedback.info.base }}>●</span> <b>{shortId({ id: b.id })}</b>{' '}
         <span style={{ fg: theme.text.muted }}>
+          <Show when={beadMetadata(b) !== ''}>
+            <span style={{ fg: theme.text.feedback.info.base }}>{beadMetadata(b)} — </span>
+          </Show>
           {b.title.length > 40 ? `${b.title.slice(0, 40)}…` : b.title}
         </span>
       </text>
@@ -148,16 +176,21 @@ function InWorkSection(props: BoardRenderProps) {
   );
 }
 
-function ReadyRow(props: { b: { id: string; title: string }; theme: Theme }) {
+function ReadyRow(props: { b: BroBead; theme: Theme }) {
   const theme = props.theme;
   const title = props.b.title.length > 40 ? `${props.b.title.slice(0, 40)}…` : props.b.title;
+  const meta = beadMetadata(props.b);
   return (
     <box flexDirection="row" gap={1} minWidth={0}>
       <text flexShrink={0} style={{ fg: theme.text.muted }}>
         ○
       </text>
       <text fg={theme.text.muted} wrapMode="none" truncate flexGrow={1} flexShrink={1} minWidth={0}>
-        <b>{shortId({ id: props.b.id })}</b> {title}
+        <b>{shortId({ id: props.b.id })}</b>{' '}
+        <Show when={meta !== ''}>
+          <span style={{ fg: theme.text.feedback.info.base }}>{meta} — </span>
+        </Show>
+        {title}
       </text>
     </box>
   );
@@ -168,7 +201,7 @@ function ReadySection(props: BoardRenderProps) {
   return (
     <Show when={(board()?.readyTotal ?? 0) > 0}>
       <text fg={props.theme.text.muted}>ready ({board()?.readyTotal})</text>
-      <For each={board()?.ready.slice(0, 4) ?? []}>
+      <For each={board()?.ready.slice(0, 5) ?? []}>
         {b => <ReadyRow b={b} theme={props.theme} />}
       </For>
     </Show>
@@ -328,51 +361,106 @@ export default Plugin.define({
     const client = () => context.client;
 
     const [board, setBoard] = createSignal<BoardView | null>(null);
-    let refreshing = false;
+
+    const currentDirectory = (): string | undefined => {
+      const directory = context.location?.directory;
+      return typeof directory === 'string' && directory !== '' ? directory : undefined;
+    };
+    const fetchBoard = (directory: string): Promise<unknown> =>
+      client().rpc(Bro).board({}, { location: { directory } });
+
+    // Fetches are keyed by directory: switching locations never blocks the
+    // new read behind the old one, and an old response is applied only while
+    // its directory is still current.
+    const inflight = new Set<string>();
     // The server half registers its RPC when the host finishes loading the
     // plugin — a TUI that starts first would read an unregistered contract
     // and leave the sidebar blank for a whole poll interval. The retry
     // ladder fills that window; after it, the poll interval owns it.
     let failures = 0;
-    const refresh = async (): Promise<void> => {
-      if (refreshing) return;
-      refreshing = true;
+    const refresh = async (targetDirectory = currentDirectory()): Promise<void> => {
+      if (targetDirectory === undefined) {
+        setBoard(null);
+        return;
+      }
+      if (targetDirectory !== currentDirectory()) return;
+      if (inflight.has(targetDirectory)) return;
+      inflight.add(targetDirectory);
       try {
-        const result: unknown = await client().rpc(Bro).board({});
+        const result: unknown = await fetchBoard(targetDirectory);
         if (typeof result !== 'object' || result === null) {
           return;
         }
+        if (currentDirectory() !== targetDirectory) return;
         failures = 0;
-        setBoard({ ...(result as BroBoard), readAt: Date.now() });
+        setBoard({
+          ...(result as BroBoard),
+          readAt: Date.now(),
+          locationDirectory: targetDirectory,
+        });
       } catch {
+        if (currentDirectory() !== targetDirectory) return;
         // the server part is not there (or the rig has no bro) — keep the
-        // last board rather than blanking the sidebar on a transient error
+        // last same-location board rather than blanking the sidebar on a
+        // transient error
         failures += 1;
         const delay = RETRY_DELAYS_MS[failures - 1];
         if (delay !== undefined) {
           const timer = setTimeout(() => {
-            void refresh();
+            void refresh(targetDirectory);
           }, delay);
           stops.push(() => clearTimeout(timer));
         }
       } finally {
-        refreshing = false;
+        inflight.delete(targetDirectory);
       }
     };
 
     const stops: (() => void)[] = [];
+
+    // Location changes are board-key changes: never show the previous
+    // project's rows while the new location's first read is in flight. The
+    // owner is explicit because plugin setup is async — a rootless Solid
+    // effect would survive deactivation and duplicate itself on reload.
+    let lastDirectory: string | undefined;
+    let disposeLocationWatch: (() => void) | undefined;
+    createRoot(dispose => {
+      disposeLocationWatch = dispose;
+      createEffect(() => {
+        const directory = currentDirectory();
+        if (directory === lastDirectory) return;
+        lastDirectory = directory;
+        failures = 0;
+        setBoard(null);
+        if (directory !== undefined) void refresh(directory);
+      });
+    });
+    if (disposeLocationWatch !== undefined) stops.push(disposeLocationWatch);
+
+    const eventDirectory = (event: unknown): string | undefined => {
+      if (typeof event !== 'object' || event === null) return undefined;
+      const location = (event as { location?: unknown }).location;
+      if (typeof location !== 'object' || location === null) return undefined;
+      const directory = (location as { directory?: unknown }).directory;
+      return typeof directory === 'string' ? directory : undefined;
+    };
+    const matchesCurrentLocation = (event: unknown): boolean => {
+      const directory = currentDirectory();
+      return directory !== undefined && eventDirectory(event) === directory;
+    };
 
     // The contract's events: `changed` refreshes the board, `attention`
     // is the "something wants a human" signal — a toast plus a sound.
     try {
       const sub = client().rpc(Bro);
       stops.push(
-        sub.events.on('changed', () => {
-          void refresh();
+        sub.events.on('changed', event => {
+          if (matchesCurrentLocation(event)) void refresh();
         })
       );
       stops.push(
         sub.events.on('attention', event => {
+          if (!matchesCurrentLocation(event)) return;
           const data = event.data as { title?: string; message?: string; severity?: string };
           const title = typeof data.title === 'string' && data.title !== '' ? data.title : 'bro';
           const message = typeof data.message === 'string' ? data.message : '';
@@ -419,7 +507,17 @@ export default Plugin.define({
             const args = splitArgs({ input: input ?? '' });
             const verb = args.length > 0 ? args : ['status'];
             try {
-              const result = await client().rpc(Bro).board({});
+              const directory = currentDirectory();
+              if (directory === undefined) {
+                toast.show({
+                  title: `bro ${verb.join(' ')}`,
+                  message: 'waiting for opencode to resolve this location',
+                  variant: 'info',
+                  duration: 8000,
+                });
+                return;
+              }
+              const result = await fetchBoard(directory);
               const board = result as BroBoard | undefined;
               const body =
                 verb.length === 1 && verb[0] === 'status'

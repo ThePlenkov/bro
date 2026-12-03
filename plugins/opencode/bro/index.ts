@@ -492,7 +492,9 @@ const bead = {
 	properties: {
 		id: { type: "string" },
 		title: { type: "string" },
-		assignee: { type: "string" }
+		assignee: { type: "string" },
+		priority: { type: "integer" },
+		createdAt: { type: "integer" }
 	},
 	required: ["id", "title"],
 	additionalProperties: false
@@ -713,6 +715,11 @@ const asInt = (value) => typeof value === "number" && Number.isInteger(value) ? 
 /** JSON array elements may be null or primitives — read fields only off
 *  real objects or the cast crashes the whole board parse. */
 const asObj = (value) => typeof value === "object" && value !== null ? value : null;
+function parseCreatedAt(value) {
+	if (typeof value !== "string") return void 0;
+	const parsed = Date.parse(value);
+	return Number.isFinite(parsed) ? Math.trunc(parsed) : void 0;
+}
 function parseBeads(value) {
 	if (!Array.isArray(value)) return [];
 	return value.flatMap((row) => {
@@ -724,6 +731,10 @@ function parseBeads(value) {
 			title: o.title
 		};
 		if (typeof o.assignee === "string") bead$1.assignee = o.assignee;
+		const priority = asInt(o.priority);
+		if (priority !== void 0) bead$1.priority = priority;
+		const createdAt = parseCreatedAt(o.created_at);
+		if (createdAt !== void 0) bead$1.createdAt = createdAt;
 		return [bead$1];
 	});
 }

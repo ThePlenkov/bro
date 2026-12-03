@@ -48,6 +48,7 @@ export interface BeadRow {
   priority?: number;
   issue_type?: string;
   assignee?: string;
+  created_at?: string;
   /** Clickable PR/issue reference when the bead is linked to one. */
   link?: string;
 }
@@ -260,6 +261,9 @@ export function readBeads(dir: string): StatusBeads {
     }
     if (typeof r.assignee === 'string') {
       row.assignee = r.assignee;
+    }
+    if (typeof r.created_at === 'string') {
+      row.created_at = r.created_at;
     }
     // Surface a clickable PR/issue reference when the bead carries one —
     // drive fixer beads use external_ref `drive:pr:<N>`; metadata may

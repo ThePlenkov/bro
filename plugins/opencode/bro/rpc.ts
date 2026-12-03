@@ -30,6 +30,9 @@ export interface BroBead {
   id: string;
   title: string;
   assignee?: string;
+  priority?: number;
+  /** Epoch ms when the bead was created, when the task backend reports one. */
+  createdAt?: number;
 }
 
 /** One fleet agent. */
@@ -89,6 +92,8 @@ const bead = {
     id: { type: 'string' },
     title: { type: 'string' },
     assignee: { type: 'string' },
+    priority: { type: 'integer' },
+    createdAt: { type: 'integer' },
   },
   required: ['id', 'title'],
   additionalProperties: false,
@@ -305,6 +310,12 @@ const asInt = (value: unknown): number | undefined =>
 const asObj = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 
+function parseCreatedAt(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
+}
+
 function parseBeads(value: unknown): BroBead[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap(row => {
@@ -313,6 +324,10 @@ function parseBeads(value: unknown): BroBead[] {
     if (typeof o.id !== 'string' || typeof o.title !== 'string') return [];
     const bead: BroBead = { id: o.id, title: o.title };
     if (typeof o.assignee === 'string') bead.assignee = o.assignee;
+    const priority = asInt(o.priority);
+    if (priority !== undefined) bead.priority = priority;
+    const createdAt = parseCreatedAt(o.created_at);
+    if (createdAt !== undefined) bead.createdAt = createdAt;
     return [bead];
   });
 }

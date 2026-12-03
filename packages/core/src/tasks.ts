@@ -250,6 +250,8 @@ export interface TaskRow {
   parent?: string;
   external_ref?: string | null;
   close_reason?: string;
+  /** creation timestamp — `bd list`/`ready` emit it on live rows */
+  created_at?: string;
   /** close timestamp — `bd list` emits it on closed rows */
   closed_at?: string;
   /** backend-level ephemeral/wisp flag — sweep's harvest set skips it */

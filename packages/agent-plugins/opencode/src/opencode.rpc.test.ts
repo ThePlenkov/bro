@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import plugin, { collectBroSkills, isBroSkillsRoot, skillRoots } from './opencode.ts';
-import { Bro } from './rpc.ts';
+import { Bro, parseBoard } from './rpc.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'bro-oc-rpc-'));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -77,6 +77,56 @@ describe('rpc contract', () => {
   test('the contract declares a not-found error for a missing session', () => {
     assert.ok(Bro.methods.prompt.errors !== undefined);
     assert.ok('no_session' in Bro.methods.prompt.errors);
+  });
+});
+
+describe('board parsing', () => {
+  test('beads carry integer priority and converted creation time', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        dirty: 0,
+        beads: {
+          inProgress: [],
+          ready: [
+            {
+              id: 'bro-a',
+              title: 'ready one',
+              priority: 1,
+              created_at: '2026-01-02T03:04:05.678Z',
+            },
+            { id: 'bro-b', title: 'bad metadata', priority: 1.5, created_at: 'not a date' },
+          ],
+          readyTotal: 2,
+        },
+      })
+    );
+    assert.equal(board.ready[0]?.priority, 1);
+    assert.equal(board.ready[0]?.createdAt, Date.parse('2026-01-02T03:04:05.678Z'));
+    assert.equal(board.ready[1]?.priority, undefined);
+    assert.equal(board.ready[1]?.createdAt, undefined);
+  });
+
+  test('malformed bead rows are dropped without discarding valid rows', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        beads: {
+          inProgress: [],
+          ready: [null, { id: 'bro-a' }, { id: 'bro-b', title: 'valid' }, 'noise'],
+          readyTotal: 4,
+        },
+      })
+    );
+    assert.deepEqual(board.ready, [{ id: 'bro-b', title: 'valid' }]);
+  });
+
+  test('missing bead metadata stays absent', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        beads: { inProgress: [{ id: 'bro-c', title: 'plain' }], ready: [], readyTotal: 0 },
+      })
+    );
+    assert.equal(board.inWork[0]?.priority, undefined);
+    assert.equal(board.inWork[0]?.createdAt, undefined);
   });
 });
 
