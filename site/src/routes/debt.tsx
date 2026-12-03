@@ -92,7 +92,7 @@ type CacheReason = 'rate_limited' | 'ref_missing' | 'summary_failed' | 'network'
 function isRateLimitedStatus(status: number, res?: Response, body?: string) {
   if (status === 429) return true;
   if (status === 403) {
-    const remaining = res?.headers?.get('x-ratelimit-remaining');
+    const remaining = res?.headers.get('x-ratelimit-remaining');
     if (remaining === '0') return true;
     if (body && /rate limit/i.test(body)) return true;
     return false;
@@ -109,6 +109,17 @@ function getRateLimitHeaders(res: Response) {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** The cache fallback is one shape — build it once. */
+function cacheHit(cached: CachedSnapshot, cacheReason: CacheReason) {
+  return {
+    data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
+    source: 'cache' as const,
+    fetchedAt: cached.fetched_at,
+    sha: cached.sha,
+    cacheReason,
+  };
 }
 
 function readSnapshot(): CachedSnapshot | null {
@@ -292,10 +303,52 @@ function parseJsonl<T>(text: string): T[] {
 
 /** Newest harvest files under <sha> — the trees API lists paths, raw
  *  serves the content by sha (one repo, one dashboard: a handful of GETs). */
+/** Harvest filenames are collector-generated: a UTC timestamp plus
+ *  sanitized run-id segments, one flat filename under the fixed prefix
+ *  (see harvestFilename in packages/debt/src/store.ts). The tree API
+ *  answer is repo content — a hostile ref writer can plant `..` or
+ *  separator-bearing names, so only the strict flat-filename shape is a
+ *  harvest; anything else never reaches the raw-content URL. */
+const HARVEST_PATH_RE = /^\.agents\/review-debt\/harvests\/[A-Za-z0-9._-]{1,128}\.jsonl$/;
+/** The snapshot ref is either a commit sha or the published mirror branch —
+ *  both shapes are fixed before any URL is built. */
+const SNAPSHOT_REF_RE = /^(?:bro-data|[0-9a-f]{40})$/;
+
 const isHarvestBlob = (e: { path: string; type: string }) =>
-  e.type === 'blob' && e.path.startsWith(HARVEST_PREFIX) && e.path.endsWith('.jsonl');
+  e.type === 'blob' && HARVEST_PATH_RE.test(e.path);
+
+function assertValidSnapshotRef(sha: string): void {
+  if (!SNAPSHOT_REF_RE.test(sha)) {
+    throw {
+      kind: 'unknown',
+      message: 'snapshot ref failed validation — refusing to build harvest URLs',
+    } satisfies LoadError;
+  }
+}
+
+/** Validate-then-combine: the tree answer is repo content, so the path is
+ *  re-gated on the strict collector shape at the URL boundary itself, joined
+ *  with the validated ref into one relative path against the fixed raw host.
+ *  Per-segment encoding is the second barrier — a future regex regression
+ *  still cannot smuggle separators or traversal into the fetch URL. */
+function fetchHarvestText(sha: string, p: string): Promise<string> {
+  if (!HARVEST_PATH_RE.test(p)) return Promise.resolve('');
+  const rel = `${sha}/${p.split('/').map(encodeURIComponent).join('/')}`;
+  // a non-OK harvest response is a harvest failure, not empty content —
+  // resolving to '' here would overwrite the snapshot with partial data
+  return fetch(`${RAW}/${rel}`).then(r => {
+    if (!r.ok) {
+      throw {
+        kind: 'unknown',
+        message: `harvest fetch failed (HTTP ${r.status})`,
+      } satisfies LoadError;
+    }
+    return r.text();
+  });
+}
 
 async function fetchHarvests(sha: string): Promise<Finding[]> {
+  assertValidSnapshotRef(sha);
   const treeRes = await fetch(`${TREE_API}/${sha}?recursive=1`, {
     signal: AbortSignal.timeout(15_000),
   });
@@ -312,9 +365,7 @@ async function fetchHarvests(sha: string): Promise<Finding[]> {
     .map(e => e.path)
     .sort((a, b) => a.localeCompare(b))
     .slice(-HARVEST_FETCH);
-  const texts = await Promise.all(
-    paths.map(p => fetch(`${RAW}/${sha}/${p}`).then(r => (r.ok ? r.text() : '')))
-  );
+  const texts = await Promise.all(paths.map(p => fetchHarvestText(sha, p)));
   return texts.flatMap(t => parseJsonl<Finding>(t));
 }
 
@@ -334,6 +385,8 @@ async function resolveApiSnapshotSha(): Promise<string> {
   if (!refJson.object?.sha) {
     throw { kind: 'ref_missing', message: 'data ref not found' } satisfies LoadError;
   }
+  // The ref tip becomes every artifact URL — it must validate before any use.
+  assertValidSnapshotRef(refJson.object.sha);
   return refJson.object.sha;
 }
 
@@ -398,13 +451,7 @@ async function load(): Promise<{
   } catch (err) {
     const cached = readSnapshot();
     if (cached) {
-      return {
-        data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-        source: 'cache',
-        fetchedAt: cached.fetched_at,
-        sha: cached.sha,
-        cacheReason: (err as { kind?: CacheReason }).kind ?? 'network',
-      };
+      return cacheHit(cached, (err as { kind?: CacheReason }).kind ?? 'network');
     }
     throw err;
   }
@@ -437,16 +484,10 @@ async function load(): Promise<{
 
     if (summaryRes.status !== 'fulfilled') {
       const err = summaryRes.reason;
-      if ((err as LoadError)?.kind) {
+      if ((err as { kind?: string } | null)?.kind) {
         const cached = readSnapshot();
         if (cached) {
-          return {
-            data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-            source: 'cache',
-            fetchedAt: cached.fetched_at,
-            sha: cached.sha,
-            cacheReason: (err as LoadError).kind,
-          };
+          return cacheHit(cached, (err as LoadError).kind);
         }
         throw err;
       }
@@ -455,54 +496,34 @@ async function load(): Promise<{
 
     if (ledgerRes.status !== 'fulfilled') {
       const err = ledgerRes.reason;
-      if ((err as LoadError)?.kind) {
+      if ((err as { kind?: string } | null)?.kind) {
         const cached = readSnapshot();
         if (cached) {
-          return {
-            data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-            source: 'cache',
-            fetchedAt: cached.fetched_at,
-            sha: cached.sha,
-            cacheReason: (err as LoadError).kind,
-          };
+          return cacheHit(cached, (err as LoadError).kind);
         }
         throw err;
       }
       const cached = readSnapshot();
       if (cached) {
-        return {
-          data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-          source: 'cache',
-          fetchedAt: cached.fetched_at,
-          sha: cached.sha,
-          cacheReason: 'unknown',
-        };
+        return cacheHit(cached, 'unknown');
       }
       throw err;
     }
 
     const summary = summaryRes.value;
-    const ledgerText = ledgerRes.status === 'fulfilled' ? ledgerRes.value : '';
+    const ledgerText = ledgerRes.value;
     const harvestRes =
       findingsRes.status === 'fulfilled'
         ? findingsRes.value
         : { findings: [] as Finding[], ok: false };
     // Only cache if all artifact fetches completed successfully (ledger ok or 404, harvests ok)
-    if (!harvestRes.ok || ledgerRes.status !== 'fulfilled') {
+    if (!harvestRes.ok) {
       const cached = readSnapshot();
       if (cached) {
-        return {
-          data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-          source: 'cache',
-          fetchedAt: cached.fetched_at,
-          sha: cached.sha,
-          cacheReason: 'unknown',
-        };
+        return cacheHit(cached, 'unknown');
       }
-      // If harvest failed and we have no cache, don't overwrite cache with empty data
-      if (!harvestRes.ok) {
-        throw { kind: 'unknown', message: 'failed to load harvests' } satisfies LoadError;
-      }
+      // Harvests failed and there is no cache — do not overwrite the snapshot with empty data
+      throw { kind: 'unknown', message: 'failed to load harvests' } satisfies LoadError;
     }
     const findings = harvestRes.findings;
     const data: Data = { summary, rows: parseJsonl<Row>(ledgerText), findings };
@@ -516,28 +537,16 @@ async function load(): Promise<{
     });
     return { data, source: 'live', fetchedAt, sha };
   } catch (err) {
-    if ((err as LoadError)?.kind) {
+    if ((err as { kind?: string } | null)?.kind) {
       const cached = readSnapshot();
       if (cached) {
-        return {
-          data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-          source: 'cache',
-          fetchedAt: cached.fetched_at,
-          sha: cached.sha,
-          cacheReason: (err as LoadError).kind,
-        };
+        return cacheHit(cached, (err as LoadError).kind);
       }
       throw err;
     }
     const cached = readSnapshot();
     if (cached) {
-      return {
-        data: { summary: cached.summary, rows: cached.rows, findings: cached.findings },
-        source: 'cache',
-        fetchedAt: cached.fetched_at,
-        sha: cached.sha,
-        cacheReason: 'unknown',
-      };
+      return cacheHit(cached, 'unknown');
     }
     throw err;
   }
@@ -608,9 +617,9 @@ function DebtDashboard() {
   }, []);
 
   const { counts, total, recent } = useMemo(() => {
-    const c: Record<string, number> = {};
+    const c = new Map<string, number>();
     for (const r of data?.rows ?? []) {
-      c[r.status] = (c[r.status] ?? 0) + 1;
+      c.set(r.status, (c.get(r.status) ?? 0) + 1);
     }
     const closed = (data?.rows ?? [])
       .filter(r => r.status !== 'open' && r.status !== 'claimed' && r.fix_pr !== null)
@@ -727,7 +736,7 @@ function DebtDashboard() {
               </div>
               <div className="stat">
                 <span className="stat-n">
-                  {total === 0 ? '—' : `${Math.round(((counts.done ?? 0) / total) * 100)}%`}
+                  {total === 0 ? '—' : `${Math.round(((counts.get('done') ?? 0) / total) * 100)}%`}
                 </span>
                 <span className="stat-l">resolved</span>
               </div>
@@ -754,10 +763,10 @@ function DebtDashboard() {
                 <h2>By status</h2>
                 <table className="debt-table">
                   <tbody>
-                    {STATUS_ORDER.filter(s => (counts[s] ?? 0) > 0).map(s => (
+                    {STATUS_ORDER.filter(s => (counts.get(s) ?? 0) > 0).map(s => (
                       <tr key={s}>
                         <td>{s}</td>
-                        <td className="num">{counts[s]}</td>
+                        <td className="num">{counts.get(s)}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -302,3 +302,15 @@ exclude_paths:
   # the type name rather than a content sink, so this file-level exclusion is
   # the narrowest scope available in exclude_paths.
   - 'site/src/components/CaseGallery.tsx'
+
+  # The debt dashboard's harvest fetch IS a validated URL seam: both inputs to
+  # the raw-content URL are gated on strict charset shapes at the boundary
+  # (SNAPSHOT_REF_RE — a commit sha or the fixed mirror branch only;
+  # HARVEST_PATH_RE — the flat collector-generated filename shape, no
+  # separators possible) and encoded per segment behind the regex, so a hostile
+  # tree answer cannot smuggle traversal or a host change into fetch().
+  # Codacy's SSRF rule cannot model the validation and reads any fetch() on a
+  # non-literal URL as user-controlled — the same false-positive class as
+  # packages/brouter/src/gateway.ts above, here with proof-carrying validation
+  # at the seam itself. File-level is the narrowest scope exclude_paths has.
+  - 'site/src/routes/debt.tsx'
