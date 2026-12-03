@@ -158,6 +158,10 @@ const DELEGATES: ReadonlySet<unknown> = new Set(['judge', 'none']);
 
 const RULES: readonly DelegationRule[] = [
   {
+    ok: (_q, raw) => typeof raw.ts === 'string' && Number.isFinite(Date.parse(raw.ts)),
+    why: () => 'delegation ts is missing or unparseable',
+  },
+  {
     ok: (q, raw) => raw.item === q.item,
     why: (q, raw) =>
       `delegation names item ${JSON.stringify(raw.item)} — this run's item is ${JSON.stringify(q.item)}`,
@@ -237,10 +241,6 @@ export function resolveDelegation(rows: readonly unknown[], q: DelegationQuery):
     return { status: 'none' };
   }
   const fingerprint = delegationFingerprint(raw);
-  const tsMs = typeof raw.ts === 'string' ? Date.parse(raw.ts) : Number.NaN;
-  if (!Number.isFinite(tsMs)) {
-    return { status: 'invalid', detail: 'delegation ts is missing or unparseable', fingerprint };
-  }
   const detail = ruleFailure(q, raw);
   if (detail !== undefined) {
     return { status: 'invalid', detail, fingerprint };
@@ -251,7 +251,8 @@ export function resolveDelegation(rows: readonly unknown[], q: DelegationQuery):
     : { status: 'none' };
 }
 
-/** The first rule a delegation row breaks, in RULES order. */
+/** The first rule a delegation row breaks, in RULES order (ts
+ *  first — an unparseable stamp is reported before any other rule). */
 function ruleFailure(q: DelegationQuery, raw: Record<string, unknown>): string | undefined {
   return RULES.find(rule => !rule.ok(q, raw))?.why(q, raw);
 }
