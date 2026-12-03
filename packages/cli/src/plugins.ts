@@ -1089,7 +1089,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'spec',
     group: 'spec',
     summary:
-      'Spec-driven development policy: status|show|list|check|drift|lint|new|migrate|tree|init',
+      'Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init',
     run: runSpecCommand,
     skill: 'sdd',
     configKey: 'sdd',

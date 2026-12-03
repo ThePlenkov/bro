@@ -23,6 +23,8 @@
  *                          landed code moved past the spec; default
  *                          scans closed beads, --all scans all, --json
  *                          for agents, exit 1 on STALE
+ *   bro spec key           reserve the next free KEY-N (BRO-21 S3 —
+ *                          the allocator the ship spec stage uses)
  *   bro spec new <id>      scaffold a spec (--parent <id> nests inside
  *                          a dir spec, else frontmatter-links — native)
  *   bro spec tree          the spec hierarchy: roots, children, and
@@ -88,6 +90,7 @@ import {
   validBeadId,
 } from '@broject/spec';
 import { driftEnv, driftRow, specLinkPath, SPEC_LINK } from '../spec-drift.ts';
+import { allocateSpecKey, SpecKeyError } from '../spec-engines.ts';
 import { runSpecMigrate } from '../spec-migrate.ts';
 import { flag, flagZone, positionals } from './args.ts';
 
@@ -526,6 +529,10 @@ function usage(exitCode: ExitCode = 2): never {
                 any STALE.
   lint           validate native metadata, references, ownership and diffs;
                 --base/--head select revisions, --json emits findings.
+  key           reserve and print the next free KEY-N (markdown tree +
+                git history scanned, the number reserved atomically);
+                --namespace <NS> picks the prefix (default BRO),
+                --json emits {"key": …}.
   new <id>      scaffold a spec from the bead title (refuses to
                 overwrite). --parent <id> nests inside a dir spec, or
                 links a flat parent via frontmatter (native connector).
@@ -567,6 +574,17 @@ function printLintResult(result: ReturnType<typeof lintNativeSpecs>, json: boole
   } else {
     console.log(`spec lint: ${result.specs.length} specs valid`);
   }
+}
+
+function cmdKey(dir: string, namespace: string | undefined, json: boolean): void {
+  let key: string;
+  try {
+    key = allocateSpecKey(dir, namespace);
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : err}`);
+    process.exit(err instanceof SpecKeyError ? 2 : 1);
+  }
+  console.log(json ? JSON.stringify({ key }) : key);
 }
 
 function cmdNew(dir: string, id: string | undefined, parent: string | undefined): void {
@@ -967,6 +985,7 @@ function cmdInit(dir: string, tool: string | undefined): void {
 
 const VALUE_FLAGS = new Set([
   '--parent',
+  '--namespace',
   '--tool',
   '--mapping',
   '--lifecycle',
@@ -985,6 +1004,7 @@ const DRIFT_VALUE_FLAGS = new Set([...VALUE_FLAGS, '--ref', '--base', '--head'])
  *  positionals as the bead id. `=`-spellings pass for value flags. */
 const KNOWN_FLAGS: Record<string, Set<string>> = {
   new: new Set(['--parent']),
+  key: new Set(['--namespace', '--json']),
   check: new Set(['--all']),
   drift: new Set([...DRIFT_VALUE_FLAGS, '--all', '--json']),
   tree: new Set(),
@@ -1062,6 +1082,7 @@ type SpecDispatchContext = {
 type SpecCommandHandler = (context: SpecDispatchContext) => void;
 
 const SPEC_COMMAND_NAMES = [
+  'key',
   'new',
   'status',
   'show',
@@ -1080,6 +1101,13 @@ function isSpecCommandName(value: string): value is SpecCommandName {
 }
 
 const SPEC_COMMANDS = new Map<SpecCommandName, SpecCommandHandler>([
+  [
+    'key',
+    ({ dir, rest, positional }) => {
+      if (positional.length > 0) usage();
+      cmdKey(dir, flag(rest, '--namespace'), rest.includes('--json'));
+    },
+  ],
   ['new', ({ dir, rest, positional }) => cmdNew(dir, positional[0], flag(rest, '--parent'))],
   [
     'status',

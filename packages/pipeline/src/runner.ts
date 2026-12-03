@@ -56,6 +56,10 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   accept: 'emit',
   // read-only post-merge proof — the same intent word as e2e's DoD rows
   evidence: 'verify',
+  // the DoR read asks the customer — a question round, like intake
+  interview: 'ask',
+  // writes the spec file and opens the slice-0 PR
+  'spec-author': 'draft',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side

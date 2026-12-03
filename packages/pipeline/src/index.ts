@@ -81,7 +81,12 @@ export {
   pipelineStarterLockPath,
   readJournalFile,
 } from './journal.ts';
-export type { StageLearning, StageProbe, StageProbeHit, StageProbeResult } from './learning.ts';
+export type {
+  StageLearning,
+  StageProbe,
+  StageProbeHit,
+  StageProbeResult,
+} from './learning.ts';
 export type {
   DelegateOpts,
   JudgeDecision,
@@ -141,7 +146,11 @@ export type {
   AcceptPayload,
   EvidenceBundle,
 } from './stages/accept.ts';
-export { acceptStage, evidenceBundle, REJECTED_VERDICT } from './stages/accept.ts';
+export {
+  acceptStage,
+  evidenceBundle,
+  REJECTED_VERDICT,
+} from './stages/accept.ts';
 export type {
   ActGateDeps,
   ActGateObservation,
@@ -151,6 +160,17 @@ export type {
   ActGateVerdict,
 } from './stages/act-gate.ts';
 export { ACT_GATE_VERDICTS, actGateStage } from './stages/act-gate.ts';
+export type {
+  AskedAnswer,
+  AskedDeps,
+  QuestionDelegate,
+  QuestionRound,
+} from './stages/asked.ts';
+export {
+  priorAnswers,
+  priorQuestions,
+  settleQuestions,
+} from './stages/asked.ts';
 export type {
   CaptureDeps,
   CaptureMode,
@@ -194,7 +214,11 @@ export type {
   EvidenceReport,
   EvidenceVerdict,
 } from './stages/evidence.ts';
-export { EVIDENCE_VERDICTS, evaluateEvidence, evidenceStage } from './stages/evidence.ts';
+export {
+  EVIDENCE_VERDICTS,
+  evaluateEvidence,
+  evidenceStage,
+} from './stages/evidence.ts';
 export type {
   IntakeDeps,
   IntakeOutcome,
@@ -209,6 +233,25 @@ export {
   intakeStage,
   QUESTIONS_HEADING,
 } from './stages/intake.ts';
+export type {
+  DorElement,
+  DorRead,
+  DorSource,
+  DorValue,
+  InterviewAssessment,
+  InterviewDeps,
+  InterviewInput,
+  InterviewPayload,
+  InterviewVerdict,
+} from './stages/interview.ts';
+export {
+  DOR_ELEMENTS,
+  DOR_SOURCES,
+  dorQuestionId,
+  INTERVIEW_VERDICTS,
+  InterviewError,
+  interviewStage,
+} from './stages/interview.ts';
 export type {
   FindingKind,
   ReviewBacklog,
@@ -243,6 +286,28 @@ export {
   ROUTE_TIMINGS,
   routeStage,
 } from './stages/route.ts';
+export type {
+  OpenPoint,
+  OpenPointDisposition,
+  SpecAuthorDeps,
+  SpecAuthorPayload,
+  SpecAuthorVerdict,
+  SpecDraft,
+  SpecDraftInput,
+  SpecLintFinding,
+  SpecPullRequest,
+} from './stages/spec-author.ts';
+export {
+  OPEN_POINT_DISPOSITIONS,
+  openPointQuestionId,
+  renderSpec,
+  SPEC_AUTHOR_VERDICTS,
+  SpecAuthorError,
+  specAuthorStage,
+  specBranch,
+  specPath,
+  specSlug,
+} from './stages/spec-author.ts';
 export type {
   EvidenceRow,
   ProofKind,

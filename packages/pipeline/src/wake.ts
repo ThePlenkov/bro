@@ -360,6 +360,18 @@ const CUSTOMER_ALERTS = new Set([
  *  the gate and alerts instead of stalling silently. */
 const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delegation-invalid']);
 
+/** Engines whose input is the customer channel — a corrected record
+ *  repairs their alerts, and their `questions` parks wait on pending
+ *  answers (BRO-21 S3 adds the ship molecule's question rounds). */
+const CUSTOMER_GATE_ENGINES = new Set<string>(['accept', 'intake', 'interview', 'spec-author']);
+
+/** Engines that park on a question round — woken by pending answers. */
+const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author']);
+
+/** The stage's engine is one of `engines` — an unresolved stage is in none. */
+const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>
+  engine !== undefined && engines.has(engine);
+
 /** New customer input since an alert — any record newer than the
  *  alert row, or (for a handback) a delegation row the handback did
  *  not consume. */
@@ -546,6 +558,20 @@ async function decidePending(
   return fire({ ...at, rb: bucket });
 }
 
+/** The formula's occupancy, computed once per formula per wake pass. */
+function sharedOccupancy(
+  shared: Shared,
+  resolved: ResolvedRun,
+  views: PipelineRunView[]
+): ReturnType<typeof occupancyOf> {
+  const key = resolved.opts.formulaSha ?? '';
+  const memo = shared.occupancy.get(key);
+  if (memo !== undefined) return memo;
+  const occ = occupancyOf(resolved.formula, views);
+  shared.occupancy.set(key, occ);
+  return occ;
+}
+
 /** The alert decision — customer-repairable parks wake on channel
  *  freshness; stage-saturated on journaled occupancy; everything
  *  else is operator domain and never auto-wakes. */
@@ -559,7 +585,7 @@ async function decideAlert(
 ): Promise<Decision> {
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
-  if (CUSTOMER_ALERTS.has(anchor.alert) && (engine === 'accept' || engine === 'intake')) {
+  if (CUSTOMER_ALERTS.has(anchor.alert) && engineIn(CUSTOMER_GATE_ENGINES, engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
     return customerInputSince(view.tail, anchor.alert, rows)
       ? fire(inputs)
@@ -571,11 +597,7 @@ async function decideAlert(
     if (stage === undefined) {
       return skip(`resume stage "${resumeStage}" not in formula`);
     }
-    let occ = shared.occupancy.get(resolved.opts.formulaSha ?? '');
-    if (occ === undefined) {
-      occ = occupancyOf(resolved.formula, views);
-      shared.occupancy.set(resolved.opts.formulaSha ?? '', occ);
-    }
+    const occ = sharedOccupancy(shared, resolved, views);
     const { inFlight, stageCap } = capsFor(resolved.formula, resolved.opts, stage);
     const movers = occ.movers;
     const holders = occ.holders.get(resumeStage) ?? 0;
@@ -611,7 +633,7 @@ async function decideParked(
 ): Promise<Decision> {
   const stage = stageOf(resolved.formula, anchor.stage);
   const tag = `parked:${anchor.verdict}@${anchor.stage}`;
-  if (stage?.engine === 'intake') {
+  if (engineIn(ANSWER_PARK_ENGINES, stage?.engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
     return hasPendingAnswers(rows) ? fire(inputs) : wait('no pending answers', inputs);
   }
@@ -797,7 +819,7 @@ function channelNeeded(anchor: ResumeAnchor, formula: PipelineFormula): boolean 
     return CUSTOMER_ALERTS.has(anchor.alert);
   }
   if (anchor.kind === 'parked') {
-    return stageOf(formula, anchor.stage)?.engine === 'intake';
+    return engineIn(ANSWER_PARK_ENGINES, stageOf(formula, anchor.stage)?.engine);
   }
   return false;
 }
