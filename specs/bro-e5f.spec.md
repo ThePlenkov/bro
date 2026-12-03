@@ -83,6 +83,14 @@ location's plugins finish loading. A failed refresh may keep the last
 snapshot for the same directory, but must never show project A's board while
 project B is selected or while no trustworthy location is known.
 
+### Location-scoped events
+
+opencode's event stream is global across server locations, and RPC event
+envelopes carry a required public `location`. The TUI handles `changed` and
+`attention` only when `event.location.directory` matches the current board
+location. Events remain triggers, never board data: a matching `changed`
+refresh still reads through the location-routed `board` call.
+
 ### Ages and priorities in `bro status --json`
 
 The CLI's bead rows gain an optional `createdAt` epoch-ms field in
@@ -138,7 +146,8 @@ Non-goals:
 
 - [ ] TUI source: pass `{ location: { directory } }` as RPC-call options on
       every board fetch; skip fetching and clear the snapshot while the
-      location is absent (+ tests for routed, absent, and switching locations).
+      location is absent; filter RPC events to the current location (+ tests
+      for routed, absent, switching, and cross-location events).
 - [ ] CLI: `bro status --json` carries optional epoch-ms `createdAt` on bead
       entries (+ tests for ISO conversion and absent/invalid timestamps).
 - [ ] Contract: add optional `createdAt` to the fleet-status `BeadRow` schema
@@ -155,7 +164,8 @@ Non-goals:
 
 - Unit/integration: RPC input schema remains empty; the TUI client receives
   the location in call options; no directory appears in the method payload;
-  an absent host location performs no default-location fallback fetch.
+  an absent host location performs no default-location fallback fetch;
+  cross-location events neither refresh nor notify the current view.
 - Manual verify against the shared service:
   `POST /api/rpc/bro/board?location[directory]=<rig>` with body
   `{"input":{}}` returns the rig's board; omitting the query preserves the
