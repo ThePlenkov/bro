@@ -66,3 +66,4 @@ const lint: AgentScene = {
 };
 
 export const sdd: AgentScene[] = [init, check, lint];
+export { check, init, lint };

@@ -166,23 +166,28 @@ test('every case has a unique id and a sidebar label', () => {
   for (const s of scenes) assert.ok(s.label.trim() && s.blurb.trim(), s.id);
 });
 
-test('every group is labelled, non-empty, with unique labels inside', () => {
+test('every group is labelled and described, with unique labels inside', () => {
   assert.equal(new Set(groups.map(g => g.id)).size, groups.length);
   for (const g of groups) {
-    assert.ok(g.label.trim() && g.scenes.length > 0, g.id);
+    assert.ok(g.label.trim() && g.blurb.trim() && g.scenes.length > 0, g.id);
     assert.equal(new Set(g.scenes.map(s => s.label)).size, g.scenes.length, g.id);
   }
 });
 
-test('the gallery groups behavior, routing, hooks and slash commands', () => {
+test('the gallery prioritizes capabilities, not mechanisms', () => {
   const ids = groups.map(g => g.id);
-  for (const id of ['behavior', 'routing', 'hooks', 'slash']) assert.ok(ids.includes(id), id);
-  assert.equal(groups[0]?.id, 'behavior');
+  assert.deepEqual(ids, ['feedback', 'reflection', 'routing', 'planning', 'orchestration']);
+  assert.deepEqual(
+    groups[0]?.scenes.map(scene => scene.id),
+    ['gate', 'threads', 'merge', 'debt', 'debt-next', 'prompt-submit', 'stop-gate']
+  );
+  assert.ok(groups[0]?.scenes.some(scene => scene.id === 'prompt-submit'));
+  assert.ok(groups[0]?.scenes.some(scene => scene.id === 'stop-gate'));
 });
 
-test('the slash group ships /wtf, typed by you', () => {
-  const slash = groups.find(g => g.id === 'slash');
-  const wtf = slash?.scenes.find(s => s.label === '/wtf');
+test('the reflection group ships /wtf, typed by you', () => {
+  const reflection = groups.find(g => g.id === 'reflection');
+  const wtf = reflection?.scenes.find(s => s.label === '/wtf');
   assert.ok(wtf);
   const typed = wtf.steps.find(s => s.kind === 'user');
   assert.ok(typed && 'text' in typed && typed.text.startsWith('/wtf '));
