@@ -1,10 +1,12 @@
 import { debt, debtNext, gate, merge, next, threads } from './behavior.ts';
+import { drillDown, drillUp } from './debugging.ts';
 import { lane, mailbox, topics } from './events.ts';
 import { armed, promptSubmit, sessionStart, stop, wiring } from './hooks.ts';
 import type { AgentScene, CaseGroup } from './model.ts';
+import { convoy, delegate, drive, loop, watch } from './orchestration.ts';
+import { praise, wtf } from './reflection.ts';
 import { explain, filter, lanes, route } from './routing.ts';
-import { check, init, lint } from './sdd.ts';
-import { slash } from './slash.ts';
+import { spec } from './sdd.ts';
 
 // The case gallery, in sidebar order: product capabilities, not mechanisms.
 // The first scene is server-rendered and plays first. Add a case: write its
@@ -15,13 +17,19 @@ export const groups: CaseGroup[] = [
     id: 'feedback',
     label: 'the review loop',
     blurb: 'keep work honest from first gate to merged follow-up',
-    scenes: [gate, threads, merge, debt, debtNext, promptSubmit, stop],
+    scenes: [gate, threads, merge, debt, debtNext, next, promptSubmit, stop],
   },
   {
     id: 'reflection',
     label: 'self-reflection',
-    blurb: 'turn mistakes into findings, plans, and prevention',
-    scenes: slash,
+    blurb: 'turn your feedback into retros, prevention, and memos',
+    scenes: [wtf, praise],
+  },
+  {
+    id: 'orchestration',
+    label: 'orchestration',
+    blurb: 'hand work to other agents and supervise it unattended',
+    scenes: [delegate, watch, drive, loop, convoy],
   },
   {
     id: 'routing',
@@ -30,16 +38,28 @@ export const groups: CaseGroup[] = [
     scenes: [lanes, route, explain, filter],
   },
   {
-    id: 'planning',
-    label: 'planning',
-    blurb: 'make work spec-driven, scoped, and claimable',
-    scenes: [init, check, lint, next],
+    id: 'debugging',
+    label: 'debugging & research',
+    blurb: 'dig into a narrower problem without losing the bigger one',
+    scenes: [drillDown, drillUp],
   },
   {
-    id: 'orchestration',
-    label: 'orchestration',
-    blurb: 'connect sessions, events, and lifecycle context',
-    scenes: [topics, lane, mailbox, wiring, sessionStart, armed],
+    id: 'planning',
+    label: 'planning',
+    blurb: 'no code until the work has a spec',
+    scenes: [spec],
+  },
+  {
+    id: 'comms',
+    label: 'comms & events',
+    blurb: 'reach other sessions without interrupting them',
+    scenes: [topics, lane, mailbox],
+  },
+  {
+    id: 'hooks',
+    label: 'hooks system',
+    blurb: 'the right context arrives on its own, every session',
+    scenes: [wiring, sessionStart, armed],
   },
 ];
 
