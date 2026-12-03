@@ -215,7 +215,8 @@ function githubSlugFromRemote(url: string): string | null {
   }
   const ssh = parsed.protocol === 'ssh:' && parsed.username === 'git';
   const web = parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  if ((!ssh && !web) || parsed.hostname !== 'github.com') return null;
+  if (!ssh && !web) return null;
+  if (parsed.hostname !== 'github.com') return null;
   return normalizeGithubSlug(parsed.pathname.slice(1));
 }
 

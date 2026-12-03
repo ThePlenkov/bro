@@ -3540,7 +3540,9 @@ function depRowToEdge(r, ids, opts) {
 		type: canonicalTaskRel(typeof e.type === "string" ? e.type : "")
 	};
 	const id = ids.at(0);
-	if (ids.length !== 1 || id === void 0 || typeof e.id !== "string") return;
+	if (ids.length !== 1) return void 0;
+	if (id === void 0) return void 0;
+	if (typeof e.id !== "string") return void 0;
 	const rel = typeof e.dependency_type === "string" ? canonicalTaskRel(e.dependency_type) : "";
 	return opts.direction === "up" ? {
 		issue_id: e.id,

@@ -581,9 +581,9 @@ function depRowToEdge(r: unknown, ids: string[], opts: DepOpts): TaskDepEdge | u
     };
   }
   const id = ids.at(0);
-  if (ids.length !== 1 || id === undefined || typeof e.id !== 'string') {
-    return undefined;
-  }
+  if (ids.length !== 1) return undefined;
+  if (id === undefined) return undefined;
+  if (typeof e.id !== 'string') return undefined;
   const rel = typeof e.dependency_type === 'string' ? canonicalTaskRel(e.dependency_type) : '';
   return opts.direction === 'up'
     ? { issue_id: e.id, depends_on_id: id, type: rel }
