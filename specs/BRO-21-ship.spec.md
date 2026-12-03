@@ -16,6 +16,13 @@ owns:
   - packages/pipeline/src/delegation.ts
   - packages/pipeline/src/delegation.test.ts
   - packages/pipeline/src/stages/accept-delegation.test.ts
+  - packages/pipeline/src/stages/asked.ts
+  - packages/pipeline/src/stages/interview.ts
+  - packages/pipeline/src/stages/interview.test.ts
+  - packages/pipeline/src/stages/spec-author.ts
+  - packages/pipeline/src/stages/spec-author.test.ts
+  - packages/cli/src/spec-engines.ts
+  - packages/cli/src/spec-engines.test.ts
   - site/content/docs/reference/ship.md
 beads:
   - bro-l42lx
@@ -327,3 +334,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-03 — Drafted (bro-l42lx).
 - 2026-12-03 — S1 landed: `bro ship <PR>` (merge → evidence fast path), `bro ship status`, the `evidence` engine and the proof bundle.
 - 2026-12-03 — S2 landed: the question schema with the core-appended `judge` option, confidence-gated `decide()` delegation, customer-signed delegation records (`bro pipeline delegate`), and delegated accept journaling `decided_by`.
+- 2026-12-03 — S3 landed: the `interview` DoR engine (outcome/acceptance/scope; asks only what neither the intent nor the repo supplies — R4), `bro spec key` (CLI KEY-N allocation over `allocateKey`), and the `spec-author` stage that drafts `brotocol/spec@2`, gates it on `bro spec lint` and opens the spec PR as slice 0.

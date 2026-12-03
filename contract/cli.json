@@ -1124,7 +1124,7 @@
     "spec": {
       "name": "spec",
       "group": "spec",
-      "summary": "Spec-driven development policy: status|show|list|check|drift|lint|new|migrate|tree|init",
+      "summary": "Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init",
       "spellings": ["spec"],
       "aliases": [],
       "hidden": false,

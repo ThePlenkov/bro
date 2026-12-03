@@ -58,7 +58,9 @@ export const PIPELINE_VERSION = 1;
  *  declared AC (DoD, evidence rows); `accept` is the customer gate —
  *  only the recorded customer identity can pass it. `evidence` is the
  *  post-merge proof engine (BRO-21 §Evidence contract): required checks
- *  green on the landed commit, unknown never green. */
+ *  green on the landed commit, unknown never green. `interview` is the
+ *  ship molecule's Definition-of-Ready gate and `spec-author` drafts
+ *  the slice-0 spec (BRO-21 §Interview contract, slice S3). */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -68,6 +70,8 @@ export const STAGE_ENGINES = [
   'e2e',
   'accept',
   'evidence',
+  'interview',
+  'spec-author',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 
