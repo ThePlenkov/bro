@@ -643,6 +643,8 @@ section.how, section.self, section.not, section.vocab { padding: 64px 0 0; }
   .at-cases { display: flex; gap: 14px; max-height: none; overflow-x: auto; overflow-y: visible; padding: 0 0 4px; }
   .at-group { flex: 0 0 auto; }
   .at-group + .at-group { margin-top: 0; }
+  /* the chip row scrolls sideways: the playing group's name stays pinned */
+  .at-group-label, .at-group-blurb { position: sticky; left: 0; width: max-content; max-width: min(100%, 80vw); }
   .at-tabs { flex-direction: row; }
   .at-tab { flex: 0 0 auto; border-left-width: 1px; border-bottom: 3px solid var(--line); }
   .at-tab.on { border-left-color: color-mix(in srgb, var(--accent) 35%, var(--line)); border-bottom-color: var(--accent); }

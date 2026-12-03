@@ -108,7 +108,12 @@ function useCaseTabs(scenes: AgentScene[], player: Player) {
 }
 
 // Keep the playing case in view inside the sidebar's own scroll box — never
-// scrolls the page (scrollIntoView would).
+// scrolls the page (scrollIntoView would). The box scrolls vertically beside
+// the terminal and horizontally as a chip row on narrow screens, so both
+// axes follow: an axis already showing the tab is left alone.
+const centered = (start: number, size: number, scroll: number, view: number): number | null =>
+  start >= scroll && start + size <= scroll + view ? null : Math.max(0, start - (view - size) / 2);
+
 function useFollowTab(
   nav: RefObject<HTMLElement | null>,
   tabs: RefObject<Map<number, HTMLAnchorElement>>,
@@ -118,10 +123,10 @@ function useFollowTab(
     const box = nav.current;
     const tab = tabs.current.get(index);
     if (!box || !tab) return;
-    const top = tab.offsetTop;
-    const bottom = top + tab.offsetHeight;
-    if (top >= box.scrollTop && bottom <= box.scrollTop + box.clientHeight) return;
-    box.scrollTop = Math.max(0, top - (box.clientHeight - tab.offsetHeight) / 2);
+    const top = centered(tab.offsetTop, tab.offsetHeight, box.scrollTop, box.clientHeight);
+    if (top !== null) box.scrollTop = top;
+    const left = centered(tab.offsetLeft, tab.offsetWidth, box.scrollLeft, box.clientWidth);
+    if (left !== null) box.scrollLeft = left;
   }, [nav, tabs, index]);
 }
 

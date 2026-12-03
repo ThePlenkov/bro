@@ -1,0 +1,45 @@
+# captured 2026-12-03T15:39:52Z · bro 0.3.0 (built from ThePlenkov/bro main @ 0a7991cb) · bd version 1.3.1 (c1c4b642a) · cwd /tmp/s15mode (scratch repo, no git remote, stealth bd store, no modes.default — sessions resolve observe; BRO_HOOK_HOST=devin, as the devin plugin launcher sets the host; demo-10 is the session, start.json the JSON an agent host pipes on stdin; stderr is captured too)
+
+$ bd update relay-n4r --claim
+✓ Updated issue: relay-n4r — inject the clock in the relay test
+[exit=0]
+
+$ cat start.json
+{"session_id":"demo-10","source":"startup"}
+[exit=0]
+
+$ bro mode --session demo-10 --host devin
+session devin-demo-10 mode: observe (default — no mode file)
+[exit=0]
+
+$ bro hooks session-start < start.json | wc -c
+0
+[exit=0]
+
+$ bro mode code --session demo-10 --host devin
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+session devin-demo-10 mode: code (mode file /tmp/s15state-mode/bro/sessions/devin-demo-10.mode)
+[exit=0]
+
+$ bro hooks session-start < start.json | jq -r .hookSpecificOutput.additionalContext
+bro state — resume from here:
+parallel-friendly: run work in a linked worktree — `bro work enter <slug>`; finish with `bro work leave`; `bro work list` shows siblings
+parallel work detected in this repo:
+  claimed beads: relay-n4r inject the clock in the relay test
+  → for new work prefer `bro work enter <slug>` — a separate worktree, not this checkout
+[exit=0]
+
+$ bro mode review --session demo-10 --host devin
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+session devin-demo-10 mode: review (mode file /tmp/s15state-mode/bro/sessions/devin-demo-10.mode)
+[exit=0]
+
+$ bro hooks session-start < start.json | wc -c
+0
+[exit=0]
+
+$ bro mode list
+HOST   SID      MODE    SOURCE  SEEN
+devin  demo-10  review  file    1s
+[exit=0]
+

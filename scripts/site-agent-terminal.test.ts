@@ -14,6 +14,8 @@ import {
   advance,
   compile,
   duration,
+  END_HOLD,
+  FIRST_FRAME_HOLD,
   finished,
   SCENE_BUDGET,
   START,
@@ -40,6 +42,9 @@ const CAPTURES = [
   'events',
   'orchestration',
   'mesh',
+  'learn',
+  'guard',
+  'mode',
 ];
 const captureDir = join(import.meta.dirname, '../site/captures');
 const fromFile = (id: string) => () => readFileSync(join(captureDir, `${id}.txt`), 'utf8');
@@ -164,6 +169,12 @@ for (const scene of scenes) {
   });
 }
 
+// The server renders the first case finished; hydration holds that frame
+// instead of wiping it — long enough to read, never longer than a case.
+test('the prerendered first frame is held, not wiped, after hydration', () => {
+  assert.ok(FIRST_FRAME_HOLD >= END_HOLD && FIRST_FRAME_HOLD <= SCENE_BUDGET);
+});
+
 test('every case has a unique id and a sidebar label', () => {
   assert.equal(new Set(scenes.map(s => s.id)).size, scenes.length);
   for (const s of scenes) assert.ok(s.label.trim() && s.blurb.trim(), s.id);
@@ -200,7 +211,7 @@ const groupScenes = (id: string): string[] =>
   groups.find(g => g.id === id)?.scenes.map(s => s.id) ?? [];
 
 test('one scene per command: /wtf and /spec each tell their whole lifecycle', () => {
-  assert.deepEqual(groupScenes('reflection'), ['wtf', 'praise']);
+  assert.deepEqual(groupScenes('reflection'), ['wtf', 'learn', 'praise']);
   assert.deepEqual(groupScenes('planning'), ['spec']);
 });
 
@@ -209,6 +220,16 @@ test('mesh federation tells the cross-rig lifecycle: request, claim & done, acce
   for (const id of groupScenes('mesh')) {
     assert.equal(scenes.find(s => s.id === id)?.capture, 'mesh', id);
   }
+});
+
+test('the hooks system shows what is armed: wiring, mode, events, guards', () => {
+  assert.deepEqual(groupScenes('hooks'), [
+    'hook-wiring',
+    'mode',
+    'session-start',
+    'armed',
+    'guard',
+  ]);
 });
 
 test('drill is debugging & research — context isolation, not self-reflection', () => {

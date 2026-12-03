@@ -17,6 +17,8 @@ import {
 //   hooks.txt        — bro hooks in a scratch repo (origin ThePlenkov/bro,
 //                      so the prompt-submit gate line reads the live PR)
 //   hooks-armed.txt  — one open drill frame seen from two sessions
+//   mode.txt         — one session's behavior mode: observe, then code
+//   guard.txt        — a declared guard, tested, then fired by the hook
 const source =
   'Real commands, real output: bro hooks from ThePlenkov/bro main in a scratch repo; payloads are the JSON an agent host pipes on stdin, jq unwraps hookSpecificOutput. Your prompts, the agent’s thinking and replies, and the ⚙ hook trace lines are dramatized — the replayed hook commands are real; long lines are trimmed with …';
 const links = [
@@ -135,5 +137,62 @@ const armed: AgentScene = {
   ],
 };
 
-export const hooks: AgentScene[] = [wiring, sessionStart, promptSubmit, stop, armed];
-export { armed, promptSubmit, sessionStart, stop, wiring };
+const mode: AgentScene = {
+  id: 'mode',
+  capture: 'mode',
+  label: '/mode',
+  blurb: 'one switch decides what the hooks arm',
+  title: 'bro mode — observe stays silent, code arms the hooks',
+  cwd: '~/relay',
+  source:
+    'Real commands, real output: bro mode and bro hooks session-start from ThePlenkov/bro main in a scratch repo with no remote and no modes.default; the payload is the JSON an agent host pipes on stdin. Your prompt, the agent’s thinking and reply, and the ⚙ hook trace lines are dramatized; long lines are trimmed with …',
+  links: [
+    repoLink('skills/mode/SKILL.md', 'skills/mode'),
+    repoLink('packages/cli/src/commands/mode.ts', 'mode.ts'),
+  ],
+  steps: [
+    user('/mode code'),
+    cmd('bro mode --session demo-10 --host devin'),
+    ...out('session devin-demo-10 mode: observe (default — no mode file)', 'dim'),
+    think('observe is passive — no rehydration, no gates'),
+    cmd('bro mode code --session demo-10 --host devin'),
+    ...out(`session devin-demo-10 mode: code (mode file ${ELLIPSIS}`, 'ok'),
+    hook('SessionStart', 'resolves code → rehydration + parallel-work nudge armed'),
+    cmd('bro hooks session-start < start.json | jq -r .hookSpecificOutput.additionalContext'),
+    ...out('bro state — resume from here:'),
+    ...out(ELLIPSIS, 'dim'),
+    ...out('  claimed beads: relay-n4r inject the clock in the relay test', 'warn'),
+  ],
+};
+
+const guard: AgentScene = {
+  id: 'guard',
+  capture: 'guard',
+  label: '/guard',
+  blurb: 'your own rule, injected when its trigger fires',
+  title: 'bro guard — declared in config, fired by the hook',
+  cwd: '~/relay',
+  source:
+    'Real commands, real output: bro guard and bro hooks prompt-submit from ThePlenkov/bro main in a scratch repo with no remote; bro.config.json declares the guard, the prompt is the JSON an agent host pipes on stdin. Your prompts, the agent’s thinking and reply, and the ⚙ hook trace lines are dramatized.',
+  links: [
+    repoLink('skills/guard/SKILL.md', 'skills/guard'),
+    repoLink('packages/guard', 'packages/guard', 'tree'),
+  ],
+  steps: [
+    user('/guard test no-force-push'),
+    cmd("bro guard test no-force-push --event prompt-submit --prompt 'force push the fix to main'"),
+    ...out('  match.terms\tok'),
+    ...out('FIRE', 'ok'),
+    user('force push the fix to main'),
+    hook('UserPromptSubmit', 'guard no-force-push matches “force push” → injected'),
+    cmd('bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext'),
+    ...out(
+      'bro guard no-force-push: never force-push a shared branch — push a follow-up commit',
+      'warn'
+    ),
+    agent('Not force-pushing a shared branch — a follow-up commit instead.'),
+  ],
+};
+
+export const hooks: AgentScene[] = [wiring, mode, sessionStart, promptSubmit, stop, armed, guard];
+export { armed, guard, mode, promptSubmit, sessionStart, stop, wiring };

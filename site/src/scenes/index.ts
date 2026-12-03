@@ -1,11 +1,11 @@
 import { debt, debtNext, gate, merge, next, threads } from './behavior.ts';
 import { drillDown, drillUp } from './debugging.ts';
 import { lane, mailbox, topics } from './events.ts';
-import { armed, promptSubmit, sessionStart, stop, wiring } from './hooks.ts';
+import { armed, guard, mode, promptSubmit, sessionStart, stop, wiring } from './hooks.ts';
 import { meshAccept, meshRequest, meshWork } from './mesh.ts';
 import type { AgentScene, CaseGroup } from './model.ts';
 import { convoy, delegate, drive, loop, watch } from './orchestration.ts';
-import { praise, wtf } from './reflection.ts';
+import { learn, praise, wtf } from './reflection.ts';
 import { explain, filter, lanes, route } from './routing.ts';
 import { spec } from './sdd.ts';
 
@@ -24,7 +24,7 @@ export const groups: CaseGroup[] = [
     id: 'reflection',
     label: 'self-reflection',
     blurb: 'turn your feedback into retros, prevention, and memos',
-    scenes: [wtf, praise],
+    scenes: [wtf, learn, praise],
   },
   {
     id: 'orchestration',
@@ -66,7 +66,7 @@ export const groups: CaseGroup[] = [
     id: 'hooks',
     label: 'hooks system',
     blurb: 'the right context arrives on its own, every session',
-    scenes: [wiring, sessionStart, armed],
+    scenes: [wiring, mode, sessionStart, armed, guard],
   },
 ];
 

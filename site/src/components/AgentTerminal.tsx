@@ -14,7 +14,15 @@ import {
   kindsOf,
   type Step,
 } from '../scenes/model.ts';
-import { advance, type Cursor, compile, type Frame, finished, START } from '../scenes/timeline.ts';
+import {
+  advance,
+  type Cursor,
+  compile,
+  FIRST_FRAME_HOLD,
+  type Frame,
+  finished,
+  START,
+} from '../scenes/timeline.ts';
 
 // Hand-rolled agent-terminal player. The server (and no-JS / reduced-motion
 // visitors) get the finished transcript as a static frame; on the client
@@ -142,9 +150,27 @@ const sceneFrames = (scene: AgentScene | undefined) => (scene ? compile(scene) :
 export type Player = ReturnType<typeof usePlayer>;
 
 /**
+ * Mount: a #case-{id} link picks (and pins) its case; otherwise the
+ * server-rendered first transcript stays and is held, then rotation goes on.
+ * Reduced motion keeps the prerendered frame still.
+ */
+function useLanding(scenes: AgentScene[], pick: (at: number) => void, hold: () => void) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount only
+  useEffect(() => {
+    const picked = scenes.findIndex(s => `#case-${s.id}` === window.location.hash);
+    if (picked >= 0) pick(picked);
+    else if (!reducedMotion()) hold();
+  }, []);
+}
+
+/**
  * The gallery's player. Unpinned, it rotates through every case; once the
  * visitor picks a case (a tab, or a #case-{id} link) it loops that one
  * case — each is a single feature, short enough to watch twice.
+ *
+ * First frame: the server renders the first case finished. Hydration keeps
+ * that transcript on screen for FIRST_FRAME_HOLD (no wipe to an empty
+ * terminal), then rotation continues with the next case.
  */
 export function usePlayer(scenes: AgentScene[]) {
   const [index, setIndex] = useState(0);
@@ -153,25 +179,33 @@ export function usePlayer(scenes: AgentScene[]) {
   const frames = useMemo(() => sceneFrames(scene), [scene]);
   const [cursor, setCursor] = useState<Cursor>(() => finished(frames));
   const [playing, setPlaying] = useState(false);
+  // true while the prerendered first frame is held after hydration
+  const [holding, setHolding] = useState(false);
 
   const play = (at: number, pin: boolean) => {
     const still = reducedMotion();
     setIndex(at);
     setPinned(pin);
+    setHolding(false);
     setCursor(still ? finished(sceneFrames(scenes.at(at))) : START);
     setPlaying(!still);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mount only — a #case-<id> link picks the case
-  useEffect(() => {
-    const picked = scenes.findIndex(s => `#case-${s.id}` === window.location.hash);
-    play(Math.max(picked, 0), picked >= 0);
-  }, []);
+  useLanding(
+    scenes,
+    at => play(at, true),
+    () => {
+      setHolding(true);
+      setPlaying(true);
+    }
+  );
 
   useEffect(() => {
     if (!playing) return;
     const tick = advance(frames, cursor);
+    const wait = holding ? FIRST_FRAME_HOLD : tick.wait;
     const timer = window.setTimeout(() => {
+      setHolding(false);
       if (tick.next === null) {
         // pinned: loop the picked case; unpinned: on to the next case
         if (!pinned) setIndex(i => (i + 1) % scenes.length);
@@ -179,11 +213,12 @@ export function usePlayer(scenes: AgentScene[]) {
       } else {
         setCursor(tick.next);
       }
-    }, tick.wait);
+    }, wait);
     return () => window.clearTimeout(timer);
-  }, [playing, pinned, cursor, frames, scenes.length]);
+  }, [playing, pinned, holding, cursor, frames, scenes.length]);
 
   const replay = () => {
+    setHolding(false);
     setCursor(START);
     setPlaying(true);
   };
