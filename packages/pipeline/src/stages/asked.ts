@@ -254,12 +254,13 @@ async function settleAll(
   const active = await delegationActive(ctx);
   const round: QuestionRound = { answered: [], open: [] };
   const bad: string[] = [];
-  // the questions are independent — settle them together; the buckets
-  // keep the round's question order
-  const outs = await Promise.all(
-    open.map(q => settleOne(ctx, q, { pick: picks.get(q.id), active: active === true }))
-  );
-  for (const out of outs) place(out, round, bad);
+  // one judge/provider call at a time, in question order — a round's
+  // fan-out never exceeds one in-flight decision. The promise chain
+  // makes that intentional sequencing explicit without an await-in-loop.
+  await open.reduce(async (previous, q) => {
+    await previous;
+    place(await settleOne(ctx, q, { pick: picks.get(q.id), active: active === true }), round, bad);
+  }, Promise.resolve());
   if (bad.length > 0) return malformed(bad);
   if (typeof active !== 'boolean' && round.open.length > 0) return active;
   return round;

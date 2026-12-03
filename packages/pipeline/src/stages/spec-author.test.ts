@@ -290,6 +290,62 @@ describe('spec-author — slice-0 spec (BRO-21 S3)', () => {
     assert.equal(payloadOf(r.ctx).decisions?.[0]?.decided_by, 'judge');
   });
 
+  test('a delegated round settles one judge call at a time, in question order', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const order: string[] = [];
+    const points = ['a', 'b', 'c'].map(id => ({ ...customerPoint, id }));
+    const h = harness({
+      draft: () => draftWith(points),
+      delegate: {
+        resolve: () => ({
+          judge: {
+            decide: async (_s, qs) => {
+              inFlight++;
+              peak = Math.max(peak, inFlight);
+              const id = Object.keys(qs)[0] ?? '';
+              order.push(id);
+              await new Promise(r => setTimeout(r, 5));
+              inFlight--;
+              return {
+                answers: {
+                  [id]: {
+                    type: 'choice',
+                    choice: 'keep',
+                    probabilities: {},
+                    confidence: 0.9,
+                    decidedBy: 'systemone',
+                  },
+                },
+                model: 'jev-1',
+                latencyMs: 1,
+                lowConfidence: [],
+              };
+            },
+          },
+          confidence: 0.8,
+        }),
+        channel: () => [
+          {
+            kind: 'delegation',
+            item: ITEM,
+            delegate: 'judge',
+            by: CUSTOMER,
+            ts: '2026-12-03T10:00:00.000Z',
+          },
+        ],
+      },
+    });
+    const r = await h.run(memoryJournal('r1'));
+    assert.equal(r.verdict, 'drafted');
+    assert.equal(peak, 1);
+    assert.equal(order.length, 3);
+    assert.deepEqual(
+      payloadOf(r.ctx).decisions?.map(d => d.question),
+      ['open-a', 'open-b', 'open-c']
+    );
+  });
+
   test('an answer naming an unknown option fails closed', async () => {
     const h = harness({ draft: () => draftWith([customerPoint]) });
     const j = memoryJournal('r1');
