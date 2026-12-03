@@ -1,4 +1,14 @@
-import { type AgentScene, cmd, ELLIPSIS, out, repoLink, say, turn } from './model.ts';
+import {
+  type AgentScene,
+  agent,
+  cmd,
+  ELLIPSIS,
+  hook,
+  out,
+  repoLink,
+  think,
+  user,
+} from './model.ts';
 
 // Hooks: the session lifecycle, one event per scene. The agent host fires an
 // event, pipes its JSON payload to `bro hooks`, and acts on the JSON that
@@ -8,7 +18,7 @@ import { type AgentScene, cmd, ELLIPSIS, out, repoLink, say, turn } from './mode
 //                      so the prompt-submit gate line reads the live PR)
 //   hooks-armed.txt  — one open drill frame seen from two sessions
 const source =
-  'Real commands, real output: bro hooks from ThePlenkov/bro main in a scratch repo; payloads are the JSON an agent host pipes on stdin, jq unwraps hookSpecificOutput. Host and agent turns are dramatized; long lines are trimmed with …';
+  'Real commands, real output: bro hooks from ThePlenkov/bro main in a scratch repo; payloads are the JSON an agent host pipes on stdin, jq unwraps hookSpecificOutput. Your prompts, the agent’s thinking and replies, and the ⚙ hook trace lines are dramatized — the replayed hook commands are real; long lines are trimmed with …';
 const links = [
   repoLink('hooks.json', 'hooks.json'),
   repoLink('packages/cli/src/commands/hooks.ts', 'hooks.ts'),
@@ -22,17 +32,19 @@ const wiring: AgentScene = {
   title: 'hooks.json — host events, wired to bro',
   cwd: '~/bro',
   source:
-    'Real commands, real output: jq and grep over hooks.json and hooks/run.sh at the ThePlenkov/bro plugin root. The narration is dramatized.',
+    'Real commands, real output: jq and grep over hooks.json and hooks/run.sh at the ThePlenkov/bro plugin root. Your prompt and the agent’s reply are dramatized.',
   links: [repoLink('hooks.json', 'hooks.json'), repoLink('hooks/run.sh', 'run.sh')],
   steps: [
+    user('which host events does bro hook into?'),
     cmd("jq -r 'keys_unsorted[]' hooks.json"),
     ...out('SessionStart\nPostCompaction\nUserPromptSubmit\nPostToolUse\nStop\nPermissionRequest'),
-    say('Every event runs the same launcher:'),
+    think('six events — what does each one run?'),
     cmd("jq -r '.Stop[0].hooks[0].command' hooks.json"),
     // The captured line is shell text: the host expands the variable, not JS.
     // eslint-disable-next-line no-template-curly-in-string
     // biome-ignore lint/suspicious/noTemplateCurlyInString: verbatim captured output
     ...out('"${DEVIN_PLUGIN_ROOT}/hooks/run.sh" stop || true', 'ok'),
+    agent('Every event runs one launcher — and a failing hook never breaks your session.'),
   ],
 };
 
@@ -46,12 +58,14 @@ const sessionStart: AgentScene = {
   source,
   links,
   steps: [
-    turn('host', 'SessionStart → bro hooks session-start'),
+    user('pick up where we left off'),
+    hook('SessionStart', 'fired before your prompt → bro hooks session-start'),
+    hook('SessionStart', 'ready beads + worktree hint → additionalContext'),
     cmd('bro hooks session-start < start.json | jq -r .hookSpecificOutput.additionalContext'),
     ...out('bro state — resume from here:\nbeads ready:'),
     ...out('  bro-ehs add sweep open staleness leg', 'ok'),
     ...out(ELLIPSIS, 'dim'),
-    say('Ready beads, open frames, PR gates — in context before the agent reads a word.'),
+    agent('bro-ehs is ready — starting there, nothing rediscovered.'),
   ],
 };
 
@@ -65,18 +79,15 @@ const promptSubmit: AgentScene = {
   source,
   links,
   steps: [
-    turn('host', 'UserPromptSubmit → bro hooks prompt-submit'),
-    cmd('cat prompt.json'),
-    ...out(
-      '{"session_id":"demo-1","prompt":"fix the review threads on https://github.com/ThePlenkov/bro/pull/1558"}',
-      'dim'
-    ),
+    user('fix the review threads on https://github.com/ThePlenkov/bro/pull/1558'),
+    hook('UserPromptSubmit', 'bro hooks prompt-submit → prompt names PR #1558'),
+    hook('UserPromptSubmit', 'live gate check → BLOCKED → injected as additionalContext'),
     cmd('bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext'),
     ...out(
       `pr [#1558](https://github.com/ThePlenkov/bro/pull/1558): gate BLOCKED (14 unresolved review thread(s); ${ELLIPSIS}`,
       'warn'
     ),
-    say('The prompt named a PR, so the hook attached its live gate.'),
+    agent('Before I touch a line: 14 threads, a red check, and conflicts.'),
   ],
 };
 
@@ -90,13 +101,14 @@ const stop: AgentScene = {
   source,
   links,
   steps: [
-    turn('worker', 'claims a bead… then tries to stop'),
+    user('take bro-ehs'),
     cmd('bd update bro-ehs --claim'),
     ...out('✓ Updated issue: bro-ehs — add sweep open staleness leg', 'ok'),
-    turn('host', 'Stop → bro hooks stop'),
+    think('claimed — that is enough for today'),
+    hook('Stop', 'bro hooks stop → claimed bead bro-ehs still open → block'),
     cmd('bro hooks stop < stop.json'),
     ...out(`{"decision":"block","reason":"bro: claimed beads open: bro-ehs ${ELLIPSIS}`, 'bad'),
-    say('Stop answers block: the agent keeps working until the claim is closed.'),
+    agent('I can’t stop on an open claim — back to bro-ehs.'),
   ],
 };
 
@@ -110,15 +122,16 @@ const armed: AgentScene = {
   source,
   links,
   steps: [
-    turn('host', 'PostToolUse → bro hooks post-tool'),
-    cmd('bro hooks post-tool < tool.json | wc -c'),
-    ...out('0', 'dim'),
-    say('Silent, but the drill armed the gate.'),
+    user('/drill the CI webhook relay timeout'),
+    cmd("bro work drill down 'CI: webhook relay test times out'"),
+    ...out('drill ↓ bro-32q CI: webhook relay test times out', 'ok'),
+    hook('PostToolUse', 'post-tool sees drill down → arms demo-2’s stop gate, says nothing'),
+    hook('Stop', 'sibling session other-1 stops → frame is not its own → context only'),
     cmd('bro hooks stop < other-stop.json | jq -r .hookSpecificOutput.additionalContext'),
     ...out('bro: drill frame open: bro-32q…', 'dim'),
+    hook('Stop', 'demo-2 opened the frame → block'),
     cmd('bro hooks stop < stop.json'),
     ...out(`{"decision":"block","reason":"bro: drill frame open: bro-32q ${ELLIPSIS}`, 'bad'),
-    say('A sibling gets context; the opener gets blocked.'),
   ],
 };
 

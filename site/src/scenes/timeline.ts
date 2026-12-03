@@ -1,13 +1,16 @@
-import type { AgentScene, Persona, Step, StepKind } from './model.ts';
+import { type AgentScene, type BlockKind, blockOf, type Step, type StepKind } from './model.ts';
 
-// Pacing table — the only place timing lives. Typing is deliberately brisk;
-// the hold after a line lands is what gives visitors time to read it.
+// Pacing table — the only place timing lives. The user's prompt is typed
+// at a human pace, so the visitor watches it being entered; the agent's
+// reply streams fast; the hold after a line lands is reading time.
 type Pacing = { type: number; base: number; perCharacter: number; cap: number };
 const pacing: Record<StepKind, Pacing> = {
-  turn: { type: 0, base: 650, perCharacter: 0, cap: 650 },
-  say: { type: 8, base: 900, perCharacter: 18, cap: 3_600 },
-  cmd: { type: 14, base: 180, perCharacter: 0, cap: 180 },
-  out: { type: 0, base: 500, perCharacter: 12, cap: 2_400 },
+  user: { type: 30, base: 380, perCharacter: 0, cap: 380 },
+  think: { type: 0, base: 420, perCharacter: 12, cap: 1_300 },
+  hook: { type: 0, base: 380, perCharacter: 9, cap: 1_200 },
+  agent: { type: 5, base: 650, perCharacter: 12, cap: 2_000 },
+  cmd: { type: 12, base: 160, perCharacter: 0, cap: 160 },
+  out: { type: 0, base: 330, perCharacter: 8, cap: 1_400 },
   pause: { type: 0, base: 0, perCharacter: 0, cap: 0 },
 };
 
@@ -19,7 +22,8 @@ export const SCENE_BUDGET = 10_000;
 
 export interface Frame {
   step: Step;
-  persona: Persona;
+  /** the visual block this frame renders in; null for a pause */
+  block: BlockKind | null;
   chars: string[];
   type: number;
   hold: number;
@@ -43,15 +47,13 @@ const holdOf = (step: Step): number => {
   return Math.min(cap, base + Array.from(textOf(step)).length * perCharacter);
 };
 
-/** Flatten a scene into frames, carrying the active persona forward. */
+/** Flatten a scene into frames, each tagged with its block kind. */
 export function compile(scene: AgentScene): Frame[] {
-  let persona: Persona = 'orchestrator';
   return scene.steps.map(step => {
-    persona = step.kind === 'turn' ? step.persona : persona;
     const type = pacing[step.kind].type;
     return {
       step,
-      persona,
+      block: blockOf[step.kind],
       chars: type > 0 ? Array.from(textOf(step)) : [],
       type,
       hold: holdOf(step),
