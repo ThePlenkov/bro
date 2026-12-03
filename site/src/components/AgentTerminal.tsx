@@ -102,17 +102,17 @@ interface Block {
 // Group rows into visual blocks: consecutive rows of one kind share a block,
 // except that every tool call (a cmd and its output) is a block of its own.
 // Pauses render nothing and join no block.
+const opensBlock = (last: Block | undefined, row: Row): boolean =>
+  last?.kind !== row.frame.block || row.frame.step.kind === 'cmd';
+
 function blocksOf(rows: Row[]): Block[] {
   const blocks: Block[] = [];
   for (const row of rows) {
     const kind = row.frame.block;
     if (kind === null) continue;
     const last = blocks.at(-1);
-    if (last !== undefined && last.kind === kind && row.frame.step.kind !== 'cmd') {
-      last.rows.push(row);
-    } else {
-      blocks.push({ kind, rows: [row] });
-    }
+    if (opensBlock(last, row)) blocks.push({ kind, rows: [row] });
+    else last?.rows.push(row);
   }
   return blocks;
 }
