@@ -3531,18 +3531,17 @@ function foldDepRows(v, ids, opts) {
 	}
 	return edges;
 }
-function depRowToEdge(r, ids, opts) {
-	if (typeof r !== "object" || r === null) return;
-	const e = r;
-	if (typeof e.issue_id === "string" && typeof e.depends_on_id === "string") return {
+function directDepEdge(e) {
+	if (typeof e.issue_id !== "string" || typeof e.depends_on_id !== "string") return void 0;
+	return {
 		issue_id: e.issue_id,
 		depends_on_id: e.depends_on_id,
 		type: canonicalTaskRel(typeof e.type === "string" ? e.type : "")
 	};
-	const id = ids.at(0);
-	if (ids.length !== 1) return void 0;
-	if (id === void 0) return void 0;
-	if (typeof e.id !== "string") return void 0;
+}
+function neighborDepEdge(e, ids, opts) {
+	const id = ids.length === 1 ? ids.at(0) : void 0;
+	if (id === void 0 || typeof e.id !== "string") return void 0;
 	const rel = typeof e.dependency_type === "string" ? canonicalTaskRel(e.dependency_type) : "";
 	return opts.direction === "up" ? {
 		issue_id: e.id,
@@ -3553,6 +3552,11 @@ function depRowToEdge(r, ids, opts) {
 		depends_on_id: e.id,
 		type: rel
 	};
+}
+function depRowToEdge(r, ids, opts) {
+	if (typeof r !== "object" || r === null) return void 0;
+	const e = r;
+	return directDepEdge(e) ?? neighborDepEdge(e, ids, opts);
 }
 /** `bd dep list <id>` rows are hydrated neighbors — `dependency_type`
 *  names the edge. Normalized in place so callers read generic rels. */
@@ -3629,6 +3633,13 @@ function parseSlotCheck(out) {
 /** `defer_until` rows whose snooze already ended — `bd list --deferred`
 *  output parsed down to due ids. Malformed/missing fields just don't
 *  wake; a non-array payload answers none. */
+function dueSnoozeId(row, now) {
+	if (typeof row !== "object" || row === null) return void 0;
+	const r = row;
+	if (typeof r.id !== "string") return void 0;
+	const t = typeof r.defer_until === "string" ? Date.parse(r.defer_until) : NaN;
+	return Number.isFinite(t) && t <= now ? r.id : void 0;
+}
 function dueSnoozes(out) {
 	let rows;
 	try {
@@ -3638,15 +3649,10 @@ function dueSnoozes(out) {
 	}
 	if (!Array.isArray(rows)) return [];
 	const now = Date.now();
-	const due = [];
-	for (const row of rows) {
-		if (typeof row !== "object" || row === null) continue;
-		const r = row;
-		if (typeof r.id !== "string") continue;
-		const t = typeof r.defer_until === "string" ? Date.parse(r.defer_until) : NaN;
-		if (Number.isFinite(t) && t <= now) due.push(r.id);
-	}
-	return due;
+	return rows.flatMap((row) => {
+		const id = dueSnoozeId(row, now);
+		return id === void 0 ? [] : [id];
+	});
 }
 /** The snooze's wake half. bd documents defer-with-date as "once
 *  --until passes, the next ready-front read returns the issue to open

@@ -568,26 +568,32 @@ function foldDepRows<T>(v: unknown, ids: string[], opts: DepOpts): T[] {
   return edges as T[];
 }
 
-function depRowToEdge(r: unknown, ids: string[], opts: DepOpts): TaskDepEdge | undefined {
-  if (typeof r !== 'object' || r === null) {
-    return undefined;
-  }
-  const e = r as Record<string, unknown>;
-  if (typeof e.issue_id === 'string' && typeof e.depends_on_id === 'string') {
-    return {
-      issue_id: e.issue_id,
-      depends_on_id: e.depends_on_id,
-      type: canonicalTaskRel(typeof e.type === 'string' ? e.type : ''),
-    };
-  }
-  const id = ids.at(0);
-  if (ids.length !== 1) return undefined;
-  if (id === undefined) return undefined;
-  if (typeof e.id !== 'string') return undefined;
+function directDepEdge(e: Record<string, unknown>): TaskDepEdge | undefined {
+  if (typeof e.issue_id !== 'string' || typeof e.depends_on_id !== 'string') return undefined;
+  return {
+    issue_id: e.issue_id,
+    depends_on_id: e.depends_on_id,
+    type: canonicalTaskRel(typeof e.type === 'string' ? e.type : ''),
+  };
+}
+
+function neighborDepEdge(
+  e: Record<string, unknown>,
+  ids: string[],
+  opts: DepOpts
+): TaskDepEdge | undefined {
+  const id = ids.length === 1 ? ids.at(0) : undefined;
+  if (id === undefined || typeof e.id !== 'string') return undefined;
   const rel = typeof e.dependency_type === 'string' ? canonicalTaskRel(e.dependency_type) : '';
   return opts.direction === 'up'
     ? { issue_id: e.id, depends_on_id: id, type: rel }
     : { issue_id: id, depends_on_id: e.id, type: rel };
+}
+
+function depRowToEdge(r: unknown, ids: string[], opts: DepOpts): TaskDepEdge | undefined {
+  if (typeof r !== 'object' || r === null) return undefined;
+  const e = r as Record<string, unknown>;
+  return directDepEdge(e) ?? neighborDepEdge(e, ids, opts);
 }
 
 /** `bd dep list <id>` rows are hydrated neighbors — `dependency_type`
@@ -699,6 +705,14 @@ interface StoreExec {
 /** `defer_until` rows whose snooze already ended — `bd list --deferred`
  *  output parsed down to due ids. Malformed/missing fields just don't
  *  wake; a non-array payload answers none. */
+function dueSnoozeId(row: unknown, now: number): string | undefined {
+  if (typeof row !== 'object' || row === null) return undefined;
+  const r = row as { id?: unknown; defer_until?: unknown };
+  if (typeof r.id !== 'string') return undefined;
+  const t = typeof r.defer_until === 'string' ? Date.parse(r.defer_until) : Number.NaN;
+  return Number.isFinite(t) && t <= now ? r.id : undefined;
+}
+
 function dueSnoozes(out: string): string[] {
   let rows: unknown;
   try {
@@ -706,25 +720,12 @@ function dueSnoozes(out: string): string[] {
   } catch {
     return [];
   }
-  if (!Array.isArray(rows)) {
-    return [];
-  }
+  if (!Array.isArray(rows)) return [];
   const now = Date.now();
-  const due: string[] = [];
-  for (const row of rows) {
-    if (typeof row !== 'object' || row === null) {
-      continue;
-    }
-    const r = row as { id?: unknown; defer_until?: unknown };
-    if (typeof r.id !== 'string') {
-      continue;
-    }
-    const t = typeof r.defer_until === 'string' ? Date.parse(r.defer_until) : Number.NaN;
-    if (Number.isFinite(t) && t <= now) {
-      due.push(r.id);
-    }
-  }
-  return due;
+  return rows.flatMap(row => {
+    const id = dueSnoozeId(row, now);
+    return id === undefined ? [] : [id];
+  });
 }
 
 /** The snooze's wake half. bd documents defer-with-date as "once
