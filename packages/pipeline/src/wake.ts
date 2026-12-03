@@ -558,6 +558,20 @@ async function decidePending(
   return fire({ ...at, rb: bucket });
 }
 
+/** The formula's occupancy, computed once per formula per wake pass. */
+function sharedOccupancy(
+  shared: Shared,
+  resolved: ResolvedRun,
+  views: PipelineRunView[]
+): ReturnType<typeof occupancyOf> {
+  const key = resolved.opts.formulaSha ?? '';
+  const memo = shared.occupancy.get(key);
+  if (memo !== undefined) return memo;
+  const occ = occupancyOf(resolved.formula, views);
+  shared.occupancy.set(key, occ);
+  return occ;
+}
+
 /** The alert decision — customer-repairable parks wake on channel
  *  freshness; stage-saturated on journaled occupancy; everything
  *  else is operator domain and never auto-wakes. */
@@ -583,11 +597,7 @@ async function decideAlert(
     if (stage === undefined) {
       return skip(`resume stage "${resumeStage}" not in formula`);
     }
-    let occ = shared.occupancy.get(resolved.opts.formulaSha ?? '');
-    if (occ === undefined) {
-      occ = occupancyOf(resolved.formula, views);
-      shared.occupancy.set(resolved.opts.formulaSha ?? '', occ);
-    }
+    const occ = sharedOccupancy(shared, resolved, views);
     const { inFlight, stageCap } = capsFor(resolved.formula, resolved.opts, stage);
     const movers = occ.movers;
     const holders = occ.holders.get(resumeStage) ?? 0;

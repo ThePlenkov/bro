@@ -13,6 +13,7 @@ import { parsePipelineFormula } from '../formula.ts';
 import { memoryJournal, type PipelineJournal } from '../journal.ts';
 import { JUDGE_OPTION } from '../questions.ts';
 import { PARK_ALERTS, resumePipeline, runPipeline, type StageCall } from '../runner.ts';
+import type { AcceptJudge } from './accept.ts';
 import type { QuestionDelegate } from './asked.ts';
 import {
   type OpenPoint,
@@ -81,6 +82,38 @@ interface Spy {
   prs: SpecPullRequest[];
   rows: unknown[];
 }
+
+type Decide = NonNullable<AcceptJudge['judge']>['decide'];
+
+/** The judge's `keep` answer to one question. */
+const keepDecision = (id: string): Awaited<ReturnType<Decide>> => ({
+  answers: {
+    [id]: {
+      type: 'choice',
+      choice: 'keep',
+      probabilities: {},
+      confidence: 0.9,
+      decidedBy: 'systemone',
+    },
+  },
+  model: 'jev-1',
+  latencyMs: 1,
+  lowConfidence: [],
+});
+
+/** A standing customer delegation to a judge that answers via `decide`. */
+const judgeDelegation = (decide: Decide): QuestionDelegate => ({
+  resolve: () => ({ judge: { decide }, confidence: 0.8 }),
+  channel: () => [
+    {
+      kind: 'delegation',
+      item: ITEM,
+      delegate: 'judge',
+      by: CUSTOMER,
+      ts: '2026-12-03T10:00:00.000Z',
+    },
+  ],
+});
 
 const harness = (
   over: {
@@ -254,36 +287,7 @@ describe('spec-author — slice-0 spec (BRO-21 S3)', () => {
   test('a standing delegation settles a customer point without parking', async () => {
     const h = harness({
       draft: () => draftWith([customerPoint]),
-      delegate: {
-        resolve: () => ({
-          judge: {
-            decide: async (_s, qs) => ({
-              answers: {
-                [Object.keys(qs)[0] ?? '']: {
-                  type: 'choice',
-                  choice: 'keep',
-                  probabilities: {},
-                  confidence: 0.9,
-                  decidedBy: 'systemone',
-                },
-              },
-              model: 'jev-1',
-              latencyMs: 1,
-              lowConfidence: [],
-            }),
-          },
-          confidence: 0.8,
-        }),
-        channel: () => [
-          {
-            kind: 'delegation',
-            item: ITEM,
-            delegate: 'judge',
-            by: CUSTOMER,
-            ts: '2026-12-03T10:00:00.000Z',
-          },
-        ],
-      },
+      delegate: judgeDelegation(async (_s, qs) => keepDecision(Object.keys(qs)[0] ?? '')),
     });
     const r = await h.run(memoryJournal('r1'));
     assert.equal(r.verdict, 'drafted');
@@ -294,47 +298,17 @@ describe('spec-author — slice-0 spec (BRO-21 S3)', () => {
     let inFlight = 0;
     let peak = 0;
     const order: string[] = [];
-    const points = ['a', 'b', 'c'].map(id => ({ ...customerPoint, id }));
     const h = harness({
-      draft: () => draftWith(points),
-      delegate: {
-        resolve: () => ({
-          judge: {
-            decide: async (_s, qs) => {
-              inFlight++;
-              peak = Math.max(peak, inFlight);
-              const id = Object.keys(qs)[0] ?? '';
-              order.push(id);
-              await new Promise(r => setTimeout(r, 5));
-              inFlight--;
-              return {
-                answers: {
-                  [id]: {
-                    type: 'choice',
-                    choice: 'keep',
-                    probabilities: {},
-                    confidence: 0.9,
-                    decidedBy: 'systemone',
-                  },
-                },
-                model: 'jev-1',
-                latencyMs: 1,
-                lowConfidence: [],
-              };
-            },
-          },
-          confidence: 0.8,
-        }),
-        channel: () => [
-          {
-            kind: 'delegation',
-            item: ITEM,
-            delegate: 'judge',
-            by: CUSTOMER,
-            ts: '2026-12-03T10:00:00.000Z',
-          },
-        ],
-      },
+      draft: () => draftWith(['a', 'b', 'c'].map(id => ({ ...customerPoint, id }))),
+      delegate: judgeDelegation(async (_s, qs) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        const id = Object.keys(qs)[0] ?? '';
+        order.push(id);
+        await new Promise(r => setTimeout(r, 5));
+        inFlight--;
+        return keepDecision(id);
+      }),
     });
     const r = await h.run(memoryJournal('r1'));
     assert.equal(r.verdict, 'drafted');
