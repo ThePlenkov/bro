@@ -62,9 +62,17 @@
  *     reads as 'pending': the gate waits for a FRESH customer
  *     decision on every entry.
  */
-import type { MaybePromise } from '@broject/core';
+import { type JudgeFacade, JudgeUnavailable, type MaybePromise } from '@broject/core';
 import { pipelineKey, recordSignatureValid } from '../customer.ts';
+import { type DelegationQuery, delegationStamp, resolveDelegation } from '../delegation.ts';
 import { type JournalRow, journalRecords } from '../journal.ts';
+import {
+  askQuestion,
+  type DelegateOpts,
+  delegateQuestion,
+  type Question,
+  type QuestionReturn,
+} from '../questions.ts';
 import {
   type EngineAlert,
   type EngineHandler,
@@ -108,6 +116,34 @@ export interface AcceptPayload {
   accepted_by: string;
   notes?: string;
   ts?: string;
+  /** a delegated accept (specs/BRO-21-ship.spec.md R3) — the judge
+   *  decided under the customer's standing delegation; `accepted_by`
+   *  stays the customer whose signed record authorized it */
+  decided_by?: 'judge';
+  model?: string;
+  confidence?: number;
+}
+
+/** The judge a delegated accept asks — resolved per call. `judge`
+ *  undefined means none is configured; a resolver that throws
+ *  {@link JudgeUnavailable} reads the same (judge-unavailable). */
+export interface AcceptJudge {
+  judge: JudgeFacade | undefined;
+  /** `judge.confidence` — the honor threshold */
+  confidence: number;
+}
+
+/** Standing-delegation wiring for the accept gate
+ *  (specs/BRO-21-ship.spec.md §Interview contract). Absent → the gate
+ *  waits for the customer's own verdict, exactly as before. */
+export interface AcceptDelegate {
+  /** the judge + threshold — resolved lazily, only when a valid
+   *  delegation is in force */
+  resolve: () => MaybePromise<AcceptJudge>;
+  /** this run's raw customer-channel rows — the delegation reader
+   *  resolves the latest delegation record over them. Prod binds
+   *  {@link fileChannelRows}. */
+  channel: (call: StageCall) => MaybePromise<readonly unknown[]>;
 }
 
 export interface AcceptDeps {
@@ -134,6 +170,10 @@ export interface AcceptDeps {
    *  pin the unsigned label-check mode (operator trust — no
    *  cryptographic binding). */
   keyFor?: () => MaybePromise<string | undefined>;
+  /** standing judge delegation — when the customer's signed
+   *  delegation record covers this stage and no verdict is waiting,
+   *  the judge decides; only a confident `accepted` settles. */
+  delegate?: AcceptDelegate;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -221,22 +261,22 @@ const malformed = (detail: string): EngineAlert => ({
  *  already moved this gate once and must not move it again — the
  *  customer decides each entry fresh. */
 function consumedVerdict(call: StageCall, verdict: string, payload: AcceptPayload): boolean {
-  const records = settledOf(call);
-  for (let i = records.length - 1; i >= 0; i--) {
-    const r = records[i];
-    if (r.stage !== call.stage.name) {
-      continue;
-    }
+  // ANY settled customer-signed entry, not only the last: a delegated
+  // accept can settle between a rejection and the next entry, and the
+  // stale rejection must still read as spent. Delegated settles echo
+  // no channel verdict — they never consume one.
+  return settledOf(call).some(r => {
     const p = r.payload;
     return (
+      r.stage === call.stage.name &&
       r.verdict === verdict &&
       isRecord(p) &&
+      p.decided_by === undefined &&
       p.accepted_by === payload.accepted_by &&
       (p.notes ?? null) === (payload.notes ?? null) &&
       (p.ts ?? null) === (payload.ts ?? null)
     );
-  }
-  return false;
+  });
 }
 
 /** One gate rule on the verdict record — the fail-closed alert it
@@ -428,6 +468,221 @@ function outcomeFromVerdict(call: StageCall, raw: unknown, key: string | undefin
   return { verdict, payload };
 }
 
+// --- standing delegation (specs/BRO-21-ship.spec.md R3) ----------------------
+
+/** The alerts that hand a delegated accept back to the customer. */
+const HANDBACK_ALERTS = new Set<string>([
+  PARK_ALERTS.judgeAbstained,
+  PARK_ALERTS.judgeUnavailable,
+  PARK_ALERTS.delegationInvalid,
+]);
+
+/** The latest handback detail within THIS accept entry — scanning
+ *  back over this (run, item, stage)'s rows, skipping intent anchors
+ *  and non-settling alerts (a forged/malformed verdict park must not
+ *  hide the handback before it), stopping at the entry boundary: a
+ *  settled verdict row is an earlier entry's, so its handbacks never
+ *  suppress this entry's decision. */
+function handbackDetail(call: StageCall): string | undefined {
+  const rows = call.journal
+    .rows()
+    .filter(r => r.run_id === call.runId && r.item === call.item && r.stage === call.stage.name);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (r.verdict !== undefined) {
+      return undefined; // an earlier entry settled here — this entry has no handback
+    }
+    if (r.alert !== undefined && HANDBACK_ALERTS.has(r.alert)) {
+      return r.detail ?? '';
+    }
+  }
+  return undefined;
+}
+
+/** What each accept verdict does — the consequence the judge (and the
+ *  customer reading the question) decides on. */
+const VERDICT_CONSEQUENCES = new Map<string, string>([
+  ['accepted', 'the run moves on to merge — signed for the customer by their delegation'],
+  [REJECTED_VERDICT, 'the run re-enters the fix path — the customer writes the fix scope'],
+  ['abandon', 'the run closes terminal — nothing merges'],
+]);
+
+/** The accept question — one option per declared verdict word. */
+const acceptQuestion = (call: StageCall): Question =>
+  askQuestion({
+    id: 'accept',
+    stage: call.stage.name,
+    prompt: `Does the evidence for ${call.item} meet its acceptance criteria?`,
+    options: call.stage.verdicts.map(v => ({
+      id: v,
+      label: v,
+      consequence: VERDICT_CONSEQUENCES.get(v) ?? `the run takes the ${v} transition`,
+    })),
+  });
+
+/** The judge seam under the unavailability contract — a resolver
+ *  that throws JudgeUnavailable reads as no judge (handed back as
+ *  `judge-unavailable`); any other error is a caller bug and
+ *  propagates. */
+async function resolveJudge(d: AcceptDelegate): Promise<AcceptJudge | { unavailable: string }> {
+  try {
+    return await d.resolve();
+  } catch (e) {
+    if (e instanceof JudgeUnavailable) {
+      return { unavailable: e.message };
+    }
+    throw e;
+  }
+}
+
+/** Why a question came back → the park alert it raises. */
+const RETURN_ALERTS = new Map<QuestionReturn, string>([
+  ['judge-abstained', PARK_ALERTS.judgeAbstained],
+  ['judge-unavailable', PARK_ALERTS.judgeUnavailable],
+]);
+
+/** A handback park — the detail carries the consumption stamp of the
+ *  delegation row it answers for. */
+const handback = (alert: string, detail: string, stamp: string): EngineAlert => ({
+  alert,
+  detail: `${detail}${stamp}`,
+});
+
+/** Ask the judge under a valid delegation. A stage with fewer than
+ *  two verdicts has nothing to delegate and hands back unasked. Only
+ *  a confident `accepted` settles: `rejected` needs the customer's fix scope and
+ *  `abandon` is terminal — the judge may lean there, but the customer
+ *  signs it. */
+async function judgeAccept(
+  call: StageCall,
+  d: AcceptDelegate,
+  stamp: string
+): Promise<EngineOutcome> {
+  const verdicts = call.stage.verdicts;
+  if (verdicts.length < 2) {
+    // a one-verdict accept stage is valid formula, but a question
+    // needs two author options — there is no choice to delegate
+    return handback(
+      PARK_ALERTS.judgeUnavailable,
+      `accept stage ${call.stage.name} declares one verdict (${verdicts.join(', ')}) — ` +
+        'no choice to delegate; the customer signs this one',
+      stamp
+    );
+  }
+  const j = await resolveJudge(d);
+  if ('unavailable' in j) {
+    return handback(PARK_ALERTS.judgeUnavailable, j.unavailable, stamp);
+  }
+  const question: Question = acceptQuestion(call);
+  const opts: DelegateOpts = {
+    judge: j.judge,
+    confidence: j.confidence,
+    question,
+    state: evidenceBundle(call),
+  };
+  const decision = await delegateQuestion(opts);
+  if (decision.status !== 'decided') {
+    return handback(
+      RETURN_ALERTS.get(decision.status) ?? PARK_ALERTS.judgeAbstained,
+      decision.detail,
+      stamp
+    );
+  }
+  if (decision.option !== 'accepted') {
+    return handback(
+      PARK_ALERTS.judgeAbstained,
+      `judge leaned ${decision.option} (confidence ${decision.confidence}) — ` +
+        'only an accept is delegable; the customer signs this one',
+      stamp
+    );
+  }
+  const payload: AcceptPayload = {
+    accepted_by: call.customer as string, // the customer gate proved it
+    decided_by: 'judge',
+    model: decision.model,
+    confidence: decision.confidence,
+  };
+  return { verdict: 'accepted', payload };
+}
+
+/** No customer verdict waiting → consult the standing delegation.
+ *  None in force → 'pending' (the customer decides). This entry was
+ *  handed back for the SAME latest delegation row → 'pending': the
+ *  question is the customer's now, so neither the judge nor the
+ *  invalid-row alert repeats every wake. Any other latest row — one
+ *  appended after the handback, whatever its `ts` says — is evaluated
+ *  afresh: an invalid one hands back as `delegation-invalid` (a
+ *  worker cannot delegate, and a malformed row never stalls
+ *  silently), a valid one asks the judge. */
+async function delegatedAccept(
+  call: StageCall,
+  d: AcceptDelegate,
+  key: string | undefined
+): Promise<EngineOutcome> {
+  const query: DelegationQuery = {
+    runId: call.runId,
+    item: call.item,
+    stage: call.stage.name,
+    customer: call.customer,
+    key,
+  };
+  const status = resolveDelegation(await d.channel(call), query);
+  if (status.status === 'none') {
+    return 'pending';
+  }
+  const stamp = delegationStamp(status.fingerprint);
+  if (handbackDetail(call)?.endsWith(stamp) === true) {
+    return 'pending';
+  }
+  if (status.status === 'invalid') {
+    return handback(PARK_ALERTS.delegationInvalid, status.detail, stamp);
+  }
+  const out = await judgeAccept(call, d, stamp);
+  return isSettle(out) && !(await stillInForce(call, d, query, status.fingerprint))
+    ? 'pending'
+    : out;
+}
+
+/** A settling outcome — a verdict, not an alert or 'pending'. */
+const isSettle = (o: EngineOutcome): boolean => typeof o === 'object' && 'verdict' in o;
+
+/** Is the delegation row the judge answered under STILL the latest
+ *  active one? Re-read after the judge returns: a customer who revoked
+ *  (`none`) or replaced the row while the decide was in flight must
+ *  not be settled for — the gate stays the customer's ('pending'),
+ *  and a replacement row is evaluated on the next wake. */
+async function stillInForce(
+  call: StageCall,
+  d: AcceptDelegate,
+  query: DelegationQuery,
+  fingerprint: string
+): Promise<boolean> {
+  const now = resolveDelegation(await d.channel(call), query);
+  return now.status === 'active' && now.fingerprint === fingerprint;
+}
+
+/** The gate's full read — the customer's verdict first; with no
+ *  settling verdict, the standing delegation (when wired). */
+async function settle(
+  call: StageCall,
+  deps: AcceptDeps,
+  raw: unknown,
+  key: string | undefined
+): Promise<EngineOutcome> {
+  const out = outcomeFromVerdict(call, raw, key);
+  if (out !== 'pending' || deps.delegate === undefined) {
+    return out;
+  }
+  const delegated = await delegatedAccept(call, deps.delegate, key);
+  if (!isSettle(delegated)) {
+    return delegated;
+  }
+  // a verdict the customer signed while the judge decided outranks the
+  // delegation — re-read the store before journaling the judge's accept
+  const late = outcomeFromVerdict(call, await deps.verdictStore(call), key);
+  return late === 'pending' ? delegated : late;
+}
+
 /** No recorded customer → the gate can never pass → fail closed
  *  BEFORE the bundle emits (evidence must not leak to a channel
  *  nobody can sign through). */
@@ -458,7 +713,7 @@ export function acceptStage(deps: AcceptDeps): EngineHandler {
       }
       const key = await keyFor();
       await deps.emit(call, evidenceBundle(call));
-      return outcomeFromVerdict(call, await deps.verdictStore(call), key);
+      return settle(call, deps, await deps.verdictStore(call), key);
     },
     async recheck(call: StageCall): Promise<EngineOutcome | undefined> {
       const denied = customerGate(call);
@@ -466,15 +721,18 @@ export function acceptStage(deps: AcceptDeps): EngineHandler {
         return denied;
       }
       const key = await keyFor();
-      const raw = await deps.verdictStore(call);
+      let raw = await deps.verdictStore(call);
       if (raw === undefined) {
         // the emit may have died inside the pending intent's crash
-        // window — re-emit (the channel dedups on run+stage), then
-        // stay suspended: the intent remains the resume anchor
+        // window — re-emit (the channel dedups on run+stage); with no
+        // delegation in force the gate stays suspended and the intent
+        // remains the resume anchor. The store is re-read after the
+        // emit (as invoke does): a verdict the customer signed while
+        // it was in flight outranks the standing delegation.
         await deps.emit(call, evidenceBundle(call));
-        return 'pending';
+        raw = await deps.verdictStore(call);
       }
-      return outcomeFromVerdict(call, raw, key);
+      return settle(call, deps, raw, key);
     },
   };
 }

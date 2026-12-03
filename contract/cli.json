@@ -390,7 +390,7 @@
     "pipeline": {
       "name": "pipeline",
       "group": "pipeline",
-      "summary": "Pipeline surface — run|accept|answer|wake: queue→run starter, verdict store, settled-run waker",
+      "summary": "Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker",
       "spellings": ["pipeline"],
       "aliases": [],
       "hidden": false,
@@ -439,6 +439,19 @@
               "0": "answers recorded on the run channel",
               "1": "no run awaiting answers or an unreadable file",
               "2": "usage"
+            }
+          },
+          "delegate": {
+            "flags": {
+              "<item>": "the pipeline item whose run is parked at accept",
+              "<spec>": "judge (every stage), judge=<stage>,… (listed stages) or none (revoke)",
+              "--by <id>": "signer identity — must be the run customer for the record to bind",
+              "--run <id>": "the run to write to — default: the sole run parked at accept"
+            },
+            "exits": {
+              "0": "delegation recorded on the run channel",
+              "1": "no run awaiting, an ambiguous target, or an unresolvable signer",
+              "2": "usage or an invalid delegation spec (judge, judge=<stage>,… or none)"
             }
           },
           "wake": {

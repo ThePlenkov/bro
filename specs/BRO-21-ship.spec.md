@@ -11,6 +11,11 @@ owns:
   - packages/cli/src/commands/ship-store.ts
   - packages/pipeline/src/stages/evidence.ts
   - packages/pipeline/src/stages/evidence.test.ts
+  - packages/pipeline/src/questions.ts
+  - packages/pipeline/src/questions.test.ts
+  - packages/pipeline/src/delegation.ts
+  - packages/pipeline/src/delegation.test.ts
+  - packages/pipeline/src/stages/accept-delegation.test.ts
   - site/content/docs/reference/ship.md
 beads:
   - bro-l42lx
@@ -321,3 +326,4 @@ bro ship abandon <run> --reason <text>
 
 - 2026-12-03 — Drafted (bro-l42lx).
 - 2026-12-03 — S1 landed: `bro ship <PR>` (merge → evidence fast path), `bro ship status`, the `evidence` engine and the proof bundle.
+- 2026-12-03 — S2 landed: the question schema with the core-appended `judge` option, confidence-gated `decide()` delegation, customer-signed delegation records (`bro pipeline delegate`), and delegated accept journaling `decided_by`.

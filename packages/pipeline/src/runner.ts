@@ -124,6 +124,19 @@ export const PARK_ALERTS = {
    *  cannot settle on a PR that isn't there; the world must repair
    *  (wrong ref, recreated PR) before a wake helps */
   prUnreadable: 'pr-unreadable',
+  /** a delegated question came back — the judge answered below
+   *  `judge.confidence`, flagged low confidence, abstained, or leaned
+   *  to an option it may not sign alone; the customer decides
+   *  (specs/BRO-21-ship.spec.md R3) */
+  judgeAbstained: 'judge-abstained',
+  /** a delegated question came back — no judge is configured or the
+   *  backend is unreachable; never a silent default (R3) */
+  judgeUnavailable: 'judge-unavailable',
+  /** the latest delegation record failed shape, MAC or signer
+   *  validation — keyed, workers cannot write delegation records;
+   *  unkeyed, only the `by` label is checked (same trust rules as
+   *  accept verdicts); the customer decides */
+  delegationInvalid: 'delegation-invalid',
 } as const;
 export type ParkAlert = (typeof PARK_ALERTS)[keyof typeof PARK_ALERTS];
 

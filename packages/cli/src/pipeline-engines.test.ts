@@ -6,10 +6,14 @@
  *  require a configured judge or review connector (both resolve lazily
  *  on first use). */
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { JudgeUnavailable, UnknownProviderError } from '@broject/core';
 import type { EngineHandler, EngineMap } from '@broject/pipeline';
-import { engines } from './pipeline-engines.ts';
 import { initRepo, inside } from './commands/testrepo.ts';
+import { delegatedJudge, engines } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
 
@@ -79,5 +83,27 @@ describe('production engines(dir)', () => {
       });
       assert.ok(map.judge !== undefined);
     });
+  });
+});
+
+describe('delegatedJudge — a misconfigured judge fails loud (BRO-21 R3)', () => {
+  test('an unknown provider is a config error — it propagates, never a hand-back', () => {
+    const { root, main } = initRepo('bro-engines-deleg-bad-');
+    writeFileSync(join(main, 'bro.config.json'), JSON.stringify({ judge: { provider: 'nope' } }));
+    // the global layer reads $XDG_CONFIG_HOME/bro — pin it to an empty
+    // tmp so an operator's global `providers.nope` cannot resolve it
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), 'bro-engines-xdg-'));
+    try {
+      inside(main, root, () => {
+        assert.throws(
+          () => delegatedJudge(main),
+          (e: unknown) => e instanceof UnknownProviderError && !(e instanceof JudgeUnavailable)
+        );
+      });
+    } finally {
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = prevXdg;
+    }
   });
 });

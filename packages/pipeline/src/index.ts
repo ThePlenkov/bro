@@ -1,13 +1,14 @@
 export type { AwaitingRun, AwaitTarget } from './awaiting.ts';
-export type { StageLearning, StageProbe, StageProbeHit, StageProbeResult } from './learning.ts';
 export { awaitingCustomerRuns } from './awaiting.ts';
 export type {
   AnswerFeed,
   CustomerAnswer,
   CustomerConsumed,
+  CustomerDelegation,
   CustomerRecord,
   CustomerVerdict,
   SignatureInput,
+  SignedKind,
   VerifyTarget,
 } from './customer.ts';
 export {
@@ -15,7 +16,9 @@ export {
   CUSTOMER_SUFFIX,
   contentDigest,
   customerChannelPath,
+  delegationDigest,
   fileAnswerFeed,
+  fileChannelRows,
   fileVerdictStore,
   latestVerdict,
   pendingAnswers,
@@ -26,6 +29,22 @@ export {
   verdictDigest,
   writeCustomerRecord,
 } from './customer.ts';
+export type {
+  DelegationQuery,
+  DelegationRecordInput,
+  DelegationSpec,
+  DelegationStatus,
+} from './delegation.ts';
+export {
+  DelegationError,
+  delegationFingerprint,
+  delegationRecord,
+  delegationStamp,
+  hasDelegation,
+  latestDelegationConsumed,
+  parseDelegateSpec,
+  resolveDelegation,
+} from './delegation.ts';
 export type {
   GateOn,
   PipelineFormula,
@@ -62,6 +81,28 @@ export {
   pipelineStarterLockPath,
   readJournalFile,
 } from './journal.ts';
+export type { StageLearning, StageProbe, StageProbeHit, StageProbeResult } from './learning.ts';
+export type {
+  DelegateOpts,
+  JudgeDecision,
+  Question,
+  QuestionDraft,
+  QuestionOption,
+  QuestionResolution,
+  QuestionReturn,
+} from './questions.ts';
+export {
+  answerQuestion,
+  askQuestion,
+  delegateQuestion,
+  JUDGE_OPTION,
+  JUDGE_OPTION_LABEL,
+  judgeQuestionFor,
+  QuestionSchemaError,
+  questionIssues,
+  reaskQuestion,
+  validateQuestion,
+} from './questions.ts';
 export type {
   AdmitFn,
   EngineAlert,
@@ -94,14 +135,12 @@ export {
   STAGE_INTENTS,
 } from './runner.ts';
 export type {
-  StartAction,
-  StartItemReport,
-  StartReport,
-  StartRunDeps,
-  StartRunOptions,
-} from './starter.ts';
-export { liveRunItems, startRuns, writeFormulaSidecar } from './starter.ts';
-export type { AcceptDeps, AcceptPayload, EvidenceBundle } from './stages/accept.ts';
+  AcceptDelegate,
+  AcceptDeps,
+  AcceptJudge,
+  AcceptPayload,
+  EvidenceBundle,
+} from './stages/accept.ts';
 export { acceptStage, evidenceBundle, REJECTED_VERDICT } from './stages/accept.ts';
 export type {
   ActGateDeps,
@@ -112,17 +151,6 @@ export type {
   ActGateVerdict,
 } from './stages/act-gate.ts';
 export { ACT_GATE_VERDICTS, actGateStage } from './stages/act-gate.ts';
-export type {
-  EvaluateOptions,
-  EvidenceCheck,
-  EvidenceDeps,
-  EvidenceCheckRow,
-  EvidenceCheckStatus,
-  EvidenceObservation,
-  EvidenceReport,
-  EvidenceVerdict,
-} from './stages/evidence.ts';
-export { EVIDENCE_VERDICTS, evaluateEvidence, evidenceStage } from './stages/evidence.ts';
 export type {
   CaptureDeps,
   CaptureMode,
@@ -156,6 +184,17 @@ export {
   stageDispatch,
   taskBacklog,
 } from './stages/classify.ts';
+export type {
+  EvaluateOptions,
+  EvidenceCheck,
+  EvidenceCheckRow,
+  EvidenceCheckStatus,
+  EvidenceDeps,
+  EvidenceObservation,
+  EvidenceReport,
+  EvidenceVerdict,
+} from './stages/evidence.ts';
+export { EVIDENCE_VERDICTS, evaluateEvidence, evidenceStage } from './stages/evidence.ts';
 export type {
   IntakeDeps,
   IntakeOutcome,
@@ -230,6 +269,14 @@ export type {
   WorkVerdict,
 } from './stages/work.ts';
 export { WORK_VERDICTS, workStage } from './stages/work.ts';
+export type {
+  StartAction,
+  StartItemReport,
+  StartReport,
+  StartRunDeps,
+  StartRunOptions,
+} from './starter.ts';
+export { liveRunItems, startRuns, writeFormulaSidecar } from './starter.ts';
 export type {
   ArtifactTrace,
   TraceDeps,

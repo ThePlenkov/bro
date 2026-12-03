@@ -26,61 +26,66 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  type ExitGate,
+  evaluateExitGate,
+  fetchPrActState,
+  gatePending,
+  type PrActState,
+} from '@broject/act';
+import {
   type AgentInfo,
   type AgentRegistryEntry,
   type DecideResult,
   deriveProviderWalls,
   type JudgeFacade,
+  JudgeUnavailable,
   loadConfig,
   notifyDir,
-  pidAlive,
-  type PrTarget,
   type ProviderEntry,
+  ProviderSurfaceError,
   type ProviderWall,
-  readAgentRegistry,
+  type PrTarget,
+  pidAlive,
   type ReviewFacade,
-  reviewHost,
   type RoutingTable,
+  readAgentRegistry,
+  reviewHost,
   taskSpecFacade,
   taskStore,
+  UnknownProviderError,
 } from '@broject/core';
+import { judgeConfig, judgeFacade } from '@broject/judge';
+import { captureLessons, probeQuestion } from '@broject/learn';
 import {
+  type AcceptJudge,
   type ActGateObservation,
   type ActGatePrRef,
+  acceptStage,
+  actGateStage,
   type CaptureOutcome,
+  captureStage,
+  classifyStage,
   type EngineMap,
   type FleetDeps,
   type FleetSpawnRequest,
+  fileAnswerFeed,
+  fileChannelRows,
+  fileVerdictStore,
   type IntakeOutcome,
+  intakeStage,
   type LandContext,
+  pipelineDir,
   type RetroReceipt,
   type ReviewDiff,
-  type StageCall,
-  acceptStage,
-  actGateStage,
-  captureStage,
-  classifyStage,
-  fileAnswerFeed,
-  fileVerdictStore,
-  intakeStage,
-  pipelineDir,
   reviewStage,
   routeStage,
+  type StageCall,
   type StageProbe,
   stageDispatch,
   taskBacklog,
   verifyStage,
   workStage,
 } from '@broject/pipeline';
-import {
-  type ExitGate,
-  type PrActState,
-  evaluateExitGate,
-  fetchPrActState,
-  gatePending,
-} from '@broject/act';
-import { judgeFacade } from '@broject/judge';
-import { captureLessons, probeQuestion } from '@broject/learn';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
@@ -405,7 +410,30 @@ function acceptEngine(dir: string): EngineMap['accept'] {
   return acceptStage({
     emit: pipelineEmit({ dir }),
     verdictStore: fileVerdictStore(dir),
+    delegate: { resolve: () => delegatedJudge(dir), channel: fileChannelRows(dir) },
   });
+}
+
+/** The judge a standing delegation asks (specs/BRO-21-ship.spec.md
+ *  R3) — an explicit, requester-authorized decide, so `judge.mode`
+ *  does not gate it; `judge.confidence` is the honor threshold. A
+ *  judge with nothing configured (no connector, no provider) is
+ *  unavailable — the accept gate hands the question back to the
+ *  customer as `judge-unavailable`, never a silent default. A judge
+ *  configured WRONG (an unknown provider, a provider without the
+ *  call surface) is a project error, not an absence: it propagates
+ *  so the command fails loud and the pending intent stays the resume
+ *  anchor, instead of parking the run for a customer who cannot fix
+ *  the config. Exported for the regression test. */
+export function delegatedJudge(dir: string): AcceptJudge {
+  try {
+    return { judge: judgeFacade(dir), confidence: judgeConfig(dir).judge.confidence };
+  } catch (e) {
+    if (e instanceof UnknownProviderError || e instanceof ProviderSurfaceError) {
+      throw e;
+    }
+    throw new JudgeUnavailable(`judge not configured: ${e instanceof Error ? e.message : e}`);
+  }
 }
 
 // --- act-gate engine (merge) -------------------------------------------------
