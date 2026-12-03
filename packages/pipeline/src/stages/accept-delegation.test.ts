@@ -477,7 +477,8 @@ accept = { accepted = "end" }
     const { judge, seen } = judgeAt(conf, () => {
       if (!pushed) {
         pushed = true;
-        h?.channel.push(delegation(CUSTOMER, '2026-12-03T11:00:00.000Z', ['verify']));
+        // still covers accept, still active — only the identity changed
+        h?.channel.push(delegation(CUSTOMER, '2026-12-03T11:00:00.000Z'));
       }
     });
     h = harness(() => ({ judge, confidence: 0.6 }));
@@ -489,6 +490,25 @@ accept = { accepted = "end" }
       acceptRows(j).some(r => r.verdict === 'accepted'),
       false
     );
+  });
+
+  test('a verdict signed while the judge decides outranks the delegation', async () => {
+    const conf = { value: 0.95 };
+    let h: ReturnType<typeof harness> | undefined;
+    let landed = false;
+    const { judge } = judgeAt(conf, () => {
+      if (!landed && h !== undefined) {
+        landed = true;
+        h.store.current = signedVerdict('rejected', 'needs a fix');
+      }
+    });
+    h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    await h.run(j);
+    const first = acceptRows(j).find(r => r.verdict !== undefined);
+    assert.equal(first?.verdict, 'rejected');
+    assert.equal((first?.payload as { decided_by?: string } | undefined)?.decided_by, undefined);
   });
 
   test('a stale rejection stays spent after a delegated settle — any entry consumes', async () => {

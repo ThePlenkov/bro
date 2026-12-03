@@ -365,14 +365,19 @@ describe('wakePipeline — customer channel', () => {
     const channel = customerChannelPath({ dir, runId: 'R1' });
     assert.ok(channel !== null);
     delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    // every ts below is derived from this instant — the hand-back row
+    // is stamped at/after it, so `skewed` always predates the hand-back
+    const beforeHandback = Date.now();
     assert.equal((await wakePipeline(deps)).runs[0].action, 'woken');
     const journalOf = () => journalRows(join(d, 'R1.journal.jsonl'));
     assert.equal(journalOf().at(-1)?.alert, 'judge-abstained');
+    assert.ok(Date.parse(journalOf().at(-1)?.ts ?? '') >= beforeHandback);
     assert.equal((await wakePipeline(deps)).runs[0].action, 'waiting');
     // a NEW row whose ts predates the hand-back (clock skew) — it was
     // never consumed, so the gate wakes and evaluates it
     confidence = 0.9;
-    delegateAll(channel, '2026-01-01T00:00:02.000Z');
+    const skewed = new Date(beforeHandback - 1000).toISOString();
+    delegateAll(channel, skewed);
     assert.equal((await wakePipeline(deps)).runs[0].action, 'woken');
     const settled = journalOf().find(r => r.stage === 'accept' && r.verdict === 'accepted');
     assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');

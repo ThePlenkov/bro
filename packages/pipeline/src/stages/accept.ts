@@ -673,7 +673,14 @@ async function settle(
   if (out !== 'pending' || deps.delegate === undefined) {
     return out;
   }
-  return delegatedAccept(call, deps.delegate, key);
+  const delegated = await delegatedAccept(call, deps.delegate, key);
+  if (!isSettle(delegated)) {
+    return delegated;
+  }
+  // a verdict the customer signed while the judge decided outranks the
+  // delegation — re-read the store before journaling the judge's accept
+  const late = outcomeFromVerdict(call, await deps.verdictStore(call), key);
+  return late === 'pending' ? delegated : late;
 }
 
 /** No recorded customer → the gate can never pass → fail closed
