@@ -25,7 +25,8 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** [0, MAX] — NaN and ±Infinity fall outside both bounds. */
-const inBudget = (n: number): boolean => n >= 0 && n <= MAX_EVIDENCE_TIMEOUT_MIN;
+const inBudget = (n: number): boolean =>
+  Number.isInteger(n) && n >= 0 && n <= MAX_EVIDENCE_TIMEOUT_MIN;
 
 function timeoutMin(raw: unknown): number {
   if (raw === undefined) return DEFAULT_EVIDENCE_TIMEOUT_MIN;
@@ -33,7 +34,7 @@ function timeoutMin(raw: unknown): number {
     // invalid input fails loud — applySections names the key and falls
     // back to the defaults instead of silently waiting a wrong budget
     throw new Error(
-      `ship.evidence.timeoutMin must be a number in [0, ${MAX_EVIDENCE_TIMEOUT_MIN}], got ${JSON.stringify(raw)}`
+      `ship.evidence.timeoutMin must be an integer in [0, ${MAX_EVIDENCE_TIMEOUT_MIN}], got ${JSON.stringify(raw)}`
     );
   }
   return raw;
@@ -48,6 +49,6 @@ export const shipSection: ConfigSection<ShipConfig> = raw => {
 
 shipSection.jsonSchema = js.obj({
   evidence: js.obj({
-    timeoutMin: { type: 'number', minimum: 0, maximum: MAX_EVIDENCE_TIMEOUT_MIN },
+    timeoutMin: { type: 'integer', minimum: 0, maximum: MAX_EVIDENCE_TIMEOUT_MIN },
   }),
 });

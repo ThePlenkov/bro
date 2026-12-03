@@ -382,6 +382,7 @@ describe('ship config section', () => {
     assert.deepEqual(shipSection(undefined), { evidence: { timeoutMin: 30 } });
     assert.deepEqual(shipSection({ evidence: { timeoutMin: 5 } }), { evidence: { timeoutMin: 5 } });
     assert.throws(() => shipSection({ evidence: { timeoutMin: -1 } }), /timeoutMin/);
+    assert.throws(() => shipSection({ evidence: { timeoutMin: 1.5 } }), /must be an integer/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: '5' } }), /timeoutMin/);
   });
 });

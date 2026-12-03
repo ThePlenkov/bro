@@ -235,14 +235,21 @@ async function waitForEvidence(
 ): Promise<{ report: EvidenceReport; meta?: PrMeta; polls: number }> {
   const { deps } = ctx;
   const deadline = deps.now() + deps.config.evidence.timeoutMin * 60_000;
-  for (let polls = 1; ; polls += 1) {
-    const { obs, meta } = observe(deps.rev, ctx.t);
-    const final = deps.now() >= deadline;
-    const report = evaluateEvidence(obs, { final });
-    if (report.verdict !== 'pending') return { report, meta, polls };
-    deps.log(`ship: evidence pending — ${report.reasons.join('; ')}`);
-    await deps.sleep(Math.max(0, Math.min(deps.pollMs, deadline - deps.now())));
-  }
+  return pollEvidence(ctx, deadline, 1);
+}
+
+async function pollEvidence(
+  ctx: RunCtx,
+  deadline: number,
+  polls: number
+): Promise<{ report: EvidenceReport; meta?: PrMeta; polls: number }> {
+  const { deps } = ctx;
+  const { obs, meta } = observe(deps.rev, ctx.t);
+  const report = evaluateEvidence(obs, { final: deps.now() >= deadline });
+  if (report.verdict !== 'pending') return { report, meta, polls };
+  deps.log(`ship: evidence pending — ${report.reasons.join('; ')}`);
+  await deps.sleep(Math.max(0, Math.min(deps.pollMs, deadline - deps.now())));
+  return pollEvidence(ctx, deadline, polls + 1);
 }
 
 const ROW_VERDICT = new Map<string, EvidenceVerdict>([
@@ -435,8 +442,11 @@ interface StatusCtx {
   json: boolean;
 }
 
-const unreadableText = (read: RunRead | undefined, run: string): string =>
-  read === undefined ? `no run ${run}` : `run ${run} unreadable: ${read.ok ? '' : read.error}`;
+function unreadableText(read: RunRead | undefined, run: string): string {
+  if (read === undefined) return `no run ${run}`;
+  if (read.ok) return `run ${run} unreadable: `;
+  return `run ${run} unreadable: ${read.error}`;
+}
 
 function printSlice(log: (line: string) => void, slice: SliceEvidence): void {
   log(`  ${slice.pr} merged=${slice.mergedSha ?? 'unknown'} branch=${slice.branch ?? 'unknown'}`);
@@ -449,7 +459,7 @@ function showRun(ctx: StatusCtx, run: string): boolean {
   if (!SHIP_RUN_ID_RE.test(run)) throw usageError(`invalid run id ${JSON.stringify(run)}`);
   const ref = { root: ctx.root, run };
   const read = readShipRun(ref);
-  if (read === undefined || !read.ok) {
+  if (!read?.ok) {
     ctx.deps.log(`ship status: ${unreadableText(read, run)}`);
     return false;
   }

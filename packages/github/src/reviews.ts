@@ -1825,15 +1825,8 @@ async function scanPrNode(t: PrTarget, node: ScanNode | null): Promise<MergedPrS
   if (!mergedAt && !(state === 'CLOSED' && closedAt)) {
     return null;
   }
-  let threads = toReviewThreads(node.reviewThreads?.nodes ?? []);
-  // >100 threads on one PR is rare — full paginated fetch per-PR.
-  if (node.reviewThreads?.pageInfo?.hasNextPage) {
-    try {
-      threads = await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
-    } catch {
-      return null;
-    }
-  }
+  const threads = await scanThreads(t, node);
+  if (threads === null) return null;
   return {
     info: {
       title: node.title ?? '',
@@ -1847,6 +1840,17 @@ async function scanPrNode(t: PrTarget, node: ScanNode | null): Promise<MergedPrS
     labels: (node.labels?.nodes ?? []).map(l => l.name ?? ''),
     updatedAt: node.updatedAt ?? null,
   };
+}
+
+async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] | null> {
+  if (!node.reviewThreads?.pageInfo?.hasNextPage) {
+    return toReviewThreads(node.reviewThreads?.nodes ?? []);
+  }
+  try {
+    return await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
+  } catch {
+    return null;
+  }
 }
 
 /** Aliased-GraphQL probe: one `gh api graphql` call per ~15 PRs covers
