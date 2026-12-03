@@ -367,3 +367,52 @@ describe('bro pipeline answer', () => {
     );
   });
 });
+
+describe('bro pipeline delegate', () => {
+  test('records a signed standing delegation on the sole run parked at accept', () => {
+    const { root, main } = initRepo('bro-pipeline-del-');
+    inside(main, root, () =>
+      cleanSessionEnv(() => {
+        parkAtAccept(main, 'run-1');
+        process.env.BRO_PIPELINE_KEY = 'channel-key-d';
+        const r = exits(() =>
+          runPipelineCommand(['delegate', ITEM, 'judge=accept', '--by', 'cust-1'])
+        );
+        assert.equal(r.code, -1);
+        const rows = channel(main, 'run-1');
+        assert.equal(rows.length, 1);
+        const rec = rows[0] as Record<string, unknown>;
+        assert.equal(rec.kind, 'delegation');
+        assert.equal(rec.delegate, 'judge');
+        assert.deepEqual(rec.stages, ['accept']);
+        assert.equal(rec.by, 'cust-1');
+        assert.ok(recordSignatureValid({ key: 'channel-key-d', runId: 'run-1', record: rec }));
+        assert.match(r.out[0] ?? '', /recorded delegation judge=accept for bro-p1 on run run-1/);
+      })
+    );
+  });
+
+  test('an invalid delegation spec is refused at the boundary — nothing lands', () => {
+    const { root, main } = initRepo('bro-pipeline-del2-');
+    inside(main, root, () =>
+      cleanSessionEnv(() => {
+        parkAtAccept(main, 'run-1');
+        const r = exits(() => runPipelineCommand(['delegate', ITEM, 'human', '--by', 'c']));
+        assert.equal(r.code, 2);
+        assert.match(r.err.join('\n'), /--delegate must be judge/);
+        assert.equal(channel(main, 'run-1').length, 0);
+      })
+    );
+  });
+
+  test('no run parked at accept → refused', () => {
+    const { root, main } = initRepo('bro-pipeline-del3-');
+    inside(main, root, () =>
+      cleanSessionEnv(() => {
+        const r = exits(() => runPipelineCommand(['delegate', ITEM, 'judge', '--by', 'c']));
+        assert.equal(r.code, 1);
+        assert.match(r.err.join('\n'), /no run parked at accept/);
+      })
+    );
+  });
+});

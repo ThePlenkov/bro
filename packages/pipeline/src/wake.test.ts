@@ -6,13 +6,19 @@
  * Hermetic: fake journal dirs, scripted engines, injected probes.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { holdFileLock, testRepoInit } from '@broject/core';
+import { holdFileLock, type JudgeFacade, testRepoInit } from '@broject/core';
 import { parse } from 'smol-toml';
-import { appendCustomerRecord, customerChannelPath, fileVerdictStore } from './customer.ts';
+import {
+  appendCustomerRecord,
+  customerChannelPath,
+  fileChannelRows,
+  fileVerdictStore,
+} from './customer.ts';
+import { delegationRecord } from './delegation.ts';
 import { parsePipelineFormula } from './formula.ts';
 import {
   appendJournalRow,
@@ -124,6 +130,38 @@ const verdictRecord = (item: string, verdict: string) => ({
   accepted_by: CUSTOMER,
   ts: TS,
 });
+
+/** A judge that always leans `accepted` at the given confidence. */
+const acceptingJudge = (confidence: () => number): JudgeFacade => ({
+  decide: async (_s, qs) => ({
+    answers: {
+      [Object.keys(qs)[0] ?? '']: {
+        type: 'choice',
+        choice: 'accepted',
+        probabilities: {},
+        confidence: confidence(),
+        decidedBy: 'systemone',
+      },
+    },
+    model: 'jev-1',
+    latencyMs: 1,
+    lowConfidence: [],
+  }),
+});
+
+/** Append an unscoped customer-signed `judge` delegation for run R1. */
+const delegateAll = (channel: string, ts: string): void => {
+  appendCustomerRecord(
+    channel,
+    delegationRecord({ runId: 'R1', item: ITEM, spec: { delegate: 'judge' }, by: CUSTOMER, ts })
+  );
+};
+
+const journalRows = (path: string): JournalRow[] =>
+  readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(l => l.trim() !== '')
+    .map(l => JSON.parse(l) as JournalRow);
 
 describe('scanPipelineRuns', () => {
   test('discovers one view per (run,item) with the collapsed tail', () => {
@@ -268,6 +306,43 @@ describe('wakePipeline — customer channel', () => {
     const r3 = await wakePipeline(deps);
     const row = r3.runs.find(r => r.item === ITEM);
     assert.ok(row === undefined || row.action === 'skipped');
+  });
+
+  test('a standing delegation wakes a pending emit; a judge hand-back re-wakes on the customer', async () => {
+    const { dir, d } = repo();
+    acceptPending(d);
+    let confidence = 0.3;
+    const judge = acceptingJudge(() => confidence);
+    const engines = tailEngines();
+    engines.accept = acceptStage({
+      emit: async () => {},
+      verdictStore: fileVerdictStore(dir),
+      keyFor: noKey,
+      delegate: { resolve: () => ({ judge, confidence: 0.6 }), channel: fileChannelRows(dir) },
+    });
+    const deps: WakeDeps = {
+      dir,
+      resolve: resolver(dir, engines),
+      now: () => Date.parse(TS) + 100,
+    };
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    // the delegation wakes the gate; the judge is unsure → handed back
+    const r1 = await wakePipeline(deps);
+    assert.equal(r1.runs[0].action, 'woken');
+    const journalOf = () => journalRows(join(d, 'R1.journal.jsonl'));
+    assert.equal(journalOf().at(-1)?.alert, 'judge-abstained');
+    // nothing new on the channel → the hand-back waits on the customer
+    const r2 = await wakePipeline(deps);
+    assert.equal(r2.runs[0].action, 'waiting');
+    // a fresh delegation (newer than the hand-back) re-asks the judge
+    confidence = 0.9;
+    delegateAll(channel, new Date(Date.now() + 60_000).toISOString());
+    const r3 = await wakePipeline(deps);
+    assert.equal(r3.runs[0].action, 'woken');
+    const settled = journalOf().find(r => r.stage === 'accept' && r.verdict === 'accepted');
+    assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');
   });
 
   test('a stale pending emit re-fires on the re-emit cadence (crash-window emit)', async () => {

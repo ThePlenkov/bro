@@ -31,10 +31,10 @@ import { join } from 'node:path';
 import {
   holdFileLock,
   LockTimeout,
+  lockHolderPid,
   type MaybePromise,
   type ProviderWall,
   readAgentRegistry,
-  lockHolderPid,
 } from '@broject/core';
 import {
   customerChannelPath,
@@ -42,6 +42,7 @@ import {
   pendingAnswers,
   readCustomerFile,
 } from './customer.ts';
+import { hasDelegation } from './delegation.ts';
 import { type PipelineFormula, type PipelineStage, transitionFor } from './formula.ts';
 import {
   fileJournal,
@@ -49,8 +50,8 @@ import {
   journalRecords,
   type PipelineJournal,
   pipelineDir,
-  RUN_ID_RE,
   pipelineStarterLockPath,
+  RUN_ID_RE,
 } from './journal.ts';
 import {
   flowTail,
@@ -345,6 +346,11 @@ const CUSTOMER_ALERTS = new Set([
   'customer-mismatch',
   'fix-notes-missing',
   'answer-malformed',
+  // a delegated question handed back (specs/BRO-21-ship.spec.md R3) —
+  // the customer's verdict or a fresh delegation repairs it
+  'judge-abstained',
+  'judge-unavailable',
+  'delegation-invalid',
 ]);
 
 const QUEUE_WALL_REASONS = new Set(['onwall', 'chain-spent']);
@@ -460,6 +466,11 @@ function capsFor(
   return { inFlight, stageCap };
 }
 
+/** A verdict OR a standing delegation — customer input the accept
+ *  gate can act on. */
+const customerSpoke = (rows: unknown[]): boolean =>
+  latestVerdict(rows) !== undefined || hasDelegation(rows);
+
 /** The pending-intent decision — per intent word. `emit` waits on
  *  the customer channel (verdict candidate OR the re-emit cadence);
  *  `gate` on the PR probe; `spawn` on registry churn (the sig gate
@@ -478,7 +489,7 @@ async function decidePending(
   const tag = `pending:${anchor.intent}@${anchor.stage}`;
   const at = { a: tag, at: view.tail.attempt };
   if (anchor.intent === STAGE_INTENTS.accept) {
-    const verdict = latestVerdict(rows) !== undefined;
+    const verdict = customerSpoke(rows);
     const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
     const reemit = deps.reemitMs ?? 30 * 60_000;
     const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;

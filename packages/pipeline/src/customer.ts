@@ -94,7 +94,33 @@ export interface CustomerConsumed {
   ts: string;
 }
 
-export type CustomerRecord = CustomerVerdict | CustomerAnswer | CustomerConsumed;
+/** A standing judge delegation (specs/BRO-21-ship.spec.md §Interview
+ *  contract — standing delegation): the customer answers `judge` in
+ *  advance for every question, or only the listed stages. `none`
+ *  revokes. The LATEST delegation row wins; it binds only when signed
+ *  by the run's recorded customer (and MAC-verified when a channel key
+ *  is configured) — a worker cannot write one, same trust rules as a
+ *  verdict. */
+export interface CustomerDelegation {
+  kind: 'delegation';
+  item: string;
+  /** `judge` delegates; `none` revokes an earlier delegation */
+  delegate: 'judge' | 'none';
+  /** the stages delegated — absent means every stage */
+  stages?: string[];
+  /** who signed — must equal the run's recorded customer */
+  by: string;
+  /** the keyed MAC ({@link signCustomerRecord}) — the content slot
+   *  binds a digest of `{delegate, stages}` */
+  signature?: string;
+  ts: string;
+}
+
+export type CustomerRecord =
+  | CustomerVerdict
+  | CustomerAnswer
+  | CustomerConsumed
+  | CustomerDelegation;
 
 /** `<git-common>/bro/pipeline/<run_id>.customer.jsonl` — null outside
  *  a repo. Same path-safety rule as the journal: an unsafe run id
@@ -195,6 +221,17 @@ const isUpto = (v: unknown): v is number => typeof v === 'number' && Number.isIn
  *  than the marker can prove. */
 const markerBound = (r: Record<string, unknown>, i: number): number =>
   isUpto(r.upto) ? r.upto : i + 1;
+
+/** The durable channel-rows binding — every parsed row of THIS
+ *  run's customer channel (empty outside a repo or before the first
+ *  record). The delegation reader resolves the latest delegation over
+ *  it. */
+export function fileChannelRows(dir: string) {
+  return (call: StageCall): unknown[] => {
+    const file = customerChannelPath({ dir, runId: call.runId });
+    return file === null ? [] : readCustomerFile(file);
+  };
+}
 
 /** Rows not yet covered by a `consumed` marker — the pending answer
  *  input a waking intake drains. A marker bounds by the row count it
@@ -314,6 +351,10 @@ export function pipelineKey(over?: { env?: NodeJS.ProcessEnv; home?: string }): 
   }
 }
 
+/** The record kinds a MAC can sign — `consumed` markers are runner
+ *  bookkeeping, never customer authority. */
+export type SignedKind = 'verdict' | 'answer' | 'delegation';
+
 /** The fields a record's MAC binds — every field the accept gate
  *  compares is inside the message, so an edited signer, verdict, or
  *  timestamp cannot re-verify. `content` is a DIGEST of the
@@ -325,9 +366,9 @@ export function pipelineKey(over?: { env?: NodeJS.ProcessEnv; home?: string }): 
 export interface SignatureInput {
   runId: string;
   item: string;
-  kind: 'verdict' | 'answer';
+  kind: SignedKind;
   content?: string;
-  /** `accepted_by` for a verdict, `by` for an answer */
+  /** `accepted_by` for a verdict, `by` for an answer or delegation */
   signer?: string;
   ts?: string;
 }
@@ -365,29 +406,66 @@ const signedMessage = (input: SignatureInput): string =>
 export const signCustomerRecord = (key: string, input: SignatureInput): string =>
   createHmac('sha256', key).update(signedMessage(input)).digest('hex');
 
+/** A delegation record's content slot — sha256 of the canonical
+ *  `{delegate, stages}` payload (an absent `stages` drops out of the
+ *  JSON, same bytes on both sides): a worker widening the delegated
+ *  stages under a copied signature breaks the MAC. */
+export const delegationDigest = (r: { delegate: unknown; stages: unknown }): string =>
+  contentDigest({ delegate: r.delegate, stages: r.stages });
+
+/** Per-kind field positions a record's MAC binds — the content
+ *  digest and the signer field. */
+interface SignedFields {
+  content(raw: Record<string, unknown>): string;
+  signer(raw: Record<string, unknown>): unknown;
+}
+
+const SIGNED_FIELDS = new Map<SignedKind, SignedFields>([
+  [
+    'verdict',
+    {
+      content: raw => verdictDigest({ verdict: raw.verdict, notes: raw.notes }),
+      signer: raw => raw.accepted_by,
+    },
+  ],
+  ['answer', { content: raw => contentDigest(raw.answers), signer: raw => raw.by }],
+  [
+    'delegation',
+    {
+      content: raw => delegationDigest({ delegate: raw.delegate, stages: raw.stages }),
+      signer: raw => raw.by,
+    },
+  ],
+]);
+
+/** A raw record's signed kind — `answer` and `delegation` by their
+ *  explicit kind; everything else verifies as a verdict (kind-less
+ *  verdict candidates included). */
+const signedKindOf = (raw: Record<string, unknown>): SignedKind =>
+  raw.kind === 'answer' || raw.kind === 'delegation' ? raw.kind : 'verdict';
+
+const optString = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
 /** The input a raw channel record's signature was computed over —
  *  the field-position map depends on `kind` (`accepted_by` for a
- *  verdict, `by` for an answer; the verdict word vs. the answers
- *  digest). Callers prove the record's shape first — the gate's
- *  shape checks precede its signature check. */
-const inputFor = (runId: string, raw: Record<string, unknown>): SignatureInput =>
-  raw.kind === 'answer'
-    ? {
-        runId,
-        item: raw.item as string,
-        kind: 'answer',
-        content: contentDigest(raw.answers),
-        signer: raw.by as string | undefined,
-        ts: raw.ts as string | undefined,
-      }
-    : {
-        runId,
-        item: raw.item as string,
-        kind: 'verdict',
-        content: verdictDigest({ verdict: raw.verdict, notes: raw.notes }),
-        signer: raw.accepted_by as string | undefined,
-        ts: raw.ts as string | undefined,
-      };
+ *  verdict, `by` for an answer or delegation; the verdict word vs.
+ *  the payload digest). Callers prove the record's shape first — the
+ *  gate's shape checks precede its signature check. */
+const inputFor = (runId: string, raw: Record<string, unknown>): SignatureInput => {
+  const kind = signedKindOf(raw);
+  const fields = SIGNED_FIELDS.get(kind);
+  if (fields === undefined) {
+    throw new Error(`customer channel: no signed fields for kind ${kind}`);
+  }
+  return {
+    runId,
+    item: raw.item as string,
+    kind,
+    content: fields.content(raw),
+    signer: optString(fields.signer(raw)),
+    ts: optString(raw.ts),
+  };
+};
 
 /** The verification target — the key, the run the record claims to
  *  belong to, and the raw channel record itself (shape proven by
