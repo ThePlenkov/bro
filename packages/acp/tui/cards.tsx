@@ -93,7 +93,6 @@ function PromptFold(props: {
           syntaxStyle={props.syntax}
           conceal
           streaming
-          internalBlockMode="top-level"
           flexShrink={0}
           maxWidth={props.width() - 2}
         />
@@ -127,7 +126,6 @@ function PromptOpen(props: {
         syntaxStyle={props.syntax}
         conceal
         streaming
-        internalBlockMode="top-level"
         flexShrink={0}
         maxWidth={props.width() - 2}
       />

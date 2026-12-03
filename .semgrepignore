@@ -1,0 +1,36 @@
+# Aikido/opengrep SAST scope.
+# This file does not affect the independent secrets scanner.
+
+# Generated adapter bundles under plugins/*/bro are mechanical materializations of
+# packages/agent-plugins/adapter-core and packages/agent-plugins/src. They are
+# regenerated artifacts that must never be hand-edited. Scan the sources once;
+# scanning every generated output only duplicates the same finding. The
+# integrations/ entrypoints are live runtime sources and stay in scope.
+plugins/kilo/bro/**/*.ts
+plugins/omp/bro/**/*.ts
+plugins/opencode/bro/**/*.ts
+plugins/opencode/bro/**/*.tsx
+plugins/pi/bro/**/*.ts
+
+# Test code, fixtures, and the private agent-e2e harness are not shipped
+# runtime attack surface. They intentionally construct temporary paths,
+# fake executables, malformed input, and boundary cases. Secrets scanning
+# still covers these files because betterleaks does not consume this file.
+**/*.test.ts
+**/*.test.tsx
+**/*.e2e.test.ts
+**/test/**
+**/tests/**
+**/__tests__/**
+**/fixtures/**
+packages/agent-e2e/**
+
+# Evidence output is scanner/reviewer telemetry, not application source.
+.evidence/**
+
+
+# The only committed Claude skill pointer is a symlink into the canonical
+# .agents skill source. Scan the canonical file once; the compatibility
+# symlink is not separate runtime source and the scanner refuses to
+# traverse it at all.
+.claude/skills/typesafe-ai

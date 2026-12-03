@@ -1,0 +1,11 @@
+{
+  "name": "raw-body",
+  "version": "4.0.0",
+  "private": true,
+  "description": "CommonJS compatibility wrapper around raw-body 4 for transitive consumers that still require the raw-body 3 callable interface.",
+  "main": "index.js",
+  "license": "MIT",
+  "dependencies": {
+    "raw-body-esm": "npm:raw-body@4.0.0"
+  }
+}

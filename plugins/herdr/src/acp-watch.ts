@@ -19,9 +19,20 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   AcpRenderer,
@@ -33,6 +44,48 @@ import { pidAlive } from '../../../packages/herdr-kit/src/index.ts';
 import { shellWords } from './lib.ts';
 
 const PROTOCOL_VERSION = 1;
+
+function openedFileReplaced(
+  opened: { dev: number; ino: number },
+  current: { dev: number; ino: number } | undefined
+): boolean {
+  return current?.dev !== opened.dev || current.ino !== opened.ino;
+}
+
+function confinedFilePath(cwd: string, path: string): { real?: string; error?: string } {
+  const candidate = resolve(cwd, path);
+  const real = realpathSync(candidate);
+  const rootPrefix = cwd.endsWith(sep) ? cwd : cwd + sep;
+  if (real !== cwd && !real.startsWith(rootPrefix)) {
+    return { error: 'path escapes the session cwd' };
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- real is realpath-confined to the session cwd immediately above
+  if (!statSync(real).isFile()) {
+    return { error: 'path is not a file' };
+  }
+  return { real };
+}
+
+function readVerifiedFile(real: string): string {
+  // Read the same opened object that the race check validates. O_NOFOLLOW
+  // stops a leaf-symlink swap; O_NONBLOCK keeps a hostile FIFO from hanging
+  // the pane before fstat rejects it. The post-open inode comparison catches
+  // a parent/leaf replacement before any bytes are returned.
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- caller realpath-confines real to the session cwd; opened inode is rechecked below
+  const fd = openSync(real, flags);
+  try {
+    const opened = fstatSync(fd);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- post-open race probe for the already realpath-confined path
+    const current = statSync(real, { throwIfNoEntry: false });
+    if (!opened.isFile() || openedFileReplaced(opened, current)) {
+      throw new Error('path changed while opening');
+    }
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_STALL_TIMEOUT_MS = HANDSHAKE_TIMEOUT_MS;
 const ACP_WATCH_STATE_DIR =
@@ -263,6 +316,7 @@ const dim = (text: string, color: boolean): string => (color ? `\u001b[2m${text}
 export class Wire {
   readonly renderer: AcpRenderer;
   private readonly write: (msg: RpcMessage) => void;
+  private readonly cwd: string;
   private readonly pending = new Map<
     number | string,
     { res: (v: unknown) => void; rej: (e: Error) => void; method: string }
@@ -280,9 +334,14 @@ export class Wire {
   private turnSettled: ((reason: string | undefined) => void) | undefined;
   private turnDone = false;
 
-  constructor(write: (msg: RpcMessage) => void, renderer: AcpRenderer) {
+  constructor(write: (msg: RpcMessage) => void, renderer: AcpRenderer, cwd = process.cwd()) {
     this.write = write;
     this.renderer = renderer;
+    try {
+      this.cwd = realpathSync(resolve(cwd));
+    } catch {
+      this.cwd = resolve(cwd);
+    }
   }
 
   /** The turn boundary fires once — a real prompt response draws the
@@ -313,10 +372,14 @@ export class Wire {
       return { error: { code: -32602, message: 'fs/read_text_file: path must be a string' } };
     }
     try {
-      if (!statSync(p.path).isFile()) {
-        return { error: { code: -32000, message: 'fs/read_text_file: path is not a file' } };
+      // The backend is a protocol peer, not the local operator. A read
+      // capability must not become a host-file oracle: resolve relative
+      // paths against the session cwd, then confine the real target to it.
+      const confined = confinedFilePath(this.cwd, p.path);
+      if (confined.error !== undefined) {
+        return { error: { code: -32000, message: `fs/read_text_file: ${confined.error}` } };
       }
-      return { result: { content: readFileSync(p.path, 'utf8') } };
+      return { result: { content: readVerifiedFile(confined.real as string) } };
     } catch (err) {
       return { error: { code: -32000, message: `fs/read_text_file: ${errMsg(err)}` } };
     }
@@ -494,13 +557,17 @@ function spawnPump(cli: Cli, renderer: AcpRenderer, out: (s: string) => void): P
   });
   const exit = { done: false, detail: 'transport closed' };
   const stallTimeoutMs = cli.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
-  const wire = new Wire(msg => {
-    try {
-      child.stdin?.write(`${JSON.stringify(msg)}\n`);
-    } catch {
-      /* transport already gone */
-    }
-  }, renderer);
+  const wire = new Wire(
+    msg => {
+      try {
+        child.stdin?.write(`${JSON.stringify(msg)}\n`);
+      } catch {
+        /* transport already gone */
+      }
+    },
+    renderer,
+    cli.cwd
+  );
   let stallTimer: NodeJS.Timeout | undefined;
   const clearStallWatchdog = (): void => {
     if (stallTimer !== undefined) {

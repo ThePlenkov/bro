@@ -10,12 +10,27 @@
  * leak into the data ref by construction.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { git, gitTry } from './git.ts';
 
 export const DATA_REF = 'refs/bro/data';
+
+let materializeTempCounter = 0;
 
 function g(root: string, args: string[], input?: string): string {
   const proc = execFileSync('git', ['-C', root, ...args], {
@@ -69,6 +84,21 @@ function withIndex<T>(root: string, fn: (ix: (args: string[], input?: string) =>
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function nearestExistingPath(path: string): string {
+  let current = path;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- walks the already root-contained lexical parent chain
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) return current;
+    current = parent;
+  }
+  return current;
+}
+
+function insideRoot(path: string, root: string): boolean {
+  return path === root || path.startsWith(root + sep);
 }
 
 interface TreeEntry {
@@ -234,6 +264,100 @@ export function dataRefPush(
   return false;
 }
 
+interface MaterializeContext {
+  root: string;
+  ref: string;
+  realRoot: string;
+  tracked: ReadonlySet<string>;
+}
+
+function materializeDest(root: string, path: string, tracked: ReadonlySet<string>): string | null {
+  // hostile remote: '..' segments in tree names could escape the root
+  const dest = resolve(root, path);
+  if (dest !== root && !dest.startsWith(root + sep)) {
+    console.error(`warning: skipping out-of-root data ref path: ${path}`);
+    return null;
+  }
+  const normalizedPath = relative(root, dest).split(sep).join('/');
+  if (normalizedPath.split('/').includes('.git')) {
+    console.error(`warning: skipping git-metadata path in data ref: ${path}`);
+    return null;
+  }
+  if (tracked.has(normalizedPath)) {
+    console.error(`warning: skipping tracked path in data ref: ${path}`);
+    return null;
+  }
+  return dest;
+}
+
+function prepareParentDir(dest: string, realRoot: string, path: string): string | null {
+  const parentDir = dirname(dest);
+  // Validate the nearest existing ancestor BEFORE mkdir: a symlinked
+  // parent must not receive new directories outside the checkout.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes the already root-contained parent before comparing
+  const realAnchor = realpathSync(nearestExistingPath(parentDir));
+  if (!insideRoot(realAnchor, realRoot)) {
+    console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
+    return null;
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dest passed lexical and nearest-ancestor containment checks
+  mkdirSync(parentDir, { recursive: true });
+  // lexical check isn't enough — a symlinked parent dir still writes
+  // outside the worktree, so verify the real parent after creation too
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizes the already root-contained parent before comparing
+  const realParent = realpathSync(parentDir);
+  if (!insideRoot(realParent, realRoot)) {
+    console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
+    return null;
+  }
+  return parentDir;
+}
+
+function writeReplacement(data: string, dest: string, parentDir: string): void {
+  const tmp = join(parentDir, `.dataref-${process.pid}-${materializeTempCounter++}.tmp`);
+  let fd: number | undefined;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- tmp is a fresh sibling inside the validated parent
+    fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- inspects the destination leaf without following a symlink so replacement preserves regular-file permissions only
+    const existing = lstatSync(dest, { throwIfNoEntry: false });
+    if (existing?.isFile() === true) {
+      fchmodSync(fd, existing.mode & 0o777);
+    }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- descriptor belongs to the guarded O_EXCL temporary sibling
+    writeFileSync(fd, data);
+    closeSync(fd);
+    fd = undefined;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- destination is root-contained; rename replaces rather than follows a leaf symlink
+    renameSync(tmp, dest);
+  } catch (error) {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+function materializeEntry(ctx: MaterializeContext, path: string): boolean {
+  const { root, ref, realRoot, tracked } = ctx;
+  const dest = materializeDest(root, path, tracked);
+  if (dest === null) {
+    return false;
+  }
+  const parentDir = prepareParentDir(dest, realRoot, path);
+  if (parentDir === null) {
+    return false;
+  }
+  // Read before touching the destination: a git-show failure must never
+  // truncate the artifact already on disk. Write through a same-directory
+  // temporary file and rename it over the leaf — rename replaces a hostile
+  // symlink itself instead of following it, on every supported platform.
+  const data = gRaw(root, ['show', `${ref}:${path}`]);
+  writeReplacement(data, dest, parentDir);
+  return true;
+}
+
 /**
  * Pull the remote data ref and write its files under the worktree —
  * restores artifacts on a fresh clone. Local-only files are left alone;
@@ -274,29 +398,11 @@ export function dataRefPull(
   // a polluted ref must not clobber repo content: tracked files are
   // skipped outright — the ref only ever carries artifacts
   const tracked = new Set(g(root, ['ls-files', '-z']).split('\0').filter(Boolean));
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- root is the operator-selected checkout being canonicalized
   const realRoot = realpathSync(root);
   let written = 0;
   for (const [path] of treeEntries(root, ref)) {
-    // hostile remote: '..' segments in tree names could escape the root
-    const dest = resolve(root, path);
-    if (dest !== root && !dest.startsWith(root + sep)) {
-      console.error(`warning: skipping out-of-root data ref path: ${path}`);
-      continue;
-    }
-    if (tracked.has(path)) {
-      console.error(`warning: skipping tracked path in data ref: ${path}`);
-      continue;
-    }
-    mkdirSync(dirname(dest), { recursive: true });
-    // lexical check isn't enough — a symlinked parent dir still writes
-    // outside the worktree, so verify the real parent too
-    const realParent = realpathSync(dirname(dest));
-    if (realParent !== realRoot && !realParent.startsWith(realRoot + sep)) {
-      console.error(`warning: skipping data ref path through symlinked dir: ${path}`);
-      continue;
-    }
-    writeFileSync(dest, gRaw(root, ['show', `${ref}:${path}`]));
-    written += 1;
+    if (materializeEntry({ root, ref, realRoot, tracked }, path)) written += 1;
   }
   return written;
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -188,6 +188,41 @@ describe('Wire — inbound requests', () => {
     );
     const res = (sent[0] as { result: { content: string } }).result;
     assert.ok(res.content.includes('sessionId'));
+  });
+
+  test('fs/read_text_file is confined to the session cwd it was given', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'acp-watch-fs-root-'));
+    const cwd = join(parent, 'session');
+    mkdirSync(cwd);
+    try {
+      writeFileSync(join(cwd, 'inside.txt'), 'inside');
+      writeFileSync(join(parent, 'outside.txt'), 'outside');
+      const sent: unknown[] = [];
+      const { r } = plain();
+      const w = new Wire(m => sent.push(m), r, cwd);
+      w.onLine(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'fs/read_text_file',
+          params: { path: 'inside.txt' },
+        })
+      );
+      assert.deepEqual(sent[0], { jsonrpc: '2.0', id: 5, result: { content: 'inside' } });
+      w.onLine(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'fs/read_text_file',
+          params: { path: '../outside.txt' },
+        })
+      );
+      const err = (sent[1] as { error: { code: number; message: string } }).error;
+      assert.equal(err.code, -32000);
+      assert.match(err.message, /escapes the session cwd/);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 

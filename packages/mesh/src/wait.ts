@@ -99,7 +99,7 @@ export function resolveWaitPlane(
     peer,
     postDir: dir,
     postForeign: false,
-    peerDir: replicaDir(gitCommon, peer.alias),
+    peerDir: replicaDir({ gitCommon, alias: peer.alias }),
     replica: true,
   };
 }
@@ -213,7 +213,7 @@ export function readDepState(plane: WaitPlane, id: string, timeoutMs?: number): 
         ? { error: `replica ${plane.peerDir} absent — \`bro mesh pull\` materializes it` }
         : shipTimeout !== undefined && shipTimeout < 1
           ? { error: 'ship read budget exhausted' }
-          : shippedIssues(plane.peerDir, id, shipTimeout);
+          : shippedIssues({ dir: plane.peerDir, capability: id, timeoutMs: shipTimeout });
     if (shipped.error !== undefined) {
       out.errors.push(`${plane.peer.alias}: ${shipped.error}`);
     } else {
