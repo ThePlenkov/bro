@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -116,7 +116,7 @@ const green: CheckInfo[] = [
 
 let dir = '';
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'bro-ship-'));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'bro-ship-')));
   execFileSync('git', ['init', '-q', dir]);
 });
 afterEach(() => {
