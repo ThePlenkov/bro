@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { parsePeer, transportOf } from './peers.ts';
+import { localCheckout, parsePeer, transportOf } from './peers.ts';
 
 describe('transportOf', () => {
   test('a live checkout on the filesystem is local; non-repo paths stay beads-remote', () => {
@@ -24,6 +24,10 @@ describe('transportOf', () => {
       assert.equal(transportOf(join(root, 'missing')), 'beads-remote');
       assert.equal(transportOf('https://gitlab.com/acme/rig.git'), 'beads-remote');
       assert.equal(transportOf('git@gitlab.com:acme/rig.git'), 'beads-remote');
+      assert.equal(localCheckout(checkout), checkout);
+      assert.equal(localCheckout(`file://${checkout}`), checkout);
+      assert.equal(localCheckout(bare), null);
+      assert.equal(localCheckout(join(root, 'missing')), null);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -112,6 +116,12 @@ describe('parsePeer', () => {
       { rig: 'mesh://a/b', remote: '/tmp/x', transport: 'pigeon' },
     ]) {
       assert.equal(parsePeer('p', raw), null, JSON.stringify(raw));
+    }
+  });
+
+  test('rejects aliases that could escape the replica path', () => {
+    for (const alias of ['../x', 'a/b', 'a\\b', '', '-x']) {
+      assert.equal(parsePeer(alias, { rig: 'mesh://a/b', remote: '/tmp/x' }), null, alias);
     }
   });
 });

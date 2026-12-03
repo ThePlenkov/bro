@@ -1,0 +1,109 @@
+# captured 2026-12-03T14:36:42Z · bro 0.3.0 (built from ThePlenkov/bro main @ 2c98d767) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s13orch (scratch repo, stealth bd store holding two open beads; ship-bead.formula.toml copied from the repo's formulas/ into .beads/formulas/. origin=ThePlenkov/bro is attached only for the loop dry-run, which reads it with one gh repo view; it is removed before everything else, so no later command can reach a live PR. No agent provider is configured and none is spawned — loop runs --dry-run, watch/drive install run --print; stderr is captured too)
+
+$ bd ready
+○ bro-28b P1 rate-limit the webhook relay
+○ bro-b7h P2 [bug] deflake notify.test.ts
+
+--------------------------------------------------------------------------------
+Ready: 2 issues with no active blockers
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+[exit=0]
+
+$ git remote add origin https://github.com/ThePlenkov/bro.git
+[exit=0]
+
+$ bro loop --dry-run --agent 'devin --prompt-file {promptFile} -p'
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+would claim bro-28b — rate-limit the webhook relay
+  worktree /tmp/s13orch--bro-28b on loop/bro-28b
+  disk: 8502M free on /tmp
+  agent: devin --prompt-file "$BRO_PROMPT_FILE" -p
+[exit=0]
+
+$ git remote remove origin
+[exit=0]
+
+$ bro convoy list
+no open molecules
+[exit=0]
+
+$ bro convoy pour ship-bead --var bead=bro-28b
+bro-mol-1gh
+[exit=0]
+
+$ bro convoy status
+bro-mol-1gh ship-bead
+  · bro-mol-vc9  Verify — bro act status until exit 0  ⟵ bro-mol-0kv
+  ▸ bro-mol-0kv  Implement bro-28b per its spec
+  · bro-mol-3ch  Close out — worktree, branch, bead, sync  ⟵ bro-mol-0xd
+  · bro-mol-0xd  Merge — bro act wait --merge  ⟵ bro-mol-vc9
+[exit=0]
+
+$ bro convoy next | jq -r '.step.id + " " + .step.title'
+bro-mol-0kv Implement bro-28b per its spec
+[exit=0]
+
+$ bro fleet delegate 'review the relay retry diff'
+error: delegate --wait needs a provider — pass --provider <name> or declare fleet.routing.<class>.chain
+[exit=1]
+
+$ bro fleet
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+fleet: 0/3 agent slots occupied
+mol          step         state    agent  provider  model  worktree  pr
+bro-mol-1gh  bro-mol-vc9  blocked  —      —         —      —         —
+bro-mol-1gh  bro-mol-0kv  ready    —      —         —      —         —
+bro-mol-1gh  bro-mol-3ch  blocked  —      —         —      —         —
+bro-mol-1gh  bro-mol-0xd  blocked  —      —         —      —         —
+[exit=0]
+
+$ bro watch
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+bro watch — 2026-12-03T14:36:56.611Z
+
+attention
+  (quiet)
+
+mols
+  mol          state  ready        gates  in-progress  blocked
+  bro-mol-1gh  step   bro-mol-0kv  —      —            bro-mol-vc9,bro-mol-3ch,bro-mol-0xd
+
+gates
+  unavailable — gh repo failed: no git remotes found
+
+fleet
+  mol          step         state    agent  provider  model  worktree  pr
+  bro-mol-1gh  bro-mol-vc9  blocked  —      —         —      —         —
+  bro-mol-1gh  bro-mol-0kv  ready    —      —         —      —         —
+  bro-mol-1gh  bro-mol-3ch  blocked  —      —         —      —         —
+  bro-mol-1gh  bro-mol-0xd  blocked  —      —         —      —         —
+
+loop
+  no loop agents on record
+
+daemon
+  down
+[exit=0]
+
+$ bro watch install --print
+# /tmp/s13orch/.git/bro/pulse.json — the want-marker; session-start rearms a dead pulse from it
+{
+  "everySec": 60,
+  "armedAt": "<install time>"
+}
+# the session owns the cadence — no OS timer is installed:
+bro watch --every 60 --for 900 --notify   # bounded window; on end: bro drive → digest → re-arm
+[exit=0]
+
+$ bro drive install --print
+# /tmp/s13orch/.git/bro/drive.json — the want-marker; session checkpoints rearm a dead supervisor from it
+{
+  "everySec": 300,
+  "armedAt": "<install time>"
+}
+# the supervisor itself:
+bro daemon run --every 300   # detached; drive.lock one-per-repo
+[exit=0]
+

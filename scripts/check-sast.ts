@@ -8,7 +8,8 @@
  * tracked and untracked files are included so this is useful before a push.
  */
 import { execFileSync } from 'node:child_process';
-import { dirname, join, relative, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tseslint from '@typescript-eslint/eslint-plugin';
 import tsParser from '@typescript-eslint/parser';
@@ -25,6 +26,26 @@ function changedFiles(base: string): string[] {
   const untracked = run('git', ['ls-files', '--others', '--exclude-standard']);
   return [...new Set(`${committed}\n${working}\n${untracked}`.split('\n').filter(Boolean))].map(
     file => resolve(root, file)
+  );
+}
+
+function codacyExclusions(): string[] {
+  const lines = readFileSync(join(root, '.codacy.yml'), 'utf8').split('\n');
+  const start = lines.findIndex(line => line === 'exclude_paths:');
+  if (start < 0) return [];
+  const patterns: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line !== '' && !line.startsWith(' ')) break;
+    const match = /^\s+- ['"]([^'"]+)['"]/.exec(line);
+    if (match) patterns.push(match[1]);
+  }
+  return patterns;
+}
+
+function visibleFiles(files: string[]): string[] {
+  const exclusions = codacyExclusions();
+  return files.filter(
+    file => !exclusions.some(pattern => matchesGlob(relative(root, file), pattern))
   );
 }
 
@@ -46,7 +67,7 @@ async function lintTypeScript(files: string[]): Promise<boolean> {
       languageOptions: {
         parser: tsParser,
         parserOptions: {
-          projectService: { allowDefaultProject: ['scripts/*.ts'] },
+          projectService: { allowDefaultProject: ['scripts/*.ts', 'plugins/herdr/src/*.ts'] },
           tsconfigRootDir: root,
         },
       },
@@ -82,12 +103,15 @@ function runCli(name: string, files: string[], args: string[]): boolean {
 
 async function main(): Promise<void> {
   const base = process.argv.slice(2).find(arg => !arg.startsWith('--')) ?? defaultBase();
-  const files = changedFiles(base);
-  const typeScript = files.filter(file => /\.(?:ts|tsx)$/.test(file));
-  const markdown = files.filter(file => /\.md$/.test(file));
-  const duplicable = files.filter(file => /\.(?:js|jsx|ts|tsx|mjs|cjs)$/.test(file));
+  const allFiles = changedFiles(base);
+  // Codacy exclusions adjudicate analyzer-specific false positives. They
+  // must not remove files from independent markdownlint/jscpd coverage.
+  const lintFiles = visibleFiles(allFiles);
+  const typeScript = lintFiles.filter(file => /\.(?:ts|tsx)$/.test(file));
+  const markdown = allFiles.filter(file => /\.md$/.test(file));
+  const duplicable = allFiles.filter(file => /\.(?:js|jsx|ts|tsx|mjs|cjs)$/.test(file));
 
-  console.log(`check-sast: ${files.length} changed file(s) from ${base}`);
+  console.log(`check-sast: ${allFiles.length} changed file(s) from ${base}`);
   const eslintOk = await lintTypeScript(typeScript);
   const markdownOk = runCli('markdownlint-cli2', markdown, []);
   const duplicationOk = runCli('jscpd', duplicable, ['--silent', '--reporters', 'console']);

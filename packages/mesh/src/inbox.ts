@@ -12,9 +12,8 @@
 import { taskStore, gitTry } from '@broject/core';
 import { storeFor } from './post.ts';
 import { envelopeFromBead, type BeadLike, type MeshEnvelope } from './envelope.ts';
-import { existsSync } from 'node:fs';
 import { localCheckout, type MeshPeer, type MeshTransport } from './peers.ts';
-import { issueLabels, meshIssues, replicaDir, syncReplica } from './pull.ts';
+import { issueLabels, meshIssues, replicaAgeMs, replicaDir, syncReplica } from './pull.ts';
 import { parseGithubRemote, scanGithub, selfLogin } from './github.ts';
 import { browseWanted, projectWanted } from './wasteland.ts';
 
@@ -109,7 +108,7 @@ function scanReplica(
     errors.push(`${peer.alias}: replica scan budget exhausted`);
     return;
   }
-  const found = meshIssues(dir, first);
+  const found = meshIssues({ dir, timeoutMs: first });
   if (found.error !== undefined) {
     errors.push(`${peer.alias}: ${found.error}`);
     return;
@@ -123,7 +122,7 @@ function scanReplica(
       errors.push(`${peer.alias}: replica scan budget exhausted`);
       return;
     }
-    const labels = issueLabels(dir, row.id, left);
+    const labels = issueLabels({ dir, id: row.id, timeoutMs: left });
     if (labels.error !== undefined) {
       errors.push(`${peer.alias}: labels for ${row.id} failed — ${labels.error}`);
       continue;
@@ -389,8 +388,8 @@ function scanPeer(
     return;
   }
   if (ctx.pull === false) {
-    const dir = replicaDir(ctx.gitCommon, peer.alias);
-    if (existsSync(dir)) {
+    const dir = replicaDir({ gitCommon: ctx.gitCommon, alias: peer.alias });
+    if (replicaAgeMs(dir) !== undefined) {
       scanReplica(dir, peer, out, errors, ctx.timeoutMs);
     }
     return;

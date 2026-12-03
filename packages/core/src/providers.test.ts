@@ -338,7 +338,7 @@ describe('providers section', () => {
         leaked: {
           type: 'api',
           baseUrl: 'https://x',
-          apiKeyEnv: 'ts_live_abc123',
+          apiKeyEnv: 'key-value-not-an-env-name',
           models: { jev: 'systemone' },
         },
         ok: {
