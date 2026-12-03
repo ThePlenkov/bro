@@ -136,3 +136,4 @@ const armed: AgentScene = {
 };
 
 export const hooks: AgentScene[] = [wiring, sessionStart, promptSubmit, stop, armed];
+export { armed, promptSubmit, sessionStart, stop, wiring };

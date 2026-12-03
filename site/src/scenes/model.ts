@@ -98,10 +98,11 @@ export interface AgentScene {
   steps: Step[];
 }
 
-/** A sidebar group: one mechanism, its features as separate scenes. */
+/** A sidebar group: one product capability, with its features as scenes. */
 export interface CaseGroup {
   id: string;
   label: string;
+  blurb: string;
   scenes: AgentScene[];
 }
 

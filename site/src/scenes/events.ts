@@ -66,3 +66,4 @@ const mailbox: AgentScene = {
 };
 
 export const events: AgentScene[] = [topics, lane, mailbox];
+export { lane, mailbox, topics };

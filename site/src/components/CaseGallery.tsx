@@ -10,8 +10,8 @@ import {
 import type { AgentScene, CaseGroup } from '../scenes/model.ts';
 import { AgentTerminal, type Player, StaticTerminal, usePlayer } from './AgentTerminal';
 
-// The hero's case gallery: a sidebar of grouped cases beside the agent
-// terminal. Each group is a mechanism; each case under it is one feature.
+// The hero's case gallery: a sidebar of capability groups beside the agent
+// terminal. Mechanisms (commands and hooks) can share a capability group.
 // The tabs are anchors: without JS each one jumps to its case — the first is
 // server-rendered in the terminal, the rest render as static transcripts in
 // noscript, each at #case-{id}. With JS the tablists go live (roving
@@ -141,6 +141,7 @@ function CaseGroupTabs({ group, first, selected, live, tabRef, pickTab, onKeyDow
       <div className="at-group-label" id={groupId(group)}>
         {group.label}
       </div>
+      <div className="at-group-blurb">{group.blurb}</div>
       <div
         role="tablist"
         aria-orientation="vertical"

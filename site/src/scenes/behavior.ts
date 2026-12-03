@@ -139,3 +139,4 @@ const debtNext: AgentScene = {
 };
 
 export const behavior: AgentScene[] = [next, gate, threads, merge, debt, debtNext];
+export { debt, debtNext, gate, merge, next, threads };
