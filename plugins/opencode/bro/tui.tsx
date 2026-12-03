@@ -328,6 +328,10 @@ function BroBoardWidget(props: BoardWidgetProps) {
 function BroBoardPanel(props: { context: Plugin.Context; board: () => BoardView | null }) {
   const theme = props.context.theme;
   const board = props.board;
+  const hasContent = (): boolean => {
+    const current = board();
+    return current !== null && boardHasContent(current);
+  };
   return (
     <box flexDirection="column" paddingLeft={1}>
       <text fg={theme.text.base}>
@@ -337,7 +341,7 @@ function BroBoardPanel(props: { context: Plugin.Context; board: () => BoardView 
         </Show>
       </text>
       <Show
-        when={board() !== null && boardHasContent(board()!)}
+        when={hasContent()}
         fallback={<text fg={theme.text.muted}>nothing in work — the rig is idle</text>}
       >
         <BoardBody board={board} theme={theme} />
@@ -346,230 +350,306 @@ function BroBoardPanel(props: { context: Plugin.Context; board: () => BoardView 
   );
 }
 
+/* plugin runtime                                                      */
+/* -------------------------------------------------------------------- */
+
+interface ContextValue {
+  context: Plugin.Context;
+}
+
+/** The host-synced location. Absent means the host has not resolved one
+ *  yet — never a license to read the server default project. */
+function contextDirectory({ context }: ContextValue): string | undefined {
+  const directory = context.location?.directory;
+  return typeof directory === 'string' && directory !== '' ? directory : undefined;
+}
+
+function eventDirectory(event: unknown): string | undefined {
+  if (typeof event !== 'object' || event === null) return undefined;
+  const location = (event as { location?: unknown }).location;
+  if (typeof location !== 'object' || location === null) return undefined;
+  const directory = (location as { directory?: unknown }).directory;
+  return typeof directory === 'string' ? directory : undefined;
+}
+
+function matchesContextLocation({ context, event }: ContextValue & { event: unknown }): boolean {
+  const directory = contextDirectory({ context });
+  return directory !== undefined && eventDirectory(event) === directory;
+}
+
+interface BoardFeed {
+  board: () => BoardView | null;
+  directory: () => string | undefined;
+  read: (directory: string) => Promise<unknown>;
+  refresh: (targetDirectory?: string) => Promise<void>;
+  stop: () => void;
+}
+
+/** The location-keyed board feed. Reads never queue behind another
+ *  project's read, stale responses die at the boundary, and retry timers
+ *  belong to the feed teardown instead of leaking past plugin reloads. */
+function createBoardFeed({ context }: ContextValue): BoardFeed {
+  const [board, setBoard] = createSignal<BoardView | null>(null);
+  const inflight = new Set<string>();
+  const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  let failures = 0;
+  let stopped = false;
+
+  const directory = (): string | undefined => contextDirectory({ context });
+  const read = (targetDirectory: string): Promise<unknown> =>
+    context.client.rpc(Bro).board({}, { location: { directory: targetDirectory } });
+  const current = (targetDirectory: string): boolean => !stopped && directory() === targetDirectory;
+
+  const applyResult = (targetDirectory: string, result: unknown): void => {
+    if (typeof result !== 'object' || result === null) return;
+    if (!current(targetDirectory)) return;
+    failures = 0;
+    setBoard({
+      ...(result as BroBoard),
+      readAt: Date.now(),
+      locationDirectory: targetDirectory,
+    });
+  };
+
+  const scheduleRetry = (targetDirectory: string): void => {
+    if (!current(targetDirectory)) return;
+    failures += 1;
+    const delay = RETRY_DELAYS_MS.at(failures - 1);
+    if (delay === undefined) return;
+    const timer = setTimeout(() => {
+      retryTimers.delete(timer);
+      void refresh(targetDirectory);
+    }, delay);
+    retryTimers.add(timer);
+  };
+
+  const refresh = async (targetDirectory = directory()): Promise<void> => {
+    if (targetDirectory === undefined) {
+      setBoard(null);
+      return;
+    }
+    if (!current(targetDirectory) || inflight.has(targetDirectory)) return;
+    inflight.add(targetDirectory);
+    try {
+      applyResult(targetDirectory, await read(targetDirectory));
+    } catch {
+      // the server part is not there (or the rig has no bro) — keep the
+      // last same-location board rather than blanking the sidebar on a
+      // transient error
+      scheduleRetry(targetDirectory);
+    } finally {
+      inflight.delete(targetDirectory);
+    }
+  };
+
+  // Location changes are board-key changes: never show the previous
+  // project's rows while the new location's first read is in flight. The
+  // owner is explicit because plugin setup is async — a rootless Solid
+  // effect would survive deactivation and duplicate itself on reload.
+  let lastDirectory: string | undefined;
+  let disposeLocationWatch: (() => void) | undefined;
+  createRoot(dispose => {
+    disposeLocationWatch = dispose;
+    createEffect(() => {
+      const nextDirectory = directory();
+      if (nextDirectory === lastDirectory) return;
+      lastDirectory = nextDirectory;
+      failures = 0;
+      setBoard(null);
+      if (nextDirectory !== undefined) void refresh(nextDirectory);
+    });
+  });
+
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    disposeLocationWatch?.();
+    for (const timer of retryTimers) clearTimeout(timer);
+    retryTimers.clear();
+  };
+
+  return { board, directory, read, refresh, stop };
+}
+
+function objectRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+function attentionDetails(event: unknown): {
+  title: string;
+  message: string;
+  severity: 'info' | 'warning' | 'error';
+} {
+  const data = objectRecord(objectRecord(event).data);
+  const rawTitle = data.title;
+  const rawMessage = data.message;
+  const rawSeverity = data.severity;
+  return {
+    title: typeof rawTitle === 'string' && rawTitle !== '' ? rawTitle : 'bro',
+    message: typeof rawMessage === 'string' ? rawMessage : '',
+    severity: rawSeverity === 'error' ? 'error' : rawSeverity === 'warning' ? 'warning' : 'info',
+  };
+}
+
+function showAttention({ context, event }: ContextValue & { event: unknown }): void {
+  const details = attentionDetails(event);
+  context.ui.toast.show({
+    title: `bro • ${details.title}`,
+    message: clip({ text: details.message }),
+    variant: details.severity,
+    duration: 10_000,
+  });
+  // the sound comes from the host's attention config — bro only names
+  // the event, never plays a file itself
+  void context.attention
+    .notify({
+      title: details.title,
+      message: details.message,
+      sound: { name: details.severity === 'error' ? 'error' : 'default' },
+    })
+    .catch(() => {});
+}
+
+/** The contract's events are host-global. Only the current location may
+ *  refresh this board or surface its attention toast. */
+function registerBoardEvents({
+  context,
+  refresh,
+}: ContextValue & { refresh: BoardFeed['refresh'] }): Array<() => void> {
+  const stops: Array<() => void> = [];
+  try {
+    const sub = context.client.rpc(Bro);
+    stops.push(
+      sub.events.on('changed', event => {
+        if (matchesContextLocation({ context, event })) void refresh();
+      })
+    );
+    stops.push(
+      sub.events.on('attention', event => {
+        if (!matchesContextLocation({ context, event })) return;
+        showAttention({ context, event });
+      })
+    );
+  } catch {
+    // no RPC client — the board poll still works
+  }
+  return stops;
+}
+
+function commandVerb(input: string | undefined): string[] {
+  const args = splitArgs({ input: input ?? '' });
+  return args.length > 0 ? args : ['status'];
+}
+
+function statusBody({ board, verb }: { board: BroBoard | undefined; verb: string[] }): string {
+  if (verb.length !== 1 || verb[0] !== 'status') {
+    return `bro ${verb.join(' ')} — the board is above`;
+  }
+  return [
+    `in work: ${board?.inWork.length ?? 0}`,
+    `ready: ${board?.readyTotal ?? 0}`,
+    `agents: ${board?.agents.length ?? 0}`,
+    board?.act ? `PR #${board.act.pr} needs attention` : '',
+  ]
+    .filter(line => line !== '')
+    .join('\n');
+}
+
+async function runStatusCommand({
+  context,
+  feed,
+  input,
+}: ContextValue & { feed: BoardFeed; input?: string }): Promise<void> {
+  const verb = commandVerb(input);
+  const title = `bro ${verb.join(' ')}`;
+  try {
+    const directory = feed.directory();
+    if (directory === undefined) {
+      context.ui.toast.show({
+        title,
+        message: 'waiting for opencode to resolve this location',
+        variant: 'info',
+        duration: 8000,
+      });
+      return;
+    }
+    const result = await feed.read(directory);
+    context.ui.toast.show({
+      title,
+      message: clip({ text: statusBody({ board: result as BroBoard | undefined, verb }) }),
+      variant: 'info',
+      duration: 10_000,
+    });
+  } catch {
+    context.ui.toast.show({
+      title,
+      message: 'bro is not reachable from this opencode',
+      variant: 'warning',
+      duration: 8000,
+    });
+  }
+}
+
+function registerCommands({ context, feed }: ContextValue & { feed: BoardFeed }): void {
+  context.keymap.layer(() => ({
+    mode: 'global',
+    commands: [
+      {
+        id: 'bro.status',
+        title: 'Show bro status',
+        group: 'bro',
+        palette: true,
+        slash: { name: 'bro', arguments: true },
+        run: async (input?: string) => {
+          await runStatusCommand({ context, feed, input });
+        },
+      },
+      {
+        id: 'bro.board',
+        title: 'Open the bro board',
+        group: 'bro',
+        palette: true,
+        run: () => {
+          void feed.refresh();
+          context.ui.panel.open('bro.board');
+        },
+      },
+    ],
+    bindings: ['bro.status', 'bro.board'],
+  }));
+}
+
 /* the plugin                                                            */
 /* -------------------------------------------------------------------- */
 
 export default Plugin.define({
   id: 'bro.cli',
   setup(context) {
-    const toast = context.ui.toast;
-    const theme = context.theme;
-
     // The board comes from the server part over the RPC contract. The
     // client is re-read on every call — it changes when the server
     // restarts, and a stale client would reject forever.
-    const client = () => context.client;
+    const feed = createBoardFeed({ context });
+    const stops = [feed.stop, ...registerBoardEvents({ context, refresh: feed.refresh })];
 
-    const [board, setBoard] = createSignal<BoardView | null>(null);
-
-    const currentDirectory = (): string | undefined => {
-      const directory = context.location?.directory;
-      return typeof directory === 'string' && directory !== '' ? directory : undefined;
-    };
-    const fetchBoard = (directory: string): Promise<unknown> =>
-      client().rpc(Bro).board({}, { location: { directory } });
-
-    // Fetches are keyed by directory: switching locations never blocks the
-    // new read behind the old one, and an old response is applied only while
-    // its directory is still current.
-    const inflight = new Set<string>();
-    // The server half registers its RPC when the host finishes loading the
-    // plugin — a TUI that starts first would read an unregistered contract
-    // and leave the sidebar blank for a whole poll interval. The retry
-    // ladder fills that window; after it, the poll interval owns it.
-    let failures = 0;
-    const refresh = async (targetDirectory = currentDirectory()): Promise<void> => {
-      if (targetDirectory === undefined) {
-        setBoard(null);
-        return;
-      }
-      if (targetDirectory !== currentDirectory()) return;
-      if (inflight.has(targetDirectory)) return;
-      inflight.add(targetDirectory);
-      try {
-        const result: unknown = await fetchBoard(targetDirectory);
-        if (typeof result !== 'object' || result === null) {
-          return;
-        }
-        if (currentDirectory() !== targetDirectory) return;
-        failures = 0;
-        setBoard({
-          ...(result as BroBoard),
-          readAt: Date.now(),
-          locationDirectory: targetDirectory,
-        });
-      } catch {
-        if (currentDirectory() !== targetDirectory) return;
-        // the server part is not there (or the rig has no bro) — keep the
-        // last same-location board rather than blanking the sidebar on a
-        // transient error
-        failures += 1;
-        const delay = RETRY_DELAYS_MS[failures - 1];
-        if (delay !== undefined) {
-          const timer = setTimeout(() => {
-            void refresh(targetDirectory);
-          }, delay);
-          stops.push(() => clearTimeout(timer));
-        }
-      } finally {
-        inflight.delete(targetDirectory);
-      }
-    };
-
-    const stops: (() => void)[] = [];
-
-    // Location changes are board-key changes: never show the previous
-    // project's rows while the new location's first read is in flight. The
-    // owner is explicit because plugin setup is async — a rootless Solid
-    // effect would survive deactivation and duplicate itself on reload.
-    let lastDirectory: string | undefined;
-    let disposeLocationWatch: (() => void) | undefined;
-    createRoot(dispose => {
-      disposeLocationWatch = dispose;
-      createEffect(() => {
-        const directory = currentDirectory();
-        if (directory === lastDirectory) return;
-        lastDirectory = directory;
-        failures = 0;
-        setBoard(null);
-        if (directory !== undefined) void refresh(directory);
-      });
-    });
-    if (disposeLocationWatch !== undefined) stops.push(disposeLocationWatch);
-
-    const eventDirectory = (event: unknown): string | undefined => {
-      if (typeof event !== 'object' || event === null) return undefined;
-      const location = (event as { location?: unknown }).location;
-      if (typeof location !== 'object' || location === null) return undefined;
-      const directory = (location as { directory?: unknown }).directory;
-      return typeof directory === 'string' ? directory : undefined;
-    };
-    const matchesCurrentLocation = (event: unknown): boolean => {
-      const directory = currentDirectory();
-      return directory !== undefined && eventDirectory(event) === directory;
-    };
-
-    // The contract's events: `changed` refreshes the board, `attention`
-    // is the "something wants a human" signal — a toast plus a sound.
-    try {
-      const sub = client().rpc(Bro);
-      stops.push(
-        sub.events.on('changed', event => {
-          if (matchesCurrentLocation(event)) void refresh();
-        })
-      );
-      stops.push(
-        sub.events.on('attention', event => {
-          if (!matchesCurrentLocation(event)) return;
-          const data = event.data as { title?: string; message?: string; severity?: string };
-          const title = typeof data.title === 'string' && data.title !== '' ? data.title : 'bro';
-          const message = typeof data.message === 'string' ? data.message : '';
-          const severity =
-            data.severity === 'error' ? 'error' : data.severity === 'warning' ? 'warning' : 'info';
-          toast.show({
-            title: `bro • ${title}`,
-            message: clip({ text: message }),
-            variant: severity,
-            duration: 10_000,
-          });
-          // the sound comes from the host's attention config — bro only
-          // names the event, never plays a file itself
-          void context.attention
-            .notify({
-              title,
-              message,
-              sound: { name: severity === 'error' ? 'error' : 'default' },
-            })
-            .catch(() => {});
-        })
-      );
-    } catch {
-      // no RPC client — the board poll below still works
-    }
-
-    void refresh();
+    void feed.refresh();
     const timer = setInterval(() => {
-      void refresh();
+      void feed.refresh();
     }, POLL_MS);
     timer.unref();
 
     // The palette/slash command — runs a bro verb and shows the output.
-    context.keymap.layer(() => ({
-      mode: 'global',
-      commands: [
-        {
-          id: 'bro.status',
-          title: 'Show bro status',
-          group: 'bro',
-          palette: true,
-          slash: { name: 'bro', arguments: true },
-          run: async (input?: string) => {
-            const args = splitArgs({ input: input ?? '' });
-            const verb = args.length > 0 ? args : ['status'];
-            try {
-              const directory = currentDirectory();
-              if (directory === undefined) {
-                toast.show({
-                  title: `bro ${verb.join(' ')}`,
-                  message: 'waiting for opencode to resolve this location',
-                  variant: 'info',
-                  duration: 8000,
-                });
-                return;
-              }
-              const result = await fetchBoard(directory);
-              const board = result as BroBoard | undefined;
-              const body =
-                verb.length === 1 && verb[0] === 'status'
-                  ? [
-                      `in work: ${board?.inWork.length ?? 0}`,
-                      `ready: ${board?.readyTotal ?? 0}`,
-                      `agents: ${board?.agents.length ?? 0}`,
-                      board?.act ? `PR #${board.act.pr} needs attention` : '',
-                    ]
-                      .filter(l => l !== '')
-                      .join('\n')
-                  : `bro ${verb.join(' ')} — the board is above`;
-              toast.show({
-                title: `bro ${verb.join(' ')}`,
-                message: clip({ text: body }),
-                variant: 'info',
-                duration: 10_000,
-              });
-            } catch {
-              toast.show({
-                title: `bro ${verb.join(' ')}`,
-                message: 'bro is not reachable from this opencode',
-                variant: 'warning',
-                duration: 8000,
-              });
-            }
-          },
-        },
-        {
-          id: 'bro.board',
-          title: 'Open the bro board',
-          group: 'bro',
-          palette: true,
-          run: () => {
-            void refresh();
-            context.ui.panel.open('bro.board');
-          },
-        },
-      ],
-      bindings: ['bro.status', 'bro.board'],
-    }));
+    registerCommands({ context, feed });
 
     const releaseSlot = context.ui.slot({
       append: 'sidebar.content',
-      render: () => <BroBoardWidget context={context} board={board} />,
+      render: () => <BroBoardWidget context={context} board={feed.board} />,
     });
 
     const releasePanel = context.ui.slot({
       append: 'session.panel',
       render: panel => (
         <Show when={panel.name === 'bro.board'}>
-          <BroBoardPanel context={context} board={board} />
+          <BroBoardPanel context={context} board={feed.board} />
         </Show>
       ),
     });

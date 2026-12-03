@@ -140,6 +140,14 @@ async function setup(h: ReturnType<typeof harness>): Promise<() => Promise<void>
   return typeof teardown === 'function' ? async () => void (await teardown()) : async () => {};
 }
 
+/** Test rows are expected by construction; a missing one is a broken
+ *  harness, so fail through an explicit throw rather than a non-null
+ *  assertion the scanner cannot distinguish from production code. */
+function required<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error('expected test value is missing');
+  return value;
+}
+
 describe('tui loader shape', () => {
   test('the TUI part declares its own id and setup', () => {
     assert.equal(plugin.id, 'bro.cli');
@@ -173,11 +181,11 @@ describe('tui setup', () => {
   test('registers the /bro slash command and the board panel command', async () => {
     const h = harness();
     const teardown = await setup(h);
-    const layer = h.layers[0]!;
+    const layer = required(h.layers[0]);
     const ids = (layer.commands ?? []).map(c => c.id);
     assert.ok(ids.includes('bro.status'));
     assert.ok(ids.includes('bro.board'));
-    assert.equal((layer.commands ?? [])[0]!.slash?.name, 'bro');
+    assert.equal(required((layer.commands ?? [])[0]).slash?.name, 'bro');
     await teardown();
   });
 
@@ -225,10 +233,10 @@ describe('tui setup', () => {
       data: { title: 'bro', message: 'PR #42 needs a fix', severity: 'error' },
     });
     assert.equal(h.toasts.length, 1);
-    assert.equal(h.toasts[0]!.variant, 'error');
-    assert.match(h.toasts[0]!.message, /PR #42/);
+    assert.equal(required(h.toasts[0]).variant, 'error');
+    assert.match(required(h.toasts[0]).message, /PR #42/);
     assert.equal(h.attention.length, 1);
-    assert.equal(h.attention[0]!.sound?.name, 'error');
+    assert.equal(required(h.attention[0]).sound?.name, 'error');
     await teardown();
   });
 
@@ -272,7 +280,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('a cross-location changed event does not refresh; a matching one uses its directory', async () => {
+  test('switching locations scopes subsequent changed-event refreshes to the new directory', async () => {
     const h = harness();
     const teardown = await setup(h);
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -297,7 +305,7 @@ describe('tui setup', () => {
   test('the board command opens the panel', async () => {
     const h = harness();
     const teardown = await setup(h);
-    const layer = h.layers[0]!;
+    const layer = required(h.layers[0]);
     const command = (layer.commands ?? []).find(c => c.id === 'bro.board');
     await command?.run?.();
     assert.deepEqual(h.panelOpens, ['bro.board']);
@@ -307,12 +315,12 @@ describe('tui setup', () => {
   test('the status command reports the board through a toast', async () => {
     const h = harness();
     const teardown = await setup(h);
-    const layer = h.layers[0]!;
+    const layer = required(h.layers[0]);
     const command = (layer.commands ?? []).find(c => c.id === 'bro.status');
     await command?.run?.('status');
     assert.equal(h.toasts.length, 1);
-    assert.match(h.toasts[0]!.message, /in work: 1/);
-    assert.match(h.toasts[0]!.message, /ready: 3/);
+    assert.match(required(h.toasts[0]).message, /in work: 1/);
+    assert.match(required(h.toasts[0]).message, /ready: 3/);
     await teardown();
   });
 
