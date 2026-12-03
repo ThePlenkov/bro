@@ -39,7 +39,9 @@ export {
   DelegationError,
   delegationFingerprint,
   delegationRecord,
+  delegationStamp,
   hasDelegation,
+  latestDelegationConsumed,
   parseDelegateSpec,
   resolveDelegation,
 } from './delegation.ts';

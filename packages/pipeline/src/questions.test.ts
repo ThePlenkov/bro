@@ -98,6 +98,18 @@ describe('question schema — the judge option is mandatory (R2)', () => {
     );
   });
 
+  test('the schema rejects a sparse options array — every index is validated', () => {
+    const q = askQuestion(DRAFT);
+    // a hole between author options — JSON would journal it as null
+    const sparse: unknown[] = [];
+    sparse[0] = q.options[0];
+    sparse[2] = q.options[1];
+    sparse[3] = q.options[2];
+    const holed = { ...q, options: sparse };
+    assert.ok(questionIssues(holed).some(i => /options\[1\]/.test(i)));
+    assert.throws(() => validateQuestion(holed), QuestionSchemaError);
+  });
+
   test('the schema rejects judge.offered other than true', () => {
     const q = { ...askQuestion(DRAFT), judge: { offered: false } };
     assert.throws(() => validateQuestion(q), QuestionSchemaError);
@@ -191,6 +203,9 @@ describe('judge delegation — confidence gating (R3)', () => {
     const { judge } = judgeAnswering('dup', 'link', 0.9, { lowConfidence: ['dup'] });
     const d = await delegateQuestion({ judge, confidence: 0.6, question: q, state: {} });
     assert.equal(d.status, 'judge-abstained');
+    // the reason is the chain's flag — never a false "0.9 < 0.6" comparison
+    assert.ok(d.status === 'judge-abstained' && /chain flagged it low-confidence/.test(d.detail));
+    assert.ok(!d.detail.includes('< judge.confidence'));
   });
 
   test('no answer, or a choice naming no option, abstains', async () => {

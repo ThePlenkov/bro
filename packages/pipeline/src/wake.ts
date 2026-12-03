@@ -42,7 +42,7 @@ import {
   pendingAnswers,
   readCustomerFile,
 } from './customer.ts';
-import { hasDelegation } from './delegation.ts';
+import { hasDelegation, latestDelegationConsumed } from './delegation.ts';
 import { type PipelineFormula, type PipelineStage, transitionFor } from './formula.ts';
 import {
   fileJournal,
@@ -353,6 +353,24 @@ const CUSTOMER_ALERTS = new Set([
   'delegation-invalid',
 ]);
 
+/** The handback parks — a delegated question returned to the
+ *  customer. Their repair signal is also row IDENTITY: a delegation
+ *  row appended after the handback wakes the gate whatever its `ts`
+ *  claims (clock skew, a backdated row), so a new invalid row reaches
+ *  the gate and alerts instead of stalling silently. */
+const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delegation-invalid']);
+
+/** New customer input since an alert — any record newer than the
+ *  alert row, or (for a handback) a delegation row the handback did
+ *  not consume. */
+const customerInputSince = (
+  tail: PipelineRunView['tail'],
+  alert: string,
+  rows: unknown[]
+): boolean =>
+  channelFreshSince(rows, Date.parse(tail.ts)) ||
+  (HANDBACK_ALERTS.has(alert) && !latestDelegationConsumed(rows, tail.detail ?? ''));
+
 const QUEUE_WALL_REASONS = new Set(['onwall', 'chain-spent']);
 
 interface Decision {
@@ -542,9 +560,8 @@ async function decideAlert(
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
   if (CUSTOMER_ALERTS.has(anchor.alert) && (engine === 'accept' || engine === 'intake')) {
-    const sinceMs = Date.parse(view.tail.ts);
     const inputs = { a: tag, ch: rowsHash(rows) };
-    return channelFreshSince(rows, sinceMs)
+    return customerInputSince(view.tail, anchor.alert, rows)
       ? fire(inputs)
       : wait('no newer customer record', inputs);
   }

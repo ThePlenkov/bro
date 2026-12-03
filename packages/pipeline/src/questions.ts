@@ -117,7 +117,9 @@ const optionsWellFormed: Rule = raw => {
   if (!Array.isArray(raw.options)) {
     return ['options must be an array'];
   }
-  const issues = raw.options.flatMap((o, i) => optionIssues(o, i));
+  // Array.from visits every index — flatMap would skip a sparse hole,
+  // which JSON then journals as null and fails on read-back
+  const issues = Array.from(raw.options, (o: unknown, i) => optionIssues(o, i)).flat();
   const ids = optionIds(raw);
   const dup = ids.find((id, i) => id !== '' && ids.indexOf(id) !== i);
   return dup === undefined ? issues : [...issues, `option id ${JSON.stringify(dup)} is not unique`];
@@ -328,7 +330,14 @@ function interpret(opts: DelegateOpts, res: DecideResult): JudgeDecision {
     };
   }
   const prov = { model: res.model, confidence: a.confidence };
-  if (res.lowConfidence.includes(qid) || a.confidence < opts.confidence) {
+  if (res.lowConfidence.includes(qid)) {
+    return {
+      status: 'judge-abstained',
+      detail: `judge leaned ${a.choice} at confidence ${a.confidence} — the judge chain flagged it low-confidence`,
+      ...prov,
+    };
+  }
+  if (a.confidence < opts.confidence) {
     return {
       status: 'judge-abstained',
       detail: `judge leaned ${a.choice} at confidence ${a.confidence} < judge.confidence ${opts.confidence}`,

@@ -387,7 +387,25 @@ describe('bro pipeline delegate', () => {
         assert.deepEqual(rec.stages, ['accept']);
         assert.equal(rec.by, 'cust-1');
         assert.ok(recordSignatureValid({ key: 'channel-key-d', runId: 'run-1', record: rec }));
-        assert.match(r.out[0] ?? '', /recorded delegation judge=accept for bro-p1 on run run-1/);
+        assert.match(
+          r.out[0] ?? '',
+          /recorded delegation judge=accept for bro-p1 on run run-1 — signed by cust-1$/
+        );
+      })
+    );
+  });
+
+  test('without a channel key the output names the record UNSIGNED, never "signed by"', () => {
+    const { root, main } = initRepo('bro-pipeline-del-nokey-');
+    inside(main, root, () =>
+      cleanSessionEnv(() => {
+        parkAtAccept(main, 'run-1');
+        const r = exits(() => runPipelineCommand(['delegate', ITEM, 'judge', '--by', 'cust-1']));
+        assert.equal(r.code, -1);
+        const rec = channel(main, 'run-1')[0] as Record<string, unknown>;
+        assert.equal(rec.signature, undefined);
+        assert.doesNotMatch(r.out[0] ?? '', /signed by/);
+        assert.match(r.out[0] ?? '', /UNSIGNED \(no channel key — labeled by cust-1/);
       })
     );
   });

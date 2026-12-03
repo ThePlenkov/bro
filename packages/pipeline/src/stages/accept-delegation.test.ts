@@ -393,6 +393,104 @@ accept = { accepted = "end" }
     assert.equal(seen.length, settled.length - 1);
   });
 
+  /** A judge leaning accepted at the mutable `conf.value`; `onDecide`
+   *  runs mid-call (before the answer returns). */
+  const judgeAt = (conf: { value: number }, onDecide: () => void = () => {}) => {
+    const seen: number[] = [];
+    const judge: JudgeFacade = {
+      decide: async (_s, qs) => {
+        seen.push(conf.value);
+        onDecide();
+        const qid = Object.keys(qs)[0] ?? '';
+        return {
+          answers: {
+            [qid]: {
+              type: 'choice',
+              choice: 'accepted',
+              probabilities: {},
+              confidence: conf.value,
+              decidedBy: 'x',
+            },
+          },
+          model: 'jev-1',
+          latencyMs: 1,
+          lowConfidence: [],
+        };
+      },
+    };
+    return { judge, seen };
+  };
+
+  test('a forged-verdict park after a handback never re-asks the judge on the same row', async () => {
+    const conf = { value: 0.4 };
+    const { judge, seen } = judgeAt(conf);
+    const h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).alert, PARK_ALERTS.judgeAbstained);
+    // a forged customer verdict lands: its own park row follows the handback
+    h.store.current = { ...signedVerdict('accepted'), signature: 'forged' };
+    assert.equal((await h.resume(j)).alert, PARK_ALERTS.verdictForged);
+    // the judge would now lean high — but the SAME delegation row was
+    // already consumed by the handback in this entry: never re-asked
+    conf.value = 0.95;
+    const res = await h.resume(j);
+    assert.equal(res.outcome, 'park');
+    assert.deepEqual(seen, [0.4]);
+    assert.equal(
+      acceptRows(j).some(r => r.verdict === 'accepted'),
+      false
+    );
+  });
+
+  test("a delegation revoked while the judge decides never settles — the gate stays the customer's", async () => {
+    const conf = { value: 0.95 };
+    let h: ReturnType<typeof harness> | undefined;
+    const { judge, seen } = judgeAt(conf, () => {
+      h?.channel.push(
+        delegationRecord({
+          runId: 'r1',
+          item: ITEM,
+          spec: { delegate: 'none' },
+          by: CUSTOMER,
+          key: KEY,
+          ts: '2026-12-03T11:00:00.000Z',
+        })
+      );
+    });
+    h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    const res = await h.run(j);
+    assert.equal(seen.length, 1);
+    assert.equal(res.outcome, 'park');
+    assert.equal(
+      acceptRows(j).some(r => r.verdict === 'accepted'),
+      false
+    );
+  });
+
+  test('a delegation REPLACED while the judge decides never settles under the old row', async () => {
+    const conf = { value: 0.95 };
+    let h: ReturnType<typeof harness> | undefined;
+    let pushed = false;
+    const { judge, seen } = judgeAt(conf, () => {
+      if (!pushed) {
+        pushed = true;
+        h?.channel.push(delegation(CUSTOMER, '2026-12-03T11:00:00.000Z', ['verify']));
+      }
+    });
+    h = harness(() => ({ judge, confidence: 0.6 }));
+    h.channel.push(delegation());
+    const j = memoryJournal('r1');
+    assert.equal((await h.run(j)).outcome, 'park');
+    assert.equal(seen.length, 1);
+    assert.equal(
+      acceptRows(j).some(r => r.verdict === 'accepted'),
+      false
+    );
+  });
+
   test('a stale rejection stays spent after a delegated settle — any entry consumes', async () => {
     const j = memoryJournal('r1');
     j.append(row(1, 'verify', 'verified', VERIFY_ROWS));

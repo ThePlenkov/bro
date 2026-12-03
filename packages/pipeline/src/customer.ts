@@ -99,8 +99,9 @@ export interface CustomerConsumed {
  *  advance for every question, or only the listed stages. `none`
  *  revokes. The LATEST delegation row wins; it binds only when signed
  *  by the run's recorded customer (and MAC-verified when a channel key
- *  is configured) — a worker cannot write one, same trust rules as a
- *  verdict. */
+ *  is configured) — keyed, a worker cannot write one; unkeyed, the
+ *  `by` label alone binds and the channel's writers must be trusted.
+ *  Same trust rules as a verdict. */
 export interface CustomerDelegation {
   kind: 'delegation';
   item: string;

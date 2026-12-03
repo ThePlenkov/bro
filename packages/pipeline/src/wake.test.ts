@@ -345,6 +345,39 @@ describe('wakePipeline — customer channel', () => {
     assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');
   });
 
+  test('a BACKDATED delegation after a hand-back still wakes the gate — identity, not ts', async () => {
+    const { dir, d } = repo();
+    acceptPending(d);
+    let confidence = 0.3;
+    const judge = acceptingJudge(() => confidence);
+    const engines = tailEngines();
+    engines.accept = acceptStage({
+      emit: async () => {},
+      verdictStore: fileVerdictStore(dir),
+      keyFor: noKey,
+      delegate: { resolve: () => ({ judge, confidence: 0.6 }), channel: fileChannelRows(dir) },
+    });
+    const deps: WakeDeps = {
+      dir,
+      resolve: resolver(dir, engines),
+      now: () => Date.parse(TS) + 100,
+    };
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    assert.equal((await wakePipeline(deps)).runs[0].action, 'woken');
+    const journalOf = () => journalRows(join(d, 'R1.journal.jsonl'));
+    assert.equal(journalOf().at(-1)?.alert, 'judge-abstained');
+    assert.equal((await wakePipeline(deps)).runs[0].action, 'waiting');
+    // a NEW row whose ts predates the hand-back (clock skew) — it was
+    // never consumed, so the gate wakes and evaluates it
+    confidence = 0.9;
+    delegateAll(channel, '2026-01-01T00:00:02.000Z');
+    assert.equal((await wakePipeline(deps)).runs[0].action, 'woken');
+    const settled = journalOf().find(r => r.stage === 'accept' && r.verdict === 'accepted');
+    assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');
+  });
+
   test("the delegation channel read is item-scoped — a sibling item's row never overrides", () => {
     const { dir } = repo();
     const channel = customerChannelPath({ dir, runId: 'R1' });

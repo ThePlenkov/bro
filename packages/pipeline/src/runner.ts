@@ -133,8 +133,9 @@ export const PARK_ALERTS = {
    *  backend is unreachable; never a silent default (R3) */
   judgeUnavailable: 'judge-unavailable',
   /** the latest delegation record failed shape, MAC or signer
-   *  validation — workers cannot write delegation records (same trust
-   *  rules as accept verdicts); the customer decides */
+   *  validation — keyed, workers cannot write delegation records;
+   *  unkeyed, only the `by` label is checked (same trust rules as
+   *  accept verdicts); the customer decides */
   delegationInvalid: 'delegation-invalid',
 } as const;
 export type ParkAlert = (typeof PARK_ALERTS)[keyof typeof PARK_ALERTS];

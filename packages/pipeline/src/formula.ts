@@ -42,6 +42,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkPlanVersion } from '@broject/core';
 import { parse } from 'smol-toml';
+import { JUDGE_OPTION } from './questions.ts';
 
 export const PIPELINE_KIND = 'pipeline';
 
@@ -198,7 +199,12 @@ function stageEngine(raw: unknown, at: string, c: Checks): StageEngine | undefin
   return raw as StageEngine;
 }
 
-function verdictList(raw: unknown, at: string, c: Checks): string[] | undefined {
+function verdictList(
+  raw: unknown,
+  at: string,
+  c: Checks,
+  engine: string | undefined
+): string[] | undefined {
   const bad =
     !Array.isArray(raw) ||
     raw.length === 0 ||
@@ -209,6 +215,11 @@ function verdictList(raw: unknown, at: string, c: Checks): string[] | undefined 
   if ((raw as string[]).includes(SKIP_VERDICT)) {
     return c.fail(
       `${at}.verdicts: "${SKIP_VERDICT}" is reserved — the runner synthesizes it on gate_on failure`
+    );
+  }
+  if (engine === 'accept' && (raw as string[]).includes(JUDGE_OPTION)) {
+    return c.fail(
+      `${at}.verdicts: "${JUDGE_OPTION}" is reserved on an accept stage — the core appends it as the delegation option (specs/BRO-21-ship.spec.md R2)`
     );
   }
   return raw as string[];
@@ -256,7 +267,7 @@ function parseStage(raw: unknown, i: number, c: Checks): PipelineStage | undefin
   if (name === undefined) return undefined;
   const at = `${where} ("${name}")`;
   const engine = stageEngine(raw.engine, at, c);
-  const verdicts = verdictList(raw.verdicts, at, c);
+  const verdicts = verdictList(raw.verdicts, at, c, engine);
   const mode = raw.mode;
   if (mode !== undefined && typeof mode !== 'string') {
     c.fail(`${at}.mode: must be a string`);

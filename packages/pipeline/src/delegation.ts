@@ -11,9 +11,11 @@
  * Trust is the verdict's: the record binds only when `by` equals the
  * run's recorded customer, and — when a channel key is configured —
  * its `signature` verifies over `runId|item|delegation|digest({
- * delegate, stages})|by|ts`. A worker can read the customer label off
- * the journal but not the key, so it cannot write a binding
- * delegation. The LATEST delegation row wins (`none` revokes); an
+ * delegate, stages})|by|ts`. In keyed mode a worker can read the
+ * customer label off the journal but not the key, so it cannot write
+ * a binding delegation. Unkeyed mode only label-checks `by` — the
+ * label does not authenticate the writer, so it relies on trusted
+ * channel writers (the same limit as unkeyed verdicts). The LATEST delegation row wins (`none` revokes); an
  * invalid latest row resolves `invalid`, never falls back to an
  * earlier one — the customer re-decides.
  */
@@ -207,6 +209,22 @@ export const hasDelegation = (rows: readonly unknown[]): boolean =>
 export const delegationFingerprint = (raw: Record<string, unknown>): string =>
   // object keys are unique — the comparator never sees a tie
   contentDigest(Object.entries(raw).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+/** The consumption stamp a handback detail ends with — the
+ *  fingerprint of the delegation row it consumed. Identity, not time:
+ *  a row's `ts` is self-asserted text (unparseable, or backdated by a
+ *  worker), so a freshness compare on it would let a NEW row read as
+ *  already consumed and stall silently. */
+export const delegationStamp = (fingerprint: string): string => ` [delegation ${fingerprint}]`;
+
+/** Did the handback whose detail is `detail` consume the channel's
+ *  latest delegation row? False once a different row is appended,
+ *  whatever its `ts` claims; true with no delegation row at all
+ *  (nothing unconsumed). The waker's repair signal for handbacks. */
+export function latestDelegationConsumed(rows: readonly unknown[], detail: string): boolean {
+  const raw = latestDelegation(rows);
+  return raw === undefined || detail.endsWith(delegationStamp(delegationFingerprint(raw)));
+}
 
 /** The delegation in force for `q.stage` — the latest delegation
  *  row, validated (shape → MAC → signer). `none`, a revoke, or a

@@ -430,7 +430,8 @@ function cmdAnswer(argv: string[]): void {
  *  customer-signed standing delegation record (specs/BRO-21-ship.spec.md
  *  §Interview contract). Same trust as accept: the record binds only
  *  when `by` is the run's recorded customer, MAC'd when a channel key
- *  resolves — a worker cannot delegate on the customer's behalf. */
+ *  resolves — keyed, a worker cannot delegate on the customer's behalf;
+ *  unkeyed, the record is a label only and the output says so. */
 function cmdDelegate(argv: string[]): void {
   const pos = positionals(argv, new Set(['--by', '--run']), { strict: true });
   if (pos.length !== 2) {
@@ -454,7 +455,11 @@ function cmdDelegate(argv: string[]): void {
     run,
     delegationRecord({ runId: run.runId, item, spec, by, ...(key !== undefined ? { key } : {}) })
   );
-  console.log(`recorded delegation ${raw} for ${item} on run ${run.runId} — signed by ${by}`);
+  const trust =
+    key === undefined
+      ? `UNSIGNED (no channel key — labeled by ${by}, label-checked only)`
+      : `signed by ${by}`;
+  console.log(`recorded delegation ${raw} for ${item} on run ${run.runId} — ${trust}`);
 }
 
 // --- run — the queue→runPipeline starter (specs/bro-qjji2.10.md) -----------

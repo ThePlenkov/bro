@@ -64,7 +64,7 @@
  */
 import { type JudgeFacade, JudgeUnavailable, type MaybePromise } from '@broject/core';
 import { pipelineKey, recordSignatureValid } from '../customer.ts';
-import { resolveDelegation } from '../delegation.ts';
+import { type DelegationQuery, delegationStamp, resolveDelegation } from '../delegation.ts';
 import { type JournalRow, journalRecords } from '../journal.ts';
 import {
   askQuestion,
@@ -477,31 +477,27 @@ const HANDBACK_ALERTS = new Set<string>([
   PARK_ALERTS.delegationInvalid,
 ]);
 
-/** The handback detail when the last DECIDED row for this (run,
- *  item, stage) is a handback alert — undecided intent anchors are
- *  skipped (the wake's own write-ahead intent sits on top). Any other
- *  decided row (a settle from an earlier entry, another alert) means
- *  this entry was never handed back. */
+/** The latest handback detail within THIS accept entry — scanning
+ *  back over this (run, item, stage)'s rows, skipping intent anchors
+ *  and non-settling alerts (a forged/malformed verdict park must not
+ *  hide the handback before it), stopping at the entry boundary: a
+ *  settled verdict row is an earlier entry's, so its handbacks never
+ *  suppress this entry's decision. */
 function handbackDetail(call: StageCall): string | undefined {
   const rows = call.journal
     .rows()
     .filter(r => r.run_id === call.runId && r.item === call.item && r.stage === call.stage.name);
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i];
-    if (r.alert === undefined && r.verdict === undefined) {
-      continue; // pending intent anchor — no decision yet
+    if (r.verdict !== undefined) {
+      return undefined; // an earlier entry settled here — this entry has no handback
     }
-    return r.alert !== undefined && HANDBACK_ALERTS.has(r.alert) ? (r.detail ?? '') : undefined;
+    if (r.alert !== undefined && HANDBACK_ALERTS.has(r.alert)) {
+      return r.detail ?? '';
+    }
   }
   return undefined;
 }
-
-/** The consumption stamp a handback detail ends with — the
- *  fingerprint of the delegation row it consumed. Identity, not
- *  time: a row's `ts` is self-asserted text (unparseable, or
- *  backdated by a worker), so a freshness compare on it would let a
- *  NEW invalid row read as already consumed and stall silently. */
-const consumedStamp = (fingerprint: string): string => ` [delegation ${fingerprint}]`;
 
 /** What each accept verdict does — the consequence the judge (and the
  *  customer reading the question) decides on. */
@@ -623,24 +619,46 @@ async function delegatedAccept(
   d: AcceptDelegate,
   key: string | undefined
 ): Promise<EngineOutcome> {
-  const status = resolveDelegation(await d.channel(call), {
+  const query: DelegationQuery = {
     runId: call.runId,
     item: call.item,
     stage: call.stage.name,
     customer: call.customer,
     key,
-  });
+  };
+  const status = resolveDelegation(await d.channel(call), query);
   if (status.status === 'none') {
     return 'pending';
   }
-  const stamp = consumedStamp(status.fingerprint);
+  const stamp = delegationStamp(status.fingerprint);
   if (handbackDetail(call)?.endsWith(stamp) === true) {
     return 'pending';
   }
   if (status.status === 'invalid') {
     return handback(PARK_ALERTS.delegationInvalid, status.detail, stamp);
   }
-  return judgeAccept(call, d, stamp);
+  const out = await judgeAccept(call, d, stamp);
+  return isSettle(out) && !(await stillInForce(call, d, query, status.fingerprint))
+    ? 'pending'
+    : out;
+}
+
+/** A settling outcome — a verdict, not an alert or 'pending'. */
+const isSettle = (o: EngineOutcome): boolean => typeof o === 'object' && 'verdict' in o;
+
+/** Is the delegation row the judge answered under STILL the latest
+ *  active one? Re-read after the judge returns: a customer who revoked
+ *  (`none`) or replaced the row while the decide was in flight must
+ *  not be settled for — the gate stays the customer's ('pending'),
+ *  and a replacement row is evaluated on the next wake. */
+async function stillInForce(
+  call: StageCall,
+  d: AcceptDelegate,
+  query: DelegationQuery,
+  fingerprint: string
+): Promise<boolean> {
+  const now = resolveDelegation(await d.channel(call), query);
+  return now.status === 'active' && now.fingerprint === fingerprint;
 }
 
 /** The gate's full read — the customer's verdict first; with no

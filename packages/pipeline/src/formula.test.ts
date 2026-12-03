@@ -149,6 +149,14 @@ describe('invalid formulas — table of rejections', () => {
       /"skip" is reserved/,
     ],
     [
+      '"judge" as an accept verdict — reserved for the core delegation option',
+      oneStage(
+        'name = "a"\nengine = "accept"\nverdicts = ["accepted", "judge"]',
+        'a = { accepted = "end", judge = "end" }'
+      ),
+      /"judge" is reserved on an accept stage/,
+    ],
+    [
       'unparseable gate_on',
       oneStage(
         'name = "a"\nengine = "judge"\ngate_on = "complexity > 3"\nverdicts = ["ok"]',
