@@ -121,6 +121,76 @@ function checks(t: PrTarget, requiredOnly = false): CheckInfo[] {
   return [];
 }
 
+/** Check-run conclusion → rollup bucket, the mapping `gh pr checks`
+ *  applies. Unlisted conclusions fall to `fail`: an unreadable outcome
+ *  is never a pass. */
+const RUN_CONCLUSION_BUCKET = new Map<string, string>([
+  ['success', 'pass'],
+  ['neutral', 'pass'],
+  ['skipped', 'skipping'],
+  ['cancelled', 'cancel'],
+]);
+
+/** Commit-status state → rollup bucket; unlisted states read fail. */
+const STATUS_STATE_BUCKET = new Map<string, string>([
+  ['success', 'pass'],
+  ['pending', 'pending'],
+]);
+
+interface CommitCheckRun {
+  name?: string;
+  status?: string;
+  conclusion?: string | null;
+}
+
+interface CommitStatus {
+  context?: string;
+  state?: string;
+}
+
+const runInfo = (r: CommitCheckRun): CheckInfo => {
+  const done = r.status === 'completed';
+  const conclusion = r.conclusion ?? '';
+  return {
+    name: r.name ?? '',
+    state: done ? conclusion.toUpperCase() : (r.status ?? 'queued').toUpperCase(),
+    bucket: done ? (RUN_CONCLUSION_BUCKET.get(conclusion) ?? 'fail') : 'pending',
+  };
+};
+
+const statusInfo = (st: CommitStatus): CheckInfo => ({
+  name: st.context ?? '',
+  state: (st.state ?? '').toUpperCase(),
+  bucket: STATUS_STATE_BUCKET.get(st.state ?? '') ?? 'fail',
+});
+
+/** Every check reported on one commit (BRO-21 evidence) — the commit's
+ *  latest check-runs plus its legacy commit statuses, as CheckInfo rows.
+ *  A failed host read throws: the evidence engine reads that as
+ *  unverifiable, never as "no checks". */
+function commitChecks(repo: string, sha: string): CheckInfo[] {
+  const base = `repos/${repo}/commits/${sha}`;
+  const runs = ghPaged<{ check_runs?: CommitCheckRun[] }, CommitCheckRun>(
+    `${base}/check-runs`,
+    res => res.check_runs
+  );
+  const statuses = ghPaged<{ statuses?: CommitStatus[] }, CommitStatus>(
+    `${base}/status`,
+    res => res.statuses
+  );
+  return [...runs.map(runInfo), ...statuses.map(statusInfo)].filter(c => c.name !== '');
+}
+
+/** Every page of a 100-per-page endpoint, read until a short page. */
+function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
+  const out: T[] = [];
+  for (let page = 1; ; page += 1) {
+    const batch = items(ghJson<R>(['api', `${path}?per_page=100&page=${page}`])) ?? [];
+    out.push(...batch);
+    if (batch.length < 100) return out;
+  }
+}
+
 type Ruleset = {
   enforcement?: string;
   conditions?: { ref_name?: { include?: string[] } };
@@ -1755,15 +1825,8 @@ async function scanPrNode(t: PrTarget, node: ScanNode | null): Promise<MergedPrS
   if (!mergedAt && !(state === 'CLOSED' && closedAt)) {
     return null;
   }
-  let threads = toReviewThreads(node.reviewThreads?.nodes ?? []);
-  // >100 threads on one PR is rare — full paginated fetch per-PR.
-  if (node.reviewThreads?.pageInfo?.hasNextPage) {
-    try {
-      threads = await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
-    } catch {
-      return null;
-    }
-  }
+  const threads = await scanThreads(t, node);
+  if (threads === null) return null;
   return {
     info: {
       title: node.title ?? '',
@@ -1777,6 +1840,17 @@ async function scanPrNode(t: PrTarget, node: ScanNode | null): Promise<MergedPrS
     labels: (node.labels?.nodes ?? []).map(l => l.name ?? ''),
     updatedAt: node.updatedAt ?? null,
   };
+}
+
+async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] | null> {
+  if (!node.reviewThreads?.pageInfo?.hasNextPage) {
+    return toReviewThreads(node.reviewThreads?.nodes ?? []);
+  }
+  try {
+    return await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
+  } catch {
+    return null;
+  }
 }
 
 /** Aliased-GraphQL probe: one `gh api graphql` call per ~15 PRs covers
@@ -2191,6 +2265,7 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     scanMergedPrs,
     labelPrs,
     checks,
+    commitChecks,
     requiredStatusChecks,
     checkAnnotations,
     reviewedShas,

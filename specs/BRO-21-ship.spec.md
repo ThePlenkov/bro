@@ -4,7 +4,14 @@ id: BRO-21
 title: bro ship — end-to-end lifecycle harness
 status: draft
 area: ship
-owns: []
+owns:
+  - packages/cli/src/commands/ship.ts
+  - packages/cli/src/commands/ship.test.ts
+  - packages/cli/src/commands/ship-config.ts
+  - packages/cli/src/commands/ship-store.ts
+  - packages/pipeline/src/stages/evidence.ts
+  - packages/pipeline/src/stages/evidence.test.ts
+  - site/content/docs/reference/ship.md
 beads:
   - bro-l42lx
 aliases: []
@@ -313,3 +320,4 @@ bro ship abandon <run> --reason <text>
 ## Changelog
 
 - 2026-12-03 — Drafted (bro-l42lx).
+- 2026-12-03 — S1 landed: `bro ship <PR>` (merge → evidence fast path), `bro ship status`, the `evidence` engine and the proof bundle.

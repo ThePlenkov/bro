@@ -361,6 +361,11 @@ export interface ReviewFacade {
    * contexts whose check-run never appeared on the head. */
   requiredStatusChecks?(t: PrTarget): string[];
   requiredStatusChecksAsync?(t: PrTarget): Promise<string[]>;
+  /** Every check reported on one commit — check-runs plus legacy
+   *  commit statuses — as CheckInfo rows (BRO-21 post-merge evidence).
+   *  Optional — a host without it leaves the evidence engine
+   *  `unverifiable`, never green. Throws when the host cannot be read. */
+  commitChecks?(repo: string, sha: string): CheckInfo[];
   /** Check name → failure-annotation count at a head sha. `null` means
    *  the run exists but its annotations could not be fetched — a caller
    *  that gates on findings must count it as unknown, not zero. An
