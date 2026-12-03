@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { ExitGate, GateWaitResult, PrActState } from '@broject/act';
-import { waitVerdict } from './act-report.ts';
+import { gateLines, printStatus, waitVerdict } from './act-report.ts';
 
 const mergedState: PrActState = {
   pr: 7,
@@ -54,5 +54,25 @@ describe('waitVerdict', () => {
       polls: 1,
     };
     assert.equal(waitVerdict(result), 'merged');
+  });
+});
+
+describe('gateLines', () => {
+  test('is the exact text printStatus prints — the bundle quotes it verbatim', () => {
+    const printed: string[] = [];
+    const orig = console.log;
+    console.log = (line: string) => {
+      printed.push(line);
+    };
+    try {
+      printStatus(mergedState, blockedGate);
+    } finally {
+      console.log = orig;
+    }
+    const lines = gateLines(mergedState, blockedGate);
+    assert.deepEqual(printed.slice(0, lines.length), lines);
+    assert.equal(lines.at(-1), 'exit_gate=BLOCKED');
+    assert.equal(lines[1], 'mergeable=UNKNOWN merge_state=UNKNOWN draft=false');
+    assert.equal(lines[0], 'pr=[#7](https://example.test/o/r/pull/7) feat/example');
   });
 });

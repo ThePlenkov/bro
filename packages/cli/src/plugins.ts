@@ -85,6 +85,8 @@ import { runLearnCommand } from './commands/learn.ts';
 import { runLoopCommand } from './commands/loop.ts';
 import { runMcpCommand } from './commands/mcp.ts';
 import { runMergeCommand } from './commands/merge.ts';
+import { runShipCommand } from './commands/ship.ts';
+import { shipSection } from './commands/ship-config.ts';
 import { runTestCommand } from './commands/test.ts';
 import { runMeshCommand } from './commands/mesh.ts';
 import { runModeCommand } from './commands/mode.ts';
@@ -306,6 +308,36 @@ export const PLUGINS: BroPlugin[] = [
         2: 'usage',
       },
     },
+  }),
+  definePlugin({
+    name: 'ship',
+    group: 'pipeline',
+    summary:
+      'Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle',
+    run: runShipCommand,
+    contract: {
+      flags: {
+        '--dry-run': 'print the resolved entry stage and stage plan — writes nothing',
+        '--json': 'one verdict line on stdout: run, pr, verdict, stage, bundle, reasons',
+      },
+      exits: {
+        0: 'proven — every required check green on the landed commit',
+        1: 'parked (merge did not land), red, or unverifiable',
+        2: 'usage — no/unsupported target, unknown flag (--admin is refused)',
+      },
+      subs: {
+        status: {
+          flags: { '--json': 'machine-readable run list, or one run with its proof bundle' },
+          exits: {
+            0: 'runs listed, or the named run shown',
+            1: 'the named run is absent or unreadable',
+            2: 'usage',
+          },
+        },
+      },
+    },
+    configKey: 'ship',
+    configSchema: shipSection,
   }),
   definePlugin({
     name: 'test',

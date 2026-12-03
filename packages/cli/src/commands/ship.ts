@@ -1,0 +1,567 @@
+/**
+ * `bro ship` — post-merge proof harness (specs/BRO-21-ship.spec.md).
+ *
+ * Slice S1 ships the PR fast path: `bro ship <PR>` composes `bro merge`
+ * (the pinned, act-gated landing — R8) and then the `evidence` stage,
+ * which proves the landed commit green on its branch and writes the
+ * proof bundle to `<git-common>/bro/ship/<run>/evidence.json`. Unknown
+ * is never green (R9): a missing check, an unreachable host or an
+ * exhausted wait reads `unverifiable`, and only `proven` exits 0.
+ *
+ * The run walks SHIP_STAGES from the target's entry stage; each stage is
+ * one handler in STAGE_HANDLERS. Later slices (interview, spec-author,
+ * incept, triage, fanout, develop) add their stage + handler and an
+ * entry for their target form — the walker does not change.
+ */
+import {
+  CommandError,
+  EXIT,
+  ensureAuth,
+  hasHelpFlag,
+  type PrMeta,
+  type PrTarget,
+  printUsage,
+  type ReviewFacade,
+  reviewHost,
+} from '@broject/core';
+import {
+  type EvidenceObservation,
+  type EvidenceReport,
+  type EvidenceVerdict,
+  evaluateEvidence,
+} from '@broject/pipeline';
+import { loadBroConfig } from '../plugins.ts';
+import { gateLines } from './act-report.ts';
+import { type MergeGateSnapshot, type MergeObserver, runMergeCycle } from './merge.ts';
+import { type ShipConfig, shipSection } from './ship-config.ts';
+import {
+  claimRunDir,
+  type EvidenceBundle,
+  type GateSnapshot,
+  listShipRuns,
+  mintShipRunId,
+  readEvidenceBundle,
+  readShipRun,
+  type RunRead,
+  SHIP_RUN_ID_RE,
+  SHIP_SCHEMA,
+  SHIP_STAGES,
+  type ShipRun,
+  type ShipStage,
+  type ShipVerdict,
+  shipRoot,
+  type SliceEvidence,
+  type VerifyRow,
+  writeJsonAtomic,
+} from './ship-store.ts';
+
+const USAGE = `Usage: bro ship <PR> [--dry-run] [--json]
+       bro ship status [<run>] [--json]
+
+  <PR>        a PR number or link — the fast path: merge (the act-gated
+              bro merge cycle) → evidence (required checks green on the
+              landed commit), proof bundle at <git-common>/bro/ship/<run>/
+  --dry-run   print the resolved entry stage and stage plan; write nothing
+  --json      one machine-readable line on stdout
+
+Exit: 0 proven · 1 parked, red or unverifiable · 2 usage
+Config: ship.evidence.timeoutMin (default 30) bounds the wait on pending checks.`;
+
+function usage(code: 0 | 2 = 2): never {
+  printUsage(USAGE, code);
+}
+
+/** The host surface ship reads — a ReviewFacade slice, so tests drive
+ *  it with a fake host. */
+export type ShipHost = Pick<
+  ReviewFacade,
+  'resolveRepo' | 'parsePrRef' | 'prLink' | 'prMeta' | 'requiredStatusChecks' | 'commitChecks'
+>;
+
+export interface ShipDeps {
+  dir: string;
+  rev: ShipHost;
+  /** the bro merge cycle — runMergeCycle in production */
+  merge(argv: string[], observer: MergeObserver): Promise<void>;
+  config: ShipConfig;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+  /** gap between evidence reads */
+  pollMs: number;
+  /** stdout — the --json verdict line */
+  out(line: string): void;
+  /** chatter — stderr under --json */
+  log(line: string): void;
+}
+
+/** Evidence re-read cadence while required checks are pending. */
+export const EVIDENCE_POLL_MS = 30_000;
+
+const SHIP_FLAGS = new Set(['--dry-run', '--json']);
+
+interface ShipArgs {
+  target: string;
+  dryRun: boolean;
+  json: boolean;
+}
+
+function usageError(msg: string): CommandError {
+  return new CommandError(`ship: ${msg}`, { kind: 'usage', code: EXIT.usage, usage: USAGE });
+}
+
+/** Strict argv: one target, known flags only. `--admin` and any other
+ *  merge override is refused — no ship path bypasses the gate (R8). */
+function parseShipArgs(argv: string[]): ShipArgs {
+  const positional = argv.filter(a => !a.startsWith('-'));
+  const unknown = argv.filter(a => a.startsWith('-') && !SHIP_FLAGS.has(a));
+  if (unknown.length > 0) {
+    throw usageError(`unknown flag ${unknown[0]} — ship lands only through the act gate`);
+  }
+  if (positional.length !== 1) {
+    throw usageError('exactly one target — a PR number or link');
+  }
+  return {
+    target: positional[0] ?? '',
+    dryRun: argv.includes('--dry-run'),
+    json: argv.includes('--json'),
+  };
+}
+
+/** Target forms → entry stage. S1 knows the PR form; free text, bead
+ *  ids and KEY-N arrive with the slices that own their entry stages. */
+function resolveTarget(rev: ShipHost, target: string): PrTarget {
+  if (/^\d+$/.test(target)) {
+    const pr = Number(target);
+    if (Number.isSafeInteger(pr) && pr > 0) return { repo: rev.resolveRepo([]), pr };
+  }
+  const ref = rev.parsePrRef(target);
+  if (ref === null) {
+    throw usageError(`target ${JSON.stringify(target)} is not a PR number or link`);
+  }
+  const here = rev.resolveRepo([]);
+  if (ref.repo.toLowerCase() !== here.toLowerCase()) {
+    // the merge cycle lands in the cwd's repo — a foreign link would
+    // gate one repo and merge another
+    throw usageError(`PR link names ${ref.repo}, but this checkout is ${here}`);
+  }
+  return { repo: here, pr: ref.pr };
+}
+
+const ENTRY_STAGE: ShipStage = 'merge';
+
+const notInRepo = (): CommandError =>
+  new CommandError('ship: not inside a git repository', { kind: 'config', code: EXIT.error });
+
+/** The stages a run walks from its entry — the stage table's tail. */
+const planFrom = (entry: ShipStage): ShipStage[] => SHIP_STAGES.slice(SHIP_STAGES.indexOf(entry));
+
+// ---------------------------------------------------------------- run
+
+interface RunCtx {
+  deps: ShipDeps;
+  t: PrTarget;
+  dir: string;
+  record: ShipRun;
+  gate: GateSnapshot | null;
+  landed: boolean;
+  /** --json: the verdict line on stdout, chatter on stderr */
+  json: boolean;
+  bundle?: EvidenceBundle;
+}
+
+const iso = (deps: ShipDeps): string => new Date(deps.now()).toISOString();
+
+function persist(ctx: RunCtx): void {
+  ctx.record.updatedAt = iso(ctx.deps);
+  writeJsonAtomic(`${ctx.dir}/run.json`, ctx.record);
+}
+
+type StageEnd =
+  | { status: 'done' }
+  | { status: 'parked' | 'final'; verdict: ShipVerdict; reasons: string[] };
+type StageHandler = (ctx: RunCtx) => Promise<StageEnd>;
+
+/** merge — the bro merge cycle, observed: the last green gate snapshot
+ *  is quoted verbatim, the landed hook says whether it landed. */
+async function mergeStage(ctx: RunCtx): Promise<StageEnd> {
+  const observer: MergeObserver = {
+    onGate: (snap: MergeGateSnapshot) => {
+      ctx.gate = { lines: gateLines(snap.state, snap.gate), capturedAt: iso(ctx.deps) };
+    },
+    onLanded: () => {
+      ctx.landed = true;
+    },
+  };
+  const prev = process.exitCode;
+  try {
+    await ctx.deps.merge([String(ctx.t.pr)], observer);
+  } finally {
+    // the cycle's own exit code is merge's verdict, not ship's — ship
+    // decides its exit from the run's verdict
+    process.exitCode = prev;
+  }
+  if (ctx.landed) return { status: 'done' };
+  return {
+    status: 'parked',
+    verdict: 'parked',
+    reasons: ['merge did not land — see bro merge output'],
+  };
+}
+
+/** One evidence read — host failures are unverifiable, never green. */
+function observe(rev: ShipHost, t: PrTarget): { obs: EvidenceObservation; meta?: PrMeta } {
+  let meta: PrMeta;
+  try {
+    meta = rev.prMeta(t);
+  } catch (err) {
+    return { obs: { required: [], error: `prMeta: ${errText(err)}` } };
+  }
+  const base: EvidenceObservation = { branch: meta.baseRef, required: [] };
+  if (meta.mergeSha !== undefined) base.sha = meta.mergeSha;
+  if (rev.commitChecks === undefined || meta.mergeSha === undefined) return { obs: base, meta };
+  try {
+    const required = rev.requiredStatusChecks?.(t) ?? [];
+    return { obs: { ...base, required, checks: rev.commitChecks(t.repo, meta.mergeSha) }, meta };
+  } catch (err) {
+    return { obs: { ...base, error: errText(err) }, meta };
+  }
+}
+
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Poll until the evaluator settles or the wait budget is spent. */
+async function waitForEvidence(
+  ctx: RunCtx
+): Promise<{ report: EvidenceReport; meta?: PrMeta; polls: number }> {
+  const { deps } = ctx;
+  const deadline = deps.now() + deps.config.evidence.timeoutMin * 60_000;
+  return pollEvidence(ctx, deadline, 1);
+}
+
+async function pollEvidence(
+  ctx: RunCtx,
+  deadline: number,
+  polls: number
+): Promise<{ report: EvidenceReport; meta?: PrMeta; polls: number }> {
+  const { deps } = ctx;
+  const { obs, meta } = observe(deps.rev, ctx.t);
+  const report = evaluateEvidence(obs, { final: deps.now() >= deadline });
+  if (report.verdict !== 'pending') return { report, meta, polls };
+  deps.log(`ship: evidence pending — ${report.reasons.join('; ')}`);
+  await deps.sleep(Math.max(0, Math.min(deps.pollMs, deadline - deps.now())));
+  return pollEvidence(ctx, deadline, polls + 1);
+}
+
+const ROW_VERDICT = new Map<string, EvidenceVerdict>([
+  ['pass', 'proven'],
+  ['fail', 'red'],
+]);
+
+function verifyRows(report: EvidenceReport, t: PrTarget): VerifyRow[] {
+  const at = `${t.repo}@${report.sha ?? 'unknown'}`;
+  return report.rows.map(r => ({
+    ac: `required check ${r.name} green on ${report.branch ?? 'the landed branch'}`,
+    verdict: ROW_VERDICT.get(r.status) ?? 'unverifiable',
+    proof: { kind: 'commit-check', ref: `${at}#${r.name}` },
+  }));
+}
+
+/** evidence — prove the landed commit, then write the proof bundle. */
+async function evidenceStage(ctx: RunCtx): Promise<StageEnd> {
+  const { report, meta, polls } = await waitForEvidence(ctx);
+  const verdict = report.verdict === 'pending' ? 'unverifiable' : report.verdict;
+  const slice: SliceEvidence = {
+    pr: ctx.record.target.link,
+    repo: ctx.t.repo,
+    number: ctx.t.pr,
+    gate: ctx.gate,
+    checks: {
+      rows: report.rows,
+      reasons: report.reasons,
+      checkedAt: iso(ctx.deps),
+      timeoutMin: ctx.deps.config.evidence.timeoutMin,
+      polls,
+    },
+    verify: verifyRows(report, ctx.t),
+  };
+  if (meta?.mergeSha !== undefined) slice.mergedSha = meta.mergeSha;
+  if (report.branch !== undefined) slice.branch = report.branch;
+  if (report.sha !== undefined) slice.checks.sha = report.sha;
+  const bundle: EvidenceBundle = {
+    schema: SHIP_SCHEMA,
+    run: ctx.record.run,
+    verdict,
+    generatedAt: iso(ctx.deps),
+    slices: [slice],
+  };
+  const path = `${ctx.dir}/evidence.json`;
+  writeJsonAtomic(path, bundle);
+  ctx.record.bundle = path;
+  ctx.bundle = bundle;
+  return { status: 'final', verdict, reasons: report.reasons };
+}
+
+const STAGE_HANDLERS = new Map<ShipStage, StageHandler>([
+  ['merge', mergeStage],
+  ['evidence', evidenceStage],
+]);
+
+function stageHandler(stage: ShipStage): StageHandler {
+  const h = STAGE_HANDLERS.get(stage);
+  if (h === undefined) throw new Error(`ship: no handler for stage ${stage}`);
+  return h;
+}
+
+/** Close the run on a non-`done` stage end. */
+function settleRun(
+  ctx: RunCtx,
+  stage: ShipStage,
+  end: Exclude<StageEnd, { status: 'done' }>
+): void {
+  ctx.record.stages.push({
+    stage,
+    status: end.status === 'final' ? 'done' : 'parked',
+    verdict: end.verdict,
+    reasons: end.reasons,
+    at: iso(ctx.deps),
+  });
+  ctx.record.verdict = end.verdict;
+  persist(ctx);
+}
+
+/** One stage — a throw parks the run on record before it propagates,
+ *  so `ship status` never shows a dead run as running. */
+async function runStage(ctx: RunCtx, stage: ShipStage): Promise<StageEnd> {
+  try {
+    return await stageHandler(stage)(ctx);
+  } catch (err) {
+    settleRun(ctx, stage, { status: 'parked', verdict: 'parked', reasons: [errText(err)] });
+    throw err;
+  }
+}
+
+/** Walk the plan; the first non-`done` stage decides the run. */
+async function walk(ctx: RunCtx, plan: ShipStage[]): Promise<void> {
+  for (const stage of plan) {
+    ctx.record.stage = stage;
+    persist(ctx);
+    const end = await runStage(ctx, stage);
+    if (end.status !== 'done') {
+      settleRun(ctx, stage, end);
+      return;
+    }
+    ctx.record.stages.push({ stage, status: 'done', at: iso(ctx.deps) });
+  }
+}
+
+function report(ctx: RunCtx): void {
+  const { record, deps } = ctx;
+  const reasons = record.stages.at(-1)?.reasons ?? [];
+  if (ctx.json) {
+    deps.out(
+      JSON.stringify({
+        run: record.run,
+        pr: record.target.link,
+        verdict: record.verdict,
+        stage: record.stage,
+        bundle: record.bundle ?? null,
+        reasons,
+      })
+    );
+    return;
+  }
+  deps.log(
+    `ship: run=${record.run} pr=${record.target.link} stage=${record.stage} verdict=${record.verdict}`
+  );
+  for (const r of reasons) deps.log(`ship:   ${r}`);
+  if (record.bundle !== undefined) deps.log(`ship: proof bundle ${record.bundle}`);
+}
+
+function dryRun(deps: ShipDeps, t: PrTarget, args: ShipArgs): void {
+  const plan = planFrom(ENTRY_STAGE);
+  const link = deps.rev.prLink(t.repo, t.pr);
+  if (args.json) {
+    deps.out(
+      JSON.stringify({ dryRun: true, pr: link, entry: ENTRY_STAGE, stages: plan, questions: [] })
+    );
+    return;
+  }
+  deps.log(`ship: dry-run pr=${link} entry=${ENTRY_STAGE} stages=${plan.join('→')}`);
+  deps.log('ship: no questions — the PR fast path asks nothing; nothing written');
+}
+
+/** `bro ship <PR>` with injected deps — the testable core. */
+export async function runShip(argv: string[], deps: ShipDeps): Promise<ShipVerdict | 'dry-run'> {
+  const args = parseShipArgs(argv);
+  const t = resolveTarget(deps.rev, args.target);
+  if (args.dryRun) {
+    dryRun(deps, t, args);
+    return 'dry-run';
+  }
+  const root = shipRoot(deps.dir);
+  if (root === null) throw notInRepo();
+  const startedAt = iso(deps);
+  const run = mintShipRunId({ ...t, startedAt });
+  const record: ShipRun = {
+    schema: SHIP_SCHEMA,
+    run,
+    target: { repo: t.repo, pr: t.pr, link: deps.rev.prLink(t.repo, t.pr) },
+    entry: ENTRY_STAGE,
+    startedAt,
+    updatedAt: startedAt,
+    stage: ENTRY_STAGE,
+    verdict: 'running',
+    stages: [],
+  };
+  const ctx: RunCtx = {
+    deps,
+    t,
+    dir: claimRunDir({ root, run }),
+    record,
+    gate: null,
+    landed: false,
+    json: args.json,
+  };
+  await walk(ctx, planFrom(ENTRY_STAGE));
+  report(ctx);
+  return record.verdict === 'running' ? 'unverifiable' : record.verdict;
+}
+
+// ------------------------------------------------------------- status
+
+function statusLine(r: ShipRun): string {
+  return `${r.run} verdict=${r.verdict} stage=${r.stage} pr=${r.target.link} started=${r.startedAt}`;
+}
+
+type StatusDeps = Pick<ShipDeps, 'dir' | 'out' | 'log'>;
+
+/** One status invocation: where runs live, where lines go, which form. */
+interface StatusCtx {
+  root: string;
+  deps: StatusDeps;
+  json: boolean;
+}
+
+function unreadableText(read: RunRead | undefined, run: string): string {
+  if (read === undefined) return `no run ${run}`;
+  if (read.ok) return `run ${run} unreadable: `;
+  return `run ${run} unreadable: ${read.error}`;
+}
+
+function printSlice(log: (line: string) => void, slice: SliceEvidence): void {
+  log(`  ${slice.pr} merged=${slice.mergedSha ?? 'unknown'} branch=${slice.branch ?? 'unknown'}`);
+  for (const line of slice.gate?.lines ?? []) log(`    ${line}`);
+  for (const row of slice.verify) log(`    ${row.verdict} ${row.ac}`);
+  for (const reason of slice.checks.reasons) log(`    ! ${reason}`);
+}
+
+function showRun(ctx: StatusCtx, run: string): boolean {
+  if (!SHIP_RUN_ID_RE.test(run)) throw usageError(`invalid run id ${JSON.stringify(run)}`);
+  const ref = { root: ctx.root, run };
+  const read = readShipRun(ref);
+  if (!read?.ok) {
+    ctx.deps.log(`ship status: ${unreadableText(read, run)}`);
+    return false;
+  }
+  const bundle = readEvidenceBundle(ref);
+  if (ctx.json) {
+    ctx.deps.out(JSON.stringify({ run: read.run, evidence: bundle }));
+    return true;
+  }
+  ctx.deps.log(statusLine(read.run));
+  for (const slice of bundle?.slices ?? []) printSlice(ctx.deps.log, slice);
+  return true;
+}
+
+const listRow = (r: RunRead): ShipRun | { run: string; error: string } =>
+  r.ok ? r.run : { run: r.run, error: r.error };
+
+function listRuns(ctx: StatusCtx): void {
+  const reads = listShipRuns(ctx.root);
+  if (ctx.json) {
+    ctx.deps.out(JSON.stringify({ runs: reads.map(listRow) }));
+    return;
+  }
+  if (reads.length === 0) ctx.deps.log('ship status: no runs');
+  for (const r of reads) {
+    ctx.deps.log(r.ok ? statusLine(r.run) : `${r.run} unreadable: ${r.error}`);
+  }
+}
+
+/** `status [<run>] [--json]` — strict: an unknown flag or a second id
+ *  is a usage error. */
+function parseStatusArgs(argv: string[]): { run?: string; json: boolean } {
+  const unknown = argv.filter(a => a.startsWith('-') && a !== '--json');
+  if (unknown.length > 0) throw usageError(`unknown flag ${unknown[0]}`);
+  const positional = argv.filter(a => !a.startsWith('-'));
+  if (positional.length > 1) throw usageError('status takes at most one run id');
+  return { run: positional[0], json: argv.includes('--json') };
+}
+
+/** `bro ship status [<run>] [--json]` — read-only. Exit 1 when the
+ *  named run is absent or unreadable. */
+export function runShipStatus(argv: string[], deps: StatusDeps): boolean {
+  const args = parseStatusArgs(argv);
+  const root = shipRoot(deps.dir);
+  if (root === null) throw notInRepo();
+  const ctx: StatusCtx = { root, deps, json: args.json };
+  if (args.run !== undefined) return showRun(ctx, args.run);
+  listRuns(ctx);
+  return true;
+}
+
+// ---------------------------------------------------------------- CLI
+
+const stderr = (line: string): void => {
+  process.stderr.write(`${line}\n`);
+};
+const stdout = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+const chatter = (json: boolean): ((line: string) => void) =>
+  json
+    ? stderr
+    : line => {
+        console.log(line);
+      };
+
+function productionDeps(json: boolean): ShipDeps {
+  const dir = process.cwd();
+  const cfg = loadBroConfig(dir);
+  ensureAuth('reviews', { dir }, { prefer: cfg.connectors });
+  const config =
+    ((cfg as Record<string, unknown>).ship as ShipConfig | undefined) ?? shipSection(undefined);
+  return {
+    dir,
+    rev: reviewHost(undefined, cfg.connectors),
+    merge: runMergeCycle,
+    config,
+    now: () => Date.now(),
+    sleep: ms =>
+      new Promise(resolve => {
+        setTimeout(resolve, ms);
+      }),
+    pollMs: EVIDENCE_POLL_MS,
+    out: stdout,
+    log: chatter(json),
+  };
+}
+
+export async function runShipCommand(argv: string[]): Promise<void> {
+  if (hasHelpFlag(argv)) usage(0);
+  const json = argv.includes('--json');
+  // every status print (ship's and the composed merge cycle's) is
+  // chatter — under --json only the verdict line belongs on stdout
+  if (json) console.log = console.error;
+  if (argv[0] === 'status') {
+    const ok = runShipStatus(argv.slice(1), {
+      dir: process.cwd(),
+      out: stdout,
+      log: chatter(json),
+    });
+    if (!ok) process.exitCode = EXIT.error;
+    return;
+  }
+  const verdict = await runShip(argv, productionDeps(json));
+  process.exitCode = verdict === 'proven' || verdict === 'dry-run' ? EXIT.ok : EXIT.error;
+}
