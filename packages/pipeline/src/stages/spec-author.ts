@@ -149,14 +149,12 @@ export function specSlug(title: string): string {
   return slug === '' ? 'spec' : slug;
 }
 
-const SLASH = '/'.charCodeAt(0);
-
 /** `dir` without its trailing `/`s — a string scan, linear on any
  *  input (a `/\/+$/` replace backtracks quadratically on a long run
  *  of `/` that is not at the end). */
 function trimTrailingSlashes(dir: string): string {
   let end = dir.length;
-  while (end > 0 && dir.charCodeAt(end - 1) === SLASH) end--;
+  while (end > 0 && dir.charAt(end - 1) === '/') end--;
   return dir.slice(0, end);
 }
 
