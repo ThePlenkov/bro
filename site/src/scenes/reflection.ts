@@ -15,6 +15,8 @@ import {
 // ThePlenkov/bro main, each in its own scratch repo with a stealth bd store:
 //   wtf.txt    — /wtf: capture the complaint, record the retro plan,
 //                prevention beads land on the backlog
+//   learn.txt  — bro learn: a stored lesson surfaces on the next session's
+//                prompt, and the store is probed before re-investigating
 //   praise.txt — /praise is planned, not shipped: `bro praise` is an unknown
 //                command; the memo store it will reuse (bro learn) is real
 const wtf: AgentScene = {
@@ -46,6 +48,34 @@ const wtf: AgentScene = {
   ],
 };
 
+const learn: AgentScene = {
+  id: 'learn',
+  capture: 'learn',
+  label: 'bro learn',
+  blurb: 'a lesson resurfaces before you re-investigate',
+  title: 'bro learn — the lesson arrives with the prompt',
+  cwd: '~/relay',
+  source:
+    'Real commands, real output: bro learn and bro hooks prompt-submit from ThePlenkov/bro main in a scratch repo with no remote. A previous session stored the lesson with bro learn add; the prompt is the JSON an agent host pipes on stdin. Your prompt, the agent’s thinking and reply, and the ⚙ hook trace lines are dramatized; long lines are trimmed with …',
+  links: [
+    repoLink('skills/learn/SKILL.md', 'skills/learn'),
+    repoLink('packages/learn', 'packages/learn', 'tree'),
+  ],
+  steps: [
+    user('the relay test timed out again'),
+    hook('UserPromptSubmit', 'prompt says “relay” → a stored lesson matches → injected'),
+    cmd('bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext'),
+    ...out(
+      `bro learn learn-relay-test-timeouts-inject-the-clock-nev: relay test ${ELLIPSIS}`,
+      'ok'
+    ),
+    think('probe the store before digging in again'),
+    cmd("bro learn probe 'relay test timeout'"),
+    ...out(`learn-relay-test-timeouts-inject-the-clock-nev\ttentative\tmanual\t${ELLIPSIS}`),
+    agent('Known fix: inject the clock — never raise the timeout.'),
+  ],
+};
+
 const praise: AgentScene = {
   id: 'praise',
   capture: 'praise',
@@ -70,5 +100,5 @@ const praise: AgentScene = {
   ],
 };
 
-export const reflection: AgentScene[] = [wtf, praise];
-export { praise, wtf };
+export const reflection: AgentScene[] = [wtf, learn, praise];
+export { learn, praise, wtf };

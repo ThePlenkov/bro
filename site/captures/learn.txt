@@ -1,0 +1,24 @@
+# captured 2026-12-03T15:37:59Z · bro 0.3.0 (built from ThePlenkov/bro main @ 0a7991cb) · bd version 1.3.1 (c1c4b642a) · cwd /tmp/s15learn (scratch repo, no git remote, stealth bd store, modes.default=code; a previous session stored the lesson; demo-8 is the next session, its prompt is the JSON an agent host pipes on stdin; stderr is captured too)
+
+$ bro learn add --lesson 'relay test timeouts: inject the clock, never raise the timeout' --on prompt-submit --match-terms relay --evidence text:relay-flake-retro
+learn-relay-test-timeouts-inject-the-clock-nev
+[exit=0]
+
+$ cat prompt.json
+{"session_id":"demo-8","prompt":"the relay test timed out again"}
+[exit=0]
+
+$ bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+bro learn learn-relay-test-timeouts-inject-the-clock-nev: relay test timeouts: inject the clock, never raise the timeout
+[exit=0]
+
+$ bro learn probe 'relay test timeout'
+learn-relay-test-timeouts-inject-the-clock-nev	tentative	manual	prompt-submit	relay test timeouts: inject the clock, never raise the timeout
+[exit=0]
+
+$ bro learn probe 'flaky webhook retries'
+probe: flaky webhook retries
+no stored lesson — investigate, then store the answer: bro learn probe "flaky webhook retries" --lesson "…"
+[exit=1]
+

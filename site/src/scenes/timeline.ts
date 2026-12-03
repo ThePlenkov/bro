@@ -17,6 +17,14 @@ const pacing: Record<StepKind, Pacing> = {
 /** Hold on the finished transcript before the next scene (or the loop). */
 export const END_HOLD = 3500;
 
+/**
+ * Hold on the prerendered first frame after hydration. The server renders the
+ * first case finished, so the page opens on a full transcript; the player
+ * keeps it on screen this long (reading time for a visitor who just landed)
+ * instead of wiping it to retype — then rotation moves on as if it had played.
+ */
+export const FIRST_FRAME_HOLD = 6_000;
+
 /** A case is one feature, understood at a glance: its whole play fits here. */
 export const SCENE_BUDGET = 10_000;
 
