@@ -1,0 +1,70 @@
+# captured 2026-12-03T14:38:39Z · bro 0.3.0 (built from ThePlenkov/bro main @ 2c98d767) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s13praise (scratch repo, no git remote, stealth bd store, modes.default=code; /praise is not a bro command yet — the first run proves it; the lesson is then stored by hand with bro learn, the memo store the planned command will reuse; demo-6 is the next session starting; stderr is captured too)
+
+$ bro praise 'that retro was exactly right'
+unknown command: praise
+bro — agent's sidekick CLI
+
+Usage: bro <command> [args…]
+       bro <group> <member> [args…]
+
+Groups:
+  review   PR review loop — gates, threads, debt
+             react debt act merge watch drive cleanup
+  flow     scheduling & work chains — claims, loops, stacks
+             test convoy next loop watchdog stack
+  fleet    agent plane — workers, serve, the board
+             fleet sessions mode claim delegate agents status daemon resume serve provider mcp pulse telemetry→hooks perf trace otel acp rig
+  work     worktree & session mechanics
+             drill unwind→drill up queue goal work stamp sync sweep exec
+  self     self-correction — retro, lessons, judgment, guards
+             retrospect wtf→retrospect capture learn skills judge dogfood benchmark guard providers
+  comms    events & session mailbox
+             notify msg sinks bus
+  plan     versioned plans
+             query run plan
+  mesh     inter-rig federation
+             mesh request
+  spec     spec-driven development
+             spec
+  pipeline pipeline customer surface — accept verdicts, intake answers
+             pipeline
+
+Top-level:
+  check        Run the repo sverka workflow — per-step stats + findings [--json]
+  router       The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]
+  setup        Wire bro into the current repo
+  doctor       Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]
+  wait         Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)
+  plugins      The BroPlugin registry — plugins for bro (commands, skills, config)
+  clients      Agents that use bro — install matrix + adapters: list|install|uninstall <client>
+  doc types: task store   — `bro <noun> <verb>` (e.g. `bro task list`, `bro store init --global`)
+  shorthand: close create exec get give list new remove rm set show update   — task verbs usable verb-first (`bro show <id>`)
+
+Options:
+  --version    Print version
+  --help       This text (also: bro help, bro help <cmd>)
+
+Examples:
+  bro review debt collect             # harvest merged-PR findings → ledger + labels
+  bro review debt prs                 # merged PRs still unprocessed
+  bro review debt sync                # project the ledger into beads
+  bro review act status --json        # exit gate for the current PR
+  bro plugins                         # the registry — subcommand+skill+config
+  bro setup
+[exit=2]
+
+$ bro learn add --lesson 'retro first, then the fix' --on session-start --evidence text:praise
+learn-retro-first-then-the-fix
+[exit=0]
+
+$ cat start.json
+{"session_id":"demo-6","source":"startup"}
+[exit=0]
+
+$ bro hooks session-start < start.json | jq -r .hookSpecificOutput.additionalContext
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+bro state — resume from here:
+parallel-friendly: run work in a linked worktree — `bro work enter <slug>`; finish with `bro work leave`; `bro work list` shows siblings
+bro learn learn-retro-first-then-the-fix: retro first, then the fix
+[exit=0]
+

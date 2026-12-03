@@ -34,9 +34,11 @@ const CAPTURES = [
   'hooks-wiring',
   'hooks-armed',
   'wtf',
+  'praise',
   'drill',
   'sdd',
   'events',
+  'orchestration',
 ];
 const captureDir = join(import.meta.dirname, '../site/captures');
 const fromFile = (id: string) => () => readFileSync(join(captureDir, `${id}.txt`), 'utf8');
@@ -176,13 +178,33 @@ test('every group is labelled and described, with unique labels inside', () => {
 
 test('the gallery prioritizes capabilities, not mechanisms', () => {
   const ids = groups.map(g => g.id);
-  assert.deepEqual(ids, ['feedback', 'reflection', 'routing', 'planning', 'orchestration']);
+  assert.deepEqual(ids, [
+    'feedback',
+    'reflection',
+    'orchestration',
+    'routing',
+    'debugging',
+    'planning',
+    'comms',
+    'hooks',
+  ]);
   assert.deepEqual(
     groups[0]?.scenes.map(scene => scene.id),
-    ['gate', 'threads', 'merge', 'debt', 'debt-next', 'prompt-submit', 'stop-gate']
+    ['gate', 'threads', 'merge', 'debt', 'debt-next', 'next', 'prompt-submit', 'stop-gate']
   );
-  assert.ok(groups[0]?.scenes.some(scene => scene.id === 'prompt-submit'));
-  assert.ok(groups[0]?.scenes.some(scene => scene.id === 'stop-gate'));
+});
+
+const groupScenes = (id: string): string[] =>
+  groups.find(g => g.id === id)?.scenes.map(s => s.id) ?? [];
+
+test('one scene per command: /wtf and /spec each tell their whole lifecycle', () => {
+  assert.deepEqual(groupScenes('reflection'), ['wtf', 'praise']);
+  assert.deepEqual(groupScenes('planning'), ['spec']);
+});
+
+test('drill is debugging & research — context isolation, not self-reflection', () => {
+  assert.deepEqual(groupScenes('debugging'), ['drill-down', 'drill-up']);
+  assert.ok(!groupScenes('reflection').some(id => id.startsWith('drill')));
 });
 
 test('the reflection group ships /wtf, typed by you', () => {
@@ -192,6 +214,24 @@ test('the reflection group ships /wtf, typed by you', () => {
   const typed = wtf.steps.find(s => s.kind === 'user');
   assert.ok(typed && 'text' in typed && typed.text.startsWith('/wtf '));
   assert.ok(compile(wtf).some(f => f.step.kind === 'user' && f.chars.length > 0));
+});
+
+// /praise is planned, not shipped. Its scene is a placeholder: the only
+// `bro praise` it runs is the real refusal, and it says so out loud. When
+// praise ships, re-capture its real output and drop this pin.
+test('/praise is a placeholder — the CLI refuses it and the scene says so', () => {
+  const praise = scenes.find(s => s.id === 'praise');
+  assert.ok(praise);
+  const shown = praise.steps.map(s => ('text' in s ? s.text : ''));
+  const ran = shown.findIndex(t => t.startsWith('bro praise '));
+  assert.ok(ran >= 0, 'praise runs the command it claims is missing');
+  assert.equal(shown[ran + 1], 'unknown command: praise');
+  const said = praise.steps.filter(s => s.kind === 'agent').map(s => s.text);
+  assert.ok(
+    said.some(t => t.includes('not shipped')),
+    'the agent names it unshipped'
+  );
+  assert.match(praise.source, /not shipped/);
 });
 
 test('every committed capture is listed, and every listed capture is replayed', () => {
