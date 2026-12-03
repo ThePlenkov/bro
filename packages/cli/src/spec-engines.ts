@@ -9,11 +9,11 @@
  * host surface — the stage's `publish` seam is bound by the caller
  * that drives the run (the `bro ship` intent path).
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { loadConfig } from '@broject/core';
 import type { SpecAuthorDeps, SpecLintFinding } from '@broject/pipeline';
 import { allocateKey, lintNativeSpecs, repoRoot } from '@broject/spec';
+import { writeContained } from './spec-io.ts';
 
 /** A spec key namespace — the `BRO` of `BRO-21`. */
 export const SPEC_KEY_NAMESPACE = /^[A-Z][A-Z0-9]{0,15}$/;
@@ -46,7 +46,8 @@ const ESCAPES: readonly ((rel: string) => boolean)[] = [
   isAbsolute,
 ];
 
-/** A repo-relative path that must stay inside the spec root. */
+/** A repo-relative path that must stay inside the spec root — the
+ *  lexical half; {@link writeContained} proves it on disk. */
 function insideSpecRoot(root: string, specDir: string, path: string): string {
   const abs = resolve(root, path);
   const rel = relative(resolve(root, specDir), abs);
@@ -56,21 +57,38 @@ function insideSpecRoot(root: string, specDir: string, path: string): string {
   return abs;
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Characters that continue a KEY-N token on either side — a key named
+ *  inside a longer token (`XBRO-8`, `BRO-80`) is not this key. */
+const KEY_CHAR_BEFORE = /^[A-Z0-9-]$/;
+const DIGIT = /^\d$/;
+
+/** A spec as the lint seam names it. */
+export interface SpecRef {
+  path: string;
+  key: string;
+}
+
+/** `key` occurs in `text` as a whole KEY-N token — a linear scan over
+ *  every occurrence, no pattern built from the key. */
+function namesKey(text: string, { key }: SpecRef): boolean {
+  for (let at = text.indexOf(key); at !== -1; at = text.indexOf(key, at + 1)) {
+    const before = at === 0 ? '' : text.charAt(at - 1);
+    const after = text.charAt(at + key.length);
+    if (!KEY_CHAR_BEFORE.test(before) && !DIGIT.test(after)) return true;
+  }
+  return false;
+}
 
 /** The findings the new spec causes — its own file, or a message
  *  naming its key (an ownership overlap names every owner). Findings
  *  that predate the draft belong to other specs. */
 export function findingsFor(
   findings: readonly SpecLintFinding[],
-  path: string,
-  key: string
+  spec: SpecRef
 ): SpecLintFinding[] {
-  const named = new RegExp(`(?<![A-Z0-9-])${escapeRe(key)}(?![0-9])`);
-  return findings.filter(f => f.path === path || named.test(f.message));
+  if (spec.key === '') throw new SpecKeyError('findingsFor needs a non-empty spec key');
+  return findings.filter(f => f.path === spec.path || namesKey(f.message, spec));
 }
-
-const keyOfPath = (path: string): string => /([A-Z][A-Z0-9]*-\d+)[^/]*$/.exec(path)?.[1] ?? path;
 
 /** The spec-author stage's workspace seams over the repo at `dir`:
  *  allocation, the write under `sdd.dir`, and `bro spec lint`. */
@@ -84,13 +102,12 @@ export function specWorkspace(
     dir: specDir,
     allocate: () => allocateSpecKey(dir, namespace),
     write: (_call, file) => {
-      const abs = insideSpecRoot(root, specDir, file.path);
-      mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, file.text);
+      const path = insideSpecRoot(root, specDir, file.path);
+      writeContained({ root: resolve(root, specDir), path, text: file.text });
     },
-    lint: (_call, path) => {
+    lint: (_call, spec) => {
       const result = lintNativeSpecs(root, { root: specDir });
-      return findingsFor(result.findings, path, keyOfPath(path));
+      return findingsFor(result.findings, spec);
     },
   };
 }

@@ -254,9 +254,12 @@ async function settleAll(
   const active = await delegationActive(ctx);
   const round: QuestionRound = { answered: [], open: [] };
   const bad: string[] = [];
-  for (const q of open) {
-    place(await settleOne(ctx, q, { pick: picks.get(q.id), active: active === true }), round, bad);
-  }
+  // the questions are independent — settle them together; the buckets
+  // keep the round's question order
+  const outs = await Promise.all(
+    open.map(q => settleOne(ctx, q, { pick: picks.get(q.id), active: active === true }))
+  );
+  for (const out of outs) place(out, round, bad);
   if (bad.length > 0) return malformed(bad);
   if (typeof active !== 'boolean' && round.open.length > 0) return active;
   return round;
@@ -265,7 +268,7 @@ async function settleAll(
 const NO_FEED: AnswerFeed = { records: [], consume: () => undefined };
 
 /** The customer's pending answers — none wired reads as an empty feed. */
-async function feedOf(deps: AskedDeps, call: StageCall): Promise<AnswerFeed> {
+function feedOf(deps: AskedDeps, call: StageCall): MaybePromise<AnswerFeed> {
   return deps.answers === undefined ? NO_FEED : deps.answers(call);
 }
 

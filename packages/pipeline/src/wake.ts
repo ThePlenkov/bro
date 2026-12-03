@@ -268,12 +268,7 @@ const stageOf = (formula: PipelineFormula, name: string): PipelineStage | undefi
 function classifyAnchor(view: PipelineRunView, formula: PipelineFormula): ResumeAnchor | undefined {
   const last = view.tail;
   if (last.alert !== undefined) {
-    return {
-      kind: 'alert',
-      alert: last.alert,
-      stage: last.stage,
-      resume: last.resume,
-    };
+    return { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
   }
   if (last.verdict === undefined) {
     return { kind: 'pending', intent: last.intent, stage: last.stage };
@@ -373,6 +368,10 @@ const CUSTOMER_GATE_ENGINES = new Set<string>(['accept', 'intake', 'interview', 
 /** Engines that park on a question round — woken by pending answers. */
 const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author']);
 
+/** The stage's engine is one of `engines` — an unresolved stage is in none. */
+const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>
+  engine !== undefined && engines.has(engine);
+
 /** New customer input since an alert — any record newer than the
  *  alert row, or (for a handback) a delegation row the handback did
  *  not consume. */
@@ -398,12 +397,7 @@ interface Decision {
   why?: string;
 }
 
-const skip = (why: string): Decision => ({
-  wake: false,
-  inputs: {},
-  evaluated: false,
-  why,
-});
+const skip = (why: string): Decision => ({ wake: false, inputs: {}, evaluated: false, why });
 const wait = (why: string, inputs: Record<string, unknown> = {}): Decision => ({
   wake: false,
   inputs,
@@ -577,11 +571,7 @@ async function decideAlert(
 ): Promise<Decision> {
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
-  if (
-    CUSTOMER_ALERTS.has(anchor.alert) &&
-    engine !== undefined &&
-    CUSTOMER_GATE_ENGINES.has(engine)
-  ) {
+  if (CUSTOMER_ALERTS.has(anchor.alert) && engineIn(CUSTOMER_GATE_ENGINES, engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
     return customerInputSince(view.tail, anchor.alert, rows)
       ? fire(inputs)
@@ -633,7 +623,7 @@ async function decideParked(
 ): Promise<Decision> {
   const stage = stageOf(resolved.formula, anchor.stage);
   const tag = `parked:${anchor.verdict}@${anchor.stage}`;
-  if (stage !== undefined && ANSWER_PARK_ENGINES.has(stage.engine)) {
+  if (engineIn(ANSWER_PARK_ENGINES, stage?.engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
     return hasPendingAnswers(rows) ? fire(inputs) : wait('no pending answers', inputs);
   }
@@ -661,12 +651,7 @@ async function decideParked(
       // re-evaluates on every wall-set change.)
       const wallProvider = typeof wall?.provider === 'string' ? wall.provider : undefined;
       const slotProvider = typeof payload?.provider === 'string' ? payload.provider : undefined;
-      const inputs = {
-        a: tag,
-        w: wallSig,
-        wp: wallProvider ?? '',
-        sp: slotProvider ?? '',
-      };
+      const inputs = { a: tag, w: wallSig, wp: wallProvider ?? '', sp: slotProvider ?? '' };
       if (reason === 'onwall') {
         const provider = wallProvider ?? slotProvider;
         if (provider === undefined) {
@@ -824,8 +809,7 @@ function channelNeeded(anchor: ResumeAnchor, formula: PipelineFormula): boolean 
     return CUSTOMER_ALERTS.has(anchor.alert);
   }
   if (anchor.kind === 'parked') {
-    const engine = stageOf(formula, anchor.stage)?.engine;
-    return engine !== undefined && ANSWER_PARK_ENGINES.has(engine);
+    return engineIn(ANSWER_PARK_ENGINES, stageOf(formula, anchor.stage)?.engine);
   }
   return false;
 }
@@ -843,10 +827,7 @@ async function wakeOne(
   resume: typeof resumePipeline
 ): Promise<WakeRunReport> {
   const b = base(view);
-  const starterLock = pipelineStarterLockPath({
-    dir: deps.dir,
-    runId: view.runId,
-  });
+  const starterLock = pipelineStarterLockPath({ dir: deps.dir, runId: view.runId });
   if (starterLock !== null && livePid(lockHolderPid(starterLock))) {
     return { ...b, action: 'waiting', detail: 'starter invocation still live' };
   }
@@ -854,11 +835,7 @@ async function wakeOne(
   try {
     resolved = await deps.resolve(view);
   } catch (e) {
-    return {
-      ...b,
-      action: 'failed',
-      detail: `resolve: ${e instanceof Error ? e.message : e}`,
-    };
+    return { ...b, action: 'failed', detail: `resolve: ${e instanceof Error ? e.message : e}` };
   }
   if (resolved === undefined) {
     return { ...b, action: 'unresolved' };
@@ -866,11 +843,7 @@ async function wakeOne(
   // formula drift is an operator decision — the waker never wakes it
   // (a wake would journal a formula-drift alert per pass)
   if (!resolved.opts.formulaSha || resolved.opts.formulaSha !== view.formulaSha) {
-    return {
-      ...b,
-      action: 'skipped',
-      detail: 'formula drift — operator resume',
-    };
+    return { ...b, action: 'skipped', detail: 'formula drift — operator resume' };
   }
   const anchor = classifyAnchor(view, resolved.formula);
   if (anchor === undefined) {
@@ -916,10 +889,7 @@ async function wakeOne(
     };
   }
   if (!decision.wake) {
-    tryWriteWakeMark(d, view.runId, view.item, {
-      sig,
-      at: new Date().toISOString(),
-    });
+    tryWriteWakeMark(d, view.runId, view.item, { sig, at: new Date().toISOString() });
     return { ...b, action: 'waiting', detail: decision.why };
   }
   try {
@@ -932,10 +902,7 @@ async function wakeOne(
         ? { ...resolved.opts, maxInFlight: view.maxInFlight }
         : resolved.opts;
     await resume(resolved.formula, view.item, journal, opts);
-    tryWriteWakeMark(d, view.runId, view.item, {
-      sig,
-      at: new Date().toISOString(),
-    });
+    tryWriteWakeMark(d, view.runId, view.item, { sig, at: new Date().toISOString() });
     return { ...b, action: 'woken' };
   } catch (e) {
     // failed mark bypasses the sig gate next pass — a transient fault
@@ -945,11 +912,7 @@ async function wakeOne(
       at: new Date().toISOString(),
       failed: true,
     });
-    return {
-      ...b,
-      action: 'failed',
-      detail: e instanceof Error ? e.message : String(e),
-    };
+    return { ...b, action: 'failed', detail: e instanceof Error ? e.message : String(e) };
   }
 }
 

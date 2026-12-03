@@ -77,6 +77,7 @@ interface Spy {
   allocated: number;
   drafts: SpecDraftInput[];
   writes: { path: string; text: string }[];
+  linted: { path: string; key: string }[];
   prs: SpecPullRequest[];
   rows: unknown[];
 }
@@ -86,9 +87,10 @@ const harness = (
     draft?: (input: SpecDraftInput) => SpecDraft;
     lint?: (attempt: number) => SpecLintFinding[];
     delegate?: QuestionDelegate;
+    answers?: unknown[];
   } = {}
 ) => {
-  const spy: Spy = { allocated: 0, drafts: [], writes: [], prs: [], rows: [] };
+  const spy: Spy = { allocated: 0, drafts: [], writes: [], linted: [], prs: [], rows: [] };
   let lints = 0;
   const stage = specAuthorStage({
     allocate: () => `BRO-${41 + ++spy.allocated}`,
@@ -99,7 +101,10 @@ const harness = (
     write: (_c, file) => {
       spy.writes.push(file);
     },
-    lint: () => over.lint?.(++lints) ?? [],
+    lint: (_c, spec) => {
+      spy.linted.push(spec);
+      return over.lint?.(++lints) ?? [];
+    },
     publish: (_c, pr) => {
       spy.prs.push(pr);
       return { pr: 'https://github.com/o/r/pull/7' };
@@ -115,7 +120,9 @@ const harness = (
     ctx: {
       intent: 'make specs allocatable from the CLI',
       dor: { outcome: { source: 'intent', value: 'prints the key' } },
-      answers: [{ question: 'dor-scope', option: 'a', label: 'cli', decided_by: 'customer' }],
+      answers: over.answers ?? [
+        { question: 'dor-scope', option: 'a', label: 'cli', decided_by: 'customer' },
+      ],
     },
   });
   return {
@@ -151,6 +158,28 @@ describe('spec-author — slice-0 spec (BRO-21 S3)', () => {
     // the brief reached the draft: intent, the interview's dor + answers
     assert.equal(h.spy.drafts[0]?.intent, 'make specs allocatable from the CLI');
     assert.equal(h.spy.drafts[0]?.answers[0]?.question, 'dor-scope');
+    // the lint seam gets the key from the stage, never re-derived
+    assert.deepEqual(h.spy.linted, [{ path: p.path, key: 'BRO-42' }]);
+  });
+
+  test('R4: a customer point an earlier round settled is never re-asked', async () => {
+    const upstream = {
+      question: 'open-flag',
+      option: 'keep',
+      label: 'keep it',
+      decided_by: 'customer',
+    };
+    const h = harness({ draft: () => draftWith([customerPoint]), answers: [upstream] });
+    const r = await h.run(memoryJournal('r1'));
+    assert.equal(r.verdict, 'drafted');
+    assert.equal(payloadOf(r.ctx).questions, undefined);
+    // the settling answer is recorded in the spec, not carried as the
+    // spec stage's own decision
+    assert.match(
+      h.spy.writes[0]?.text ?? '',
+      /## Decisions\n\n- open-flag: keep it \(decided by customer\)\n\n/
+    );
+    assert.deepEqual(payloadOf(r.ctx).decisions, []);
   });
 
   test('the rendered spec is brotocol/spec@2 with draft status and the required sections', () => {
@@ -297,5 +326,16 @@ describe('spec-author — slice-0 spec (BRO-21 S3)', () => {
   test('paths and slugs are derived mechanics', () => {
     assert.equal(specSlug('  !!! '), 'spec');
     assert.equal(specPath('specs/', 'BRO-9', 'A b c d e f g h'), 'specs/BRO-9-a-b-c-d-e-f.spec.md');
+    assert.equal(specPath('docs/specs///', 'BRO-9', 'x'), 'docs/specs/BRO-9-x.spec.md');
+    assert.equal(specPath('a//b', 'BRO-9', 'x'), 'a//b/BRO-9-x.spec.md');
+  });
+
+  test('the spec root trim is linear on a long run of slashes', () => {
+    // a `/\/+$/` replace backtracks quadratically on a run of `/` that
+    // is not at the end — the trim must not
+    const dir = `specs${'/'.repeat(200_000)}x`;
+    const started = performance.now();
+    assert.equal(specPath(dir, 'BRO-9', 'x'), `${dir}/BRO-9-x.spec.md`);
+    assert.ok(performance.now() - started < 1000);
   });
 });

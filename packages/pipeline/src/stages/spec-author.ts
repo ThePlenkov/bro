@@ -96,8 +96,10 @@ export interface SpecAuthorDeps extends AskedDeps {
   draft: (call: StageCall, input: SpecDraftInput) => MaybePromise<SpecDraft>;
   /** write the rendered spec at a repo-relative path */
   write: (call: StageCall, file: { path: string; text: string }) => MaybePromise<void>;
-  /** `bro spec lint` over the tree the spec was written into */
-  lint: (call: StageCall, path: string) => MaybePromise<SpecLintFinding[]>;
+  /** `bro spec lint` over the tree the spec was written into — the
+   *  stage hands over the spec's path AND its key, so the seam never
+   *  re-derives the key from the file name */
+  lint: (call: StageCall, spec: { path: string; key: string }) => MaybePromise<SpecLintFinding[]>;
   /** open (or find — MUST be idempotent on `branch`) the spec PR */
   publish: (call: StageCall, pr: SpecPullRequest) => MaybePromise<{ pr: string }>;
   /** the spec root — `sdd.dir`, default `specs` */
@@ -147,12 +149,25 @@ export function specSlug(title: string): string {
   return slug === '' ? 'spec' : slug;
 }
 
+const SLASH = '/'.charCodeAt(0);
+
+/** `dir` without its trailing `/`s — a string scan, linear on any
+ *  input (a `/\/+$/` replace backtracks quadratically on a long run
+ *  of `/` that is not at the end). */
+function trimTrailingSlashes(dir: string): string {
+  let end = dir.length;
+  while (end > 0 && dir.charCodeAt(end - 1) === SLASH) end--;
+  return dir.slice(0, end);
+}
+
 /** The spec's repo-relative path: `<dir>/<KEY-N>-<slug>.spec.md`. */
 export const specPath = (dir: string, key: string, title: string): string =>
-  `${dir.replace(/\/+$/, '')}/${key}-${specSlug(title)}.spec.md`;
+  `${trimTrailingSlashes(dir)}/${key}-${specSlug(title)}.spec.md`;
+
+const yamlItem = (i: string): string => `  - ${JSON.stringify(i)}`;
 
 const yamlList = (items: readonly string[]): string =>
-  items.length === 0 ? ' []' : `\n${items.map(i => `  - ${JSON.stringify(i)}`).join('\n')}`;
+  items.length === 0 ? ' []' : `\n${items.map(yamlItem).join('\n')}`;
 
 const decisionLine = (a: AskedAnswer): string =>
   `- ${a.question}: ${a.label} (decided by ${a.decided_by})`;
@@ -245,6 +260,25 @@ function checkDraft(raw: unknown): SpecDraft {
   return raw as unknown as SpecDraft;
 }
 
+const isCustomerPoint = (p: OpenPoint): boolean => p.disposition === 'customer';
+
+/** The question ids of the draft's customer points. */
+const customerPointIds = (draft: SpecDraft): Set<string> =>
+  new Set(draft.openPoints.filter(isCustomerPoint).map(p => openPointQuestionId(p.id)));
+
+/** The decisions the spec records: an upstream answer that settled
+ *  one of the draft's customer points (customer points render only as
+ *  decisions, so dropping it would lose the point), then the stage's
+ *  own. */
+function recordedDecisions(
+  draft: SpecDraft,
+  upstream: readonly AskedAnswer[],
+  own: readonly AskedAnswer[]
+): AskedAnswer[] {
+  const ids = customerPointIds(draft);
+  return [...upstream.filter(a => ids.has(a.question)), ...own];
+}
+
 /** Customer open points not yet settled → the parked questions. */
 function customerQuestions(
   call: StageCall,
@@ -253,7 +287,7 @@ function customerQuestions(
 ): Question[] {
   const settled = new Set(answers.map(a => a.question));
   return draft.openPoints
-    .filter(p => p.disposition === 'customer' && !settled.has(openPointQuestionId(p.id)))
+    .filter(p => isCustomerPoint(p) && !settled.has(openPointQuestionId(p.id)))
     .map(p =>
       askQuestion({
         id: openPointQuestionId(p.id),
@@ -341,13 +375,17 @@ async function writeAndPublish(
     key: string;
     intent: string;
     draft: SpecDraft;
+    /** the spec stage's own decisions — what the payload carries */
     answers: AskedAnswer[];
+    /** the decisions the spec records — the stage's own plus any
+     *  earlier round's answer that settled one of its customer points */
+    recorded: AskedAnswer[];
   }
 ): Promise<EngineOutcome> {
   const { key, draft, answers } = spec;
   const path = specPath(deps.dir ?? 'specs', key, draft.title);
-  await deps.write(call, { path, text: renderSpec(key, draft, answers) });
-  const findings = await deps.lint(call, path);
+  await deps.write(call, { path, text: renderSpec(key, draft, spec.recorded) });
+  const findings = await deps.lint(call, { path, key });
   if (findings.length > 0) {
     const payload: SpecAuthorPayload = {
       verdict: 'failed',
@@ -403,17 +441,21 @@ async function draftRound(
   delegated: boolean
 ): Promise<EngineOutcome> {
   const { deps, call, key, brief } = d;
+  // one settled set for the draft and the re-ask filter: a point any
+  // earlier round settled is never asked again (R4)
+  const settled = [...brief.answers, ...answers];
   const input: SpecDraftInput = {
     key,
     intent: brief.intent,
     dor: brief.dor,
-    answers: [...brief.answers, ...answers],
+    answers: settled,
     findings: d.findings,
   };
   const draft = checkDraft(await deps.draft(call, input));
-  const questions = customerQuestions(call, draft, answers);
+  const questions = customerQuestions(call, draft, settled);
   if (questions.length === 0) {
-    return writeAndPublish(deps, call, { key, intent: brief.intent, draft, answers });
+    const recorded = recordedDecisions(draft, brief.answers, answers);
+    return writeAndPublish(deps, call, { key, intent: brief.intent, draft, answers, recorded });
   }
   if (delegated || deps.delegate === undefined) return parked(key, answers, questions);
   const round = await settleQuestions(deps, call, questions, { key, intent: brief.intent });

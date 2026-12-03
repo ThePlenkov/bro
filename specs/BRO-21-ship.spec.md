@@ -23,6 +23,7 @@ owns:
   - packages/pipeline/src/stages/spec-author.test.ts
   - packages/cli/src/spec-engines.ts
   - packages/cli/src/spec-engines.test.ts
+  - packages/cli/src/spec-io.ts
   - site/content/docs/reference/ship.md
 beads:
   - bro-l42lx

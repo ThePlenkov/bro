@@ -6,13 +6,22 @@
  * answering for the draft).
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { renderSpec, type SpecDraft, type StageCall, specPath } from '@broject/pipeline';
 import { runSpecCommand } from './commands/spec.ts';
 import { capture, git, initRepo } from './commands/testrepo.ts';
 import { allocateSpecKey, findingsFor, SpecKeyError, specWorkspace } from './spec-engines.ts';
+import { ContainedWriteError } from './spec-io.ts';
 
 const EXISTING = `---
 template: brotocol/spec@2
@@ -105,7 +114,7 @@ describe('spec-author workspace × bro spec lint (BRO-21 S3 AC)', () => {
     const key = ws.allocate(CALL) as string;
     const path = specPath(ws.dir ?? 'specs', key, draft(['src/b.ts']).title);
     ws.write(CALL, { path, text: renderSpec(key, draft(['src/b.ts']), []) });
-    assert.deepEqual(ws.lint(CALL, path), []);
+    assert.deepEqual(ws.lint(CALL, { path, key }), []);
     assert.match(
       readFileSync(join(main, path), 'utf8'),
       /^---\ntemplate: brotocol\/spec@2\nid: BRO-8\n/
@@ -117,7 +126,7 @@ describe('spec-author workspace × bro spec lint (BRO-21 S3 AC)', () => {
     const ws = specWorkspace(main);
     const path = specPath('specs', 'BRO-8', 'x');
     ws.write(CALL, { path, text: renderSpec('BRO-8', draft(['src/a.ts']), []) });
-    const codes = (ws.lint(CALL, path) as { code: string }[]).map(f => f.code);
+    const codes = (ws.lint(CALL, { path, key: 'BRO-8' }) as { code: string }[]).map(f => f.code);
     assert.deepEqual(codes, ['overlapping-ownership']);
   });
 
@@ -127,6 +136,56 @@ describe('spec-author workspace × bro spec lint (BRO-21 S3 AC)', () => {
     assert.throws(() => ws.write(CALL, { path: 'src/x.spec.md', text: 'x' }), SpecKeyError);
   });
 
+  test('a symlinked directory under the spec root cannot carry the write outside it', t => {
+    const main = repo();
+    const outside = mkdtempSync(join(tmpdir(), 'bro-spec-out-'));
+    try {
+      symlinkSync(outside, join(main, 'specs', 'out'), 'dir');
+    } catch {
+      t.skip('symlinks unavailable on this host');
+      return;
+    }
+    const ws = specWorkspace(main);
+    assert.throws(
+      () => ws.write(CALL, { path: 'specs/out/BRO-8-x.spec.md', text: 'x' }),
+      ContainedWriteError
+    );
+    assert.throws(
+      () => ws.write(CALL, { path: 'specs/out/new/BRO-8-x.spec.md', text: 'x' }),
+      ContainedWriteError
+    );
+    assert.equal(existsSync(join(outside, 'BRO-8-x.spec.md')), false);
+    assert.equal(existsSync(join(outside, 'new')), false);
+  });
+
+  test('a symlinked spec file cannot redirect the write', t => {
+    const main = repo();
+    const target = join(mkdtempSync(join(tmpdir(), 'bro-spec-out-')), 'victim.md');
+    writeFileSync(target, 'untouched');
+    try {
+      symlinkSync(target, join(main, 'specs', 'BRO-8-x.spec.md'));
+    } catch {
+      t.skip('symlinks unavailable on this host');
+      return;
+    }
+    const ws = specWorkspace(main);
+    assert.throws(
+      () => ws.write(CALL, { path: 'specs/BRO-8-x.spec.md', text: 'x' }),
+      ContainedWriteError
+    );
+    assert.equal(readFileSync(target, 'utf8'), 'untouched');
+  });
+
+  test('a key match is a whole KEY-N token, and an empty key fails loud', () => {
+    const at = (message: string) =>
+      findingsFor([{ code: 'c', message }], { path: 'p', key: 'BRO-8' });
+    assert.equal(at('BRO-8 owns a.ts').length, 1);
+    assert.equal(at('owned by BRO-7, BRO-8').length, 1);
+    assert.equal(at('owned by XBRO-8 and BRO-80 and OPS-BRO-8').length, 0);
+    assert.equal(at('BRO-80, then BRO-8.').length, 1);
+    assert.throws(() => findingsFor([], { path: 'p', key: '' }), SpecKeyError);
+  });
+
   test('only findings the new spec causes count', () => {
     const findings = [
       { code: 'unowned-path', message: 'no spec owns z.ts', path: 'z.ts' },
@@ -134,7 +193,7 @@ describe('spec-author workspace × bro spec lint (BRO-21 S3 AC)', () => {
       { code: 'overlapping-ownership', message: 'c.ts is owned by BRO-7, BRO-80', path: 'c.ts' },
     ];
     assert.deepEqual(
-      findingsFor(findings, 'specs/BRO-8-x.spec.md', 'BRO-8').map(f => f.path),
+      findingsFor(findings, { path: 'specs/BRO-8-x.spec.md', key: 'BRO-8' }).map(f => f.path),
       ['a.ts']
     );
   });
