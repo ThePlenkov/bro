@@ -44,6 +44,15 @@ function makeBare(): string {
   return dir;
 }
 
+function makeClone(remote: string, prefix: string): string {
+  const clone = tmpDir(prefix);
+  git(clone, ['init', '-b', 'main']);
+  git(clone, ['config', 'user.email', 't@t']);
+  git(clone, ['config', 'user.name', 't']);
+  git(clone, ['remote', 'add', 'origin', remote]);
+  return clone;
+}
+
 function refPaths(root: string): string[] {
   return git(root, ['ls-tree', '-r', '--name-only', DATA_REF]).split('\n');
 }
@@ -147,11 +156,7 @@ describe('dataRefPush / dataRefPull', () => {
     git(root, ['update-ref', DATA_REF, commit]);
     git(root, ['push', 'origin', `${DATA_REF}:${DATA_REF}`]);
 
-    const clone = tmpDir('bro-dataref-clone-gitmeta-');
-    git(clone, ['init', '-b', 'main']);
-    git(clone, ['config', 'user.email', 't@t']);
-    git(clone, ['config', 'user.name', 't']);
-    git(clone, ['remote', 'add', 'origin', remote]);
+    const clone = makeClone(remote, 'bro-dataref-clone-gitmeta-');
 
     assert.equal(dataRefPull(clone), 0);
     assert.equal(existsSync(join(clone, '.git/hooks/pwn')), false);
@@ -166,11 +171,7 @@ describe('dataRefPush / dataRefPull', () => {
     dataRefCommit(root, '.agents', 'sync');
     assert.ok(dataRefPush(root));
 
-    const clone = tmpDir('bro-dataref-clone-leaf-');
-    git(clone, ['init', '-b', 'main']);
-    git(clone, ['config', 'user.email', 't@t']);
-    git(clone, ['config', 'user.name', 't']);
-    git(clone, ['remote', 'add', 'origin', remote]);
+    const clone = makeClone(remote, 'bro-dataref-clone-leaf-');
     mkdirSync(join(clone, '.agents/review-debt'), { recursive: true });
     const outside = join(tmpDir('bro-dataref-outside-'), 'ledger.jsonl');
     writeFileSync(outside, 'outside\n');
@@ -193,11 +194,7 @@ describe('dataRefPush / dataRefPull', () => {
     dataRefCommit(root, '.agents', 'sync');
     assert.ok(dataRefPush(root));
 
-    const clone = tmpDir('bro-dataref-clone-parent-');
-    git(clone, ['init', '-b', 'main']);
-    git(clone, ['config', 'user.email', 't@t']);
-    git(clone, ['config', 'user.name', 't']);
-    git(clone, ['remote', 'add', 'origin', remote]);
+    const clone = makeClone(remote, 'bro-dataref-clone-parent-');
     const outside = tmpDir('bro-dataref-parent-outside-');
     symlinkSync(outside, join(clone, '.agents'));
 
