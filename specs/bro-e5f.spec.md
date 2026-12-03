@@ -1,4 +1,4 @@
-# bro-e5f — opencode backlog pane — per-directory board + ready ages
+# bro-e5f — opencode backlog pane — location-routed board + ready ages
 
 ## Problem
 
@@ -8,74 +8,158 @@ live rig. The first ask for the opencode panes is the backlog view — beads in
 work plus the top ready items worth picking up — visible without leaving the
 TUI.
 
-Root cause (verified 2026-12-03, opencode 2.4.3):
+Observed cause (verified 2026-12-03, opencode 2.4.3): the TUI calls
+`client.rpc(Bro).board({})` without a location. The server then resolves the
+RPC in its default location. Under the shared background service that default
+is the service startup directory (commonly `$HOME`), not the project the TUI
+is attached to, so `bro status --json` reads an empty non-rig and
+`boardHasContent()` hides the widget as designed.
 
-1. The server half of the opencode plugin binds one directory at setup time
-   (`makeCore({ directory: ctx.location?.directory ?? process.cwd() })`) and
-   `board()` runs `bro status --json` there. Under the shared background
-   service (`opencode serve --service`, booted in `$HOME`) that directory is
-   `/home/pplenkov` — not a rig — so the board is always empty.
-2. The sidebar widget renders only when `boardHasContent()` is true, so an
-   empty board hides the widget by design. The design is fine; the data is
-   wrong.
-3. Verified non-path: the RPC handler context carries only `error`/`signal`
-   (DeepWiki on sst/opencode) — the requesting client's location does NOT
-   reach the handler. The per-request directory must travel in the input.
+A tempting design is to make the directory part of the `Bro.board` input.
+That design is rejected: opencode already carries the request location
+out-of-band:
+
+- `packages/protocol/src/groups/rpc.ts` declares `query: LocationQuery` on
+  `POST /api/rpc/:rpcID/:method`.
+- `packages/protocol/src/api.ts` mounts
+  `RpcGroup.middleware(locationMiddleware)`.
+- `packages/server/src/location.ts` reads `location[directory]` (or the
+  `x-opencode-directory` header) and provides the matching location-scoped
+  services; omission falls back to `process.cwd()`.
+- `packages/client/src/promise/rpc.ts` accepts a second RPC-call options
+  argument with `location?: { directory?: string }`.
+- TUI plugin `context.location` is the host-synced current location.
+
+The RPC handler context itself still carries only `error`/`signal`; the point
+is that it does not need the caller directory. Location routing happens before
+the handler, at the opencode HTTP/service layer.
 
 ## Design
 
-### Per-directory board RPC
+### Use opencode location routing; do not widen the RPC input
 
-Contract `Bro.board` input grows an optional `directory`:
+`Bro.board`'s input stays empty:
 
 ```ts
-board(input: { directory?: string }): Promise<BroBoard>
+board({}): Promise<BroBoard>
 ```
 
-Server half:
+The TUI passes the current location through the RPC client's existing second
+argument:
 
-- Validate: `directory` must be a non-empty string; anything else (absent,
-  wrong type, empty) falls back to the setup-time directory — the current
-  behavior, so old clients and the HTTP default path stay correct.
-- `boardSnapshot()` resolves the CLI invocation with `cwd = directory`.
-- Trust: the caller is a local client passing a local path — the same trust
-  level the tool path (`bro_status` etc.) already has; no new surface.
+```ts
+const directory = context.location?.directory;
+if (directory === undefined) return;
+await client().rpc(Bro).board({}, { location: { directory } });
+```
 
-TUI half (`tui.tsx`):
+The widget does not fetch while the host-synced location is absent. Omitting
+the query would fall back to the server default, which is exactly the failure
+mode being fixed and can display another project's board under a shared
+service. The RPC endpoint keeps that default behavior for older/manual
+clients, but the TUI waits until it can name its project location.
 
-- Every board fetch passes `{ directory: context.location?.directory }` —
-  absent when the host gives no location, degrading to today's behavior.
+When the location is present, opencode's location middleware selects or boots
+the location-scoped plugin instance, so the server half's existing setup-time
+`ctx.location?.directory` is already the requested project directory. No
+`cwd` override is added to `boardSnapshot()` or `core.exec()`.
 
-### Ages in `bro status --json`
+This is also the security boundary. A caller that can reach the opencode API
+can already address locations on every location-scoped endpoint — including
+this RPC route today; bro does not add a new caller-supplied-path
+capability. A nonexistent directory is rejected by opencode's location layer
+before the RPC handler runs. There is no rig-registry check: opencode can open
+any directory, bro-ness is the resulting data state (empty board/hidden
+widget), and first-opening a rig must work before it appears in any registry.
 
-The CLI's status payload adds `created` (epoch ms) to each bead entry in
-`beads.ready` and `beads.inProgress`. bd already stores it; this is payload
-plumbing only.
+### No stale cross-project board
+
+The board view is keyed to the location that produced it. When
+`context.location?.directory` changes or becomes absent, the TUI clears the
+current snapshot; when a directory is present it refreshes immediately. A
+fetch result is applied only if its directory is still current when the
+promise resolves. The poll loop remains the recovery path while the new
+location's plugins finish loading. A failed refresh may keep the last
+snapshot for the same directory, but must never show project A's board while
+project B is selected or while no trustworthy location is known.
+
+### Ages and priorities in `bro status --json`
+
+The CLI's bead rows gain an optional `createdAt` epoch-ms field in
+`beads.ready` and `beads.inProgress`. bd emits creation time as the ISO string
+`created_at`; status converts it with `Date.parse` and omits the field when a
+backend has no usable creation timestamp. The field is optional because the
+status facade is backend-neutral, not because malformed data is acceptable.
+
+`priority` already exists on CLI bead rows, but the opencode RPC contract and
+`parseBeads()` currently drop it. `BroBead` and the RPC JSON schema carry both
+optional fields:
+
+```ts
+interface BroBead {
+  id: string;
+  title: string;
+  assignee?: string;
+  priority?: number;
+  createdAt?: number;
+}
+```
+
+`parseBeads()` passes through integer `priority` and integer `createdAt` only;
+bad rows/fields degrade exactly like the existing defensive parser.
 
 ### Render
 
-Widget rows show `P{n} · {age}` (`3d`, `5h`, `just now` — coarse buckets;
-`>30d` renders as the raw date). Items stay read-only rows; no interactivity
-beyond the existing collapse toggle.
+Ready rows render the priority and age when present:
+
+```text
+P1 · 3d  —  bead title
+```
+
+Age buckets are coarse and deterministic: under five minutes renders
+`just now`; under 48 hours renders rounded hours (`5h`); under 30 days renders
+rounded days (`3d`); older rows render the raw `YYYY-MM-DD` date.
+Missing priority omits `P{n}`; missing `createdAt` omits the age.
+In-work rows use the same compact metadata when available. The backlog
+view shows in-work items plus the top five ready rows. Items stay read-only
+rows; no interactivity beyond the existing collapse toggle.
 
 Non-goals:
 
+- No `directory` field in the `Bro.board` input or in any other bro RPC
+  method input.
 - No write methods (claim / enter worktree) in the RPC contract — picking up
   work stays `bro flow next` / `/bro`. That is the follow-up pane (variant B).
-- No per-request location via the opencode RPC context — the host does not
-  pass it (see root cause 3).
 - No changes to other adapters (pi/omp/kilo) in this PR; they share
   `adapter-core`, not the opencode RPC surface.
+- No opencode upstream change. Location routing is already present in 2.4.3.
 
 ## Plan
 
-- [ ] CLI: `bro status --json` carries `created` on bead entries (+ test).
-- [ ] Adapter source: `board` validates `input.directory`, snapshot runs with
-      that cwd (+ tests: absent/empty/wrong type/valid).
-- [ ] TUI source: board fetches pass the session's directory.
+- [ ] TUI source: pass `{ location: { directory } }` as RPC-call options on
+      every board fetch; skip fetching and clear the snapshot while the
+      location is absent (+ tests for routed, absent, and switching locations).
+- [ ] CLI: `bro status --json` carries optional epoch-ms `createdAt` on bead
+      entries (+ tests for ISO conversion and absent/invalid timestamps).
+- [ ] Contract: add optional `createdAt` to the fleet-status `BeadRow` schema
+      and keep the emitted payload/schema in lockstep.
+- [ ] RPC contract/parser: carry optional `priority` and `createdAt` on
+      `BroBead` (+ parser tests).
+- [ ] Age formatting helper + widget render `P{n} · {age}` with fallbacks
+      (+ tests); show top five ready rows.
 - [ ] `npm run gen:plugins` — regenerate the three opencode modules.
-- [ ] Age formatting helper + widget render `P{n} · {age}` (+ tests).
-- [ ] `npm test`, `check:plugins`, `bro plugins list` = installed.
-- [ ] Manual verify: HTTP RPC `{"input":{"directory":<rig>}}` returns the
-      rig's board; TUI in a rig shows in-work + top ready; non-rig stays
-      hidden (designed idle state).
+- [ ] `npm test`, `npm run check:contract`, `npm run check:plugins`,
+      `bro plugins list` = installed.
+
+## Verify
+
+- Unit/integration: RPC input schema remains empty; the TUI client receives
+  the location in call options; no directory appears in the method payload;
+  an absent host location performs no default-location fallback fetch.
+- Manual verify against the shared service:
+  `POST /api/rpc/bro/board?location[directory]=<rig>` with body
+  `{"input":{}}` returns the rig's board; omitting the query preserves the
+  current default-location behavior.
+- Manual TUI verify: a rig location shows in-work + top ready with priority
+  and age; switching locations never shows the previous project's board; a
+  non-rig location stays hidden (designed idle state).
