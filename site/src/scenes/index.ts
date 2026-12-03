@@ -2,6 +2,7 @@ import { debt, debtNext, gate, merge, next, threads } from './behavior.ts';
 import { drillDown, drillUp } from './debugging.ts';
 import { lane, mailbox, topics } from './events.ts';
 import { armed, promptSubmit, sessionStart, stop, wiring } from './hooks.ts';
+import { meshAccept, meshRequest, meshWork } from './mesh.ts';
 import type { AgentScene, CaseGroup } from './model.ts';
 import { convoy, delegate, drive, loop, watch } from './orchestration.ts';
 import { praise, wtf } from './reflection.ts';
@@ -30,6 +31,12 @@ export const groups: CaseGroup[] = [
     label: 'orchestration',
     blurb: 'hand work to other agents and supervise it unattended',
     scenes: [delegate, watch, drive, loop, convoy],
+  },
+  {
+    id: 'mesh',
+    label: 'mesh federation',
+    blurb: 'delegate work to other rigs and get it back — no copy-paste',
+    scenes: [meshRequest, meshWork, meshAccept],
   },
   {
     id: 'routing',
