@@ -39,6 +39,7 @@ const CAPTURES = [
   'sdd',
   'events',
   'orchestration',
+  'mesh',
 ];
 const captureDir = join(import.meta.dirname, '../site/captures');
 const fromFile = (id: string) => () => readFileSync(join(captureDir, `${id}.txt`), 'utf8');
@@ -182,6 +183,7 @@ test('the gallery prioritizes capabilities, not mechanisms', () => {
     'feedback',
     'reflection',
     'orchestration',
+    'mesh',
     'routing',
     'debugging',
     'planning',
@@ -200,6 +202,13 @@ const groupScenes = (id: string): string[] =>
 test('one scene per command: /wtf and /spec each tell their whole lifecycle', () => {
   assert.deepEqual(groupScenes('reflection'), ['wtf', 'praise']);
   assert.deepEqual(groupScenes('planning'), ['spec']);
+});
+
+test('mesh federation tells the cross-rig lifecycle: request, claim & done, accept', () => {
+  assert.deepEqual(groupScenes('mesh'), ['mesh-request', 'mesh-work', 'mesh-accept']);
+  for (const id of groupScenes('mesh')) {
+    assert.equal(scenes.find(s => s.id === id)?.capture, 'mesh', id);
+  }
 });
 
 test('drill is debugging & research — context isolation, not self-reflection', () => {

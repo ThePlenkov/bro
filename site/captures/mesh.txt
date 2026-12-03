@@ -1,0 +1,98 @@
+# captured 2026-12-03T14:55:41Z · bro 0.3.0 (built from ThePlenkov/bro main @ 9173f61d) · bd version 1.3.1 (c1c4b642a) · two scratch rigs on one machine: /tmp/s14mesh/relay (mesh://acme/relay) and /tmp/s14mesh/ledger (mesh://acme/ledger) — each a fresh git init with NO remote, a stealth bd store, and a mesh.rig pin in bro.config.json; each binds the other as a local peer (a filesystem path), so nothing leaves the machine. The `local` binding is the spec's same-machine carve-out: `request` drops the envelope bead straight into the worker's store, so the worker's inbox lists it under `self`. `--for` records an external:<rig>:<id> dep edge on relay-013, but in this capture `bd ready` still lists relay-013 — bd does not resolve the cross-rig edge here, so the scenes do not claim it blocks. No agent is spawned — the work between claim and done is one real bead created and closed in the worker rig. The `cd` lines switch rigs; stderr is captured too
+
+$ bro mesh me
+mesh://acme/relay
+hint: no .bro-rig.json descriptor — peers can still pull requests, but the rig is undiscoverable
+[exit=0]
+
+$ bro mesh peers add ledger mesh://acme/ledger /tmp/s14mesh/ledger
+peer ledger → mesh://acme/ledger (/tmp/s14mesh/ledger)
+[exit=0]
+
+$ bd create 'show ledger CSV exports on the relay dashboard' -p 1 --silent
+relay-013
+[exit=0]
+
+$ cd /tmp/s14mesh/ledger
+[exit=0]
+
+$ bro mesh peers add relay mesh://acme/relay /tmp/s14mesh/relay
+peer relay → mesh://acme/relay (/tmp/s14mesh/relay)
+[exit=0]
+
+$ cd /tmp/s14mesh/relay
+[exit=0]
+
+$ bro mesh request mesh://acme/ledger 'add a CSV export endpoint to the ledger API' --priority 1 --for relay-013
+request ledger-7lx → mesh://acme/ledger
+relay-013 now blocked by external:mesh://acme/ledger:ledger-7lx
+thread: ledger-7lx — track it with `bro mesh wait ledger-7lx`
+[exit=0]
+
+$ bd ready
+○ relay-013 P1 show ledger CSV exports on the relay dashboard
+
+--------------------------------------------------------------------------------
+Ready: 1 issues with no active blockers
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+[exit=0]
+
+$ bro mesh wait ledger-7lx
+ledger-7lx: posted — worker's move (1 envelope(s))
+[exit=0]
+
+$ cd /tmp/s14mesh/ledger
+[exit=0]
+
+$ bro mesh inbox
+self	ledger-7lx	add a CSV export endpoint to the ledger API
+[exit=0]
+
+$ bro mesh claim ledger-7lx
+claim ledger-h2g → mesh://acme/relay (thread ledger-7lx)
+[exit=0]
+
+$ bro mesh wait ledger-7lx
+ledger-7lx: claimed — worker's move (2 envelope(s))
+[exit=0]
+
+$ bd create 'CSV export endpoint for /entries' -p 1 --silent
+ledger-239
+[exit=0]
+
+$ bd close ledger-239
+✓ Closed ledger-239 — CSV export endpoint for /entries: Closed
+[exit=0]
+
+$ bro mesh done ledger-7lx --ev bead:ledger-239
+result ledger-uem → mesh://acme/relay (thread ledger-7lx)
+[exit=0]
+
+$ bro mesh wait ledger-7lx
+ledger-7lx: submitted — requester's move (3 envelope(s))
+[exit=0]
+
+$ cd /tmp/s14mesh/relay
+[exit=0]
+
+$ bro mesh wait ledger-7lx
+ledger-7lx: submitted — requester's move (3 envelope(s))
+[exit=0]
+
+$ bro mesh accept ledger-7lx --body 'export works on the dashboard'
+accept ledger-xlm → mesh://acme/ledger (thread ledger-7lx)
+[exit=0]
+
+$ bro mesh wait ledger-7lx
+ledger-7lx: accepted — done (4 envelope(s))
+[exit=0]
+
+$ cd /tmp/s14mesh/ledger
+[exit=0]
+
+$ bro mesh inbox
+inbox empty for mesh://acme/ledger
+[exit=0]
+
