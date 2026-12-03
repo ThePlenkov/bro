@@ -60,7 +60,8 @@ export const PIPELINE_VERSION = 1;
  *  post-merge proof engine (BRO-21 §Evidence contract): required checks
  *  green on the landed commit, unknown never green. `interview` is the
  *  ship molecule's Definition-of-Ready gate and `spec-author` drafts
- *  the slice-0 spec (BRO-21 §Interview contract, slice S3). */
+ *  the slice-0 spec (BRO-21 §Interview contract, slice S3). `incept`
+ *  slices the spec into beads (BRO-21 slice S4). */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -72,6 +73,7 @@ export const STAGE_ENGINES = [
   'evidence',
   'interview',
   'spec-author',
+  'incept',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 

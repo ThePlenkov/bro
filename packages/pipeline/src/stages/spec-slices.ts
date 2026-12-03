@@ -1,0 +1,174 @@
+/**
+ * A brotocol/spec@2 body → the incept stage's slice drafts
+ * (specs/BRO-21-ship.spec.md slice S4). The default `slice` seam:
+ * a spec that carries an ordered `Slices` list is planned exactly as
+ * written; a spec without one (the S3 spec-author renders none) plans
+ * one slice per requirement, in requirement order.
+ *
+ * Every scan is a line walk with `indexOf`/`startsWith` and anchored,
+ * bounded token patterns — linear on any input.
+ */
+
+/** One planned slice as a draft — what the `slice` seam returns. */
+export interface SliceDraft {
+  /** the slice's stable key inside its spec — `S4` */
+  key: string;
+  title: string;
+  /** the requirement anchors the slice cites — `R5` */
+  requirements: string[];
+  /** the slice's acceptance text */
+  ac?: string;
+  /** earlier slice keys this one waits on — absent means the previous
+   *  slice (the spec's slice order), `[]` an independent slice */
+  after?: string[];
+}
+
+/** A requirement anchor — `R1`…`R9999`. */
+export const REQUIREMENT_ANCHOR = /^R[1-9]\d{0,3}$/;
+
+/** A requirement bullet's anchor: `- **R5** — …` or `- R5: …`. */
+const REQUIREMENT_LINE = /^[-*]\s+(?:\*\*)?(R[1-9]\d{0,3})(?:\*\*)?\s*[:—-]?\s*/;
+
+/** A numbered list item: `4. …`. */
+const NUMBERED = /^\d{1,4}\.\s+/;
+
+/** Title bound — a bead title, not the requirement's prose. */
+const TITLE_MAX = 80;
+
+interface Line {
+  text: string;
+}
+
+/** A heading's text without its `#`s — `Requirements`. */
+interface Heading {
+  title: string;
+}
+
+const linesOf = (text: string): Line[] => text.split(/\r?\n/).map(line => ({ text: line }));
+
+const isHeading = (line: Line): boolean => line.text.startsWith('#');
+
+function headingOf({ text }: Line): Heading {
+  let at = 0;
+  while (text.charAt(at) === '#') at++;
+  return { title: text.slice(at).trim() };
+}
+
+/** The lines under the first heading `matches` accepts, up to the next
+ *  heading of any level. */
+function section(lines: readonly Line[], matches: (heading: Heading) => boolean): Line[] {
+  const start = lines.findIndex(l => isHeading(l) && matches(headingOf(l)));
+  if (start === -1) return [];
+  const out: Line[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (isHeading(line)) break;
+    out.push(line);
+  }
+  return out;
+}
+
+const isRequirementsHeading = ({ title }: Heading): boolean => title === 'Requirements';
+const isSlicesHeading = ({ title }: Heading): boolean =>
+  title === 'Slices' || title.startsWith('Slices ');
+
+interface Requirement {
+  id: string;
+  text: string;
+}
+
+function requirementsOf(lines: readonly Line[]): Requirement[] {
+  const out: Requirement[] = [];
+  for (const { text: line } of section(lines, isRequirementsHeading)) {
+    const m = REQUIREMENT_LINE.exec(line.trim());
+    if (m?.[1] !== undefined) out.push({ id: m[1], text: line.trim().slice(m[0].length) });
+  }
+  return out;
+}
+
+/** The spec's requirement anchors, in order. */
+export function specRequirements(text: string): string[] {
+  return requirementsOf(linesOf(text)).map(r => r.id);
+}
+
+/** Bound a title at a word edge. */
+function boundTitle(text: string): string {
+  const t = text.trim();
+  if (t.length <= TITLE_MAX) return t;
+  const cut = t.slice(0, TITLE_MAX - 1);
+  const edge = cut.lastIndexOf(' ');
+  return `${(edge > 0 ? cut.slice(0, edge) : cut).trimEnd()}…`;
+}
+
+/** An indented, non-blank line — the current item's next line. */
+const isContinuation = ({ text }: Line): boolean => text.startsWith(' ') && text.trim() !== '';
+
+/** Numbered items, continuation lines folded in — one `Line` each. */
+function listItems(lines: readonly Line[]): Line[] {
+  const items: Line[] = [];
+  for (const line of lines) {
+    const head = NUMBERED.exec(line.text);
+    const last = items.at(-1);
+    if (head !== null) items.push({ text: line.text.slice(head[0].length).trim() });
+    else if (last !== undefined && isContinuation(line))
+      last.text = `${last.text} ${line.text.trim()}`;
+  }
+  return items;
+}
+
+/** `**S4 — incept.** rest` → key, title, rest; an item without the
+ *  bold head is keyed by position. */
+function itemHead({ text: item }: Line, n: number): { key: string; title: string; rest: Line } {
+  const close = item.startsWith('**') ? item.indexOf('**', 2) : -1;
+  const head = close === -1 ? '' : item.slice(2, close);
+  const dash = head.indexOf(' — ');
+  if (dash === -1) return { key: `S${n}`, title: boundTitle(head || item), rest: { text: item } };
+  const title = head.slice(dash + 3).trim();
+  return {
+    key: head.slice(0, dash).trim(),
+    title: boundTitle(title.endsWith('.') ? title.slice(0, -1) : title),
+    rest: { text: item.slice(close + 2).trim() },
+  };
+}
+
+/** The anchors of the item's last parenthesized group — `(R8, R9)`;
+ *  a group that is not a pure anchor list cites nothing. */
+function citedAnchors({ text: rest }: Line): string[] {
+  const open = rest.lastIndexOf('(');
+  const close = open === -1 ? -1 : rest.indexOf(')', open);
+  if (close === -1) return [];
+  const tokens = rest
+    .slice(open + 1, close)
+    .split(',')
+    .map(t => t.trim());
+  return tokens.every(t => REQUIREMENT_ANCHOR.test(t)) ? tokens : [];
+}
+
+/** The item's `AC:` text, its trailing citation trimmed. */
+function acOf({ text: rest }: Line): string | undefined {
+  const at = rest.indexOf('AC:');
+  if (at === -1) return undefined;
+  const ac = rest.slice(at + 3).trim();
+  const open = ac.lastIndexOf('(');
+  return (citedAnchors({ text: ac }).length > 0 ? ac.slice(0, open) : ac).trim();
+}
+
+function sliceOf(item: Line, i: number): SliceDraft {
+  const { key, title, rest } = itemHead(item, i + 1);
+  const ac = acOf(rest);
+  const draft: SliceDraft = { key, title, requirements: citedAnchors(rest) };
+  if (ac !== undefined) draft.ac = ac;
+  return draft;
+}
+
+/** The spec's slices: its ordered `Slices` list, else one slice per
+ *  requirement. An empty result is the caller's to reject. */
+export function specSlices(text: string): SliceDraft[] {
+  const lines = linesOf(text);
+  const items = listItems(section(lines, isSlicesHeading));
+  if (items.length > 0) return items.map(sliceOf);
+  return requirementsOf(lines).map((r, i) => ({
+    key: `S${i + 1}`,
+    title: boundTitle(r.text),
+    requirements: [r.id],
+  }));
+}

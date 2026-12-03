@@ -60,6 +60,8 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   interview: 'ask',
   // writes the spec file and opens the slice-0 PR
   'spec-author': 'draft',
+  // writes the slice beads and their edges — idempotent on content
+  incept: 'plan',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side

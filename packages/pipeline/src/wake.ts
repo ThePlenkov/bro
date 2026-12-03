@@ -363,10 +363,16 @@ const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delega
 /** Engines whose input is the customer channel — a corrected record
  *  repairs their alerts, and their `questions` parks wait on pending
  *  answers (BRO-21 S3 adds the ship molecule's question rounds). */
-const CUSTOMER_GATE_ENGINES = new Set<string>(['accept', 'intake', 'interview', 'spec-author']);
+const CUSTOMER_GATE_ENGINES = new Set<string>([
+  'accept',
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+]);
 
 /** Engines that park on a question round — woken by pending answers. */
-const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author']);
+const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author', 'incept']);
 
 /** The stage's engine is one of `engines` — an unresolved stage is in none. */
 const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>

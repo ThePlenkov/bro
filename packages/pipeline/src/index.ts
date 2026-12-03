@@ -287,6 +287,25 @@ export {
   routeStage,
 } from './stages/route.ts';
 export type {
+  InceptDeps,
+  InceptPayload,
+  InceptSlice,
+  InceptSpecRef,
+  InceptTasks,
+  InceptVerdict,
+} from './stages/incept.ts';
+export {
+  BUDGET_QUESTION,
+  INCEPT_VERDICTS,
+  InceptError,
+  inceptStage,
+  shipRunLabel,
+  sliceContentLabel,
+  specVersionLabel,
+} from './stages/incept.ts';
+export type { SliceDraft } from './stages/spec-slices.ts';
+export { REQUIREMENT_ANCHOR, specRequirements, specSlices } from './stages/spec-slices.ts';
+export type {
   OpenPoint,
   OpenPointDisposition,
   SpecAuthorDeps,

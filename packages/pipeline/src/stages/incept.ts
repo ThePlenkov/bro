@@ -1,0 +1,407 @@
+/**
+ * The `incept` stage engine (specs/BRO-21-ship.spec.md §Molecule,
+ * slice S4) — turns the drafted spec into slice beads through the
+ * `TaskStore` facade. The ship molecule's `incept` stage declares
+ * `engine = "incept"` with verdicts `planned|questions`:
+ *
+ *   planned    every planned slice has a bead carrying `spec: KEY-N#Rn`
+ *              (one line per cited requirement — `bro spec check`
+ *              reports it as `link`), the `ship:<run>` label and the
+ *              `blocks` edges of the spec's slice order (R5)
+ *   questions  the plan exceeds `ship.maxSlices` (§Interview case 6) —
+ *              the run parks on the budget question
+ *
+ * Idempotent on `(spec sha, slice key)` (§Failure and compensation:
+ * a partial create re-runs clean): each bead carries a content label
+ * hashed from that pair's canonical (JSON tuple) form, and a re-run
+ * reuses the bead that label names instead of creating a second one.
+ * Edges are read back before they are written, so a re-run adds only
+ * the missing ones. The store is synchronous and walked in slice
+ * order — one write in flight at a time.
+ */
+import { createHash } from 'node:crypto';
+import type { MaybePromise, TaskInput, TaskRow, TaskStore } from '@broject/core';
+import { RUN_ID_RE } from '../journal.ts';
+import { askQuestion, type Question } from '../questions.ts';
+import type { EngineAlert, EngineHandler, EngineOutcome, StageCall } from '../runner.ts';
+import {
+  type AskedAnswer,
+  type AskedDeps,
+  priorAnswers,
+  priorQuestions,
+  settleQuestions,
+} from './asked.ts';
+import { type SliceDraft, specRequirements, specSlices } from './spec-slices.ts';
+
+/** The stage's declared verdicts — the formula's enum. */
+export const INCEPT_VERDICTS = ['planned', 'questions'] as const;
+export type InceptVerdict = (typeof INCEPT_VERDICTS)[number];
+
+/** The TaskStore members incept composes — a real facade satisfies it. */
+export type InceptTasks = Pick<TaskStore, 'list' | 'create' | 'deps' | 'link'>;
+
+/** The spec incept plans from. */
+export interface InceptSpecRef {
+  key: string;
+  /** the spec stage's path — absent on a `KEY-N` entry */
+  path?: string;
+}
+
+export interface InceptDeps extends AskedDeps {
+  /** the spec's repo-relative path and text */
+  read: (call: StageCall, ref: InceptSpecRef) => MaybePromise<{ path: string; text: string }>;
+  /** the task facade the beads are written through */
+  tasks: (call: StageCall) => InceptTasks;
+  /** spec text → ordered slice drafts — default {@link specSlices} */
+  slice?: (text: string) => SliceDraft[];
+  /** `ship.maxSlices` — absent is unbounded */
+  maxSlices?: number;
+}
+
+/** One planned slice as the payload carries it — what triage and
+ *  develop read. */
+export interface InceptSlice {
+  key: string;
+  id: string;
+  title: string;
+  requirements: string[];
+  /** bead ids this slice's bead is blocked by */
+  blocked_by: string[];
+  /** false when a re-run found the bead already there */
+  created: boolean;
+}
+
+export interface InceptPayload {
+  verdict: InceptVerdict;
+  key: string;
+  path?: string;
+  /** sha256 of the spec text the slices were planned from */
+  sha?: string;
+  slices: InceptSlice[];
+  decisions?: AskedAnswer[];
+  questions?: Question[];
+}
+
+export class InceptError extends Error {
+  constructor(message: string) {
+    super(`incept: ${message}`);
+    this.name = 'InceptError';
+  }
+}
+
+/** The budget question's id. */
+export const BUDGET_QUESTION = 'slice-budget';
+
+const KEY_RE = /^[A-Z][A-Z0-9]{0,15}-[1-9]\d{0,9}$/;
+
+/** A slice key rides a bead title and a label — bounded, no
+ *  separators a label list would split on. */
+const SLICE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+
+const HASH_LEN = 16;
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** The run's label — every bead the run creates carries it. */
+export const shipRunLabel = (runId: string): string => `ship:${runId}`;
+
+/** The spec version's label — one store read finds every slice bead
+ *  planned from this text. */
+export const specVersionLabel = (sha: string): string => `ship-spec:${sha.slice(0, HASH_LEN)}`;
+
+/** The content key — `(spec sha, slice key)` as a JSON tuple, hashed
+ *  so `ab`+`c` and `a`+`bc` never collide. */
+export const sliceContentLabel = (sha: string, sliceKey: string): string =>
+  `ship-slice:${sha256(JSON.stringify([sha, sliceKey])).slice(0, HASH_LEN)}`;
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+function specRefOf(call: StageCall): InceptSpecRef {
+  const { key, path } = call.ctx;
+  if (typeof key !== 'string' || !KEY_RE.test(key)) {
+    throw new InceptError(`the run carries no spec KEY-N (ctx.key = ${JSON.stringify(key)})`);
+  }
+  if (path !== undefined && !nonEmpty(path)) {
+    throw new InceptError(`ctx.path must be a repo-relative path, got ${JSON.stringify(path)}`);
+  }
+  return path === undefined ? { key } : { key, path };
+}
+
+function runLabelOf(call: StageCall): string {
+  if (!RUN_ID_RE.test(call.runId)) {
+    throw new InceptError(`run id ${JSON.stringify(call.runId)} is not label-safe`);
+  }
+  return shipRunLabel(call.runId);
+}
+
+function maxOf(deps: InceptDeps): number {
+  const max = deps.maxSlices;
+  if (max === undefined) return Number.POSITIVE_INFINITY;
+  if (!Number.isInteger(max) || max < 1) {
+    throw new InceptError(`ship.maxSlices must be a positive integer, got ${String(max)}`);
+  }
+  return max;
+}
+
+/** The first flaw of one draft against the drafts before it. */
+function draftIssue(
+  d: SliceDraft,
+  earlier: ReadonlySet<string>,
+  reqs: ReadonlySet<string>
+): string | undefined {
+  if (!SLICE_KEY_RE.test(d.key)) return `slice key ${JSON.stringify(d.key)} is not label-safe`;
+  if (earlier.has(d.key)) return `slice key ${d.key} repeats`;
+  if (!nonEmpty(d.title)) return `slice ${d.key} has no title`;
+  const unknown = d.requirements.find(r => !reqs.has(r));
+  if (unknown !== undefined)
+    return `slice ${d.key} cites ${unknown}, which the spec does not define`;
+  const forward = (d.after ?? []).find(k => !earlier.has(k));
+  return forward === undefined
+    ? undefined
+    : `slice ${d.key} waits on ${forward}, not an earlier slice`;
+}
+
+/** The drafts, checked — a malformed plan fails loud before any write. */
+function checkDrafts(drafts: readonly SliceDraft[], text: string): void {
+  if (drafts.length === 0) throw new InceptError('the spec has neither slices nor requirements');
+  const reqs = new Set(specRequirements(text));
+  const earlier = new Set<string>();
+  for (const d of drafts) {
+    const issue = draftIssue(d, earlier, reqs);
+    if (issue !== undefined) throw new InceptError(issue);
+    earlier.add(d.key);
+  }
+}
+
+interface Plan {
+  key: string;
+  path: string;
+  sha: string;
+  drafts: SliceDraft[];
+}
+
+async function planOf(deps: InceptDeps, call: StageCall): Promise<Plan> {
+  const ref = specRefOf(call);
+  const spec = await deps.read(call, ref);
+  const drafts = (deps.slice ?? specSlices)(spec.text);
+  checkDrafts(drafts, spec.text);
+  return { key: ref.key, path: spec.path, sha: sha256(spec.text), drafts };
+}
+
+interface Prior {
+  questions: Question[];
+  decisions: AskedAnswer[];
+}
+
+function priorOf(call: StageCall): Prior {
+  const p = call.ctx[call.stage.name];
+  if (!isRecord(p)) return { questions: [], decisions: [] };
+  return {
+    questions: priorQuestions(p.questions),
+    decisions: priorAnswers(p.decisions),
+  };
+}
+
+function budgetQuestion(call: StageCall, n: number, max: number): Question {
+  return askQuestion({
+    id: BUDGET_QUESTION,
+    stage: call.stage.name,
+    prompt: `The spec plans ${n} slices; ship.maxSlices is ${max}.`,
+    options: [
+      {
+        id: 'all',
+        label: `plan all ${n} slices`,
+        consequence: 'every slice gets a bead now',
+      },
+      {
+        id: 'cap',
+        label: `plan the first ${max} slices`,
+        consequence: `the last ${n - max} slices stay in the spec without a bead until a later incept`,
+      },
+    ],
+  });
+}
+
+/** How many slices the budget admits — or the park/alert it asks for. */
+type Budget = { take: number; decisions: AskedAnswer[] } | { outcome: EngineOutcome };
+
+const isAlert = (v: unknown): v is EngineAlert => isRecord(v) && typeof v.alert === 'string';
+
+const takeFor = (a: AskedAnswer | undefined, n: number, max: number): number | undefined =>
+  a === undefined ? undefined : a.option === 'cap' ? max : n;
+
+function parked(plan: Plan, decisions: AskedAnswer[], questions: Question[]): EngineOutcome {
+  const payload: InceptPayload = {
+    verdict: 'questions',
+    key: plan.key,
+    path: plan.path,
+    slices: [],
+    decisions,
+    questions,
+  };
+  return { verdict: 'questions', payload };
+}
+
+async function budgetOf(deps: InceptDeps, call: StageCall, plan: Plan): Promise<Budget> {
+  const n = plan.drafts.length;
+  const max = maxOf(deps);
+  const prior = priorOf(call);
+  if (n <= max) return { take: n, decisions: prior.decisions };
+  const settled = takeFor(
+    prior.decisions.find(a => a.question === BUDGET_QUESTION),
+    n,
+    max
+  );
+  if (settled !== undefined) return { take: settled, decisions: prior.decisions };
+  const fresh = prior.questions.length === 0;
+  const open = fresh ? [budgetQuestion(call, n, max)] : prior.questions;
+  if (fresh && deps.delegate === undefined) return { outcome: parked(plan, prior.decisions, open) };
+  const round = await settleQuestions(deps, call, open, {
+    key: plan.key,
+    slices: n,
+    maxSlices: max,
+  });
+  if (isAlert(round)) return { outcome: round };
+  const decisions = [...prior.decisions, ...round.answered];
+  const take = takeFor(
+    round.answered.find(a => a.question === BUDGET_QUESTION),
+    n,
+    max
+  );
+  return take === undefined
+    ? { outcome: parked(plan, decisions, round.open) }
+    : { take, decisions };
+}
+
+/** The beads already planned from this spec text, by content label —
+ *  the lowest id wins should a race have doubled one. */
+function existingByContent(store: InceptTasks, sha: string): Map<string, TaskRow> {
+  const rows = store.list({
+    labels: [specVersionLabel(sha)],
+    all: true,
+    limit: 0,
+  });
+  const sorted = [...rows].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  const out = new Map<string, TaskRow>();
+  for (const row of sorted) {
+    for (const label of row.labels ?? []) {
+      if (label.startsWith('ship-slice:') && !out.has(label)) out.set(label, row);
+    }
+  }
+  return out;
+}
+
+function descriptionOf(plan: Plan, d: SliceDraft, runId: string): string {
+  const links =
+    d.requirements.length > 0
+      ? d.requirements.map(r => `spec: ${plan.key}#${r}`)
+      : [`spec: ${plan.key}`];
+  const lines = [
+    ...links,
+    '',
+    `Slice ${d.key} of ${plan.key} (\`${plan.path}\`) — planned by ship run ${runId}.`,
+  ];
+  if (d.ac !== undefined) lines.push('', `AC: ${d.ac}`);
+  return lines.join('\n');
+}
+
+function inputOf(plan: Plan, d: SliceDraft, call: StageCall): TaskInput {
+  return {
+    title: `${plan.key} ${d.key} — ${d.title}`,
+    description: descriptionOf(plan, d, call.runId),
+    type: 'task',
+    labels: [runLabelOf(call), specVersionLabel(plan.sha), sliceContentLabel(plan.sha, d.key)],
+  };
+}
+
+/** The keys a draft waits on — `after`, else the previous slice. */
+function afterKeys(draft: SliceDraft, prev: SliceDraft | undefined): string[] {
+  if (draft.after !== undefined) return draft.after;
+  return prev === undefined ? [] : [prev.key];
+}
+
+const edgeKey = (from: string, to: string): string => JSON.stringify([from, to]);
+
+/** A checked `after` key's bead id — checkDrafts admitted only earlier
+ *  keys, so a miss is a plan the cap cut mid-chain: fail loud. */
+function idOf(ids: ReadonlyMap<string, string>, key: string): string {
+  const id = ids.get(key);
+  if (id === undefined) throw new InceptError(`slice ${key} has no bead to wait on`);
+  return id;
+}
+
+/** Create (or find) every bead, then add the missing `blocks` edges. */
+function materialize(store: InceptTasks, call: StageCall, plan: Plan): InceptSlice[] {
+  const existing = existingByContent(store, plan.sha);
+  const ids = new Map<string, string>();
+  const slices: InceptSlice[] = [];
+  let prev: SliceDraft | undefined;
+  for (const d of plan.drafts) {
+    const found = existing.get(sliceContentLabel(plan.sha, d.key));
+    const row = found ?? store.create(inputOf(plan, d, call));
+    ids.set(d.key, row.id);
+    slices.push({
+      key: d.key,
+      id: row.id,
+      title: d.title,
+      requirements: d.requirements,
+      blocked_by: afterKeys(d, prev).map(k => idOf(ids, k)),
+      created: found === undefined,
+    });
+    prev = d;
+  }
+  linkMissing(store, slices);
+  return slices;
+}
+
+function linkMissing(store: InceptTasks, slices: readonly InceptSlice[]): void {
+  const present = new Set(
+    store
+      .deps(
+        slices.map(s => s.id),
+        { rel: 'blocked', direction: 'down' }
+      )
+      .filter(e => e.type === 'blocked')
+      .map(e => edgeKey(e.issue_id, e.depends_on_id))
+  );
+  for (const s of slices) {
+    for (const to of s.blocked_by) {
+      if (!present.has(edgeKey(s.id, to))) store.link(s.id, to, 'blocked');
+    }
+  }
+}
+
+/**
+ * The incept stage as an EngineHandler for the runner's `incept` slot.
+ * A seam throw propagates (bounded re-fire); the re-fire is safe —
+ * beads and edges are found by content before they are written.
+ *
+ *   engines: { incept: inceptStage(deps) }
+ */
+export function inceptStage(deps: InceptDeps): EngineHandler {
+  return {
+    invoke: async (call: StageCall): Promise<EngineOutcome> => {
+      runLabelOf(call);
+      const plan = await planOf(deps, call);
+      const budget = await budgetOf(deps, call, plan);
+      if ('outcome' in budget) return budget.outcome;
+      const admitted: Plan = {
+        ...plan,
+        drafts: plan.drafts.slice(0, budget.take),
+      };
+      const slices = materialize(deps.tasks(call), call, admitted);
+      const payload: InceptPayload = {
+        verdict: 'planned',
+        key: plan.key,
+        path: plan.path,
+        sha: plan.sha,
+        slices,
+        decisions: budget.decisions,
+      };
+      return { verdict: 'planned', payload };
+    },
+  };
+}
