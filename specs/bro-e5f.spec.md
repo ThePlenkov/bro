@@ -93,15 +93,16 @@ refresh still reads through the location-routed `board` call.
 
 ### Ages and priorities in `bro status --json`
 
-The CLI's bead rows gain an optional `createdAt` epoch-ms field in
-`beads.ready` and `beads.inProgress`. bd emits creation time as the ISO string
-`created_at`; status converts it with `Date.parse` and omits the field when a
-backend has no usable creation timestamp. The field is optional because the
-status facade is backend-neutral, not because malformed data is acceptable.
+The CLI's bead rows gain an optional `created_at` ISO-8601 string in
+`beads.ready` and `beads.inProgress`. That spelling matches the existing
+bead-row contract style (`issue_type`, and `created_at` in `next.schema.json`).
+bd already emits the field; the backend-neutral facade carries it when the
+backend provides one and omits it otherwise.
 
 `priority` already exists on CLI bead rows, but the opencode RPC contract and
-`parseBeads()` currently drop it. `BroBead` and the RPC JSON schema carry both
-optional fields:
+`parseBeads()` currently drop it. The RPC boundary uses camelCase and converts
+`created_at` with `Date.parse` into epoch-ms `createdAt` for age arithmetic.
+`BroBead` and the RPC JSON schema carry both optional fields:
 
 ```ts
 interface BroBead {
@@ -113,8 +114,9 @@ interface BroBead {
 }
 ```
 
-`parseBeads()` passes through integer `priority` and integer `createdAt` only;
-bad rows/fields degrade exactly like the existing defensive parser.
+`parseBeads()` passes through integer `priority` and converts a valid ISO
+`created_at` to integer epoch-ms `createdAt`; missing or unparsable metadata is
+omitted, and bad rows degrade exactly like the existing defensive parser.
 
 ### Render
 
@@ -148,12 +150,12 @@ Non-goals:
       every board fetch; skip fetching and clear the snapshot while the
       location is absent; filter RPC events to the current location (+ tests
       for routed, absent, switching, and cross-location events).
-- [ ] CLI: `bro status --json` carries optional epoch-ms `createdAt` on bead
-      entries (+ tests for ISO conversion and absent/invalid timestamps).
-- [ ] Contract: add optional `createdAt` to the fleet-status `BeadRow` schema
+- [ ] CLI: `bro status --json` carries optional ISO `created_at` on bead
+      entries (+ tests for pass-through and absent backend timestamps).
+- [ ] Contract: add optional `created_at` to the fleet-status `BeadRow` schema
       and keep the emitted payload/schema in lockstep.
-- [ ] RPC contract/parser: carry optional `priority` and `createdAt` on
-      `BroBead` (+ parser tests).
+- [ ] RPC contract/parser: carry optional `priority` and epoch-ms `createdAt`
+      on `BroBead` (+ parser tests for conversion and invalid timestamps).
 - [ ] Age formatting helper + widget render `P{n} · {age}` with fallbacks
       (+ tests); show top five ready rows.
 - [ ] `npm run gen:plugins` — regenerate the three opencode modules.
