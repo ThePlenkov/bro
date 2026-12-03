@@ -2030,7 +2030,7 @@
           "type": "object",
           "properties": {
             "timeoutMin": {
-              "type": "number",
+              "type": "integer",
               "minimum": 0,
               "maximum": 1440
             }
