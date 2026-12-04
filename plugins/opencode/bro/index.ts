@@ -715,28 +715,15 @@ const asInt = (value) => typeof value === "number" && Number.isInteger(value) ? 
 /** JSON array elements may be null or primitives — read fields only off
 *  real objects or the cast crashes the whole board parse. */
 const asObj = (value) => typeof value === "object" && value !== null ? value : null;
+const ISO_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/;
+const ISO_ZONE_RE = /^(Z|[+-]\d{2}:?\d{2})$/;
 const digitAt = (value, index) => {
 	const code = value.charCodeAt(index);
 	return code >= 48 && code <= 57;
 };
-const digitsIn = (value, start, end) => {
-	for (let index = start; index < end; index += 1) if (!digitAt(value, index)) return false;
-	return true;
-};
-const validIsoZone = (zone) => {
-	if (zone === "Z") return true;
-	if (zone[0] !== "+" && zone[0] !== "-") return false;
-	const basic = zone.length === 5 && digitsIn(zone, 1, 5);
-	const extended = zone.length === 6 && zone[3] === ":" && digitsIn(zone, 1, 3) && digitsIn(zone, 4, 6);
-	if (!basic && !extended) return false;
-	const minute = Number(zone.slice(-2));
-	return Number(zone.slice(1, 3)) <= 23 && minute <= 59;
-};
-function parseCreatedAt(value) {
-	if (typeof value !== "string" || value.length < 20) return void 0;
-	if (value[4] !== "-" || value[7] !== "-" || value[10] !== "T") return void 0;
-	if (value[13] !== ":" || value[16] !== ":") return void 0;
-	if (!digitsIn(value, 0, 4) || !digitsIn(value, 5, 7) || !digitsIn(value, 8, 10) || !digitsIn(value, 11, 13) || !digitsIn(value, 14, 16) || !digitsIn(value, 17, 19)) return;
+function isoTimestampParts(value) {
+	const match = ISO_CLOCK_RE.exec(value);
+	if (match === null) return void 0;
 	let index = 19;
 	if (value.charAt(index) === ".") {
 		index += 1;
@@ -744,16 +731,35 @@ function parseCreatedAt(value) {
 		while (digitAt(value, index)) index += 1;
 		if (index === fractionStart) return void 0;
 	}
-	if (!validIsoZone(value.slice(index))) return void 0;
-	const year = Number(value.slice(0, 4));
-	const month = Number(value.slice(5, 7));
-	const day = Number(value.slice(8, 10));
-	const hour = Number(value.slice(11, 13));
-	const minute = Number(value.slice(14, 16));
-	const second = Number(value.slice(17, 19));
-	if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return void 0;
-	const monthLength = new Date(Date.UTC(year, month, 0)).getUTCDate();
-	if (day < 1 || day > monthLength) return void 0;
+	const zone = value.slice(index);
+	if (!ISO_ZONE_RE.test(zone)) return void 0;
+	return {
+		clock: value.slice(0, 19),
+		year: Number(match[1]),
+		month: Number(match[2]),
+		day: Number(match[3]),
+		hour: Number(match[4]),
+		minute: Number(match[5]),
+		second: Number(match[6]),
+		zone
+	};
+}
+function validIsoZone(zone) {
+	if (zone === "Z") return true;
+	const hour = Number(zone.slice(1, 3));
+	const minute = Number(zone.slice(-2));
+	return hour <= 23 && minute <= 59;
+}
+function exactCalendarClock(parts) {
+	const probe = /* @__PURE__ */ new Date(0);
+	probe.setUTCFullYear(parts.year, parts.month - 1, parts.day);
+	probe.setUTCHours(parts.hour, parts.minute, parts.second, 0);
+	return probe.toISOString().slice(0, 19) === parts.clock;
+}
+function parseCreatedAt(value) {
+	if (typeof value !== "string") return void 0;
+	const parts = isoTimestampParts(value);
+	if (parts === void 0 || !validIsoZone(parts.zone) || !exactCalendarClock(parts)) return;
 	const parsed = Date.parse(value);
 	return Number.isFinite(parsed) ? Math.trunc(parsed) : void 0;
 }

@@ -310,43 +310,28 @@ const asInt = (value: unknown): number | undefined =>
 const asObj = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 
+const ISO_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/;
+const ISO_ZONE_RE = /^(Z|[+-]\d{2}:?\d{2})$/;
+
 const digitAt = (value: string, index: number): boolean => {
   const code = value.charCodeAt(index);
   return code >= 48 && code <= 57;
 };
 
-const digitsIn = (value: string, start: number, end: number): boolean => {
-  for (let index = start; index < end; index += 1) {
-    if (!digitAt(value, index)) return false;
-  }
-  return true;
-};
+interface IsoTimestampParts {
+  clock: string;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  zone: string;
+}
 
-const validIsoZone = (zone: string): boolean => {
-  if (zone === 'Z') return true;
-  if (zone[0] !== '+' && zone[0] !== '-') return false;
-  const basic = zone.length === 5 && digitsIn(zone, 1, 5);
-  const extended =
-    zone.length === 6 && zone[3] === ':' && digitsIn(zone, 1, 3) && digitsIn(zone, 4, 6);
-  if (!basic && !extended) return false;
-  const minute = Number(zone.slice(-2));
-  return Number(zone.slice(1, 3)) <= 23 && minute <= 59;
-};
-
-function parseCreatedAt(value: unknown): number | undefined {
-  if (typeof value !== 'string' || value.length < 20) return undefined;
-  if (value[4] !== '-' || value[7] !== '-' || value[10] !== 'T') return undefined;
-  if (value[13] !== ':' || value[16] !== ':') return undefined;
-  if (
-    !digitsIn(value, 0, 4) ||
-    !digitsIn(value, 5, 7) ||
-    !digitsIn(value, 8, 10) ||
-    !digitsIn(value, 11, 13) ||
-    !digitsIn(value, 14, 16) ||
-    !digitsIn(value, 17, 19)
-  ) {
-    return undefined;
-  }
+function isoTimestampParts(value: string): IsoTimestampParts | undefined {
+  const match = ISO_CLOCK_RE.exec(value);
+  if (match === null) return undefined;
   let index = 19;
   if (value.charAt(index) === '.') {
     index += 1;
@@ -354,16 +339,40 @@ function parseCreatedAt(value: unknown): number | undefined {
     while (digitAt(value, index)) index += 1;
     if (index === fractionStart) return undefined;
   }
-  if (!validIsoZone(value.slice(index))) return undefined;
-  const year = Number(value.slice(0, 4));
-  const month = Number(value.slice(5, 7));
-  const day = Number(value.slice(8, 10));
-  const hour = Number(value.slice(11, 13));
-  const minute = Number(value.slice(14, 16));
-  const second = Number(value.slice(17, 19));
-  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return undefined;
-  const monthLength = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  if (day < 1 || day > monthLength) return undefined;
+  const zone = value.slice(index);
+  if (!ISO_ZONE_RE.test(zone)) return undefined;
+  return {
+    clock: value.slice(0, 19),
+    year: Number(match[1]),
+    month: Number(match[2]),
+    day: Number(match[3]),
+    hour: Number(match[4]),
+    minute: Number(match[5]),
+    second: Number(match[6]),
+    zone,
+  };
+}
+
+function validIsoZone(zone: string): boolean {
+  if (zone === 'Z') return true;
+  const hour = Number(zone.slice(1, 3));
+  const minute = Number(zone.slice(-2));
+  return hour <= 23 && minute <= 59;
+}
+
+function exactCalendarClock(parts: IsoTimestampParts): boolean {
+  const probe = new Date(0);
+  probe.setUTCFullYear(parts.year, parts.month - 1, parts.day);
+  probe.setUTCHours(parts.hour, parts.minute, parts.second, 0);
+  return probe.toISOString().slice(0, 19) === parts.clock;
+}
+
+function parseCreatedAt(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parts = isoTimestampParts(value);
+  if (parts === undefined || !validIsoZone(parts.zone) || !exactCalendarClock(parts)) {
+    return undefined;
+  }
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
 }

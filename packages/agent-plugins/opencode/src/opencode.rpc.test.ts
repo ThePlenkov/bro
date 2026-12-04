@@ -94,19 +94,11 @@ describe('board parsing', () => {
               priority: 1,
               created_at: '2026-01-02T03:04:05.678Z',
             },
-            { id: 'bro-b', title: 'bad metadata', priority: 1.5, created_at: 'not a date' },
-            { id: 'bro-c', title: 'numeric-looking date', priority: 2, created_at: '0' },
             {
               id: 'bro-d',
               title: 'jira basic offset',
               priority: 3,
               created_at: '2026-01-04T00:00:00.000+0000',
-            },
-            {
-              id: 'bro-e',
-              title: 'impossible calendar date',
-              priority: 4,
-              created_at: '2026-02-30T00:00:00Z',
             },
           ],
           readyTotal: 2,
@@ -115,12 +107,34 @@ describe('board parsing', () => {
     );
     assert.equal(board.ready[0]?.priority, 1);
     assert.equal(board.ready[0]?.createdAt, Date.parse('2026-01-02T03:04:05.678Z'));
-    assert.equal(board.ready[1]?.priority, undefined);
+    assert.equal(board.ready[1]?.createdAt, Date.parse('2026-01-04T00:00:00.000Z'));
+  });
+
+  test('beads reject malformed creation metadata without losing valid row fields', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        dirty: 0,
+        beads: {
+          inProgress: [],
+          ready: [
+            { id: 'bro-b', title: 'bad metadata', priority: 1.5, created_at: 'not a date' },
+            { id: 'bro-c', title: 'numeric-looking date', priority: 2, created_at: '0' },
+            {
+              id: 'bro-e',
+              title: 'impossible calendar date',
+              priority: 4,
+              created_at: '2026-02-30T00:00:00Z',
+            },
+          ],
+          readyTotal: 3,
+        },
+      })
+    );
+    assert.equal(board.ready[0]?.priority, undefined);
+    assert.equal(board.ready[0]?.createdAt, undefined);
+    assert.equal(board.ready[1]?.priority, 2);
     assert.equal(board.ready[1]?.createdAt, undefined);
-    assert.equal(board.ready[2]?.priority, 2);
     assert.equal(board.ready[2]?.createdAt, undefined);
-    assert.equal(board.ready[3]?.createdAt, Date.parse('2026-01-04T00:00:00.000Z'));
-    assert.equal(board.ready[4]?.createdAt, undefined);
   });
 
   test('malformed bead rows are dropped without discarding valid rows', () => {
