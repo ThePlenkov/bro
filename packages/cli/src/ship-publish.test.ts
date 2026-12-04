@@ -93,7 +93,10 @@ describe('publishSpecPr', () => {
       assert.equal(created.length, 1);
       const verbs = verbsOf(gitCalls);
       assert.ok(!verbs.includes('commit -m'), `no re-commit: ${verbs.join(', ')}`);
-      assert.ok(!verbs.includes('push origin'), `no re-push: ${verbs.join(', ')}`);
+      assert.ok(
+        !gitCalls.some(args => args[0] === 'push'),
+        `no push of any shape: ${verbs.join(', ')}`
+      );
       assert.ok(verbs.includes('ls-remote origin'), `remote state checked: ${verbs.join(', ')}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -113,8 +116,8 @@ describe('publishSpecPr', () => {
       assert.throws(() => publish(call, pr), /already exists with different content/);
       assert.equal(created.length, 0);
       assert.ok(
-        !verbsOf(gitCalls).includes('push origin'),
-        `no push: ${verbsOf(gitCalls).join(', ')}`
+        !gitCalls.some(args => args[0] === 'push'),
+        `no push of any shape (incl. --force): ${verbsOf(gitCalls).join(', ')}`
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
