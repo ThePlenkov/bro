@@ -50,4 +50,6 @@ function main(): void {
 }
 
 const invokedAs = process.argv.at(1);
-if (invokedAs && import.meta.url === pathToFileURL(invokedAs).href) main();
+if (invokedAs) {
+  if (import.meta.url === pathToFileURL(invokedAs).href) main();
+}
