@@ -2171,8 +2171,7 @@ function githubReaction(
 type CreatedPrRow = { number: number; url: string };
 
 function firstRow(rows: CreatedPrRow[]): CreatedPrRow | null {
-  for (const row of rows) return row;
-  return null;
+  return rows.at(0) ?? null;
 }
 
 function listOpenPrs(dir: string, input: CreatePrInput): CreatedPrRow[] {

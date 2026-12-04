@@ -56,7 +56,8 @@ function pushSpecBranch(dir: string, pr: SpecPullRequest, git: GitRun): void {
 export function publishSpecPr(dir: string, review: ReviewFacade, git: GitRun = gitRun) {
   return (_call: StageCall, pr: SpecPullRequest): { pr: string } => {
     const repo = review.resolveRepo([]);
-    for (const existing of review.prsForBranch(pr.branch)) {
+    const existing = review.prsForBranch(pr.branch).at(0);
+    if (existing !== undefined) {
       return { pr: review.prLink(repo, existing) };
     }
     pushSpecBranch(dir, pr, git);
