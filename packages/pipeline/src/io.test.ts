@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +46,21 @@ describe('pipeline io containment', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true });
       rmSync(linked, { force: true });
+    }
+  });
+
+  it('rejects a FIFO without blocking the caller', {
+    skip: process.platform === 'win32',
+    timeout: 10_000,
+  }, () => {
+    const fifo = join(root, 'planted.fifo');
+    execFileSync('mkfifo', [fifo]);
+
+    try {
+      assert.throws(() => plane.readFile({ file: fifo }), /not a regular file/);
+      assert.throws(() => plane.writeFile({ file: fifo, data: 'x\n' }));
+    } finally {
+      rmSync(fifo, { force: true });
     }
   });
 

@@ -140,6 +140,13 @@ const inPlane = (paths: PlaneTarget): string => {
 
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 
+/** Opening a FIFO read-only blocks until a writer appears, so a
+ *  planted FIFO at a plane path would hang the caller before fstat
+ *  could reject it. O_NONBLOCK makes the open return immediately —
+ *  for a FIFO the fd is then rejected by the regular-file check;
+ *  for a regular file the flag has no blocking semantics to lose. */
+const NON_BLOCKING = constants.O_NONBLOCK ?? 0;
+
 const assertRegularFile = (opened: OpenedFile): void => {
   if (!fstatSync(opened.fd).isFile()) {
     throw new Error(`pipeline io: target is not a regular file — ${opened.file}`);
@@ -152,7 +159,7 @@ const assertRegularFile = (opened: OpenedFile): void => {
  *  the object that was opened and fstat rejects non-regular targets on
  *  platforms without O_NOFOLLOW. */
 const openPlaneFile = (spec: OpenSpec): number => {
-  const fd = openSync(spec.file, spec.flags | NO_FOLLOW);
+  const fd = openSync(spec.file, spec.flags | NO_FOLLOW | NON_BLOCKING);
   try {
     assertRegularFile({ fd, file: spec.file });
     return fd;
