@@ -1859,12 +1859,17 @@ switch (args[0]) {
   case 'sql': {
     const q = args[args.indexOf('-q') + 1]
     const db = load()
-    // order matters: the mesh-issues query contains a "from labels"
-    // subquery too — the per-issue query is the only "select label"
-    if (q.includes('select label')) {
-      const id = /issue_id = '([^']+)'/.exec(q)[1]
-      const issue = db.issues.find((i) => i.id === id)
-      const rows = (issue?.labels || []).map((label) => ({ label }))
+    // constant queries answer by shape — the replica SQL carries no
+    // interpolated values anymore, so the fake matches the constant forms:
+    // the shipped-check join, the per-issue label scan, then mesh-issues.
+    if (q.includes("l.label like 'provides:%'")) {
+      const rows = db.issues
+        .filter((i) => i.status === 'closed')
+        .flatMap((i) => (i.labels || []).filter((l) => l.startsWith('provides:')).map((l) => ({ id: i.id, label: l })))
+      process.stdout.write(JSON.stringify({ rows }))
+    } else if (q.includes('select l.issue_id as issue_id, l.label as label from labels')) {
+      const meshIssues = db.issues.filter((i) => (i.labels || []).includes('mesh:v:1'))
+      const rows = meshIssues.flatMap((i) => (i.labels || []).map((l) => ({ issue_id: i.id, label: l })))
       process.stdout.write(JSON.stringify({ rows }))
     } else if (q.includes('from issues')) {
       const want = /label = '([^']+)'/.exec(q)[1]

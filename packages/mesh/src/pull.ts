@@ -155,36 +155,27 @@ export function issueIdToken(value: string): IssueId | null {
   return ISSUE_ID_RE.test(value) ? (value as IssueId) : null;
 }
 
-function escapeSqlString(value: string): string {
-  return value.replaceAll("'", "''");
-}
+/** Constant SQL — the dolt CLI has no bind parameters, and a template
+ *  interpolation is an injection surface even behind an allowlist. The
+ *  query narrows to the rare provides:-labels of closed issues and the
+ *  exact capability match happens in application code. */
+const SHIPPED_SQL = `select i.id as id, l.label as label from issues i inner join labels l on l.issue_id = i.id where i.status = 'closed' and l.label like 'provides:%'`;
 
 export function shippedIssues(query: CapabilityQuery): { shipped?: boolean; error?: string } {
-  // allowlist at the SQL boundary — the value is interpolated raw,
-  // so anything outside the bead-id token charset refuses to query
-  // rather than leaning on quote-escaping alone
+  // the capability allowlist stays as domain validation — a malformed token
+  // is rejected before any work, even though it no longer reaches SQL
   const safeCapability = capabilityToken(query.capability);
   if (safeCapability === null) {
     return { error: `unsafe capability "${query.capability}" — refusing the query` };
   }
-  const r = dolt(
-    [
-      'sql',
-      '-q',
-      `select i.id from issues i inner join labels l on l.issue_id = i.id ` +
-        `where l.label = 'provides:${safeCapability}' and i.status = 'closed'`,
-      '-r',
-      'json',
-    ],
-    query.dir,
-    query.timeoutMs
-  );
+  const r = dolt(['sql', '-q', SHIPPED_SQL, '-r', 'json'], query.dir, query.timeoutMs);
   if (r.code !== 0) {
     return { error: r.err || r.out };
   }
   try {
-    const parsed = JSON.parse(r.out) as { rows?: { id?: string }[] };
-    return { shipped: (parsed.rows ?? []).length > 0 };
+    const parsed = JSON.parse(r.out) as { rows?: { id?: string; label?: string }[] };
+    const wanted = `provides:${safeCapability}`;
+    return { shipped: (parsed.rows ?? []).some(row => row.label === wanted) };
   } catch {
     return { error: `replica query returned unparseable json` };
   }
@@ -206,32 +197,54 @@ export function replicaAgeMs(dir: string, now: number = Date.now()): number | un
   return undefined;
 }
 
+/** Constant SQL for the same reason: the join narrows the scan to labels
+ *  of mesh-labelled issues — every caller walks mesh rows, so the scan stays
+ *  proportional to mesh traffic — and the exact id match happens in
+ *  application code rather than through an interpolated literal. */
+const LABELS_SQL = `select l.issue_id as issue_id, l.label as label from labels l inner join labels m on m.issue_id = l.issue_id and m.label = 'mesh:v:1'`;
+
 export function issueLabels(query: IssueQuery): { labels: string[]; error?: string } {
-  // Replica rows are peer-controlled input. The dolt CLI has no bind
-  // parameters, so only a validated issue-id token may reach the raw SQL
-  // literal — quote escaping alone is not an escaping contract.
+  // Replica rows are peer-controlled input; the id allowlist stays as
+  // domain validation even though the id no longer reaches SQL.
   const safeId = issueIdToken(query.id);
   if (safeId === null) {
     return { labels: [], error: `unsafe issue id "${query.id}" — refusing the query` };
   }
-  const r = dolt(
-    [
-      'sql',
-      '-q',
-      `select label from labels where issue_id = '${escapeSqlString(safeId)}'`,
-      '-r',
-      'json',
-    ],
-    query.dir,
-    query.timeoutMs
-  );
+  const r = dolt(['sql', '-q', LABELS_SQL, '-r', 'json'], query.dir, query.timeoutMs);
   if (r.code !== 0) {
     return { labels: [], error: r.err || r.out };
   }
   try {
-    const parsed = JSON.parse(r.out) as { rows?: { label: string }[] };
-    return { labels: (parsed.rows ?? []).map(row => row.label) };
+    const parsed = JSON.parse(r.out) as { rows?: { issue_id: string; label: string }[] };
+    return {
+      labels: (parsed.rows ?? []).filter(row => row.issue_id === safeId).map(row => row.label),
+    };
   } catch {
     return { labels: [], error: `label query returned unparseable json` };
+  }
+}
+
+/** The same constant scan read once and indexed by issue id — the inbox
+ *  walk needs every mesh row's labels, and one scan plus an application-side
+ *  index keeps it linear instead of one full scan per row. */
+export function meshLabelIndex(query: ReplicaQuery): {
+  index?: Map<string, string[]>;
+  error?: string;
+} {
+  const r = dolt(['sql', '-q', LABELS_SQL, '-r', 'json'], query.dir, query.timeoutMs);
+  if (r.code !== 0) {
+    return { error: r.err || r.out };
+  }
+  try {
+    const parsed = JSON.parse(r.out) as { rows?: { issue_id: string; label: string }[] };
+    const index = new Map<string, string[]>();
+    for (const row of parsed.rows ?? []) {
+      const arr = index.get(row.issue_id) ?? [];
+      arr.push(row.label);
+      index.set(row.issue_id, arr);
+    }
+    return { index };
+  } catch {
+    return { error: `label query returned unparseable json` };
   }
 }
