@@ -258,8 +258,14 @@ function dispositionOf(raw: unknown): OpenPointDisposition | undefined {
 
 /** One question option the customer picks between — the shape
  *  `askQuestion` requires of every entry downstream. */
-const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[number] =>
-  isRecord(v) && (['id', 'label', 'consequence'] as const).every(f => nonEmptyText(v[f]));
+const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[number] => {
+  if (!isRecord(v)) return false;
+  return (
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'id')?.value) &&
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'label')?.value) &&
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'consequence')?.value)
+  );
+};
 
 /** A customer point's options must survive the stage's own contract:
  *  `checkDraft` requires the array, `askQuestion` requires every entry
