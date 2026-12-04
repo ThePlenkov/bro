@@ -95,6 +95,7 @@ describe('board parsing', () => {
               created_at: '2026-01-02T03:04:05.678Z',
             },
             { id: 'bro-b', title: 'bad metadata', priority: 1.5, created_at: 'not a date' },
+            { id: 'bro-c', title: 'numeric-looking date', priority: 2, created_at: '0' },
           ],
           readyTotal: 2,
         },
@@ -104,6 +105,8 @@ describe('board parsing', () => {
     assert.equal(board.ready[0]?.createdAt, Date.parse('2026-01-02T03:04:05.678Z'));
     assert.equal(board.ready[1]?.priority, undefined);
     assert.equal(board.ready[1]?.createdAt, undefined);
+    assert.equal(board.ready[2]?.priority, 2);
+    assert.equal(board.ready[2]?.createdAt, undefined);
   });
 
   test('malformed bead rows are dropped without discarding valid rows', () => {

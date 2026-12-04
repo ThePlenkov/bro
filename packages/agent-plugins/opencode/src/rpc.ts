@@ -310,8 +310,17 @@ const asInt = (value: unknown): number | undefined =>
 const asObj = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}T/;
+const ISO_OFFSET_SUFFIX_RE = /(Z|[+-]\d{2}:\d{2})$/;
+
 function parseCreatedAt(value: unknown): number | undefined {
-  if (typeof value !== 'string') return undefined;
+  if (
+    typeof value !== 'string' ||
+    !ISO_DATE_PREFIX_RE.test(value) ||
+    !ISO_OFFSET_SUFFIX_RE.test(value)
+  ) {
+    return undefined;
+  }
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
 }

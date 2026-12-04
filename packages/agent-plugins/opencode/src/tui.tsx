@@ -22,7 +22,7 @@
  * a missing server degrades to "no board", never a crash.
  */
 import { Plugin } from '@opencode/plugin/tui';
-import { createEffect, createRoot, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { Bro, type BroBead, type BroBoard, boardHasContent } from './rpc.ts';
 
 type Theme = Plugin.Context['theme'];
@@ -38,6 +38,7 @@ interface BoardView extends BroBoard {
 
 /** Refresh cadence — the board is a local read on the server side. */
 const POLL_MS = 15_000;
+const LOCATION_POLL_MS = 1_000;
 
 /** Retry ladder for the first read — the server half registers its RPC
  *  while the host finishes loading the plugin, and a TUI that starts
@@ -293,12 +294,20 @@ function BoardWidgetHeader(props: BoardWidgetHeaderProps) {
 }
 
 /** The collapsible board — the sidebar widget. */
+function currentLocationBoard(props: BoardWidgetProps): BoardView | null {
+  const current = props.board();
+  if (current === null) return null;
+  return current.locationDirectory === contextDirectory({ context: props.context })
+    ? current
+    : null;
+}
+
 function BroBoardWidget(props: BoardWidgetProps) {
   const theme = props.context.theme;
   const [view, updateView] = props.context.storage.store('bro.view', {
     initial: { open: true },
   });
-  const board = () => props.board();
+  const board = () => currentLocationBoard(props);
   const hasContent = (): boolean => {
     const current = board();
     return current !== null && boardHasContent(current);
@@ -327,7 +336,7 @@ function BroBoardWidget(props: BoardWidgetProps) {
 /** The session panel — the same board, full width, with a header. */
 function BroBoardPanel(props: { context: Plugin.Context; board: () => BoardView | null }) {
   const theme = props.context.theme;
-  const board = props.board;
+  const board = () => currentLocationBoard(props);
   const hasContent = (): boolean => {
     const current = board();
     return current !== null && boardHasContent(current);
@@ -442,28 +451,26 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
     }
   };
 
-  // Location changes are board-key changes: never show the previous
-  // project's rows while the new location's first read is in flight. The
-  // owner is explicit because plugin setup is async — a rootless Solid
-  // effect would survive deactivation and duplicate itself on reload.
-  let lastDirectory: string | undefined;
-  let disposeLocationWatch: (() => void) | undefined;
-  createRoot(dispose => {
-    disposeLocationWatch = dispose;
-    createEffect(() => {
-      const nextDirectory = directory();
-      if (nextDirectory === lastDirectory) return;
-      lastDirectory = nextDirectory;
-      failures = 0;
-      setBoard(null);
-      if (nextDirectory !== undefined) void refresh(nextDirectory);
-    });
-  });
+  // The TUI context exposes location as a plain value, not a documented
+  // subscription. Reconcile it on a cheap local clock instead of trusting
+  // Solid tracking across host versions: a location change clears the old
+  // board before the new project's first read can complete.
+  let lastDirectory = directory();
+  const reconcileLocation = (): void => {
+    const nextDirectory = directory();
+    if (nextDirectory === lastDirectory) return;
+    lastDirectory = nextDirectory;
+    failures = 0;
+    setBoard(null);
+    if (nextDirectory !== undefined) void refresh(nextDirectory);
+  };
+  const locationTimer = setInterval(reconcileLocation, LOCATION_POLL_MS);
+  locationTimer.unref();
 
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    disposeLocationWatch?.();
+    clearInterval(locationTimer);
     for (const timer of retryTimers) clearTimeout(timer);
     retryTimers.clear();
   };
@@ -562,18 +569,19 @@ async function runStatusCommand({
 }: ContextValue & { feed: BoardFeed; input?: string }): Promise<void> {
   const verb = commandVerb(input);
   const title = `bro ${verb.join(' ')}`;
+  const directory = feed.directory();
+  if (directory === undefined) {
+    context.ui.toast.show({
+      title,
+      message: 'waiting for opencode to resolve this location',
+      variant: 'info',
+      duration: 8000,
+    });
+    return;
+  }
   try {
-    const directory = feed.directory();
-    if (directory === undefined) {
-      context.ui.toast.show({
-        title,
-        message: 'waiting for opencode to resolve this location',
-        variant: 'info',
-        duration: 8000,
-      });
-      return;
-    }
     const result = await feed.read(directory);
+    if (feed.directory() !== directory) return;
     context.ui.toast.show({
       title,
       message: clip({ text: statusBody({ board: result as BroBoard | undefined, verb }) }),
@@ -581,6 +589,7 @@ async function runStatusCommand({
       duration: 10_000,
     });
   } catch {
+    if (feed.directory() !== directory) return;
     context.ui.toast.show({
       title,
       message: 'bro is not reachable from this opencode',

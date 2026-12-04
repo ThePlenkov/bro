@@ -715,8 +715,10 @@ const asInt = (value) => typeof value === "number" && Number.isInteger(value) ? 
 /** JSON array elements may be null or primitives — read fields only off
 *  real objects or the cast crashes the whole board parse. */
 const asObj = (value) => typeof value === "object" && value !== null ? value : null;
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}T/;
+const ISO_OFFSET_SUFFIX_RE = /(Z|[+-]\d{2}:\d{2})$/;
 function parseCreatedAt(value) {
-	if (typeof value !== "string") return void 0;
+	if (typeof value !== "string" || !ISO_DATE_PREFIX_RE.test(value) || !ISO_OFFSET_SUFFIX_RE.test(value)) return;
 	const parsed = Date.parse(value);
 	return Number.isFinite(parsed) ? Math.trunc(parsed) : void 0;
 }

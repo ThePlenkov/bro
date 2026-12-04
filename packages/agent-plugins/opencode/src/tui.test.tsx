@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createSignal as createSolidSignal } from 'solid-js';
 import plugin, { beadMetadata, formatBeadAge } from './tui.tsx';
 
 const dir = mkdtempSync(join(tmpdir(), 'bro-octui-'));
@@ -58,11 +59,12 @@ function harness(
         }
       : options.board;
 
-  let currentLocation: { directory: string } | undefined =
-    options.location === null ? undefined : { directory: options.location ?? dir };
+  const [hostLocation, setHostLocation] = createSolidSignal<{ directory: string } | undefined>(
+    options.location === null ? undefined : { directory: options.location ?? dir }
+  );
   const ctx = {
     get location() {
-      return currentLocation;
+      return hostLocation();
     },
     options: {},
     app: { version: '2.2.5', channel: 'latest' },
@@ -128,7 +130,7 @@ function harness(
     boardCalls: () => boardCalls.length,
     boardCallDetails: () => [...boardCalls],
     setLocation: (directory?: string) => {
-      currentLocation = directory === undefined ? undefined : { directory };
+      setHostLocation(directory === undefined ? undefined : { directory });
     },
   };
 }
@@ -280,7 +282,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('switching locations scopes subsequent changed-event refreshes to the new directory', async () => {
+  test('switching locations clears and refetches without relying on a board event', async () => {
     const h = harness();
     const teardown = await setup(h);
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -293,10 +295,7 @@ describe('tui setup', () => {
 
     const other = join(dir, 'other');
     h.setLocation(other);
-    h.listeners.get('changed')?.({
-      location: { directory: other },
-      data: { inWork: 1, ready: 1, agents: 0 },
-    });
+    await new Promise(resolve => setTimeout(resolve, 1_100));
     assert.equal(h.boardCalls(), initial + 1);
     assert.deepEqual(h.boardCallDetails().at(-1)?.options, { location: { directory: other } });
     await teardown();
@@ -321,6 +320,18 @@ describe('tui setup', () => {
     assert.equal(h.toasts.length, 1);
     assert.match(required(h.toasts[0]).message, /in work: 1/);
     assert.match(required(h.toasts[0]).message, /ready: 3/);
+    await teardown();
+  });
+
+  test('a status response landing after a location switch is discarded', async () => {
+    const h = harness();
+    const teardown = await setup(h);
+    const layer = required(h.layers[0]);
+    const command = (layer.commands ?? []).find(c => c.id === 'bro.status');
+    const pending = command?.run?.('status');
+    h.setLocation(join(dir, 'other'));
+    await pending;
+    assert.equal(h.toasts.length, 0);
     await teardown();
   });
 
