@@ -151,7 +151,7 @@ async function bound(deps: BoundE2eDeps, call: StageCall): Promise<EngineResult>
   const missing = acs.filter(ac => testCommandOf(ac) === undefined);
   if (acs.length === 0 || missing.length > 0) return untestable(missing);
   const site: Site = { deps, call, cwd: worktreeOf(call) };
-  const guards = await runPushGuards(deps.prePush, site.cwd, deps.run);
+  const guards = await runPushGuards({ commands: deps.prePush, cwd: site.cwd, run: deps.run });
   if (guards.status === 'red') return guardRed(guards.ran, guards.red);
   const result = (await verifierFor(site).invoke(call)) as EngineResult;
   const payload: BoundE2ePayload = {

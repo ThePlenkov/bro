@@ -396,6 +396,11 @@ describe('ship config section', () => {
     ]);
     assert.throws(() => shipSection({ prePush: 'npm test' }), /must be an array/);
     assert.throws(() => shipSection({ prePush: [''] }), /prePush\[0\]/);
+    assert.throws(() => shipSection({ prePush: ['npm test', ''] }), /prePush\[1\]/);
+    assert.throws(
+      () => shipSection({ prePush: ['a', 'b', 'git push --no-verify'] }),
+      /prePush\[2\].*bypasses hooks/
+    );
     assert.throws(() => shipSection({ prePush: ['git push --no-verify'] }), /bypasses hooks/);
   });
 });

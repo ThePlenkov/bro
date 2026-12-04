@@ -27,7 +27,11 @@ const runner = (codes: Record<string, number>) => {
 describe('push guards (BRO-21 S6, R7)', () => {
   test('all green → green; every command ran in order in the worktree', async () => {
     const r = runner({});
-    const out = await runPushGuards(['npm run lint', 'npm run check:sast'], '/wt', r.run);
+    const out = await runPushGuards({
+      commands: ['npm run lint', 'npm run check:sast'],
+      cwd: '/wt',
+      run: r.run,
+    });
     assert.deepEqual(out, { status: 'green', ran: ['npm run lint', 'npm run check:sast'] });
     assert.deepEqual(r.calls, [
       ['npm run lint', '/wt'],
@@ -37,7 +41,11 @@ describe('push guards (BRO-21 S6, R7)', () => {
 
   test('the first red stops the list and names the command', async () => {
     const r = runner({ 'npm run check:sast': 2 });
-    const out = await runPushGuards(['npm run check:sast', 'npm test'], '/wt', r.run);
+    const out = await runPushGuards({
+      commands: ['npm run check:sast', 'npm test'],
+      cwd: '/wt',
+      run: r.run,
+    });
     assert.equal(out.status, 'red');
     assert.deepEqual(
       r.calls.map(c => c[0]),
@@ -59,7 +67,7 @@ describe('push guards (BRO-21 S6, R7)', () => {
     const run: RunCommand = () => {
       throw new Error('spawn ENOENT');
     };
-    await assert.rejects(runPushGuards(['x'], '/wt', run), /ENOENT/);
+    await assert.rejects(runPushGuards({ commands: ['x'], cwd: '/wt', run }), /ENOENT/);
   });
 
   test('bypass flags are refused in config and at run time', async () => {
@@ -67,7 +75,7 @@ describe('push guards (BRO-21 S6, R7)', () => {
     assert.equal(bypasses('npm run verify'), false);
     assert.throws(() => checkGuardCommands(['git commit --no-verify']), PushGuardError);
     await assert.rejects(
-      runPushGuards(['git push --no-verify'], '/wt', runner({}).run),
+      runPushGuards({ commands: ['git push --no-verify'], cwd: '/wt', run: runner({}).run }),
       PushGuardError
     );
   });
@@ -78,6 +86,9 @@ describe('push guards (BRO-21 S6, R7)', () => {
     assert.throws(() => checkGuardCommands('npm test'), /array/);
     assert.throws(() => checkGuardCommands(['']), /prePush\[0\]/);
     assert.throws(() => checkGuardCommands([3]), /prePush\[0\]/);
+    // the error names the offending entry's own position, not the first
+    assert.throws(() => checkGuardCommands(['npm test', '']), /prePush\[1\]/);
+    assert.throws(() => checkGuardCommands(['a', 'b', 'git push --no-verify']), /prePush\[2\]/);
   });
 
   test('the output tail is bounded', () => {

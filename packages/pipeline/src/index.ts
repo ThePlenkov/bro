@@ -293,7 +293,13 @@ export {
   InterviewError,
   interviewStage,
 } from './stages/interview.ts';
-export type { CommandResult, GuardOutcome, GuardRed, RunCommand } from './stages/push-guard.ts';
+export type {
+  CommandResult,
+  GuardOutcome,
+  GuardRed,
+  PushGuardRun,
+  RunCommand,
+} from './stages/push-guard.ts';
 export {
   BYPASS_FLAGS,
   bypasses,

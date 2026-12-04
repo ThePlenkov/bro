@@ -62,7 +62,7 @@ function guardCommand(cmd: unknown, i: number): string {
 function prePush(raw: unknown): string[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw new Error('ship.prePush must be an array of commands');
-  return raw.map(guardCommand);
+  return raw.map((cmd: unknown, i: number) => guardCommand(cmd, i));
 }
 
 /** bro.config.json `ship` section. */

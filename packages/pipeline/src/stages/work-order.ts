@@ -72,7 +72,8 @@ function requirementLine(input: WorkOrderInput, anchor: string): string {
   if (text === undefined) {
     throw new WorkOrderError(`${input.spec}#${anchor} is not a requirement of the spec`);
   }
-  return `- ${input.spec}#${anchor}${text === '' ? '' : ` — ${text}`}`;
+  const gloss = text === '' ? '' : ` — ${text}`;
+  return `- ${input.spec}#${anchor}${gloss}`;
 }
 
 function guardLines(prePush: readonly string[]): string[] {
