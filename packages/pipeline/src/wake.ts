@@ -26,8 +26,14 @@
  * This module never admits new work: queue→runPipeline is .10's.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  ensurePlaneDir,
+  readPlaneDir,
+  readPlaneFile,
+  renamePlaneFile,
+  writePlaneFile,
+} from './io.ts';
 import {
   compareCodeUnits,
   holdFileLock,
@@ -185,8 +191,7 @@ export interface WakeReport {
  *  runs and leave parked anchors unwoken. */
 function journalFileNames(d: string): string[] {
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-derived pipeline dir
-    return readdirSync(d).filter(f => f.endsWith('.journal.jsonl'));
+    return readPlaneDir(d).filter(f => f.endsWith('.journal.jsonl'));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -609,8 +614,12 @@ function sharedOccupancy(
   // The memo is per formula_sha; the view set must be too. Counting an
   // unfiltered scan would leak movers across formulas — exactly the
   // ship-parent/contract-child deadlock the formula-level
-  // `limits.in_flight` contract forbids.
-  const sameFormula = views.filter(v => v.formulaSha === key);
+  // `limits.in_flight` contract forbids. Only a DEFINITIVE different
+  // stamp excludes, though: an unstamped legacy view (`formula_sha:
+  // ''` — or a legacy candidate key) proves nothing either way and
+  // counts conservatively toward every formula, so a live mover the
+  // scan cannot place never admits past cap invisibly.
+  const sameFormula = views.filter(v => v.formulaSha === '' || key === '' || v.formulaSha === key);
   const occ = occupancyOf(resolved.formula, sameFormula);
   shared.occupancy.set(key, occ);
   return occ;
@@ -805,8 +814,7 @@ function wakeMarkPath(d: string, runId: string): string {
 function readWakeMarks(d: string, runId: string): WakeMarks {
   try {
     const file = wakeMarkPath(d, runId);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- run id validated before join
-    const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    const v = JSON.parse(readPlaneFile(d, file)) as unknown;
     return isRecord(v) ? (v as WakeMarks) : {};
   } catch {
     return {};
@@ -819,13 +827,10 @@ function writeWakeMark(d: string, runId: string, item: string, mark: WakeMark): 
   if (!Reflect.set(marks, item, mark)) {
     throw new TypeError('pipeline wake: mark record is not writable');
   }
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixed repo pipeline dir
-  mkdirSync(d, { recursive: true });
+  ensurePlaneDir(d);
   const tmp = `${file}.${process.pid}.tmp`;
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- pid-scoped sibling of validated mark path
-  writeFileSync(tmp, `${JSON.stringify(marks, null, 2)}\n`);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated mark path and its pid-scoped sibling
-  renameSync(tmp, file);
+  writePlaneFile(d, tmp, `${JSON.stringify(marks, null, 2)}\n`);
+  renamePlaneFile(d, tmp, file);
 }
 
 /** Best-effort mark write — the mark is a dedup HINT (the file

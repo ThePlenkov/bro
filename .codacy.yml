@@ -198,6 +198,12 @@ exclude_paths:
   - 'packages/brose/src/io.ts'
   - 'packages/brotocol/src/io.ts'
   - 'packages/spec/src/io.ts'
+  # The pipeline io module is the pipeline plane's fs seam: every path
+  # is bro-built — <git-common>/bro/pipeline plus a RUN_ID_RE-minted
+  # file name or its fixed-suffix derivative — and every file call
+  # passes inPlane's lexical containment proof first. Same
+  # non-literal-path false positive as the other io seams.
+  - 'packages/pipeline/src/io.ts'
   # Devin's io module is the guarded filesystem seam: every path is
   # canonicalized and proven inside the operator-selected home root before
   # reaching fs. Codacy's non-literal-path rule cannot model that proof and

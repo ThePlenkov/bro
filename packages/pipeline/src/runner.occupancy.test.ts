@@ -490,4 +490,52 @@ describe('declared concurrency — the journaled occupancy semaphore', () => {
       ['merge']
     );
   });
+
+  test('a run whose tail moved under another formula keeps no same-formula seat', async () => {
+    const j = memoryJournal();
+    // A started under THIS formula — a verdict-less judge intent at
+    // `a`, still moving — then its journal continued under another
+    // formula's stamp. The run's tail decides its semaphore: the
+    // foreign tail means A no longer occupies this formula's lane,
+    // whatever its older same-formula rows say. Filtering rows before
+    // the collapse would resurrect the seq-1 pending row as the
+    // apparent tail and park every same-formula candidate forever.
+    j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', seq: 1 }));
+    j.append(
+      seat({ runId: 'A', stage: 'b', intent: 'judge', verdict: 'done', seq: 2, sha: 'other-sha' })
+    );
+    const judge = spy([{ verdict: 'go' }, { verdict: 'done' }]);
+    const res = await runPipeline(capped(''), 'item-B', {
+      engines: { judge: judge.fn },
+      journal: j,
+      runId: 'B',
+      formulaSha: SHA,
+    });
+    assert.equal(res.outcome, 'end'); // admitted — the foreign tail freed the seat
+    assert.deepEqual(
+      judge.calls.map(c => c.stage.name),
+      ['a', 'b']
+    );
+  });
+
+  test('a legacy unstamped mover counts conservatively toward every formula cap', async () => {
+    const j = memoryJournal();
+    // A pre-stamping journal — formula_sha '' proves nothing about
+    // which formula the mover belongs to. The conservative direction
+    // is the only safe one: an unplaceable live mover spends a seat
+    // in every formula's semaphore rather than admitting past cap
+    // invisibly.
+    j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', sha: '' }));
+    const judge = spy([]); // B must never reach an engine
+    const res = await runPipeline(capped(''), 'item-B', {
+      engines: { judge: judge.fn },
+      journal: j,
+      runId: 'B',
+      formulaSha: SHA,
+    });
+    assert.equal(res.outcome, 'park');
+    assert.equal(res.alert, SATURATION_ALERT);
+    assert.equal(res.stage, 'a');
+    assert.equal(judge.calls.length, 0);
+  });
 });

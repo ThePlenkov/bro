@@ -697,6 +697,38 @@ describe('wakePipeline — provider walls + capacity', () => {
     assert.equal(child?.action, 'woken');
     assert.equal(resumed.length, 1); // the cross-formula parent never spent the child's seat
   });
+
+  test('stage-saturated occupancy counts a legacy unstamped mover conservatively', async () => {
+    const { dir, d } = repo();
+    // the candidate: parked at the work door by in_flight saturation
+    writeRun(d, 'CAND', 'bro-cand', [
+      { stage: 'classify', intent: 'judge', verdict: 'solo' },
+      { stage: 'route', intent: 'judge', verdict: 'spawn' },
+      { stage: 'intake', intent: 'spec', verdict: 'accepted' },
+      {
+        stage: 'work',
+        intent: 'alert',
+        extra: {
+          alert: 'stage-saturated',
+          resume: 'work',
+          detail: 'in_flight 1 reached',
+        },
+      },
+    ]);
+    // the occupant: a PRE-STAMPING legacy journal — formula_sha ''
+    // proves nothing about its formula. A pending spawn is a live
+    // mover; an unplaceable one must spend a seat in every formula's
+    // count, never admit the candidate past cap invisibly.
+    writeRun(d, 'SIB', 'bro-sib', [{ stage: 'work', intent: 'spawn', extra: { formula_sha: '' } }]);
+    const report = await wakePipeline({
+      dir,
+      resolve: resolver(dir, {}),
+      resume: async () => ({}) as RunResult,
+    });
+    const cand = report.runs.find(r => r.runId === 'CAND');
+    assert.equal(cand?.action, 'waiting');
+    assert.match(cand?.detail ?? '', /capacity/); // the legacy mover's seat holds
+  });
 });
 
 describe('wakePipeline — durability', () => {

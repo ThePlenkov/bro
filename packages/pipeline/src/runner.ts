@@ -19,7 +19,6 @@
  * go-stamp protocol the agents registry uses: an unadmitted survivor
  * can never double a respawn.
  */
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { holdFileLock, type MaybePromise, mintRunId } from '@broject/core';
 import {
@@ -32,6 +31,7 @@ import {
   type StageEngine,
   transitionFor,
 } from './formula.ts';
+import { readPlaneDir } from './io.ts';
 import {
   fileJournal,
   type JournalRow,
@@ -491,8 +491,7 @@ function siblingJournalRows(dir: string): JournalRow[] {
   }
   let files: string[];
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-derived pipeline dir
-    files = readdirSync(d);
+    files = readPlaneDir(d);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -524,6 +523,20 @@ function occupancyRows(run: Run): JournalRow[] {
   return [...run.journal.rows(), ...run.siblingRows];
 }
 
+/** Does a sibling run's tail row belong to THIS run's formula
+ *  semaphore? Only a definitive different-formula stamp excludes:
+ *  `limits.in_flight` is a formula-level contract (spec §Concurrency:
+ *  "parallelism is a formula property"), never a pipeline-dir-wide
+ *  one, so a row stamped by another formula — a ship parent
+ *  mid-develop beside its contract-formula children — cannot spend
+ *  this formula's seats. An UNSTAMPED tail (`formula_sha: ''` — a
+ *  pre-stamping legacy journal) proves nothing either way and counts
+ *  conservatively toward every formula: a semaphore that cannot
+ *  place a live mover must fail closed, never admit past cap on a
+ *  row it cannot see. */
+const sameSemaphore = (tailSha: string, runSha: string): boolean =>
+  tailSha === '' || runSha === '' || tailSha === runSha;
+
 /** Every other flow's tail, reconstructed from the journal — rows
  *  group per run_id BEFORE seq-collapse (seqs are per-run; collapsing
  *  across runs would merge unrelated intents). This run's own rows are
@@ -531,14 +544,18 @@ function occupancyRows(run: Run): JournalRow[] {
 function flowTails(run: Run): FlowTail[] {
   const byRun = new Map<string, JournalRow[]>();
   for (const r of occupancyRows(run)) {
-    // `limits.in_flight` is a formula-level contract (spec §Concurrency:
-    // "parallelism is a formula property"), never a pipeline-dir-wide
-    // one. Rows stamped by another formula — a ship parent mid-develop
-    // beside its contract-formula children — belong to a different
-    // semaphore and cannot spend this formula's seats.
-    if (r.run_id === run.runId || r.formula_sha !== run.sha) {
+    if (r.run_id === run.runId) {
       continue;
     }
+    // Group BEFORE any formula filtering: the run's journal collapses
+    // to its latest row FIRST (seqs are per-run; collapsing across
+    // runs would merge unrelated intents), and only the tail decides
+    // which semaphore the run occupies. Filtering rows up front would
+    // resurrect an older same-formula row as the apparent tail of a
+    // run that has since moved under another formula — a parked
+    // mover keeping its seat forever. This run's own rows are
+    // excluded: its slot is already held, never counted against
+    // itself.
     const g = byRun.get(r.run_id);
     if (g === undefined) {
       byRun.set(r.run_id, [r]);
@@ -546,7 +563,16 @@ function flowTails(run: Run): FlowTail[] {
       g.push(r);
     }
   }
-  return [...byRun.values()].map(rows => flowTail(run.formula, journalRecords(rows)));
+  const tails: FlowTail[] = [];
+  for (const rows of byRun.values()) {
+    // groups are never empty by construction — the first row is what
+    // put the run id in the map
+    const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a));
+    if (sameSemaphore(latest.formula_sha, run.sha)) {
+      tails.push(flowTail(run.formula, journalRecords(rows)));
+    }
+  }
+  return tails;
 }
 
 /** Is THIS run still moving — its own tail, same rule as the others. */
