@@ -19,8 +19,11 @@ import {
   draftPrompt,
   formulaEngines,
   hostOpenPrs,
+  inFlightLimit,
   judgeAssess,
   liveClaims,
+  mapBounded,
+  PR_FILES_IN_FLIGHT,
   parseDraft,
   SHIP_ENGINE_SLOTS,
   ShipSeamError,
@@ -184,16 +187,63 @@ describe('spec draft turn', () => {
 });
 
 describe('triage probes', () => {
-  test('open PRs come from the host with their files', () => {
+  test('open PRs come from the host with their files', async () => {
     const host = {
       resolveRepo: () => 'o/r',
       openPrs: () => [{ pr: 5, headRef: 'b' }],
       prFiles: () => ['a.ts'],
       prLink: (repo: string, pr: number) => `https://h/${repo}/pull/${pr}`,
     } as unknown as ReviewFacade;
-    assert.deepEqual(hostOpenPrs(() => host)(), [{ ref: 'https://h/o/r/pull/5', files: ['a.ts'] }]);
+    assert.deepEqual(await hostOpenPrs(() => host)(), [
+      { ref: 'https://h/o/r/pull/5', files: ['a.ts'] },
+    ]);
     const bare = { resolveRepo: () => 'o/r' } as unknown as ReviewFacade;
-    assert.throws(() => hostOpenPrs(() => bare)(), /cannot list open PRs/);
+    await assert.rejects(hostOpenPrs(() => bare)(), /cannot list open PRs/);
+  });
+
+  test('per-PR file fetches overlap but never exceed the in-flight bound (Kody perf + scanner bound)', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const host = {
+      resolveRepo: () => 'o/r',
+      openPrs: () => Array.from({ length: 10 }, (_, i) => ({ pr: i + 1, headRef: `b${i}` })),
+      prFiles: () => assert.fail('the async twin must be preferred'),
+      prFilesAsync: async ({ pr }: { pr: number }) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise(r => setTimeout(r, 5));
+        inFlight -= 1;
+        return [`f${pr}.ts`];
+      },
+      prLink: (_repo: string, pr: number) => `#${pr}`,
+    } as unknown as ReviewFacade;
+    const prs = await hostOpenPrs(() => host)();
+    assert.equal(peak, PR_FILES_IN_FLIGHT, 'fetches overlap up to the bound, never past it');
+    assert.deepEqual(
+      prs.map(p => p.files[0]),
+      Array.from({ length: 10 }, (_, i) => `f${i + 1}.ts`),
+      'results keep the host listing order'
+    );
+  });
+
+  test('mapBounded honours a custom limit; an invalid limit fails loud', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const out = await mapBounded({
+      items: [1, 2, 3, 4, 5],
+      limit: inFlightLimit(2),
+      fn: async (n: number) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise(r => setTimeout(r, 2));
+        inFlight -= 1;
+        return n * 10;
+      },
+    });
+    assert.deepEqual(out, [10, 20, 30, 40, 50]);
+    assert.equal(peak, 2);
+    for (const bad of [0, -1, 1.5, Number.NaN])
+      assert.throws(() => inFlightLimit(bad), /positive integer/);
   });
 
   test('live claims overlapping a path; expired leases drop', async () => {

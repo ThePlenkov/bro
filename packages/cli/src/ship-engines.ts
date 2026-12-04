@@ -10,6 +10,7 @@ import {
   type JudgeFacade,
   type JudgeQuestion,
   loadConfig,
+  type PrTarget,
   type ReviewFacade,
   reviewHost,
   type TaskStore,
@@ -27,6 +28,7 @@ import {
   fanoutStage,
   fileAnswerFeed,
   fileChannelRows,
+  type InceptDeps,
   type InterviewAssessment,
   type InterviewInput,
   inceptStage,
@@ -135,29 +137,41 @@ const answerFor = (answers: readonly AskedAnswer[], e: DorElement): AskedAnswer 
  *  A `decline` answer declines the intent. Judge outages propagate. */
 type JudgeDecision = Awaited<ReturnType<JudgeFacade['decide']>>;
 
+/** The assess gate — how confident a `noul` read must be to count as
+ *  stated. One typed struct instead of a loose number argument. */
+export interface AssessGate {
+  threshold: number;
+}
+const DEFAULT_GATE: AssessGate = { threshold: 0.5 };
+
+/** One assess pass's judged read — the input, the judge's decision (absent
+ *  when every element was answered) and the gate it is held to. */
+interface JudgedRead {
+  input: InterviewInput;
+  res: JudgeDecision | undefined;
+  gate: AssessGate;
+}
+
 /** Did the judge read element `e` as confidently stated in the intent? */
-function judgedStated(res: JudgeDecision | undefined, e: DorElement, threshold: number): boolean {
+function judgedStated(read: JudgedRead, e: DorElement): boolean {
+  const { res, gate } = read;
   if (res === undefined || res.lowConfidence.includes(e)) return false;
   const j = new Map(Object.entries(res.answers)).get(e);
-  return j?.type === 'noul' && j.noul >= threshold;
+  return j?.type === 'noul' && j.noul >= gate.threshold;
 }
 
 /** One DoR element: the customer's answer, else the judged intent, else
  *  a question. */
-function readElement(
-  input: InterviewInput,
-  res: JudgeDecision | undefined,
-  e: DorElement,
-  threshold: number
-): DorRead {
+function readElement(read: JudgedRead, e: DorElement): DorRead {
+  const { input } = read;
   const a = answerFor(input.answers, e);
   if (a !== undefined) return { status: 'supplied', source: 'answer', value: a.label };
-  return judgedStated(res, e, threshold)
+  return judgedStated(read, e)
     ? { status: 'supplied', source: 'intent', value: input.intent }
     : missingRead(e);
 }
 
-export function judgeAssess(judge: JudgeFacade, threshold = 0.5) {
+export function judgeAssess(judge: JudgeFacade, gate: AssessGate = DEFAULT_GATE) {
   return async (_call: StageCall, input: InterviewInput): Promise<InterviewAssessment> => {
     const declined = input.answers.find(
       a => a.question.startsWith('dor-') && a.option === 'decline'
@@ -170,9 +184,8 @@ export function judgeAssess(judge: JudgeFacade, threshold = 0.5) {
       open.length === 0
         ? undefined
         : await judge.decide({ intent: input.intent, answers: input.answers }, questions);
-    const dor = Object.fromEntries(
-      DOR_ELEMENTS.map(e => [e, readElement(input, res, e, threshold)])
-    );
+    const read: JudgedRead = { input, res, gate };
+    const dor = Object.fromEntries(DOR_ELEMENTS.map(e => [e, readElement(read, e)]));
     return { verdict: 'assessed', dor: dor as Record<DorElement, DorRead> };
   };
 }
@@ -234,50 +247,110 @@ function refusePublish(): never {
 
 // --- triage: paths from the spec's owns, open PRs, live claims -------------
 
-async function specOwns(dir: string, call: StageCall): Promise<string[]> {
+type SpecReader = Pick<InceptDeps, 'read'>;
+
+async function specOwns(ws: SpecReader, call: StageCall): Promise<string[]> {
   const { key, path } = call.ctx;
   if (typeof key !== 'string') return [];
   const ref = typeof path === 'string' ? { key, path } : { key };
-  const spec = await inceptWorkspace(dir).read(call, ref);
+  const spec = await ws.read(call, ref);
   return parseNativeSpec(spec.text).owns;
 }
 
-export function hostOpenPrs(host: () => ReviewFacade) {
-  return (): OpenPr[] => {
+/** How many host calls one fan-out keeps in flight — a validated
+ *  positive integer, never a bare number. */
+export type InFlightLimit = number & { readonly inFlightLimit: unique symbol };
+
+/** A positive-integer in-flight bound; anything else fails loud. */
+export function inFlightLimit(n: number): InFlightLimit {
+  if (!Number.isInteger(n) || n < 1)
+    throw new ShipSeamError(`in-flight limit must be a positive integer, got ${n}`);
+  return n as InFlightLimit;
+}
+
+/** Per-PR file fetches triage keeps in flight — overlap without an
+ *  unbounded fan-out against the host. */
+export const PR_FILES_IN_FLIGHT = inFlightLimit(4);
+
+/** One bounded fan-out: `fn` over `items`, at most `limit` in flight. */
+export interface BoundedMap<T, R> {
+  items: readonly T[];
+  limit: InFlightLimit;
+  fn: (item: T) => Promise<R>;
+}
+
+/**
+ * Map `items` through `fn` in chunks of `limit`: a chunk's calls overlap,
+ * chunks run in series (the promise chain makes the sequencing explicit).
+ * Results keep the input order; a throw propagates.
+ */
+export function mapBounded<T, R>(run: BoundedMap<T, R>): Promise<R[]> {
+  const { items, limit, fn } = run;
+  const chunks = Array.from({ length: Math.ceil(items.length / limit) }, (_, i) =>
+    items.slice(i * limit, (i + 1) * limit)
+  );
+  return chunks.reduce<Promise<R[]>>(async (previous, chunk) => {
+    const done = await previous;
+    const next = await Promise.all(chunk.map(item => fn(item)));
+    return [...done, ...next];
+  }, Promise.resolve([]));
+}
+
+/** The host's file lister — the async twin when it has one, so bounded
+ *  fetches actually overlap; else the sync read. */
+function prFilesOf(h: ReviewFacade): ((t: PrTarget) => Promise<string[]>) | undefined {
+  if (h.prFilesAsync !== undefined) return h.prFilesAsync.bind(h);
+  const sync = h.prFiles?.bind(h);
+  return sync === undefined ? undefined : async t => sync(t);
+}
+
+export function hostOpenPrs(host: () => ReviewFacade, limit: InFlightLimit = PR_FILES_IN_FLIGHT) {
+  return async (): Promise<OpenPr[]> => {
     const h = host();
     const repo = h.resolveRepo([]);
-    if (h.openPrs === undefined || h.prFiles === undefined) {
+    const files = prFilesOf(h);
+    if (h.openPrs === undefined || files === undefined) {
       throw new ShipSeamError('triage: the review host cannot list open PRs and their files');
     }
-    const files = h.prFiles.bind(h);
-    return h
-      .openPrs(repo)
-      .map(p => ({ ref: h.prLink(repo, p.pr), files: files({ repo, pr: p.pr }) }));
+    return mapBounded({
+      items: h.openPrs(repo),
+      limit,
+      fn: async p => ({ ref: h.prLink(repo, p.pr), files: await files({ repo, pr: p.pr }) }),
+    });
   };
 }
 
-const overlaps = (resource: string, path: string): boolean => {
-  const r = resource.replace(/\*+$/, '');
-  return path.startsWith(r) || r.startsWith(path);
-};
+type ClaimRow = Awaited<ReturnType<ClaimRows>>[number];
+
+/** One live-claim probe: the clock reading and the slice paths. */
+interface ClaimProbe {
+  at: number;
+  paths: readonly string[];
+}
+
+/** A claim row still leased at the probe time that covers a probed path. */
+function liveCover(c: ClaimRow, probe: ClaimProbe): boolean {
+  if (c.leaseUntil !== null && c.leaseUntil <= probe.at) return false;
+  const r = c.resource.replace(/\*+$/, '');
+  return probe.paths.some(p => p.startsWith(r) || r.startsWith(p));
+}
 
 export function liveClaims(rows: ClaimRows, now: () => number = Date.now) {
   return async (_call: StageCall, paths: readonly string[]): Promise<LiveClaim[]> => {
-    const t = now();
+    const probe: ClaimProbe = { at: now(), paths };
     return (await rows())
-      .filter(
-        c => (c.leaseUntil === null || c.leaseUntil > t) && paths.some(p => overlaps(c.resource, p))
-      )
+      .filter(c => liveCover(c, probe))
       .map(c => ({ resource: c.resource, holder: c.sid }));
   };
 }
 
 // --- the bindings ------------------------------------------------------------
 
-function asked(
-  dir: string,
-  delegated: () => AcceptJudge
-): { answers: ReturnType<typeof fileAnswerFeed>; delegate: QuestionDelegate } {
+function asked(deps: Pick<ShipEngineDeps, 'dir' | 'delegated'>): {
+  answers: ReturnType<typeof fileAnswerFeed>;
+  delegate: QuestionDelegate;
+} {
+  const { dir, delegated } = deps;
   return {
     answers: fileAnswerFeed(dir),
     delegate: { resolve: delegated, channel: fileChannelRows(dir) },
@@ -287,8 +360,9 @@ function asked(
 /** The ship-only slots of the production EngineMap. */
 export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlot> {
   const { dir, store } = deps;
-  const ask = asked(dir, deps.delegated);
+  const ask = asked(deps);
   const ws = developWorkspace(dir);
+  const incept = inceptWorkspace(dir);
   return {
     interview: interviewStage({ ...ask, assess: judgeAssess(deps.judge) }),
     'spec-author': specAuthorStage({
@@ -299,14 +373,14 @@ export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlo
     }),
     incept: inceptStage({
       ...ask,
-      ...inceptWorkspace(dir),
+      ...incept,
       ...(deps.maxSlices !== undefined ? { maxSlices: deps.maxSlices } : {}),
     }),
     triage: triageStage({
       ...ask,
       tasks: () => store,
       duplicateOf: (_call, item, peers) => judgeDuplicate(deps.judge, item, peers),
-      paths: call => specOwns(dir, call),
+      paths: call => specOwns(incept, call),
       openPrs: hostOpenPrs(deps.host),
       claims: liveClaims(deps.claims, deps.now),
     }),
