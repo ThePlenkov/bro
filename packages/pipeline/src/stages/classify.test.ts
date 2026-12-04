@@ -8,10 +8,12 @@ import { DEFAULT_ADMIT_INTENTS, runPipeline, type StageCall } from '../runner.ts
 import { SPEC_FORMULA } from '../spec-formula.fixture.ts';
 import { backlog, choice, judge, noul, row, score, settled, type JudgeSpy } from '../testkit.ts';
 import {
+  backlogPeers,
   classifyStage,
   CLUMP_LABEL_PREFIX,
   DEFAULT_MAX_PEERS,
   DUP_LABEL_PREFIX,
+  judgeDuplicate,
   stageDispatch,
   taskBacklog,
   type ClassifyBacklog,
@@ -400,5 +402,51 @@ describe('classify inside runPipeline — the payload feeds the gate', () => {
     assert.equal(res.ctx.complexity, 'cheap'); // flat merge fed the gate
     assert.equal(reviewCalls, 0); // gate_on failed → synthesized skip, review never ran
     assert.equal(j.calls.length, 1); // one decide for the whole classification
+  });
+});
+
+describe('classify — judgeDuplicate (dedup alone, reused by ship triage)', () => {
+  test('one dup_of choice over the peers; a confident peer id is the duplicate', async () => {
+    const j = judge({ dup_of: choice('bro-bb2') });
+    const dup = await judgeDuplicate(j.facade, row(ITEM), [row('bro-bb2'), row('bro-cc3')]);
+    assert.equal(dup, 'bro-bb2');
+    assert.deepEqual(Object.keys(j.calls[0]?.questions ?? {}), ['dup_of']);
+  });
+
+  test('a dim answer, `none`, or a non-peer is no duplicate', async () => {
+    const peers = [row('bro-bb2')];
+    const dim = judge({ dup_of: choice('bro-bb2', 0.3) }, ['dup_of']);
+    assert.equal(await judgeDuplicate(dim.facade, row(ITEM), peers), undefined);
+    const none = judge({ dup_of: choice('none') });
+    assert.equal(await judgeDuplicate(none.facade, row(ITEM), peers), undefined);
+    const stray = judge({ dup_of: choice('bro-zz9') });
+    assert.equal(await judgeDuplicate(stray.facade, row(ITEM), peers), undefined);
+  });
+
+  test('no peers (the item itself excluded) → no decide', async () => {
+    const j = judge({ dup_of: choice(ITEM) });
+    assert.equal(await judgeDuplicate(j.facade, row(ITEM), [row(ITEM)]), undefined);
+    assert.equal(j.calls.length, 0);
+  });
+});
+
+describe('classify — backlogPeers', () => {
+  test('ready ∪ open ∪ in_progress, item excluded, affinity-capped', () => {
+    const rows = [
+      row(ITEM, { title: 'ship triage duplicates' }),
+      row('bro-bb2', { title: 'unrelated' }),
+      row('bro-cc3', { title: 'triage duplicates again', status: 'in_progress' }),
+    ];
+    const store = {
+      ready: <T extends TaskRow = TaskRow>(): T[] => rows.filter(r => r.status === 'open') as T[],
+      list: <T extends TaskRow = TaskRow>(f?: { status?: string }): T[] =>
+        rows.filter(r => r.status === f?.status) as T[],
+    };
+    const peers = backlogPeers(store, rows[0] as TaskRow, 1);
+    assert.deepEqual(
+      peers.map(p => p.id),
+      ['bro-cc3']
+    );
+    assert.deepEqual(backlogPeers(store, rows[0] as TaskRow, 0), []);
   });
 });

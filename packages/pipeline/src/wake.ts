@@ -369,10 +369,17 @@ const CUSTOMER_GATE_ENGINES = new Set<string>([
   'interview',
   'spec-author',
   'incept',
+  'triage',
 ]);
 
 /** Engines that park on a question round — woken by pending answers. */
-const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author', 'incept']);
+const ANSWER_PARK_ENGINES = new Set<string>([
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+]);
 
 /** The stage's engine is one of `engines` — an unresolved stage is in none. */
 const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>

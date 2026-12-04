@@ -195,12 +195,14 @@ export type {
   DeferReason,
 } from './stages/classify.ts';
 export {
+  backlogPeers,
   CLUMP_LABEL_PREFIX,
   classifyStage,
   DEFAULT_MAX_PEERS,
   DEFAULT_PEER_LIMIT,
   DEFER_REASONS,
   DUP_LABEL_PREFIX,
+  judgeDuplicate,
   stageDispatch,
   taskBacklog,
 } from './stages/classify.ts';
@@ -303,6 +305,28 @@ export {
   sliceContentLabel,
   specVersionLabel,
 } from './stages/incept.ts';
+export type {
+  ClosedSlice,
+  ConflictHit,
+  LiveClaim,
+  OpenPr,
+  ProposedEdge,
+  TriageConflict,
+  TriageDeps,
+  TriageDuplicate,
+  TriagePayload,
+  TriageTasks,
+  TriageVerdict,
+} from './stages/triage.ts';
+export {
+  conflictQuestionId,
+  duplicateQuestionId,
+  judgeDuplicates,
+  pathsOverlap,
+  TRIAGE_VERDICTS,
+  TriageError,
+  triageStage,
+} from './stages/triage.ts';
 export type { SliceDraft } from './stages/spec-slices.ts';
 export { REQUIREMENT_ANCHOR, specRequirements, specSlices } from './stages/spec-slices.ts';
 export type {

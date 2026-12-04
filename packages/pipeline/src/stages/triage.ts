@@ -1,0 +1,659 @@
+/**
+ * The `triage` stage engine (specs/BRO-21-ship.spec.md §Molecule,
+ * slice S5) — the gate between incept and develop. The ship molecule's
+ * `triage` stage declares `engine = "triage"` with verdicts
+ * `clear|duplicate|conflict`:
+ *
+ *   clear      no slice duplicates open backlog work and no slice's
+ *              paths overlap an open PR or a live claim — or every
+ *              finding was settled by the customer (or their judge)
+ *   duplicate  a slice bead looks like a duplicate of an open bead —
+ *              the run parks on link-and-close · proceed · judge
+ *   conflict   a slice's paths overlap an open PR's files or a live
+ *              claim — the run parks on the proposed `blocks` edge
+ *              (serialize) · proceed · judge, or recheck · proceed ·
+ *              judge when the overlap names no bead to wait on
+ *
+ * R6 is composed, not rebuilt: duplicates are classify's own `dup_of`
+ * choice over the open backlog ({@link judgeDuplicate} over
+ * {@link backlogPeers}), the run's own slice beads excluded; the
+ * conflict probe intersects each slice's declared paths with the open
+ * PRs' files and asks the claim runtime which live claims cover them.
+ * Questions settle through the S3 round ({@link settleQuestions}), so
+ * the core-appended `judge` option and its confidence gate hold here
+ * too (R2/R3). A finding is never dropped: the run parks until each
+ * one is answered (R10), and the answered writes — a `duplicates` edge
+ * plus a close, or a `blocks` edge — are read back before they are
+ * written, so a re-fire after a crash writes nothing twice.
+ */
+import type { JudgeFacade, MaybePromise, TaskRow, TaskStore } from '@broject/core';
+import { RUN_ID_RE } from '../journal.ts';
+import { askQuestion, type Question } from '../questions.ts';
+import type { EngineAlert, EngineHandler, EngineOutcome, StageCall } from '../runner.ts';
+import {
+  type AskedAnswer,
+  type AskedDeps,
+  priorAnswers,
+  priorQuestions,
+  settleQuestions,
+} from './asked.ts';
+import { backlogPeers, DEFAULT_MAX_PEERS, DEFAULT_PEER_LIMIT, judgeDuplicate } from './classify.ts';
+import { type InceptSlice, shipRunLabel } from './incept.ts';
+
+/** The stage's declared verdicts — the formula's enum. */
+export const TRIAGE_VERDICTS = ['clear', 'duplicate', 'conflict'] as const;
+export type TriageVerdict = (typeof TRIAGE_VERDICTS)[number];
+
+/** The TaskStore members triage composes — a real facade satisfies it. */
+export type TriageTasks = Pick<TaskStore, 'get' | 'list' | 'ready' | 'deps' | 'link' | 'close'>;
+
+/** One open PR as the host reports it — `bead` names the work it
+ *  carries when the host knows it (the edge a serialize writes). */
+export interface OpenPr {
+  /** the PR link — what the customer reads */
+  ref: string;
+  /** repo-relative paths the PR touches */
+  files: string[];
+  bead?: string;
+}
+
+/** One live claim covering a slice path — the claim runtime owns the
+ *  glob semantics, so the probe asks it with the paths. */
+export interface LiveClaim {
+  /** the claimed resource as recorded (`packages/cli/src/`, a glob) */
+  resource: string;
+  /** the holding session */
+  holder: string;
+  bead?: string;
+}
+
+export interface TriageDeps extends AskedDeps {
+  /** the task facade — slice rows, the open backlog, the settled writes */
+  tasks: (call: StageCall) => TriageTasks;
+  /** the open-backlog peer a slice bead duplicates, or undefined —
+   *  bind {@link judgeDuplicates} (classify's dedup) */
+  duplicateOf: (
+    call: StageCall,
+    item: TaskRow,
+    peers: readonly TaskRow[]
+  ) => MaybePromise<string | undefined>;
+  /** the repo-relative paths a slice will touch (its `owns`) — a
+   *  directory ends in `/` or is a plain prefix segment */
+  paths: (call: StageCall, slice: InceptSlice) => MaybePromise<string[]>;
+  /** the repo's open PRs and their files */
+  openPrs: (call: StageCall) => MaybePromise<OpenPr[]>;
+  /** the live claims (other sessions) that cover any of `paths` */
+  claims: (call: StageCall, paths: readonly string[]) => MaybePromise<LiveClaim[]>;
+  /** backlog peers offered to one dedup decide — default
+   *  {@link DEFAULT_MAX_PEERS} */
+  maxPeers?: number;
+}
+
+/** A slice bead that looks like a duplicate of open backlog work. */
+export interface TriageDuplicate {
+  slice: string;
+  id: string;
+  dupOf: string;
+}
+
+/** One overlap the conflict probe found. */
+export interface ConflictHit {
+  kind: 'pr' | 'claim';
+  /** the PR link or the claimed resource */
+  ref: string;
+  holder?: string;
+  bead?: string;
+  /** the overlapping paths */
+  paths: string[];
+}
+
+/** A `blocks` edge triage proposes — `from` waits on `to`. */
+export interface ProposedEdge {
+  from: string;
+  to: string;
+  rel: 'blocked';
+}
+
+export interface TriageConflict {
+  slice: string;
+  id: string;
+  hits: ConflictHit[];
+  proposed: ProposedEdge[];
+}
+
+/** A slice bead triage found closed — by a `link` answer or before. */
+export interface ClosedSlice {
+  key: string;
+  id: string;
+  dupOf?: string;
+}
+
+/** The journaled payload. `slices` is what develop fans out: the
+ *  incept slices minus closed beads, `blocked_by` extended by the
+ *  serialized edges. */
+export interface TriagePayload {
+  verdict: TriageVerdict;
+  slices: InceptSlice[];
+  closed: ClosedSlice[];
+  duplicates: TriageDuplicate[];
+  conflicts: TriageConflict[];
+  decisions: AskedAnswer[];
+  questions?: Question[];
+}
+
+export class TriageError extends Error {
+  constructor(message: string) {
+    super(`triage: ${message}`);
+    this.name = 'TriageError';
+  }
+}
+
+/** The duplicate question's id for a slice. */
+export const duplicateQuestionId = (sliceKey: string): string => `dup-${sliceKey}`;
+/** The conflict question's id for a slice. */
+export const conflictQuestionId = (sliceKey: string): string => `conflict-${sliceKey}`;
+
+/** Option ids — the customer's choices (§Interview case 4). */
+const LINK = 'link';
+const PROCEED = 'proceed';
+const SERIALIZE = 'serialize';
+const RECHECK = 'recheck';
+
+/** The dep rel a `link` answer writes — bd's native `duplicates`. */
+const DUPLICATES_REL = 'duplicates';
+const BLOCKED_REL = 'blocked';
+
+/** Incept's slice-key shape — label-safe, so it is id-safe here. */
+const SLICE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+const isStringArray = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every(x => typeof x === 'string');
+
+/** Classify's dedup as the `duplicateOf` seam. */
+export const judgeDuplicates =
+  (judge: JudgeFacade): TriageDeps['duplicateOf'] =>
+  (_call, item, peers) =>
+    judgeDuplicate(judge, item, peers);
+
+// --- paths ---------------------------------------------------------------------
+
+const trimDir = (p: string): string => (p.endsWith('/') ? p.slice(0, -1) : p);
+
+/** `a` names `b` or a directory holding it — segment-aware, so
+ *  `packages/cli` never covers `packages/cli2/x`. */
+const covers = (a: string, b: string): boolean => {
+  const dir = trimDir(a);
+  return dir === trimDir(b) || b.startsWith(`${dir}/`);
+};
+
+/** Any path in `xs` overlaps any in `ys` — either side may be the
+ *  directory. */
+export const pathsOverlap = (xs: readonly string[], ys: readonly string[]): boolean =>
+  xs.some(x => ys.some(y => covers(x, y) || covers(y, x)));
+
+/** Rooted: a leading `/` or `\`, or a drive letter (`C:`). */
+const ROOTED_RE = /^(?:[/\\]|[A-Za-z]:)/;
+
+/** A declared slice path → its repo-relative form, or why it is not
+ *  one (absolute, drive-rooted, or climbing out of the repo). */
+function pathIssue(p: unknown): string | undefined {
+  if (!nonEmpty(p)) return 'a slice path must be a non-empty string';
+  if (ROOTED_RE.test(p)) {
+    return `slice path ${JSON.stringify(p)} is absolute`;
+  }
+  return p.split(/[\\/]/).includes('..')
+    ? `slice path ${JSON.stringify(p)} leaves the repo`
+    : undefined;
+}
+
+function checkedPaths(raw: unknown, key: string): string[] {
+  if (!Array.isArray(raw)) throw new TriageError(`paths for ${key} must be an array`);
+  const issue = raw.map(pathIssue).find(i => i !== undefined);
+  if (issue !== undefined) throw new TriageError(issue);
+  return (raw as string[]).map(p => (p.startsWith('./') ? p.slice(2) : p));
+}
+
+// --- the run's slices ------------------------------------------------------------
+
+/** [holds?, issue] — the first failing check names the slice's flaw. */
+const SLICE_CHECKS: readonly (readonly [(v: Record<string, unknown>) => boolean, string])[] = [
+  [v => typeof v.key === 'string' && SLICE_KEY_RE.test(v.key), 'slice key is not label-safe'],
+  [v => nonEmpty(v.id), 'slice needs its bead id'],
+  [v => typeof v.title === 'string', 'slice needs a title'],
+  [v => isStringArray(v.requirements), 'slice requirements must be strings'],
+  [v => isStringArray(v.blocked_by), 'slice blocked_by must be bead ids'],
+];
+
+function sliceIssue(v: unknown): string | undefined {
+  if (!isRecord(v)) return 'slice must be an object';
+  return SLICE_CHECKS.find(([holds]) => !holds(v))?.[1];
+}
+
+/** The incept stage's planned slices — the stage-scoped payload, so
+ *  triage's own flat `slices` never feeds back into its input. */
+function slicesOf(call: StageCall): InceptSlice[] {
+  const incept = call.ctx.incept;
+  const raw = isRecord(incept) ? incept.slices : undefined;
+  if (!Array.isArray(raw)) throw new TriageError('the run carries no incept slices');
+  const issue = raw.map(sliceIssue).find(i => i !== undefined);
+  if (issue !== undefined) throw new TriageError(issue);
+  return raw as InceptSlice[];
+}
+
+interface Cx {
+  deps: TriageDeps;
+  call: StageCall;
+  store: TriageTasks;
+  slices: InceptSlice[];
+  /** the run's own slice bead ids — never a peer, never a conflict */
+  own: ReadonlySet<string>;
+  runLabel: string;
+}
+
+function contextOf(deps: TriageDeps, call: StageCall): Cx {
+  if (!RUN_ID_RE.test(call.runId)) {
+    throw new TriageError(`run id ${JSON.stringify(call.runId)} is not label-safe`);
+  }
+  const slices = slicesOf(call);
+  const store = deps.tasks(call);
+  const missing = slices.find(s => store.get(s.id) === undefined);
+  if (missing !== undefined) {
+    throw new TriageError(`slice ${missing.key} names bead ${missing.id}, which the store lacks`);
+  }
+  return {
+    deps,
+    call,
+    store,
+    slices,
+    own: new Set(slices.map(s => s.id)),
+    runLabel: shipRunLabel(call.runId),
+  };
+}
+
+const rowOf = (cx: Cx, id: string): TaskRow => {
+  const row = cx.store.get(id);
+  if (row === undefined) throw new TriageError(`bead ${id} left the store mid-triage`);
+  return row;
+};
+
+const isClosed = (row: TaskRow): boolean => row.status === 'closed';
+
+function maxPeersOf(deps: TriageDeps): number {
+  const max = deps.maxPeers ?? DEFAULT_MAX_PEERS;
+  if (!Number.isInteger(max) || max < 0) {
+    throw new TriageError(`maxPeers must be a non-negative integer, got ${String(max)}`);
+  }
+  return max;
+}
+
+// --- probes --------------------------------------------------------------------
+
+/** The open backlog a slice bead is compared against — classify's
+ *  peer read, minus every bead this run planned. */
+function peersOf(cx: Cx, item: TaskRow): TaskRow[] {
+  const limit = DEFAULT_PEER_LIMIT + cx.own.size;
+  return backlogPeers(cx.store, item, limit)
+    .filter(p => !cx.own.has(p.id) && !(p.labels ?? []).includes(cx.runLabel))
+    .slice(0, maxPeersOf(cx.deps));
+}
+
+async function duplicateFor(cx: Cx, s: InceptSlice): Promise<TriageDuplicate | undefined> {
+  const item = rowOf(cx, s.id);
+  const peers = peersOf(cx, item);
+  if (peers.length === 0) return undefined;
+  const dupOf = await cx.deps.duplicateOf(cx.call, item, peers);
+  if (dupOf === undefined) return undefined;
+  if (!peers.some(p => p.id === dupOf)) {
+    throw new TriageError(`duplicateOf named ${dupOf}, which is not an offered peer`);
+  }
+  return { slice: s.key, id: s.id, dupOf };
+}
+
+/** A hit the slice already waits on, or one naming the run's own
+ *  work, is no conflict. */
+const foreign = (cx: Cx, s: InceptSlice, hit: ConflictHit): boolean =>
+  hit.bead === undefined || (!cx.own.has(hit.bead) && !s.blocked_by.includes(hit.bead));
+
+function prHits(prs: readonly OpenPr[], paths: readonly string[]): ConflictHit[] {
+  return prs
+    .map(pr => ({ pr, files: pr.files.filter(f => pathsOverlap(paths, [f])) }))
+    .filter(x => x.files.length > 0)
+    .map(({ pr, files }) => ({
+      kind: 'pr' as const,
+      ref: pr.ref,
+      ...(pr.bead === undefined ? {} : { bead: pr.bead }),
+      paths: files,
+    }));
+}
+
+function claimHit(claim: LiveClaim, paths: readonly string[]): ConflictHit {
+  const literal = paths.filter(p => pathsOverlap([p], [claim.resource]));
+  return {
+    kind: 'claim',
+    ref: claim.resource,
+    holder: claim.holder,
+    ...(claim.bead === undefined ? {} : { bead: claim.bead }),
+    paths: literal.length > 0 ? literal : [...paths],
+  };
+}
+
+/** One `blocks` edge per distinct bead the hits name. */
+function proposedFor(s: InceptSlice, hits: readonly ConflictHit[]): ProposedEdge[] {
+  const beads = [...new Set(hits.map(h => h.bead).filter((b): b is string => b !== undefined))];
+  return beads.map(to => ({ from: s.id, to, rel: BLOCKED_REL }));
+}
+
+async function conflictFor(
+  cx: Cx,
+  s: InceptSlice,
+  prs: readonly OpenPr[]
+): Promise<TriageConflict | undefined> {
+  const paths = checkedPaths(await cx.deps.paths(cx.call, s), s.key);
+  if (paths.length === 0) return undefined;
+  const claims = await cx.deps.claims(cx.call, paths);
+  const hits = [...prHits(prs, paths), ...claims.map(c => claimHit(c, paths))].filter(h =>
+    foreign(cx, s, h)
+  );
+  if (hits.length === 0) return undefined;
+  return { slice: s.key, id: s.id, hits, proposed: proposedFor(s, hits) };
+}
+
+/** `probe` over `slices`, one provider call in flight at a time, in
+ *  slice order — the promise chain makes the sequencing explicit. */
+async function eachSlice<T>(
+  slices: readonly InceptSlice[],
+  probe: (s: InceptSlice) => Promise<T | undefined>
+): Promise<T[]> {
+  const out: T[] = [];
+  await slices.reduce(async (previous, s) => {
+    await previous;
+    const found = await probe(s);
+    if (found !== undefined) out.push(found);
+  }, Promise.resolve());
+  return out;
+}
+
+async function conflictsFor(cx: Cx, slices: readonly InceptSlice[]): Promise<TriageConflict[]> {
+  if (slices.length === 0) return [];
+  const prs = await cx.deps.openPrs(cx.call);
+  return eachSlice(slices, s => conflictFor(cx, s, prs));
+}
+
+interface Findings {
+  duplicates: TriageDuplicate[];
+  conflicts: TriageConflict[];
+}
+
+async function probeAll(cx: Cx): Promise<Findings> {
+  const live = cx.slices.filter(s => !isClosed(rowOf(cx, s.id)));
+  const duplicates = await eachSlice(live, s => duplicateFor(cx, s));
+  return { duplicates, conflicts: await conflictsFor(cx, live) };
+}
+
+// --- questions -----------------------------------------------------------------
+
+const sliceById = (cx: Cx, id: string): InceptSlice | undefined => cx.slices.find(s => s.id === id);
+
+function duplicateQuestion(cx: Cx, d: TriageDuplicate): Question {
+  const peer = cx.store.get(d.dupOf);
+  const title = sliceById(cx, d.id)?.title ?? '';
+  return askQuestion({
+    id: duplicateQuestionId(d.slice),
+    stage: cx.call.stage.name,
+    prompt: `Slice ${d.slice} (${d.id} "${title}") looks like a duplicate of open bead ${d.dupOf} "${peer?.title ?? ''}".`,
+    options: [
+      {
+        id: LINK,
+        label: `link and close ${d.id}`,
+        consequence: `${d.id} is linked as a duplicate of ${d.dupOf} and closed; ${d.dupOf} carries the work`,
+      },
+      {
+        id: PROCEED,
+        label: 'proceed with both',
+        consequence: `${d.id} stays in the run alongside ${d.dupOf}`,
+      },
+    ],
+  });
+}
+
+const WAIT_OPTION = (c: TriageConflict) => {
+  const beads = c.proposed.map(e => e.to).join(', ');
+  return c.proposed.length > 0
+    ? {
+        id: SERIALIZE,
+        label: `serialize — ${c.id} waits on ${beads}`,
+        consequence: `adds the blocks edge ${c.id} → ${beads}; develop starts slice ${c.slice} once ${beads} closes`,
+      }
+    : {
+        id: RECHECK,
+        label: 'probe again',
+        consequence: `triage re-runs the conflict probe for slice ${c.slice}; a still-overlapping slice is asked again`,
+      };
+};
+
+function conflictQuestion(cx: Cx, c: TriageConflict): Question {
+  const refs = c.hits.map(h => (h.holder === undefined ? h.ref : `${h.ref} (${h.holder})`));
+  const paths = [...new Set(c.hits.flatMap(h => h.paths))];
+  const wait = WAIT_OPTION(c);
+  return askQuestion({
+    id: conflictQuestionId(c.slice),
+    stage: cx.call.stage.name,
+    prompt: `Slice ${c.slice} (${c.id}) overlaps ${refs.join(', ')} on ${paths.join(', ')}.`,
+    options: [
+      wait,
+      {
+        id: PROCEED,
+        label: 'develop in parallel',
+        consequence: 'no edge; the overlap may surface as a merge conflict on one of the PRs',
+      },
+    ],
+    ...(wait.id === SERIALIZE ? { default: SERIALIZE } : {}),
+  });
+}
+
+function questionsFor(cx: Cx, f: Findings): Question[] {
+  return [
+    ...f.duplicates.map(d => duplicateQuestion(cx, d)),
+    ...f.conflicts.map(c => conflictQuestion(cx, c)),
+  ];
+}
+
+// --- the journaled round -----------------------------------------------------------
+
+interface Round {
+  findings: Findings;
+  decisions: AskedAnswer[];
+  questions: Question[];
+}
+
+const isDuplicate = (v: unknown): v is TriageDuplicate =>
+  isRecord(v) && nonEmpty(v.slice) && nonEmpty(v.id) && nonEmpty(v.dupOf);
+
+const isEdge = (v: unknown): v is ProposedEdge =>
+  isRecord(v) && nonEmpty(v.from) && nonEmpty(v.to) && v.rel === BLOCKED_REL;
+
+const isConflict = (v: unknown): v is TriageConflict =>
+  isRecord(v) &&
+  nonEmpty(v.slice) &&
+  nonEmpty(v.id) &&
+  Array.isArray(v.hits) &&
+  Array.isArray(v.proposed) &&
+  v.proposed.every(isEdge);
+
+function journaled<T>(raw: unknown, guard: (v: unknown) => v is T, what: string): T[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || !raw.every(guard)) {
+    throw new TriageError(`journaled ${what} are malformed`);
+  }
+  return raw;
+}
+
+/** This stage's own parked round — re-validated (a tampered payload
+ *  fails loud). A settled (`clear`) prior is no round. */
+function priorOf(call: StageCall): Round | undefined {
+  const p = call.ctx[call.stage.name];
+  if (!isRecord(p) || p.verdict === 'clear') return undefined;
+  const questions = priorQuestions(p.questions);
+  if (questions.length === 0) return undefined;
+  return {
+    questions,
+    decisions: priorAnswers(p.decisions),
+    findings: {
+      duplicates: journaled(p.duplicates, isDuplicate, 'duplicates'),
+      conflicts: journaled(p.conflicts, isConflict, 'conflicts'),
+    },
+  };
+}
+
+const isAlert = (v: unknown): v is EngineAlert => isRecord(v) && typeof v.alert === 'string';
+
+const judgeState = (cx: Cx, f: Findings): Record<string, unknown> => ({
+  slices: cx.slices.map(s => ({ key: s.key, id: s.id, title: s.title })),
+  duplicates: f.duplicates,
+  conflicts: f.conflicts,
+});
+
+/** The rechecked slices re-probed — a cleared overlap drops out, a
+ *  standing one comes back as a fresh question. */
+async function recheck(
+  cx: Cx,
+  f: Findings,
+  rechecks: readonly AskedAnswer[]
+): Promise<{ findings: Findings; questions: Question[] }> {
+  if (rechecks.length === 0) return { findings: f, questions: [] };
+  const keys = new Set(rechecks.map(a => a.question));
+  const again = cx.slices.filter(s => keys.has(conflictQuestionId(s.key)));
+  const fresh = await conflictsFor(cx, again);
+  const kept = f.conflicts.filter(c => !keys.has(conflictQuestionId(c.slice)));
+  return {
+    findings: { duplicates: f.duplicates, conflicts: [...kept, ...fresh] },
+    questions: fresh.map(c => conflictQuestion(cx, c)),
+  };
+}
+
+function parked(cx: Cx, f: Findings, decisions: AskedAnswer[], open: Question[]): EngineOutcome {
+  const verdict: TriageVerdict = open.some(q => q.id.startsWith('dup-')) ? 'duplicate' : 'conflict';
+  const payload: TriagePayload = {
+    verdict,
+    slices: cx.slices,
+    closed: [],
+    ...f,
+    decisions,
+    questions: open,
+  };
+  return { verdict, payload };
+}
+
+async function settleRound(cx: Cx, round: Round): Promise<EngineOutcome> {
+  const res = await settleQuestions(
+    cx.deps,
+    cx.call,
+    round.questions,
+    judgeState(cx, round.findings)
+  );
+  if (isAlert(res)) return res;
+  const rechecks = res.answered.filter(a => a.option === RECHECK);
+  const decisions = [...round.decisions, ...res.answered.filter(a => a.option !== RECHECK)];
+  const next = await recheck(cx, round.findings, rechecks);
+  const open = [...res.open, ...next.questions];
+  return open.length > 0
+    ? parked(cx, next.findings, decisions, open)
+    : finish(cx, next.findings, decisions);
+}
+
+// --- the settled writes ------------------------------------------------------------
+
+/** The edge `from → to` of `rel` is already in the store. */
+function hasEdge(store: TriageTasks, from: string, to: string, rel: string): boolean {
+  return store
+    .deps([from], { rel, direction: 'down' })
+    .some(e => e.issue_id === from && e.depends_on_id === to && e.type === rel);
+}
+
+function linkOnce(store: TriageTasks, from: string, to: string, rel: string): void {
+  if (!hasEdge(store, from, to, rel)) store.link(from, to, rel);
+}
+
+function closeDuplicate(cx: Cx, d: TriageDuplicate): void {
+  linkOnce(cx.store, d.id, d.dupOf, DUPLICATES_REL);
+  if (!isClosed(rowOf(cx, d.id))) {
+    cx.store.close(d.id, `duplicate of ${d.dupOf} — ship triage (${cx.call.runId})`);
+  }
+}
+
+/** Each decision's finding — keyed by the question it answered. */
+function chosen<T>(
+  decisions: readonly AskedAnswer[],
+  option: string,
+  byQuestion: ReadonlyMap<string, T>
+): T[] {
+  return decisions
+    .filter(a => a.option === option)
+    .map(a => byQuestion.get(a.question))
+    .filter((f): f is T => f !== undefined);
+}
+
+/** Apply the settled decisions; the slices develop fans out. */
+function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
+  const dups = new Map(f.duplicates.map(d => [duplicateQuestionId(d.slice), d]));
+  const conflicts = new Map(f.conflicts.map(c => [conflictQuestionId(c.slice), c]));
+  const linked = chosen(decisions, LINK, dups);
+  for (const d of linked) closeDuplicate(cx, d);
+  const dupOf = new Map(linked.map(d => [d.id, d.dupOf]));
+  const waits = new Map<string, string[]>();
+  for (const c of chosen(decisions, SERIALIZE, conflicts)) {
+    if (isClosed(rowOf(cx, c.id))) continue;
+    for (const e of c.proposed) linkOnce(cx.store, e.from, e.to, e.rel);
+    waits.set(
+      c.id,
+      c.proposed.map(e => e.to)
+    );
+  }
+  const closed = cx.slices.filter(s => isClosed(rowOf(cx, s.id)));
+  const payload: TriagePayload = {
+    verdict: 'clear',
+    slices: cx.slices
+      .filter(s => !closed.includes(s))
+      .map(s => ({
+        ...s,
+        blocked_by: [...new Set([...s.blocked_by, ...(waits.get(s.id) ?? [])])],
+      })),
+    closed: closed.map(s => closedOf(s, dupOf.get(s.id))),
+    ...f,
+    decisions,
+  };
+  return { verdict: 'clear', payload };
+}
+
+const closedOf = (s: InceptSlice, dupOf: string | undefined): ClosedSlice =>
+  dupOf === undefined ? { key: s.key, id: s.id } : { key: s.key, id: s.id, dupOf };
+
+async function freshRound(cx: Cx): Promise<EngineOutcome> {
+  const findings = await probeAll(cx);
+  const questions = questionsFor(cx, findings);
+  if (questions.length === 0) return finish(cx, findings, []);
+  if (cx.deps.delegate === undefined) return parked(cx, findings, [], questions);
+  return settleRound(cx, { findings, decisions: [], questions });
+}
+
+/**
+ * The triage stage as an EngineHandler for the runner's `triage` slot.
+ * A seam throw propagates (bounded re-fire); the re-fire is safe —
+ * the probes only read, and the settled writes are read back first.
+ *
+ *   engines: { triage: triageStage(deps) }
+ */
+export function triageStage(deps: TriageDeps): EngineHandler {
+  return {
+    invoke: async (call: StageCall): Promise<EngineOutcome> => {
+      const cx = contextOf(deps, call);
+      const prior = priorOf(call);
+      return prior === undefined ? freshRound(cx) : settleRound(cx, prior);
+    },
+  };
+}

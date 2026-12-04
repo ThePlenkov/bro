@@ -302,9 +302,27 @@ const rowView = (r: TaskRow): Record<string, unknown> => ({
 
 /** The peer a confident `dup_of` names — validated against the peer
  *  set (a fake/drifted answer naming a non-peer is no dup). */
-function dupOf(cx: Cx): string | undefined {
+function dupOf(cx: Pick<Cx, 'res' | 'peers'>): string | undefined {
   const id = confident(cx.res, 'dup_of') ? choiceOf(cx.res, 'dup_of') : undefined;
   return id !== undefined && id !== NO_DUP && cx.peers.some(p => p.id === id) ? id : undefined;
+}
+
+/**
+ * Classify's dedup on its own — the same `dup_of` choice over the peer
+ * ids, the same judge-visible state and the same confidence rule (a
+ * dim answer is no duplicate), without the group/defer/rank questions.
+ * Ship's triage (specs/BRO-21-ship.spec.md R6) reuses it to check a
+ * slice bead against the open backlog. No peers → no decide.
+ */
+export async function judgeDuplicate(
+  judge: JudgeFacade,
+  item: TaskRow,
+  peers: readonly TaskRow[]
+): Promise<string | undefined> {
+  const candidates = peers.filter(p => p.id !== item.id);
+  if (candidates.length === 0) return undefined;
+  const res = await judge.decide(stateFor(item, candidates), { dup_of: dupQuestion(candidates) });
+  return dupOf({ res, peers: candidates });
 }
 
 function deferred(cx: Cx): boolean {
@@ -574,6 +592,40 @@ function affinity(item: TaskRow, p: TaskRow): number {
 }
 
 /**
+ * The open backlog's candidate peers for `item` — ready ∪ open ∪
+ * in-progress rows, the item excluded, capped at `limit` by
+ * {@link affinity} (stable, so equal-affinity rows keep tier order).
+ * {@link taskBacklog}'s peer read, and ship triage's backlog (R6).
+ */
+export function backlogPeers(
+  store: Pick<TaskStore, 'ready' | 'list'>,
+  item: TaskRow,
+  limit: number
+): TaskRow[] {
+  if (limit === 0) {
+    return []; // a zero cap never touches the store
+  }
+  const seen = new Set<string>([item.id]);
+  const out: TaskRow[] = [];
+  const push = (rows: TaskRow[]): void => {
+    for (const r of rows) {
+      if (!seen.has(r.id)) {
+        seen.add(r.id);
+        out.push(r);
+      }
+    }
+  };
+  push(store.ready());
+  push(store.list({ status: 'open', limit }));
+  push(store.list({ status: 'in_progress', limit }));
+  return out
+    .map((r, i) => ({ r, i, s: affinity(item, r) }))
+    .sort((a, b) => b.s - a.s || a.i - b.i)
+    .slice(0, limit)
+    .map(e => e.r);
+}
+
+/**
  * The prod backlog — the TaskStore-facing ClassifyBacklog. Peers are
  * the intake candidate set: the ready queue, then open and
  * in-progress rows to the cap — dedup must see claimed work (a
@@ -589,32 +641,9 @@ export function taskBacklog(store: TaskStore, opts: { limit?: number } = {}): Cl
   if (!Number.isInteger(limit) || limit < 0) {
     throw new Error(`taskBacklog: limit must be a non-negative integer, got ${limit}`);
   }
-  const peers = (item: TaskRow): TaskRow[] => {
-    if (limit === 0) {
-      return []; // a zero cap never touches the store
-    }
-    const seen = new Set<string>([item.id]);
-    const out: TaskRow[] = [];
-    const push = (rows: TaskRow[]): void => {
-      for (const r of rows) {
-        if (!seen.has(r.id)) {
-          seen.add(r.id);
-          out.push(r);
-        }
-      }
-    };
-    push(store.ready());
-    push(store.list({ status: 'open', limit }));
-    push(store.list({ status: 'in_progress', limit }));
-    return out
-      .map((r, i) => ({ r, i, s: affinity(item, r) }))
-      .sort((a, b) => b.s - a.s || a.i - b.i)
-      .slice(0, limit)
-      .map(e => e.r);
-  };
   return {
     item: id => store.get(id),
-    peers,
+    peers: item => backlogPeers(store, item, limit),
     addLabel: (id, label) => store.update(id, { 'add-label': label }),
     removeLabel: (id, label) => store.update(id, { 'remove-label': label }),
   };

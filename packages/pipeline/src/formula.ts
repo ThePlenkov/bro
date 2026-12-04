@@ -61,7 +61,8 @@ export const PIPELINE_VERSION = 1;
  *  green on the landed commit, unknown never green. `interview` is the
  *  ship molecule's Definition-of-Ready gate and `spec-author` drafts
  *  the slice-0 spec (BRO-21 §Interview contract, slice S3). `incept`
- *  slices the spec into beads (BRO-21 slice S4). */
+ *  slices the spec into beads (BRO-21 slice S4); `triage` checks the
+ *  slices for duplicates and conflicts before develop (slice S5). */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -74,6 +75,7 @@ export const STAGE_ENGINES = [
   'interview',
   'spec-author',
   'incept',
+  'triage',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 
