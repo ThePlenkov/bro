@@ -199,6 +199,62 @@ describe('spec draft turn', () => {
       /malformed field\(s\) owns/
     );
   });
+
+  test('the bro-l42lx.6 evidence shape — verify as a list, openPoints as bare strings — normalizes', () => {
+    const natural = {
+      ...draft,
+      verify: ['run npm run build', 'run npm test'],
+      openPoints: ['which store backend', 'how claims expire'],
+    };
+    const parsed = parseDraft(JSON.stringify(natural));
+    assert.equal(parsed.verify, 'run npm run build\nrun npm test');
+    assert.deepEqual(parsed.openPoints, [
+      { id: 'op-1', point: 'which store backend', disposition: 'implementer' },
+      { id: 'op-2', point: 'how claims expire', disposition: 'implementer' },
+    ]);
+  });
+
+  test('object open points keep their id/disposition; missing ones are manufactured', () => {
+    const parsed = parseDraft(
+      JSON.stringify({
+        ...draft,
+        openPoints: [
+          { point: 'spike the store', disposition: 'spike' },
+          { id: 'op-x', point: 'ask the customer', disposition: 'customer', options: [] },
+        ],
+      })
+    );
+    assert.deepEqual(parsed.openPoints, [
+      { id: 'op-1', point: 'spike the store', disposition: 'spike' },
+      { id: 'op-x', point: 'ask the customer', disposition: 'customer', options: [] },
+    ]);
+    assert.deepEqual(
+      parseDraft(JSON.stringify({ ...draft, openPoints: undefined })).openPoints,
+      []
+    );
+  });
+
+  test('genuinely malformed drafts still fail loud', () => {
+    assert.throws(
+      () => parseDraft(JSON.stringify({ ...draft, verify: 42 })),
+      /malformed field\(s\) verify/
+    );
+    assert.throws(
+      () => parseDraft(JSON.stringify({ ...draft, verify: ['  '], openPoints: [] })),
+      /malformed field\(s\) verify/
+    );
+    assert.throws(
+      () => parseDraft(JSON.stringify({ ...draft, openPoints: [{ id: 'x' }] })),
+      /malformed field\(s\) openPoints/
+    );
+    assert.throws(
+      () =>
+        parseDraft(
+          JSON.stringify({ ...draft, openPoints: [{ point: 'p', disposition: 'nobody' }] })
+        ),
+      /malformed field\(s\) openPoints/
+    );
+  });
 });
 
 describe('triage probes', () => {
