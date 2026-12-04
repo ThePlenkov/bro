@@ -82,6 +82,7 @@ jobs:
   # this leg deliberately narrow: the Linux-only e2e fleet and the rest of
   # the workspace do not need to run twice just to exercise core + CLI.
   macos-unit:
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
