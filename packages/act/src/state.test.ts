@@ -93,6 +93,19 @@ describe('fetchPrActState — conditional ignoreChecks', () => {
     assert.equal(s.ciPending, 0);
   });
 
+  test('Kody is an AI reviewer — provider failure is not CI failure', async () => {
+    const pending = await fetchPrActState(
+      fakeRev([check('Kody Code Review', 'pending')], []),
+      target
+    );
+    assert.equal(pending.reviewersPending, 1);
+    assert.equal(pending.ciPending, 0);
+
+    const failed = await fetchPrActState(fakeRev([check('Kody Code Review', 'fail')], []), target);
+    assert.equal(failed.reviewersFailing, 1);
+    assert.equal(failed.ciFailing, 0);
+  });
+
   test('failing with no thread activity alerts — silent reviewer', async () => {
     const s = await fetchPrActState(fakeRev([check('Kilo Code', 'fail')], []), target, {
       ignoreChecks: rules,
