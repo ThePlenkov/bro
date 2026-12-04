@@ -2026,6 +2026,13 @@
     "ship": {
       "type": "object",
       "properties": {
+        "prePush": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "evidence": {
           "type": "object",
           "properties": {

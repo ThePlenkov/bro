@@ -62,7 +62,9 @@ export const PIPELINE_VERSION = 1;
  *  ship molecule's Definition-of-Ready gate and `spec-author` drafts
  *  the slice-0 spec (BRO-21 §Interview contract, slice S3). `incept`
  *  slices the spec into beads (BRO-21 slice S4); `triage` checks the
- *  slices for duplicates and conflicts before develop (slice S5). */
+ *  slices for duplicates and conflicts before develop (slice S5);
+ *  `fanout` drives the slices as child runs of the canonical formula
+ *  in dependency order (develop, slice S6). */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -76,6 +78,7 @@ export const STAGE_ENGINES = [
   'spec-author',
   'incept',
   'triage',
+  'fanout',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 

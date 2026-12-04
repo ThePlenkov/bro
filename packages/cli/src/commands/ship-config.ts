@@ -2,10 +2,10 @@
  *  separate module so plugins.ts registers the schema without importing
  *  the command's dependency tree (same pattern as watch-config.ts).
  *
- *  S1 reads `evidence.timeoutMin` only; `prePush`, `maxSlices`,
+ *  S1 reads `evidence.timeoutMin`, S6 `prePush`; `maxSlices`,
  *  `evidence.probes` and `delegate` arrive with the slices that read
  *  them — the closed schema names them as typos until then. */
-import { js, type ConfigSection } from '@broject/core';
+import { type ConfigSection, js } from '@broject/core';
 
 export interface ShipConfig {
   evidence: {
@@ -13,6 +13,10 @@ export interface ShipConfig {
      *  checks before the verdict settles as `unverifiable`. */
     timeoutMin: number;
   };
+  /** Push guards (§Push guards, slice S6) — ordered commands run in the
+   *  slice worktree before every push; a red one opens a fix round. A
+   *  command carrying `--no-verify` is refused. */
+  prePush: string[];
 }
 
 /** Default wait budget — a CI pipeline's usual post-merge run fits. */
@@ -40,14 +44,39 @@ function timeoutMin(raw: unknown): number {
   return raw;
 }
 
+/** A token that skips git hooks — refused in a guard (the pipeline's
+ *  runPushGuards refuses it again at run time). */
+const BYPASS = '--no-verify';
+
+/** One guard command — a non-empty string without the bypass flag. */
+function guardCommand(cmd: unknown, i: number): string {
+  if (typeof cmd !== 'string' || cmd.trim() === '') {
+    throw new Error(`ship.prePush[${i}] must be a non-empty command string`);
+  }
+  if (cmd.split(/\s+/).includes(BYPASS)) {
+    throw new Error(`ship.prePush[${i}] ${JSON.stringify(cmd)} bypasses hooks — forbidden`);
+  }
+  return cmd.trim();
+}
+
+function prePush(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error('ship.prePush must be an array of commands');
+  return raw.map(guardCommand);
+}
+
 /** bro.config.json `ship` section. */
 export const shipSection: ConfigSection<ShipConfig> = raw => {
   const obj = isObj(raw) ? raw : {};
   const evidence = isObj(obj.evidence) ? obj.evidence : {};
-  return { evidence: { timeoutMin: timeoutMin(evidence.timeoutMin) } };
+  return {
+    evidence: { timeoutMin: timeoutMin(evidence.timeoutMin) },
+    prePush: prePush(obj.prePush),
+  };
 };
 
 shipSection.jsonSchema = js.obj({
+  prePush: { type: 'array', items: { type: 'string', minLength: 1 } },
   evidence: js.obj({
     timeoutMin: { type: 'integer', minimum: 0, maximum: MAX_EVIDENCE_TIMEOUT_MIN },
   }),

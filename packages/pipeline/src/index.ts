@@ -171,6 +171,8 @@ export {
   priorQuestions,
   settleQuestions,
 } from './stages/asked.ts';
+export type { BoundE2eDeps, BoundE2ePayload } from './stages/bound-e2e.ts';
+export { BoundE2eError, boundE2eStage, testCommandOf, worktreeOf } from './stages/bound-e2e.ts';
 export type {
   CaptureDeps,
   CaptureMode,
@@ -222,6 +224,43 @@ export {
   evidenceStage,
 } from './stages/evidence.ts';
 export type {
+  ChildOutcome,
+  FanoutChild,
+  FanoutDeps,
+  FanoutPayload,
+  FanoutVerdict,
+  SliceRun,
+  SliceState,
+} from './stages/fanout.ts';
+export {
+  ABANDON_SLICE,
+  childRunId,
+  depOrder,
+  FANOUT_VERDICTS,
+  FanoutError,
+  fanoutStage,
+  RESCOPE,
+  sliceQuestionId,
+  WAIT,
+} from './stages/fanout.ts';
+export type {
+  InceptDeps,
+  InceptPayload,
+  InceptSlice,
+  InceptSpecRef,
+  InceptTasks,
+  InceptVerdict,
+} from './stages/incept.ts';
+export {
+  BUDGET_QUESTION,
+  INCEPT_VERDICTS,
+  InceptError,
+  inceptStage,
+  shipRunLabel,
+  sliceContentLabel,
+  specVersionLabel,
+} from './stages/incept.ts';
+export type {
   IntakeDeps,
   IntakeOutcome,
   IntakePayload,
@@ -254,6 +293,17 @@ export {
   InterviewError,
   interviewStage,
 } from './stages/interview.ts';
+export type { CommandResult, GuardOutcome, GuardRed, RunCommand } from './stages/push-guard.ts';
+export {
+  BYPASS_FLAGS,
+  bypasses,
+  checkGuardCommands,
+  GUARD_TAIL_CHARS,
+  guardFixNotes,
+  outputTail,
+  PushGuardError,
+  runPushGuards,
+} from './stages/push-guard.ts';
 export type {
   FindingKind,
   ReviewBacklog,
@@ -289,22 +339,34 @@ export {
   routeStage,
 } from './stages/route.ts';
 export type {
-  InceptDeps,
-  InceptPayload,
-  InceptSlice,
-  InceptSpecRef,
-  InceptTasks,
-  InceptVerdict,
-} from './stages/incept.ts';
+  OpenPoint,
+  OpenPointDisposition,
+  SpecAuthorDeps,
+  SpecAuthorPayload,
+  SpecAuthorVerdict,
+  SpecDraft,
+  SpecDraftInput,
+  SpecLintFinding,
+  SpecPullRequest,
+} from './stages/spec-author.ts';
 export {
-  BUDGET_QUESTION,
-  INCEPT_VERDICTS,
-  InceptError,
-  inceptStage,
-  shipRunLabel,
-  sliceContentLabel,
-  specVersionLabel,
-} from './stages/incept.ts';
+  OPEN_POINT_DISPOSITIONS,
+  openPointQuestionId,
+  renderSpec,
+  SPEC_AUTHOR_VERDICTS,
+  SpecAuthorError,
+  specAuthorStage,
+  specBranch,
+  specPath,
+  specSlug,
+} from './stages/spec-author.ts';
+export type { SliceDraft } from './stages/spec-slices.ts';
+export {
+  REQUIREMENT_ANCHOR,
+  specRequirements,
+  specRequirementTexts,
+  specSlices,
+} from './stages/spec-slices.ts';
 export type {
   ClosedSlice,
   ConflictHit,
@@ -327,30 +389,6 @@ export {
   TriageError,
   triageStage,
 } from './stages/triage.ts';
-export type { SliceDraft } from './stages/spec-slices.ts';
-export { REQUIREMENT_ANCHOR, specRequirements, specSlices } from './stages/spec-slices.ts';
-export type {
-  OpenPoint,
-  OpenPointDisposition,
-  SpecAuthorDeps,
-  SpecAuthorPayload,
-  SpecAuthorVerdict,
-  SpecDraft,
-  SpecDraftInput,
-  SpecLintFinding,
-  SpecPullRequest,
-} from './stages/spec-author.ts';
-export {
-  OPEN_POINT_DISPOSITIONS,
-  openPointQuestionId,
-  renderSpec,
-  SPEC_AUTHOR_VERDICTS,
-  SpecAuthorError,
-  specAuthorStage,
-  specBranch,
-  specPath,
-  specSlug,
-} from './stages/spec-author.ts';
 export type {
   EvidenceRow,
   ProofKind,
@@ -363,6 +401,7 @@ export type {
   VerifyVerdict,
 } from './stages/verify.ts';
 export {
+  acListOf,
   formatProof,
   PROOF_KINDS,
   ROW_VERDICTS,
@@ -377,6 +416,8 @@ export type {
   WorkVerdict,
 } from './stages/work.ts';
 export { WORK_VERDICTS, workStage } from './stages/work.ts';
+export type { ReviewPolicy, WorkOrderInput } from './stages/work-order.ts';
+export { reviewPolicyOf, sddBlocks, WorkOrderError, workOrder } from './stages/work-order.ts';
 export type {
   StartAction,
   StartItemReport,

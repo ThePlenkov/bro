@@ -32,6 +32,16 @@ owns:
   - packages/cli/src/incept-workspace.ts
   - packages/cli/src/incept-workspace.test.ts
   - packages/cli/src/spec-io.ts
+  - packages/pipeline/src/stages/fanout.ts
+  - packages/pipeline/src/stages/fanout.test.ts
+  - packages/pipeline/src/stages/work-order.ts
+  - packages/pipeline/src/stages/work-order.test.ts
+  - packages/pipeline/src/stages/push-guard.ts
+  - packages/pipeline/src/stages/push-guard.test.ts
+  - packages/pipeline/src/stages/bound-e2e.ts
+  - packages/pipeline/src/stages/bound-e2e.test.ts
+  - packages/cli/src/develop-workspace.ts
+  - packages/cli/src/develop-workspace.test.ts
   - site/content/docs/reference/ship.md
 beads:
   - bro-l42lx
@@ -318,7 +328,8 @@ bro ship abandon <run> --reason <text>
    choices; overlapping paths produce a proposed `blocks` edge (R6).
 6. **S6 — develop.** Adds the `fanout` engine, review-ahead work
    orders, `ship.prePush` and a minimal bound `e2e` engine (AC rows
-   with test commands; anything else is `unverifiable`). AC:
+   with test commands — the backticked span after `test:` in the AC
+   row; anything else is `unverifiable`). AC:
    independent slices proceed when one parks; a red guard produces a
    fix round, never a push (R7, R10).
 7. **S7 — orchestrated mode and compensation.** Adds drive-tick wake
@@ -346,3 +357,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-03 — S3 landed: the `interview` DoR engine (outcome/acceptance/scope; asks only what neither the intent nor the repo supplies — R4), `bro spec key` (CLI KEY-N allocation over `allocateKey`), and the `spec-author` stage that drafts `brotocol/spec@2`, gates it on `bro spec lint` and opens the spec PR as slice 0.
 - 2026-12-03 — S4 landed: the `incept` engine slices the spec (its ordered `Slices` list, else one slice per requirement) into `task` beads through the `TaskStore` facade — each carries `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges in slice order, is idempotent on the hashed `(spec sha, slice key)` content label, and asks the `ship.maxSlices` budget question when the plan exceeds it.
 - 2026-12-03 — S5 landed: the `triage` engine checks each incepted slice before develop (R6) — duplicates against the open backlog through classify's dedup (`judgeDuplicate` over `backlogPeers`, the run's own beads excluded) park with link-and-close / proceed / judge, and a static conflict probe (slice paths ∩ open PRs' files ∩ live claims) proposes a `blocks` edge to serialize behind the holder's bead, or asks recheck / proceed when the holder names no bead; only answered decisions write.
+- 2026-12-03 — S6 landed: the `fanout` engine drives each triaged slice as a child run (derived id over run, slice and rescope generation) in dependency order, one at a time; a parked or dropped child blocks only its in-run dependents and asks wait / rescope / abandon slice / judge (`partial`), a moving child (pending or capacity-parked) re-drives on resume, a foreign blocker gates until its bead closes. Each child is seeded with a review-ahead work order (task, `KEY-N#Rn` requirement text, the `REVIEW.md` `bro:sdd` gate and policy, the push guards) — no stage names, no verdicts; work carries it to the fleet spawn as `workOrder`. `ship.prePush` (ordered commands; `--no-verify` refused in config and at run time) runs in the slice worktree in the bound `e2e` engine: the first red guard is `failed` with the guard as the scoped fix round and no push; AC rows run their `test:` command, any other row is `unverifiable`; `bro pipeline run` binds it in place of the throwing seam. Bead close and spec amend on an abandoned slice stay with S7's compensation.

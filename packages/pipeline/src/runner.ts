@@ -64,6 +64,9 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   incept: 'plan',
   // probes duplicates/conflicts; writes only the answered link/close/edge
   triage: 'triage',
+  // drives the slice child runs — each child's own stages carry the
+  // spawn intents, so the fanout itself is not spawn-like
+  fanout: 'develop',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side

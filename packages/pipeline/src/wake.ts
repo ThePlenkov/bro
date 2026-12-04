@@ -370,6 +370,7 @@ const CUSTOMER_GATE_ENGINES = new Set<string>([
   'spec-author',
   'incept',
   'triage',
+  'fanout',
 ]);
 
 /** Engines that park on a question round — woken by pending answers. */
@@ -379,6 +380,7 @@ const ANSWER_PARK_ENGINES = new Set<string>([
   'spec-author',
   'incept',
   'triage',
+  'fanout',
 ]);
 
 /** The stage's engine is one of `engines` — an unresolved stage is in none. */

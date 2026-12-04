@@ -40,8 +40,8 @@
  * facade); `e2e` fronts whatever runner produces per-AC evidence.
  */
 import type { MaybePromise, TaskSpec } from '@broject/core';
-import type { EngineHandler, EngineResult, StageCall } from '../runner.ts';
 import { probeStage, type StageLearning, type StageProbe } from '../learning.ts';
+import type { EngineHandler, EngineResult, StageCall } from '../runner.ts';
 
 /** The stage's declared verdicts — the formula's enum. */
 export const VERIFY_VERDICTS = ['verified', 'failed', 'unverifiable'] as const;
@@ -143,7 +143,7 @@ const isAcList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isAc
 
 /** The declared AC list — absent is the unverifiable input; present
  *  must satisfy {@link isAcList}. */
-function acListOf(spec: TaskSpec): string[] {
+export function acListOf(spec: TaskSpec): string[] {
   const ac = spec.acceptance;
   if (ac === undefined) {
     return [];
