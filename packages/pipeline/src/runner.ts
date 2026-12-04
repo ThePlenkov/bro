@@ -19,7 +19,6 @@
  * go-stamp protocol the agents registry uses: an unadmitted survivor
  * can never double a respawn.
  */
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { holdFileLock, type MaybePromise, mintRunId } from '@broject/core';
 import {
@@ -32,6 +31,7 @@ import {
   type StageEngine,
   transitionFor,
 } from './formula.ts';
+import { readPlaneDir } from './io.ts';
 import {
   fileJournal,
   type JournalRow,
@@ -396,7 +396,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const isStageName = (run: Run, name: string): boolean =>
   run.formula.stages.some(s => s.name === name);
 
-const intentFor = (stage: PipelineStage): string => STAGE_INTENTS[stage.engine] ?? stage.engine;
+const intentFor = (stage: PipelineStage): string => STAGE_INTENTS[stage.engine];
 
 /** This run's records only — a shared/injected journal may carry rows
  *  for other run ids AND items; seq order is per-run. */
@@ -491,7 +491,7 @@ function siblingJournalRows(dir: string): JournalRow[] {
   }
   let files: string[];
   try {
-    files = readdirSync(d);
+    files = readPlaneDir(d);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -523,14 +523,33 @@ function occupancyRows(run: Run): JournalRow[] {
   return [...run.journal.rows(), ...run.siblingRows];
 }
 
-/** Every other flow's tail, reconstructed from the journal — rows
- *  group per run_id BEFORE seq-collapse (seqs are per-run; collapsing
- *  across runs would merge unrelated intents). This run's own rows are
- *  excluded: its slot is already held, never counted against itself. */
-function flowTails(run: Run): FlowTail[] {
+/** Does a sibling run's tail row belong to THIS run's formula
+ *  semaphore? Only a definitive different-formula stamp excludes:
+ *  `limits.in_flight` is a formula-level contract (spec §Concurrency:
+ *  "parallelism is a formula property"), never a pipeline-dir-wide
+ *  one, so a row stamped by another formula — a ship parent
+ *  mid-develop beside its contract-formula children — cannot spend
+ *  this formula's seats. An UNSTAMPED tail (`formula_sha: ''` — a
+ *  pre-stamping legacy journal) proves nothing either way and counts
+ *  conservatively toward every formula: a semaphore that cannot
+ *  place a live mover must fail closed, never admit past cap on a
+ *  row it cannot see. */
+const sameSemaphore = (tailSha: string, runSha: string): boolean =>
+  tailSha === '' || runSha === '' || tailSha === runSha;
+
+/** The scan's rows grouped per run_id, excluding the candidate's own
+ *  (its slot is already held, never counted against itself). Grouping
+ *  precedes ALL formula filtering: the run's journal collapses to its
+ *  latest row first — seqs are per-run, so collapsing across runs
+ *  would merge unrelated intents — and only the tail decides which
+ *  semaphore the run occupies. Filtering rows up front would
+ *  resurrect an older same-formula row as the apparent tail of a run
+ *  that has since moved under another formula — a parked mover
+ *  keeping its seat forever. */
+const groupByRun = (rows: JournalRow[], selfId: string): Map<string, JournalRow[]> => {
   const byRun = new Map<string, JournalRow[]>();
-  for (const r of occupancyRows(run)) {
-    if (r.run_id === run.runId) {
+  for (const r of rows) {
+    if (r.run_id === selfId) {
       continue;
     }
     const g = byRun.get(r.run_id);
@@ -540,7 +559,26 @@ function flowTails(run: Run): FlowTail[] {
       g.push(r);
     }
   }
-  return [...byRun.values()].map(rows => flowTail(run.formula, journalRecords(rows)));
+  return byRun;
+};
+
+/** One grouped run's occupancy contribution — undefined when its
+ *  latest row proves it lives in another formula's semaphore. Groups
+ *  are never empty by construction (the first row is what put the run
+ *  id in the map), so the reduce always has a row to start from. */
+const flowTailFor = (run: Run, rows: JournalRow[]): FlowTail | undefined => {
+  const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a), rows[0]);
+  if (!sameSemaphore(latest.formula_sha, run.sha)) {
+    return undefined;
+  }
+  return flowTail(run.formula, journalRecords(rows));
+};
+
+/** Every other flow's tail, reconstructed from the journal. */
+function flowTails(run: Run): FlowTail[] {
+  return [...groupByRun(occupancyRows(run), run.runId).values()]
+    .map(rows => flowTailFor(run, rows))
+    .filter((t): t is FlowTail => t !== undefined);
 }
 
 /** Is THIS run still moving — its own tail, same rule as the others. */
@@ -629,7 +667,8 @@ function journalFor(
  *  handler, an object carries invoke + optional recheck. */
 function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
   const map = new Map<string, EngineHandler>();
-  for (const [name, e] of Object.entries(engines)) {
+  const entries = Object.entries(engines) as Array<[string, EngineMap[keyof EngineMap]]>;
+  for (const [name, e] of entries) {
     if (e !== undefined) {
       map.set(name, typeof e === 'function' ? { invoke: e } : e);
     }

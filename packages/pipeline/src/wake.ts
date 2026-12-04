@@ -26,8 +26,14 @@
  * This module never admits new work: queue→runPipeline is .10's.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  ensurePlaneDir,
+  readPlaneDir,
+  readPlaneFile,
+  renamePlaneFile,
+  writePlaneFile,
+} from './io.ts';
 import {
   compareCodeUnits,
   holdFileLock,
@@ -185,7 +191,7 @@ export interface WakeReport {
  *  runs and leave parked anchors unwoken. */
 function journalFileNames(d: string): string[] {
   try {
-    return readdirSync(d).filter(f => f.endsWith('.journal.jsonl'));
+    return readPlaneDir(d).filter(f => f.endsWith('.journal.jsonl'));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -295,6 +301,16 @@ function classifyAnchor(view: PipelineRunView, formula: PipelineFormula): Resume
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** JSON.stringify's type says `string`, but undefined input really
+ *  returns undefined — keep the runtime edge visible to type-aware
+ *  checks instead of masking it behind the lib signature. */
+const jsonText = (v: unknown): string | undefined => JSON.stringify(v);
+
+/** Own-key read — Object.keys proved presence; the descriptor form
+ *  keeps computed record access data-only and prototype-safe. */
+const ownValue = (obj: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(obj, key)?.value;
 
 /** The run's customer channel rows scoped to THIS item — a channel
  *  is per-run but records carry `item`; a sibling item's verdict
@@ -480,7 +496,7 @@ async function sharedSpawnFp(deps: WakeDeps, shared: Shared): Promise<string> {
     // Hash.update(undefined) throws: a probe answering "can't
     // evaluate" must fingerprint, never crash the pass
     shared.spawnFp = createHash('sha256')
-      .update(JSON.stringify(raw) ?? 'null')
+      .update(jsonText(raw) ?? 'null')
       .digest('hex');
   }
   return shared.spawnFp;
@@ -592,10 +608,19 @@ function sharedOccupancy(
   resolved: ResolvedRun,
   views: PipelineRunView[]
 ): ReturnType<typeof occupancyOf> {
-  const key = resolved.opts.formulaSha ?? '';
+  const key = resolved.opts.formulaSha;
   const memo = shared.occupancy.get(key);
   if (memo !== undefined) return memo;
-  const occ = occupancyOf(resolved.formula, views);
+  // The memo is per formula_sha; the view set must be too. Counting an
+  // unfiltered scan would leak movers across formulas — exactly the
+  // ship-parent/contract-child deadlock the formula-level
+  // `limits.in_flight` contract forbids. Only a DEFINITIVE different
+  // stamp excludes, though: an unstamped legacy view (`formula_sha:
+  // ''` — or a legacy candidate key) proves nothing either way and
+  // counts conservatively toward every formula, so a live mover the
+  // scan cannot place never admits past cap invisibly.
+  const sameFormula = views.filter(v => v.formulaSha === '' || key === '' || v.formulaSha === key);
+  const occ = occupancyOf(resolved.formula, sameFormula);
   shared.occupancy.set(key, occ);
   return occ;
 }
@@ -746,7 +771,7 @@ interface WakeMark {
   at: string;
   failed?: true;
 }
-type WakeMarks = Record<string, WakeMark>;
+type WakeMarks = Record<string, WakeMark | undefined>;
 
 const WAKE_SIG_VERSION = 1;
 
@@ -759,14 +784,14 @@ function stable(v: unknown): string {
   if (isRecord(v)) {
     return `{${Object.keys(v)
       .sort(compareCodeUnits)
-      .map(k => `${JSON.stringify(k)}:${stable(v[k])}`)
+      .map(k => `${JSON.stringify(k)}:${stable(ownValue(v, k))}`)
       .join(',')}}`;
   }
   // ?? 'null' — JSON.stringify(undefined) returns undefined (not a
   // string); interpolating it would bake the literal text "undefined"
   // into records/arrays inconsistently, and a bare undefined reaching
   // Hash.update would throw. Every JS value serializes deterministically.
-  return JSON.stringify(v) ?? 'null';
+  return jsonText(v) ?? 'null';
 }
 
 const sigOf = (inputs: Record<string, unknown>): string =>
@@ -788,7 +813,8 @@ function wakeMarkPath(d: string, runId: string): string {
 
 function readWakeMarks(d: string, runId: string): WakeMarks {
   try {
-    const v = JSON.parse(readFileSync(wakeMarkPath(d, runId), 'utf8')) as unknown;
+    const file = wakeMarkPath(d, runId);
+    const v = JSON.parse(readPlaneFile(d, file)) as unknown;
     return isRecord(v) ? (v as WakeMarks) : {};
   } catch {
     return {};
@@ -798,11 +824,13 @@ function readWakeMarks(d: string, runId: string): WakeMarks {
 function writeWakeMark(d: string, runId: string, item: string, mark: WakeMark): void {
   const file = wakeMarkPath(d, runId);
   const marks = readWakeMarks(d, runId);
-  marks[item] = mark;
-  mkdirSync(d, { recursive: true });
+  if (!Reflect.set(marks, item, mark)) {
+    throw new TypeError('pipeline wake: mark record is not writable');
+  }
+  ensurePlaneDir(d);
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(marks, null, 2)}\n`);
-  renameSync(tmp, file);
+  writePlaneFile(d, tmp, `${JSON.stringify(marks, null, 2)}\n`);
+  renamePlaneFile(d, tmp, file);
 }
 
 /** Best-effort mark write — the mark is a dedup HINT (the file
