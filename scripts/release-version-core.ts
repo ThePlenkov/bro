@@ -40,7 +40,10 @@ function sourceViolation(
   const highest = highestVersion(versions);
   if (!highest) return [];
   const comparison = compareSemverVersions(candidate, highest);
-  if (comparison > 0 || (allowEqual && comparison === 0)) return [];
+  if (comparison > 0) return [];
+  if (allowEqual) {
+    if (comparison === 0) return [];
+  }
   return [`candidate v${candidate} is not greater than ${source} v${highest}`];
 }
 
