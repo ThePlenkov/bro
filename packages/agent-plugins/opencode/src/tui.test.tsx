@@ -158,8 +158,8 @@ describe('tui loader shape', () => {
   });
 });
 
-describe('bead metadata', () => {
-  test('age buckets are deterministic', () => {
+void describe('bead metadata', () => {
+  void test('age buckets are deterministic', () => {
     const now = Date.parse('2026-02-01T00:00:00Z');
     assert.equal(formatBeadAge(now - 2 * 60_000, now), 'just now');
     assert.equal(formatBeadAge(now - 5 * 60 * 60_000, now), '5h');
@@ -168,7 +168,7 @@ describe('bead metadata', () => {
     assert.equal(formatBeadAge(undefined, now), undefined);
   });
 
-  test('priority and age compose only when present', () => {
+  void test('priority and age compose only when present', () => {
     const now = Date.parse('2026-02-01T00:00:00Z');
     assert.equal(
       beadMetadata({ priority: 1, createdAt: now - 3 * 24 * 60 * 60_000 }, now),
@@ -257,7 +257,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('board RPC calls keep the input empty and route through the current location', async () => {
+  void test('board RPC calls keep the input empty and route through the current location', async () => {
     const h = harness();
     const teardown = await setup(h);
     assert.deepEqual(h.boardCallDetails()[0], {
@@ -267,14 +267,14 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('an absent host location performs no default-location fallback fetch', async () => {
+  void test('an absent host location performs no default-location fallback fetch', async () => {
     const h = harness({ location: null });
     const teardown = await setup(h);
     assert.equal(h.boardCalls(), 0);
     await teardown();
   });
 
-  test('a cross-location attention event neither toasts nor notifies', async () => {
+  void test('a cross-location attention event neither toasts nor notifies', async () => {
     const h = harness();
     const teardown = await setup(h);
     h.listeners.get('attention')?.({
@@ -286,7 +286,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('switching locations clears and refetches without relying on a board event', async () => {
+  void test('switching locations clears and refetches without relying on a board event', async () => {
     const h = harness();
     const teardown = await setup(h);
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -327,7 +327,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('a status response landing after a location switch is discarded', async () => {
+  void test('a status response landing after a location switch is discarded', async () => {
     const h = harness();
     const teardown = await setup(h);
     const layer = required(h.layers[0]);

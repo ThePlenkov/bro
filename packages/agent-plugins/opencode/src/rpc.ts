@@ -372,7 +372,7 @@ function parseCreatedAt(value: unknown): number | undefined {
   if (!validIsoZone(parts.zone)) return undefined;
   if (!exactCalendarClock(parts)) return undefined;
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
+  return Number.isInteger(parsed) ? parsed : undefined;
 }
 
 function parseBeads(value: unknown): BroBead[] {

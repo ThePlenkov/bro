@@ -760,7 +760,7 @@ function parseCreatedAt(value) {
 	if (!validIsoZone(parts.zone)) return void 0;
 	if (!exactCalendarClock(parts)) return void 0;
 	const parsed = Date.parse(value);
-	return Number.isFinite(parsed) ? Math.trunc(parsed) : void 0;
+	return Number.isInteger(parsed) ? parsed : void 0;
 }
 function parseBeads(value) {
 	if (!Array.isArray(value)) return [];

@@ -469,7 +469,9 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
   // Host data events are the closest public invalidation signal opencode
   // exposes; they make the common location switch immediate while the
   // one-second local reconcile remains the no-event fallback.
-  const stopDataListen = context.data.listen(() => reconcileLocation());
+  const stopDataListen = context.data.listen(() => {
+    reconcileLocation();
+  });
 
   const stop = (): void => {
     if (stopped) return;
