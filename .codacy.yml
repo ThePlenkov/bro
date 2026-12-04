@@ -314,3 +314,10 @@ exclude_paths:
   # packages/brouter/src/gateway.ts above, here with proof-carrying validation
   # at the seam itself. File-level is the narrowest scope exclude_paths has.
   - 'site/src/routes/debt.tsx'
+  # testrepo.ts IS the e2e fixture factory: every path it builds is a
+  # mkdtemp-scoped fixture dir, a fake bd/dolt binary it writes itself, or a
+  # whitelist env it assembles for spawned fixture children — the keyed
+  # process.env reads and the non-literal mkdir/write/chmod paths are the
+  # file's whole job, the same class as '**/*.test.ts' and the agent-e2e
+  # host drivers above. Nothing here ships.
+  - 'packages/cli/src/commands/testrepo.ts'
