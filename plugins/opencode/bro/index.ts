@@ -1205,14 +1205,11 @@ function declaredError(context, type, message, data) {
 function evalCommand(event) {
 	const resources = Array.isArray(event.resources) ? event.resources.filter((r) => typeof r === "string") : [];
 	if (resources.length > 0) return resources.join(" && ");
-	for (const key of [
-		"command",
-		"cmd",
-		"pattern"
-	]) {
-		const value = event.metadata?.[key];
-		if (typeof value === "string") return value;
-	}
+	for (const value of [
+		event.metadata?.command,
+		event.metadata?.cmd,
+		event.metadata?.pattern
+	]) if (typeof value === "string") return value;
 	return "";
 }
 /** bro read-verbs exposed as `bro_<name>` model tools — args pinned so
@@ -1284,8 +1281,33 @@ const BRO_TOOL_OPTIONS = {
 * token — a mangled command still runs. */
 function splitArgs(input) {
 	const args = [];
-	for (const m of input.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) args.push(m[1] ?? m[2] ?? m[3] ?? m[0]);
+	for (const m of input.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+		const g = m;
+		args.push(g[1] ?? g[2] ?? g[3] ?? m[0]);
+	}
 	return args;
+}
+/** Plugin-scoped help for bare `/bro` and `/bro help` — generated from the
+*  same BRO_COMMANDS table the command family registers, so the text can
+*  never drift from what is actually wired. The full CLI help does not
+*  belong here: dumping it into the session is exactly the spam the
+*  plugin's bounded command set exists to prevent. */
+function broPluginHelp(slashName) {
+	return [
+		"bro plugin — limited command set (not the full CLI)",
+		"",
+		"Usage:",
+		"  /bro or /bro help   this help",
+		"  /bro <verb> [args]  run any bro verb, output lands in the session",
+		"",
+		"Curated slash commands:",
+		...BRO_COMMANDS.map((c) => {
+			const usage = c.description.replace(/^bro \S+ — /, "");
+			return `  /${slashName(c.name)}  ${usage}`;
+		}),
+		"",
+		"Full CLI reference: bro help (in the shell, not /bro)."
+	].join("\n");
 }
 function cleanCommandOutput(body) {
 	return body.split("\n").filter((line) => {
@@ -1563,18 +1585,26 @@ async function BroSetup(ctx) {
 				text: `${label}${suffix}:\n${body}`
 			});
 		};
+		const natives = new Set(["goal"]);
+		const slashName = (base) => natives.has(base) ? `bro:${base}` : base;
 		editor.add?.({
 			name: "bro",
-			description: "bro orchestration — `/bro [args]` runs the CLI and submits the output",
+			description: "bro orchestration — `/bro [args]` runs a limited plugin command set",
 			execute: async ({ sessionID, prompt }) => {
 				const args = splitArgs(prompt?.text ?? "");
-				const verb = args.length > 0 ? args : ["status"];
-				await run(sessionID, verb, `bro ${verb.join(" ")}`);
+				if (args.length === 0 || args[0] === "help") {
+					if (!sessionID || !ctx.session?.prompt) return;
+					await ctx.session.prompt({
+						sessionID,
+						text: broPluginHelp(slashName)
+					});
+					return;
+				}
+				await run(sessionID, args, `bro ${args.join(" ")}`);
 			}
 		});
-		const natives = new Set(["goal"]);
 		for (const c of BRO_COMMANDS) {
-			const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
+			const name = slashName(c.name);
 			editor.add?.({
 				name,
 				description: c.description,
@@ -1633,7 +1663,7 @@ async function BroSetup(ctx) {
 		}
 	});
 	let emitRpc = async () => void 0;
-	register((rpcRegistration ?? Promise.resolve(void 0))?.then((reg) => {
+	register((rpcRegistration ?? Promise.resolve(void 0)).then((reg) => {
 		if (reg !== void 0) emitRpc = async (name, data) => {
 			try {
 				await reg.events.emit(name, data);

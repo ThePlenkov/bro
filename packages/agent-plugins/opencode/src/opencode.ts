@@ -676,8 +676,7 @@ function evalCommand(event: PermissionEvent): string {
   if (resources.length > 0) {
     return resources.join(' && ');
   }
-  for (const key of ['command', 'cmd', 'pattern']) {
-    const value = event.metadata?.[key];
+  for (const value of [event.metadata?.command, event.metadata?.cmd, event.metadata?.pattern]) {
     if (typeof value === 'string') {
       return value;
     }
@@ -744,9 +743,37 @@ const BRO_TOOL_OPTIONS = { namespace: 'bro', codemode: false } as const;
 function splitArgs(input: string): string[] {
   const args: string[] = [];
   for (const m of input.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
-    args.push(m[1] ?? m[2] ?? m[3] ?? m[0]);
+    // unmatched alternation groups are undefined at runtime even though
+    // RegExpMatchArray indexes type as string — cast once so the type
+    // tells the truth instead of tripping the unnecessary-condition lint
+    const g = m as unknown as ReadonlyArray<string | undefined>;
+    args.push(g[1] ?? g[2] ?? g[3] ?? m[0]);
   }
   return args;
+}
+
+/** Plugin-scoped help for bare `/bro` and `/bro help` — generated from the
+ *  same BRO_COMMANDS table the command family registers, so the text can
+ *  never drift from what is actually wired. The full CLI help does not
+ *  belong here: dumping it into the session is exactly the spam the
+ *  plugin's bounded command set exists to prevent. */
+function broPluginHelp(slashName: (base: string) => string): string {
+  const rows = BRO_COMMANDS.map(c => {
+    const usage = c.description.replace(/^bro \S+ — /, '');
+    return `  /${slashName(c.name)}  ${usage}`;
+  });
+  return [
+    'bro plugin — limited command set (not the full CLI)',
+    '',
+    'Usage:',
+    '  /bro or /bro help   this help',
+    '  /bro <verb> [args]  run any bro verb, output lands in the session',
+    '',
+    'Curated slash commands:',
+    ...rows,
+    '',
+    'Full CLI reference: bro help (in the shell, not /bro).',
+  ].join('\n');
 }
 
 function cleanCommandOutput(body: string): string {
@@ -912,6 +939,7 @@ const BRO_SKILLS_SENTINEL = 'sdd';
 
 export function isBroSkillsRoot(root: string): boolean {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- root comes from the plugin's own upward walk; this seam probes existence of a fixed sentinel only and never reads its contents
     return statSync(join(root, BRO_SKILLS_SENTINEL, 'SKILL.md')).isFile();
   } catch {
     return false;
@@ -1144,22 +1172,30 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
           text: `${label}${suffix}:\n${body}`,
         });
       };
-      editor.add?.({
-        name: 'bro',
-        description: 'bro orchestration — `/bro [args]` runs the CLI and submits the output',
-        execute: async ({ sessionID, prompt }) => {
-          const args = splitArgs(prompt?.text ?? '');
-          const verb = args.length > 0 ? args : ['status'];
-          await run(sessionID, verb, `bro ${verb.join(' ')}`);
-        },
-      });
       // Command family — same table the pi/omp lineage registers. A
       // host-native command of the same name always wins: opencode 2.x
       // owns `/goal` natively (verified in the binary), so that alias
       // lands on `bro:goal`; the rest keep bare names.
       const natives = new Set(['goal']);
+      const slashName = (base: string): string =>
+        natives.has(base) ? `bro:${base}` : base;
+      editor.add?.({
+        name: 'bro',
+        description: 'bro orchestration — `/bro [args]` runs a limited plugin command set',
+        execute: async ({ sessionID, prompt }) => {
+          const args = splitArgs(prompt?.text ?? '');
+          if (args.length === 0 || args[0] === 'help') {
+            if (!sessionID || !ctx.session?.prompt) {
+              return;
+            }
+            await ctx.session.prompt({ sessionID, text: broPluginHelp(slashName) });
+            return;
+          }
+          await run(sessionID, args, `bro ${args.join(' ')}`);
+        },
+      });
       for (const c of BRO_COMMANDS) {
-        const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
+        const name = slashName(c.name);
         editor.add?.({
           name,
           description: c.description,
@@ -1244,7 +1280,7 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
   // handle so the event helpers below can publish through it.
   let emitRpc: (name: string, data: unknown) => Promise<void> = async () => undefined;
   register(
-    (rpcRegistration ?? Promise.resolve(undefined))?.then(reg => {
+    (rpcRegistration ?? Promise.resolve(undefined)).then(reg => {
       if (reg !== undefined) {
         emitRpc = async (name, data) => {
           try {
@@ -1335,6 +1371,7 @@ export async function collectBroSkills(options: PluginOptions | undefined): Prom
     }
     let entries: string[];
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- root is a skills-directory candidate from the plugin's own enumeration; the probe checks existence before readdir, never user-controlled input
       if (!existsSync(root)) {
         continue;
       }

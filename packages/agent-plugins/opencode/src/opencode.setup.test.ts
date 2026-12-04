@@ -526,6 +526,35 @@ describe('transforms', () => {
     assert.match(prompts[0]?.text ?? '', /^bro learn capture a b c/);
   });
 
+  test('bare /bro shows the plugin-scoped help instead of running status', async () => {
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: '' } });
+    assert.equal(prompts.length, 1);
+    const text = prompts[0]?.text ?? '';
+    assert.match(text, /limited command set/);
+    // the help is the payload itself — no `bro <verb>:` output prefix,
+    // which would mean the CLI was spawned for a default verb
+    assert.doesNotMatch(text, /^bro \w+:/);
+  });
+
+  test('/bro help shows the plugin-scoped help with the curated commands', async () => {
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'help' } });
+    const text = prompts[0]?.text ?? '';
+    assert.match(text, /limited command set/);
+    assert.match(text, /\/act/);
+    assert.match(text, /bro help \(in the shell/);
+  });
+
+  test('/bro help text reflects the command table — /wtf is wired, so it is listed', async () => {
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'help' } });
+    // a data-driven help cannot drift from BRO_COMMANDS: wtf is in the
+    // table, so it must appear; the native-owned goal renders as bro:goal
+    assert.match(prompts[0]?.text ?? '', /\/wtf/);
+    assert.match(prompts[0]?.text ?? '', /bro:goal/);
+  });
+
   test('the mcp transform registers only when mcpPort is configured', async () => {
     const without = await makeSetup();
     assert.equal(without.mcpSet.size, 0);
