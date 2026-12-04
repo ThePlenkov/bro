@@ -73,7 +73,7 @@ const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
 // a plain scalar must not open with a YAML indicator nor carry a
 // mapping (`: `) or comment (` #`) token — the description is emitted
 // unquoted so the committed /bro output stays byte-stable
-const UNSAFE_PLAIN = /^[\s\-?:,[\]{}#&*!|>'"%@`]|: | #|\n/;
+const UNSAFE_PLAIN = /(?:^[\s\-?:,[\]{}#&*!|>'"%@`])|(?:: | #|\n)/;
 
 /** Split the skill text into its leading H1 and the body after it. */
 function splitBody(cmd: SkillCommand, skillText: string): { h1: string; rest: string } {

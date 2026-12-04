@@ -92,3 +92,30 @@ test('a skill body that does not open with an H1 fails loud', () => {
     (err: unknown) => err instanceof SkillCommandError && /level-one heading/.test(err.message)
   );
 });
+
+test('a description with YAML-unsafe plain scalar content fails loud', () => {
+  for (const description of [
+    '- starts with indicator',
+    'contains: mapping',
+    'contains # comment',
+    'has\nnewline',
+  ]) {
+    assert.throws(
+      () =>
+        renderSkillCommand(
+          {
+            name: 'demo',
+            skill: 'skills/demo/SKILL.md',
+            out: 'commands/demo.md',
+            invocation: '/bro:demo',
+            description,
+            allowedTools: [],
+          },
+          SKILL
+        ),
+      (err: unknown) =>
+        err instanceof SkillCommandError &&
+        /description is not a plain YAML scalar/.test(err.message)
+    );
+  }
+});
