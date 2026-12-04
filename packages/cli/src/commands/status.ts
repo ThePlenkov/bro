@@ -456,6 +456,14 @@ function readBuild(dir: string): BroStatus['build'] {
   };
 }
 
+/** `reopenedThreads` is required on a fresh PrActState, but the shared
+ *  state cache can briefly serve a record written by an older bro. The
+ *  board degrades that legacy omission to zero rather than crashing the
+ *  whole deep status read. */
+function reopenedThreadCount(state: { reopenedThreads?: unknown }): number {
+  return Array.isArray(state.reopenedThreads) ? state.reopenedThreads.length : 0;
+}
+
 /** The act gate for the current branch's PR — null when no open PR
  *  resolves or gh can't answer; the board must not die on a network
  *  tick. */
@@ -496,7 +504,7 @@ async function readAct(dir: string): Promise<BroStatus['act']> {
       url: state.url,
       gate: gate.ok ? 'GREEN' : 'BLOCKED',
       openThreads: state.openThreads,
-      reopenedThreads: state.reopenedThreads.length,
+      reopenedThreads: reopenedThreadCount(state),
       ciPending: state.ciPending,
       ciFailing: state.ciFailing,
       reviewersPending: state.reviewersPending,

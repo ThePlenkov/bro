@@ -717,10 +717,8 @@ const asInt = (value) => typeof value === "number" && Number.isInteger(value) ? 
 const asObj = (value) => typeof value === "object" && value !== null ? value : null;
 const ISO_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/;
 const ISO_ZONE_RE = /^(Z|[+-]\d{2}:?\d{2})$/;
-const digitAt = (value, index) => {
-	const code = value.charCodeAt(index);
-	return code >= 48 && code <= 57;
-};
+const DIGIT_RE = /^\d$/;
+const digitAt = (value, index) => DIGIT_RE.test(value.charAt(index));
 function isoTimestampParts(value) {
 	const match = ISO_CLOCK_RE.exec(value);
 	if (match === null) return void 0;
@@ -746,9 +744,8 @@ function isoTimestampParts(value) {
 }
 function validIsoZone(zone) {
 	if (zone === "Z") return true;
-	const hour = Number(zone.slice(1, 3));
-	const minute = Number(zone.slice(-2));
-	return hour <= 23 && minute <= 59;
+	if (Number(zone.slice(1, 3)) > 23) return false;
+	return Number(zone.slice(-2)) <= 59;
 }
 function exactCalendarClock(parts) {
 	const probe = /* @__PURE__ */ new Date(0);
@@ -759,7 +756,9 @@ function exactCalendarClock(parts) {
 function parseCreatedAt(value) {
 	if (typeof value !== "string") return void 0;
 	const parts = isoTimestampParts(value);
-	if (parts === void 0 || !validIsoZone(parts.zone) || !exactCalendarClock(parts)) return;
+	if (parts === void 0) return void 0;
+	if (!validIsoZone(parts.zone)) return void 0;
+	if (!exactCalendarClock(parts)) return void 0;
 	const parsed = Date.parse(value);
 	return Number.isFinite(parsed) ? Math.trunc(parsed) : void 0;
 }
