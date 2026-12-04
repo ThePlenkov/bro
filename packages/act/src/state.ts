@@ -526,6 +526,7 @@ async function fetchState(
   // a trusted human's approval on the current head, latest review per
   // reviewer. A host without the probe is 'unanswerable' — undefined,
   // which the gate reads as "not approved" (never a pass)
+  const approvers = opts?.approvers ?? [];
   const requireApproval = opts?.requireApproval === true;
   const rawProbe = requireApproval
     ? await orSync(
@@ -533,7 +534,7 @@ async function fetchState(
         (t: PrTarget, o?: ApprovalProbeOpts): ApprovalVerdict | boolean | undefined =>
           rev.humanApproved?.(t, o),
         target,
-        { approvers: opts.approvers ?? [] }
+        { approvers }
       ).catch((): undefined => undefined)
     : undefined;
   // the #561 contract answered a bare boolean — the union type keeps
@@ -582,7 +583,7 @@ async function fetchState(
   }
   // the allowlist the verdict was probed under — cached entries must
   // not serve a caller trusting a different set (usable() compares)
-  const humanApprovalApprovers = requireApproval ? [...(opts.approvers ?? [])] : undefined;
+  const humanApprovalApprovers = requireApproval ? [...approvers] : undefined;
   // provenance pins the verdict to this snapshot's head and this probe
   // generation — cached/in-flight reuse checks both before serving
   const humanApprovalHeadSha = requireApproval ? approvalProbe?.headSha : undefined;
