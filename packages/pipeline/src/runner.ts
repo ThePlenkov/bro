@@ -396,7 +396,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const isStageName = (run: Run, name: string): boolean =>
   run.formula.stages.some(s => s.name === name);
 
-const intentFor = (stage: PipelineStage): string => STAGE_INTENTS[stage.engine] ?? stage.engine;
+const intentFor = (stage: PipelineStage): string => STAGE_INTENTS[stage.engine];
 
 /** This run's records only — a shared/injected journal may carry rows
  *  for other run ids AND items; seq order is per-run. */
@@ -491,6 +491,7 @@ function siblingJournalRows(dir: string): JournalRow[] {
   }
   let files: string[];
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-derived pipeline dir
     files = readdirSync(d);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -530,7 +531,12 @@ function occupancyRows(run: Run): JournalRow[] {
 function flowTails(run: Run): FlowTail[] {
   const byRun = new Map<string, JournalRow[]>();
   for (const r of occupancyRows(run)) {
-    if (r.run_id === run.runId) {
+    // `limits.in_flight` is a formula-level contract (spec §Concurrency:
+    // "parallelism is a formula property"), never a pipeline-dir-wide
+    // one. Rows stamped by another formula — a ship parent mid-develop
+    // beside its contract-formula children — belong to a different
+    // semaphore and cannot spend this formula's seats.
+    if (r.run_id === run.runId || r.formula_sha !== run.sha) {
       continue;
     }
     const g = byRun.get(r.run_id);
@@ -629,7 +635,8 @@ function journalFor(
  *  handler, an object carries invoke + optional recheck. */
 function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
   const map = new Map<string, EngineHandler>();
-  for (const [name, e] of Object.entries(engines)) {
+  const entries = Object.entries(engines) as Array<[string, EngineMap[keyof EngineMap]]>;
+  for (const [name, e] of entries) {
     if (e !== undefined) {
       map.set(name, typeof e === 'function' ? { invoke: e } : e);
     }
