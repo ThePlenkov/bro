@@ -189,6 +189,7 @@ export {
   LANDED_VERDICT,
 } from './stages/capture.ts';
 export type {
+  BacklogPeerOptions,
   ClassifyBacklog,
   ClassifyComplexity,
   ClassifyDeps,
@@ -429,6 +430,7 @@ export {
   duplicateQuestionId,
   judgeDuplicates,
   pathsOverlap,
+  TRIAGE_SETTLE_FAILED,
   TRIAGE_VERDICTS,
   TriageError,
   triageStage,

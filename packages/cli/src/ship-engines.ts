@@ -33,8 +33,13 @@ import {
   type InterviewInput,
   inceptStage,
   interviewStage,
+  type JournalRow,
+  JUDGE_OPTION,
   judgeDuplicate,
   type LiveClaim,
+  OPEN_POINT_DISPOSITIONS,
+  type OpenPoint,
+  type OpenPointDisposition,
   type OpenPr,
   type PipelineFormula,
   type QuestionDelegate,
@@ -195,11 +200,21 @@ export function judgeAssess(judge: JudgeFacade, gate: AssessGate = DEFAULT_GATE)
 
 const DRAFT_KEYS = ['title', 'area', 'problem', 'design', 'verify'] as const;
 
-export function draftPrompt(input: SpecDraftInput): string {
+export function draftPrompt(input: SpecDraftInput, validationFeedback?: string): string {
   return [
     `Draft BRO spec ${input.key} for this intent. Reply with ONE JSON object and nothing else:`,
     '{"title":string,"area":string,"owns":string[],"problem":string,"design":string,',
-    ' "requirements":string[],"verify":string,"openPoints":string[]}',
+    ' "requirements":string[],"verify":string,',
+    ' "openPoints":[{"id":string,"point":string,"disposition":"spike|implementer|customer",',
+    '  "options":[{"id":string,"label":string,"consequence":string}],"default":string}]}',
+    'verify is ONE string of prose (never a list); every open point is an object',
+    'with its own id, point and disposition (never a bare string). A customer open',
+    'point must carry at least two unique well-formed options and none may use the',
+    'reserved id "judge"; when the customer does not have to decide, use implementer',
+    'or spike instead.',
+    validationFeedback !== undefined
+      ? `The previous draft failed validation: ${validationFeedback}. Correct exactly the malformed field(s) and return one corrected JSON object.`
+      : '',
     `Intent: ${input.intent}`,
     `Definition of ready: ${JSON.stringify(input.dor)}`,
     `Answers: ${JSON.stringify(input.answers)}`,
@@ -225,16 +240,241 @@ function replyObject(text: string): object {
   return raw;
 }
 
-/** The agent's reply → a {@link SpecDraft}; a malformed reply throws. */
+const nonEmptyText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+/** `verify` — the model writes one prose string or a list of steps; both
+ *  are the same content, so the list joins into one text (bro-l42lx.6:
+ *  the natural shape must not kill the run). Anything else is no verify
+ *  text at all. */
+function normalizeVerify(v: unknown): string | undefined {
+  const text = typeof v === 'string' ? v : strings(v) ? v.join('\n') : undefined;
+  return text !== undefined && text.trim() !== '' ? text : undefined;
+}
+
+const DISPOSITION_SET: ReadonlySet<string> = new Set(OPEN_POINT_DISPOSITIONS);
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The point's disposition — absent defaults to the implementer (a point
+ *  the draft can resolve itself); an unknown name is no disposition. */
+function dispositionOf(raw: unknown): OpenPointDisposition | undefined {
+  const d = raw ?? 'implementer';
+  if (typeof d !== 'string' || !DISPOSITION_SET.has(d)) return undefined;
+  return d as OpenPointDisposition;
+}
+
+/** One question option the customer picks between — the shape
+ *  `askQuestion` requires of every entry downstream. */
+const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[number] => {
+  if (!isRecord(v)) return false;
+  return (
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'id')?.value) &&
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'label')?.value) &&
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'consequence')?.value)
+  );
+};
+
+/** A customer point's options must survive the stage's own contract:
+ *  `checkDraft` requires the array, `askQuestion` requires every entry
+ *  well-formed, at least two of them, unique ids, none the reserved
+ *  judge id. Anything less is a draft that parses here and dies in the
+ *  stage — so the seam rejects it instead (bro kody finding). */
+const isCustomerOptions = (v: unknown): v is NonNullable<OpenPoint['options']> => {
+  if (!Array.isArray(v)) return false;
+  if (v.length < 2) return false;
+  if (!v.every(isQuestionOption)) return false;
+  const ids = v.map(o => o.id);
+  if (ids.includes(JUDGE_OPTION)) return false;
+  return new Set(ids).size === ids.length;
+};
+
+/** Customer options are valid only when their default, when present,
+ *  names one of them — exactly what `askQuestion` enforces downstream. */
+function customerOptions(
+  options: unknown,
+  fallback: unknown
+): options is NonNullable<OpenPoint['options']> {
+  return (
+    isCustomerOptions(options) &&
+    (fallback === undefined || options.some(option => option.id === fallback))
+  );
+}
+
+/** An object-shaped open point: id/point/disposition, with optional
+ *  options/default carried through. Missing id/disposition are
+ *  manufactured; a missing point text or unknown disposition is
+ *  genuinely malformed — `undefined`. A customer point without valid
+ *  options is malformed too: the stage's question contract cannot
+ *  complete it, so passing it through would only move the failure
+ *  past the retry. Implementer/spike points stay lenient — nothing
+ *  downstream reads their options. */
+function objectOpenPoint(p: Record<string, unknown>, fallbackId: string): OpenPoint | undefined {
+  const o = new Map(Object.entries(p));
+  const text = o.get('point');
+  const disposition = dispositionOf(o.get('disposition'));
+  if (!nonEmptyText(text) || disposition === undefined) return undefined;
+  const id = o.get('id');
+  const point: OpenPoint = { id: nonEmptyText(id) ? id : fallbackId, point: text, disposition };
+  const options = o.get('options');
+  const fallback = o.get('default');
+  if (disposition === 'customer') {
+    if (!customerOptions(options, fallback)) return undefined;
+    point.options = options;
+  } else if (Array.isArray(options)) {
+    point.options = options as OpenPoint['options'];
+  }
+  if (nonEmptyText(fallback)) point.default = fallback;
+  return point;
+}
+
+/** One open point — a bare string is a point the implementer resolves
+ *  (the model's natural shape); an object normalizes field by field. */
+function normalizeOpenPoint(p: unknown, index: number): OpenPoint | undefined {
+  const fallbackId = `op-${index + 1}`;
+  if (nonEmptyText(p)) return { id: fallbackId, point: p, disposition: 'implementer' };
+  return isRecord(p) ? objectOpenPoint(p, fallbackId) : undefined;
+}
+
+/** `openPoints` — absent means the draft raises no open points; a list
+ *  normalizes entry by entry. One malformed entry malformed the field. */
+function normalizeOpenPoints(v: unknown): OpenPoint[] | undefined {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) return undefined;
+  const points = v.map((p, i) => normalizeOpenPoint(p, i));
+  return points.every((p): p is OpenPoint => p !== undefined) ? points : undefined;
+}
+
+/** The agent's reply → a {@link SpecDraft}. The LLM cannot be trusted
+ *  with exact schema shapes, so the seam normalizes the model-natural
+ *  variants (verify-as-list, openPoints-as-strings) into the canonical
+ *  contract; a reply with no well-intentioned reading still throws. */
 export function parseDraft(text: string): SpecDraft {
   const raw = replyObject(text);
   const o = new Map(Object.entries(raw));
-  const bad = [
-    ...DRAFT_KEYS.filter(k => typeof o.get(k) !== 'string'),
-    ...(['owns', 'requirements', 'openPoints'] as const).filter(k => !strings(o.get(k))),
-  ];
+  const verify = normalizeVerify(o.get('verify'));
+  const openPoints = normalizeOpenPoints(o.get('openPoints'));
+  const bad = draftIssues(o, verify, openPoints);
   if (bad.length > 0) throw new ShipSeamError(`spec draft: malformed field(s) ${bad.join(', ')}`);
-  return raw as SpecDraft;
+  return { ...(raw as object), verify, openPoints } as SpecDraft;
+}
+
+/** The malformed draft fields — a data-driven check per field, never a
+ *  hand-rolled conditional chain. */
+function draftIssues(
+  o: Map<string, unknown>,
+  verify: string | undefined,
+  openPoints: OpenPoint[] | undefined
+): string[] {
+  const checks: readonly (readonly [string, boolean])[] = [
+    ...DRAFT_KEYS.filter(k => k !== 'verify').map(k => [k, nonEmptyText(o.get(k))] as const),
+    ['owns', strings(o.get('owns'))],
+    [
+      'requirements',
+      strings(o.get('requirements')) && (o.get('requirements') as string[]).length > 0,
+    ],
+    ['verify', verify !== undefined],
+    ['openPoints', openPoints !== undefined],
+  ];
+  return checks.filter(([, ok]) => !ok).map(([k]) => k);
+}
+
+/** What one model turn left in the pipeline journal — the raw reply
+ *  first, then the validation detail when the draft cannot parse. The
+ *  entry rides an observation copy of the in-flight intent row: same
+ *  seq for correlation, `observe` marking it diagnostic-only so journal
+ *  reconstruction and resume semantics never change. */
+export interface SpecDraftJournalEntry {
+  turn: number;
+  raw: string;
+  error?: string;
+}
+
+type SpecDraftJournalRow = JournalRow & { spec_draft: SpecDraftJournalEntry };
+
+/** The spec stage's in-flight draft intent — the row the runner appended
+ *  immediately before invoking the engine. Its absence means the engine
+ *  was invoked outside the runner contract: fail loud, never drop the
+ *  observability the production seam promises. */
+function draftIntentRow(call: StageCall): JournalRow | undefined {
+  return call.journal
+    .rows()
+    .findLast(
+      row =>
+        row.run_id === call.runId &&
+        row.item === call.item &&
+        row.stage === call.stage.name &&
+        row.intent === 'draft' &&
+        row.observe === undefined &&
+        row.attempt === call.attempt &&
+        row.verdict === undefined &&
+        row.alert === undefined
+    );
+}
+
+/** Journal one raw model reply before validation can throw. The copy
+ *  keeps every required journal field of the pending intent while
+ *  `observe` keeps it out of lifecycle reconstruction; the raw rows
+ *  remain in the JSONL for diagnosis. */
+export function journalSpecDraft(call: StageCall, entry: SpecDraftJournalEntry): void {
+  const intent = draftIntentRow(call);
+  if (intent === undefined) {
+    throw new ShipSeamError('spec draft journal: no in-flight draft intent row');
+  }
+  const row: SpecDraftJournalRow = {
+    ...intent,
+    observe: 'spec-draft',
+    spec_draft: entry,
+    ts: new Date().toISOString(),
+  };
+  call.journal.append(row);
+}
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Retry budget after the first malformed reply — feedback-bearing turns,
+ *  not the runner's identical wake-retry. */
+export const SPEC_DRAFT_MAX_RETRIES = 2;
+
+interface DraftTurnState {
+  call: StageCall;
+  input: SpecDraftInput;
+  turn: TextTurn;
+  turnNo: number;
+  feedback?: string;
+}
+
+/** One bounded feedback turn. Recursion depth is SPEC_DRAFT_MAX_RETRIES + 1
+ *  at most; the invariant is structural rather than a defensive post-loop
+ *  throw the type checker cannot prove unreachable. */
+async function draftSpecTurn(state: DraftTurnState): Promise<SpecDraft> {
+  const raw = await state.turn(draftPrompt(state.input, state.feedback));
+  journalSpecDraft(state.call, { turn: state.turnNo, raw });
+  try {
+    return parseDraft(raw);
+  } catch (error) {
+    const detail = errorText(error);
+    journalSpecDraft(state.call, { turn: state.turnNo, raw, error: detail });
+    if (state.turnNo > SPEC_DRAFT_MAX_RETRIES) {
+      throw new ShipSeamError(
+        `spec draft failed after ${state.turnNo} feedback-bounded turn(s): ${detail}`
+      );
+    }
+    return draftSpecTurn({ ...state, turnNo: state.turnNo + 1, feedback: detail });
+  }
+}
+
+/** Draft through the agent turn with bounded correction feedback. Every
+ *  raw reply is journaled before validation; a malformed reply retries
+ *  with the exact validation error in the prompt, and only exhaustion
+ *  fails loud. */
+export function draftSpecWithFeedback(
+  call: StageCall,
+  input: SpecDraftInput,
+  turn: TextTurn
+): Promise<SpecDraft> {
+  return draftSpecTurn({ call, input, turn, turnNo: 1 });
 }
 
 // --- triage: paths from the spec's owns, open PRs, live claims -------------
@@ -369,7 +609,7 @@ export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlo
     'spec-author': specAuthorStage({
       ...ask,
       ...specWorkspace(dir),
-      draft: async (_call, input) => parseDraft(await deps.turn(draftPrompt(input))),
+      draft: (stageCall, input) => draftSpecWithFeedback(stageCall, input, deps.turn),
       // resolve the host inside the publish call — building the engine map
       // must not probe connector configuration for a stage the run may never reach
       publish: (stageCall, specPr) => publishSpecPr(dir, deps.host())(stageCall, specPr),

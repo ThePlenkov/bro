@@ -18,6 +18,7 @@
 import { createHash } from 'node:crypto';
 import type { MaybePromise, TaskRow, TaskStore } from '@broject/core';
 import { type JournalRow, journalRecords, RUN_ID_RE } from '../journal.ts';
+import { blockedCloseOrder } from './close-order.ts';
 import { shipRunLabel } from './incept.ts';
 
 /** The journal alert a `bro ship abandon` stamps on the run — the waker
@@ -45,7 +46,7 @@ export interface AbandonPrs {
 }
 
 export interface AbandonDeps {
-  tasks: Pick<TaskStore, 'list' | 'close'>;
+  tasks: Pick<TaskStore, 'list' | 'close' | 'deps'>;
   prs: AbandonPrs;
 }
 
@@ -129,7 +130,11 @@ export async function abandonShipRun(
   const label = checked(input);
   const reason = `ship abandon: ${input.reason.trim()}`;
   const rows = ownOpen(deps.tasks, label);
-  for (const r of rows) deps.tasks.close(r.id, reason);
+  const order = blockedCloseOrder(
+    deps.tasks,
+    rows.map(r => r.id)
+  );
+  for (const id of order) deps.tasks.close(id, reason);
   const prs = await uniqueRefs(input.prs).reduce<Promise<AbandonedPr[]>>(async (acc, ref) => {
     const done = await acc;
     return [...done, await abandonPr(deps.prs, ref)];
@@ -140,7 +145,7 @@ export async function abandonShipRun(
   return {
     run: input.run,
     reason: input.reason.trim(),
-    closed: rows.map(r => r.id),
+    closed: order,
     prs,
     branches,
     spec: 'draft',

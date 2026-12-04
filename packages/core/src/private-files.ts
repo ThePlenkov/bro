@@ -140,10 +140,17 @@ export function writePrivateFileSync({ path, data }: PrivateFileWrite): void {
   }
 }
 
+/** Open `path` read-only through the same no-follow, ownership and
+ *  mode-pinning checks as private writes — for callers that need the
+ *  verified descriptor itself (an O(1) tail probe, not a whole-file read). */
+export function openPrivateReadSync({ path }: PrivatePath): number {
+  return openPrivateSync({ path, flags: constants.O_RDONLY });
+}
+
 /** Read an owner-only artifact through a verified descriptor. The path is
  * checked with the same no-follow and ownership rules as private writes. */
 export function readPrivateFileSync({ path }: PrivatePath): string {
-  const fd = openPrivateSync({ path, flags: constants.O_RDONLY });
+  const fd = openPrivateReadSync({ path });
   try {
     return readFileSync(fd, 'utf8');
   } finally {

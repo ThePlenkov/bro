@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          persist-credentials: true
+          persist-credentials: false
           fetch-depth: 0
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -49,9 +49,9 @@ jobs:
 
       - run: npm ci --no-audit --no-fund --ignore-scripts
 
-      - name: Version + release PR
+      - name: Version + release commit
+        id: ver
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPEC: ${{ inputs.specifier }}
           PREID: ${{ inputs.preid }}
           DRY: ${{ inputs.dryRun }}
@@ -67,6 +67,8 @@ jobs:
           [ "$SPEC" != "auto" ] && args+=("$SPEC")
           [ -n "$PREID" ] && args+=(--preid "$PREID")
           [ "$DRY" = "true" ] && args+=(--dry-run)
+          # no token in this step's env and none on disk — compromised
+          # dependency or nx plugin code finds nothing to exfiltrate here
           npx nx release version "${args[@]}"
           if [ "$DRY" = "true" ]; then
             echo "dry run — no branch, no PR"
@@ -98,6 +100,23 @@ jobs:
             exit 0
           fi
           git commit -m "release: v$v"
+          echo "v=$v" >>"$GITHUB_OUTPUT"
+
+      - name: Push + release PR
+        if: steps.ver.outputs.v != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPEC: ${{ inputs.specifier }}
+          VERSION_OUTPUT: ${{ steps.ver.outputs.v }}
+        run: |
+          set -e
+          v="$VERSION_OUTPUT"
+          # Token exists only in this step's env — every third-party
+          # execution (npm ci, nx release) already finished in steps that
+          # held neither the token in env nor on disk. The env-reading
+          # helper feeds git without the secret ever touching .git/config.
+          git config credential.helper \
+            '!f() { echo "username=x-access-token"; echo "password=$GH_TOKEN"; }; f'
           git push -u --force-with-lease origin "release/v$v"
           if ! prs=$(gh pr list --head "release/v$v" --state open --base main --json number --jq 'length'); then
             echo "gh pr list failed — cannot tell whether a release PR exists"

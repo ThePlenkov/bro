@@ -814,6 +814,7 @@ export {
   appendPrivateFileSync,
   mkdirPrivateSync,
   openPrivateAppendSync,
+  openPrivateReadSync,
   readPrivateFileSync,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
