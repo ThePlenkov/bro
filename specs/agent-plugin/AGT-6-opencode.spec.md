@@ -139,7 +139,6 @@ legacy loose modules included); explicit scope flags honored.
 
 ## Changelog
 
-
 + 2026-11-12 — v1 draft.
 + 2026-11-12 — v2 rewrite: full asset inventory — /bro+/act commands,
   8 bro_* tools with pinned argv, skills dedup, RPC methods/events,
