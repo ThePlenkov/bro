@@ -63,6 +63,7 @@ import { runCheckCommand } from './commands/check.ts';
 import { checkSection } from './commands/check-config.ts';
 import { runClaimCommand } from './commands/claim.ts';
 import { runCleanupCommand } from './commands/cleanup.ts';
+import { runClientsCommand } from './commands/clients.ts';
 import { runContractCommand } from './commands/contract.ts';
 import { applyConvoyPlan, runConvoyCommand } from './commands/convoy.ts';
 import { runDaemonCommand } from './commands/daemon.ts';
@@ -85,9 +86,6 @@ import { runLearnCommand } from './commands/learn.ts';
 import { runLoopCommand } from './commands/loop.ts';
 import { runMcpCommand } from './commands/mcp.ts';
 import { runMergeCommand } from './commands/merge.ts';
-import { runShipCommand } from './commands/ship.ts';
-import { shipSection } from './commands/ship-config.ts';
-import { runTestCommand } from './commands/test.ts';
 import { runMeshCommand } from './commands/mesh.ts';
 import { runModeCommand } from './commands/mode.ts';
 import { runMsgCommand } from './commands/msg.ts';
@@ -102,15 +100,14 @@ import { runOtelCommand } from './commands/otel.ts';
 import { runPipelineCommand } from './commands/pipeline.ts';
 import { resolvePlanDoc, runPlanCommand } from './commands/plan.ts';
 import { runPluginsCommand } from './commands/plugins.ts';
-import { runClientsCommand } from './commands/clients.ts';
 import { freshnessSection } from './commands/postmerge.ts';
 import { runProviderCommand } from './commands/provider.ts';
 import { runProvidersCommand } from './commands/providers.ts';
 import { runPulseCommand } from './commands/pulse.ts';
 import { runQueryCommand } from './commands/query.ts';
 import { runQueueCommand } from './commands/queue.ts';
-import { runRequestCommand } from './commands/request.ts';
 import { runReactCommand } from './commands/react.ts';
+import { runRequestCommand } from './commands/request.ts';
 import { runResumeCommand } from './commands/resume.ts';
 import { cmdRecord, runRetrospectCommand } from './commands/retrospect.ts';
 import { runRigCommand } from './commands/rig.ts';
@@ -119,6 +116,8 @@ import { runRouterCommand } from './commands/router.ts';
 import { runServeCommand } from './commands/serve.ts';
 import { runSessionsCommand } from './commands/sessions.ts';
 import { runSetupCommand } from './commands/setup.ts';
+import { runShipCommand } from './commands/ship.ts';
+import { shipSection } from './commands/ship-config.ts';
 import { runSinksCommand } from './commands/sinks.ts';
 import { runSkillsCommand } from './commands/skills.ts';
 import { skillsSection } from './commands/skills-config.ts';
@@ -127,6 +126,7 @@ import { runStackCommand } from './commands/stack.ts';
 import { runStatusCommand } from './commands/status.ts';
 import { runSweepCommand } from './commands/sweep.ts';
 import { runSyncCommand } from './commands/sync.ts';
+import { runTestCommand } from './commands/test.ts';
 import { runTraceCommand } from './commands/trace.ts';
 import { telemetrySection } from './commands/trace-config.ts';
 import { runWaitCommand } from './commands/wait.ts';
@@ -336,6 +336,7 @@ export const PLUGINS: BroPlugin[] = [
         },
       },
     },
+    skill: 'ship',
     configKey: 'ship',
     configSchema: shipSection,
   }),
@@ -441,7 +442,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'pipeline',
     group: 'pipeline',
     summary:
-      'Pipeline surface — run|accept|answer|wake: queue→run starter, verdict store, settled-run waker',
+      'Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker',
     run: runPipelineCommand,
     contract: {
       subs: {
@@ -489,6 +490,19 @@ export const PLUGINS: BroPlugin[] = [
             0: 'answers recorded on the run channel',
             1: 'no run awaiting answers or an unreadable file',
             2: 'usage',
+          },
+        },
+        delegate: {
+          flags: {
+            '<item>': 'the pipeline item whose run is parked at accept',
+            '<spec>': 'judge (every stage), judge=<stage>,… (listed stages) or none (revoke)',
+            '--by <id>': 'signer identity — must be the run customer for the record to bind',
+            '--run <id>': 'the run to write to — default: the sole run parked at accept',
+          },
+          exits: {
+            0: 'delegation recorded on the run channel',
+            1: 'no run awaiting, an ambiguous target, or an unresolvable signer',
+            2: 'usage or an invalid delegation spec (judge, judge=<stage>,… or none)',
           },
         },
         wake: {
@@ -1076,7 +1090,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'spec',
     group: 'spec',
     summary:
-      'Spec-driven development policy: status|show|list|check|drift|lint|new|migrate|tree|init',
+      'Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init',
     run: runSpecCommand,
     skill: 'sdd',
     configKey: 'sdd',

@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -116,6 +116,9 @@ const green: CheckInfo[] = [
 
 let dir = '';
 beforeEach(() => {
+  // realpath: on macOS tmpdir() is /var/folders/… but git (and so the
+  // shipped evidence paths) report the canonical /private/var/… — the
+  // same fix serve-ensure.test.ts and claim-conflicts.test.ts carry
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'bro-ship-')));
   execFileSync('git', ['init', '-q', dir]);
 });
@@ -379,10 +382,42 @@ describe('bro ship status', () => {
 
 describe('ship config section', () => {
   test('defaults and loud rejection of an invalid wait budget', () => {
-    assert.deepEqual(shipSection(undefined), { evidence: { timeoutMin: 30 } });
-    assert.deepEqual(shipSection({ evidence: { timeoutMin: 5 } }), { evidence: { timeoutMin: 5 } });
+    assert.deepEqual(shipSection(undefined), {
+      evidence: { timeoutMin: 30 },
+      prePush: [],
+      delegate: {},
+    });
+    assert.deepEqual(shipSection({ evidence: { timeoutMin: 5 } }), {
+      evidence: { timeoutMin: 5 },
+      prePush: [],
+      delegate: {},
+    });
     assert.throws(() => shipSection({ evidence: { timeoutMin: -1 } }), /timeoutMin/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: 1.5 } }), /must be an integer/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: '5' } }), /timeoutMin/);
+  });
+
+  test('delegate: provider/model pin validates as a pair with the provider', () => {
+    assert.deepEqual(
+      shipSection({ delegate: { provider: ' orcarouter ', model: ' orcarouter/free ' } }).delegate,
+      { provider: 'orcarouter', model: 'orcarouter/free' }
+    );
+    assert.throws(() => shipSection({ delegate: { model: 'm' } }), /requires/);
+    assert.throws(() => shipSection({ delegate: { provider: '' } }), /provider/);
+  });
+
+  test('prePush: ordered guard commands; malformed or bypassing ones fail loud (S6, R7)', () => {
+    assert.deepEqual(shipSection({ prePush: ['npm run check:sast', ' npm test '] }).prePush, [
+      'npm run check:sast',
+      'npm test',
+    ]);
+    assert.throws(() => shipSection({ prePush: 'npm test' }), /must be an array/);
+    assert.throws(() => shipSection({ prePush: [''] }), /prePush\[0\]/);
+    assert.throws(() => shipSection({ prePush: ['npm test', ''] }), /prePush\[1\]/);
+    assert.throws(
+      () => shipSection({ prePush: ['a', 'b', 'git push --no-verify'] }),
+      /prePush\[2\].*bypasses hooks/
+    );
+    assert.throws(() => shipSection({ prePush: ['git push --no-verify'] }), /bypasses hooks/);
   });
 });

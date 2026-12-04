@@ -5,13 +5,69 @@ title: bro ship — end-to-end lifecycle harness
 status: draft
 area: ship
 owns:
+  - formulas/ship.pipeline.toml
+  - formulas/contract.pipeline.toml
   - packages/cli/src/commands/ship.ts
+  - packages/cli/src/commands/ship-args.ts
+  - packages/cli/src/commands/ship-args.test.ts
+  - packages/cli/src/commands/ship-intent.ts
+  - packages/cli/src/commands/ship-intent.test.ts
+  - packages/cli/src/commands/ship-intent-deps.ts
+  - packages/cli/src/ship-engines.ts
+  - packages/cli/src/ship-engines.test.ts
+  - packages/cli/src/ship-drive.ts
+  - packages/cli/src/ship-publish.ts
+  - packages/cli/src/ship-publish.test.ts
   - packages/cli/src/commands/ship.test.ts
   - packages/cli/src/commands/ship-config.ts
   - packages/cli/src/commands/ship-store.ts
   - packages/pipeline/src/stages/evidence.ts
   - packages/pipeline/src/stages/evidence.test.ts
+  - packages/pipeline/src/questions.ts
+  - packages/pipeline/src/questions.test.ts
+  - packages/pipeline/src/delegation.ts
+  - packages/pipeline/src/delegation.test.ts
+  - packages/pipeline/src/stages/accept-delegation.test.ts
+  - packages/pipeline/src/stages/asked.ts
+  - packages/pipeline/src/stages/interview.ts
+  - packages/pipeline/src/stages/interview.test.ts
+  - packages/pipeline/src/stages/spec-author.ts
+  - packages/pipeline/src/stages/spec-author.test.ts
+  - packages/pipeline/src/stages/incept.ts
+  - packages/pipeline/src/stages/incept.test.ts
+  - packages/pipeline/src/stages/spec-slices.ts
+  - packages/pipeline/src/stages/spec-slices.test.ts
+  - packages/pipeline/src/stages/triage.ts
+  - packages/pipeline/src/stages/triage.test.ts
+  - packages/cli/src/spec-engines.ts
+  - packages/cli/src/spec-engines.test.ts
+  - packages/cli/src/incept-workspace.ts
+  - packages/cli/src/incept-workspace.test.ts
+  - packages/cli/src/spec-io.ts
+  - packages/pipeline/src/stages/fanout.ts
+  - packages/pipeline/src/stages/fanout.test.ts
+  - packages/pipeline/src/stages/work-order.ts
+  - packages/pipeline/src/stages/work-order.test.ts
+  - packages/pipeline/src/stages/push-guard.ts
+  - packages/pipeline/src/stages/push-guard.test.ts
+  - packages/pipeline/src/stages/bound-e2e.ts
+  - packages/pipeline/src/stages/bound-e2e.test.ts
+  - packages/cli/src/develop-workspace.ts
+  - packages/cli/src/develop-workspace.test.ts
+  - packages/pipeline/src/stages/compensation.ts
+  - packages/pipeline/src/stages/compensation.test.ts
+  - packages/pipeline/src/stages/regression.ts
+  - packages/pipeline/src/stages/regression.test.ts
+  - packages/cli/src/commands/ship-abandon.ts
+  - packages/cli/src/commands/ship-abandon.test.ts
+  - packages/cli/src/commands/ship-observe.ts
   - site/content/docs/reference/ship.md
+  - site/content/docs/commands/ship.md
+  - skills/ship/SKILL.md
+  - skills/ship/agents/openai.yaml
+  - commands/ship.md
+  - scripts/skill-command.ts
+  - scripts/skill-command.test.ts
 beads:
   - bro-l42lx
 aliases: []
@@ -229,7 +285,11 @@ bro ship abandon <run> --reason <text>
 - **Answers and resume** reuse `bro pipeline answer` and
   `bro pipeline wake`. Ship adds no second channel.
 - **Config section `ship`:** `prePush`, `maxSlices`,
-  `evidence.{timeoutMin, probes}`, `delegate`.
+  `evidence.{timeoutMin, probes}`, `delegate.{provider, model}` — the
+  spec-author turn's optional pooled-provider pin; absent it follows
+  `fleet.routing`'s default lane. A delegate `--wait` turn is served by
+  an `acp` provider or by an `api` provider whose resolved model exposes
+  the registry's chat surface.
 - **Agent surfaces.** The thin skill is `skills/ship/` (policy only).
   `scripts/gen-plugins.ts` generates the plugin command `ship`
   (`/bro:ship`). The namespace avoids a clash with Claude Code's
@@ -297,7 +357,8 @@ bro ship abandon <run> --reason <text>
    choices; overlapping paths produce a proposed `blocks` edge (R6).
 6. **S6 — develop.** Adds the `fanout` engine, review-ahead work
    orders, `ship.prePush` and a minimal bound `e2e` engine (AC rows
-   with test commands; anything else is `unverifiable`). AC:
+   with test commands — the backticked span after `test:` in the AC
+   row; anything else is `unverifiable`). AC:
    independent slices proceed when one parks; a red guard produces a
    fix round, never a push (R7, R10).
 7. **S7 — orchestrated mode and compensation.** Adds drive-tick wake
@@ -321,3 +382,12 @@ bro ship abandon <run> --reason <text>
 
 - 2026-12-03 — Drafted (bro-l42lx).
 - 2026-12-03 — S1 landed: `bro ship <PR>` (merge → evidence fast path), `bro ship status`, the `evidence` engine and the proof bundle.
+- 2026-12-03 — S2 landed: the question schema with the core-appended `judge` option, confidence-gated `decide()` delegation, customer-signed delegation records (`bro pipeline delegate`), and delegated accept journaling `decided_by`.
+- 2026-12-03 — S3 landed: the `interview` DoR engine (outcome/acceptance/scope; asks only what neither the intent nor the repo supplies — R4), `bro spec key` (CLI KEY-N allocation over `allocateKey`), and the `spec-author` stage that drafts `brotocol/spec@2`, gates it on `bro spec lint` and opens the spec PR as slice 0.
+- 2026-12-03 — S4 landed: the `incept` engine slices the spec (its ordered `Slices` list, else one slice per requirement) into `task` beads through the `TaskStore` facade — each carries `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges in slice order, is idempotent on the hashed `(spec sha, slice key)` content label, and asks the `ship.maxSlices` budget question when the plan exceeds it.
+- 2026-12-03 — S5 landed: the `triage` engine checks each incepted slice before develop (R6) — duplicates against the open backlog through classify's dedup (`judgeDuplicate` over `backlogPeers`, the run's own beads excluded) park with link-and-close / proceed / judge, and a static conflict probe (slice paths ∩ open PRs' files ∩ live claims) proposes a `blocks` edge to serialize behind the holder's bead, or asks recheck / proceed when the holder names no bead; only answered decisions write.
+- 2026-12-03 — S6 landed: the `fanout` engine drives each triaged slice as a child run (derived id over run, slice and rescope generation) in dependency order, one at a time; a parked or dropped child blocks only its in-run dependents and asks wait / rescope / abandon slice / judge (`partial`), a moving child (pending or capacity-parked) re-drives on resume, a foreign blocker gates until its bead closes. Each child is seeded with a review-ahead work order (task, `KEY-N#Rn` requirement text, the `REVIEW.md` `bro:sdd` gate and policy, the push guards) — no stage names, no verdicts; work carries it to the fleet spawn as `workOrder`. `ship.prePush` (ordered commands; `--no-verify` refused in config and at run time) runs in the slice worktree in the bound `e2e` engine: the first red guard is `failed` with the guard as the scoped fix round and no push; AC rows run their `test:` command, any other row is `unverifiable`; `bro pipeline run` binds it in place of the throwing seam. Bead close and spec amend on an abandoned slice stay with S7's compensation.
+- 2026-12-03 — S7 landed: orchestrated ship runs park and wake through the `bro review drive` tick's pipeline wake pass — `evidence` joins the answer-park engines and `bro pipeline run`'s production map binds it (the landed PR's merge commit, read as `bro ship` reads it). A red default branch never reports shipped: it files one P0 `regression` bead (`ship:<run>`, idempotent on the hashed (run, sha)) and asks fix-forward (default) / revert / judge; `revert` files a P0 revert bead shipped through the same pipeline — nothing is pushed to main. `bro ship abandon <run> --reason <text>` closes only the run's open `ship:<run>` beads (label re-checked per row) and open PRs (closed without deleting the branch), reports merged PRs as kept, leaves the spec `draft`, writes `abandon.json` and journals a terminal `ship-abandoned` alert on the run and every fanout child so no wake resumes it (R10). An abandoned slice closes its bead with the answer as the reason and keeps a deferred bead for its requirements (spec-ahead); the spec is not amended behind the customer.
+- 2026-12-03 — S8 landed: the thin `ship` skill (`skills/ship/`, policy only — only exit 0 is shipped, claims quote the proof bundle, the act gate is never bypassed, questions and delegation stay the customer's), the plugin command `/bro:ship` that `scripts/gen-plugins.ts` derives from the skill body into `commands/ship.md` (namespaced: Claude Code owns the bare `/ship`; drift fails `check:plugins`), the `ship` registry entry's skill link, and the site docs (`commands/ship` guide, the skills table, the `/bro` dispatch row).
+- 2026-12-04 — Production wiring (bro-l42lx.2, bro-vzatz): the dogfood found S1–S8 unreachable from the CLI. `formulas/ship.pipeline.toml` is the ship molecule (R1; evidence's `fix-forward`/`revert` answers close the run) and `formulas/contract.pipeline.toml` the canonical bro-7d5nb child formula. `bro ship <target>` accepts the full §CLI surface (`--from`, `--delegate`, `--customer`, `--interactive|--orchestrated`, `--max-slices`, `--dry-run`, `--json`); free text and a known bead mint a run at interview, `KEY-N` at incept, a PR keeps the fast path, and `--delegate` records the customer's standing delegation on the run channel before the first stage. The production `EngineMap` binds interview (the judge reads each DoR element), spec-author (one pooled `delegate --wait` turn drafts; publish pushes the spec branch and creates the PR through the review host), incept, triage (open PRs + files from the host, live claims from the ledger, paths from the spec's `owns`) and fanout (`drive` starts or resumes the slice's child contract run), and bound-e2e's `push` seam pushes the verified worktree through its hooks.
+- 2026-12-04 — Production blockers fixed (bro-hzrc3, bro-lvyta, bro-l42lx.3): the run's creation ctx is journaled as a seed envelope on its first row and replayed before settled payloads, so a wake carries ship's intent/mode with no resolver ctx; `delegate --wait` serves an `api` provider through its declared chat surface while keeping ACP pooled turns, and `ship.delegate.{provider,model}` pins spec-author's draft turn; the review facade gained idempotent-by-head PR creation, GitHub implements it through `gh pr create`, and spec-author publish pushes the exact linted spec file from a private worktree before creating or finding the `ship/<key>-spec` PR.

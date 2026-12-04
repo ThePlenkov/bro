@@ -1,0 +1,7 @@
+interface:
+  display_name: "Bro Ship"
+  short_description: "Ship a PR with proof via the bro CLI — act-gated merge, then post-merge evidence"
+  brand_color: "#0E8A16"
+  default_prompt: "Use $ship to get started."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,170 @@
+/**
+ * The minimal bound `e2e` engine (specs/BRO-21-ship.spec.md slice S6)
+ * — the verify slot of a slice's child run, bound to real commands:
+ *
+ * 1. the `ship.prePush` guards run in the slice worktree, in order; the
+ *    first red one is a `failed` verdict whose notes scope the fix
+ *    round to that guard — the push is withheld (R7: a red guard
+ *    produces a fix round, never a push);
+ * 2. every acceptance criterion must name its test command
+ *    (`` test: `npm test -- ship` ``); an item with no criteria, or
+ *    any criterion without a command, is `unverifiable` — nothing is
+ *    guessed;
+ * 3. each command runs in the worktree through {@link verifyStage} —
+ *    exit 0 is a passing row, its proof a `test-run` ref;
+ * 4. only a green, verified slice is pushed (the optional `push` seam).
+ */
+import type { MaybePromise, TaskSpec } from '@broject/core';
+import type { StageProbe } from '../learning.ts';
+import type { EngineHandler, EngineResult, StageCall } from '../runner.ts';
+import { type GuardRed, guardFixNotes, type RunCommand, runPushGuards } from './push-guard.ts';
+import { acListOf, type VerifyPayload, type VerifySpec, verifyStage } from './verify.ts';
+
+export interface BoundE2eDeps {
+  taskSpec: VerifySpec;
+  /** the command seam guards and AC test commands run through */
+  run: RunCommand;
+  /** the `ship.prePush` guard commands, in order */
+  prePush: readonly string[];
+  /** push the verified slice from its worktree — never with a bypass */
+  push?: (call: StageCall, worktree: string) => MaybePromise<void>;
+  probe?: StageProbe;
+}
+
+export interface BoundE2ePayload extends VerifyPayload {
+  /** the guard commands that ran (green ones, then the red one) */
+  guards?: string[];
+  /** the red guard — present on a guard-failed verdict */
+  guard?: GuardRed;
+  /** the criteria without a test command — present on `unverifiable` */
+  untestable?: string[];
+  pushed?: boolean;
+}
+
+export class BoundE2eError extends Error {
+  constructor(message: string) {
+    super(`e2e: ${message}`);
+    this.name = 'BoundE2eError';
+  }
+}
+
+const TEST_MARK = 'test:';
+
+/** The test command an acceptance criterion names — the backticked
+ *  span right after a `test:` marker — or undefined. */
+export function testCommandOf(ac: string): string | undefined {
+  const at = ac.toLowerCase().indexOf(TEST_MARK);
+  if (at === -1) return undefined;
+  const rest = ac.slice(at + TEST_MARK.length).trimStart();
+  if (!rest.startsWith('`')) return undefined;
+  const end = rest.indexOf('`', 1);
+  const cmd = end === -1 ? '' : rest.slice(1, end).trim();
+  return cmd === '' ? undefined : cmd;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The slice worktree the work stage recorded — stage-scoped first,
+ *  then the flat merge. No worktree fails loud: guards that cannot
+ *  run are not green. */
+export function worktreeOf(call: StageCall): string {
+  const work = call.ctx.work;
+  const scoped = isRecord(work) ? work.worktree : undefined;
+  const wt = typeof scoped === 'string' ? scoped : call.ctx.worktree;
+  if (typeof wt !== 'string' || wt.trim() === '') {
+    throw new BoundE2eError(`item ${JSON.stringify(call.item)} has no recorded worktree`);
+  }
+  return wt;
+}
+
+function specOf(deps: BoundE2eDeps, call: StageCall): TaskSpec {
+  const spec = deps.taskSpec.spec(call.item);
+  if (spec === undefined)
+    throw new BoundE2eError(`item "${call.item}" is not in the task spec store`);
+  return spec;
+}
+
+const guardRed = (guards: string[], red: GuardRed): EngineResult => {
+  const payload: BoundE2ePayload = {
+    rows: [],
+    summary: `push guard \`${red.command}\` failed — push withheld`,
+    notes: guardFixNotes(red),
+    guards,
+    guard: red,
+  };
+  return { verdict: 'failed', payload };
+};
+
+const untestable = (missing: string[]): EngineResult => {
+  const payload: BoundE2ePayload = {
+    rows: [],
+    summary:
+      missing.length === 0
+        ? 'no declared acceptance criteria — the item cannot be verified'
+        : `${missing.length} acceptance criteria name no test command — the item cannot be verified`,
+    untestable: missing,
+  };
+  return { verdict: 'unverifiable', payload };
+};
+
+/** One bound run — the seams, the stage call, the slice's worktree. */
+interface Site {
+  deps: BoundE2eDeps;
+  call: StageCall;
+  cwd: string;
+}
+
+/** The AC seam over the worktree: run the criterion's command. */
+function acRunner(site: Site) {
+  return async (_call: StageCall, ac: string) => {
+    const cmd = testCommandOf(ac);
+    if (cmd === undefined) throw new BoundE2eError(`criterion has no test command: ${ac}`);
+    const res = await site.deps.run(cmd, site.cwd);
+    return {
+      ac,
+      verdict: res.code === 0 ? ('pass' as const) : ('fail' as const),
+      proof: { kind: 'test-run' as const, ref: `${cmd} (exit ${res.code})` },
+    };
+  };
+}
+
+/** The verify engine over the worktree's test commands. */
+const verifierFor = (site: Site) =>
+  verifyStage({
+    taskSpec: site.deps.taskSpec,
+    e2e: acRunner(site),
+    ...(site.deps.probe === undefined ? {} : { probe: site.deps.probe }),
+  });
+
+/** Push only a verified item, and only through a bound seam. */
+async function pushIfVerified(site: Site, result: EngineResult): Promise<{ pushed?: boolean }> {
+  const push = site.deps.push;
+  if (push === undefined) return {};
+  if (result.verdict !== 'verified') return { pushed: false };
+  await push(site.call, site.cwd);
+  return { pushed: true };
+}
+
+async function bound(deps: BoundE2eDeps, call: StageCall): Promise<EngineResult> {
+  const acs = acListOf(specOf(deps, call));
+  const missing = acs.filter(ac => testCommandOf(ac) === undefined);
+  if (acs.length === 0 || missing.length > 0) return untestable(missing);
+  const site: Site = { deps, call, cwd: worktreeOf(call) };
+  const guards = await runPushGuards({ commands: deps.prePush, cwd: site.cwd, run: deps.run });
+  if (guards.status === 'red') return guardRed(guards.ran, guards.red);
+  const result = (await verifierFor(site).invoke(call)) as EngineResult;
+  const payload: BoundE2ePayload = {
+    ...(result.payload as VerifyPayload),
+    guards: guards.ran,
+    ...(await pushIfVerified(site, result)),
+  };
+  return { verdict: result.verdict, payload };
+}
+
+/** The bound e2e engine — like verify, a verdict-less intent re-fires
+ *  inside the attempt budget (guards and test commands are re-runnable
+ *  checks), so no `recheck` hook. */
+export function boundE2eStage(deps: BoundE2eDeps): EngineHandler {
+  return { invoke: call => bound(deps, call) };
+}

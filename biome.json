@@ -11,6 +11,7 @@
       "**",
       "!**/schemas",
       "!commands/bro.md",
+      "!commands/ship.md",
       "!.opencode/commands/bro.md",
       "!plugins/*/bro/bro.ts",
       "!plugins/*/bro/index.ts",

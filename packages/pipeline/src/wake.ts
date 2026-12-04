@@ -31,10 +31,10 @@ import { join } from 'node:path';
 import {
   holdFileLock,
   LockTimeout,
+  lockHolderPid,
   type MaybePromise,
   type ProviderWall,
   readAgentRegistry,
-  lockHolderPid,
 } from '@broject/core';
 import {
   customerChannelPath,
@@ -42,6 +42,7 @@ import {
   pendingAnswers,
   readCustomerFile,
 } from './customer.ts';
+import { hasDelegation, latestDelegationConsumed } from './delegation.ts';
 import { type PipelineFormula, type PipelineStage, transitionFor } from './formula.ts';
 import {
   fileJournal,
@@ -49,8 +50,8 @@ import {
   journalRecords,
   type PipelineJournal,
   pipelineDir,
-  RUN_ID_RE,
   pipelineStarterLockPath,
+  RUN_ID_RE,
 } from './journal.ts';
 import {
   flowTail,
@@ -59,6 +60,7 @@ import {
   SATURATION_ALERT,
   STAGE_INTENTS,
 } from './runner.ts';
+import { SHIP_ABANDONED_ALERT } from './stages/compensation.ts';
 
 // --- discovered runs -------------------------------------------------------
 
@@ -264,10 +266,16 @@ const stageOf = (formula: PipelineFormula, name: string): PipelineStage | undefi
  *  name/`retry`/unknown target is crash-mid-drive residue (always
  *  wake-eligible — the runner's own bounds apply), and the three
  *  done-outcomes are never candidates. */
+/** Alerts that END a run — `bro ship abandon` compensated it; a wake
+ *  must never resume abandoned work. */
+const TERMINAL_ALERTS: ReadonlySet<string> = new Set([SHIP_ABANDONED_ALERT]);
+
 function classifyAnchor(view: PipelineRunView, formula: PipelineFormula): ResumeAnchor | undefined {
   const last = view.tail;
   if (last.alert !== undefined) {
-    return { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
+    return TERMINAL_ALERTS.has(last.alert)
+      ? undefined
+      : { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
   }
   if (last.verdict === undefined) {
     return { kind: 'pending', intent: last.intent, stage: last.stage };
@@ -345,7 +353,60 @@ const CUSTOMER_ALERTS = new Set([
   'customer-mismatch',
   'fix-notes-missing',
   'answer-malformed',
+  // a delegated question handed back (specs/BRO-21-ship.spec.md R3) —
+  // the customer's verdict or a fresh delegation repairs it
+  'judge-abstained',
+  'judge-unavailable',
+  'delegation-invalid',
 ]);
+
+/** The handback parks — a delegated question returned to the
+ *  customer. Their repair signal is also row IDENTITY: a delegation
+ *  row appended after the handback wakes the gate whatever its `ts`
+ *  claims (clock skew, a backdated row), so a new invalid row reaches
+ *  the gate and alerts instead of stalling silently. */
+const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delegation-invalid']);
+
+/** Engines whose input is the customer channel — a corrected record
+ *  repairs their alerts, and their `questions` parks wait on pending
+ *  answers (BRO-21 S3 adds the ship molecule's question rounds). */
+const CUSTOMER_GATE_ENGINES = new Set<string>([
+  'accept',
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+  'fanout',
+  'evidence',
+]);
+
+/** Engines that park on a question round — woken by pending answers
+ *  (S7: ship evidence's red ask — fix-forward · revert · judge). */
+const ANSWER_PARK_ENGINES = new Set<string>([
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+  'fanout',
+  'evidence',
+]);
+
+/** The stage's engine is one of `engines` — an unresolved stage is in none. */
+const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>
+  engine !== undefined && engines.has(engine);
+
+/** New customer input since an alert — any record newer than the
+ *  alert row, or (for a handback) a delegation row the handback did
+ *  not consume. */
+const customerInputSince = (
+  tail: PipelineRunView['tail'],
+  alert: string,
+  rows: unknown[]
+): boolean =>
+  channelFreshSince(rows, Date.parse(tail.ts)) ||
+  (HANDBACK_ALERTS.has(alert) && !latestDelegationConsumed(rows, tail.detail ?? ''));
 
 const QUEUE_WALL_REASONS = new Set(['onwall', 'chain-spent']);
 
@@ -460,6 +521,19 @@ function capsFor(
   return { inFlight, stageCap };
 }
 
+/** A verdict OR a standing delegation — customer input the accept
+ *  gate can act on. */
+const customerSpoke = (rows: unknown[]): boolean =>
+  latestVerdict(rows) !== undefined || hasDelegation(rows);
+
+/** The re-emit cadence bucket — the tail's age in `reemitMs` units
+ *  (default 30 min); an unparseable tail ts counts as one bucket. */
+function reemitBucket(deps: WakeDeps, view: PipelineRunView): number {
+  const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
+  const reemit = deps.reemitMs ?? 30 * 60_000;
+  return Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+}
+
 /** The pending-intent decision — per intent word. `emit` waits on
  *  the customer channel (verdict candidate OR the re-emit cadence);
  *  `gate` on the PR probe; `spawn` on registry churn (the sig gate
@@ -478,10 +552,8 @@ async function decidePending(
   const tag = `pending:${anchor.intent}@${anchor.stage}`;
   const at = { a: tag, at: view.tail.attempt };
   if (anchor.intent === STAGE_INTENTS.accept) {
-    const verdict = latestVerdict(rows) !== undefined;
-    const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-    const reemit = deps.reemitMs ?? 30 * 60_000;
-    const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+    const verdict = customerSpoke(rows);
+    const bucket = reemitBucket(deps, view);
     const inputs = { ...at, ch: rowsHash(rows), rb: bucket };
     return verdict || bucket > 0 ? fire(inputs) : wait('no customer verdict yet', inputs);
   }
@@ -497,9 +569,7 @@ async function decidePending(
     // journal row — a constant {pr:true} sig would dedupe the anchor
     // forever. The age bucket re-asks once per reemitMs while the
     // tail stands still (accept's cadence contract).
-    const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-    const reemit = deps.reemitMs ?? 30 * 60_000;
-    const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+    const bucket = reemitBucket(deps, view);
     return fire({ ...at, pr: true, rb: bucket });
   }
   if (anchor.intent === STAGE_INTENTS.fleet) {
@@ -511,10 +581,22 @@ async function decidePending(
   // so an identical tail would dedup the anchor forever even after
   // the side effect settles. The age bucket re-asks once per
   // reemitMs while the tail stands still (accept's cadence contract).
-  const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-  const reemit = deps.reemitMs ?? 30 * 60_000;
-  const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+  const bucket = reemitBucket(deps, view);
   return fire({ ...at, rb: bucket });
+}
+
+/** The formula's occupancy, computed once per formula per wake pass. */
+function sharedOccupancy(
+  shared: Shared,
+  resolved: ResolvedRun,
+  views: PipelineRunView[]
+): ReturnType<typeof occupancyOf> {
+  const key = resolved.opts.formulaSha ?? '';
+  const memo = shared.occupancy.get(key);
+  if (memo !== undefined) return memo;
+  const occ = occupancyOf(resolved.formula, views);
+  shared.occupancy.set(key, occ);
+  return occ;
 }
 
 /** The alert decision — customer-repairable parks wake on channel
@@ -530,10 +612,9 @@ async function decideAlert(
 ): Promise<Decision> {
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
-  if (CUSTOMER_ALERTS.has(anchor.alert) && (engine === 'accept' || engine === 'intake')) {
-    const sinceMs = Date.parse(view.tail.ts);
+  if (CUSTOMER_ALERTS.has(anchor.alert) && engineIn(CUSTOMER_GATE_ENGINES, engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
-    return channelFreshSince(rows, sinceMs)
+    return customerInputSince(view.tail, anchor.alert, rows)
       ? fire(inputs)
       : wait('no newer customer record', inputs);
   }
@@ -543,11 +624,7 @@ async function decideAlert(
     if (stage === undefined) {
       return skip(`resume stage "${resumeStage}" not in formula`);
     }
-    let occ = shared.occupancy.get(resolved.opts.formulaSha ?? '');
-    if (occ === undefined) {
-      occ = occupancyOf(resolved.formula, views);
-      shared.occupancy.set(resolved.opts.formulaSha ?? '', occ);
-    }
+    const occ = sharedOccupancy(shared, resolved, views);
     const { inFlight, stageCap } = capsFor(resolved.formula, resolved.opts, stage);
     const movers = occ.movers;
     const holders = occ.holders.get(resumeStage) ?? 0;
@@ -583,7 +660,7 @@ async function decideParked(
 ): Promise<Decision> {
   const stage = stageOf(resolved.formula, anchor.stage);
   const tag = `parked:${anchor.verdict}@${anchor.stage}`;
-  if (stage?.engine === 'intake') {
+  if (engineIn(ANSWER_PARK_ENGINES, stage?.engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
     return hasPendingAnswers(rows) ? fire(inputs) : wait('no pending answers', inputs);
   }
@@ -769,7 +846,7 @@ function channelNeeded(anchor: ResumeAnchor, formula: PipelineFormula): boolean 
     return CUSTOMER_ALERTS.has(anchor.alert);
   }
   if (anchor.kind === 'parked') {
-    return stageOf(formula, anchor.stage)?.engine === 'intake';
+    return engineIn(ANSWER_PARK_ENGINES, stageOf(formula, anchor.stage)?.engine);
   }
   return false;
 }

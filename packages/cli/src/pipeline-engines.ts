@@ -13,10 +13,9 @@
  * per-slot merge.
  *
  * Boundary honesty: seams with no production implementation yet bind an
- * adapter that refuses loudly rather than faking a verdict — verify's
- * `e2e` throws (a `fail` would loop `work` forever, a `pass` would fake
- * verification), so the pending intent becomes the crash marker and the
- * run parks `attempts-exhausted` for an operator. The accept `emit`
+ * adapter that refuses loudly rather than faking a verdict. Verify's
+ * `e2e` is the minimal bound engine (BRO-21 S6): push guards plus the
+ * AC rows' `test:` commands; anything else is `unverifiable`. The accept `emit`
  * transport is pipeline-emit.ts (bro-qjji2.11): customer-routed —
  * agent → the A2A session surface, user → notify/mailbox — idempotent
  * on the bundle's content key. The resume/wake path is bro-v0pvd.3's —
@@ -26,64 +25,78 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  type ExitGate,
+  evaluateExitGate,
+  fetchPrActState,
+  gatePending,
+  type PrActState,
+} from '@broject/act';
+import {
   type AgentInfo,
   type AgentRegistryEntry,
   type DecideResult,
   deriveProviderWalls,
+  facade,
   type JudgeFacade,
+  JudgeUnavailable,
   loadConfig,
   notifyDir,
-  pidAlive,
-  type PrTarget,
   type ProviderEntry,
+  ProviderSurfaceError,
   type ProviderWall,
-  readAgentRegistry,
+  pidAlive,
   type ReviewFacade,
-  reviewHost,
   type RoutingTable,
+  readAgentRegistry,
+  reviewHost,
+  type TaskStore,
   taskSpecFacade,
   taskStore,
+  UnknownProviderError,
 } from '@broject/core';
+import { judgeConfig, judgeFacade } from '@broject/judge';
+import { captureLessons, probeQuestion } from '@broject/learn';
 import {
+  type AcceptJudge,
   type ActGateObservation,
   type ActGatePrRef,
-  type CaptureOutcome,
-  type EngineMap,
-  type FleetDeps,
-  type FleetSpawnRequest,
-  type IntakeOutcome,
-  type LandContext,
-  type RetroReceipt,
-  type ReviewDiff,
-  type StageCall,
   acceptStage,
   actGateStage,
+  boundE2eStage,
+  type CaptureOutcome,
   captureStage,
   classifyStage,
+  type EngineMap,
+  type EvidenceObservation,
+  type FleetDeps,
+  type FleetSpawnRequest,
   fileAnswerFeed,
+  fileChannelRows,
   fileVerdictStore,
+  type IntakeOutcome,
   intakeStage,
+  type LandContext,
   pipelineDir,
+  type RetroReceipt,
+  type ReviewDiff,
   reviewStage,
   routeStage,
+  type StageCall,
   type StageProbe,
+  shipEvidenceStage,
   stageDispatch,
   taskBacklog,
-  verifyStage,
   workStage,
 } from '@broject/pipeline';
-import {
-  type ExitGate,
-  type PrActState,
-  evaluateExitGate,
-  fetchPrActState,
-  gatePending,
-} from '@broject/act';
-import { judgeFacade } from '@broject/judge';
-import { captureLessons, probeQuestion } from '@broject/learn';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
+import { delegate } from './commands/delegate.ts';
+import { shipConfigOf } from './develop-workspace.ts';
+import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
+import { developWorkspace } from './develop-workspace.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
+import { childDriver, worktreePush } from './ship-drive.ts';
+import { lazyHost, shipEngines, type TextTurn } from './ship-engines.ts';
 
 /** The pipeline plane dir — where run journals, customer channels, and
  *  the formula sidecars live (`<git-common>/bro/pipeline`). Reused for
@@ -405,39 +418,33 @@ function acceptEngine(dir: string): EngineMap['accept'] {
   return acceptStage({
     emit: pipelineEmit({ dir }),
     verdictStore: fileVerdictStore(dir),
+    delegate: { resolve: () => delegatedJudge(dir), channel: fileChannelRows(dir) },
   });
 }
 
-// --- act-gate engine (merge) -------------------------------------------------
-
-/** Normalize the stage's PR ref (number | string | record) onto the
- *  host's PrTarget — number → bound repo's PR; string → the facade's
- *  own ref parser; record → {repo, pr|number} fields. Undefined when the
- *  ref names no PR the facade can resolve. */
-function prTargetFor(rev: ReviewFacade, ref: ActGatePrRef): PrTarget | undefined {
-  if (typeof ref === 'number') {
-    return { repo: rev.resolveRepo(), pr: ref };
-  }
-  if (typeof ref === 'string') {
-    const parsed = rev.parsePrRef(ref);
-    if (parsed !== null) {
-      return parsed;
+/** The judge a standing delegation asks (specs/BRO-21-ship.spec.md
+ *  R3) — an explicit, requester-authorized decide, so `judge.mode`
+ *  does not gate it; `judge.confidence` is the honor threshold. A
+ *  judge with nothing configured (no connector, no provider) is
+ *  unavailable — the accept gate hands the question back to the
+ *  customer as `judge-unavailable`, never a silent default. A judge
+ *  configured WRONG (an unknown provider, a provider without the
+ *  call surface) is a project error, not an absence: it propagates
+ *  so the command fails loud and the pending intent stays the resume
+ *  anchor, instead of parking the run for a customer who cannot fix
+ *  the config. Exported for the regression test. */
+export function delegatedJudge(dir: string): AcceptJudge {
+  try {
+    return { judge: judgeFacade(dir), confidence: judgeConfig(dir).judge.confidence };
+  } catch (e) {
+    if (e instanceof UnknownProviderError || e instanceof ProviderSurfaceError) {
+      throw e;
     }
-    const n = Number(ref.replace(/^#/, ''));
-    if (Number.isInteger(n) && n > 0) {
-      return { repo: rev.resolveRepo(), pr: n };
-    }
-    return undefined;
+    throw new JudgeUnavailable(`judge not configured: ${e instanceof Error ? e.message : e}`);
   }
-  const rec = ref as Record<string, unknown>;
-  const pr =
-    typeof rec.pr === 'number' ? rec.pr : typeof rec.number === 'number' ? rec.number : undefined;
-  const repo = typeof rec.repo === 'string' ? rec.repo : rev.resolveRepo();
-  if (pr === undefined || !Number.isInteger(pr) || pr <= 0) {
-    return undefined;
-  }
-  return { repo, pr };
 }
+
+// --- act-gate engine (merge) -------------------------------------------------
 
 /** The act-gate probe — fetchPrActState + evaluateExitGate + gatePending
  *  normalized onto ActGateObservation. Read-only and idempotent;
@@ -538,6 +545,9 @@ export interface ProductionEnginesOptions {
    *  MUST match the admitIntents the run's RunOptions got. Defaults to
    *  the runner's DEFAULT_ADMIT_INTENTS (['spawn']). */
   admitIntents?: readonly string[];
+  /** `bro ship --max-slices N` — incept's slice bound; absent reads
+   *  as unbounded. */
+  maxSlices?: number;
 }
 
 /** `(dir) => EngineMap` — the `--engines` module contract AND the
@@ -562,19 +572,91 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
     e2e: verifyStageWithDir(dir),
     accept: acceptEngine(dir),
     'act-gate': actGateEngine(dir),
+    evidence: shipEvidenceEngine(dir, store),
     learn: learnEngine(dir),
+    ...shipEngines({
+      dir,
+      store,
+      judge,
+      delegated: () => delegatedJudge(dir),
+      turn: agentTurn(dir, env),
+      host: lazyHost(dir),
+      claims: () => facade('claims', { dir }).list(),
+      // each slice's child contract run binds this same production map
+      drive: childDriver(dir, f =>
+        engines(dir, { formula: f.name, formulaSha: f.sha, admitIntents })
+      ),
+      ...(opts.maxSlices !== undefined ? { maxSlices: opts.maxSlices } : {}),
+    }),
   };
 }
 
-/** verifyStage bound to THIS dir's taskSpec — kept separate so the
- *  throwing e2e seam closes over the right store (the bare e2eEngine
- *  helper used process.cwd() for tests that never reach it). */
-function verifyStageWithDir(dir: string): EngineMap['e2e'] {
-  return verifyStage({
-    taskSpec: taskSpecFacade(taskStore(dir)),
-    e2e: () => {
-      throw new Error('no e2e runner bound — inject engines via --engines');
+/** spec-author's draft turn — one `bro fleet delegate --wait` turn on
+ *  the routed pooled agent; a detached result is a contract break. */
+function agentTurn(dir: string, env: ReturnType<typeof loadAgentEnv>): TextTurn {
+  return async prompt => {
+    const pin = shipConfigOf(dir).delegate;
+    const r = await delegate(dir, env, {
+      prompt,
+      mode: 'wait',
+      ...(pin.provider !== undefined ? { provider: pin.provider } : {}),
+      ...(pin.model !== undefined ? { model: pin.model } : {}),
+    });
+    if (r.mode !== 'wait') throw new Error('ship: the spec draft turn did not run in wait mode');
+    return r.text;
+  };
+}
+
+/** The landed PR a ship run's evidence proves — the merge stage's `pr`
+ *  (flat or under `work`), the same identity act-gate merged. */
+function landedPr(call: StageCall): ActGatePrRef | undefined {
+  const work = call.ctx.work;
+  const nested =
+    typeof work === 'object' && work !== null ? (work as Record<string, unknown>).pr : undefined;
+  const raw = call.ctx.pr ?? nested;
+  return typeof raw === 'number' ||
+    typeof raw === 'string' ||
+    (typeof raw === 'object' && raw !== null)
+    ? (raw as ActGatePrRef)
+    : undefined;
+}
+
+/** The ship evidence engine (BRO-21 S7) — bound so the `bro review
+ *  drive` tick's pipeline wake pass resumes a ship run parked on
+ *  evidence: the landed PR's merge commit → its required checks; red
+ *  files the P0 regression bead and asks fix-forward · revert · judge,
+ *  answered through `bro pipeline answer`. The host resolves lazily. */
+function shipEvidenceEngine(dir: string, store: TaskStore): EngineMap['evidence'] {
+  let rev: ReviewFacade | undefined;
+  const host = (): ReviewFacade => {
+    rev ??= reviewHost(dir, loadConfig(dir).connectors);
+    return rev;
+  };
+  return shipEvidenceStage({
+    probe: (call: StageCall): EvidenceObservation | undefined => {
+      const ref = landedPr(call);
+      const target = ref === undefined ? undefined : prTargetFor(host(), ref);
+      return target === undefined ? undefined : observeEvidence(host(), target).obs;
     },
+    tasks: () => store,
+    answers: fileAnswerFeed(dir),
+    delegate: { resolve: () => delegatedJudge(dir), channel: fileChannelRows(dir) },
+  });
+}
+
+/** The minimal bound e2e engine (BRO-21 S6) over THIS dir: the
+ *  `ship.prePush` guards, then each AC's `test:` command, in the
+ *  item's recorded worktree; an AC without a command is
+ *  `unverifiable`, never a guessed verdict. No push seam here — the
+ *  contract formula's worker owns its push; a red guard still turns
+ *  verify `failed` and re-enters work as a scoped fix round. */
+function verifyStageWithDir(dir: string): EngineMap['e2e'] {
+  const ws = developWorkspace(dir);
+  return boundE2eStage({
+    taskSpec: taskSpecFacade(taskStore(dir)),
+    run: ws.run,
+    prePush: ws.prePush,
+    push: worktreePush(),
     probe: learnProbe(dir),
   });
 }

@@ -75,6 +75,10 @@ export interface JournalRow {
   /** machine cap supplied at creation; unlike formula limits this survives
    *  a wake and is restored into RunOptions.maxInFlight */
   max_in_flight?: number;
+  /** the run's seed context, stamped on the first row the run writes —
+   *  a wake replays it before any settled stage payload, so ctx the
+   *  creator only held in-process (ship's intent/mode) survives resume */
+  seed_ctx?: Record<string, unknown>;
   /** content-hash of the formula this run interprets */
   formula_sha: string;
   ts: string;
@@ -242,13 +246,13 @@ function isJournalRow(v: unknown): v is JournalRow {
   // formula_sha must be PRESENT (a missing field would crash the
   // drift check's .slice) but may be the empty string (runs started
   // without a sha stamp '').
+  return ints && strings && typeof v.formula_sha === 'string' && optionalJournalFields(v);
+}
+
+function optionalJournalFields(v: Record<string, unknown>): boolean {
   const cap = v.max_in_flight;
-  return (
-    ints &&
-    strings &&
-    typeof v.formula_sha === 'string' &&
-    (cap === undefined || (Number.isInteger(cap) && (cap as number) >= 0))
-  );
+  const capOk = cap === undefined || (Number.isInteger(cap) && (cap as number) >= 0);
+  return capOk && (v.seed_ctx === undefined || isRecord(v.seed_ctx));
 }
 
 /** The whole journal file, malformed lines dropped — a torn last line

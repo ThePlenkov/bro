@@ -42,7 +42,8 @@ case "$1 $2" in
       *",$3,"*) echo 'gh: authentication required' >&2; exit 1 ;; esac; fi
       if [ "$FAKE_GH_NO_MERGED_AT" = "1" ]; then echo '{"state":"MERGED"}';
       else echo '{"state":"MERGED","title":"did the thing","url":"https://github.com/acme/widgets/pull/7","mergedAt":"2026-01-02T00:00:00Z","mergeCommit":{"oid":"abc123"}}'; fi ;;
-  "pr list") echo '[{"number":9,"mergedAt":"2026-01-02T00:00:00Z","updatedAt":null,"author":{"login":"dev"},"labels":[],"headRefName":"x","headRefOid":"s1"}]' ;;
+  "pr list") if [ -n "$FAKE_GH_PR_LIST" ]; then echo "$FAKE_GH_PR_LIST"; else echo '[{"number":9,"mergedAt":"2026-01-02T00:00:00Z","updatedAt":null,"author":{"login":"dev"},"labels":[],"headRefName":"x","headRefOid":"s1"}]'; fi ;;
+  "pr create") echo "\${FAKE_GH_PR_CREATE_URL:-https://github.com/acme/widgets/pull/42}" ;;
   "pr merge") case "$*" in *--auto*) ;; *) if [ -n "$FAKE_GH_PR_MERGE_ERR" ]; then echo "$FAKE_GH_PR_MERGE_ERR" >&2; exit 1; fi ;; esac
       echo 'Merging pull request' ;;
   "api graphql") case "$@" in
@@ -201,6 +202,36 @@ describe('githubReview', { skip: WIN32 }, () => {
     withFakeGh({ FAKE_GH_NO_CHECKS: '1' }, () => {
       assert.deepEqual(githubReview().checks(target), []);
     });
+  });
+
+  test('createPr creates once for a missing head with the connector-neutral input', () => {
+    withFakeGh({ FAKE_GH_PR_LIST: '[]' }, log => {
+      const created = githubReview().createPr?.({
+        repo: 'acme/widgets',
+        head: 'ship/bro-99-spec',
+        title: 'spec(BRO-99): x',
+        body: 'body',
+      });
+      assert.deepEqual(created, { pr: 42, url: 'https://github.com/acme/widgets/pull/42' });
+      const args = readFileSync(log, 'utf8');
+      assert.match(args, /pr create --repo acme\/widgets --head ship\/bro-99-spec/);
+    });
+  });
+
+  test('createPr finds the externally created PR by head instead of duplicating it', () => {
+    withFakeGh(
+      { FAKE_GH_PR_LIST: '[{"number":17,"url":"https://github.com/acme/widgets/pull/17"}]' },
+      log => {
+        const created = githubReview().createPr?.({
+          repo: 'acme/widgets',
+          head: 'ship/bro-99-spec',
+          title: 'spec(BRO-99): x',
+          body: 'body',
+        });
+        assert.deepEqual(created, { pr: 17, url: 'https://github.com/acme/widgets/pull/17' });
+        assert.equal(readFileSync(log, 'utf8').includes('pr create'), false);
+      }
+    );
   });
 
   test('openPrs reads the NARROW listing gh projects', () => {

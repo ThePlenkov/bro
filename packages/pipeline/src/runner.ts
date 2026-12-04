@@ -56,6 +56,17 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   accept: 'emit',
   // read-only post-merge proof — the same intent word as e2e's DoD rows
   evidence: 'verify',
+  // the DoR read asks the customer — a question round, like intake
+  interview: 'ask',
+  // writes the spec file and opens the slice-0 PR
+  'spec-author': 'draft',
+  // writes the slice beads and their edges — idempotent on content
+  incept: 'plan',
+  // probes duplicates/conflicts; writes only the answered link/close/edge
+  triage: 'triage',
+  // drives the slice child runs — each child's own stages carry the
+  // spawn intents, so the fanout itself is not spawn-like
+  fanout: 'develop',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side
@@ -124,6 +135,19 @@ export const PARK_ALERTS = {
    *  cannot settle on a PR that isn't there; the world must repair
    *  (wrong ref, recreated PR) before a wake helps */
   prUnreadable: 'pr-unreadable',
+  /** a delegated question came back — the judge answered below
+   *  `judge.confidence`, flagged low confidence, abstained, or leaned
+   *  to an option it may not sign alone; the customer decides
+   *  (specs/BRO-21-ship.spec.md R3) */
+  judgeAbstained: 'judge-abstained',
+  /** a delegated question came back — no judge is configured or the
+   *  backend is unreachable; never a silent default (R3) */
+  judgeUnavailable: 'judge-unavailable',
+  /** the latest delegation record failed shape, MAC or signer
+   *  validation — keyed, workers cannot write delegation records;
+   *  unkeyed, only the `by` label is checked (same trust rules as
+   *  accept verdicts); the customer decides */
+  delegationInvalid: 'delegation-invalid',
 } as const;
 export type ParkAlert = (typeof PARK_ALERTS)[keyof typeof PARK_ALERTS];
 
@@ -359,6 +383,10 @@ interface Run {
   maxInFlight?: number;
   customer?: string;
   ctx: PipelineContext;
+  /** creation-time seed, snapshotted for the first durable row */
+  seedCtx?: Record<string, unknown>;
+  /** true until the first row this run writes carries `seed_ctx` */
+  seedPending: boolean;
   seq: number;
 }
 
@@ -609,6 +637,12 @@ function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
   return map;
 }
 
+function seedSnapshot(ctx: PipelineContext | undefined): Record<string, unknown> | undefined {
+  return ctx !== undefined && Object.keys(ctx).length > 0
+    ? (JSON.parse(JSON.stringify(ctx)) as Record<string, unknown>)
+    : undefined;
+}
+
 function initRun(
   formula: PipelineFormula,
   item: string,
@@ -624,6 +658,9 @@ function initRun(
     );
   }
   const runId = runIdFor(opts, journal);
+  const runJournal = journalFor(opts, journal, runId);
+  const fresh = !runJournal.rows().some(r => r.run_id === runId && r.item === item);
+  const seedCtx = seedSnapshot(opts.ctx);
   return {
     formula,
     item,
@@ -634,7 +671,7 @@ function initRun(
     // injected journal's rows UNION in; they never subtract from the
     // durable plane
     occupancyDir: opts.dir,
-    journal: journalFor(opts, journal, runId),
+    journal: runJournal,
     engines: engineMapFor(opts.engines),
     admit: opts.admit,
     admitIntents: opts.admitIntents ?? [...DEFAULT_ADMIT_INTENTS],
@@ -651,6 +688,8 @@ function initRun(
     // null-prototype: engine payloads flat-merge onto ctx, and a
     // hostile `__proto__` key must land as inert data, never a setter
     ctx: Object.assign(Object.create(null), opts.ctx) as PipelineContext,
+    ...(seedCtx !== undefined ? { seedCtx } : {}),
+    seedPending: fresh && seedCtx !== undefined,
     seq: 0,
   };
 }
@@ -688,6 +727,10 @@ function rowFor(run: Run, to: NextStep, intent: string): JournalRow {
   if (to.notes !== undefined) row.notes = to.notes;
   if (run.customer !== undefined) row.customer = run.customer;
   if (run.maxInFlight !== undefined) row.max_in_flight = run.maxInFlight;
+  if (run.seedPending && run.seedCtx !== undefined) {
+    row.seed_ctx = run.seedCtx;
+    run.seedPending = false;
+  }
   return row;
 }
 
@@ -1243,10 +1286,23 @@ async function resumeStep(
 const settledRow = (r: JournalRow): boolean =>
   r.alert === undefined && r.verdict !== undefined && r.admit !== true;
 
+/** The creation seed replay — flat context entries only (it is not a
+ *  stage payload), before the row's own payload so stage output wins. */
+function absorbSeed(run: Run, seed: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(seed)) {
+    if (!Reflect.set(run.ctx, key, value)) {
+      throw new TypeError(`pipeline context is not writable (seed ${key})`);
+    }
+  }
+}
+
 /** Journaled payloads replay into the context — verdict-settled
- *  records only, in seq order (a pending intent produced nothing). */
+ *  records only, in seq order (a pending intent produced nothing). The
+ *  seed envelope on the first row replays first: it is the run's
+ *  creation input, not stage output. */
 function replayCtx(run: Run, records: JournalRow[]): void {
   for (const r of records) {
+    if (r.seed_ctx !== undefined) absorbSeed(run, r.seed_ctx);
     if (settledRow(r)) {
       absorb(run, r.stage, r.payload);
     }

@@ -31,3 +31,6 @@ drills/
 .beads/proxieddb/
 .beads/dolt-mirror*/
 *.gate.lock*
+
+# spec KEY-N reservations (allocateKey, `bro spec key`)
+.sverka-key-reservations/

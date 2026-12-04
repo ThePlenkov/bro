@@ -44155,18 +44155,23 @@ exactly like `bro agents run`: positional words, `--prompt`, or
 3. Neither and no routing → usage error (wait) / provider-optional
    spawn (detach, same as `bro agents run`).
 
-Wait additionally requires the resolved entry `type === 'acp'` — a
-pooled turn needs an ACP peer; `api`/`cli` kinds error with a clear
-message.
+Wait accepts either an `acp` entry or an `api` entry whose resolved
+model exposes the provider registry's `chat` surface (the declared
+`openai-compat` wire). A systemone-only api model and every `cli` entry
+error with a clear config message — a delegate turn never guesses a
+transport.
 
-#### `--wait` — pooled turn
+#### `--wait` — pooled or chat turn
 
-`acpOpen` a per-request peer (`delegate:<provider>`), `acpPooledTurn`
-with `by: 'delegate'`, `requestModel: --model`, deadline =
-now + `--timeout`. Wall check first: `providerWallsFor` refusing the
-resolved provider fails `cap` before opening — a delegate turn is
-automated spend, not an interactive lane. Peer closes in `finally`
-plus an `exit` hook so a killed delegate cannot leak the ACP child.
+For an `acp` provider, `acpOpen` a per-request peer
+(`delegate:<provider>`), `acpPooledTurn` with `by: 'delegate'`,
+`requestModel: --model`, deadline = now + `--timeout`. For an api chat
+provider, the registry client makes one bounded chat-completions call
+through the same timeout and model pin. Wall check first in both cases:
+`providerWallsFor` refusing the resolved provider fails `cap` before
+opening — a delegate turn is automated spend, not an interactive lane.
+The ACP peer closes in `finally` plus an `exit` hook so a killed
+delegate cannot leak the ACP child.
 
 Output: reply text on stdout; `--json` emits
 `{mode:'wait', provider, model, class?, stopReason, text, delegatedBy?}`.

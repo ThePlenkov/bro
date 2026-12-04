@@ -42,6 +42,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkPlanVersion } from '@broject/core';
 import { parse } from 'smol-toml';
+import { JUDGE_OPTION } from './questions.ts';
 
 export const PIPELINE_KIND = 'pipeline';
 
@@ -57,7 +58,13 @@ export const PIPELINE_VERSION = 1;
  *  declared AC (DoD, evidence rows); `accept` is the customer gate —
  *  only the recorded customer identity can pass it. `evidence` is the
  *  post-merge proof engine (BRO-21 §Evidence contract): required checks
- *  green on the landed commit, unknown never green. */
+ *  green on the landed commit, unknown never green. `interview` is the
+ *  ship molecule's Definition-of-Ready gate and `spec-author` drafts
+ *  the slice-0 spec (BRO-21 §Interview contract, slice S3). `incept`
+ *  slices the spec into beads (BRO-21 slice S4); `triage` checks the
+ *  slices for duplicates and conflicts before develop (slice S5);
+ *  `fanout` drives the slices as child runs of the canonical formula
+ *  in dependency order (develop, slice S6). */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -67,6 +74,11 @@ export const STAGE_ENGINES = [
   'e2e',
   'accept',
   'evidence',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+  'fanout',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 
@@ -198,7 +210,12 @@ function stageEngine(raw: unknown, at: string, c: Checks): StageEngine | undefin
   return raw as StageEngine;
 }
 
-function verdictList(raw: unknown, at: string, c: Checks): string[] | undefined {
+function verdictList(
+  raw: unknown,
+  at: string,
+  c: Checks,
+  engine: string | undefined
+): string[] | undefined {
   const bad =
     !Array.isArray(raw) ||
     raw.length === 0 ||
@@ -209,6 +226,11 @@ function verdictList(raw: unknown, at: string, c: Checks): string[] | undefined 
   if ((raw as string[]).includes(SKIP_VERDICT)) {
     return c.fail(
       `${at}.verdicts: "${SKIP_VERDICT}" is reserved — the runner synthesizes it on gate_on failure`
+    );
+  }
+  if (engine === 'accept' && (raw as string[]).includes(JUDGE_OPTION)) {
+    return c.fail(
+      `${at}.verdicts: "${JUDGE_OPTION}" is reserved on an accept stage — the core appends it as the delegation option (specs/BRO-21-ship.spec.md R2)`
     );
   }
   return raw as string[];
@@ -256,7 +278,7 @@ function parseStage(raw: unknown, i: number, c: Checks): PipelineStage | undefin
   if (name === undefined) return undefined;
   const at = `${where} ("${name}")`;
   const engine = stageEngine(raw.engine, at, c);
-  const verdicts = verdictList(raw.verdicts, at, c);
+  const verdicts = verdictList(raw.verdicts, at, c, engine);
   const mode = raw.mode;
   if (mode !== undefined && typeof mode !== 'string') {
     c.fail(`${at}.mode: must be a string`);

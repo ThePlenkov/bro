@@ -17,54 +17,72 @@ import {
   CommandError,
   EXIT,
   ensureAuth,
+  facade,
   hasHelpFlag,
+  type MaybePromise,
   type PrMeta,
   type PrTarget,
   printUsage,
   type ReviewFacade,
   reviewHost,
 } from '@broject/core';
-import {
-  type EvidenceObservation,
-  type EvidenceReport,
-  type EvidenceVerdict,
-  evaluateEvidence,
-} from '@broject/pipeline';
+import { type EvidenceReport, type EvidenceVerdict, evaluateEvidence } from '@broject/pipeline';
 import { loadBroConfig } from '../plugins.ts';
 import { gateLines } from './act-report.ts';
 import { type MergeGateSnapshot, type MergeObserver, runMergeCycle } from './merge.ts';
+import { type AbandonCliDeps, runShipAbandon } from './ship-abandon.ts';
+import { classifyTarget, intentOnlyFlag, parseShipArgv } from './ship-args.ts';
 import { type ShipConfig, shipSection } from './ship-config.ts';
+import { runShipIntent } from './ship-intent.ts';
+import { beadExists, intentDeps } from './ship-intent-deps.ts';
+import { hostAbandonPrs, observeEvidence } from './ship-observe.ts';
 import {
   claimRunDir,
   type EvidenceBundle,
   type GateSnapshot,
   listShipRuns,
   mintShipRunId,
+  type RunRead,
   readEvidenceBundle,
   readShipRun,
-  type RunRead,
   SHIP_RUN_ID_RE,
   SHIP_SCHEMA,
   SHIP_STAGES,
   type ShipRun,
   type ShipStage,
   type ShipVerdict,
-  shipRoot,
   type SliceEvidence,
+  shipRoot,
   type VerifyRow,
   writeJsonAtomic,
 } from './ship-store.ts';
 
-const USAGE = `Usage: bro ship <PR> [--dry-run] [--json]
+const USAGE = `Usage: bro ship <target> [--from <stage>] [--delegate judge[=<stage>,…]]
+                         [--customer <id>] [--interactive|--orchestrated]
+                         [--dry-run] [--max-slices N] [--json]
        bro ship status [<run>] [--json]
+       bro ship abandon <run> --reason <text> [--json]
 
+  <target>    free text or a bead id → interview; KEY-N → incept — one
+              pipeline run under formulas/ship.pipeline.toml (interview →
+              spec → incept → triage → develop → evidence → capture)
+  --from      enter the ship formula at this stage instead
+  --delegate  judge[=<stage>,…] — a customer-signed standing delegation:
+              the judge settles those stages' questions (no human)
+  --customer  the run's customer (else $BRO_CUSTOMER, else the bd actor)
+  --interactive|--orchestrated
+              default: interactive on a TTY, orchestrated otherwise
+  --max-slices bound incept's slice count
   <PR>        a PR number or link — the fast path: merge (the act-gated
               bro merge cycle) → evidence (required checks green on the
               landed commit), proof bundle at <git-common>/bro/ship/<run>/
   --dry-run   print the resolved entry stage and stage plan; write nothing
   --json      one machine-readable line on stdout
+  abandon     close the run's open ship:<run> beads and open PRs (their
+              branches kept), leave merged PRs and the spec draft, and
+              journal the run abandoned so no wake resumes it
 
-Exit: 0 proven · 1 parked, red or unverifiable · 2 usage
+Exit: 0 proven · 1 parked, red, unverifiable or abandoned · 2 usage
 Config: ship.evidence.timeoutMin (default 30) bounds the wait on pending checks.`;
 
 function usage(code: 0 | 2 = 2): never {
@@ -97,9 +115,7 @@ export interface ShipDeps {
 /** Evidence re-read cadence while required checks are pending. */
 export const EVIDENCE_POLL_MS = 30_000;
 
-const SHIP_FLAGS = new Set(['--dry-run', '--json']);
-
-interface ShipArgs {
+interface PrArgs {
   target: string;
   dryRun: boolean;
   json: boolean;
@@ -109,26 +125,25 @@ function usageError(msg: string): CommandError {
   return new CommandError(`ship: ${msg}`, { kind: 'usage', code: EXIT.usage, usage: USAGE });
 }
 
-/** Strict argv: one target, known flags only. `--admin` and any other
- *  merge override is refused — no ship path bypasses the gate (R8). */
-function parseShipArgs(argv: string[]): ShipArgs {
-  const positional = argv.filter(a => !a.startsWith('-'));
-  const unknown = argv.filter(a => a.startsWith('-') && !SHIP_FLAGS.has(a));
-  if (unknown.length > 0) {
-    throw usageError(`unknown flag ${unknown[0]} — ship lands only through the act gate`);
+const failUsage = (msg: string): never => {
+  throw usageError(msg);
+};
+
+/** The PR fast path's argv — the shared grammar, minus the flags only
+ *  the intent path reads. */
+function parseShipArgs(argv: string[]): PrArgs {
+  const args = parseShipArgv(argv, failUsage);
+  if (args.target === undefined) {
+    throw usageError('a target is required — free text, a bead id, KEY-N, or a PR number or link');
   }
-  if (positional.length !== 1) {
-    throw usageError('exactly one target — a PR number or link');
-  }
-  return {
-    target: positional[0] ?? '',
-    dryRun: argv.includes('--dry-run'),
-    json: argv.includes('--json'),
-  };
+  const intentOnly = intentOnlyFlag(args);
+  if (intentOnly !== undefined)
+    throw usageError(`${intentOnly} applies to an intent target, not a PR`);
+  return { target: args.target, dryRun: args.dryRun, json: args.json };
 }
 
-/** Target forms → entry stage. S1 knows the PR form; free text, bead
- *  ids and KEY-N arrive with the slices that own their entry stages. */
+/** The PR target form → the fast path's entry (merge); free text, bead
+ *  ids and KEY-N run the pipeline intent path (ship-intent.ts). */
 function resolveTarget(rev: ShipHost, target: string): PrTarget {
   if (/^\d+$/.test(target)) {
     const pr = Number(target);
@@ -208,25 +223,6 @@ async function mergeStage(ctx: RunCtx): Promise<StageEnd> {
   };
 }
 
-/** One evidence read — host failures are unverifiable, never green. */
-function observe(rev: ShipHost, t: PrTarget): { obs: EvidenceObservation; meta?: PrMeta } {
-  let meta: PrMeta;
-  try {
-    meta = rev.prMeta(t);
-  } catch (err) {
-    return { obs: { required: [], error: `prMeta: ${errText(err)}` } };
-  }
-  const base: EvidenceObservation = { branch: meta.baseRef, required: [] };
-  if (meta.mergeSha !== undefined) base.sha = meta.mergeSha;
-  if (rev.commitChecks === undefined || meta.mergeSha === undefined) return { obs: base, meta };
-  try {
-    const required = rev.requiredStatusChecks?.(t) ?? [];
-    return { obs: { ...base, required, checks: rev.commitChecks(t.repo, meta.mergeSha) }, meta };
-  } catch (err) {
-    return { obs: { ...base, error: errText(err) }, meta };
-  }
-}
-
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Poll until the evaluator settles or the wait budget is spent. */
@@ -244,7 +240,7 @@ async function pollEvidence(
   polls: number
 ): Promise<{ report: EvidenceReport; meta?: PrMeta; polls: number }> {
   const { deps } = ctx;
-  const { obs, meta } = observe(deps.rev, ctx.t);
+  const { obs, meta } = observeEvidence(deps.rev, ctx.t);
   const report = evaluateEvidence(obs, { final: deps.now() >= deadline });
   if (report.verdict !== 'pending') return { report, meta, polls };
   deps.log(`ship: evidence pending — ${report.reasons.join('; ')}`);
@@ -377,7 +373,7 @@ function report(ctx: RunCtx): void {
   if (record.bundle !== undefined) deps.log(`ship: proof bundle ${record.bundle}`);
 }
 
-function dryRun(deps: ShipDeps, t: PrTarget, args: ShipArgs): void {
+function dryRun(deps: ShipDeps, t: PrTarget, args: PrArgs): void {
   const plan = planFrom(ENTRY_STAGE);
   const link = deps.rev.prLink(t.repo, t.pr);
   if (args.json) {
@@ -547,21 +543,62 @@ function productionDeps(json: boolean): ShipDeps {
   };
 }
 
+/** Production abandon wiring — the tasks facade and the review host;
+ *  a PR closes without deleting its branch (`closePr` never passes
+ *  --delete-branch). A host that cannot close PRs fails loud. */
+function abandonDeps(log: (line: string) => void): AbandonCliDeps {
+  const dir = process.cwd();
+  const cfg = loadBroConfig(dir);
+  ensureAuth('reviews', { dir }, { prefer: cfg.connectors });
+  const rev = reviewHost(undefined, cfg.connectors);
+  return {
+    dir,
+    tasks: facade('tasks', { dir }, { prefer: cfg.connectors }),
+    prs: hostAbandonPrs(rev),
+    now: () => Date.now(),
+    out: stdout,
+    log,
+  };
+}
+
 export async function runShipCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) usage(0);
   const json = argv.includes('--json');
   // every status print (ship's and the composed merge cycle's) is
   // chatter — under --json only the verdict line belongs on stdout
   if (json) console.log = console.error;
-  if (argv[0] === 'status') {
-    const ok = runShipStatus(argv.slice(1), {
-      dir: process.cwd(),
-      out: stdout,
-      log: chatter(json),
-    });
-    if (!ok) process.exitCode = EXIT.error;
+  const sub = SHIP_SUBCOMMANDS.get(argv[0] ?? '');
+  if (sub !== undefined) {
+    await sub(argv.slice(1), json);
     return;
   }
-  const verdict = await runShip(argv, productionDeps(json));
+  const verdict = await shipTarget(argv, json);
   process.exitCode = verdict === 'proven' || verdict === 'dry-run' ? EXIT.ok : EXIT.error;
+}
+
+/** `ship status` / `ship abandon` — data-driven, each sets its exit. */
+const SHIP_SUBCOMMANDS = new Map<string, (rest: string[], json: boolean) => MaybePromise<void>>([
+  [
+    'status',
+    (rest, json) => {
+      const ok = runShipStatus(rest, { dir: process.cwd(), out: stdout, log: chatter(json) });
+      if (!ok) process.exitCode = EXIT.error;
+    },
+  ],
+  [
+    'abandon',
+    async (rest, json) => {
+      await runShipAbandon(rest, abandonDeps(chatter(json)));
+      process.exitCode = EXIT.error;
+    },
+  ],
+]);
+
+/** A PR target keeps the merge fast path; free text, a bead or KEY-N
+ *  mint one ship pipeline run at its entry stage. */
+async function shipTarget(argv: string[], json: boolean): Promise<string> {
+  const args = parseShipArgv(argv, failUsage);
+  const target = args.target === undefined ? undefined : classifyTarget(args.target, beadExists);
+  if (target === undefined || target.kind === 'pr') return runShip(argv, productionDeps(json));
+  return runShipIntent(args, target, intentDeps(args), failUsage);
 }

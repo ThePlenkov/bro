@@ -2,14 +2,21 @@
  *  turn on a providers.<name> acp entry, bounded by --timeout, refused
  *  by provider walls before any spend. Reply text + provenance back;
  *  no registry entry. (spec bro-z8tng) */
-import { AcpConfigError, acpOpen, acpPooledTurn, type ProviderWireOpts } from '@broject/providers';
-import { type AgentConnectorEnv } from '../agent-connectors.ts';
-import { SpawnError } from '@broject/core';
+import {
+  AcpConfigError,
+  acpOpen,
+  acpPooledTurn,
+  providerClient,
+  type ProviderWireOpts,
+} from '@broject/providers';
+import type { AgentConnectorEnv } from '../agent-connectors.ts';
+import { type ProviderEntry, SpawnError } from '@broject/core';
 import { SpawnInputError } from './agents.ts';
 import { delegatePrompt } from './delegate-prompt.ts';
 import {
   acpEntry,
   delegateWallCheck,
+  providerEntry,
   refuseWalled,
   waitProviderName,
 } from './delegate-provider.ts';
@@ -33,6 +40,47 @@ function waitDeadline(timeoutSec: number | undefined): number {
   return Date.now() + sec * 1000;
 }
 
+type ApiEntry = Extract<ProviderEntry, { type: 'api' }>;
+
+/** AcpConfigError is a providers-plane type — across the agents-plane
+ *  boundary it must arrive as a classified SpawnError('config'), or a
+ *  provider misconfiguration escapes as an unclassified 500 (bro-s2p27). */
+const asSpawnError = (err: unknown): unknown =>
+  err instanceof AcpConfigError ? new SpawnError(err.message, 'config') : err;
+
+/** One synchronous prose turn on an api provider's chat surface. The
+ *  provider registry already owns the wire; a systemone-only model has
+ *  typed judgments, not text, and refuses as config rather than falling
+ *  back to a guess. */
+interface ApiWaitInput {
+  name: string;
+  entry: ApiEntry;
+  sel: DelegateSel;
+  opts: DelegateOpts;
+  prompt: string;
+  deadline: number;
+  dir: string;
+}
+
+async function apiWait(input: ApiWaitInput): Promise<DelegateWaitResult> {
+  const { name, entry, sel, opts, prompt, deadline, dir } = input;
+  const wire = waitWire(sel, dir, opts);
+  let chat: ReturnType<typeof providerClient>['chat'];
+  try {
+    chat = providerClient(name, entry, { ...wire, fetch: opts.fetch }).chat;
+  } catch (err) {
+    throw new SpawnError(err instanceof Error ? err.message : String(err), 'config');
+  }
+  if (chat === undefined) {
+    throw new SpawnError(
+      `providers.${name} (type 'api') cannot serve a delegate turn — the resolved model has no chat surface`,
+      'config'
+    );
+  }
+  const r = await chat(prompt, deadline);
+  return waitResult(name, sel, { model: r.model, stopReason: 'complete', text: r.content });
+}
+
 /** --wait — one pooled ACP turn. Provider walls refuse first: a
  *  delegate turn is automated spend, not the interactive lane. The
  *  early gate saves the spawn cost; the SAME verdict rides into the
@@ -48,19 +96,18 @@ export async function delegateWait(
   opts: DelegateOpts
 ): Promise<DelegateWaitResult> {
   const name = waitProviderName(sel.req, sel.routed);
-  const entry = acpEntry(env, name, sel.req.provider !== undefined);
+  const configured = providerEntry(env, name, sel.req.provider !== undefined);
   refuseWalled(dir, name);
   // resolve the prompt before the peer exists — a bad request must not
   // spawn (and then tear down) a provider process, nor burn the
   // shared deadline on acpOpen for an ask that can never run
   const prompt = delegatePrompt(sel.req);
   const deadline = waitDeadline(sel.req.timeoutSec);
+  if (configured.type === 'api') {
+    return apiWait({ name, entry: configured, sel, opts, prompt, deadline, dir });
+  }
+  const entry = acpEntry(env, name, sel.req.provider !== undefined);
   const wire = waitWire(sel, dir, opts);
-  // AcpConfigError is a providers-plane type — across the agents-plane
-  // boundary it must arrive as a classified SpawnError('config'), or a
-  // provider misconfiguration escapes as an unclassified 500 (bro-s2p27)
-  const asSpawnError = (err: unknown): unknown =>
-    err instanceof AcpConfigError ? new SpawnError(err.message, 'config') : err;
   let peer: Awaited<ReturnType<typeof acpOpen>>;
   try {
     peer = await acpOpen(`delegate:${name}`, entry, wire, deadline);
