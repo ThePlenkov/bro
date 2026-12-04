@@ -10,13 +10,13 @@ on:
       specifier:
         description: Semver bump — auto derives from conventional commits
         type: choice
-        options: [ auto, patch, minor, major, prerelease ]
+        options: [auto, patch, minor, major, prerelease]
         default: auto
         required: true
       preid:
         description: Set to force a prerelease (e.g. beta → vX.Y.Z-beta.N)
         required: false
-        default: ""
+        default: ''
       dryRun:
         description: Print the plan, change nothing
         type: boolean

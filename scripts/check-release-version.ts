@@ -56,7 +56,7 @@ function main(): void {
     npmVersions: npmPublishedVersions(packageName),
     allowEqualExternal: mode === '--allow-equal-external',
   });
-  console.log(`release version v${candidate} is greater than disk, git tags, and npm versions`);
+  console.log(`release version v${candidate} passed the monotonicity guard`);
 }
 
 const invokedAs = process.argv.at(1);
