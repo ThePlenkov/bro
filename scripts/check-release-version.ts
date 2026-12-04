@@ -22,29 +22,34 @@ export function compareSemverVersions(left: string, right: string): number {
 }
 
 function versionsFromGitTags(tags: readonly string[]): string[] {
-  return tags.flatMap(tag => {
-    const version = tag.startsWith('v') ? tag.slice(1) : tag;
-    return validSemver(version) ? [version] : [];
-  });
+  return tags.map(tag => (tag.startsWith('v') ? tag.slice(1) : tag)).filter(validSemver);
+}
+
+function highestVersion(versions: readonly string[]): string | null {
+  return versions.filter(validSemver).toSorted(semver.rcompare).at(0) ?? null;
+}
+
+interface VersionSource {
+  source: string;
+  versions: readonly string[];
+}
+
+function sourceViolation(candidate: string, { source, versions }: VersionSource): string[] {
+  const highest = highestVersion(versions);
+  if (!highest || compareSemverVersions(candidate, highest) > 0) return [];
+  return [`candidate v${candidate} is not greater than ${source} v${highest}`];
 }
 
 export function releaseVersionViolations(facts: ReleaseVersionFacts): string[] {
   if (!validSemver(facts.candidate))
     return [`candidate version ${facts.candidate} is not valid semver`];
   if (!validSemver(facts.disk)) return [`working-tree version ${facts.disk} is not valid semver`];
-  const existing = [
+  const sources = [
     { source: 'working-tree packages/cli/package.json', versions: [facts.disk] },
     { source: 'existing git tags', versions: versionsFromGitTags(facts.gitTags) },
-    { source: 'published npm versions', versions: [...facts.npmVersions] },
+    { source: 'published npm versions', versions: facts.npmVersions },
   ];
-  return existing.flatMap(({ source, versions }) =>
-    versions.flatMap(version => {
-      if (!validSemver(version)) return [];
-      return compareSemverVersions(facts.candidate, version) <= 0
-        ? [`candidate v${facts.candidate} is not greater than ${source} v${version}`]
-        : [];
-    })
-  );
+  return sources.flatMap(source => sourceViolation(facts.candidate, source));
 }
 
 function runCapture(command: string, args: readonly string[]) {
