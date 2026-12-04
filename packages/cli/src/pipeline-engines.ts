@@ -91,9 +91,8 @@ import {
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
 import { delegate } from './commands/delegate.ts';
-import { shipConfigOf } from './develop-workspace.ts';
+import { developWorkspace, shipConfigOf } from './develop-workspace.ts';
 import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
-import { developWorkspace } from './develop-workspace.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
 import { childDriver, worktreePush } from './ship-drive.ts';
 import { lazyHost, shipEngines, type TextTurn } from './ship-engines.ts';

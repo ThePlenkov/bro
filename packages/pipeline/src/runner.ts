@@ -638,9 +638,7 @@ function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
 }
 
 function seedSnapshot(ctx: PipelineContext | undefined): Record<string, unknown> | undefined {
-  return ctx !== undefined && Object.keys(ctx).length > 0
-    ? (JSON.parse(JSON.stringify(ctx)) as Record<string, unknown>)
-    : undefined;
+  return ctx !== undefined && Object.keys(ctx).length > 0 ? structuredClone(ctx) : undefined;
 }
 
 function initRun(
