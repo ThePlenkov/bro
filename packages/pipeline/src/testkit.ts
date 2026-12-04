@@ -29,8 +29,8 @@ import type { ClassifyBacklog } from './stages/classify.ts';
 
 /** The engine-alert shape — `{alert, …}` vs EngineResult's
  *  `{verdict, …}`: disjoint on the `alert` key. */
-const isAlertOutcome = (r: EngineOutcome): r is EngineAlert =>
-  typeof r === 'object' && 'alert' in r;
+const isAlertOutcome = (r: unknown): r is EngineAlert =>
+  typeof r === 'object' && r !== null && 'alert' in r;
 
 /** Narrow an engine outcome to a settling result — the stages these
  *  suites drive (judge/learn engines) never suspend or alert, so a

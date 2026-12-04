@@ -906,6 +906,27 @@ describe('wakePipeline — pass robustness', () => {
     assert.equal(r1.scanned, 1);
   });
 
+  test('the dedup mark survives the valid item name __proto__', async () => {
+    const { dir, d } = repo();
+    // verify settled toward review and the spy changes nothing — the
+    // same crash-mid-drive anchor must wake once, then hit the sig gate.
+    writeRun(d, 'R1', '__proto__', [{ stage: 'verify', intent: 'verify', verdict: 'verified' }]);
+    let calls = 0;
+    const deps: WakeDeps = {
+      dir,
+      resolve: resolver(dir, tailEngines()),
+      resume: async () => {
+        calls += 1;
+        return { item: '__proto__', outcome: 'park', stage: 'review', ctx: {} } as RunResult;
+      },
+    };
+    const first = await wakePipeline(deps);
+    const second = await wakePipeline(deps);
+    assert.equal(first.runs[0]?.action, 'woken');
+    assert.equal(second.runs[0]?.action, 'waiting');
+    assert.equal(calls, 1);
+  });
+
   test('a static pending tail re-asks once per reemitMs, never per tick', async () => {
     const { dir, d } = repo();
     // crash-mid-invoke residue on a synchronous engine — the fallthrough

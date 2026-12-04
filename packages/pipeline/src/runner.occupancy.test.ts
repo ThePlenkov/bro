@@ -21,7 +21,7 @@ import {
 } from './journal.ts';
 import { type RunOptions, resumePipeline, runPipeline, SATURATION_ALERT } from './runner.ts';
 import { SPEC_FORMULA } from './spec-formula.fixture.ts';
-import { engineSpy as spy, type EngineSpy as Spy } from './testkit.ts';
+import { type EngineSpy as Spy, engineSpy as spy } from './testkit.ts';
 
 const SHA = 'deadbeef';
 
@@ -500,6 +500,20 @@ describe('declared concurrency — the journaled occupancy semaphore', () => {
     // in every formula's semaphore rather than admitting past cap
     // invisibly.
     j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', sha: '' }));
+    const judge = spy([]); // B must never reach an engine
+    await assertEntryRefused(judge, j);
+  });
+
+  test('an observe row never moves a live run into another formula semaphore', async () => {
+    const j = memoryJournal();
+    // A is live under THIS formula. The later diagnostic row copies no
+    // lifecycle state — journalRecords excludes it — so its foreign
+    // stamp must not change which semaphore A occupies.
+    j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', seq: 1 }));
+    j.append({
+      ...seat({ runId: 'A', stage: 'a', intent: 'judge', seq: 2, sha: 'other-sha' }),
+      observe: 'diagnostic',
+    });
     const judge = spy([]); // B must never reach an engine
     await assertEntryRefused(judge, j);
   });
