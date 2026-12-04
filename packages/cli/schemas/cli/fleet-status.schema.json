@@ -154,6 +154,7 @@
         "priority": { "type": "number" },
         "issue_type": { "type": "string" },
         "assignee": { "type": "string" },
+        "created_at": { "type": "string", "description": "ISO-8601 creation timestamp emitted by backends that track it." },
         "link": { "type": "string", "description": "Clickable PR/issue reference when the bead is linked to one." }
       }
     },

@@ -3343,32 +3343,41 @@ function storeSizeBytes(storeDir) {
 	storeDir = resolve(storeDir);
 	const hit = storeSizeCache.get(storeDir);
 	if (hit !== void 0 && Date.now() - hit.at < STORE_SIZE_TTL_MS) return hit.bytes;
-	let bytes = 0;
-	let clean = true;
 	const walk = (dir) => {
 		let entries;
 		try {
 			entries = readdirSync(dir, { withFileTypes: true });
 		} catch {
-			clean = false;
-			return;
+			return {
+				bytes: 0,
+				clean: false
+			};
 		}
+		let bytes = 0;
+		let clean = true;
 		for (const e of entries) {
 			const p = join(dir, e.name);
 			try {
-				if (e.isDirectory()) walk(p);
-				else if (e.isFile()) bytes += statSync(p).size;
+				if (e.isDirectory()) {
+					const child = walk(p);
+					bytes += child.bytes;
+					clean = clean && child.clean;
+				} else if (e.isFile()) bytes += statSync(p).size;
 			} catch {
 				clean = false;
 			}
 		}
+		return {
+			bytes,
+			clean
+		};
 	};
-	walk(storeDir);
-	if (clean) storeSizeCache.set(storeDir, {
-		bytes,
+	const result = walk(storeDir);
+	if (result.clean) storeSizeCache.set(storeDir, {
+		bytes: result.bytes,
 		at: Date.now()
 	});
-	return bytes;
+	return result.bytes;
 }
 /** Resolved probe results per dir — hook surfaces ask for the actor
 *  several times per event in one process, and each probe is a sync
@@ -3454,32 +3463,32 @@ async function bdActorAsync(dir) {
 /** generic rel → backend-native name. Native names pass through on
 *  input — mid-flight callers don't break — but nothing new should
 *  emit them. 'blocked-by' is a same-meaning alias some callers use. */
-const REL_TO_NATIVE = {
+const REL_TO_NATIVE = new Map(Object.entries({
 	parent: "parent-child",
 	blocked: "blocks",
 	"blocked-by": "blocks",
 	related: "related",
 	discovered: "discovered-from",
 	tracks: "tracks"
-};
-const REL_FROM_NATIVE = {
+}));
+const REL_FROM_NATIVE = new Map(Object.entries({
 	"parent-child": "parent",
 	blocks: "blocked",
 	"blocked-by": "blocked",
 	related: "related",
 	"discovered-from": "discovered",
 	tracks: "tracks"
-};
+}));
 /** The backend-native dep-type name for a generic rel — beads and the
 *  remote connectors share this table; unknown names pass through. */
 function nativeTaskRel(rel) {
-	return REL_TO_NATIVE[rel] ?? rel;
+	return REL_TO_NATIVE.get(rel) ?? rel;
 }
 /** The generic rel for a backend-native dep type — emitted edges and
 *  filter values normalize through it, so a caller never sees
 *  'parent-child'. Unknown names pass through. */
 function canonicalTaskRel(type) {
-	return REL_FROM_NATIVE[type] ?? type;
+	return REL_FROM_NATIVE.get(type) ?? type;
 }
 /** A parsed `--json` payload must be the shape the contract declares —
 *  valid JSON in a drifted shape (object envelope, bare strings) is a
@@ -3522,25 +3531,32 @@ function foldDepRows(v, ids, opts) {
 	}
 	return edges;
 }
-function depRowToEdge(r, ids, opts) {
-	if (typeof r !== "object" || r === null) return;
-	const e = r;
-	if (typeof e.issue_id === "string" && typeof e.depends_on_id === "string") return {
+function directDepEdge(e) {
+	if (typeof e.issue_id !== "string" || typeof e.depends_on_id !== "string") return void 0;
+	return {
 		issue_id: e.issue_id,
 		depends_on_id: e.depends_on_id,
 		type: canonicalTaskRel(typeof e.type === "string" ? e.type : "")
 	};
-	if (ids.length !== 1 || typeof e.id !== "string") return;
+}
+function neighborDepEdge(e, ids, opts) {
+	const id = ids.length === 1 ? ids.at(0) : void 0;
+	if (id === void 0 || typeof e.id !== "string") return void 0;
 	const rel = typeof e.dependency_type === "string" ? canonicalTaskRel(e.dependency_type) : "";
 	return opts.direction === "up" ? {
 		issue_id: e.id,
-		depends_on_id: ids[0],
+		depends_on_id: id,
 		type: rel
 	} : {
-		issue_id: ids[0],
+		issue_id: id,
 		depends_on_id: e.id,
 		type: rel
 	};
+}
+function depRowToEdge(r, ids, opts) {
+	if (typeof r !== "object" || r === null) return void 0;
+	const e = r;
+	return directDepEdge(e) ?? neighborDepEdge(e, ids, opts);
 }
 /** `bd dep list <id>` rows are hydrated neighbors — `dependency_type`
 *  names the edge. Normalized in place so callers read generic rels. */
@@ -3617,6 +3633,13 @@ function parseSlotCheck(out) {
 /** `defer_until` rows whose snooze already ended — `bd list --deferred`
 *  output parsed down to due ids. Malformed/missing fields just don't
 *  wake; a non-array payload answers none. */
+function dueSnoozeId(row, now) {
+	if (typeof row !== "object" || row === null) return void 0;
+	const r = row;
+	if (typeof r.id !== "string") return void 0;
+	const t = typeof r.defer_until === "string" ? Date.parse(r.defer_until) : NaN;
+	return Number.isFinite(t) && t <= now ? r.id : void 0;
+}
 function dueSnoozes(out) {
 	let rows;
 	try {
@@ -3626,13 +3649,10 @@ function dueSnoozes(out) {
 	}
 	if (!Array.isArray(rows)) return [];
 	const now = Date.now();
-	const due = [];
-	for (const r of rows) {
-		if (typeof r?.id !== "string") continue;
-		const t = typeof r.defer_until === "string" ? Date.parse(r.defer_until) : NaN;
-		if (Number.isFinite(t) && t <= now) due.push(r.id);
-	}
-	return due;
+	return rows.flatMap((row) => {
+		const id = dueSnoozeId(row, now);
+		return id === void 0 ? [] : [id];
+	});
 }
 /** The snooze's wake half. bd documents defer-with-date as "once
 *  --until passes, the next ready-front read returns the issue to open

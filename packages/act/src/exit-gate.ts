@@ -23,7 +23,8 @@ function threadsBlocker(state: PrActState): string {
 /** The reopened threads on a state — tolerant of a record written
  *  by an older bro, which has no such field. */
 function reopenedThreadsOf(state: PrActState): ReopenedThread[] {
-  return state.reopenedThreads ?? [];
+  const threads: unknown = state.reopenedThreads;
+  return Array.isArray(threads) ? threads : [];
 }
 
 /** The reopened-thread cycle-guard report lines — extracted so the

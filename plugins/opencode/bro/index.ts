@@ -492,7 +492,9 @@ const bead = {
 	properties: {
 		id: { type: "string" },
 		title: { type: "string" },
-		assignee: { type: "string" }
+		assignee: { type: "string" },
+		priority: { type: "integer" },
+		createdAt: { type: "integer" }
 	},
 	required: ["id", "title"],
 	additionalProperties: false
@@ -713,6 +715,53 @@ const asInt = (value) => typeof value === "number" && Number.isInteger(value) ? 
 /** JSON array elements may be null or primitives — read fields only off
 *  real objects or the cast crashes the whole board parse. */
 const asObj = (value) => typeof value === "object" && value !== null ? value : null;
+const ISO_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/;
+const ISO_ZONE_RE = /^(Z|[+-]\d{2}:?\d{2})$/;
+const DIGIT_RE = /^\d$/;
+const digitAt = (value, index) => DIGIT_RE.test(value.charAt(index));
+function isoTimestampParts(value) {
+	const match = ISO_CLOCK_RE.exec(value);
+	if (match === null) return void 0;
+	let index = 19;
+	if (value.charAt(index) === ".") {
+		index += 1;
+		const fractionStart = index;
+		while (digitAt(value, index)) index += 1;
+		if (index === fractionStart) return void 0;
+	}
+	const zone = value.slice(index);
+	if (!ISO_ZONE_RE.test(zone)) return void 0;
+	return {
+		clock: value.slice(0, 19),
+		year: Number(match[1]),
+		month: Number(match[2]),
+		day: Number(match[3]),
+		hour: Number(match[4]),
+		minute: Number(match[5]),
+		second: Number(match[6]),
+		zone
+	};
+}
+function validIsoZone(zone) {
+	if (zone === "Z") return true;
+	if (Number(zone.slice(1, 3)) > 23) return false;
+	return Number(zone.slice(-2)) <= 59;
+}
+function exactCalendarClock(parts) {
+	const probe = /* @__PURE__ */ new Date(0);
+	probe.setUTCFullYear(parts.year, parts.month - 1, parts.day);
+	probe.setUTCHours(parts.hour, parts.minute, parts.second, 0);
+	return probe.toISOString().slice(0, 19) === parts.clock;
+}
+function parseCreatedAt(value) {
+	if (typeof value !== "string") return void 0;
+	const parts = isoTimestampParts(value);
+	if (parts === void 0) return void 0;
+	if (!validIsoZone(parts.zone)) return void 0;
+	if (!exactCalendarClock(parts)) return void 0;
+	const parsed = Date.parse(value);
+	return Number.isInteger(parsed) ? parsed : void 0;
+}
 function parseBeads(value) {
 	if (!Array.isArray(value)) return [];
 	return value.flatMap((row) => {
@@ -724,6 +773,10 @@ function parseBeads(value) {
 			title: o.title
 		};
 		if (typeof o.assignee === "string") bead$1.assignee = o.assignee;
+		const priority = asInt(o.priority);
+		if (priority !== void 0) bead$1.priority = priority;
+		const createdAt = parseCreatedAt(o.created_at);
+		if (createdAt !== void 0) bead$1.createdAt = createdAt;
 		return [bead$1];
 	});
 }
