@@ -25,6 +25,8 @@ owns:
   - packages/pipeline/src/stages/incept.test.ts
   - packages/pipeline/src/stages/spec-slices.ts
   - packages/pipeline/src/stages/spec-slices.test.ts
+  - packages/pipeline/src/stages/triage.ts
+  - packages/pipeline/src/stages/triage.test.ts
   - packages/cli/src/spec-engines.ts
   - packages/cli/src/spec-engines.test.ts
   - packages/cli/src/incept-workspace.ts
@@ -343,3 +345,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-03 — S2 landed: the question schema with the core-appended `judge` option, confidence-gated `decide()` delegation, customer-signed delegation records (`bro pipeline delegate`), and delegated accept journaling `decided_by`.
 - 2026-12-03 — S3 landed: the `interview` DoR engine (outcome/acceptance/scope; asks only what neither the intent nor the repo supplies — R4), `bro spec key` (CLI KEY-N allocation over `allocateKey`), and the `spec-author` stage that drafts `brotocol/spec@2`, gates it on `bro spec lint` and opens the spec PR as slice 0.
 - 2026-12-03 — S4 landed: the `incept` engine slices the spec (its ordered `Slices` list, else one slice per requirement) into `task` beads through the `TaskStore` facade — each carries `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges in slice order, is idempotent on the hashed `(spec sha, slice key)` content label, and asks the `ship.maxSlices` budget question when the plan exceeds it.
+- 2026-12-03 — S5 landed: the `triage` engine checks each incepted slice before develop (R6) — duplicates against the open backlog through classify's dedup (`judgeDuplicate` over `backlogPeers`, the run's own beads excluded) park with link-and-close / proceed / judge, and a static conflict probe (slice paths ∩ open PRs' files ∩ live claims) proposes a `blocks` edge to serialize behind the holder's bead, or asks recheck / proceed when the holder names no bead; only answered decisions write.

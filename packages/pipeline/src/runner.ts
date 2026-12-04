@@ -62,6 +62,8 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   'spec-author': 'draft',
   // writes the slice beads and their edges — idempotent on content
   incept: 'plan',
+  // probes duplicates/conflicts; writes only the answered link/close/edge
+  triage: 'triage',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side
