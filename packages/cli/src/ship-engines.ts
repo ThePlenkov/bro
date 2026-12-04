@@ -33,8 +33,12 @@ import {
   type InterviewInput,
   inceptStage,
   interviewStage,
+  JUDGE_OPTION,
   judgeDuplicate,
   type LiveClaim,
+  OPEN_POINT_DISPOSITIONS,
+  type OpenPoint,
+  type OpenPointDisposition,
   type OpenPr,
   type PipelineFormula,
   type QuestionDelegate,
@@ -199,7 +203,10 @@ export function draftPrompt(input: SpecDraftInput): string {
   return [
     `Draft BRO spec ${input.key} for this intent. Reply with ONE JSON object and nothing else:`,
     '{"title":string,"area":string,"owns":string[],"problem":string,"design":string,',
-    ' "requirements":string[],"verify":string,"openPoints":string[]}',
+    ' "requirements":string[],"verify":string,',
+    ' "openPoints":[{"id":string,"point":string,"disposition":"spike|implementer|customer"}]}',
+    'verify is ONE string of prose (never a list); every open point is an object',
+    'with its own id, point and disposition (never a bare string).',
     `Intent: ${input.intent}`,
     `Definition of ready: ${JSON.stringify(input.dor)}`,
     `Answers: ${JSON.stringify(input.answers)}`,
@@ -225,16 +232,129 @@ function replyObject(text: string): object {
   return raw;
 }
 
-/** The agent's reply → a {@link SpecDraft}; a malformed reply throws. */
+const nonEmptyText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+/** `verify` — the model writes one prose string or a list of steps; both
+ *  are the same content, so the list joins into one text (bro-l42lx.6:
+ *  the natural shape must not kill the run). Anything else is no verify
+ *  text at all. */
+function normalizeVerify(v: unknown): string | undefined {
+  const text = typeof v === 'string' ? v : strings(v) ? v.join('\n') : undefined;
+  return text !== undefined && text.trim() !== '' ? text : undefined;
+}
+
+const DISPOSITION_SET: ReadonlySet<string> = new Set(OPEN_POINT_DISPOSITIONS);
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The point's disposition — absent defaults to the implementer (a point
+ *  the draft can resolve itself); an unknown name is no disposition. */
+function dispositionOf(raw: unknown): OpenPointDisposition | undefined {
+  const d = raw ?? 'implementer';
+  if (typeof d !== 'string' || !DISPOSITION_SET.has(d)) return undefined;
+  return d as OpenPointDisposition;
+}
+
+/** One question option the customer picks between — the shape
+ *  `askQuestion` requires of every entry downstream. */
+const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[number] => {
+  if (!isRecord(v)) return false;
+  return (
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'id')?.value) &&
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'label')?.value) &&
+    nonEmptyText(Object.getOwnPropertyDescriptor(v, 'consequence')?.value)
+  );
+};
+
+/** A customer point's options must survive the stage's own contract:
+ *  `checkDraft` requires the array, `askQuestion` requires every entry
+ *  well-formed, at least two of them, unique ids, none the reserved
+ *  judge id. Anything less is a draft that parses here and dies in the
+ *  stage — so the seam rejects it instead (bro kody finding). */
+const isCustomerOptions = (v: unknown): v is NonNullable<OpenPoint['options']> => {
+  if (!Array.isArray(v)) return false;
+  if (v.length < 2) return false;
+  if (!v.every(isQuestionOption)) return false;
+  const ids = v.map(o => o.id);
+  if (ids.includes(JUDGE_OPTION)) return false;
+  return new Set(ids).size === ids.length;
+};
+
+/** An object-shaped open point: id/point/disposition, with optional
+ *  options/default carried through. Missing id/disposition are
+ *  manufactured; a missing point text or unknown disposition is
+ *  genuinely malformed — `undefined`. A customer point without valid
+ *  options is malformed too: the stage's question contract cannot
+ *  complete it, so passing it through would only move the failure
+ *  past the retry. Implementer/spike points stay lenient — nothing
+ *  downstream reads their options. */
+function objectOpenPoint(p: Record<string, unknown>, fallbackId: string): OpenPoint | undefined {
+  const o = new Map(Object.entries(p));
+  const text = o.get('point');
+  const disposition = dispositionOf(o.get('disposition'));
+  if (!nonEmptyText(text) || disposition === undefined) return undefined;
+  const id = o.get('id');
+  const point: OpenPoint = { id: nonEmptyText(id) ? id : fallbackId, point: text, disposition };
+  const options = o.get('options');
+  if (disposition === 'customer') {
+    if (!isCustomerOptions(options)) return undefined;
+    point.options = options;
+  } else if (Array.isArray(options)) {
+    point.options = options as OpenPoint['options'];
+  }
+  const fallback = o.get('default');
+  if (nonEmptyText(fallback)) point.default = fallback;
+  return point;
+}
+
+/** One open point — a bare string is a point the implementer resolves
+ *  (the model's natural shape); an object normalizes field by field. */
+function normalizeOpenPoint(p: unknown, index: number): OpenPoint | undefined {
+  const fallbackId = `op-${index + 1}`;
+  if (nonEmptyText(p)) return { id: fallbackId, point: p, disposition: 'implementer' };
+  return isRecord(p) ? objectOpenPoint(p, fallbackId) : undefined;
+}
+
+/** `openPoints` — absent means the draft raises no open points; a list
+ *  normalizes entry by entry. One malformed entry malformed the field. */
+function normalizeOpenPoints(v: unknown): OpenPoint[] | undefined {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) return undefined;
+  const points = v.map((p, i) => normalizeOpenPoint(p, i));
+  return points.every((p): p is OpenPoint => p !== undefined) ? points : undefined;
+}
+
+/** The agent's reply → a {@link SpecDraft}. The LLM cannot be trusted
+ *  with exact schema shapes, so the seam normalizes the model-natural
+ *  variants (verify-as-list, openPoints-as-strings) into the canonical
+ *  contract; a reply with no well-intentioned reading still throws. */
 export function parseDraft(text: string): SpecDraft {
   const raw = replyObject(text);
   const o = new Map(Object.entries(raw));
-  const bad = [
-    ...DRAFT_KEYS.filter(k => typeof o.get(k) !== 'string'),
-    ...(['owns', 'requirements', 'openPoints'] as const).filter(k => !strings(o.get(k))),
-  ];
+  const verify = normalizeVerify(o.get('verify'));
+  const openPoints = normalizeOpenPoints(o.get('openPoints'));
+  const bad = draftIssues(o, verify, openPoints);
   if (bad.length > 0) throw new ShipSeamError(`spec draft: malformed field(s) ${bad.join(', ')}`);
-  return raw as SpecDraft;
+  return { ...(raw as object), verify, openPoints } as SpecDraft;
+}
+
+const isString = (v: unknown): v is string => typeof v === 'string';
+
+/** The malformed draft fields — a data-driven check per field, never a
+ *  hand-rolled conditional chain. */
+function draftIssues(
+  o: Map<string, unknown>,
+  verify: string | undefined,
+  openPoints: OpenPoint[] | undefined
+): string[] {
+  const checks: readonly (readonly [string, boolean])[] = [
+    ...DRAFT_KEYS.filter(k => k !== 'verify').map(k => [k, isString(o.get(k))] as const),
+    ...(['owns', 'requirements'] as const).map(k => [k, strings(o.get(k))] as const),
+    ['verify', verify !== undefined],
+    ['openPoints', openPoints !== undefined],
+  ];
+  return checks.filter(([, ok]) => !ok).map(([k]) => k);
 }
 
 // --- triage: paths from the spec's owns, open PRs, live claims -------------
