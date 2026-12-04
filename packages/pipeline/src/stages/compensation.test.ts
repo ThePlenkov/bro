@@ -153,6 +153,37 @@ describe('abandonShipRun (BRO-21 S7, R10)', () => {
     assert.equal(tasks.rows.find(x => x.id === 'bro-2')?.status, 'closed');
   });
 
+  test('a store without dependency reads still closes the run in input order', async () => {
+    const base = memoryTasks(seed());
+    const tasks = {
+      ...base,
+      deps: <T = TaskDepEdge>(): T[] => {
+        throw new Error('gitlab tasks: deps not supported');
+      },
+    };
+    const r = await abandonShipRun(
+      { run: RUN, reason: 'stop', prs: [] },
+      { tasks, prs: memoryPrs({}) }
+    );
+    assert.deepEqual(r.closed, ['bro-1', 'bro-2']);
+    assert.deepEqual(base.writes, ['close bro-1', 'close bro-2']);
+  });
+
+  test('a dependency read failure other than capability absence still fails loud', async () => {
+    const base = memoryTasks(seed());
+    const tasks = {
+      ...base,
+      deps: <T = TaskDepEdge>(): T[] => {
+        throw new Error('database unavailable');
+      },
+    };
+    await assert.rejects(
+      abandonShipRun({ run: RUN, reason: 'stop', prs: [] }, { tasks, prs: memoryPrs({}) }),
+      /database unavailable/
+    );
+    assert.deepEqual(base.writes, []);
+  });
+
   test('open PRs close (branch kept); merged PRs stay merged and are reported', async () => {
     const prs = memoryPrs({ '11': 'OPEN', '12': 'MERGED', '13': 'CLOSED' });
     const r = await abandonShipRun(

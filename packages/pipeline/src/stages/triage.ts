@@ -27,7 +27,7 @@
  * written, so a re-fire after a crash writes nothing twice.
  */
 import type { JudgeFacade, MaybePromise, TaskRow, TaskStore } from '@broject/core';
-import { RUN_ID_RE } from '../journal.ts';
+import { type JournalRow, RUN_ID_RE } from '../journal.ts';
 import { askQuestion, type Question } from '../questions.ts';
 import type { EngineAlert, EngineHandler, EngineOutcome, StageCall } from '../runner.ts';
 import {
@@ -264,7 +264,7 @@ interface Cx {
 const idChar = (c: string | undefined): boolean =>
   c !== undefined && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'));
 
-const suffixChar = (c: string | undefined): boolean => idChar(c) || c === '.';
+const suffixChar = (c: string | undefined): boolean => idChar(c) || c === '.' || c === '-';
 
 /** The id namespace `item` belongs to — `bro-3lzqz` scans `bro-…`
  *  references. Without a hyphen there is no namespace to scan. */
@@ -279,10 +279,11 @@ interface BeadReference {
 }
 
 function scanReferenceEnd(intent: string, start: number, prefix: string): number {
-  let end = start + prefix.length;
-  while (suffixChar(intent.charAt(end))) end += 1;
-  while (end > start + prefix.length && intent.charAt(end - 1) === '.') end -= 1;
-  return end;
+  const tail = [...intent.slice(start + prefix.length)];
+  const stop = tail.findIndex(c => !suffixChar(c));
+  const chars = tail.slice(0, stop === -1 ? tail.length : stop);
+  const trailingDots = chars.reduce((n, c) => (c === '.' ? n + 1 : 0), 0);
+  return start + prefix.length + chars.length - trailingDots;
 }
 
 /** One prefix hit scanned into a candidate id — trailing sentence
@@ -295,22 +296,34 @@ function referenceAt(intent: string, start: number, prefix: string): BeadReferen
   return { end, ...(id === undefined ? {} : { id }) };
 }
 
+/** Every prefix occurrence's start, without regex — `split` supplies
+ *  the driving table and the reduce carries the original-string cursor. */
+function referenceStarts(intent: string, prefix: string): number[] {
+  return intent
+    .split(prefix)
+    .slice(0, -1)
+    .reduce<{ cursor: number; starts: number[] }>(
+      (acc, segment) => {
+        const start = acc.cursor + segment.length;
+        acc.starts.push(start);
+        acc.cursor = start + prefix.length;
+        return acc;
+      },
+      { cursor: 0, starts: [] }
+    ).starts;
+}
+
 /** Bead ids explicitly named in the intent. A named bead is input to
  *  the work (typically the very bead being shipped), never duplicate
  *  backlog it should be triaged against. Scanner is linear and manual:
  *  the prefix comes from the run item, so no dynamic regex is needed. */
 function referencedBeads(intent: string, prefix: string): string[] {
   if (prefix === '') return [];
-  const found = new Set<string>();
-  let at = 0;
-  while (at < intent.length) {
-    const start = intent.indexOf(prefix, at);
-    if (start < 0) break;
+  const ids = referenceStarts(intent, prefix).flatMap(start => {
     const hit = referenceAt(intent, start, prefix);
-    if (hit.id !== undefined) found.add(hit.id);
-    at = Math.max(hit.end, start + prefix.length);
-  }
-  return [...found];
+    return hit.id === undefined ? [] : [hit.id];
+  });
+  return [...new Set(ids)];
 }
 
 function ownBeads(call: StageCall, slices: readonly InceptSlice[]): Set<string> {
@@ -363,10 +376,11 @@ function maxPeersOf(deps: TriageDeps): number {
 /** The open backlog a slice bead is compared against — classify's
  *  peer read, minus every bead this run planned. */
 function peersOf(cx: Cx, item: TaskRow): TaskRow[] {
-  const limit = DEFAULT_PEER_LIMIT + cx.own.size;
-  return backlogPeers(cx.store, item, limit)
+  const max = maxPeersOf(cx.deps);
+  const limit = Math.max(DEFAULT_PEER_LIMIT, max) + cx.own.size;
+  return backlogPeers(cx.store, item, limit, { excludeLabels: [cx.runLabel] })
     .filter(p => !cx.own.has(p.id) && !(p.labels ?? []).includes(cx.runLabel))
-    .slice(0, maxPeersOf(cx.deps));
+    .slice(0, max);
 }
 
 async function duplicateFor(cx: Cx, s: InceptSlice): Promise<TriageDuplicate | undefined> {
@@ -560,6 +574,44 @@ function journaled<T>(raw: unknown, guard: (v: unknown) => v is T, what: string)
   return raw;
 }
 
+/** Observation marker for one consumed decision. Observation rows
+ *  never become lifecycle state; triage reads its own marker stream
+ *  explicitly, so a settle-write failure resumes the consumed decisions
+ *  instead of asking the customer to answer them again. */
+const TRIAGE_DECISION_OBSERVE = 'triage-decision';
+
+const isAskedAnswer = (v: unknown): v is AskedAnswer =>
+  isRecord(v) &&
+  nonEmpty(v.question) &&
+  nonEmpty(v.option) &&
+  nonEmpty(v.label) &&
+  (v.decided_by === 'customer' || v.decided_by === 'judge') &&
+  (v.model === undefined || typeof v.model === 'string') &&
+  (v.confidence === undefined || typeof v.confidence === 'number');
+
+function progressDecision(row: JournalRow): AskedAnswer {
+  if (!isRecord(row.payload) || !isAskedAnswer(row.payload.decision)) {
+    throw new TriageError(`journaled triage decision at seq ${row.seq} is malformed`);
+  }
+  return row.payload.decision;
+}
+
+/** Consumed decisions durable in this run's journal. Latest wins per
+ *  question; duplicate markers are retries of the same idempotent write
+ *  path, never independent decisions. */
+function journaledDecisions(call: StageCall): AskedAnswer[] {
+  const rows = call.journal
+    .rows()
+    .filter(r => r.observe === TRIAGE_DECISION_OBSERVE && r.stage === call.stage.name)
+    .map(progressDecision);
+  return [...new Map(rows.map(a => [a.question, a])).values()];
+}
+
+const mergeDecisions = (
+  base: readonly AskedAnswer[],
+  progress: readonly AskedAnswer[]
+): AskedAnswer[] => [...new Map([...base, ...progress].map(a => [a.question, a])).values()];
+
 /** This stage's own parked round — re-validated (a tampered payload
  *  fails loud). A settled (`clear`) prior is no round. */
 function priorOf(call: StageCall): Round | undefined {
@@ -569,7 +621,7 @@ function priorOf(call: StageCall): Round | undefined {
   if (questions.length === 0) return undefined;
   return {
     questions,
-    decisions: priorAnswers(p.decisions),
+    decisions: mergeDecisions(priorAnswers(p.decisions), journaledDecisions(call)),
     findings: {
       duplicates: journaled(p.duplicates, isDuplicate, 'duplicates'),
       conflicts: journaled(p.conflicts, isConflict, 'conflicts'),
@@ -617,12 +669,10 @@ function parked(cx: Cx, f: Findings, decisions: AskedAnswer[], open: Question[])
 }
 
 async function settleRound(cx: Cx, round: Round): Promise<EngineOutcome> {
-  const res = await settleQuestions(
-    cx.deps,
-    cx.call,
-    round.questions,
-    judgeState(cx, round.findings)
-  );
+  const decided = new Set(round.decisions.map(a => a.question));
+  const undecided = round.questions.filter(q => !decided.has(q.id));
+  if (undecided.length === 0) return finish(cx, round.findings, round.decisions);
+  const res = await settleQuestions(cx.deps, cx.call, undecided, judgeState(cx, round.findings));
   if (isAlert(res)) return res;
   const rechecks = res.answered.filter(a => a.option === RECHECK);
   const decisions = [...round.decisions, ...res.answered.filter(a => a.option !== RECHECK)];
@@ -670,26 +720,78 @@ const settleFailure = (error: unknown): EngineOutcome => ({
   detail: `settled write failed: ${closeFailureDetail(error)}`,
 });
 
+/** The lifecycle intent this invocation is writing under. Direct engine
+ *  embedders can invoke without the runner's intent row; a synthetic
+ *  base keeps their observation row well-formed without becoming a
+ *  lifecycle row itself. */
+function observationBase(call: StageCall): JournalRow {
+  const rows = call.journal.rows();
+  const pending = rows
+    .filter(
+      r =>
+        r.observe === undefined &&
+        r.verdict === undefined &&
+        r.alert === undefined &&
+        r.stage === call.stage.name
+    )
+    .at(-1);
+  if (pending !== undefined) return pending;
+  return {
+    run_id: call.runId,
+    item: call.item,
+    seq: rows.reduce((max, r) => Math.max(max, r.seq), 0) + 1,
+    stage: call.stage.name,
+    intent: 'triage',
+    attempt: call.attempt,
+    formula_sha: rows.at(-1)?.formula_sha ?? '',
+    ts: new Date().toISOString(),
+  };
+}
+
+interface DecisionJournal {
+  record(answer: AskedAnswer): void;
+}
+
+/** Per-decision write-ahead progress. Each consumed decision is
+ *  journaled before the writes it authorizes; a crash anywhere in the
+ *  write batch replays the decision and the read-back-idempotent write
+ *  instead of asking the customer for an answer the run already consumed. */
+function decisionJournal(call: StageCall): DecisionJournal {
+  const recorded = new Set(journaledDecisions(call).map(a => a.question));
+  return {
+    record(answer: AskedAnswer): void {
+      if (recorded.has(answer.question)) return;
+      call.journal.append({
+        ...observationBase(call),
+        observe: TRIAGE_DECISION_OBSERVE,
+        payload: { decision: answer },
+        ts: new Date().toISOString(),
+      });
+      recorded.add(answer.question);
+    },
+  };
+}
+
 function closeLinkedDuplicates(cx: Cx, linked: readonly TriageDuplicate[]): void {
   const byId = new Map(linked.map(d => [d.id, d]));
-  for (const id of blockedCloseOrder(cx.store, [...byId.keys()])) {
+  blockedCloseOrder(cx.store, [...byId.keys()]).forEach(id => {
     const d = byId.get(id);
     if (d === undefined) throw new TriageError(`close order named non-duplicate ${id}`);
     closeDuplicate(cx, d);
-  }
+  });
 }
 
 function linkSerializeEdges(cx: Cx, picked: readonly TriageConflict[]): Map<string, string[]> {
-  const waits = new Map<string, string[]>();
-  for (const c of picked) {
-    if (isClosed(rowOf(cx, c.id))) continue;
-    for (const e of c.proposed) linkOnce(cx.store, e.from, e.to, e.rel);
-    waits.set(
-      c.id,
-      c.proposed.map(e => e.to)
-    );
-  }
-  return waits;
+  return new Map(
+    picked.map((c): [string, string[]] => {
+      if (!isClosed(rowOf(cx, c.id))) {
+        c.proposed.forEach(e => {
+          linkOnce(cx.store, e.from, e.to, e.rel);
+        });
+      }
+      return [c.id, c.proposed.map(e => e.to)];
+    })
+  );
 }
 
 /** Apply the settled decisions; the slices develop fans out. Write
@@ -699,8 +801,12 @@ function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
   const dups = new Map(f.duplicates.map(d => [duplicateQuestionId(d.slice), d]));
   const conflicts = new Map(f.conflicts.map(c => [conflictQuestionId(c.slice), c]));
   const linked = chosen(decisions, LINK, dups);
+  const progress = decisionJournal(cx.call);
   let waits: Map<string, string[]>;
   try {
+    decisions.forEach(a => {
+      progress.record(a);
+    });
     closeLinkedDuplicates(cx, linked);
     waits = linkSerializeEdges(cx, chosen(decisions, SERIALIZE, conflicts));
   } catch (error) {
@@ -728,10 +834,12 @@ const closedOf = (s: InceptSlice, dupOf: string | undefined): ClosedSlice =>
 
 async function freshRound(cx: Cx): Promise<EngineOutcome> {
   const findings = await probeAll(cx);
-  const questions = questionsFor(cx, findings);
-  if (questions.length === 0) return finish(cx, findings, []);
-  if (cx.deps.delegate === undefined) return parked(cx, findings, [], questions);
-  return settleRound(cx, { findings, decisions: [], questions });
+  const decisions = journaledDecisions(cx.call);
+  const decided = new Set(decisions.map(a => a.question));
+  const questions = questionsFor(cx, findings).filter(q => !decided.has(q.id));
+  if (questions.length === 0) return finish(cx, findings, decisions);
+  if (cx.deps.delegate === undefined) return parked(cx, findings, decisions, questions);
+  return settleRound(cx, { findings, decisions, questions });
 }
 
 /**

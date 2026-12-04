@@ -189,6 +189,7 @@ export {
   LANDED_VERDICT,
 } from './stages/capture.ts';
 export type {
+  BacklogPeerOptions,
   ClassifyBacklog,
   ClassifyComplexity,
   ClassifyDeps,

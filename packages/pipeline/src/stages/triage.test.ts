@@ -52,22 +52,30 @@ function memoryTasks(
   rows: TaskRow[];
   edges: TaskDepEdge[];
   writes: string[];
+  failure: { closeOn: string | undefined };
 } {
   const rows = seed.map(r => ({ ...r }));
   const edges: TaskDepEdge[] = seedEdges.map(e => ({ ...e }));
   const writes: string[] = [];
+  const failure = { closeOn: failCloseOn };
   const matches = (r: TaskRow, f?: TaskFilter): boolean =>
     (f?.status === undefined || r.status === f.status) &&
-    (f?.labels ?? []).every(l => r.labels?.includes(l));
+    (f?.labels ?? []).every(l => r.labels?.includes(l)) &&
+    (f?.excludeLabels ?? []).every(l => !r.labels?.includes(l));
   return {
     rows,
     edges,
     writes,
+    failure,
     get: <T extends TaskRow = TaskRow>(id: string): T | undefined =>
       rows.find(r => r.id === id) as T | undefined,
-    list: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] =>
-      rows.filter(r => matches(r, f)) as T[],
-    ready: <T extends TaskRow = TaskRow>(): T[] => rows.filter(r => r.status === 'open') as T[],
+    list: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] => {
+      const matched = rows.filter(r => matches(r, f));
+      const cap = f?.limit !== undefined && f.limit > 0 ? f.limit : matched.length;
+      return matched.slice(0, cap) as T[];
+    },
+    ready: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] =>
+      rows.filter(r => r.status === 'open' && matches(r, f)) as T[],
     deps: <T = TaskDepEdge>(ids: string[]): T[] =>
       edges.filter(e => ids.includes(e.issue_id) || ids.includes(e.depends_on_id)) as T[],
     link: (from: string, to: string, rel?: string): void => {
@@ -75,7 +83,7 @@ function memoryTasks(
       edges.push({ issue_id: from, depends_on_id: to, type: rel ?? 'related' });
     },
     close: (id: string, reason?: string): void => {
-      if (id === failCloseOn) {
+      if (id === failure.closeOn) {
         throw Object.assign(new Error(`bd close ${id} failed (1)`), {
           stderr: 'backend refused the close with stderr detail',
         });
@@ -223,10 +231,14 @@ describe('triage — clear (BRO-21 S5, R6)', () => {
       ...seedRows(),
       row(ITEM, { title: 'ship triage duplicates' }),
       row('ship-9', { title: 'the bead this free-text run ships' }),
+      row('ship-9-alpha', { title: 'a hyphenated bead this free-text run ships' }),
     ];
     const h = harness({
       rows,
-      ctx: { intent: 'Fix ship-9: triage duplicate self-match', incept: { slices: SLICES } },
+      ctx: {
+        intent: 'Fix ship-9 and ship-9-alpha: triage duplicate self-match',
+        incept: { slices: SLICES },
+      },
     });
     await h.run(memoryJournal(RUN));
     const offered = h.judge.calls.flatMap(c =>
@@ -234,7 +246,24 @@ describe('triage — clear (BRO-21 S5, R6)', () => {
     );
     assert.ok(!offered.includes(ITEM), 'the run item is the work itself');
     assert.ok(!offered.includes('ship-9'), 'the bead the intent ships is the work itself');
+    assert.ok(
+      !offered.includes('ship-9-alpha'),
+      'a hyphenated bead the intent ships is the work itself'
+    );
     assert.ok(offered.includes('bro-7'), 'foreign backlog work stays a peer');
+  });
+
+  test('run-labelled rows cannot starve foreign backlog peers out of the candidate cap', async () => {
+    const crowd = Array.from({ length: 24 }, (_, i) =>
+      row(`bro-c${i}`, { title: 'ship triage crowd', labels: [`ship:${RUN}`] })
+    );
+    const h = harness({ rows: [...seedRows(), ...crowd] });
+    await h.run(memoryJournal(RUN));
+    const offered = h.judge.calls.flatMap(c =>
+      Object.keys((c.questions.dup_of as { criteria: Record<string, string> }).criteria)
+    );
+    assert.ok(offered.includes('bro-7'), 'foreign backlog work survives the peer cap');
+    assert.ok(!offered.includes('bro-c0'), 'same-run rows are excluded before the cap');
   });
 });
 
@@ -339,6 +368,27 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.equal(r.alert, 'triage-settle-failed');
     const alert = j.rows().find(x => x.alert === 'triage-settle-failed');
     assert.match(alert?.detail ?? '', /stderr detail/);
+  });
+
+  test('a partial duplicate settle resumes from journaled decisions without re-answering', async () => {
+    const h = harness({ ...dupS1(), failCloseOn: 'bro-2' });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
+    const failed = await h.resume(j);
+    assert.equal(failed.alert, 'triage-settle-failed');
+    assert.deepEqual(h.tasks.writes, [
+      'link bro-1 duplicates bro-7',
+      'close bro-1',
+      'link bro-2 duplicates bro-7',
+    ]);
+    assert.ok(j.rows().some(r => r.observe === 'triage-decision'));
+
+    h.tasks.failure.closeOn = undefined;
+    const r = await h.resume(j);
+    assert.equal(r.verdict, 'clear');
+    assert.deepEqual(h.tasks.writes.slice(3), ['close bro-2']);
+    assert.equal(payloadOf(r.ctx).decisions.length, 2);
   });
 });
 
