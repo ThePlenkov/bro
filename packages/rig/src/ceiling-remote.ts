@@ -20,13 +20,16 @@ interface GitRequest {
 }
 
 function git(request: GitRequest): GitResult {
-  const r = spawnSync('git', ['-C', request.root, ...request.args], {
-    // NOSONAR S4036: resolve the operator's git installation through PATH; hard-coding a platform path would break supported environments.
-    input: request.input,
-    encoding: 'utf8',
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-  }); // NOSONAR S4036: resolve the operator's git installation through PATH; hard-coding a platform path would break supported environments.
+  const r = spawnSync(
+    'git', // NOSONAR — PATH lookup is the contract
+    ['-C', request.root, ...request.args],
+    {
+      input: request.input,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    }
+  );
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 

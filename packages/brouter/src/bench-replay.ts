@@ -1100,7 +1100,7 @@ export async function runBenchReplay(opts: BenchReplayOptions): Promise<BenchRep
           since: opts.since ?? null,
           until: journalEnd === 0 ? now : journalEnd,
         },
-        contexts: [...contexts].sort(),
+        contexts: [...contexts].sort((a, b) => a.localeCompare(b)),
         decisions: rows.length,
         replayable: decisions.length,
         skipped: plainBag(skipped),

@@ -187,11 +187,15 @@ function selfLoginMemo(): string | undefined {
     return selfLoginCache ?? undefined;
   }
   try {
-    const login = execFileSync('gh', ['api', 'user', '--jq', '.login'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 10000,
-    }).trim();
+    const login = execFileSync(
+      'gh', // NOSONAR — PATH lookup is the contract
+      ['api', 'user', '--jq', '.login'],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10000,
+      }
+    ).trim();
     selfLoginCache = login !== '' ? login : null;
   } catch {
     selfLoginCache = null;

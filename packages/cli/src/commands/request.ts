@@ -220,7 +220,7 @@ export function runRequestCommand(argv: string[]): void {
 
   // no live checkout → the own-store post, flag-for-flag `bro mesh request`
   if (t.checkout === undefined) {
-    runMeshCommand(['request', t.rig, titleText, ...rest]);
+    void runMeshCommand(['request', t.rig, titleText, ...rest]);
     return;
   }
   checkoutRequest({ dir, t, titleText, rest });

@@ -196,7 +196,7 @@ function hostRow(a: HostAcc, now: number): FleetHostRow {
   return {
     host: a.host,
     ...(a.adapter !== undefined ? { adapter: a.adapter } : {}),
-    pluginRoots: [...a.roots].sort(),
+    pluginRoots: [...a.roots].sort((a, b) => a.localeCompare(b)),
     firstSeen: a.firstSeen === Number.POSITIVE_INFINITY ? 0 : a.firstSeen,
     lastSeen: a.lastSeen,
     status: hostStatusFor(a.lastSeen, now),

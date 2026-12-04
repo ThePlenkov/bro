@@ -158,20 +158,26 @@ function gitDiff(call: StageCall): ReviewDiff | undefined {
       : undefined;
   let diff = '';
   try {
-    // NOSONAR — PATH lookup is the contract (same as gh/bd)
-    diff = execFileSync('git', ['-C', worktree, 'diff', `${base}...${head}`], {
-      encoding: 'utf8',
-      maxBuffer: 8 * 1024 * 1024,
-    });
+    diff = execFileSync(
+      'git', // NOSONAR — PATH lookup is the contract
+      ['-C', worktree, 'diff', `${base}...${head}`],
+      {
+        encoding: 'utf8',
+        maxBuffer: 8 * 1024 * 1024,
+      }
+    );
   } catch {
     // an unresolvable ref range still yields the working diff — the
     // review judges what it can see rather than nothing
     try {
-      // NOSONAR — PATH lookup is the contract (same as gh/bd)
-      diff = execFileSync('git', ['-C', worktree, 'diff', 'HEAD'], {
-        encoding: 'utf8',
-        maxBuffer: 8 * 1024 * 1024,
-      });
+      diff = execFileSync(
+        'git', // NOSONAR — PATH lookup is the contract
+        ['-C', worktree, 'diff', 'HEAD'],
+        {
+          encoding: 'utf8',
+          maxBuffer: 8 * 1024 * 1024,
+        }
+      );
     } catch {
       return undefined;
     }
@@ -308,10 +314,13 @@ function exitRecordFor(dir: string, entry: AgentRegistryEntry): { code?: number 
 
 function gitCommonFor(dir: string): string | null {
   try {
-    // NOSONAR — PATH lookup is the contract (same as gh/bd)
-    return execFileSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], {
-      encoding: 'utf8',
-    }).trim();
+    return execFileSync(
+      'git', // NOSONAR — PATH lookup is the contract
+      ['-C', dir, 'rev-parse', '--git-common-dir'],
+      {
+        encoding: 'utf8',
+      }
+    ).trim();
   } catch {
     return null;
   }

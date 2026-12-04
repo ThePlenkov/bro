@@ -32,7 +32,7 @@ export function cmdStatus(): void {
   }
 
   console.log(`rows: ${records.length} total`);
-  for (const [status, count] of Object.entries(byStatus).sort()) {
+  for (const [status, count] of Object.entries(byStatus).sort(([a], [b]) => a.localeCompare(b))) {
     console.log(`  ${status}: ${count}`);
   }
   if (summary.open_count > 0) {

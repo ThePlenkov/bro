@@ -30,7 +30,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, eq, gte, sql } from 'drizzle-orm';
 import { invalidateCacheKey } from './cache.ts';
 import type { DecisionRow, StoreFace } from './decisions.ts';
-import { canonicalJson, getDecision } from './decisions.ts';
+import { canonicalJson, compareCanonicalStrings, getDecision } from './decisions.ts';
 import { readReporterToken, redactSecrets, tightenStoreFiles } from './privacy.ts';
 import { outcomeReports, outcomes } from './schema.ts';
 
@@ -553,7 +553,7 @@ function featureBucket(featuresJson: string | null, keys: readonly string[]): st
     return '{}';
   }
   const picked = Object.fromEntries(
-    [...keys].sort().flatMap(key => {
+    [...keys].sort(compareCanonicalStrings).flatMap(key => {
       const value = Object.getOwnPropertyDescriptor(features, key);
       return value === undefined ? [] : [[key, value.value]];
     })

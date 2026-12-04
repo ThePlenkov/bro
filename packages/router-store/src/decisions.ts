@@ -117,6 +117,13 @@ export interface DecisionRow {
   pr: string | null;
 }
 
+/** Canonical string ordering — UTF-16 code-unit order, stable across
+ *  host locales so equal canonical values hash equal everywhere. */
+export function compareCanonicalStrings(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 /** Canonical JSON — sorted keys, so equal values hash and compare
  *  equal regardless of the writer's key order. */
 export function canonicalJson(value: unknown): string {
@@ -128,7 +135,7 @@ export function canonicalJson(value: unknown): string {
   }
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .sort(([a], [b]) => compareCanonicalStrings(a, b))
     .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
   return `{${entries.join(',')}}`;
 }

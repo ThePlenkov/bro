@@ -18,6 +18,7 @@ export {
 } from './cache.ts';
 export {
   canonicalJson,
+  compareCanonicalStrings,
   contentHash,
   findDecisions,
   getDecision,

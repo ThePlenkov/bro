@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
  *  worktree, else cwd. Tests are addressed root-relative so a filter
  *  matches the same file from any directory in the repo. */
 function repoRoot(): string {
-  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }); // NOSONAR — PATH lookup is the contract
   return r.status === 0 ? r.stdout.trim() : process.cwd();
 }
 
@@ -63,7 +63,7 @@ export function inventory(root: string, includeE2e: boolean): string[] {
       walkTests(b, includeE2e, out);
     }
   }
-  return out.sort();
+  return out.sort((a, b) => a.localeCompare(b));
 }
 
 /** Filter semantics: each argument is a substring matched against the

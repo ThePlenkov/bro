@@ -676,7 +676,7 @@ async function decideParked(
       const walled = new Set(walls.map(w => w.provider));
       const wallSig = walls
         .map(w => `${w.provider}:${w.cause}:${w.until ?? ''}`)
-        .sort()
+        .sort((a, b) => a.localeCompare(b))
         .join(',');
       // `onwall` parked waiting on ONE wall — wake when that provider
       // is no longer walled (the payload's wall.provider is the one
@@ -757,7 +757,7 @@ function stable(v: unknown): string {
   }
   if (isRecord(v)) {
     return `{${Object.keys(v)
-      .sort()
+      .sort((a, b) => a.localeCompare(b))
       .map(k => `${JSON.stringify(k)}:${stable(v[k])}`)
       .join(',')}}`;
   }
