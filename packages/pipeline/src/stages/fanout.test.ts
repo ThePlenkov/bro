@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { TaskRow } from '@broject/core';
+import type { TaskInput, TaskRow } from '@broject/core';
 import { parse } from 'smol-toml';
 import type { AnswerFeed } from '../customer.ts';
 import { parsePipelineFormula } from '../formula.ts';
@@ -24,6 +24,7 @@ import {
   sliceQuestionId,
   WAIT,
 } from './fanout.ts';
+import type { SliceTasks } from './compensation.ts';
 import type { InceptSlice } from './incept.ts';
 
 const ITEM = 'ship-6';
@@ -81,6 +82,7 @@ interface Over {
   script?: Record<string, Script>;
   rows?: TaskRow[];
   slices?: InceptSlice[];
+  compensation?: SliceTasks;
 }
 
 const harness = (over: Over = {}) => {
@@ -102,6 +104,9 @@ const harness = (over: Over = {}) => {
     }),
     workOrder: (_call, s) => `order for ${s.key}`,
     answers: feedOf(answers),
+    ...(over.compensation !== undefined
+      ? { compensation: () => over.compensation as SliceTasks }
+      : {}),
   });
   const opts = (journal: PipelineJournal) => ({
     engines: { fanout: stage },
@@ -131,6 +136,30 @@ const answerS1 = async (h: ReturnType<typeof harness>, option: string) => {
   h.answer({ [sliceQuestionId('S1')]: option });
   return { j, r: await h.resume(j) };
 };
+
+/** An in-memory slice-bead store over `rows` (S7 compensation). */
+function sliceStore(rows: TaskRow[]): SliceTasks {
+  return {
+    get: <T extends TaskRow = TaskRow>(id: string): T | undefined =>
+      rows.find(r => r.id === id) as T | undefined,
+    list: <T extends TaskRow = TaskRow>(f?: { labels?: string[] }): T[] =>
+      rows.filter(r => (f?.labels ?? []).every(l => r.labels?.includes(l))) as T[],
+    create: <T extends TaskRow = TaskRow>(t: TaskInput): T => {
+      const r: TaskRow = {
+        id: `bro-d${rows.length}`,
+        title: t.title,
+        status: 'open',
+        labels: t.labels ?? [],
+      };
+      rows.push(r);
+      return r as T;
+    },
+    close: (id, reason) => {
+      const r = rows.find(x => x.id === id);
+      if (r !== undefined) Object.assign(r, { status: 'closed', close_reason: reason });
+    },
+  };
+}
 
 describe('fanout — landed (BRO-21 S6)', () => {
   test('every slice ends → landed; children in dep order, each with its work order', async () => {
@@ -210,6 +239,24 @@ describe('fanout — a parked slice (S6 AC: independent slices proceed)', () => 
     const r2 = await h.resume(j);
     assert.equal(r2.verdict, 'landed', 'S2 landed — the abandoned slices stay on the record');
     assert.deepEqual(payloadOf(r2.ctx).abandoned, ['S1', 'S3']);
+  });
+
+  test('S7: an abandoned slice closes its bead with the reason and keeps a deferred bead', async () => {
+    const rows: TaskRow[] = [
+      { id: 'bro-1', title: 'slice S1', status: 'open', labels: [`ship:${RUN}`] },
+    ];
+    const store = sliceStore(rows);
+    const h = harness({ script: { S1: c => parkedAt(c.run) }, compensation: store });
+    const { r } = await answerS1(h, ABANDON_SLICE);
+    const p = payloadOf(r.ctx);
+    assert.deepEqual(
+      p.compensated?.map(c => [c.key, c.closed]),
+      [['S1', 'bro-1']]
+    );
+    assert.equal(rows[0]?.status, 'closed');
+    assert.match(rows[0]?.close_reason ?? '', /slice abandoned/);
+    const deferred = rows.find(x => x.id === p.compensated?.[0]?.deferred);
+    assert.equal(deferred?.status, 'open', 'spec-ahead keeps an open bead for the requirement');
   });
 
   test('every slice abandoned → abandon', async () => {

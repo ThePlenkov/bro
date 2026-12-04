@@ -42,6 +42,13 @@ owns:
   - packages/pipeline/src/stages/bound-e2e.test.ts
   - packages/cli/src/develop-workspace.ts
   - packages/cli/src/develop-workspace.test.ts
+  - packages/pipeline/src/stages/compensation.ts
+  - packages/pipeline/src/stages/compensation.test.ts
+  - packages/pipeline/src/stages/regression.ts
+  - packages/pipeline/src/stages/regression.test.ts
+  - packages/cli/src/commands/ship-abandon.ts
+  - packages/cli/src/commands/ship-abandon.test.ts
+  - packages/cli/src/commands/ship-observe.ts
   - site/content/docs/reference/ship.md
 beads:
   - bro-l42lx
@@ -358,3 +365,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-03 — S4 landed: the `incept` engine slices the spec (its ordered `Slices` list, else one slice per requirement) into `task` beads through the `TaskStore` facade — each carries `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges in slice order, is idempotent on the hashed `(spec sha, slice key)` content label, and asks the `ship.maxSlices` budget question when the plan exceeds it.
 - 2026-12-03 — S5 landed: the `triage` engine checks each incepted slice before develop (R6) — duplicates against the open backlog through classify's dedup (`judgeDuplicate` over `backlogPeers`, the run's own beads excluded) park with link-and-close / proceed / judge, and a static conflict probe (slice paths ∩ open PRs' files ∩ live claims) proposes a `blocks` edge to serialize behind the holder's bead, or asks recheck / proceed when the holder names no bead; only answered decisions write.
 - 2026-12-03 — S6 landed: the `fanout` engine drives each triaged slice as a child run (derived id over run, slice and rescope generation) in dependency order, one at a time; a parked or dropped child blocks only its in-run dependents and asks wait / rescope / abandon slice / judge (`partial`), a moving child (pending or capacity-parked) re-drives on resume, a foreign blocker gates until its bead closes. Each child is seeded with a review-ahead work order (task, `KEY-N#Rn` requirement text, the `REVIEW.md` `bro:sdd` gate and policy, the push guards) — no stage names, no verdicts; work carries it to the fleet spawn as `workOrder`. `ship.prePush` (ordered commands; `--no-verify` refused in config and at run time) runs in the slice worktree in the bound `e2e` engine: the first red guard is `failed` with the guard as the scoped fix round and no push; AC rows run their `test:` command, any other row is `unverifiable`; `bro pipeline run` binds it in place of the throwing seam. Bead close and spec amend on an abandoned slice stay with S7's compensation.
+- 2026-12-03 — S7 landed: orchestrated ship runs park and wake through the `bro review drive` tick's pipeline wake pass — `evidence` joins the answer-park engines and `bro pipeline run`'s production map binds it (the landed PR's merge commit, read as `bro ship` reads it). A red default branch never reports shipped: it files one P0 `regression` bead (`ship:<run>`, idempotent on the hashed (run, sha)) and asks fix-forward (default) / revert / judge; `revert` files a P0 revert bead shipped through the same pipeline — nothing is pushed to main. `bro ship abandon <run> --reason <text>` closes only the run's open `ship:<run>` beads (label re-checked per row) and open PRs (closed without deleting the branch), reports merged PRs as kept, leaves the spec `draft`, writes `abandon.json` and journals a terminal `ship-abandoned` alert on the run and every fanout child so no wake resumes it (R10). An abandoned slice closes its bead with the answer as the reason and keeps a deferred bead for its requirements (spec-ahead); the spec is not amended behind the customer.

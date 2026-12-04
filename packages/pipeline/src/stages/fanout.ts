@@ -38,6 +38,7 @@ import {
   priorQuestions,
   settleQuestions,
 } from './asked.ts';
+import { type AbandonedSlice, abandonSlice, type SliceTasks } from './compensation.ts';
 import type { InceptSlice } from './incept.ts';
 
 export const FANOUT_VERDICTS = ['landed', 'partial', 'abandon'] as const;
@@ -90,6 +91,9 @@ export interface FanoutPayload {
   abandoned: string[];
   decisions: AskedAnswer[];
   questions?: Question[];
+  /** S7 compensation of the slices abandoned THIS round — the closed
+   *  slice bead and the deferred bead that keeps its requirements */
+  compensated?: AbandonedSlice[];
 }
 
 export interface FanoutDeps extends AskedDeps {
@@ -99,6 +103,9 @@ export interface FanoutDeps extends AskedDeps {
   tasks: (call: StageCall) => Pick<TaskStore, 'get'>;
   /** the slice's review-ahead work order (see `work-order.ts`) */
   workOrder: (call: StageCall, slice: InceptSlice) => MaybePromise<string>;
+  /** S7 — where an abandoned slice's bead closes and its deferred bead
+   *  is filed. Unbound: the abandon stays on the payload's record only. */
+  compensation?: (call: StageCall) => SliceTasks;
 }
 
 export class FanoutError extends Error {
@@ -399,6 +406,32 @@ function outcomeOf(
 
 const isAlert = (v: unknown): v is EngineAlert => isRecord(v) && typeof v.alert === 'string';
 
+/** Close each slice abandoned this round and keep its requirements on
+ *  a deferred bead (spec §Failure and compensation — develop, slice
+ *  abandoned). The answer that chose it is the reason on record. */
+function compensate(
+  deps: FanoutDeps,
+  call: StageCall,
+  slices: readonly InceptSlice[],
+  answered: readonly AskedAnswer[]
+): AbandonedSlice[] {
+  const picks = answered.filter(a => a.option === ABANDON_SLICE);
+  if (deps.compensation === undefined || picks.length === 0) return [];
+  const store = deps.compensation(call);
+  const byKey = new Map(slices.map(s => [s.key, s]));
+  return picks.flatMap(a => {
+    const slice = byKey.get(a.question.slice(sliceQuestionId('').length));
+    if (slice === undefined) return [];
+    const reason = `${a.decided_by} chose "${a.label}" for slice ${slice.key}`;
+    return [abandonSlice(store, { run: call.runId, slice, reason })];
+  });
+}
+
+const withCompensation = (out: EngineOutcome, done: AbandonedSlice[]): EngineOutcome =>
+  done.length === 0 || typeof out !== 'object' || !('verdict' in out)
+    ? out
+    : { ...out, payload: { ...(out.payload as FanoutPayload), compensated: done } };
+
 async function develop(deps: FanoutDeps, call: StageCall): Promise<EngineOutcome> {
   const slices = slicesOf(call);
   if (slices.length === 0) throw new FanoutError('the run has no slices to develop');
@@ -408,8 +441,9 @@ async function develop(deps: FanoutDeps, call: StageCall): Promise<EngineOutcome
   });
   if (isAlert(round)) return round;
   const state = applied(prior, round.answered, parkPoints(call));
+  const done = compensate(deps, call, slices, round.answered);
   const runs = await pass({ deps, call, store: deps.tasks(call), state }, slices);
-  return outcomeOf(call, state, runs, round.answered.length > 0);
+  return withCompensation(outcomeOf(call, state, runs, round.answered.length > 0), done);
 }
 
 /** The fanout engine — `recheck` re-drives (a resumed `'pending'`

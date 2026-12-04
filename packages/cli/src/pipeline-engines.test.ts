@@ -11,8 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { JudgeUnavailable, UnknownProviderError } from '@broject/core';
-import type { EngineHandler, EngineMap } from '@broject/pipeline';
-import { initRepo, inside } from './commands/testrepo.ts';
+import { type EngineHandler, type EngineMap, memoryJournal } from '@broject/pipeline';
+import { initRepo, inside, insideAsync } from './commands/testrepo.ts';
 import { delegatedJudge, engines } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
@@ -61,6 +61,28 @@ describe('production engines(dir)', () => {
         const h = asHandler(map[slot]);
         assert.equal(typeof h.invoke, 'function', `${slot}.invoke must be a function`);
       }
+    });
+  });
+
+  test('S7: the evidence slot is bound so the drive-tick wake pass resumes ship runs', async () => {
+    const { root, main } = initRepo('bro-engines-evidence-');
+    await insideAsync(main, root, async () => {
+      const h = asHandler(engines(main).evidence);
+      assert.equal(typeof h.recheck, 'function', 'evidence.recheck must be bound');
+      // no landed PR on the ctx → unverifiable, never green (R9) — and
+      // the review host is never resolved for it
+      const out = await h.invoke({
+        runId: 'r1',
+        item: 'bro-1',
+        stage: { name: 'evidence', engine: 'evidence', verdicts: ['proven'] } as never,
+        attempt: 1,
+        ctx: {},
+        journal: memoryJournal('r1'),
+      });
+      assert.deepEqual(
+        typeof out === 'object' && 'verdict' in out ? out.verdict : out,
+        'unverifiable'
+      );
     });
   });
 
