@@ -93,7 +93,8 @@
       "preserveMatchingDependencyRanges": false
     },
     "releaseTag": {
-      "pattern": "v{version}"
+      "pattern": "v{version}",
+      "checkAllBranchesWhen": true
     }
   },
   "plugins": [
