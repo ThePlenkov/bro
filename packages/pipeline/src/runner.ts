@@ -652,10 +652,14 @@ function rejectSeed(path: string, value: unknown, why = 'is not JSON-wire data')
 
 const JSON_SCALAR_TYPES = new Set(['string', 'boolean']);
 
-/** Scalars the JSON wire round-trips exactly; returns true when handled. */
+/** Scalars the JSON wire round-trips exactly; returns true when handled.
+ *  Objects and arrays are composites, not scalars — false hands them to
+ *  assertJsonComposite. Everything else (undefined, bigint, symbol,
+ *  function) is non-wire and rejected here. */
 function assertJsonScalar(value: unknown, path: string): boolean {
   if (value === null) return true;
   if (JSON_SCALAR_TYPES.has(typeof value)) return true;
+  if (typeof value === 'object') return false;
   if (typeof value !== 'number') rejectSeed(path, value);
   if (!Number.isFinite(value)) rejectSeed(path, value, 'is not a finite JSON number');
   return true;
