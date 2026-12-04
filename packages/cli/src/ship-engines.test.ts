@@ -255,6 +255,23 @@ describe('triage probes', () => {
     const got = await liveClaims(rows, () => 10)(call, ['packages/cli/src/ship.ts', 'docs/a.md']);
     assert.deepEqual(got, [{ resource: 'packages/cli/src/*', holder: 's1' }]);
   });
+
+  test('a claim resource strips trailing globs in linear time (sonar S8786)', async () => {
+    // pathological for /\*+$/: a long star run that does not end the string
+    const evil = `${'*'.repeat(200_000)}x`;
+    const rows = async () => [
+      { resource: evil, sid: 's1', leaseUntil: null },
+      { resource: 'packages/cli/**', sid: 's2', leaseUntil: null },
+      { resource: '***', sid: 's3', leaseUntil: null },
+    ];
+    const t0 = performance.now();
+    const got = await liveClaims(rows, () => 10)(call, ['packages/cli/src/ship.ts']);
+    assert.ok(performance.now() - t0 < 500, 'trailing-glob strip stays linear');
+    assert.deepEqual(got, [
+      { resource: 'packages/cli/**', holder: 's2' },
+      { resource: '***', holder: 's3' },
+    ]);
+  });
 });
 
 describe('bound-e2e push seam (bro-vzatz)', () => {

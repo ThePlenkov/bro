@@ -109,6 +109,12 @@ describe('bro ship <free text> — intent path through the pipeline', () => {
       h.created.map(c => [c.title, c.type]),
       [['add a --since flag to bro debt list', 'epic']]
     );
+    // the epic's description is the intent text itself — never a
+    // stringified object (sonar S6551)
+    assert.deepEqual(
+      h.created.map(c => c.description),
+      ['add a --since flag to bro debt list']
+    );
     assert.deepEqual(
       [...h.seen.keys()],
       ['spec', 'incept', 'triage', 'develop', 'evidence', 'capture']

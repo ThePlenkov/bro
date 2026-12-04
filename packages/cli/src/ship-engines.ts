@@ -328,10 +328,19 @@ interface ClaimProbe {
   paths: readonly string[];
 }
 
+/** The resource prefix with its trailing glob stars dropped — an index
+ *  walk, linear in the length (an anchored `/\*+$/` backtracks
+ *  quadratically over a long star run that does not end the string). */
+function globPrefix(resource: string): string {
+  let end = resource.length;
+  while (end > 0 && resource.charCodeAt(end - 1) === 42 /* '*' */) end--;
+  return resource.slice(0, end);
+}
+
 /** A claim row still leased at the probe time that covers a probed path. */
 function liveCover(c: ClaimRow, probe: ClaimProbe): boolean {
   if (c.leaseUntil !== null && c.leaseUntil <= probe.at) return false;
-  const r = c.resource.replace(/\*+$/, '');
+  const r = globPrefix(c.resource);
   return probe.paths.some(p => p.startsWith(r) || r.startsWith(p));
 }
 

@@ -19,6 +19,7 @@ import {
   ensureAuth,
   facade,
   hasHelpFlag,
+  type MaybePromise,
   type PrMeta,
   type PrTarget,
   printUsage,
@@ -576,10 +577,10 @@ export async function runShipCommand(argv: string[]): Promise<void> {
 }
 
 /** `ship status` / `ship abandon` — data-driven, each sets its exit. */
-const SHIP_SUBCOMMANDS = new Map<string, (rest: string[], json: boolean) => Promise<void>>([
+const SHIP_SUBCOMMANDS = new Map<string, (rest: string[], json: boolean) => MaybePromise<void>>([
   [
     'status',
-    async (rest, json) => {
+    (rest, json) => {
       const ok = runShipStatus(rest, { dir: process.cwd(), out: stdout, log: chatter(json) });
       if (!ok) process.exitCode = EXIT.error;
     },

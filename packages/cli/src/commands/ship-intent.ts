@@ -50,7 +50,9 @@ interface IntentPlan {
   entry: string;
   item?: string;
   title: string;
-  ctx: Record<string, unknown>;
+  /** the run ctx — `intent` is always the intent text, the epic's
+   *  description when ship mints one */
+  ctx: { intent: string; key?: string };
 }
 
 const ENTRY_ENGINE: Record<IntentTarget['kind'], string> = {
@@ -198,9 +200,8 @@ function printDryRun(
     return;
   }
   deps.out(`ship dry-run (${target.kind}): entry ${r.plan.entry} — ${stages.join(' → ')}`);
-  deps.out(
-    `mode ${r.mode} · customer ${r.customer}${args.delegate ? ` · delegate ${args.delegate}` : ''}`
-  );
+  const delegate = args.delegate ? ` · delegate ${args.delegate}` : '';
+  deps.out(`mode ${r.mode} · customer ${r.customer}${delegate}`);
 }
 
 function report(
@@ -221,10 +222,11 @@ function report(
     detail: r.detail ?? null,
   };
   if (args.json) deps.out(JSON.stringify(view));
-  else
-    deps.out(
-      `ship ${r.runId}: ${outcome} at ${r.stage}${r.verdict ? ` (${r.verdict})` : ''}${r.alert ? ` — ${r.alert}` : ''}`
-    );
+  else {
+    const verdict = r.verdict ? ` (${r.verdict})` : '';
+    const alert = r.alert ? ` — ${r.alert}` : '';
+    deps.out(`ship ${r.runId}: ${outcome} at ${r.stage}${verdict}${alert}`);
+  }
   if (outcome === 'parked')
     deps.log(`answer with \`bro pipeline answer ${r.runId} …\`, resume with \`bro pipeline wake\``);
   return outcome;
@@ -264,7 +266,7 @@ export async function runShipIntent(
     r.plan.item ??
     deps.tasks.create({
       title: r.plan.title,
-      description: String(r.plan.ctx.intent ?? ''),
+      description: r.plan.ctx.intent,
       type: 'epic',
       labels: ['ship'],
     }).id;

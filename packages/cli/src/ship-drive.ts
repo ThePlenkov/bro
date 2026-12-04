@@ -7,7 +7,7 @@
  * its git hooks, never with a bypass.
  */
 import { execFileSync } from 'node:child_process';
-import type { MaybePromise } from '@broject/core';
+import { gitBin, type MaybePromise } from '@broject/core';
 import {
   type ChildOutcome,
   type EngineMap,
@@ -54,7 +54,7 @@ export type ChildEngines = (formula: LoadedFormula) => EngineMap;
 const hasJournal = (file: string | null): file is string =>
   file !== null && readJournalFile(file).length > 0;
 
-async function startChild(dir: string, child: FanoutChild, f: LoadedFormula, opts: RunOptions) {
+function startChild(dir: string, child: FanoutChild, f: LoadedFormula, opts: RunOptions) {
   // the sidecar is what `bro pipeline wake` resumes the child under
   writeFormulaSidecar(dir, child.run, f.bytes);
   return runPipeline(f.formula, child.slice.id, opts);
@@ -96,8 +96,12 @@ export function childDriver(
 /** The git seam the push runs through — injectable for tests. */
 export type GitRun = (args: string[], cwd: string) => void;
 
+// gitBin() — the absolute resolved binary, never a PATH lookup at spawn
+// (SonarCloud S4036, same seam as skills-spawn/otel). The env stays
+// inherited on purpose: the push runs the worktree's git hooks, which
+// resolve their own toolchain (node, npm, …) through the operator's PATH.
 const gitRun: GitRun = (args, cwd) => {
-  execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync(gitBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
 };
 
 /** bound-e2e's `push`: the verified slice's HEAD to its upstream branch.
