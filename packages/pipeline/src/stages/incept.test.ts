@@ -96,8 +96,6 @@ const BRO31_TEXT = [
 
 const includesText = (text: string | undefined, part: string): boolean =>
   text?.includes(part) === true;
-const someStart = (rows: readonly string[] | undefined, prefix: string): boolean =>
-  rows?.some(row => row.startsWith(prefix)) === true;
 
 /** An in-memory TaskStore slice — create / list-by-label / deps / link. */
 function memoryTasks(): InceptTasks & {
@@ -134,8 +132,11 @@ function memoryTasks(): InceptTasks & {
       rows.find(r => r.id === id) as T | undefined,
     update: (id: string, patch: Record<string, string | number>): void => {
       const row = rows.find(r => r.id === id);
-      if (row !== undefined && typeof patch.description === 'string') {
-        row.description = patch.description;
+      if (row === undefined) return;
+      if (typeof patch.description === 'string') row.description = patch.description;
+      const add = patch['add-label'];
+      if (typeof add === 'string' && !(row.labels ?? []).includes(add)) {
+        row.labels = [...(row.labels ?? []), add];
       }
     },
     link: (from: string, to: string, rel?: string): void => {
@@ -289,13 +290,22 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
       { ...fingerprint, sha: '<sha>' },
       { sha: '<sha>', acceptance: 4, scenarios: 1, dod: true, dor: true, body: true }
     );
-    assert.ok(someStart(spec.acceptance, 'BRO-21#R8 — Merges land only'));
-    assert.ok(someStart(spec.acceptance, 'BRO-21#R9 — `end` requires'));
-    assert.ok(someStart(spec.acceptance, 'Slice S1 AC —'));
+    const sliceAc =
+      'a fake host with green post-merge checks yields `proven`; red or missing checks yield ' +
+      '`red` or `unverifiable` and exit 1; the bundle quotes verbatim gate lines';
+    assert.deepEqual(spec.acceptance, [
+      'BRO-21#R8 — Merges land only through the act gate on the evaluated head sha. ' +
+        'No ship path bypasses or arms a blind merge.',
+      'BRO-21#R9 — `end` requires `evidence: proven`. Unknown evidence is `unverifiable`, ' +
+        'never green, and red post-merge evidence opens a regression bead and asks.',
+      'BRO-21#R11 — The `<target>` forms, `--dry-run` and the exit codes match §CLI surface, ' +
+        'and `--dry-run` writes nothing.',
+      `Slice S1 AC — ${sliceAc}`,
+    ]);
     assert.ok(includesText(spec.dor, 'Outcome: Adds `bro ship <PR>`,'));
     assert.ok(includesText(spec.dor, '- packages/pipeline/src/stages/evidence.ts'));
     assert.ok(includesText(spec.dod, 'Every acceptance criterion above is verified with evidence'));
-    assert.ok(someStart(spec.scenarios, 'Prove slice S1:'));
+    assert.deepEqual(spec.scenarios, [`Prove slice S1: ${sliceAc}`]);
   });
 
   test('a requirement-only spec slice — the round-9 dogfood shape — is intake-ready', async () => {
@@ -342,6 +352,10 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
       payloadOf(first.ctx).slices.map(s => s.id)
     );
     assert.ok(payloadOf(again.ctx).slices.every(s => !s.created));
+    for (const row of tasks.rows) {
+      assert.ok(row.labels?.includes('ship:run1'), row.id);
+      assert.ok(row.labels?.includes('ship:run2'), row.id);
+    }
   });
 
   test('a re-run repairs a legacy slice bead without rewriting its provenance', async () => {
@@ -462,6 +476,21 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
         name
       );
       assert.equal(h.tasks.rows.length, 0, name);
+    }
+  });
+
+  test('empty requirement text fails loud before materializing', async () => {
+    const cases = ['## Requirements\n\n- R1:\n', '## Requirements\n\n- R1:   \n'];
+    for (const text of cases) {
+      const h = harness({
+        text,
+        slice: () => [{ key: 'S1', title: 'a', requirements: ['R1'] }],
+      });
+      await assert.rejects(
+        async () => h.stage.invoke(callOf({ key: 'BRO-21' })),
+        /requirement R1 has no text/
+      );
+      assert.equal(h.tasks.rows.length, 0);
     }
   });
 

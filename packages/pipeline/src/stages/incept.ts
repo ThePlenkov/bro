@@ -218,6 +218,11 @@ interface Plan {
 async function planOf(deps: InceptDeps, call: StageCall): Promise<Plan> {
   const ref = specRefOf(call);
   const spec = await deps.read(call, ref);
+  const requirementRows = specRequirementTexts(spec.text);
+  const empty = requirementRows.find(r => r.text.trim() === '');
+  if (empty !== undefined) {
+    throw new InceptError(`requirement ${empty.id} has no text in ${ref.key}`);
+  }
   const drafts = (deps.slice ?? specSlices)(spec.text);
   checkDrafts(drafts, spec.text);
   return {
@@ -225,7 +230,7 @@ async function planOf(deps: InceptDeps, call: StageCall): Promise<Plan> {
     path: spec.path,
     sha: sha256(spec.text),
     drafts,
-    requirements: new Map(specRequirementTexts(spec.text).map(r => [r.id, r.text])),
+    requirements: new Map(requirementRows.map(r => [r.id, r.text])),
     owns: specOwns(spec.text),
   };
 }
@@ -341,10 +346,10 @@ function existingByContent(store: InceptTasks, sha: string): Map<string, TaskRow
  *  bead whose AC no longer names the spec row. */
 function requirementRow(plan: Plan, anchor: string): string {
   const text = plan.requirements.get(anchor);
-  if (text === undefined) {
+  if (!nonEmpty(text)) {
     throw new InceptError(`requirement ${anchor} has no text in ${plan.key}`);
   }
-  return `${plan.key}#${anchor}${text === '' ? '' : ` — ${text}`}`;
+  return `${plan.key}#${anchor} — ${text}`;
 }
 
 /** Acceptance rows — the requirement rows this slice maps, plus the
@@ -464,6 +469,15 @@ function idOf(ids: ReadonlyMap<string, string>, key: string): string {
   return id;
 }
 
+/** A reused content-key bead joins this run's label set. The store's
+ *  `add-label` patch is set-semantics on real backends, so concurrent
+ *  incept re-runs cannot double it. */
+function ensureRunLabel(store: InceptTasks, row: TaskRow, label: string): void {
+  if ((row.labels ?? []).includes(label)) return;
+  store.update(row.id, { 'add-label': label });
+  row.labels = [...(row.labels ?? []), label];
+}
+
 /** Create (or find) every bead, then add the missing `blocks` edges. */
 function materialize(store: InceptTasks, call: StageCall, plan: Plan): InceptSlice[] {
   const existing = existingByContent(store, plan.sha);
@@ -473,7 +487,10 @@ function materialize(store: InceptTasks, call: StageCall, plan: Plan): InceptSli
   for (const d of plan.drafts) {
     const found = existing.get(sliceContentLabel(plan.sha, d.key));
     const row = found ?? store.create(inputOf(plan, d, call));
-    if (found !== undefined) enrichRow(store, row, sectionsOf(plan, d));
+    if (found !== undefined) {
+      enrichRow(store, row, sectionsOf(plan, d));
+      ensureRunLabel(store, row, runLabelOf(call));
+    }
     ids.set(d.key, row.id);
     slices.push({
       key: d.key,

@@ -79,18 +79,51 @@ interface Requirement {
   text: string;
 }
 
-function requirementsOf(lines: readonly Line[]): Requirement[] {
-  const out: Requirement[] = [];
-  for (const { text: line } of section(lines, isRequirementsHeading)) {
-    const m = REQUIREMENT_LINE.exec(line.trim());
-    if (m?.[1] !== undefined) {
-      out.push({ id: m[1], text: line.trim().slice(m[0].length) });
-    } else if (isContinuation({ text: line })) {
-      const last = out.at(-1);
-      if (last !== undefined) last.text = `${last.text} ${line.trim()}`;
-    }
+type RequirementLineCase =
+  | { kind: 'requirement'; id: string; text: string }
+  | { kind: 'continuation'; text: string }
+  | { kind: 'other' };
+
+/** One physical line → the parser case it drives. Keeping the match
+ *  here lets the scan itself be a pipeline instead of a branchful loop. */
+function requirementLineCase(line: string): RequirementLineCase {
+  const trimmed = line.trim();
+  const m = REQUIREMENT_LINE.exec(trimmed);
+  if (m?.[1] !== undefined) {
+    return { kind: 'requirement', id: m[1], text: trimmed.slice(m[0].length) };
   }
+  if (isContinuation({ text: line })) return { kind: 'continuation', text: trimmed };
+  return { kind: 'other' };
+}
+
+type RequirementCaseHandler = (out: Requirement[], line: RequirementLineCase) => void;
+
+/** Line-kind table — adding a line case extends the classifier and its
+ *  handler, not the scan loop's control flow. */
+const REQUIREMENT_CASE_HANDLERS: Readonly<
+  Record<RequirementLineCase['kind'], RequirementCaseHandler>
+> = {
+  requirement: (out, line) => {
+    if (line.kind === 'requirement') out.push({ id: line.id, text: line.text });
+  },
+  continuation: (out, line) => {
+    const last = out.at(-1);
+    if (line.kind === 'continuation' && last !== undefined) {
+      last.text = `${last.text} ${line.text}`;
+    }
+  },
+  other: () => {},
+};
+
+const scanRequirementLine = (out: Requirement[], line: RequirementLineCase): Requirement[] => {
+  REQUIREMENT_CASE_HANDLERS[line.kind](out, line);
   return out;
+};
+
+function requirementsOf(lines: readonly Line[]): Requirement[] {
+  return section(lines, isRequirementsHeading)
+    .map(({ text }) => requirementLineCase(text))
+    .reduce<Requirement[]>(scanRequirementLine, []);
 }
 
 /** The spec's requirement anchors, in order. */
@@ -110,12 +143,22 @@ const isOwnsEntry = (v: unknown): v is string => typeof v === 'string' && v.trim
  *  copies into every slice bead. A malformed shape fails loud: a
  *  silently narrowed scope would turn the bead's DoR into a weaker
  *  contract than the spec it cites. */
+function ownsEntries(owns: unknown): string[] | undefined {
+  if (typeof owns === 'string') return isOwnsEntry(owns) ? [owns] : undefined;
+  if (!Array.isArray(owns) || !owns.every(isOwnsEntry)) return undefined;
+  return [...owns];
+}
+
 export function specOwns(text: string): string[] {
   const owns = parseFrontmatter(text).data.owns;
   if (owns === undefined || owns === null) return [];
-  if (typeof owns === 'string') return isOwnsEntry(owns) ? [owns] : [];
-  if (Array.isArray(owns) && owns.every(isOwnsEntry)) return [...owns];
-  throw new Error('spec-slices: frontmatter owns must be a string or a list of non-empty strings');
+  const entries = ownsEntries(owns);
+  if (entries === undefined) {
+    throw new Error(
+      'spec-slices: frontmatter owns must be a string or a list of non-empty strings'
+    );
+  }
+  return entries;
 }
 
 /** Bound a title at a word edge. */

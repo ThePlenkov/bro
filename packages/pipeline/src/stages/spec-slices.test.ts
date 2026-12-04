@@ -14,6 +14,73 @@ const BRO_21 = readFileSync(
   'utf8'
 );
 
+/** BRO-21's complete owns boundary, in declaration order. */
+const BRO21_OWNS = [
+  'formulas/ship.pipeline.toml',
+  'formulas/contract.pipeline.toml',
+  'packages/cli/src/commands/ship.ts',
+  'packages/cli/src/commands/ship-args.ts',
+  'packages/cli/src/commands/ship-args.test.ts',
+  'packages/cli/src/commands/ship-intent.ts',
+  'packages/cli/src/commands/ship-intent.test.ts',
+  'packages/cli/src/commands/ship-intent-deps.ts',
+  'packages/cli/src/ship-engines.ts',
+  'packages/cli/src/ship-engines.test.ts',
+  'packages/cli/src/ship-drive.ts',
+  'packages/cli/src/ship-publish.ts',
+  'packages/cli/src/ship-publish.test.ts',
+  'packages/cli/src/commands/ship.test.ts',
+  'packages/cli/src/commands/ship-config.ts',
+  'packages/cli/src/commands/ship-store.ts',
+  'packages/pipeline/src/stages/evidence.ts',
+  'packages/pipeline/src/stages/evidence.test.ts',
+  'packages/pipeline/src/questions.ts',
+  'packages/pipeline/src/questions.test.ts',
+  'packages/pipeline/src/delegation.ts',
+  'packages/pipeline/src/delegation.test.ts',
+  'packages/pipeline/src/stages/accept-delegation.test.ts',
+  'packages/pipeline/src/stages/asked.ts',
+  'packages/pipeline/src/stages/interview.ts',
+  'packages/pipeline/src/stages/interview.test.ts',
+  'packages/pipeline/src/stages/spec-author.ts',
+  'packages/pipeline/src/stages/spec-author.test.ts',
+  'packages/pipeline/src/stages/incept.ts',
+  'packages/pipeline/src/stages/incept.test.ts',
+  'packages/pipeline/src/stages/spec-slices.ts',
+  'packages/pipeline/src/stages/spec-slices.test.ts',
+  'packages/pipeline/src/stages/triage.ts',
+  'packages/pipeline/src/stages/triage.test.ts',
+  'packages/cli/src/spec-engines.ts',
+  'packages/cli/src/spec-engines.test.ts',
+  'packages/cli/src/incept-workspace.ts',
+  'packages/cli/src/incept-workspace.test.ts',
+  'packages/cli/src/spec-io.ts',
+  'packages/pipeline/src/stages/fanout.ts',
+  'packages/pipeline/src/stages/fanout.test.ts',
+  'packages/pipeline/src/stages/work-order.ts',
+  'packages/pipeline/src/stages/work-order.test.ts',
+  'packages/pipeline/src/stages/push-guard.ts',
+  'packages/pipeline/src/stages/push-guard.test.ts',
+  'packages/pipeline/src/stages/bound-e2e.ts',
+  'packages/pipeline/src/stages/bound-e2e.test.ts',
+  'packages/cli/src/develop-workspace.ts',
+  'packages/cli/src/develop-workspace.test.ts',
+  'packages/pipeline/src/stages/compensation.ts',
+  'packages/pipeline/src/stages/compensation.test.ts',
+  'packages/pipeline/src/stages/regression.ts',
+  'packages/pipeline/src/stages/regression.test.ts',
+  'packages/cli/src/commands/ship-abandon.ts',
+  'packages/cli/src/commands/ship-abandon.test.ts',
+  'packages/cli/src/commands/ship-observe.ts',
+  'site/content/docs/reference/ship.md',
+  'site/content/docs/commands/ship.md',
+  'skills/ship/SKILL.md',
+  'skills/ship/agents/openai.yaml',
+  'commands/ship.md',
+  'scripts/skill-command.ts',
+  'scripts/skill-command.test.ts',
+];
+
 describe('spec-slices — spec body → slice drafts (BRO-21 S4)', () => {
   test('the Requirements section yields its anchors in order', () => {
     assert.deepEqual(
@@ -31,18 +98,16 @@ describe('spec-slices — spec body → slice drafts (BRO-21 S4)', () => {
     );
   });
 
-  test('frontmatter owns yields the scope boundary in declaration order', () => {
-    assert.deepEqual(specOwns(BRO_21).slice(0, 3), [
-      'formulas/ship.pipeline.toml',
-      'formulas/contract.pipeline.toml',
-      'packages/cli/src/commands/ship.ts',
-    ]);
+  test('frontmatter owns yields the complete scope boundary in declaration order', () => {
+    assert.deepEqual(specOwns(BRO_21), BRO21_OWNS);
     assert.deepEqual(specOwns('---\nowns: [packages/x, "packages/y"]\n---\n# X\n'), [
       'packages/x',
       'packages/y',
     ]);
     assert.deepEqual(specOwns('# X\n'), []);
     assert.throws(() => specOwns('---\nowns: [packages/x, 7]\n---\n# X\n'), /frontmatter owns/);
+    assert.throws(() => specOwns('---\nowns: ""\n---\n# X\n'), /frontmatter owns/);
+    assert.throws(() => specOwns('---\nowns: "   "\n---\n# X\n'), /frontmatter owns/);
   });
 
   test('the ordered Slices list yields one draft per item, keys and anchors kept', () => {

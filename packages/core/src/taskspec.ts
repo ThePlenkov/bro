@@ -31,11 +31,12 @@
  * segment that would open structure (an ATX heading, a code fence)
  * throws, because a heading in an artifact truncates its section on
  * the next read and an unclosed fence hides every artifact after it.
- * The append is read-modify-write through `store.update({description})`
- * — best-effort like every store patch: two annotates racing one
- * item interleave, they don't transact. A `<!-- bro: -->` metadata
- * trailer keeps its body-last position across the append
- * (taskmeta.ts's contract).
+ * The append is read-modify-write through `store.update({description})`.
+ * A filesystem-backed store serializes that window through an advisory
+ * lock in its data dir, so concurrent bro annotators merge instead of
+ * clobbering one another; a file-less backend keeps its own patch
+ * semantics. A `<!-- bro: -->` metadata trailer keeps its body-last
+ * position across the append (taskmeta.ts's contract).
  *
  * The append is content-idempotent: an existing live level-2 section
  * with the same heading name (case-insensitive) and identical content
@@ -49,6 +50,8 @@
  * fence, and bullet probes are linear string scans, so a hostile
  * body can't wedge the event loop (CodeQL polynomial-regex).
  */
+import { join } from 'node:path';
+import { withFileLock } from './filelock.ts';
 import { bodyMeta, stripMeta, withMeta } from './taskmeta.ts';
 import type { TaskRow, TaskStore } from './tasks.ts';
 
@@ -95,13 +98,13 @@ type SpecField = 'acceptance' | 'dod' | 'dor' | 'scenarios';
 type SpecFields = Pick<TaskSpec, 'body' | 'acceptance' | 'dod' | 'dor' | 'scenarios'>;
 
 /** Managed heading name (lowercased) → the field its section feeds.
- *  Lookups are own-key gated — see {@link managedField}. */
-const MANAGED: Record<string, SpecField> = {
-  acceptance: 'acceptance',
-  dod: 'dod',
-  dor: 'dor',
-  scenarios: 'scenarios',
-};
+ *  A typed Map keeps prototype-member headings out by construction. */
+const MANAGED: ReadonlyMap<string, SpecField> = new Map<string, SpecField>([
+  ['acceptance', 'acceptance'],
+  ['dod', 'dod'],
+  ['dor', 'dor'],
+  ['scenarios', 'scenarios'],
+]);
 
 /** A body line with its fenced-ness — lines inside a code fence are
  *  literal text: no headings start, no bullets count. */
@@ -161,8 +164,8 @@ function headingName(text: string): string {
  *  before the name (`##Acceptance` — no space — is prose). */
 function legalHeading(raw: string, i: number, level: number): boolean {
   if (level === 0 || level > 6) return false;
-  const next = raw[i + level];
-  return next === undefined || isBlank(next);
+  const next = raw.charAt(i + level);
+  return next === '' || isBlank(next);
 }
 
 /** ATX heading probe — a linear string scan, never a regex on
@@ -186,7 +189,7 @@ interface FenceMark {
 /** 3+ of one fence char after the indent → the mark, else null.
  *  ` ``` ` and `~~~` are the only chars. */
 function fenceMark(raw: string, i: number): { ch: string; len: number } | null {
-  const ch = raw[i];
+  const ch = raw.charAt(i);
   if (ch !== '`' && ch !== '~') return null;
   const len = charRun(raw, i, ch);
   return len >= 3 ? { ch, len } : null;
@@ -211,10 +214,10 @@ function fenceOf(raw: string): FenceMark | null {
  *  digits per CommonMark. */
 function numberedText(t: string): string | null {
   let i = 0;
-  while (isDigit(t[i])) i++;
+  while (isDigit(t.charAt(i))) i++;
   if (i > 9) return null;
-  const dot = t[i] === '.' || t[i] === ')';
-  return dot && isBlank(t[i + 1]) ? t.slice(i + 1).trim() : null;
+  const dot = t.charAt(i) === '.' || t.charAt(i) === ')';
+  return dot && isBlank(t.charAt(i + 1)) ? t.slice(i + 1).trim() : null;
 }
 
 /** Bullet item text — `-`/`*`/`+`/`•` or `N.`/`N)` numbered — or
@@ -276,7 +279,7 @@ interface ParseState {
 function managedField(h: Heading): SpecField | undefined {
   if (h.level !== 2) return undefined;
   const name = h.name.toLowerCase();
-  return Object.hasOwn(MANAGED, name) ? MANAGED[name] : undefined;
+  return MANAGED.get(name);
 }
 
 /** A heading line — starts its managed section on first sighting and
@@ -349,13 +352,17 @@ function putItems(
   lines: Line[] | undefined
 ): void {
   const items = itemsOf(lines ?? []);
-  if (items.length > 0) fields[k] = items;
+  if (items.length === 0) return;
+  if (k === 'acceptance') fields.acceptance = items;
+  else fields.scenarios = items;
 }
 
 /** Text sections — verbatim, absent when empty. */
 function putText(fields: SpecFields, k: 'dod' | 'dor', lines: Line[] | undefined): void {
   const t = textOf(lines);
-  if (t !== undefined) fields[k] = t;
+  if (t === undefined) return;
+  if (k === 'dod') fields.dod = t;
+  else fields.dor = t;
 }
 
 /** Collected lines → the spec fields — body verbatim, item sections
@@ -509,7 +516,7 @@ const flattenLines = (lines: readonly string[]): string[] => lines.flatMap(l => 
 /** Line-for-line equality — never substring: `- q1\n- q2` inside
  *  `- q1\n- q2\n- q3` is a different artifact. */
 const sameLines = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((l, i) => l === b[i]);
+  a.length === b.length && a.every((l, i) => l === b.at(i));
 
 /** annotate's crash-window dedup — a re-fire after an annotate that
  *  already landed must not accrete a second identical section. An
@@ -528,6 +535,29 @@ function alreadyAnnotated(body: string, h: string, lines: readonly string[]): bo
   );
 }
 
+/** Store object → its annotate lock path; null marks a file-less
+ *  backend. The probe is cached so every annotate does not shell out
+ *  to `bd where` again. */
+const annotateLocks = new WeakMap<TaskStore, string | null>();
+
+function annotateLock(store: TaskStore): string | null {
+  const cached = annotateLocks.get(store);
+  if (cached !== undefined) return cached;
+  const dir = store.dataDir?.();
+  const lock = dir === undefined || dir === '' ? null : join(dir, 'taskspec-annotate.lock');
+  annotateLocks.set(store, lock);
+  return lock;
+}
+
+/** Run one annotate read-modify-write inside the store's inter-process
+ *  lock when it has a filesystem home. The read stays INSIDE the lock:
+ *  reading before acquisition would reopen the very stale-write window
+ *  the lock exists to close. */
+function withAnnotateLock<T>(store: TaskStore, fn: () => T): T {
+  const lock = annotateLock(store);
+  return lock === null ? fn() : withFileLock(lock, fn, { label: 'taskspec annotate lock' });
+}
+
 /**
  * The prod adapter — the TaskSpecFacade over a TaskStore. bd is the
  * first store it binds (`taskSpecFacade(taskStore(dir))`); any
@@ -544,17 +574,19 @@ export function taskSpecFacade(store: TaskStore): TaskSpecFacade {
     },
     annotate: (id, heading, lines) => {
       const h = checkAnnotateInput(heading, lines);
-      const row = store.get(id);
-      if (row === undefined) {
-        throw new Error(`taskSpec annotate: item "${id}" is not in the store`);
-      }
-      guardDuplicate(row, h, id);
-      // crash-window dedup — the same artifact already on the item is
-      // this re-fire's own earlier write; appending would only accrete.
-      if (alreadyAnnotated(stripMeta(row.description), h, lines)) {
-        return;
-      }
-      store.update(id, { description: appendSection(row, `## ${h}\n${lines.join('\n')}`) });
+      withAnnotateLock(store, () => {
+        const row = store.get(id);
+        if (row === undefined) {
+          throw new Error(`taskSpec annotate: item "${id}" is not in the store`);
+        }
+        guardDuplicate(row, h, id);
+        // crash-window dedup — the same artifact already on the item is
+        // this re-fire's own earlier write; appending would only accrete.
+        if (alreadyAnnotated(stripMeta(row.description), h, lines)) {
+          return;
+        }
+        store.update(id, { description: appendSection(row, `## ${h}\n${lines.join('\n')}`) });
+      });
     },
   };
 }
