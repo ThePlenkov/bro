@@ -104,6 +104,24 @@ const acceptPending = (d: string, runId = 'R1', item = ITEM): void =>
     { stage: 'accept', intent: 'emit' }, // verdict-less — the pending anchor
   ]);
 
+/** A contract-formula candidate parked at work by the in-flight
+ *  semaphore — the capacity-anchor fixture the occupancy tests share. */
+const writeSaturatedAtWork = (d: string): void =>
+  writeRun(d, 'CAND', 'bro-cand', [
+    { stage: 'classify', intent: 'judge', verdict: 'solo' },
+    { stage: 'route', intent: 'judge', verdict: 'spawn' },
+    { stage: 'intake', intent: 'spec', verdict: 'accepted' },
+    {
+      stage: 'work',
+      intent: 'alert',
+      extra: {
+        alert: 'stage-saturated',
+        resume: 'work',
+        detail: 'in_flight 1 reached',
+      },
+    },
+  ]);
+
 /** Engines that carry a resume from accept's settle to `end`:
  *  merge→landed, capture→captured. Everything before the anchor is
  *  already journaled — only post-anchor stages run. */
@@ -603,20 +621,7 @@ describe('wakePipeline — provider walls + capacity', () => {
   test('stage-saturated alert waits for journaled capacity, wakes when a seat frees', async () => {
     const { dir, d } = repo();
     // the candidate: parked at the work door by in_flight=1 saturation
-    writeRun(d, 'CAND', 'bro-cand', [
-      { stage: 'classify', intent: 'judge', verdict: 'solo' },
-      { stage: 'route', intent: 'judge', verdict: 'spawn' },
-      { stage: 'intake', intent: 'spec', verdict: 'accepted' },
-      {
-        stage: 'work',
-        intent: 'alert',
-        extra: {
-          alert: 'stage-saturated',
-          resume: 'work',
-          detail: 'in_flight 1 reached',
-        },
-      },
-    ]);
+    writeSaturatedAtWork(d);
     // the occupant: a pending spawn intent at work — moving + holding
     // the stage seat (flowTail's crash-window rule)
     writeRun(d, 'SIB', 'bro-sib', [
@@ -701,20 +706,7 @@ describe('wakePipeline — provider walls + capacity', () => {
   test('stage-saturated occupancy counts a legacy unstamped mover conservatively', async () => {
     const { dir, d } = repo();
     // the candidate: parked at the work door by in_flight saturation
-    writeRun(d, 'CAND', 'bro-cand', [
-      { stage: 'classify', intent: 'judge', verdict: 'solo' },
-      { stage: 'route', intent: 'judge', verdict: 'spawn' },
-      { stage: 'intake', intent: 'spec', verdict: 'accepted' },
-      {
-        stage: 'work',
-        intent: 'alert',
-        extra: {
-          alert: 'stage-saturated',
-          resume: 'work',
-          detail: 'in_flight 1 reached',
-        },
-      },
-    ]);
+    writeSaturatedAtWork(d);
     // the occupant: a PRE-STAMPING legacy journal — formula_sha ''
     // proves nothing about its formula. A pending spawn is a live
     // mover; an unplaceable one must spend a seat in every formula's

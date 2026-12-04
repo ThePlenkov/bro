@@ -6,7 +6,6 @@ import { type JournalRow, journalRecords, memoryJournal, type PipelineJournal } 
 import {
   type EngineFn,
   type EngineMap,
-  type EngineResult,
   JOURNAL_EVENTS,
   PARK_ALERTS,
   type RecheckFn,
@@ -16,6 +15,7 @@ import {
   type StageCall,
 } from './runner.ts';
 import { SPEC_FORMULA } from './spec-formula.fixture.ts';
+import { engineSpy as spy, type EngineSpy as Spy } from './testkit.ts';
 
 /** The spec's own 6-stage formula (specs/bro-7d5nb.md) — derived from
  *  the SAME TOML fixture the parser conformance test parses, so the
@@ -23,25 +23,6 @@ import { SPEC_FORMULA } from './spec-formula.fixture.ts';
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
 
 const SHA = 'deadbeef';
-
-interface Spy {
-  calls: StageCall[];
-  fn: EngineFn;
-}
-
-/** A scripted engine — answers each call with the next queued result;
- *  `calls` records every invocation for assertions. 'pending' is a
- *  valid EngineOutcome — the run parks leaving a verdict-less intent. */
-const spy = (results: (EngineResult | Error | 'pending')[], calls: StageCall[] = []): Spy => ({
-  calls,
-  fn: async call => {
-    calls.push(call);
-    const next = results.shift();
-    if (next === undefined) throw new Error(`scripted engine exhausted at ${call.stage.name}`);
-    if (next instanceof Error) throw next;
-    return next;
-  },
-});
 
 const happyScript = (complexity = 'complex') => ({
   judge: spy([
