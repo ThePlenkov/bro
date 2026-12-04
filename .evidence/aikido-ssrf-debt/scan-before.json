@@ -1,0 +1,20 @@
+{
+  "issues": [
+    {
+      "issue_title": "HTTP request might enable SSRF attack",
+      "issue_description": "If an attacker can control the URL input leading into this http request, the attack might be able to perform an SSRF attack. This kind of attack is even more dangerous is the application returns the result of the URL fetch to the user. It can serve as an initial access point for an attacker for stealing credentials in the cloud.",
+      "issue_remediation": "If possible, only allow requests to verified domains. If not, consult the article linked above to learn about other mitigating techniques such as disabling redirects, blocking private IPs and making sure private services have internal authentication. If you return data coming from the request to the user, validate the data before returning it to make sure you don't return random data.",
+      "issue_severity": 60,
+      "issue_file": "site/src/routes/debt.tsx",
+      "issue_start_line": 316,
+      "issue_end_line": 316,
+      "issue_start_column": 26,
+      "issue_end_column": 46,
+      "issue_snippet": "    paths.map(p => fetch(`${RAW}/${sha}/${p}`).then(r => (r.ok ? r.text() : '')))",
+      "issue_rule_id": "AIK_js_ssrf"
+    }
+  ],
+  "scanned_files": 1,
+  "skipped_paths": [],
+  "_mcp_is_error": false
+}
