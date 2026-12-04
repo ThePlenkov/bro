@@ -23,6 +23,8 @@ import type {
   ApprovalProbeOpts,
   ApprovalVerdict,
   CheckInfo,
+  CreatePrInput,
+  CreatedPr,
   MergeOpts,
   MergedPr,
   MergedPrInfo,
@@ -2163,6 +2165,76 @@ function githubReaction(
 
 /** The ReviewFacade bound to a dir — `gh repo view`/`gh pr view` run
  *  there so repo/PR detection follows the facade's repo, not cwd. */
+/** `gh pr create`, idempotent on the head branch — a crash or a racing
+ *  creator is resolved by re-listing the branch, never by editing or
+ *  duplicating the existing PR. */
+type CreatedPrRow = { number: number; url: string };
+
+function firstRow(rows: CreatedPrRow[]): CreatedPrRow | null {
+  for (const row of rows) return row;
+  return null;
+}
+
+function listOpenPrs(dir: string, input: CreatePrInput): CreatedPrRow[] {
+  return ghJson(
+    [
+      'pr',
+      'list',
+      '--repo',
+      input.repo,
+      '--head',
+      input.head,
+      '--state',
+      'open',
+      '--json',
+      'number,url',
+    ],
+    dir
+  );
+}
+
+function createArgs(input: CreatePrInput): string[] {
+  const args = [
+    'pr',
+    'create',
+    '--repo',
+    input.repo,
+    '--head',
+    input.head,
+    '--title',
+    input.title,
+    '--body',
+    input.body,
+  ];
+  if (input.base !== undefined) args.push('--base', input.base);
+  if (input.draft === true) args.push('--draft');
+  return args;
+}
+
+function createdFromOutput(out: string): CreatedPr | null {
+  const found = /\/pull\/(\d+)/.exec(out.trim());
+  return found === null ? null : { pr: Number(found[1]), url: out.trim() };
+}
+
+function createdOrThrow(dir: string, input: CreatePrInput): CreatedPr {
+  const created = firstRow(listOpenPrs(dir, input));
+  if (created === null) throw new Error(`gh pr create for ${input.head} returned no usable PR`);
+  return { pr: created.number, url: created.url };
+}
+
+function createPr(dir: string, input: CreatePrInput): CreatedPr {
+  const existing = firstRow(listOpenPrs(dir, input));
+  if (existing !== null) return { pr: existing.number, url: existing.url };
+  try {
+    const created = createdFromOutput(gh(createArgs(input), dir));
+    return created ?? createdOrThrow(dir, input);
+  } catch (err) {
+    const raced = firstRow(listOpenPrs(dir, input));
+    if (raced === null) throw err;
+    return { pr: raced.number, url: raced.url };
+  }
+}
+
 export function githubReview(dir: string = process.cwd()): ReviewFacade {
   return {
     refIdentity: { ...githubRefIdentity, host: ghHost() },
@@ -2207,6 +2279,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         ],
         dir
       ).map(p => p.number);
+    },
+    createPr(input) {
+      return createPr(dir, input);
     },
     openPrs(repo) {
       // the facade's most-recently-updated-first order comes from the

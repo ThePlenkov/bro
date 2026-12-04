@@ -48,6 +48,7 @@ import { parseNativeSpec } from '@broject/spec';
 import { developWorkspace } from './develop-workspace.ts';
 import { inceptWorkspace } from './incept-workspace.ts';
 import { specWorkspace } from './spec-engines.ts';
+import { publishSpecPr } from './ship-publish.ts';
 
 /** A seam the ship run reached that has no production surface yet. */
 export class ShipSeamError extends Error {
@@ -236,15 +237,6 @@ export function parseDraft(text: string): SpecDraft {
   return raw as SpecDraft;
 }
 
-/** No connector carries a PR-create surface, so the spec PR (slice 0)
- *  cannot be opened here — refuse loudly, never report a fake PR. */
-function refusePublish(): never {
-  throw new ShipSeamError(
-    'spec PR publish: no review host exposes a PR-create surface yet — the spec is written ' +
-      'and linted; open its PR from the ship/<key>-spec branch and wake the run'
-  );
-}
-
 // --- triage: paths from the spec's owns, open PRs, live claims -------------
 
 type SpecReader = Pick<InceptDeps, 'read'>;
@@ -378,7 +370,7 @@ export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlo
       ...ask,
       ...specWorkspace(dir),
       draft: async (_call, input) => parseDraft(await deps.turn(draftPrompt(input))),
-      publish: refusePublish,
+      publish: publishSpecPr(dir, deps.host()),
     }),
     incept: inceptStage({
       ...ask,

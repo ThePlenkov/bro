@@ -100,7 +100,7 @@ export type GitRun = (args: string[], cwd: string) => void;
 // (SonarCloud S4036, same seam as skills-spawn/otel). The env stays
 // inherited on purpose: the push runs the worktree's git hooks, which
 // resolve their own toolchain (node, npm, …) through the operator's PATH.
-const gitRun: GitRun = (args, cwd) => {
+export const gitRun: GitRun = (args, cwd) => {
   execFileSync(gitBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
 };
 

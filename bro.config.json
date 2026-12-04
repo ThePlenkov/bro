@@ -20,6 +20,12 @@
   "sdd": {
     "mode": "gate"
   },
+  "ship": {
+    "delegate": {
+      "provider": "orcarouter",
+      "model": "orcarouter/free"
+    }
+  },
   "skills": {
     "install": ["github:herdrdev/herdr/skills/herdr", "local:skills/bro-herdr"],
     "agents": ["universal"]
@@ -139,7 +145,8 @@
       "apiKeyCommand": "secret-tool lookup service typesafe.ai",
       "models": {
         "typesafe/jev-1.13": "systemone",
-        "typesafe/jev-latest": "systemone"
+        "typesafe/jev-latest": "systemone",
+        "orcarouter/free": "openai-compat"
       }
     },
     "provider-a": {

@@ -124,6 +124,44 @@ describe('bro fleet delegate — --wait', () => {
     }
   });
 
+  test('an api provider with an openai-compat model serves the wait turn as chat', async () => {
+    const fx = fixture();
+    try {
+      const { fetch, calls } = fakeFetch({
+        status: 200,
+        body: {
+          model: 'chat-model-r2',
+          choices: [{ message: { content: '{"title":"Draft"}' } }],
+        },
+      });
+      const apiEnv = env({
+        providers: {
+          api1: {
+            type: 'api',
+            baseUrl: 'https://orca.test',
+            models: { 'chat-model': 'openai-compat' },
+          },
+        },
+      });
+      const r = await delegate(
+        fx.main,
+        apiEnv,
+        { prompt: 'draft as json', provider: 'api1', model: 'chat-model', mode: 'wait' },
+        { fetch }
+      );
+      assert.equal(r.mode, 'wait');
+      if (r.mode !== 'wait') return assert.fail('wait mode expected');
+      assert.equal(r.provider, 'api1');
+      assert.equal(r.model, 'chat-model-r2');
+      assert.equal(r.text, '{"title":"Draft"}');
+      assert.equal(calls[0]?.url, 'https://orca.test/v1/chat/completions');
+      const body = JSON.parse(calls[0]?.init.body ?? '{}') as { model?: string };
+      assert.equal(body.model, 'chat-model');
+    } finally {
+      fx.restore();
+    }
+  });
+
   test('BRO_AGENT_ID on the caller pins delegatedBy into the wait result', async () => {
     const fx = fixture();
     try {

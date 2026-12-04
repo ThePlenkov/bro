@@ -383,6 +383,10 @@ interface Run {
   maxInFlight?: number;
   customer?: string;
   ctx: PipelineContext;
+  /** creation-time seed, snapshotted for the first durable row */
+  seedCtx?: Record<string, unknown>;
+  /** true until the first row this run writes carries `seed_ctx` */
+  seedPending: boolean;
   seq: number;
 }
 
@@ -633,6 +637,12 @@ function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
   return map;
 }
 
+function seedSnapshot(ctx: PipelineContext | undefined): Record<string, unknown> | undefined {
+  return ctx !== undefined && Object.keys(ctx).length > 0
+    ? (JSON.parse(JSON.stringify(ctx)) as Record<string, unknown>)
+    : undefined;
+}
+
 function initRun(
   formula: PipelineFormula,
   item: string,
@@ -648,6 +658,9 @@ function initRun(
     );
   }
   const runId = runIdFor(opts, journal);
+  const runJournal = journalFor(opts, journal, runId);
+  const fresh = !runJournal.rows().some(r => r.run_id === runId && r.item === item);
+  const seedCtx = seedSnapshot(opts.ctx);
   return {
     formula,
     item,
@@ -658,7 +671,7 @@ function initRun(
     // injected journal's rows UNION in; they never subtract from the
     // durable plane
     occupancyDir: opts.dir,
-    journal: journalFor(opts, journal, runId),
+    journal: runJournal,
     engines: engineMapFor(opts.engines),
     admit: opts.admit,
     admitIntents: opts.admitIntents ?? [...DEFAULT_ADMIT_INTENTS],
@@ -675,6 +688,8 @@ function initRun(
     // null-prototype: engine payloads flat-merge onto ctx, and a
     // hostile `__proto__` key must land as inert data, never a setter
     ctx: Object.assign(Object.create(null), opts.ctx) as PipelineContext,
+    ...(seedCtx !== undefined ? { seedCtx } : {}),
+    seedPending: fresh && seedCtx !== undefined,
     seq: 0,
   };
 }
@@ -712,6 +727,10 @@ function rowFor(run: Run, to: NextStep, intent: string): JournalRow {
   if (to.notes !== undefined) row.notes = to.notes;
   if (run.customer !== undefined) row.customer = run.customer;
   if (run.maxInFlight !== undefined) row.max_in_flight = run.maxInFlight;
+  if (run.seedPending && run.seedCtx !== undefined) {
+    row.seed_ctx = run.seedCtx;
+    run.seedPending = false;
+  }
   return row;
 }
 
@@ -1267,10 +1286,23 @@ async function resumeStep(
 const settledRow = (r: JournalRow): boolean =>
   r.alert === undefined && r.verdict !== undefined && r.admit !== true;
 
+/** The creation seed replay — flat context entries only (it is not a
+ *  stage payload), before the row's own payload so stage output wins. */
+function absorbSeed(run: Run, seed: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(seed)) {
+    if (!Reflect.set(run.ctx, key, value)) {
+      throw new TypeError(`pipeline context is not writable (seed ${key})`);
+    }
+  }
+}
+
 /** Journaled payloads replay into the context — verdict-settled
- *  records only, in seq order (a pending intent produced nothing). */
+ *  records only, in seq order (a pending intent produced nothing). The
+ *  seed envelope on the first row replays first: it is the run's
+ *  creation input, not stage output. */
 function replayCtx(run: Run, records: JournalRow[]): void {
   for (const r of records) {
+    if (r.seed_ctx !== undefined) absorbSeed(run, r.seed_ctx);
     if (settledRow(r)) {
       absorb(run, r.stage, r.payload);
     }

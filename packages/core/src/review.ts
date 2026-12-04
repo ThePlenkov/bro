@@ -226,6 +226,22 @@ export interface MergedPrQuery {
   state?: 'merged' | 'closed' | 'all';
 }
 
+/** A pull/merge request creation request — connector-neutral; `head`
+ *  is the already-pushed branch on the target repo. */
+export interface CreatePrInput {
+  repo: string;
+  head: string;
+  title: string;
+  body: string;
+  base?: string;
+  draft?: boolean;
+}
+
+export interface CreatedPr {
+  pr: number;
+  url: string;
+}
+
 export interface MergeOpts {
   method: 'squash' | 'merge' | 'rebase';
   /** Pin the merge to the sha the gate evaluated — a head that moved
@@ -289,6 +305,11 @@ export interface ReviewFacade {
    *  leaves callers on the prsForBranch scan. Connector-bounded (one
    *  listing page); a repo past the cap under-counts, never errors. */
   openPrs?(repo: string): { pr: number; headRef: string }[];
+  /** Create a PR/MR for an already-pushed head branch. Implementations
+   *  must be idempotent on `head`: an open request for the same branch
+   *  is found and returned, never duplicated or mutated. Optional — a
+   *  host without PR creation leaves callers fail closed. */
+  createPr?(input: CreatePrInput): CreatedPr;
   /** Close a PR/MR without merging it (orphan/reconcile cleanup).
    *  Optional — hosts without it report once and skip the action. */
   closePr?(t: PrTarget): void;

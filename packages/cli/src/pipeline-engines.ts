@@ -91,6 +91,7 @@ import {
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
 import { delegate } from './commands/delegate.ts';
+import { shipConfigOf } from './develop-workspace.ts';
 import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
 import { developWorkspace } from './develop-workspace.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
@@ -594,7 +595,13 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
  *  the routed pooled agent; a detached result is a contract break. */
 function agentTurn(dir: string, env: ReturnType<typeof loadAgentEnv>): TextTurn {
   return async prompt => {
-    const r = await delegate(dir, env, { prompt, mode: 'wait' });
+    const pin = shipConfigOf(dir).delegate;
+    const r = await delegate(dir, env, {
+      prompt,
+      mode: 'wait',
+      ...(pin.provider !== undefined ? { provider: pin.provider } : {}),
+      ...(pin.model !== undefined ? { model: pin.model } : {}),
+    });
     if (r.mode !== 'wait') throw new Error('ship: the spec draft turn did not run in wait mode');
     return r.text;
   };
