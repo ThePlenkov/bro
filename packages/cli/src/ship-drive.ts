@@ -93,16 +93,16 @@ export function childDriver(
   };
 }
 
-/** The git seam the push runs through — injectable for tests. */
-export type GitRun = (args: string[], cwd: string) => void;
+/** The git seam the push runs through — injectable for tests. Returns
+ *  stdout so callers can probe remote state (`ls-remote`, `show`). */
+export type GitRun = (args: string[], cwd: string) => string;
 
 // gitBin() — the absolute resolved binary, never a PATH lookup at spawn
 // (SonarCloud S4036, same seam as skills-spawn/otel). The env stays
 // inherited on purpose: the push runs the worktree's git hooks, which
 // resolve their own toolchain (node, npm, …) through the operator's PATH.
-export const gitRun: GitRun = (args, cwd) => {
-  execFileSync(gitBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-};
+export const gitRun: GitRun = (args, cwd) =>
+  execFileSync(gitBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8');
 
 /** bound-e2e's `push`: the verified slice's HEAD to its upstream branch.
  *  Hooks run (no `--no-verify`, ever); a refused push throws. */

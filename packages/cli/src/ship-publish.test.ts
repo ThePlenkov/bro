@@ -45,6 +45,7 @@ describe('publishSpecPr', () => {
       const publish = publishSpecPr(dir, host([], created), (args, cwd) => {
         gitCalls.push([...args, `@${cwd}`]);
         if (args[0] === 'commit') copied = readFileSync(join(cwd, pr.path), 'utf8');
+        return '';
       });
       assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/42' });
       assert.equal(created.length, 1);
@@ -53,6 +54,7 @@ describe('publishSpecPr', () => {
       const verbs = gitCalls.map(args => args.slice(0, 2).join(' '));
       assert.deepEqual(verbs, [
         'worktree add',
+        'ls-remote origin',
         'add --',
         'commit -m',
         'push origin',
@@ -65,6 +67,48 @@ describe('publishSpecPr', () => {
     }
   });
 
+  test('a retry after a crash between push and PR creation reuses the remote branch — no re-commit, no non-fast-forward push', () => {
+    const dir = repo();
+    try {
+      const created: CreatePrInput[] = [];
+      const gitCalls: string[][] = [];
+      const publish = publishSpecPr(dir, host([], created), (args, cwd) => {
+        gitCalls.push([...args, `@${cwd}`]);
+        if (args[0] === 'ls-remote') return `abc123\trefs/heads/${pr.branch}\n`;
+        if (args[0] === 'show') return '# spec\n';
+        return '';
+      });
+      assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/42' });
+      assert.equal(created.length, 1);
+      const verbs = gitCalls.map(args => args.slice(0, 2).join(' '));
+      assert.ok(!verbs.includes('commit -m'), `no re-commit: ${verbs.join(', ')}`);
+      assert.ok(!verbs.includes('push origin'), `no re-push: ${verbs.join(', ')}`);
+      assert.ok(verbs.includes('ls-remote origin'), `remote state checked: ${verbs.join(', ')}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a remote branch whose spec content differs fails loud — never mutated, never force-pushed', () => {
+    const dir = repo();
+    try {
+      const created: CreatePrInput[] = [];
+      const gitCalls: string[][] = [];
+      const publish = publishSpecPr(dir, host([], created), (args, cwd) => {
+        gitCalls.push([...args, `@${cwd}`]);
+        if (args[0] === 'ls-remote') return `abc123\trefs/heads/${pr.branch}\n`;
+        if (args[0] === 'show') return '# unrelated\n';
+        return '';
+      });
+      assert.throws(() => publish(call, pr), /already exists with different content/);
+      assert.equal(created.length, 0);
+      const verbs = gitCalls.map(args => args.slice(0, 2).join(' '));
+      assert.ok(!verbs.includes('push origin'), `no push: ${verbs.join(', ')}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('an externally created PR for the branch is found — no push, no duplicate create', () => {
     const dir = repo();
     try {
@@ -72,6 +116,7 @@ describe('publishSpecPr', () => {
       let gitCalls = 0;
       const publish = publishSpecPr(dir, host([17], created), () => {
         gitCalls += 1;
+        return '';
       });
       assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/17' });
       assert.equal(gitCalls, 0);

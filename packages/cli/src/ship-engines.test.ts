@@ -277,7 +277,10 @@ describe('triage probes', () => {
 describe('bound-e2e push seam (bro-vzatz)', () => {
   test('pushes HEAD with hooks — never a bypass flag', async () => {
     const ran: [string[], string][] = [];
-    await worktreePush((args, cwd) => ran.push([args, cwd]))(call, '/wt');
+    await worktreePush((args, cwd) => {
+      ran.push([args, cwd]);
+      return '';
+    })(call, '/wt');
     assert.deepEqual(ran, [[['push', '--set-upstream', 'origin', 'HEAD'], '/wt']]);
     assert.ok(!ran[0]?.[0].includes('--no-verify'));
   });
