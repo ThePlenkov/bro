@@ -24,17 +24,18 @@ Print **plugin help only** (do **not** run `bro --help` / dump the full CLI):
 
 ## Dispatch table
 
-| Invocation      | CLI family         | Skill for policy         |
-| --------------- | ------------------ | ------------------------ |
-| `/bro act [PR]` | `bro review act`   | `skills/act/SKILL.md`    |
-| `/bro debt`     | `bro review debt`  | `skills/debt/SKILL.md`   |
-| `/bro work`     | `bro work`         | `skills/work/SKILL.md`   |
-| `/bro loop`     | `bro flow loop`    | `skills/loop/SKILL.md`   |
-| `/bro next`     | `bro flow next`    | `skills/next/SKILL.md`   |
-| `/bro fleet`    | `bro fleet`        | `skills/agents/SKILL.md` |
-| `/bro watch`    | `bro review watch` | `skills/watch/SKILL.md`  |
-| `/bro drive`    | `bro review drive` | `skills/drive/SKILL.md`  |
-| `/bro status`   | `bro status`       | `skills/status/SKILL.md` |
+| Invocation       | CLI family         | Skill for policy         |
+| ---------------- | ------------------ | ------------------------ |
+| `/bro act [PR]`  | `bro review act`   | `skills/act/SKILL.md`    |
+| `/bro debt`      | `bro review debt`  | `skills/debt/SKILL.md`   |
+| `/bro work`      | `bro work`         | `skills/work/SKILL.md`   |
+| `/bro loop`      | `bro flow loop`    | `skills/loop/SKILL.md`   |
+| `/bro next`      | `bro flow next`    | `skills/next/SKILL.md`   |
+| `/bro fleet`     | `bro fleet`        | `skills/agents/SKILL.md` |
+| `/bro watch`     | `bro review watch` | `skills/watch/SKILL.md`  |
+| `/bro drive`     | `bro review drive` | `skills/drive/SKILL.md`  |
+| `/bro status`    | `bro status`       | `skills/status/SKILL.md` |
+| `/bro ship [PR]` | `bro ship`         | `skills/ship/SKILL.md`   |
 
 Other `/bro <name>` → `bro <name> <args>` with `skills/<name>/SKILL.md` when it exists. Full CLI: `bro help` (not `/bro`).
 

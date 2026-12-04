@@ -49,6 +49,7 @@ import { fileURLToPath } from 'node:url';
 import { CURSOR_SELF_TOOL_MATCHER } from '../packages/cli/src/cursor-hook.ts';
 import { providerHooksJson } from '../packages/devin/src/plugin.ts';
 import { bundleAdapter } from './bundle-adapter.ts';
+import { renderSkillCommand, SkillCommandError, skillCommands } from './skill-command.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = process.argv.includes('--check');
@@ -856,61 +857,44 @@ emit(
   })
 );
 
-// `/bro` — one dispatcher command across clients. skills/bro/SKILL.md is
-// the canonical content: the provider client resolves skills as slash commands, codex
-// and every skills/-linked adapter read the same file. Claude's native
-// surface is commands/bro.md; opencode's is .opencode/commands/bro.md —
-// derived from the skill body here so a hand edit on either side surfaces
-// as check:plugins drift. (Codex has no custom prompt surface: it reads
-// the canonical skills/bro/SKILL.md.) opencode's /bro is also native
-// (opencode-tui.ts), but the command file ships too.
-const BRO_SKILL = 'skills/bro/SKILL.md';
-if (!existsSync(join(ROOT, BRO_SKILL))) {
-  // same convention as the `null` adapter entries: generation can't
-  // create a missing hand-written source — error in write mode, drift
-  // in check mode
-  if (!CHECK) {
-    console.error(`required canonical file missing: ${BRO_SKILL}`);
+// Plugin commands derived from skill bodies (scripts/skill-command.ts).
+// `/bro` — one dispatcher command across clients: skills/bro/SKILL.md is
+// the canonical content (the provider client resolves skills as slash
+// commands, codex and every skills/-linked adapter read the same file).
+// Claude's native surface is commands/<name>.md, derived from the skill
+// body here so a hand edit on either side surfaces as check:plugins
+// drift. `/bro:ship` (BRO-21) is namespaced: Claude Code owns the bare
+// `/ship`. (Codex has no custom prompt surface: it reads the canonical
+// skill.) opencode's /bro is native (opencode-tui.ts).
+// the npx fallback pin tracks the release line (major.minor) the skill
+// advertises — the grouped `bro review`/`bro flow` surface needs 0.3+
+const broReleaseLine = cliVersion.split('.').slice(0, 2).join('.');
+for (const cmd of skillCommands(broReleaseLine)) {
+  if (!existsSync(join(ROOT, cmd.skill))) {
+    // same convention as the `null` adapter entries: generation can't
+    // create a missing hand-written source — error in write mode, drift
+    // in check mode
+    if (!CHECK) {
+      console.error(`required canonical file missing: ${cmd.skill}`);
+      process.exit(1);
+    }
+    drift.push(cmd.skill);
+    continue;
+  }
+  try {
+    emit(cmd.out, renderSkillCommand(cmd, readFileSync(join(ROOT, cmd.skill), 'utf8')));
+  } catch (err) {
+    if (!(err instanceof SkillCommandError)) throw err;
+    console.error(err.message);
     process.exit(1);
   }
-  drift.push(BRO_SKILL);
-} else {
-  const skillText = readFileSync(join(ROOT, BRO_SKILL), 'utf8');
-  const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(skillText);
-  if (fm === null) {
-    console.error(`${BRO_SKILL}: no YAML frontmatter — cannot derive commands/bro.md`);
-    process.exit(1);
-  }
-  const body = skillText.slice(fm[0].length);
-  // the skill's leading H1 must come first — markdownlint MD041 wants a
-  // top-level heading before any text, so the `$ARGUMENTS` note follows
-  // the title instead of preceding it (that order also produced the
-  // double blank line MD012 flagged)
-  const trimmed = body.replace(/^\s+/, '');
-  if (!/^#(?:\s|$)/.test(trimmed)) {
-    console.error(`${BRO_SKILL}: body must start with a level-one heading`);
-    process.exit(1);
-  }
-  const h1End = trimmed.indexOf('\n');
-  const h1 = h1End === -1 ? trimmed : trimmed.slice(0, h1End);
-  // one blank line between the $ARGUMENTS note and the body — the skill's
-  // own leading blank run would land as consecutive blanks (MD012); the
-  // emit template already ends the note's line, so rest carries one \n
-  const rest = (h1End === -1 ? '' : trimmed.slice(h1End)).replace(/^(\r?\n)+/, '\n');
-  // the npx fallback pin tracks the release line (major.minor) the skill
-  // advertises — the grouped `bro review`/`bro flow` surface needs 0.3+
-  const broReleaseLine = cliVersion.split('.').slice(0, 2).join('.');
-  emit(
-    'commands/bro.md',
-    `---\ndescription: bro dispatcher — orient on the board, then hand off to the named bro family and its skill\nallowed-tools: Bash(bro *), Bash(npx -y @broject/bro@${broReleaseLine} *)\n---\n\n<!-- GENERATED from ${BRO_SKILL} — edit the skill, then \`npm run gen:plugins\` -->\n\n${h1}\n\nThe user invoked \`/bro\` with arguments: \`$ARGUMENTS\`\n${rest}`
-  );
-  // opencode: /bro is handled by the plugin (TUI/V2 command). A file-based
-  // command here makes opencode expand/dump the template visibly — don't ship it.
-  const ocCmd = join(ROOT, '.opencode/commands/bro.md');
-  if (existsSync(ocCmd)) {
-    if (CHECK) drift.push('.opencode/commands/bro.md');
-    else rmSync(ocCmd, { force: true });
-  }
+}
+// opencode: /bro is handled by the plugin (TUI/V2 command). A file-based
+// command here makes opencode expand/dump the template visibly — don't ship it.
+const ocCmd = join(ROOT, '.opencode/commands/bro.md');
+if (existsSync(ocCmd)) {
+  if (CHECK) drift.push('.opencode/commands/bro.md');
+  else rmSync(ocCmd, { force: true });
 }
 
 for (const [dir, files] of Object.entries(ADAPTERS)) {

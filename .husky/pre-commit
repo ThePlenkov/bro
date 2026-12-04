@@ -21,7 +21,7 @@ is_biome_ignored() {
     */schemas/*|schemas/*|*/vendor/*|vendor/*)
       return 0
       ;;
-    commands/bro.md|.opencode/commands/bro.md|site/content/docs/reference/*)
+    commands/bro.md|commands/ship.md|.opencode/commands/bro.md|site/content/docs/reference/*)
       return 0
       ;;
     specs/*.md|packages/brose/*.md|packages/brotocol/*.md)

@@ -336,6 +336,7 @@ export const PLUGINS: BroPlugin[] = [
         },
       },
     },
+    skill: 'ship',
     configKey: 'ship',
     configSchema: shipSection,
   }),
