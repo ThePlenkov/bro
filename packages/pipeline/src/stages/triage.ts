@@ -596,13 +596,22 @@ function progressDecision(row: JournalRow): AskedAnswer {
   return row.payload.decision;
 }
 
+/** A row belongs to this invocation's namespace — same rule the
+ *  runner's `recordsOf` applies: a shared/injected journal may carry
+ *  rows for other run ids AND items, and a foreign decision must never
+ *  suppress this run's question or authorize its close/link writes. */
+const ownRow = (call: StageCall, r: JournalRow): boolean =>
+  r.run_id === call.runId && r.item === call.item;
+
 /** Consumed decisions durable in this run's journal. Latest wins per
  *  question; duplicate markers are retries of the same idempotent write
  *  path, never independent decisions. */
 function journaledDecisions(call: StageCall): AskedAnswer[] {
   const rows = call.journal
     .rows()
-    .filter(r => r.observe === TRIAGE_DECISION_OBSERVE && r.stage === call.stage.name)
+    .filter(
+      r => r.observe === TRIAGE_DECISION_OBSERVE && r.stage === call.stage.name && ownRow(call, r)
+    )
     .map(progressDecision);
   return [...new Map(rows.map(a => [a.question, a])).values()];
 }
@@ -732,7 +741,8 @@ function observationBase(call: StageCall): JournalRow {
         r.observe === undefined &&
         r.verdict === undefined &&
         r.alert === undefined &&
-        r.stage === call.stage.name
+        r.stage === call.stage.name &&
+        ownRow(call, r)
     )
     .at(-1);
   if (pending !== undefined) return pending;

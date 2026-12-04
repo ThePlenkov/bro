@@ -10,7 +10,7 @@ import type { JudgeAnswer, TaskDepEdge, TaskFilter, TaskRow } from '@broject/cor
 import { parse } from 'smol-toml';
 import type { AnswerFeed } from '../customer.ts';
 import { parsePipelineFormula } from '../formula.ts';
-import { memoryJournal, type PipelineJournal } from '../journal.ts';
+import { memoryJournal, type JournalRow, type PipelineJournal } from '../journal.ts';
 import { resumePipeline, runPipeline, type StageCall } from '../runner.ts';
 import { choice, judge, row } from '../testkit.ts';
 import type { InceptSlice } from './incept.ts';
@@ -389,6 +389,81 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.equal(r.verdict, 'clear');
     assert.deepEqual(h.tasks.writes.slice(3), ['close bro-2']);
     assert.equal(payloadOf(r.ctx).decisions.length, 2);
+  });
+
+  interface ForeignRow {
+    question: string;
+    runId: string;
+    item: string;
+  }
+
+  const foreignDecision = (ns: ForeignRow): JournalRow => ({
+    run_id: ns.runId,
+    item: ns.item,
+    seq: 1,
+    stage: 'triage',
+    intent: 'triage',
+    attempt: 1,
+    formula_sha: 'f00d',
+    ts: new Date().toISOString(),
+    observe: 'triage-decision',
+    payload: {
+      decision: { question: ns.question, option: 'link', label: 'link', decided_by: 'customer' },
+    },
+  });
+
+  test('a journaled decision from another run or item never suppresses this run’s question', async () => {
+    const h = harness(dupS1());
+    const j = memoryJournal(RUN);
+    // A shared/injected journal may carry rows for other run ids AND
+    // items (runner recordsOf applies the same namespace rule) — a
+    // foreign `link` decision must never authorize this run's writes.
+    j.append(
+      foreignDecision({ question: duplicateQuestionId('S1'), runId: 'other-run', item: ITEM })
+    );
+    j.append(
+      foreignDecision({
+        question: duplicateQuestionId('S2'),
+        runId: 'other-run',
+        item: 'other-item',
+      })
+    );
+    const r = await h.run(j);
+    assert.equal(r.verdict, 'duplicate', 'both questions are still asked');
+    assert.deepEqual(h.tasks.writes, [], 'no foreign decision authorizes a close');
+    const ids = payloadOf(r.ctx).questions?.map(q => q.id) ?? [];
+    assert.ok(ids.includes(duplicateQuestionId('S1')));
+    assert.ok(ids.includes(duplicateQuestionId('S2')));
+  });
+
+  test('decision rows are stamped with this run’s namespace, never a foreign intent row’s', async () => {
+    const h = harness(dupS1());
+    const first = await h.run(memoryJournal(RUN));
+    const parked = payloadOf(first.ctx);
+    // Direct stage invocation over a journal whose ONLY pending intent
+    // row belongs to another run — the observation base must ignore it.
+    const j = memoryJournal(RUN);
+    j.append({
+      run_id: 'other-run',
+      item: ITEM,
+      seq: 9,
+      stage: 'triage',
+      intent: 'triage',
+      attempt: 1,
+      formula_sha: 'f00d',
+      ts: new Date().toISOString(),
+    });
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'proceed' });
+    const ctx = { incept: { slices: SLICES }, triage: parked };
+    const out = await h.stage.invoke({ ...callOf(ctx), journal: j });
+    const settled = typeof out === 'object' && 'verdict' in out ? out.verdict : undefined;
+    assert.equal(settled, 'clear', 'the settle consumed the answers');
+    const stamps = j.rows().filter(r => r.observe === 'triage-decision');
+    assert.ok(stamps.length > 0, 'the settle journaled its consumed decisions');
+    assert.ok(
+      stamps.every(r => r.run_id === RUN && r.item === ITEM),
+      'no decision row inherits the foreign intent row’s namespace'
+    );
   });
 });
 
