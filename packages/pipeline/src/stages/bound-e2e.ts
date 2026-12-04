@@ -108,12 +108,19 @@ const untestable = (missing: string[]): EngineResult => {
   return { verdict: 'unverifiable', payload };
 };
 
+/** One bound run — the seams, the stage call, the slice's worktree. */
+interface Site {
+  deps: BoundE2eDeps;
+  call: StageCall;
+  cwd: string;
+}
+
 /** The AC seam over the worktree: run the criterion's command. */
-function acRunner(deps: BoundE2eDeps, cwd: string) {
+function acRunner(site: Site) {
   return async (_call: StageCall, ac: string) => {
     const cmd = testCommandOf(ac);
     if (cmd === undefined) throw new BoundE2eError(`criterion has no test command: ${ac}`);
-    const res = await deps.run(cmd, cwd);
+    const res = await site.deps.run(cmd, site.cwd);
     return {
       ac,
       verdict: res.code === 0 ? ('pass' as const) : ('fail' as const),
@@ -123,23 +130,19 @@ function acRunner(deps: BoundE2eDeps, cwd: string) {
 }
 
 /** The verify engine over the worktree's test commands. */
-const verifierFor = (deps: BoundE2eDeps, cwd: string) =>
+const verifierFor = (site: Site) =>
   verifyStage({
-    taskSpec: deps.taskSpec,
-    e2e: acRunner(deps, cwd),
-    ...(deps.probe === undefined ? {} : { probe: deps.probe }),
+    taskSpec: site.deps.taskSpec,
+    e2e: acRunner(site),
+    ...(site.deps.probe === undefined ? {} : { probe: site.deps.probe }),
   });
 
 /** Push only a verified item, and only through a bound seam. */
-async function pushIfVerified(
-  deps: BoundE2eDeps,
-  call: StageCall,
-  cwd: string,
-  verdict: string
-): Promise<{ pushed?: boolean }> {
-  if (deps.push === undefined) return {};
-  if (verdict !== 'verified') return { pushed: false };
-  await deps.push(call, cwd);
+async function pushIfVerified(site: Site, result: EngineResult): Promise<{ pushed?: boolean }> {
+  const push = site.deps.push;
+  if (push === undefined) return {};
+  if (result.verdict !== 'verified') return { pushed: false };
+  await push(site.call, site.cwd);
   return { pushed: true };
 }
 
@@ -147,14 +150,14 @@ async function bound(deps: BoundE2eDeps, call: StageCall): Promise<EngineResult>
   const acs = acListOf(specOf(deps, call));
   const missing = acs.filter(ac => testCommandOf(ac) === undefined);
   if (acs.length === 0 || missing.length > 0) return untestable(missing);
-  const cwd = worktreeOf(call);
-  const guards = await runPushGuards(deps.prePush, cwd, deps.run);
+  const site: Site = { deps, call, cwd: worktreeOf(call) };
+  const guards = await runPushGuards(deps.prePush, site.cwd, deps.run);
   if (guards.status === 'red') return guardRed(guards.ran, guards.red);
-  const result = (await verifierFor(deps, cwd).invoke(call)) as EngineResult;
+  const result = (await verifierFor(site).invoke(call)) as EngineResult;
   const payload: BoundE2ePayload = {
     ...(result.payload as VerifyPayload),
     guards: guards.ran,
-    ...(await pushIfVerified(deps, call, cwd, result.verdict)),
+    ...(await pushIfVerified(site, result)),
   };
   return { verdict: result.verdict, payload };
 }
