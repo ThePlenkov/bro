@@ -1,0 +1,79 @@
+# The ship molecule (BRO-21 R1) — one `bro ship` run is one
+# @broject/pipeline run under this formula. Its item is the intent's
+# epic bead; every slice runs as a child run of contract.pipeline.toml
+# (the canonical bro-7d5nb stage set). Ship adds engines, not a runner.
+kind = "pipeline"
+version = 1
+
+[limits]
+in_flight = 1
+
+[[stages]]
+name = "interview"         # S2: intent → DoR (outcome, acceptance, scope)
+engine = "interview"
+verdicts = ["ready", "questions", "declined"]
+
+[[stages]]
+name = "spec"              # S3: DoR → BRO spec draft + spec PR
+engine = "spec-author"
+verdicts = ["drafted", "questions", "failed"]
+
+[[stages]]
+name = "incept"            # S4: spec → epic + slice beads
+engine = "incept"
+verdicts = ["planned", "questions"]
+
+[[stages]]
+name = "triage"            # S5: duplicates, path conflicts, live claims
+engine = "triage"
+verdicts = ["clear", "duplicate", "conflict"]
+
+[[stages]]
+name = "develop"           # S6: one child contract run per slice
+engine = "fanout"
+verdicts = ["landed", "partial", "abandon"]
+
+[[stages]]
+name = "evidence"          # S1/S7: merged PR → evidence.json
+engine = "evidence"
+verdicts = ["proven", "red", "unverifiable", "fix-forward", "revert"]
+
+[[stages]]
+name = "capture"           # S8: lessons from the run
+engine = "learn"
+mode = "always-capture"
+verdicts = ["captured"]
+
+[transitions.interview]
+ready = "spec"
+questions = "park"
+declined = "close"
+
+[transitions.spec]
+drafted = "incept"
+questions = "park"
+failed = "retry"
+
+[transitions.incept]
+planned = "triage"
+questions = "park"
+
+[transitions.triage]
+clear = "develop"
+duplicate = "park"
+conflict = "park"
+
+[transitions.develop]
+landed = "evidence"
+partial = "park"
+abandon = "abandon"
+
+[transitions.evidence]
+proven = "capture"
+red = "park"
+unverifiable = "park"
+fix-forward = "close"      # red answered: the P0 regression bead ships the fix
+revert = "close"           # red answered: the revert bead ships through the pipeline
+
+[transitions.capture]
+captured = "end"

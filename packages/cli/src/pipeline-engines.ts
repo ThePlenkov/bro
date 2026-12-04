@@ -36,6 +36,7 @@ import {
   type AgentRegistryEntry,
   type DecideResult,
   deriveProviderWalls,
+  facade,
   type JudgeFacade,
   JudgeUnavailable,
   loadConfig,
@@ -66,9 +67,9 @@ import {
   captureStage,
   classifyStage,
   type EngineMap,
+  type EvidenceObservation,
   type FleetDeps,
   type FleetSpawnRequest,
-  type EvidenceObservation,
   fileAnswerFeed,
   fileChannelRows,
   fileVerdictStore,
@@ -89,9 +90,12 @@ import {
 } from '@broject/pipeline';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
+import { delegate } from './commands/delegate.ts';
 import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
 import { developWorkspace } from './develop-workspace.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
+import { childDriver, worktreePush } from './ship-drive.ts';
+import { lazyHost, shipEngines, type TextTurn } from './ship-engines.ts';
 
 /** The pipeline plane dir — where run journals, customer channels, and
  *  the formula sidecars live (`<git-common>/bro/pipeline`). Reused for
@@ -540,6 +544,9 @@ export interface ProductionEnginesOptions {
    *  MUST match the admitIntents the run's RunOptions got. Defaults to
    *  the runner's DEFAULT_ADMIT_INTENTS (['spawn']). */
   admitIntents?: readonly string[];
+  /** `bro ship --max-slices N` — incept's slice bound; absent reads
+   *  as unbounded. */
+  maxSlices?: number;
 }
 
 /** `(dir) => EngineMap` — the `--engines` module contract AND the
@@ -566,6 +573,30 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
     'act-gate': actGateEngine(dir),
     evidence: shipEvidenceEngine(dir, store),
     learn: learnEngine(dir),
+    ...shipEngines({
+      dir,
+      store,
+      judge,
+      delegated: () => delegatedJudge(dir),
+      turn: agentTurn(dir, env),
+      host: lazyHost(dir),
+      claims: () => facade('claims', { dir }).list(),
+      // each slice's child contract run binds this same production map
+      drive: childDriver(dir, f =>
+        engines(dir, { formula: f.name, formulaSha: f.sha, admitIntents })
+      ),
+      ...(opts.maxSlices !== undefined ? { maxSlices: opts.maxSlices } : {}),
+    }),
+  };
+}
+
+/** spec-author's draft turn — one `bro fleet delegate --wait` turn on
+ *  the routed pooled agent; a detached result is a contract break. */
+function agentTurn(dir: string, env: ReturnType<typeof loadAgentEnv>): TextTurn {
+  return async prompt => {
+    const r = await delegate(dir, env, { prompt, mode: 'wait' });
+    if (r.mode !== 'wait') throw new Error('ship: the spec draft turn did not run in wait mode');
+    return r.text;
   };
 }
 
@@ -618,6 +649,7 @@ function verifyStageWithDir(dir: string): EngineMap['e2e'] {
     taskSpec: taskSpecFacade(taskStore(dir)),
     run: ws.run,
     prePush: ws.prePush,
+    push: worktreePush(),
     probe: learnProbe(dir),
   });
 }
