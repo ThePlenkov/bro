@@ -33,6 +33,7 @@ import {
   type InterviewInput,
   inceptStage,
   interviewStage,
+  JUDGE_OPTION,
   judgeDuplicate,
   type LiveClaim,
   OPEN_POINT_DISPOSITIONS,
@@ -255,10 +256,30 @@ function dispositionOf(raw: unknown): OpenPointDisposition | undefined {
   return d as OpenPointDisposition;
 }
 
+/** One question option the customer picks between — the shape
+ *  `askQuestion` requires of every entry downstream. */
+const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[number] =>
+  isRecord(v) && nonEmptyText(v.id) && nonEmptyText(v.label) && nonEmptyText(v.consequence);
+
+/** A customer point's options must survive the stage's own contract:
+ *  `checkDraft` requires the array, `askQuestion` requires every entry
+ *  well-formed, at least two of them, unique ids, none the reserved
+ *  judge id. Anything less is a draft that parses here and dies in the
+ *  stage — so the seam rejects it instead (bro kody finding). */
+const isCustomerOptions = (v: unknown): v is NonNullable<OpenPoint['options']> => {
+  if (!Array.isArray(v) || v.length < 2 || !v.every(isQuestionOption)) return false;
+  const ids = v.map(o => o.id);
+  return !ids.includes(JUDGE_OPTION) && new Set(ids).size === ids.length;
+};
+
 /** An object-shaped open point: id/point/disposition, with optional
  *  options/default carried through. Missing id/disposition are
  *  manufactured; a missing point text or unknown disposition is
- *  genuinely malformed — `undefined`. */
+ *  genuinely malformed — `undefined`. A customer point without valid
+ *  options is malformed too: the stage's question contract cannot
+ *  complete it, so passing it through would only move the failure
+ *  past the retry. Implementer/spike points stay lenient — nothing
+ *  downstream reads their options. */
 function objectOpenPoint(p: Record<string, unknown>, fallbackId: string): OpenPoint | undefined {
   const o = new Map(Object.entries(p));
   const text = o.get('point');
@@ -267,7 +288,12 @@ function objectOpenPoint(p: Record<string, unknown>, fallbackId: string): OpenPo
   const id = o.get('id');
   const point: OpenPoint = { id: nonEmptyText(id) ? id : fallbackId, point: text, disposition };
   const options = o.get('options');
-  if (Array.isArray(options)) point.options = options as OpenPoint['options'];
+  if (disposition === 'customer') {
+    if (!isCustomerOptions(options)) return undefined;
+    point.options = options;
+  } else if (Array.isArray(options)) {
+    point.options = options as OpenPoint['options'];
+  }
   const fallback = o.get('default');
   if (nonEmptyText(fallback)) point.default = fallback;
   return point;

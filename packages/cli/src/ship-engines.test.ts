@@ -185,6 +185,12 @@ describe('spec draft turn', () => {
     openPoints: [],
   };
 
+  /** Two well-formed options — the minimum a customer point needs. */
+  const customerOptions = [
+    { id: 'a', label: 'store A', consequence: 'claims live in A' },
+    { id: 'b', label: 'store B', consequence: 'claims live in B' },
+  ];
+
   test('the prompt carries the key, intent and lint findings', () => {
     const p = draftPrompt({ key: 'BRO-99', intent: 'do x', dor: {}, answers: [], findings: [] });
     assert.match(p, /BRO-99/);
@@ -220,18 +226,76 @@ describe('spec draft turn', () => {
         ...draft,
         openPoints: [
           { point: 'spike the store', disposition: 'spike' },
-          { id: 'op-x', point: 'ask the customer', disposition: 'customer', options: [] },
+          {
+            id: 'op-x',
+            point: 'ask the customer',
+            disposition: 'customer',
+            options: customerOptions,
+          },
         ],
       })
     );
     assert.deepEqual(parsed.openPoints, [
       { id: 'op-1', point: 'spike the store', disposition: 'spike' },
-      { id: 'op-x', point: 'ask the customer', disposition: 'customer', options: [] },
+      { id: 'op-x', point: 'ask the customer', disposition: 'customer', options: customerOptions },
     ]);
     assert.deepEqual(
       parseDraft(JSON.stringify({ ...draft, openPoints: undefined })).openPoints,
       []
     );
+  });
+
+  test('a customer point without valid options is malformed — the stage cannot complete it', () => {
+    const customer = (extra: Record<string, unknown>): unknown[] => [
+      { point: 'ask the customer', disposition: 'customer', ...extra },
+    ];
+    const malformed = /malformed field\(s\) openPoints/;
+    // no options at all
+    assert.throws(
+      () => parseDraft(JSON.stringify({ ...draft, openPoints: customer({}) })),
+      malformed
+    );
+    // empty, non-array and short options; entries missing id/label/consequence;
+    // duplicate ids; the reserved judge id
+    for (const options of [
+      [],
+      'yes',
+      [{}],
+      [{ id: 'a', label: 'l', consequence: 'c' }],
+      [
+        { id: 'a', label: 'l', consequence: 'c' },
+        { id: 'b', label: 'l' },
+      ],
+      [
+        { id: 'a', label: 'l', consequence: 'c' },
+        { id: 'a', label: 'l2', consequence: 'c2' },
+      ],
+      [
+        { id: 'a', label: 'l', consequence: 'c' },
+        { id: 'judge', label: 'l2', consequence: 'c2' },
+      ],
+    ]) {
+      assert.throws(
+        () => parseDraft(JSON.stringify({ ...draft, openPoints: customer({ options }) })),
+        malformed
+      );
+    }
+    // a valid options array passes through — and leniency stays for implementer points
+    const parsed = parseDraft(
+      JSON.stringify({
+        ...draft,
+        openPoints: [
+          { point: 'implementer decides', disposition: 'implementer' },
+          { point: 'ask the customer', disposition: 'customer', options: customerOptions },
+        ],
+      })
+    );
+    assert.deepEqual(parsed.openPoints?.[1], {
+      id: 'op-2',
+      point: 'ask the customer',
+      disposition: 'customer',
+      options: customerOptions,
+    });
   });
 
   test('genuinely malformed drafts still fail loud', () => {
