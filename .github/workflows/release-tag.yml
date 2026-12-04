@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          persist-credentials: true
+          persist-credentials: false
           fetch-depth: 0
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -80,6 +80,10 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -a "v$v" -m "release: v$v"
+            # env-reading credential helper — token reaches git only at the
+            # push itself and never persists in .git/config (see release.yml)
+            git config credential.helper \
+              '!f() { echo "username=x-access-token"; echo "password=$GH_TOKEN"; }; f'
             git push origin "v$v"
           else
             echo "tag v$v already exists"

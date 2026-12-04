@@ -31,16 +31,26 @@ jobs:
   bump:
     runs-on: ubuntu-latest
     env:
-      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      # the token probes once, in a step running nothing else — every later
+      # step gates on the non-secret output, so npm/curl/sed run with an
+      # empty env and only the push step carries the secret
+      - name: Probe tap token
+        id: tap
+        if: "!contains(env.TAG, '-')"
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          [ -n "$TAP_TOKEN" ] && echo "available=true" >>"$GITHUB_OUTPUT" || echo "available=false" >>"$GITHUB_OUTPUT"
+
       - name: No tap token — formula stays manual
-        if: env.TAP_TOKEN == '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'false' && !contains(env.TAG, '-')
         run: |
           echo "::warning::HOMEBREW_TAP_TOKEN is not set — bump Formula/bro.rb in ThePlenkov/homebrew-brew by hand (url + sha256 for $TAG)"
 
       - name: Resolve npm tarball (waits out publish.yml)
-        if: env.TAP_TOKEN != '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'true' && !contains(env.TAG, '-')
         id: tar
         run: |
           # workflow_dispatch input is free text — require a full vX.Y.Z
@@ -77,19 +87,21 @@ jobs:
           echo "sha256=$sha" >>"$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.TAP_TOKEN != '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'true' && !contains(env.TAG, '-')
         with:
-          persist-credentials: true
+          persist-credentials: false
           repository: ThePlenkov/homebrew-brew
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
       - name: Bump formula, push
-        if: env.TAP_TOKEN != '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'true' && !contains(env.TAG, '-')
         env:
           # outputs travel via env, never ${{ }} inside run — an apostrophe
           # in a dispatched tag would otherwise break out of the sed quotes
           TAR_URL: ${{ steps.tar.outputs.url }}
           TAR_SHA: ${{ steps.tar.outputs.sha256 }}
+          # the only step carrying the secret — the helper below reads it
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -e
           f=Formula/bro.rb
@@ -168,4 +180,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "bro ${TAG#v}"
+          # tap token reaches git only at the push, via env — never in
+          # .git/config during the run (same pattern as release.yml)
+          git config credential.helper \
+            '!f() { echo "username=x-access-token"; echo "password=$TAP_TOKEN"; }; f'
           git push origin main
