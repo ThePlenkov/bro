@@ -29,7 +29,7 @@ import {
 /** Last-resort npx fallback specs, pinned first then latest — gen-plugins
  *  lists this file in VERSIONED_SOURCES, so the pin is rewritten to
  *  plugin.json's version on every gen/release run. */
-const NPX_SPECS = ['@broject/bro@0.3.0', '@broject/bro'];
+const NPX_SPECS = ['@broject/bro@0.2.6', '@broject/bro'];
 
 /** Env stamped on every `bro hooks` spawn so the CLI's adapter emit
  *  path journals this session into the hook spool — the in-process

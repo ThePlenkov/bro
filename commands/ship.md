@@ -1,7 +1,7 @@
 ---
 description: bro ship — take a PR to proven (act-gated merge, then required checks green on the landed commit)
 argument-hint: "<PR> | status [<run>] | abandon <run> --reason <text>"
-allowed-tools: Bash(bro ship *), Bash(bro pipeline *), Bash(bro review act *), Bash(npx -y @broject/bro@0.3 ship *), Bash(npx -y @broject/bro@0.3 pipeline *), Bash(npx -y @broject/bro@0.3 review act *)
+allowed-tools: Bash(bro ship *), Bash(bro pipeline *), Bash(bro review act *), Bash(npx -y @broject/bro@0.2 ship *), Bash(npx -y @broject/bro@0.2 pipeline *), Bash(npx -y @broject/bro@0.2 review act *)
 ---
 
 <!-- GENERATED from skills/ship/SKILL.md — edit the skill, then `npm run gen:plugins` -->
