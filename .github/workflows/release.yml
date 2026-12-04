@@ -10,13 +10,13 @@ on:
       specifier:
         description: Semver bump — auto derives from conventional commits
         type: choice
-        options: [auto, patch, minor, major, prerelease]
+        options: [ auto, patch, minor, major, prerelease ]
         default: auto
         required: true
       preid:
         description: Set to force a prerelease (e.g. beta → vX.Y.Z-beta.N)
         required: false
-        default: ''
+        default: ""
       dryRun:
         description: Print the plan, change nothing
         type: boolean
@@ -82,7 +82,10 @@ jobs:
           # the candidate has to be strictly newer than the tree, every
           # existing v* tag (including hotfix tags outside main), and every
           # version already published to npm.
-          node scripts/check-release-version.ts "$v" "$before" "@broject/bro"
+          if [ "$v" != "$before" ]; then
+            git fetch origin 'refs/tags/v*:refs/tags/v*' >/dev/null
+            node scripts/check-release-version.ts "$v" "$before" "@broject/bro"
+          fi
           # render this release's CHANGELOG.md entry — the tag doesn't
           # exist yet, so pass the version; git mutations stay with the
           # single workflow commit (release-tag.yml owns the GH release)

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import semver from 'semver';
 import { assertReleaseVersion } from './release-version-core.ts';
 
 function runCapture(command: string, args: readonly string[]) {
-  return spawnSync(command, [...args], { encoding: 'utf8' });
+  return spawnSync(command, [...args], { encoding: 'utf8', timeout: 15_000 });
 }
 
 export function gitReleaseTags(): string[] {
@@ -17,12 +18,16 @@ export function gitReleaseTags(): string[] {
     .filter(Boolean);
 }
 
-function parseNpmVersions(output: string, packageName: string): string[] {
+export function parseNpmVersions(output: string, packageName: string): string[] {
   const parsed: unknown = JSON.parse(output);
-  if (typeof parsed === 'string') return [parsed];
-  if (Array.isArray(parsed))
-    return parsed.filter((entry): entry is string => typeof entry === 'string');
-  throw new Error(`npm view ${packageName} versions returned unexpected JSON`);
+  const versions = typeof parsed === 'string' ? [parsed] : parsed;
+  if (!Array.isArray(versions)) {
+    throw new Error(`npm view ${packageName} versions returned unexpected JSON`);
+  }
+  if (versions.some(entry => typeof entry !== 'string' || semver.valid(entry) === null)) {
+    throw new Error(`npm view ${packageName} versions returned malformed semver entries`);
+  }
+  return versions as string[];
 }
 
 export function npmPublishedVersions(packageName: string): string[] {
@@ -35,17 +40,21 @@ export function npmPublishedVersions(packageName: string): string[] {
 
 function main(): void {
   const args = process.argv.slice(2);
-  if (args.length !== 3) {
+  if (args.length !== 3 && args.length !== 4) {
     throw new Error(
-      'usage: node scripts/check-release-version.ts <candidate> <disk-version> <package-name>'
+      'usage: node scripts/check-release-version.ts <candidate> <disk-version> <package-name> [--allow-equal-external]'
     );
   }
-  const [candidate = '', disk = '', packageName = ''] = args;
+  const [candidate = '', disk = '', packageName = '', mode = ''] = args;
+  if (mode !== '' && mode !== '--allow-equal-external') {
+    throw new Error(`unknown mode: ${mode}`);
+  }
   assertReleaseVersion({
     candidate,
     disk,
     gitTags: gitReleaseTags(),
     npmVersions: npmPublishedVersions(packageName),
+    allowEqualExternal: mode === '--allow-equal-external',
   });
   console.log(`release version v${candidate} is greater than disk, git tags, and npm versions`);
 }

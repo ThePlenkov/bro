@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { parseNpmVersions } from './check-release-version.ts';
 import { compareSemverVersions, releaseVersionViolations } from './release-version-core.ts';
 
 test('orders release versions by semver rather than lexicographically', () => {
@@ -46,4 +47,32 @@ test('accepts the next monotonic patch version', () => {
     }),
     []
   );
+});
+
+test('npm version parsing accepts valid string and array responses', () => {
+  assert.deepEqual(parseNpmVersions('"0.3.0"', '@broject/bro'), ['0.3.0']);
+  assert.deepEqual(parseNpmVersions('["0.2.5","0.3.0"]', '@broject/bro'), ['0.2.5', '0.3.0']);
+});
+
+test('npm version parsing fails loudly on malformed entries', () => {
+  assert.throws(() => parseNpmVersions('["0.3.0",42]', '@broject/bro'), /malformed semver/);
+  assert.throws(
+    () => parseNpmVersions('["0.3.0","not-semver"]', '@broject/bro'),
+    /malformed semver/
+  );
+  assert.throws(() => parseNpmVersions('{"version":"0.3.0"}', '@broject/bro'), /unexpected JSON/);
+});
+
+test('tagging mode allows equality but still rejects a higher external version', () => {
+  const facts = {
+    candidate: '0.3.1',
+    disk: '0.0.0',
+    gitTags: ['v0.3.1'],
+    npmVersions: ['0.3.1'],
+    allowEqualExternal: true,
+  };
+  assert.deepEqual(releaseVersionViolations(facts), []);
+  assert.deepEqual(releaseVersionViolations({ ...facts, gitTags: ['v0.3.2'] }), [
+    'candidate v0.3.1 is not greater than existing git tags v0.3.2',
+  ]);
 });
