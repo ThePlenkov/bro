@@ -3,9 +3,24 @@
  *  the ship-only seams (interview assess, spec draft, triage probes,
  *  fanout drive, e2e push) behave as bound. */
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { parse } from 'smol-toml';
 import type { DecideResult, JudgeFacade, ReviewFacade } from '@broject/core';
-import type { EngineHandler, EngineMap, StageCall } from '@broject/pipeline';
+import type {
+  EngineHandler,
+  EngineMap,
+  JournalRow,
+  PipelineJournal,
+  StageCall,
+} from '@broject/pipeline';
+import {
+  memoryJournal,
+  parsePipelineFormula,
+  resumePipeline,
+  runPipeline,
+} from '@broject/pipeline';
 import { initRepo, inside } from './commands/testrepo.ts';
 import { engines } from './pipeline-engines.ts';
 import {
@@ -26,6 +41,7 @@ import {
   PR_FILES_IN_FLIGHT,
   parseDraft,
   SHIP_ENGINE_SLOTS,
+  SPEC_DRAFT_MAX_RETRIES,
   shipEngines,
   ShipSeamError,
   type ShipEngineDeps,
@@ -57,6 +73,100 @@ function fakeJudge(
       return { answers, model: 'fake', latencyMs: 0, lowConfidence: low } satisfies DecideResult;
     },
   };
+}
+
+const SPEC_ONLY = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "spec"
+engine = "spec-author"
+verdicts = ["drafted", "questions", "failed"]
+[transitions]
+spec = { drafted = "end", questions = "park", failed = "retry" }
+`)
+);
+
+type DraftEvent = { turn: number; raw: string; error?: string };
+type DraftRow = JournalRow & { spec_draft?: DraftEvent };
+
+const draftEvents = (journal: PipelineJournal): DraftEvent[] =>
+  journal
+    .rows()
+    .map(row => (row as DraftRow).spec_draft)
+    .filter((event): event is DraftEvent => event !== undefined);
+
+/** A temp repo the production spec workspace can allocate/write/lint in. */
+function specRepo(): { root: string; main: string } {
+  return initRepo('bro-ship-spec-retry-', main => {
+    mkdirSync(join(main, 'specs'), { recursive: true });
+    mkdirSync(join(main, 'src'), { recursive: true });
+    writeFileSync(join(main, 'src', 'b.ts'), 'export {};\n');
+    writeFileSync(join(main, 'bro.config.json'), JSON.stringify({ sdd: { dir: 'specs' } }));
+  });
+}
+
+/** The production ship binding around a scripted model turn. The fake
+ *  host already knows a PR for the branch, so publish stays idempotent
+ *  and never pushes in the unit fixture. */
+interface SpecHarnessInput {
+  dir: string;
+  replies: string[];
+}
+
+function shipSpecHarness(input: SpecHarnessInput): {
+  engines: Pick<EngineMap, 'spec-author'>;
+  prompts: string[];
+} {
+  const { dir, replies } = input;
+  const prompts: string[] = [];
+  const host = {
+    resolveRepo: () => 'o/r',
+    prsForBranch: () => [7],
+    createPr: () => ({ pr: 7, url: 'https://example.test/o/r/pull/7' }),
+  } as unknown as ReviewFacade;
+  const deps = {
+    dir,
+    store: {},
+    judge: fakeJudge({}),
+    delegated: () => ({ judge: undefined, confidence: 1 }),
+    turn: async (prompt: string) => {
+      prompts.push(prompt);
+      const reply = replies.shift();
+      assert.ok(reply !== undefined, 'the scripted model has a reply for every turn');
+      return reply;
+    },
+    host: () => host,
+    claims: async () => [],
+    drive: async () => {
+      throw new Error('fanout is outside this spec-stage harness');
+    },
+  } as unknown as ShipEngineDeps;
+  const bound = shipEngines(deps);
+  return { engines: { 'spec-author': bound['spec-author'] }, prompts };
+}
+
+interface SpecRunInput extends SpecHarnessInput {
+  runId: string;
+}
+
+async function runSpecStage(
+  input: SpecRunInput
+): Promise<{ journal: PipelineJournal; prompts: string[]; result?: unknown; error?: unknown }> {
+  const harness = shipSpecHarness(input);
+  const journal = memoryJournal(input.runId);
+  try {
+    const result = await runPipeline(SPEC_ONLY, 'bro-x', {
+      engines: harness.engines,
+      journal,
+      formulaSha: 'f00d',
+      customer: 'customer-1',
+      ctx: { intent: 'add the spec-key command' },
+    });
+    return { journal, prompts: harness.prompts, result };
+  } catch (error) {
+    return { journal, prompts: harness.prompts, error };
+  }
 }
 
 describe('ship formulas', () => {
@@ -195,6 +305,7 @@ describe('spec draft turn', () => {
     const p = draftPrompt({ key: 'BRO-99', intent: 'do x', dor: {}, answers: [], findings: [] });
     assert.match(p, /BRO-99/);
     assert.match(p, /Intent: do x/);
+    assert.match(p, /at least two unique well-formed options/);
   });
 
   test('a fenced JSON reply parses; a malformed one throws', () => {
@@ -318,6 +429,99 @@ describe('spec draft turn', () => {
         ),
       /malformed field\(s\) openPoints/
     );
+  });
+
+  test('bro-l42lx.7: a malformed openPoints draft retries with feedback and the spec stage completes', async () => {
+    const { main } = specRepo();
+    const natural = {
+      ...draft,
+      owns: ['src/b.ts'],
+      verify: ['run npm run build', 'run npm test'],
+    };
+    const malformed = JSON.stringify({
+      ...natural,
+      openPoints: [{ id: 'store', point: 'which store backend', disposition: 'customer' }],
+    });
+    const corrected = JSON.stringify({ ...natural, openPoints: [] });
+    const run = await runSpecStage({
+      dir: main,
+      replies: [malformed, corrected],
+      runId: 'r-spec-retry',
+    });
+
+    assert.equal(run.error, undefined);
+    assert.equal((run.result as { verdict?: string }).verdict, 'drafted');
+    assert.equal(run.prompts.length, 2);
+    const feedbackLine =
+      'The previous draft failed validation: ship: spec draft: malformed field(s) openPoints. ' +
+      'Correct exactly the malformed field(s) and return one corrected JSON object.';
+    assert.ok((run.prompts[1] ?? '').split('\n').includes(feedbackLine));
+    const events = draftEvents(run.journal);
+    assert.ok(events.some(e => e.turn === 1 && e.raw === malformed && e.error === undefined));
+    assert.ok(
+      events.some(e => e.turn === 1 && e.raw === malformed && e.error?.includes('openPoints'))
+    );
+    assert.ok(events.some(e => e.turn === 2 && e.raw === corrected));
+  });
+
+  test('bro-l42lx.7: persistently malformed drafts fail loud after bounded feedback, fully journaled', async () => {
+    const { main } = specRepo();
+    const malformed = JSON.stringify({
+      ...draft,
+      owns: ['src/b.ts'],
+      verify: ['run npm run build'],
+      openPoints: [{ point: 'ask the customer', disposition: 'customer' }],
+    });
+    const replies = Array.from({ length: SPEC_DRAFT_MAX_RETRIES + 1 }, () => malformed);
+    const run = await runSpecStage({ dir: main, replies, runId: 'r-spec-malformed' });
+
+    assert.ok(run.error instanceof ShipSeamError);
+    assert.match(
+      (run.error as Error).message,
+      /spec draft failed after 3 feedback-bounded turn\(s\): ship: spec draft: malformed field\(s\) openPoints/
+    );
+    assert.equal(run.prompts.length, SPEC_DRAFT_MAX_RETRIES + 1);
+    assert.match(run.prompts[1] ?? '', /malformed field\(s\) openPoints/);
+    assert.match(run.prompts[2] ?? '', /malformed field\(s\) openPoints/);
+    const events = draftEvents(run.journal);
+    assert.equal(events.filter(e => e.error?.includes('openPoints')).length, 3);
+    assert.ok(
+      [1, 2, 3].every(
+        turn =>
+          events.some(e => e.turn === turn && e.raw === malformed && e.error === undefined) &&
+          events.some(e => e.turn === turn && e.raw === malformed && e.error !== undefined)
+      )
+    );
+  });
+
+  test('bro-l42lx.7: raw-draft journal rows keep the pending intent resumable', async () => {
+    const { main } = specRepo();
+    const malformed = JSON.stringify({
+      ...draft,
+      owns: ['src/b.ts'],
+      openPoints: [{ point: 'ask the customer', disposition: 'customer' }],
+    });
+    const replies = Array.from({ length: SPEC_DRAFT_MAX_RETRIES + 1 }, () => malformed);
+    const failed = await runSpecStage({ dir: main, replies, runId: 'r-spec-resume' });
+    assert.ok(failed.error instanceof ShipSeamError);
+
+    const corrected = JSON.stringify({ ...draft, owns: ['src/b.ts'], openPoints: [] });
+    const retry = shipSpecHarness({ dir: main, replies: [corrected] });
+    const result = await resumePipeline(SPEC_ONLY, 'bro-x', failed.journal, {
+      engines: retry.engines,
+      journal: failed.journal,
+      formulaSha: 'f00d',
+      customer: 'customer-1',
+      ctx: { intent: 'add the spec-key command' },
+    });
+
+    assert.equal(result.verdict, 'drafted');
+    assert.equal(
+      retry.prompts.length,
+      1,
+      'resume re-fires the stage once, not every journaled event'
+    );
+    assert.ok(draftEvents(failed.journal).some(e => e.raw === corrected));
   });
 });
 
