@@ -51,21 +51,24 @@ export class PushGuardError extends Error {
 export const bypasses = (command: string): boolean =>
   command.split(/\s+/).some(token => BYPASS_FLAGS.includes(token));
 
+/** One configured guard — a non-empty string with no bypass flag. */
+function checkGuardCommand(cmd: unknown, i: number): string {
+  if (typeof cmd !== 'string' || cmd.trim() === '') {
+    throw new PushGuardError(`prePush[${i}] must be a non-empty command string`);
+  }
+  if (bypasses(cmd)) {
+    throw new PushGuardError(`prePush[${i}] ${JSON.stringify(cmd)} bypasses hooks — forbidden`);
+  }
+  return cmd.trim();
+}
+
 /** The configured guard list — non-empty strings, no bypass flag.
  *  Invalid input fails loud: a dropped guard would turn the gate into
  *  a no-op. */
 export function checkGuardCommands(raw: unknown): string[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) throw new PushGuardError('prePush must be an array of commands');
-  return raw.map((cmd, i) => {
-    if (typeof cmd !== 'string' || cmd.trim() === '') {
-      throw new PushGuardError(`prePush[${i}] must be a non-empty command string`);
-    }
-    if (bypasses(cmd)) {
-      throw new PushGuardError(`prePush[${i}] ${JSON.stringify(cmd)} bypasses hooks — forbidden`);
-    }
-    return cmd.trim();
-  });
+  return raw.map(checkGuardCommand);
 }
 
 /** The last `max` characters of `text` — the part a failure names. */

@@ -392,8 +392,8 @@ function outcomeOf(
   if (live.every(r => r.state === 'landed'))
     return { verdict: 'landed', payload: payloadOf('landed', state, runs, []) };
   const questions = askable(state, live).map(r => sliceQuestion(call, r));
-  const stuck = live.some(r => ASK_STATES.has(r.state));
-  if (questions.length === 0 && !stuck && !decided) return 'pending';
+  const quiet = !decided && questions.length === 0;
+  if (quiet && !live.some(r => ASK_STATES.has(r.state))) return 'pending';
   return { verdict: 'partial', payload: payloadOf('partial', state, runs, questions) };
 }
 
