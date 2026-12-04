@@ -537,25 +537,21 @@ function occupancyRows(run: Run): JournalRow[] {
 const sameSemaphore = (tailSha: string, runSha: string): boolean =>
   tailSha === '' || runSha === '' || tailSha === runSha;
 
-/** Every other flow's tail, reconstructed from the journal — rows
- *  group per run_id BEFORE seq-collapse (seqs are per-run; collapsing
- *  across runs would merge unrelated intents). This run's own rows are
- *  excluded: its slot is already held, never counted against itself. */
-function flowTails(run: Run): FlowTail[] {
+/** The scan's rows grouped per run_id, excluding the candidate's own
+ *  (its slot is already held, never counted against itself). Grouping
+ *  precedes ALL formula filtering: the run's journal collapses to its
+ *  latest row first — seqs are per-run, so collapsing across runs
+ *  would merge unrelated intents — and only the tail decides which
+ *  semaphore the run occupies. Filtering rows up front would
+ *  resurrect an older same-formula row as the apparent tail of a run
+ *  that has since moved under another formula — a parked mover
+ *  keeping its seat forever. */
+const groupByRun = (rows: JournalRow[], selfId: string): Map<string, JournalRow[]> => {
   const byRun = new Map<string, JournalRow[]>();
-  for (const r of occupancyRows(run)) {
-    if (r.run_id === run.runId) {
+  for (const r of rows) {
+    if (r.run_id === selfId) {
       continue;
     }
-    // Group BEFORE any formula filtering: the run's journal collapses
-    // to its latest row FIRST (seqs are per-run; collapsing across
-    // runs would merge unrelated intents), and only the tail decides
-    // which semaphore the run occupies. Filtering rows up front would
-    // resurrect an older same-formula row as the apparent tail of a
-    // run that has since moved under another formula — a parked
-    // mover keeping its seat forever. This run's own rows are
-    // excluded: its slot is already held, never counted against
-    // itself.
     const g = byRun.get(r.run_id);
     if (g === undefined) {
       byRun.set(r.run_id, [r]);
@@ -563,16 +559,26 @@ function flowTails(run: Run): FlowTail[] {
       g.push(r);
     }
   }
-  const tails: FlowTail[] = [];
-  for (const rows of byRun.values()) {
-    // groups are never empty by construction — the first row is what
-    // put the run id in the map
-    const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a));
-    if (sameSemaphore(latest.formula_sha, run.sha)) {
-      tails.push(flowTail(run.formula, journalRecords(rows)));
-    }
+  return byRun;
+};
+
+/** One grouped run's occupancy contribution — undefined when its
+ *  latest row proves it lives in another formula's semaphore. Groups
+ *  are never empty by construction (the first row is what put the run
+ *  id in the map), so the reduce always has a row to start from. */
+const flowTailFor = (run: Run, rows: JournalRow[]): FlowTail | undefined => {
+  const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a));
+  if (!sameSemaphore(latest.formula_sha, run.sha)) {
+    return undefined;
   }
-  return tails;
+  return flowTail(run.formula, journalRecords(rows));
+};
+
+/** Every other flow's tail, reconstructed from the journal. */
+function flowTails(run: Run): FlowTail[] {
+  return [...groupByRun(occupancyRows(run), run.runId).values()]
+    .map(rows => flowTailFor(run, rows))
+    .filter((t): t is FlowTail => t !== undefined);
 }
 
 /** Is THIS run still moving — its own tail, same rule as the others. */
