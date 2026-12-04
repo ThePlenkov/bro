@@ -1,6 +1,6 @@
 {
   "name": "@broject/herdr-kit",
-  "version": "0.3.0",
+  "version": "0.2.6",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -15,9 +15,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/acp-session": "^0.3.0",
-    "@broject/core": "^0.3.0",
-    "@broject/providers": "^0.3.0"
+    "@broject/acp-session": "^0.2.6",
+    "@broject/core": "^0.2.6",
+    "@broject/providers": "^0.2.6"
   },
   "files": [
     "dist"

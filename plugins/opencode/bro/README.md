@@ -56,5 +56,5 @@ modules into the project's `.opencode/plugins/bro/`.
 The in-process TypeScript module resolves the CLI as local dist (bundled sibling or the
 checkout's `packages/cli/dist/index.js` found walking up), then `bro`
 on PATH passing the `bro hooks` probe, then `npx -y --prefer-offline
-@broject/bro@0.3.0`. Every hook call is async and
+@broject/bro@0.2.6`. Every hook call is async and
 fail-open — a missing CLI means no context, never an error.

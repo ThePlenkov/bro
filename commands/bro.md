@@ -1,6 +1,6 @@
 ---
 description: bro dispatcher — orient on the board, then hand off to the named bro family and its skill
-allowed-tools: Bash(bro *), Bash(npx -y @broject/bro@0.3 *)
+allowed-tools: Bash(bro *), Bash(npx -y @broject/bro@0.2 *)
 ---
 
 <!-- GENERATED from skills/bro/SKILL.md — edit the skill, then `npm run gen:plugins` -->
