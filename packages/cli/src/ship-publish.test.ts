@@ -25,13 +25,18 @@ function repo(): string {
 }
 
 function host(open: number[], created: CreatePrInput[]): ReviewFacade {
+  const url = (n: number): string => `https://github.test/owner/repo/pull/${n}`;
   return {
     resolveRepo: () => 'owner/repo',
-    prLink: (_repo: string, n: number) => `https://github.test/owner/repo/pull/${n}`,
+    // the real facade's user-facing link shape — publish must not leak it
+    // into the machine-readable stage payload
+    prLink: (_repo: string, n: number) => `[#${n}](${url(n)})`,
     prsForBranch: () => open,
     createPr: (input: CreatePrInput) => {
+      const existing = open[0];
+      if (existing !== undefined) return { pr: existing, url: url(existing) };
       created.push(input);
-      return { pr: 42, url: 'https://github.test/owner/repo/pull/42' };
+      return { pr: 42, url: url(42) };
     },
   } as unknown as ReviewFacade;
 }
@@ -119,6 +124,38 @@ describe('publishSpecPr', () => {
         !gitCalls.some(args => args[0] === 'push'),
         `no push of any shape (incl. --force): ${verbsOf(gitCalls).join(', ')}`
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a worktree-add failure surfaces itself — cleanup does not mask it', () => {
+    const dir = repo();
+    try {
+      const publish = publishSpecPr(dir, host([], []), args => {
+        if (args[0] === 'worktree' && args[1] === 'add') throw new Error('add exploded');
+        if (args[0] === 'worktree' && args[1] === 'remove') {
+          throw new Error('fatal: not a working tree');
+        }
+        return '';
+      });
+      assert.throws(() => publish(call, pr), /add exploded/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a host without createPr fails before any push mutation', () => {
+    const dir = repo();
+    try {
+      const incapable = { ...host([], []), createPr: undefined } as ReviewFacade;
+      let gitCalls = 0;
+      const publish = publishSpecPr(dir, incapable, () => {
+        gitCalls += 1;
+        return '';
+      });
+      assert.throws(() => publish(call, pr), /cannot create pull requests/);
+      assert.equal(gitCalls, 0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

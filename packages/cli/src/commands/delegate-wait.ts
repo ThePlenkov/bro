@@ -1,7 +1,8 @@
 /** `bro fleet delegate --wait` — the synchronous ask. One pooled ACP
- *  turn on a providers.<name> acp entry, bounded by --timeout, refused
- *  by provider walls before any spend. Reply text + provenance back;
- *  no registry entry. (spec bro-z8tng) */
+ *  turn on a providers.<name> acp entry, or one prose chat-completions
+ *  turn on an api entry whose model exposes chat, bounded by --timeout
+ *  and refused by provider walls before any spend. Reply text +
+ *  provenance back; no registry entry. (spec bro-z8tng) */
 import {
   AcpConfigError,
   acpOpen,
@@ -10,7 +11,7 @@ import {
   type ProviderWireOpts,
 } from '@broject/providers';
 import type { AgentConnectorEnv } from '../agent-connectors.ts';
-import { type ProviderEntry, SpawnError } from '@broject/core';
+import { JudgeUnavailable, type ProviderEntry, SpawnError } from '@broject/core';
 import { SpawnInputError } from './agents.ts';
 import { delegatePrompt } from './delegate-prompt.ts';
 import {
@@ -48,6 +49,16 @@ type ApiEntry = Extract<ProviderEntry, { type: 'api' }>;
 const asSpawnError = (err: unknown): unknown =>
   err instanceof AcpConfigError ? new SpawnError(err.message, 'config') : err;
 
+/** The api chat bindings mark availability as JudgeUnavailable; every
+ *  other throw at this boundary is the caller's/provider's configuration
+ *  (an undeclared model, malformed key field, upstream 400/404), never an
+ *  unclassified crash. */
+const API_ERROR_PASS_THROUGH = [JudgeUnavailable, SpawnError];
+const asApiSpawnError = (err: unknown): unknown =>
+  API_ERROR_PASS_THROUGH.some(kind => err instanceof kind)
+    ? err
+    : new SpawnError(err instanceof Error ? err.message : String(err), 'config');
+
 /** One synchronous prose turn on an api provider's chat surface. The
  *  provider registry already owns the wire; a systemone-only model has
  *  typed judgments, not text, and refuses as config rather than falling
@@ -67,9 +78,13 @@ async function apiWait(input: ApiWaitInput): Promise<DelegateWaitResult> {
   const wire = waitWire(sel, dir, opts);
   let chat: ReturnType<typeof providerClient>['chat'];
   try {
-    chat = providerClient(name, entry, { ...wire, fetch: opts.fetch }).chat;
+    chat = providerClient(name, entry, {
+      ...wire,
+      fetch: opts.fetch,
+      responseFormat: 'text',
+    }).chat;
   } catch (err) {
-    throw new SpawnError(err instanceof Error ? err.message : String(err), 'config');
+    throw asApiSpawnError(err);
   }
   if (chat === undefined) {
     throw new SpawnError(
@@ -77,8 +92,18 @@ async function apiWait(input: ApiWaitInput): Promise<DelegateWaitResult> {
       'config'
     );
   }
-  const r = await chat(prompt, deadline);
-  return waitResult(name, sel, { model: r.model, stopReason: 'complete', text: r.content });
+  // the early refuseWalled gate and this send are not the same instant —
+  // re-read the wall immediately before spend, matching the ACP turn's
+  // admission guard.
+  refuseWalled(dir, name);
+  const r = await chat(prompt, deadline).catch((err: unknown) => {
+    throw asApiSpawnError(err);
+  });
+  return waitResult(name, sel, {
+    model: r.model,
+    stopReason: r.finishReason ?? null,
+    text: r.content,
+  });
 }
 
 /** --wait — one pooled ACP turn. Provider walls refuse first: a
@@ -150,7 +175,7 @@ function waitWire(sel: DelegateSel, dir: string, opts: DelegateOpts): ProviderWi
 function waitResult(
   name: string,
   sel: DelegateSel,
-  r: { model: string; stopReason: string; text: string }
+  r: { model: string; stopReason: string | null; text: string }
 ): DelegateWaitResult {
   return {
     mode: 'wait',

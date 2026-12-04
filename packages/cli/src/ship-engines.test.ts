@@ -26,7 +26,9 @@ import {
   PR_FILES_IN_FLIGHT,
   parseDraft,
   SHIP_ENGINE_SLOTS,
+  shipEngines,
   ShipSeamError,
+  type ShipEngineDeps,
 } from './ship-engines.ts';
 
 const call = { runId: 'r1', item: 'bro-x', ctx: {} } as unknown as StageCall;
@@ -108,6 +110,19 @@ describe('production engines(dir) — ship bindings', () => {
       for (const slot of SHIP_ENGINE_SLOTS)
         assert.ok(map[slot] !== undefined, `${slot} must be bound`);
     });
+  });
+
+  test('building the ship engine map does not resolve the review host', () => {
+    let resolved = 0;
+    const deps = {
+      dir: process.cwd(),
+      host: () => {
+        resolved += 1;
+        throw new Error('host resolved eagerly');
+      },
+    } as unknown as ShipEngineDeps;
+    shipEngines(deps);
+    assert.equal(resolved, 0);
   });
 });
 

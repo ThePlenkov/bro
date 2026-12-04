@@ -26,9 +26,11 @@ export function providerEntry(
   name: string,
   pinned: boolean
 ): ProviderEntry {
-  for (const [configured, entry] of Object.entries(env.providers ?? {})) {
-    if (configured === name) return entry;
-  }
+  const providers = env.providers ?? {};
+  const entry = Object.getOwnPropertyDescriptor(providers, name)?.value as
+    | ProviderEntry
+    | undefined;
+  if (entry !== undefined) return entry;
   throw new SpawnError(`providers.${name} is not configured`, pinned ? 'input' : 'config');
 }
 

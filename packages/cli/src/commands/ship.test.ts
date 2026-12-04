@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ExitGate, PrActState } from '@broject/act';
 import type { CheckInfo, PrMeta, PrTarget } from '@broject/core';
 import { gateLines } from './act-report.ts';
@@ -402,8 +403,44 @@ describe('ship config section', () => {
       shipSection({ delegate: { provider: ' orcarouter ', model: ' orcarouter/free ' } }).delegate,
       { provider: 'orcarouter', model: 'orcarouter/free' }
     );
-    assert.throws(() => shipSection({ delegate: { model: 'm' } }), /requires/);
-    assert.throws(() => shipSection({ delegate: { provider: '' } }), /provider/);
+    const errors: string[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
+    try {
+      assert.deepEqual(shipSection({ delegate: { model: 'm' } }).delegate, {});
+      assert.deepEqual(shipSection({ delegate: { provider: '' } }).delegate, {});
+    } finally {
+      console.error = originalError;
+    }
+    assert.equal(errors.length, 2);
+    assert.match(errors[0] ?? '', /ship\.delegate.*requires/);
+    assert.match(errors[1] ?? '', /ship\.delegate.*provider/);
+  });
+
+  test('a bad delegate pin does not discard valid prePush guards', () => {
+    const originalError = console.error;
+    console.error = () => undefined;
+    try {
+      const got = shipSection({
+        delegate: { model: 'm-without-provider' },
+        prePush: ['npm run check:sast', 'npm test'],
+      });
+      assert.deepEqual(got.prePush, ['npm run check:sast', 'npm test']);
+      assert.deepEqual(got.delegate, {});
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  test('delegate jsonSchema rejects model without provider and accepts the pair', () => {
+    const root = shipSection.jsonSchema as unknown as {
+      properties: { delegate: object };
+    };
+    const validate = new Ajv2020().compile(root.properties.delegate);
+    assert.equal(validate({ model: 'm' }), false);
+    assert.equal(validate({ provider: 'p', model: 'm' }), true);
+    assert.equal(validate({ provider: 'p' }), true);
+    assert.equal(validate({}), true);
   });
 
   test('prePush: ordered guard commands; malformed or bypassing ones fail loud (S6, R7)', () => {

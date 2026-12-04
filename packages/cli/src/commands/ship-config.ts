@@ -2,9 +2,9 @@
  *  separate module so plugins.ts registers the schema without importing
  *  the command's dependency tree (same pattern as watch-config.ts).
  *
- *  S1 reads `evidence.timeoutMin`, S6 `prePush`; `maxSlices`,
- *  `evidence.probes` and `delegate` arrive with the slices that read
- *  them — the closed schema names them as typos until then. */
+ *  S1 reads `evidence.timeoutMin`, S6 `prePush`; `delegate` pins the
+ *  spec-author turn. `maxSlices` arrives with the slice that reads it —
+ *  the closed schema names it as a typo until then. */
 import { type ConfigSection, js } from '@broject/core';
 
 export interface ShipConfig {
@@ -93,6 +93,21 @@ function delegate(raw: unknown): ShipConfig['delegate'] {
   return out;
 }
 
+/** A bad delegate pin must not poison the guards beside it: applySections
+ *  falls back to schema(undefined) for a throwing section, so a section-level
+ *  throw here would silently erase every configured prePush guard. Report the
+ *  bad subkey and default only that subkey; malformed prePush itself still
+ *  throws (a guard typo must never degrade to an unguarded push). */
+function delegateOrDefault(raw: unknown): ShipConfig['delegate'] {
+  try {
+    return delegate(raw);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`warning: bro.config "ship.delegate" invalid (${msg}) — using default`);
+    return {};
+  }
+}
+
 /** bro.config.json `ship` section. */
 export const shipSection: ConfigSection<ShipConfig> = raw => {
   const obj = isObj(raw) ? raw : {};
@@ -100,16 +115,25 @@ export const shipSection: ConfigSection<ShipConfig> = raw => {
   return {
     evidence: { timeoutMin: timeoutMin(evidence.timeoutMin) },
     prePush: prePush(obj.prePush),
-    delegate: delegate(obj.delegate),
+    delegate: delegateOrDefault(obj.delegate),
   };
 };
 
 shipSection.jsonSchema = js.obj({
   prePush: { type: 'array', items: { type: 'string', minLength: 1 } },
-  delegate: js.obj({
-    provider: { type: 'string', minLength: 1 },
-    model: { type: 'string', minLength: 1 },
-  }),
+  delegate: {
+    anyOf: [
+      js.obj(
+        {
+          provider: { type: 'string', minLength: 1 },
+          model: { type: 'string', minLength: 1 },
+        },
+        { required: ['provider'] }
+      ),
+      // no model without its provider — this variant is the no-model shape
+      js.obj({ provider: { type: 'string', minLength: 1 } }),
+    ],
+  },
   evidence: js.obj({
     timeoutMin: { type: 'integer', minimum: 0, maximum: MAX_EVIDENCE_TIMEOUT_MIN },
   }),

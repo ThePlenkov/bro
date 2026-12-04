@@ -44127,8 +44127,8 @@ bro fleet delegate [prompt…]
   --prompt-file <file>     prompt from a file
   --provider <name>        providers.<name> pin (mutually exclusive with --class)
   --class <name>           fleet.routing lane — chain[0] supplies provider+model
-  --model <m>              model override (wait: ACP config pin; detach: spawn spec)
-  --wait                   sync ask (default) — one acpPooledTurn
+  --model <m>              model override (wait: ACP config pin or chat request model; detach: spawn spec)
+  --wait                   sync ask (default) — one acpPooledTurn, or one chat-completions call for an api chat provider
   --detach                 registry spawn — returns agentId
   --timeout <sec>          --wait deadline (default 120)
   --connector <name>       --detach backend pin
@@ -44175,6 +44175,10 @@ delegate cannot leak the ACP child.
 
 Output: reply text on stdout; `--json` emits
 `{mode:'wait', provider, model, class?, stopReason, text, delegatedBy?}`.
+For an ACP turn `stopReason` is the agent protocol's stop reason. For a
+chat-completions turn it is the wire's finish reason when reported, and
+`null` when the wire carries none — the chat path never fabricates an
+ACP-only reason.
 
 #### `--detach` — registry spawn
 
@@ -44234,9 +44238,14 @@ Exec return type widens `Promise<PlaneRow | void>` → `Promise<unknown>`
 - `delegate.test.ts`:
   - wait path — `fakeAcpAgent()` through the `acp.peer` seam: prompt
     delivered, `{stopReason, text, model, provider}` JSON asserted,
-    `--model` pin reaches `set_config_option`.
-  - wait errors — non-acp provider, unrouted `--class`, missing
-    provider, timeout flag misuse, exclusive flags, missing prompt.
+    `--model` pin reaches `set_config_option`; an api `openai-compat`
+    provider succeeds through one prose chat-completions call (no
+    JSON-mode `response_format`) and reports the wire finish reason or
+    null.
+  - wait errors — a systemone-only api model and every cli entry are
+    rejected with the config message, an api chat 400/404 is classified
+    `SpawnError('config')`, unrouted `--class`, missing provider,
+    timeout flag misuse, exclusive flags, missing prompt.
   - detach path — native fixture spawn: registry entry exists with
     `molStep: adhoc-*`, `BRO_BATCH`/`BRO_DELEGATED_BY` env pins,
     `delegatedBy` on the entry; `--class` routes through a declared

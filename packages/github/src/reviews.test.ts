@@ -229,7 +229,9 @@ describe('githubReview', { skip: WIN32 }, () => {
           body: 'body',
         });
         assert.deepEqual(created, { pr: 17, url: 'https://github.com/acme/widgets/pull/17' });
-        assert.equal(readFileSync(log, 'utf8').includes('pr create'), false);
+        const args = readFileSync(log, 'utf8');
+        assert.match(args, /pr list --repo acme\/widgets --head ship\/bro-99-spec --state open/);
+        assert.equal(args.includes('pr create'), false);
       }
     );
   });

@@ -64,6 +64,10 @@ export interface ProviderWireOpts {
   provider?: string;
   /** Receives provider 429s after the final retry response. */
   onRateLimit?: (signal: RateLimitSignal) => void | Promise<void>;
+  /** Chat-completions response shape. The judge's structured prompts keep
+   *  the default JSON-object constraint; prose callers (delegate) pass
+   *  'text' so the wire does not force JSON or reject the request. */
+  responseFormat?: 'json_object' | 'text';
   /** acp-kind session seam (spec bro-ribc.1 §acp) — `peer` replaces the
    *  spawned `command` with an in-process AgentApp (tests), `cwd` is
    *  the session's working directory (default: process.cwd()). */
