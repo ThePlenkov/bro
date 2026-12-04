@@ -44,7 +44,7 @@ const BRO_PLUGIN_HELP = `bro plugin — limited command set (not the full CLI)
 
 Usage:
   /bro or /bro help   this help
-  /bro verb [args]    run any bro verb, output lands in the session
+  /bro VERB [args]    run any bro verb, output lands in the session
   /act [args]         shortcut for /bro act — PR review gate/threads
 
 Full CLI reference: bro help (in the shell, not /bro).`;
@@ -1322,7 +1322,7 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
       };
       editor.add?.({
         name: 'bro',
-        description: 'bro orchestration — `/bro` plugin help, `/bro verb` runs any bro verb',
+        description: 'bro orchestration — `/bro` plugin help, `/bro VERB` runs any bro verb',
         execute: async ({ sessionID, prompt }) => {
           const args = splitArgs(prompt?.text ?? '');
           const isHelpAsk =

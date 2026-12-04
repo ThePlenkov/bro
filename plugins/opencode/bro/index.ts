@@ -1298,7 +1298,7 @@ function broPluginHelp(slashName) {
 		"",
 		"Usage:",
 		"  /bro or /bro help   this help",
-		"  /bro verb [args]    run any bro verb, output lands in the session",
+		"  /bro VERB [args]    run any bro verb, output lands in the session",
 		"",
 		"Curated slash commands:",
 		...BRO_COMMANDS.map((c) => {
@@ -1589,7 +1589,7 @@ async function BroSetup(ctx) {
 		const slashName = (base) => natives.has(base) ? `bro:${base}` : base;
 		editor.add?.({
 			name: "bro",
-			description: "bro orchestration — `/bro` plugin help, `/bro verb` runs any bro verb",
+			description: "bro orchestration — `/bro` plugin help, `/bro VERB` runs any bro verb",
 			execute: async ({ sessionID, prompt }) => {
 				const args = splitArgs(prompt?.text ?? "");
 				if (args.length === 0 || args.length === 1 && [
