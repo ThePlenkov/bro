@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -116,7 +116,10 @@ const green: CheckInfo[] = [
 
 let dir = '';
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'bro-ship-'));
+  // realpath: on macOS tmpdir() is /var/folders/… but git (and so the
+  // shipped evidence paths) report the canonical /private/var/… — the
+  // same fix serve-ensure.test.ts and claim-conflicts.test.ts carry
+  dir = realpathSync(mkdtempSync(join(tmpdir(), 'bro-ship-')));
   execFileSync('git', ['init', '-q', dir]);
 });
 afterEach(() => {
