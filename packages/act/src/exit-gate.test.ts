@@ -33,6 +33,14 @@ describe('evaluateExitGate', () => {
     assert.equal(g.reopened_threads, 0);
   });
 
+  it('treats a malformed legacy reopenedThreads value as absent', () => {
+    const legacy = open();
+    (legacy as { reopenedThreads: unknown }).reopenedThreads = 7;
+    const g = evaluateExitGate(legacy);
+    assert.equal(g.ok, true);
+    assert.equal(g.reopened_threads, 0);
+  });
+
   it('blocks on open threads and pending/failing checks', () => {
     const g = evaluateExitGate(open({ openThreads: 2, ciPending: 1, ciFailing: 1 }));
     assert.equal(g.ok, false);
