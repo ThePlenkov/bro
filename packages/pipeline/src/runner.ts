@@ -637,8 +637,67 @@ function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
   return map;
 }
 
+function seedTypeName(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (Array.isArray(value)) return 'Array';
+  if (typeof value !== 'object') return typeof value;
+  if (value === null) return 'object';
+  if (Object.getPrototypeOf(value) === null) return 'null-prototype object';
+  return 'object';
+}
+
+function rejectSeed(path: string, value: unknown, why = 'is not JSON-wire data'): never {
+  throw new Error(`pipeline seed ctx ${path} ${why} (${seedTypeName(value)})`);
+}
+
+const JSON_SCALAR_TYPES = new Set(['string', 'boolean']);
+
+/** Scalars the JSON wire round-trips exactly; returns true when handled. */
+function assertJsonScalar(value: unknown, path: string): boolean {
+  if (value === null) return true;
+  if (JSON_SCALAR_TYPES.has(typeof value)) return true;
+  if (typeof value !== 'number') rejectSeed(path, value);
+  if (!Number.isFinite(value)) rejectSeed(path, value, 'is not a finite JSON number');
+  return true;
+}
+
+/** Arrays and plain/null-prototype objects are the JSON composite shapes. */
+function assertJsonComposite(value: object, path: string): void {
+  if (Array.isArray(value)) return;
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Object.prototype) return;
+  if (proto === null) return;
+  rejectSeed(path, value, 'is not a plain JSON object');
+}
+
+function assertJsonSeedValue(value: unknown, path: string, seen: Set<object>): void {
+  if (assertJsonScalar(value, path)) return;
+  const composite = value as object;
+  if (seen.has(composite)) rejectSeed(path, value, 'is circular');
+  assertJsonComposite(composite, path);
+  if (Object.getOwnPropertySymbols(composite).length > 0) {
+    rejectSeed(path, value, 'has symbol-keyed properties');
+  }
+  seen.add(composite);
+  for (const [key, child] of Object.entries(composite)) {
+    assertJsonSeedValue(child, `${path}.${key}`, seen);
+  }
+  seen.delete(composite);
+}
+
+/** The seed is replayed from the journal's JSONL rows. Validate it before
+ *  the first append: BigInt would throw inside the journal write, while
+ *  Map/Set/RegExp/undefined/NaN silently re-read as a different value. */
+function assertJsonSeed(ctx: PipelineContext): void {
+  for (const [key, value] of Object.entries(ctx)) {
+    assertJsonSeedValue(value, key, new Set([ctx]));
+  }
+}
+
 function seedSnapshot(ctx: PipelineContext | undefined): Record<string, unknown> | undefined {
-  return ctx !== undefined && Object.keys(ctx).length > 0 ? structuredClone(ctx) : undefined;
+  if (ctx === undefined || Object.keys(ctx).length === 0) return undefined;
+  assertJsonSeed(ctx);
+  return structuredClone(ctx);
 }
 
 function initRun(

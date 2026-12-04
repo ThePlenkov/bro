@@ -54,7 +54,9 @@ export interface DelegateWaitResult {
   provider: string;
   model: string;
   class?: string;
-  stopReason: string;
+  /** ACP's stop reason; on a chat-completions turn the wire's finish
+   *  reason, or null when the wire reports none. */
+  stopReason: string | null;
   text: string;
   delegatedBy?: string;
 }

@@ -174,6 +174,42 @@ interview = { ready = "end", questions = "park" }
     assert.equal(seen[0]?.ctx.intent, 'ship the fix');
     assert.equal(seen[0]?.ctx.mode, 'orchestrated');
   });
+
+  test('a non-JSON seed fails loud before the first journal append', async () => {
+    const formula = parsePipelineFormula(
+      parse(`
+version = 1
+[[stages]]
+name = "interview"
+engine = "interview"
+verdicts = ["ready"]
+[transitions]
+interview = { ready = "end" }
+`)
+    );
+    const badSeeds: Record<string, unknown>[] = [
+      { value: BigInt(1) },
+      { value: new Map([['k', 'v']]) },
+      { value: new Set(['v']) },
+      { value: /re/ },
+      { value: undefined },
+      { value: Number.NaN },
+      { nested: { value: new Date(0) } },
+    ];
+    for (const ctx of badSeeds) {
+      const j = memoryJournal(`bad-seed-${badSeeds.indexOf(ctx)}`);
+      await assert.rejects(
+        runPipeline(formula, 'ship-1', {
+          engines: { interview: () => ({ verdict: 'ready' }) },
+          journal: j,
+          formulaSha: SHA,
+          ctx,
+        }),
+        /pipeline seed ctx .*JSON/
+      );
+      assert.equal(j.rows().length, 0);
+    }
+  });
 });
 
 describe('gate_on — three outcomes, fail closed', () => {

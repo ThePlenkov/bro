@@ -111,6 +111,24 @@ describe('journal storage', () => {
     assert.equal(rows[0].seq, 2);
   });
 
+  test('rows with a non-object seed_ctx are dropped — a scalar seed is not replayable ctx', () => {
+    const file = join(tmp(), 'r1.journal.jsonl');
+    writeFileSync(
+      file,
+      [
+        { ...row({ seq: 3 }), seed_ctx: 'seed' },
+        { ...row({ seq: 4 }), seed_ctx: ['seed'] },
+        row({ seq: 2, seed_ctx: { intent: 'x' } }),
+      ]
+        .map(r => `${JSON.stringify(r)}\n`)
+        .join('')
+    );
+    const rows = readJournalFile(file);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].seq, 2);
+    assert.deepEqual(rows[0].seed_ctx, { intent: 'x' });
+  });
+
   test('a row missing `formula_sha` is dropped — a missing hash would crash the drift check', () => {
     const file = join(tmp(), 'r1.journal.jsonl');
     const noSha = { ...row({ seq: 5 }) };

@@ -5,15 +5,22 @@
  *  never duplicated or mutated. (BRO-21, bro-l42lx.3) */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ReviewFacade } from '@broject/core';
 import type { SpecPullRequest, StageCall } from '@broject/pipeline';
 import { gitRun, type GitRun } from './ship-drive.ts';
 import { readContained, writeContained } from './spec-io.ts';
 
+function escapesRoot(inside: string): boolean {
+  if (inside === '..') return true;
+  if (inside.startsWith(`..${sep}`)) return true;
+  return isAbsolute(inside);
+}
+
 function ensureInside({ root, rel }: { root: string; rel: string }): string {
-  const path = resolve(root, rel);
-  if (path !== root && !path.startsWith(`${root}/`)) {
+  const base = resolve(root);
+  const path = resolve(base, rel);
+  if (escapesRoot(relative(base, path))) {
     throw new Error(`spec PR path escapes the repo: ${rel}`);
   }
   return path;
@@ -48,9 +55,11 @@ function removeWorktree({
 }): void {
   try {
     git(['worktree', 'remove', '--force', worktree], dir);
-  } finally {
-    rmSync(worktree, { recursive: true, force: true });
+  } catch {
+    // cleanup must not mask the publish failure — when `worktree add`
+    // itself failed there is no registered worktree for git to remove
   }
+  rmSync(worktree, { recursive: true, force: true });
 }
 
 interface BranchProbe {
@@ -114,14 +123,16 @@ function pushSpecBranch(dir: string, pr: SpecPullRequest, git: GitRun): void {
 export function publishSpecPr(dir: string, review: ReviewFacade, git: GitRun = gitRun) {
   return (_call: StageCall, pr: SpecPullRequest): { pr: string } => {
     const repo = review.resolveRepo([]);
-    const existing = review.prsForBranch(pr.branch).at(0);
-    if (existing !== undefined) {
-      return { pr: review.prLink(repo, existing) };
-    }
-    pushSpecBranch(dir, pr, git);
     if (review.createPr === undefined) {
       throw new Error(`review host for ${repo} cannot create pull requests`);
     }
-    return { pr: review.createPr({ repo, head: pr.branch, title: pr.title, body: pr.body }).url };
+    const input = { repo, head: pr.branch, title: pr.title, body: pr.body };
+    // createPr is idempotent on head: when the externally-created PR is
+    // already there this same call finds it and returns its bare URL.
+    if (review.prsForBranch(pr.branch).length > 0) {
+      return { pr: review.createPr(input).url };
+    }
+    pushSpecBranch(dir, pr, git);
+    return { pr: review.createPr(input).url };
   };
 }

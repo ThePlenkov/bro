@@ -28,6 +28,9 @@ export interface ProviderChatResult {
   content: string;
   /** The wire-reported model, or the one the request pinned. */
   model: string;
+  /** The chat wire's finish reason when it reports one; absent stays
+   *  absent — a prose turn has no ACP stop reason to fabricate. */
+  finishReason?: string;
   usage?: DecideResult['usage'];
 }
 

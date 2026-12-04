@@ -78,18 +78,21 @@ function throwForStatus(res: HttpResult): never {
   throw new JudgeUnavailable(`openai-compat provider unavailable — ${msg}`);
 }
 
-/** choices[0].message.content — a missing/typed-wrong reply is "no
- *  verdict", not a gate input. */
-function replyContent(body: unknown): string {
+/** choices[0] — content plus the wire's finish reason when it carries
+ *  one. A missing/typed-wrong content is "no verdict", not a gate input. */
+function replyChoice(body: unknown): { content: string; finishReason?: string } {
   const choices = objOr(body).choices;
-  const content =
-    Array.isArray(choices) && choices.length > 0
-      ? (choices[0] as { message?: { content?: unknown } }).message?.content
-      : undefined;
+  const first = Array.isArray(choices) && choices.length > 0 ? choices[0] : undefined;
+  const choice = objOr(first);
+  const content = objOr(choice.message).content;
   if (typeof content !== 'string') {
     throw new JudgeUnavailable('openai-compat provider returned no message content');
   }
-  return content;
+  const finish = choice.finish_reason;
+  return {
+    content,
+    ...(typeof finish === 'string' && finish !== '' ? { finishReason: finish } : {}),
+  };
 }
 
 function recordUsage(usage: ProviderChatResult['usage'], model: string, provider: string): void {
@@ -129,7 +132,7 @@ export function openaiCompatChat(
       {
         model,
         messages: [{ role: 'user', content: prompt }],
-        response_format: { type: 'json_object' },
+        ...(opts.responseFormat === 'text' ? {} : { response_format: { type: 'json_object' } }),
         temperature: 0,
       },
       authHeaders(entry, keyField, deadline),
@@ -146,7 +149,7 @@ export function openaiCompatChat(
     const responseModel = typeof body.model === 'string' ? body.model : model;
     recordUsage(usage, responseModel, opts.provider ?? 'openai-compat');
     return {
-      content: replyContent(body),
+      ...replyChoice(body),
       model: responseModel,
       usage,
     };

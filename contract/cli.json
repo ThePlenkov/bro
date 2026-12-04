@@ -645,7 +645,7 @@
     "delegate": {
       "name": "delegate",
       "group": "fleet",
-      "summary": "Activate another agent — sync ask (--wait, pooled ACP turn) or detached registry spawn (--detach)",
+      "summary": "Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)",
       "spellings": ["delegate", "fleet delegate"],
       "aliases": [],
       "hidden": false,
@@ -653,19 +653,19 @@
       "plan": false,
       "contract": {
         "flags": {
-          "--wait": "sync short ask — one pooled ACP turn; reply text on stdout (default)",
+          "--wait": "sync short ask — one pooled ACP or api chat turn; reply text on stdout (default)",
           "--detach": "real work — the registry spawn `bro agents run` takes; returns the agentId",
           "--prompt <text>": "literal prompt (positional text is the same channel)",
           "--prompt-file <file>": "prompt from a file",
-          "--provider <name>": "providers.<name> pin — --wait needs an acp entry",
+          "--provider <name>": "providers.<name> pin — --wait needs an acp entry or api chat model",
           "--class <name>": "fleet.routing lane — chain[0] supplies the provider (exclusive with --provider)",
-          "--model <m>": "model override — --wait pins it on the ACP session",
+          "--model <m>": "model override — --wait pins it on the ACP session or chat request",
           "--timeout <sec>": "--wait deadline (default 120)",
           "--connector <name>": "--detach backend pin",
           "--worktree <path>": "--detach worktree (default: minted <repo>--adhoc-*)",
           "--auto-approve": "--detach ACP permission policy",
           "--beads-dir <dir>": "shared store override",
-          "--json": "{mode,provider,model,class?,stopReason,text,delegatedBy?} for wait; {mode,delegatedBy?,agent} for detach"
+          "--json": "{mode,provider,model,class?,stopReason,text,delegatedBy?} for wait (stopReason is null when chat reports none); {mode,delegatedBy?,agent} for detach"
         },
         "exits": {
           "0": "delegation served — reply printed (--wait) or agent spawned (--detach)",

@@ -370,7 +370,9 @@ export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlo
       ...ask,
       ...specWorkspace(dir),
       draft: async (_call, input) => parseDraft(await deps.turn(draftPrompt(input))),
-      publish: publishSpecPr(dir, deps.host()),
+      // resolve the host inside the publish call — building the engine map
+      // must not probe connector configuration for a stage the run may never reach
+      publish: (stageCall, specPr) => publishSpecPr(dir, deps.host())(stageCall, specPr),
     }),
     incept: inceptStage({
       ...ask,

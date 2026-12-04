@@ -2163,8 +2163,6 @@ function githubReaction(
     : addGithubReaction(content, reaction, kind);
 }
 
-/** The ReviewFacade bound to a dir — `gh repo view`/`gh pr view` run
- *  there so repo/PR detection follows the facade's repo, not cwd. */
 /** `gh pr create`, idempotent on the head branch — a crash or a racing
  *  creator is resolved by re-listing the branch, never by editing or
  *  duplicating the existing PR. */
@@ -2234,6 +2232,8 @@ function createPr(dir: string, input: CreatePrInput): CreatedPr {
   }
 }
 
+/** The ReviewFacade bound to a dir — `gh repo view`/`gh pr view` run
+ *  there so repo/PR detection follows the facade's repo, not cwd. */
 export function githubReview(dir: string = process.cwd()): ReviewFacade {
   return {
     refIdentity: { ...githubRefIdentity, host: ghHost() },
