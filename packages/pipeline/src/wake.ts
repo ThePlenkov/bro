@@ -28,13 +28,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  ensurePlaneDir,
-  readPlaneDir,
-  readPlaneFile,
-  renamePlaneFile,
-  writePlaneFile,
-} from './io.ts';
-import {
   compareCodeUnits,
   holdFileLock,
   LockTimeout,
@@ -51,6 +44,7 @@ import {
 } from './customer.ts';
 import { hasDelegation, latestDelegationConsumed } from './delegation.ts';
 import { type PipelineFormula, type PipelineStage, transitionFor } from './formula.ts';
+import { planeIO } from './io.ts';
 import {
   fileJournal,
   type JournalRow,
@@ -191,7 +185,9 @@ export interface WakeReport {
  *  runs and leave parked anchors unwoken. */
 function journalFileNames(d: string): string[] {
   try {
-    return readPlaneDir(d).filter(f => f.endsWith('.journal.jsonl'));
+    return planeIO(d)
+      .readDir()
+      .filter(f => f.endsWith('.journal.jsonl'));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -814,7 +810,7 @@ function wakeMarkPath(d: string, runId: string): string {
 function readWakeMarks(d: string, runId: string): WakeMarks {
   try {
     const file = wakeMarkPath(d, runId);
-    const v = JSON.parse(readPlaneFile(d, file)) as unknown;
+    const v = JSON.parse(planeIO(d).readFile({ file })) as unknown;
     return isRecord(v) ? (v as WakeMarks) : {};
   } catch {
     return {};
@@ -824,13 +820,17 @@ function readWakeMarks(d: string, runId: string): WakeMarks {
 function writeWakeMark(d: string, runId: string, item: string, mark: WakeMark): void {
   const file = wakeMarkPath(d, runId);
   const marks = readWakeMarks(d, runId);
-  if (!Reflect.set(marks, item, mark)) {
-    throw new TypeError('pipeline wake: mark record is not writable');
-  }
-  ensurePlaneDir(d);
+  Object.defineProperty(marks, item, {
+    configurable: true,
+    enumerable: true,
+    value: mark,
+    writable: true,
+  });
+  const plane = planeIO(d);
+  plane.ensureDir();
   const tmp = `${file}.${process.pid}.tmp`;
-  writePlaneFile(d, tmp, `${JSON.stringify(marks, null, 2)}\n`);
-  renamePlaneFile(d, tmp, file);
+  plane.writeFile({ file: tmp, data: `${JSON.stringify(marks, null, 2)}\n` });
+  plane.rename({ from: tmp, to: file });
 }
 
 /** Best-effort mark write — the mark is a dedup HINT (the file

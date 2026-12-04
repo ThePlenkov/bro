@@ -24,12 +24,12 @@ import type {
   TaskSpecFacade,
 } from '@broject/core';
 import { parseTaskSpecBody } from '@broject/core';
-import type { EngineAlert, EngineOutcome, EngineResult } from './runner.ts';
+import type { EngineAlert, EngineFn, EngineOutcome, EngineResult, StageCall } from './runner.ts';
 import type { ClassifyBacklog } from './stages/classify.ts';
 
 /** The engine-alert shape — `{alert, …}` vs EngineResult's
  *  `{verdict, …}`: disjoint on the `alert` key. */
-const isAlertOutcome = (r: EngineOutcome): r is EngineAlert =>
+const isAlertOutcome = (r: unknown): r is EngineAlert =>
   typeof r === 'object' && r !== null && 'alert' in r;
 
 /** Narrow an engine outcome to a settling result — the stages these
@@ -42,6 +42,28 @@ export const settled = (r: EngineOutcome): EngineResult => {
   }
   return r;
 };
+
+export interface EngineSpy {
+  calls: StageCall[];
+  fn: EngineFn;
+}
+
+/** A scripted pipeline engine — answers each call with the next queued
+ *  outcome and records every invocation for assertions. 'pending' is a
+ *  valid outcome: the run parks leaving a verdict-less intent. */
+export const engineSpy = (
+  results: (EngineResult | Error | 'pending')[],
+  calls: StageCall[] = []
+): EngineSpy => ({
+  calls,
+  fn: async call => {
+    calls.push(call);
+    const next = results.shift();
+    if (next === undefined) throw new Error(`scripted engine exhausted at ${call.stage.name}`);
+    if (next instanceof Error) throw next;
+    return next;
+  },
+});
 
 /** A bare task row — id + title + open, extras spread over it. */
 export const row = (id: string, extra: Partial<TaskRow> = {}): TaskRow => ({

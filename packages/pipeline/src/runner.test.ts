@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { parse } from 'smol-toml';
-import { parsePipelineFormula, SKIP_VERDICT } from './formula.ts';
+import {
+  type PipelineFormula,
+  parsePipelineFormula,
+  SKIP_VERDICT,
+  type StageEngine,
+} from './formula.ts';
 import { type JournalRow, journalRecords, memoryJournal, type PipelineJournal } from './journal.ts';
 import {
   type EngineFn,
   type EngineMap,
-  type EngineResult,
   JOURNAL_EVENTS,
   PARK_ALERTS,
   type RecheckFn,
@@ -16,6 +20,7 @@ import {
   type StageCall,
 } from './runner.ts';
 import { SPEC_FORMULA } from './spec-formula.fixture.ts';
+import { type EngineSpy as Spy, engineSpy as spy } from './testkit.ts';
 
 /** The spec's own 6-stage formula (specs/bro-7d5nb.md) — derived from
  *  the SAME TOML fixture the parser conformance test parses, so the
@@ -23,25 +28,6 @@ import { SPEC_FORMULA } from './spec-formula.fixture.ts';
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
 
 const SHA = 'deadbeef';
-
-interface Spy {
-  calls: StageCall[];
-  fn: EngineFn;
-}
-
-/** A scripted engine — answers each call with the next queued result;
- *  `calls` records every invocation for assertions. 'pending' is a
- *  valid EngineOutcome — the run parks leaving a verdict-less intent. */
-const spy = (results: (EngineResult | Error | 'pending')[], calls: StageCall[] = []): Spy => ({
-  calls,
-  fn: async call => {
-    calls.push(call);
-    const next = results.shift();
-    if (next === undefined) throw new Error(`scripted engine exhausted at ${call.stage.name}`);
-    if (next instanceof Error) throw next;
-    return next;
-  },
-});
 
 const happyScript = (complexity = 'complex') => ({
   judge: spy([
@@ -133,6 +119,28 @@ describe('runPipeline — happy path', () => {
     assert.equal(reviewCall.ctx.complexity, 'complex'); // flat merge
     assert.equal((reviewCall.ctx.classify as { rank: number }).rank, 1); // stage-scoped
     assert.equal((res.ctx.work as { pr: number }).pr, 42);
+  });
+
+  test('an embedder-supplied engine outside STAGE_INTENTS keeps its engine name as intent', async () => {
+    // TOML parsing pins engines to STAGE_ENGINES, but embedders can
+    // construct a formula object directly; the journal must still carry
+    // a truthful intent word rather than undefined.
+    const customEngine = 'embedder-custom' as StageEngine;
+    const formula: PipelineFormula = {
+      kind: 'pipeline',
+      version: 1,
+      limits: { in_flight: 1 },
+      stages: [{ name: 'custom', engine: customEngine, verdicts: ['done'] }],
+      transitions: { custom: { done: 'end' } },
+    };
+    const j = memoryJournal();
+    const res = await runPipeline(formula, 'item-custom', {
+      engines: { [customEngine]: async () => ({ verdict: 'done' }) },
+      journal: j,
+      formulaSha: SHA,
+    });
+    assert.equal(res.outcome, 'end');
+    assert.equal(records(j)[0]?.intent, customEngine);
   });
 });
 

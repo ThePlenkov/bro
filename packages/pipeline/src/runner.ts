@@ -31,7 +31,7 @@ import {
   type StageEngine,
   transitionFor,
 } from './formula.ts';
-import { readPlaneDir } from './io.ts';
+import { planeIO } from './io.ts';
 import {
   fileJournal,
   type JournalRow,
@@ -396,7 +396,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const isStageName = (run: Run, name: string): boolean =>
   run.formula.stages.some(s => s.name === name);
 
-const intentFor = (stage: PipelineStage): string => STAGE_INTENTS[stage.engine];
+const intentFor = (stage: PipelineStage): string =>
+  Object.getOwnPropertyDescriptor(STAGE_INTENTS, stage.engine)?.value ?? stage.engine;
 
 /** This run's records only — a shared/injected journal may carry rows
  *  for other run ids AND items; seq order is per-run. */
@@ -491,7 +492,7 @@ function siblingJournalRows(dir: string): JournalRow[] {
   }
   let files: string[];
   try {
-    files = readPlaneDir(d);
+    files = planeIO(d).readDir();
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -563,15 +564,17 @@ const groupByRun = (rows: JournalRow[], selfId: string): Map<string, JournalRow[
 };
 
 /** One grouped run's occupancy contribution — undefined when its
- *  latest row proves it lives in another formula's semaphore. Groups
- *  are never empty by construction (the first row is what put the run
- *  id in the map), so the reduce always has a row to start from. */
+ *  latest LIFECYCLE row proves it lives in another formula's semaphore.
+ *  The stamp comes from the same observe-filtered records that decide
+ *  the flow tail: diagnostic rows annotate lifecycle state, they never
+ *  move a run between semaphores. */
 const flowTailFor = (run: Run, rows: JournalRow[]): FlowTail | undefined => {
-  const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a), rows[0]);
-  if (!sameSemaphore(latest.formula_sha, run.sha)) {
+  const records = journalRecords(rows);
+  const latest = records.at(-1);
+  if (latest === undefined || !sameSemaphore(latest.formula_sha, run.sha)) {
     return undefined;
   }
-  return flowTail(run.formula, journalRecords(rows));
+  return flowTail(run.formula, records);
 };
 
 /** Every other flow's tail, reconstructed from the journal. */
