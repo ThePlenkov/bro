@@ -112,6 +112,10 @@ export interface FleetSpawnRequest {
    *  composes them into the worker's instructions. */
   fixRound?: number;
   notes?: string;
+  /** the slice's review-ahead work order (BRO-21 §Review-ahead) — the
+   *  run's seeded `work_order`, carried verbatim; prompt composition
+   *  stays the seam's */
+  workOrder?: string;
   /** formula provenance — lands in the registry (formula,
    *  formula_sha, pipeline_stage, session_id) and the BRO-Formula
    *  commit pin (SpawnSpec.pipeline). */
@@ -271,6 +275,10 @@ function spawnRequestFor(call: StageCall, deps: FleetDeps): FleetSpawnRequest {
   }
   if (call.notes !== undefined) {
     req.notes = call.notes;
+  }
+  const order = call.ctx.work_order;
+  if (typeof order === 'string' && order.trim() !== '') {
+    req.workOrder = order;
   }
   const pipe = pipelineFor(call, deps);
   if (pipe !== undefined) {

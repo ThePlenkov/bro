@@ -379,10 +379,28 @@ describe('bro ship status', () => {
 
 describe('ship config section', () => {
   test('defaults and loud rejection of an invalid wait budget', () => {
-    assert.deepEqual(shipSection(undefined), { evidence: { timeoutMin: 30 } });
-    assert.deepEqual(shipSection({ evidence: { timeoutMin: 5 } }), { evidence: { timeoutMin: 5 } });
+    assert.deepEqual(shipSection(undefined), { evidence: { timeoutMin: 30 }, prePush: [] });
+    assert.deepEqual(shipSection({ evidence: { timeoutMin: 5 } }), {
+      evidence: { timeoutMin: 5 },
+      prePush: [],
+    });
     assert.throws(() => shipSection({ evidence: { timeoutMin: -1 } }), /timeoutMin/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: 1.5 } }), /must be an integer/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: '5' } }), /timeoutMin/);
+  });
+
+  test('prePush: ordered guard commands; malformed or bypassing ones fail loud (S6, R7)', () => {
+    assert.deepEqual(shipSection({ prePush: ['npm run check:sast', ' npm test '] }).prePush, [
+      'npm run check:sast',
+      'npm test',
+    ]);
+    assert.throws(() => shipSection({ prePush: 'npm test' }), /must be an array/);
+    assert.throws(() => shipSection({ prePush: [''] }), /prePush\[0\]/);
+    assert.throws(() => shipSection({ prePush: ['npm test', ''] }), /prePush\[1\]/);
+    assert.throws(
+      () => shipSection({ prePush: ['a', 'b', 'git push --no-verify'] }),
+      /prePush\[2\].*bypasses hooks/
+    );
+    assert.throws(() => shipSection({ prePush: ['git push --no-verify'] }), /bypasses hooks/);
   });
 });

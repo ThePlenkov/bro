@@ -13,10 +13,9 @@
  * per-slot merge.
  *
  * Boundary honesty: seams with no production implementation yet bind an
- * adapter that refuses loudly rather than faking a verdict — verify's
- * `e2e` throws (a `fail` would loop `work` forever, a `pass` would fake
- * verification), so the pending intent becomes the crash marker and the
- * run parks `attempts-exhausted` for an operator. The accept `emit`
+ * adapter that refuses loudly rather than faking a verdict. Verify's
+ * `e2e` is the minimal bound engine (BRO-21 S6): push guards plus the
+ * AC rows' `test:` commands; anything else is `unverifiable`. The accept `emit`
  * transport is pipeline-emit.ts (bro-qjji2.11): customer-routed —
  * agent → the A2A session surface, user → notify/mailbox — idempotent
  * on the bundle's content key. The resume/wake path is bro-v0pvd.3's —
@@ -62,6 +61,7 @@ import {
   type ActGatePrRef,
   acceptStage,
   actGateStage,
+  boundE2eStage,
   type CaptureOutcome,
   captureStage,
   classifyStage,
@@ -83,11 +83,11 @@ import {
   type StageProbe,
   stageDispatch,
   taskBacklog,
-  verifyStage,
   workStage,
 } from '@broject/pipeline';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
+import { developWorkspace } from './develop-workspace.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
 
 /** The pipeline plane dir — where run journals, customer channels, and
@@ -594,15 +594,18 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
   };
 }
 
-/** verifyStage bound to THIS dir's taskSpec — kept separate so the
- *  throwing e2e seam closes over the right store (the bare e2eEngine
- *  helper used process.cwd() for tests that never reach it). */
+/** The minimal bound e2e engine (BRO-21 S6) over THIS dir: the
+ *  `ship.prePush` guards, then each AC's `test:` command, in the
+ *  item's recorded worktree; an AC without a command is
+ *  `unverifiable`, never a guessed verdict. No push seam here — the
+ *  contract formula's worker owns its push; a red guard still turns
+ *  verify `failed` and re-enters work as a scoped fix round. */
 function verifyStageWithDir(dir: string): EngineMap['e2e'] {
-  return verifyStage({
+  const ws = developWorkspace(dir);
+  return boundE2eStage({
     taskSpec: taskSpecFacade(taskStore(dir)),
-    e2e: () => {
-      throw new Error('no e2e runner bound — inject engines via --engines');
-    },
+    run: ws.run,
+    prePush: ws.prePush,
     probe: learnProbe(dir),
   });
 }

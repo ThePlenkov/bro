@@ -90,6 +90,12 @@ export function specRequirements(text: string): string[] {
   return requirementsOf(linesOf(text)).map(r => r.id);
 }
 
+/** The spec's requirements — anchor and the text on its line, in
+ *  order (the develop stage's work orders quote them). */
+export function specRequirementTexts(text: string): Array<{ id: string; text: string }> {
+  return requirementsOf(linesOf(text)).map(r => ({ id: r.id, text: r.text }));
+}
+
 /** Bound a title at a word edge. */
 function boundTitle(text: string): string {
   const t = text.trim();
