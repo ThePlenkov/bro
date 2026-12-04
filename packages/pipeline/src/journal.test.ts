@@ -44,7 +44,7 @@ describe('journal storage', () => {
   test('a torn last line is dropped, not poison', () => {
     const file = join(tmp(), 'r1.journal.jsonl');
     appendJournalRow(file, row());
-    appendFileSync(file, '{"run_id":"r1","seq":');
+    appendFileSync(file, '\n{"run_id":"r1","seq":');
     const rows = readJournalFile(file);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].seq, 1);
@@ -53,7 +53,8 @@ describe('journal storage', () => {
   test('an append after a torn tail lands on a fresh line — the new row survives', () => {
     const file = join(tmp(), 'r1.journal.jsonl');
     appendJournalRow(file, row());
-    appendFileSync(file, '{"run_id":"r1","seq":'); // torn tail, no newline
+    // a torn append: row bytes stopped mid-row after the prior newline
+    appendFileSync(file, '\n{"run_id":"r1","seq":');
     appendJournalRow(file, row({ seq: 7 }));
     const rows = readJournalFile(file);
     assert.equal(rows.length, 2); // torn bytes dropped, BOTH rows survive
@@ -210,6 +211,14 @@ describe('journalRecords — last row per seq wins', () => {
       rows.map(r => r.seq),
       [2, 5]
     );
+  });
+
+  test('observation rows never replace the lifecycle intent they annotate', () => {
+    const intent = row({ seq: 3 });
+    const observed = { ...intent, observe: 'spec-draft', payload: { raw: '{}' } };
+    const rows = journalRecords([intent, observed]);
+    assert.deepEqual(rows, [intent]);
+    assert.equal(pendingRecord(rows)?.seq, 3);
   });
 });
 
