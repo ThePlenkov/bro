@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { CreatePrInput, ReviewFacade } from '@broject/core';
 import type { SpecPullRequest, StageCall } from '@broject/pipeline';
+import type { GitRun } from './ship-drive.ts';
 import { publishSpecPr } from './ship-publish.ts';
 
 const call = { ctx: Object.create(null) } as StageCall;
@@ -33,6 +34,21 @@ function host(open: number[], created: CreatePrInput[]): ReviewFacade {
       return { pr: 42, url: 'https://github.test/owner/repo/pull/42' };
     },
   } as unknown as ReviewFacade;
+}
+
+/** The git a crash-recovery retry sees: the branch is already on the
+ *  remote carrying `remoteSpec` — the push a crashed attempt made. */
+function crashedRemoteGit(remoteSpec: string, gitCalls: string[][]): GitRun {
+  return (args, cwd) => {
+    gitCalls.push([...args, `@${cwd}`]);
+    if (args[0] === 'ls-remote') return `abc123\trefs/heads/${pr.branch}\n`;
+    if (args[0] === 'show') return remoteSpec;
+    return '';
+  };
+}
+
+function verbsOf(gitCalls: string[][]): string[] {
+  return gitCalls.map(args => args.slice(0, 2).join(' '));
 }
 
 describe('publishSpecPr', () => {
@@ -72,15 +88,10 @@ describe('publishSpecPr', () => {
     try {
       const created: CreatePrInput[] = [];
       const gitCalls: string[][] = [];
-      const publish = publishSpecPr(dir, host([], created), (args, cwd) => {
-        gitCalls.push([...args, `@${cwd}`]);
-        if (args[0] === 'ls-remote') return `abc123\trefs/heads/${pr.branch}\n`;
-        if (args[0] === 'show') return '# spec\n';
-        return '';
-      });
+      const publish = publishSpecPr(dir, host([], created), crashedRemoteGit('# spec\n', gitCalls));
       assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/42' });
       assert.equal(created.length, 1);
-      const verbs = gitCalls.map(args => args.slice(0, 2).join(' '));
+      const verbs = verbsOf(gitCalls);
       assert.ok(!verbs.includes('commit -m'), `no re-commit: ${verbs.join(', ')}`);
       assert.ok(!verbs.includes('push origin'), `no re-push: ${verbs.join(', ')}`);
       assert.ok(verbs.includes('ls-remote origin'), `remote state checked: ${verbs.join(', ')}`);
@@ -94,16 +105,17 @@ describe('publishSpecPr', () => {
     try {
       const created: CreatePrInput[] = [];
       const gitCalls: string[][] = [];
-      const publish = publishSpecPr(dir, host([], created), (args, cwd) => {
-        gitCalls.push([...args, `@${cwd}`]);
-        if (args[0] === 'ls-remote') return `abc123\trefs/heads/${pr.branch}\n`;
-        if (args[0] === 'show') return '# unrelated\n';
-        return '';
-      });
+      const publish = publishSpecPr(
+        dir,
+        host([], created),
+        crashedRemoteGit('# unrelated\n', gitCalls)
+      );
       assert.throws(() => publish(call, pr), /already exists with different content/);
       assert.equal(created.length, 0);
-      const verbs = gitCalls.map(args => args.slice(0, 2).join(' '));
-      assert.ok(!verbs.includes('push origin'), `no push: ${verbs.join(', ')}`);
+      assert.ok(
+        !verbsOf(gitCalls).includes('push origin'),
+        `no push: ${verbsOf(gitCalls).join(', ')}`
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
