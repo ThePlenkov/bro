@@ -17,6 +17,7 @@ import {
   CommandError,
   EXIT,
   ensureAuth,
+  facade,
   hasHelpFlag,
   type PrMeta,
   type PrTarget,
@@ -24,47 +25,48 @@ import {
   type ReviewFacade,
   reviewHost,
 } from '@broject/core';
-import {
-  type EvidenceObservation,
-  type EvidenceReport,
-  type EvidenceVerdict,
-  evaluateEvidence,
-} from '@broject/pipeline';
+import { type EvidenceReport, type EvidenceVerdict, evaluateEvidence } from '@broject/pipeline';
 import { loadBroConfig } from '../plugins.ts';
 import { gateLines } from './act-report.ts';
 import { type MergeGateSnapshot, type MergeObserver, runMergeCycle } from './merge.ts';
+import { type AbandonCliDeps, runShipAbandon } from './ship-abandon.ts';
 import { type ShipConfig, shipSection } from './ship-config.ts';
+import { hostAbandonPrs, observeEvidence } from './ship-observe.ts';
 import {
   claimRunDir,
   type EvidenceBundle,
   type GateSnapshot,
   listShipRuns,
   mintShipRunId,
+  type RunRead,
   readEvidenceBundle,
   readShipRun,
-  type RunRead,
   SHIP_RUN_ID_RE,
   SHIP_SCHEMA,
   SHIP_STAGES,
   type ShipRun,
   type ShipStage,
   type ShipVerdict,
-  shipRoot,
   type SliceEvidence,
+  shipRoot,
   type VerifyRow,
   writeJsonAtomic,
 } from './ship-store.ts';
 
 const USAGE = `Usage: bro ship <PR> [--dry-run] [--json]
        bro ship status [<run>] [--json]
+       bro ship abandon <run> --reason <text> [--json]
 
   <PR>        a PR number or link — the fast path: merge (the act-gated
               bro merge cycle) → evidence (required checks green on the
               landed commit), proof bundle at <git-common>/bro/ship/<run>/
   --dry-run   print the resolved entry stage and stage plan; write nothing
   --json      one machine-readable line on stdout
+  abandon     close the run's open ship:<run> beads and open PRs (their
+              branches kept), leave merged PRs and the spec draft, and
+              journal the run abandoned so no wake resumes it
 
-Exit: 0 proven · 1 parked, red or unverifiable · 2 usage
+Exit: 0 proven · 1 parked, red, unverifiable or abandoned · 2 usage
 Config: ship.evidence.timeoutMin (default 30) bounds the wait on pending checks.`;
 
 function usage(code: 0 | 2 = 2): never {
@@ -208,25 +210,6 @@ async function mergeStage(ctx: RunCtx): Promise<StageEnd> {
   };
 }
 
-/** One evidence read — host failures are unverifiable, never green. */
-function observe(rev: ShipHost, t: PrTarget): { obs: EvidenceObservation; meta?: PrMeta } {
-  let meta: PrMeta;
-  try {
-    meta = rev.prMeta(t);
-  } catch (err) {
-    return { obs: { required: [], error: `prMeta: ${errText(err)}` } };
-  }
-  const base: EvidenceObservation = { branch: meta.baseRef, required: [] };
-  if (meta.mergeSha !== undefined) base.sha = meta.mergeSha;
-  if (rev.commitChecks === undefined || meta.mergeSha === undefined) return { obs: base, meta };
-  try {
-    const required = rev.requiredStatusChecks?.(t) ?? [];
-    return { obs: { ...base, required, checks: rev.commitChecks(t.repo, meta.mergeSha) }, meta };
-  } catch (err) {
-    return { obs: { ...base, error: errText(err) }, meta };
-  }
-}
-
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Poll until the evaluator settles or the wait budget is spent. */
@@ -244,7 +227,7 @@ async function pollEvidence(
   polls: number
 ): Promise<{ report: EvidenceReport; meta?: PrMeta; polls: number }> {
   const { deps } = ctx;
-  const { obs, meta } = observe(deps.rev, ctx.t);
+  const { obs, meta } = observeEvidence(deps.rev, ctx.t);
   const report = evaluateEvidence(obs, { final: deps.now() >= deadline });
   if (report.verdict !== 'pending') return { report, meta, polls };
   deps.log(`ship: evidence pending — ${report.reasons.join('; ')}`);
@@ -547,6 +530,24 @@ function productionDeps(json: boolean): ShipDeps {
   };
 }
 
+/** Production abandon wiring — the tasks facade and the review host;
+ *  a PR closes without deleting its branch (`closePr` never passes
+ *  --delete-branch). A host that cannot close PRs fails loud. */
+function abandonDeps(log: (line: string) => void): AbandonCliDeps {
+  const dir = process.cwd();
+  const cfg = loadBroConfig(dir);
+  ensureAuth('reviews', { dir }, { prefer: cfg.connectors });
+  const rev = reviewHost(undefined, cfg.connectors);
+  return {
+    dir,
+    tasks: facade('tasks', { dir }, { prefer: cfg.connectors }),
+    prs: hostAbandonPrs(rev),
+    now: () => Date.now(),
+    out: stdout,
+    log,
+  };
+}
+
 export async function runShipCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) usage(0);
   const json = argv.includes('--json');
@@ -560,6 +561,11 @@ export async function runShipCommand(argv: string[]): Promise<void> {
       log: chatter(json),
     });
     if (!ok) process.exitCode = EXIT.error;
+    return;
+  }
+  if (argv[0] === 'abandon') {
+    await runShipAbandon(argv.slice(1), abandonDeps(chatter(json)));
+    process.exitCode = EXIT.error;
     return;
   }
   const verdict = await runShip(argv, productionDeps(json));

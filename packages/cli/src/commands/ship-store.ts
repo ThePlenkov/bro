@@ -24,8 +24,9 @@ export const SHIP_STAGES = ['merge', 'evidence'] as const;
 export type ShipStage = (typeof SHIP_STAGES)[number];
 
 /** A run's terminal reading — the evidence verdicts plus `parked` (a
- *  stage stopped before evidence could run). */
-export type ShipVerdict = EvidenceVerdict | 'parked';
+ *  stage stopped before evidence could run) and `abandoned` (S7 —
+ *  `bro ship abandon` compensated it). */
+export type ShipVerdict = EvidenceVerdict | 'parked' | 'abandoned';
 
 export interface ShipStageRecord {
   stage: ShipStage;
@@ -183,6 +184,26 @@ export function parseShipRun(raw: unknown): ShipRun | null {
 /** Boundary check for evidence.json. */
 export function parseEvidenceBundle(raw: unknown): EvidenceBundle | null {
   return guarded(raw, BUNDLE_FIELDS) ? (raw as EvidenceBundle) : null;
+}
+
+/** S7 — `bro ship abandon`'s record: `<run>/abandon.json` always, and
+ *  the stored fast-path run (when `stored`) re-read flips to
+ *  `abandoned`. The run id is proven safe before any path is built. */
+export function recordShipAbandon(
+  ref: RunRef,
+  record: Readonly<Record<string, unknown>> & { at: string },
+  stored: boolean
+): void {
+  assertRunId(ref.run);
+  const dir = join(ref.root, ref.run);
+  mkdirSync(dir, { recursive: true });
+  writeJsonAtomic(join(dir, 'abandon.json'), record);
+  if (!stored) return;
+  const read = readShipRun(ref);
+  if (read?.ok === true) {
+    const run = { ...read.run, verdict: 'abandoned', updatedAt: record.at };
+    writeJsonAtomic(join(dir, 'run.json'), run);
+  }
 }
 
 function readJson(path: string): unknown {

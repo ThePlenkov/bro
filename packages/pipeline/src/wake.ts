@@ -60,6 +60,7 @@ import {
   SATURATION_ALERT,
   STAGE_INTENTS,
 } from './runner.ts';
+import { SHIP_ABANDONED_ALERT } from './stages/compensation.ts';
 
 // --- discovered runs -------------------------------------------------------
 
@@ -265,10 +266,16 @@ const stageOf = (formula: PipelineFormula, name: string): PipelineStage | undefi
  *  name/`retry`/unknown target is crash-mid-drive residue (always
  *  wake-eligible — the runner's own bounds apply), and the three
  *  done-outcomes are never candidates. */
+/** Alerts that END a run — `bro ship abandon` compensated it; a wake
+ *  must never resume abandoned work. */
+const TERMINAL_ALERTS: ReadonlySet<string> = new Set([SHIP_ABANDONED_ALERT]);
+
 function classifyAnchor(view: PipelineRunView, formula: PipelineFormula): ResumeAnchor | undefined {
   const last = view.tail;
   if (last.alert !== undefined) {
-    return { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
+    return TERMINAL_ALERTS.has(last.alert)
+      ? undefined
+      : { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
   }
   if (last.verdict === undefined) {
     return { kind: 'pending', intent: last.intent, stage: last.stage };
@@ -371,9 +378,11 @@ const CUSTOMER_GATE_ENGINES = new Set<string>([
   'incept',
   'triage',
   'fanout',
+  'evidence',
 ]);
 
-/** Engines that park on a question round — woken by pending answers. */
+/** Engines that park on a question round — woken by pending answers
+ *  (S7: ship evidence's red ask — fix-forward · revert · judge). */
 const ANSWER_PARK_ENGINES = new Set<string>([
   'intake',
   'interview',
@@ -381,6 +390,7 @@ const ANSWER_PARK_ENGINES = new Set<string>([
   'incept',
   'triage',
   'fanout',
+  'evidence',
 ]);
 
 /** The stage's engine is one of `engines` — an unresolved stage is in none. */

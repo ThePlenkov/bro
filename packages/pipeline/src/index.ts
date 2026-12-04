@@ -244,6 +244,44 @@ export {
   WAIT,
 } from './stages/fanout.ts';
 export type {
+  AbandonDeps,
+  AbandonedPr,
+  AbandonedSlice,
+  AbandonInput,
+  AbandonPrAction,
+  AbandonPrs,
+  AbandonReport,
+  AbandonSliceInput,
+  PrLifecycle,
+  PrRef,
+  RunRefs,
+  SliceTasks,
+} from './stages/compensation.ts';
+export {
+  abandonShipRun,
+  abandonSlice,
+  CompensationError,
+  deferredLabel,
+  runPrRefs,
+  SHIP_ABANDONED_ALERT,
+} from './stages/compensation.ts';
+export type {
+  RegressionPayload,
+  RegressionTasks,
+  ShipEvidenceDeps,
+  ShipEvidenceVerdict,
+} from './stages/regression.ts';
+export {
+  FIX_FORWARD,
+  REGRESSION_QUESTION,
+  RegressionError,
+  REVERT,
+  regressionLabel,
+  revertLabel,
+  SHIP_EVIDENCE_VERDICTS,
+  shipEvidenceStage,
+} from './stages/regression.ts';
+export type {
   InceptDeps,
   InceptPayload,
   InceptSlice,

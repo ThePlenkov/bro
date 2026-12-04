@@ -180,6 +180,14 @@ exclude_paths:
   # customer input. Same non-literal-path false positive as starter.ts.
   - 'packages/cli/src/pipeline-engines.ts'
 
+  # The ship store IS the ship-run fs seam (BRO-21 S1/S7): every path is
+  # <git-common>/bro/ship/<run>/{run,evidence,abandon}.json — git's own
+  # common dir plus a run id proven against SHIP_RUN_ID_RE (assertRunId)
+  # before any join; never customer input. The `guarded` field table is
+  # indexed by its own constant key list. Same non-literal-path false
+  # positive as starter.ts / pipeline-engines.ts.
+  - 'packages/cli/src/commands/ship-store.ts'
+
   # The io modules ARE the fs seam: every dynamic path in brose/
   # brotocol/spec funnels through these functions — brose's are
   # operator-named (CLI args), brotocol's are protocol-configured and

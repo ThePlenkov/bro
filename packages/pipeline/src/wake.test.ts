@@ -895,3 +895,62 @@ describe('wakePipeline — pass robustness', () => {
     assert.equal(resume.calls(), 1);
   });
 });
+
+/** A ship tail — evidence parks on red until the customer answers. */
+const SHIP_TAIL = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "evidence"
+engine = "evidence"
+verdicts = ["proven", "red", "unverifiable", "fix-forward", "revert"]
+[transitions]
+evidence = { proven = "end", red = "park", unverifiable = "park", fix-forward = "end", revert = "end" }
+`)
+);
+
+describe('wakePipeline — ship runs (BRO-21 S7)', () => {
+  test('evidence red parks on the regression ask; an answer wakes it', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [{ stage: 'evidence', intent: 'verify', verdict: 'red' }]);
+    const calls: string[] = [];
+    const engines: EngineMap = {
+      evidence: (async call => {
+        calls.push(call.stage.name);
+        return { verdict: 'fix-forward' };
+      }) as EngineFn,
+    };
+    const deps: WakeDeps = {
+      dir,
+      resolve: async () => ({
+        formula: SHIP_TAIL,
+        opts: { engines, dir, formulaSha: SHA, admit: () => true },
+      }),
+    };
+    const r1 = await wakePipeline(deps);
+    assert.equal(r1.runs[0]?.action, 'waiting');
+    assert.match(r1.runs[0]?.detail ?? '', /answers/);
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    appendCustomerRecord(channel, {
+      kind: 'answer',
+      item: ITEM,
+      answers: { 'evidence-red': 'fix-forward' },
+      ts: TS,
+    });
+    const r2 = await wakePipeline(deps);
+    assert.equal(r2.runs[0]?.action, 'woken');
+    assert.deepEqual(calls, ['evidence']);
+  });
+
+  test('a `bro ship abandon` alert is terminal — never woken', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [
+      { stage: 'evidence', intent: 'verify', verdict: 'red' },
+      { stage: 'evidence', intent: 'alert', extra: { alert: 'ship-abandoned', detail: 'stop' } },
+    ]);
+    const report = await wakePipeline({ dir, resolve: resolver(dir, {}) });
+    assert.equal(report.runs[0]?.action, 'skipped');
+    assert.match(report.runs[0]?.detail ?? '', /terminal/);
+  });
+});

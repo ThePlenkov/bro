@@ -43,12 +43,12 @@ import {
   type ProviderEntry,
   ProviderSurfaceError,
   type ProviderWall,
-  type PrTarget,
   pidAlive,
   type ReviewFacade,
   type RoutingTable,
   readAgentRegistry,
   reviewHost,
+  type TaskStore,
   taskSpecFacade,
   taskStore,
   UnknownProviderError,
@@ -68,6 +68,7 @@ import {
   type EngineMap,
   type FleetDeps,
   type FleetSpawnRequest,
+  type EvidenceObservation,
   fileAnswerFeed,
   fileChannelRows,
   fileVerdictStore,
@@ -81,12 +82,14 @@ import {
   routeStage,
   type StageCall,
   type StageProbe,
+  shipEvidenceStage,
   stageDispatch,
   taskBacklog,
   workStage,
 } from '@broject/pipeline';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
+import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
 import { developWorkspace } from './develop-workspace.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
 
@@ -438,35 +441,6 @@ export function delegatedJudge(dir: string): AcceptJudge {
 
 // --- act-gate engine (merge) -------------------------------------------------
 
-/** Normalize the stage's PR ref (number | string | record) onto the
- *  host's PrTarget — number → bound repo's PR; string → the facade's
- *  own ref parser; record → {repo, pr|number} fields. Undefined when the
- *  ref names no PR the facade can resolve. */
-function prTargetFor(rev: ReviewFacade, ref: ActGatePrRef): PrTarget | undefined {
-  if (typeof ref === 'number') {
-    return { repo: rev.resolveRepo(), pr: ref };
-  }
-  if (typeof ref === 'string') {
-    const parsed = rev.parsePrRef(ref);
-    if (parsed !== null) {
-      return parsed;
-    }
-    const n = Number(ref.replace(/^#/, ''));
-    if (Number.isInteger(n) && n > 0) {
-      return { repo: rev.resolveRepo(), pr: n };
-    }
-    return undefined;
-  }
-  const rec = ref as Record<string, unknown>;
-  const pr =
-    typeof rec.pr === 'number' ? rec.pr : typeof rec.number === 'number' ? rec.number : undefined;
-  const repo = typeof rec.repo === 'string' ? rec.repo : rev.resolveRepo();
-  if (pr === undefined || !Number.isInteger(pr) || pr <= 0) {
-    return undefined;
-  }
-  return { repo, pr };
-}
-
 /** The act-gate probe — fetchPrActState + evaluateExitGate + gatePending
  *  normalized onto ActGateObservation. Read-only and idempotent;
  *  undefined only when the ref names no resolvable PR. The review host
@@ -590,8 +564,46 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
     e2e: verifyStageWithDir(dir),
     accept: acceptEngine(dir),
     'act-gate': actGateEngine(dir),
+    evidence: shipEvidenceEngine(dir, store),
     learn: learnEngine(dir),
   };
+}
+
+/** The landed PR a ship run's evidence proves — the merge stage's `pr`
+ *  (flat or under `work`), the same identity act-gate merged. */
+function landedPr(call: StageCall): ActGatePrRef | undefined {
+  const work = call.ctx.work;
+  const nested =
+    typeof work === 'object' && work !== null ? (work as Record<string, unknown>).pr : undefined;
+  const raw = call.ctx.pr ?? nested;
+  return typeof raw === 'number' ||
+    typeof raw === 'string' ||
+    (typeof raw === 'object' && raw !== null)
+    ? (raw as ActGatePrRef)
+    : undefined;
+}
+
+/** The ship evidence engine (BRO-21 S7) — bound so the `bro review
+ *  drive` tick's pipeline wake pass resumes a ship run parked on
+ *  evidence: the landed PR's merge commit → its required checks; red
+ *  files the P0 regression bead and asks fix-forward · revert · judge,
+ *  answered through `bro pipeline answer`. The host resolves lazily. */
+function shipEvidenceEngine(dir: string, store: TaskStore): EngineMap['evidence'] {
+  let rev: ReviewFacade | undefined;
+  const host = (): ReviewFacade => {
+    rev ??= reviewHost(dir, loadConfig(dir).connectors);
+    return rev;
+  };
+  return shipEvidenceStage({
+    probe: (call: StageCall): EvidenceObservation | undefined => {
+      const ref = landedPr(call);
+      const target = ref === undefined ? undefined : prTargetFor(host(), ref);
+      return target === undefined ? undefined : observeEvidence(host(), target).obs;
+    },
+    tasks: () => store,
+    answers: fileAnswerFeed(dir),
+    delegate: { resolve: () => delegatedJudge(dir), channel: fileChannelRows(dir) },
+  });
 }
 
 /** The minimal bound e2e engine (BRO-21 S6) over THIS dir: the
