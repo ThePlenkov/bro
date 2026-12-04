@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
-import type { PrMeta, PrTarget, TaskFilter, TaskRow } from '@broject/core';
+import type { PrMeta, PrTarget, TaskDepEdge, TaskFilter, TaskRow } from '@broject/core';
 import {
   type AbandonPrs,
   appendJournalRow,
@@ -105,6 +105,7 @@ const harness = () => {
     tasks: {
       list: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] =>
         rows.filter(r => (f?.labels ?? []).every(l => r.labels?.includes(l))) as T[],
+      deps: <T = TaskDepEdge>(): T[] => [] as T[],
       close: (id: string, reason?: string) => {
         const r = rows.find(x => x.id === id);
         if (r !== undefined) Object.assign(r, { status: 'closed', close_reason: reason });

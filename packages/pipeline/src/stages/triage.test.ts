@@ -44,13 +44,17 @@ triage = { clear = "end", duplicate = "park", conflict = "park" }
 );
 
 /** An in-memory TaskStore slice — rows, dep edges, closes. */
-function memoryTasks(seed: TaskRow[]): TriageTasks & {
+function memoryTasks(
+  seed: TaskRow[],
+  seedEdges: TaskDepEdge[] = [],
+  failCloseOn?: string
+): TriageTasks & {
   rows: TaskRow[];
   edges: TaskDepEdge[];
   writes: string[];
 } {
   const rows = seed.map(r => ({ ...r }));
-  const edges: TaskDepEdge[] = [];
+  const edges: TaskDepEdge[] = seedEdges.map(e => ({ ...e }));
   const writes: string[] = [];
   const matches = (r: TaskRow, f?: TaskFilter): boolean =>
     (f?.status === undefined || r.status === f.status) &&
@@ -71,6 +75,21 @@ function memoryTasks(seed: TaskRow[]): TriageTasks & {
       edges.push({ issue_id: from, depends_on_id: to, type: rel ?? 'related' });
     },
     close: (id: string, reason?: string): void => {
+      if (id === failCloseOn) {
+        throw Object.assign(new Error(`bd close ${id} failed (1)`), {
+          stderr: 'backend refused the close with stderr detail',
+        });
+      }
+      const blockers = edges
+        .filter(e => e.type === 'blocked' && e.issue_id === id)
+        .map(e => rows.find(x => x.id === e.depends_on_id))
+        .filter((x): x is TaskRow => x !== undefined && x.status !== 'closed')
+        .map(x => x.id);
+      if (blockers.length > 0) {
+        throw Object.assign(new Error(`bd close ${id} failed (1)`), {
+          stderr: `cannot close blocked issue: ${id} is blocked by [${blockers.join(', ')}]`,
+        });
+      }
       writes.push(`close ${id}`);
       const r = rows.find(x => x.id === id);
       if (r !== undefined) {
@@ -120,11 +139,13 @@ interface Over {
   prs?: OpenPr[];
   claims?: LiveClaim[];
   rows?: TaskRow[];
+  edges?: TaskDepEdge[];
+  failCloseOn?: string;
   ctx?: Record<string, unknown>;
 }
 
 const harness = (over: Over = {}) => {
-  const tasks = memoryTasks(over.rows ?? seedRows());
+  const tasks = memoryTasks(over.rows ?? seedRows(), over.edges ?? [], over.failCloseOn);
   const j = judge(over.dup ?? { dup_of: choice('none') }, over.low ?? []);
   const answers: unknown[] = [];
   const state = { claims: over.claims ?? [], prs: over.prs ?? [] };
@@ -195,6 +216,25 @@ describe('triage — clear (BRO-21 S5, R6)', () => {
     assert.equal(asked?.type, 'choice');
     const criteria = Object.keys((asked as { criteria: Record<string, string> }).criteria);
     assert.deepEqual(criteria.sort(), ['bro-7', 'bro-9', 'none']);
+  });
+
+  test('the run item and beads the intent names are never offered as duplicate peers', async () => {
+    const rows = [
+      ...seedRows(),
+      row(ITEM, { title: 'ship triage duplicates' }),
+      row('ship-9', { title: 'the bead this free-text run ships' }),
+    ];
+    const h = harness({
+      rows,
+      ctx: { intent: 'Fix ship-9: triage duplicate self-match', incept: { slices: SLICES } },
+    });
+    await h.run(memoryJournal(RUN));
+    const offered = h.judge.calls.flatMap(c =>
+      Object.keys((c.questions.dup_of as { criteria: Record<string, string> }).criteria)
+    );
+    assert.ok(!offered.includes(ITEM), 'the run item is the work itself');
+    assert.ok(!offered.includes('ship-9'), 'the bead the intent ships is the work itself');
+    assert.ok(offered.includes('bro-7'), 'foreign backlog work stays a peer');
   });
 });
 
@@ -268,6 +308,37 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'proceed' });
     assert.equal((await h.resume(j)).verdict, 'clear');
     assert.deepEqual(h.tasks.writes, []);
+  });
+
+  test('link-and-close of a blocked chain closes blockers first — every bead closes', async () => {
+    const chain = [slice('S1', 'bro-1', ['bro-2']), slice('S2', 'bro-2')];
+    const edges = [{ issue_id: 'bro-1', depends_on_id: 'bro-2', type: 'blocked' }];
+    const h = harness({ ...dupS1(), edges, ctx: { incept: { slices: chain } } });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
+    const r = await h.resume(j);
+    assert.equal(r.verdict, 'clear');
+    assert.deepEqual(h.tasks.writes, [
+      'link bro-2 duplicates bro-7',
+      'close bro-2',
+      'link bro-1 duplicates bro-7',
+      'close bro-1',
+    ]);
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-1')?.status, 'closed');
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-2')?.status, 'closed');
+  });
+
+  test('a close failure is journaled as an alert with stderr detail — never a silent crash', async () => {
+    const h = harness({ ...dupS1(), failCloseOn: 'bro-1' });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'proceed' });
+    const r = await h.resume(j);
+    assert.equal(r.outcome, 'park');
+    assert.equal(r.alert, 'triage-settle-failed');
+    const alert = j.rows().find(x => x.alert === 'triage-settle-failed');
+    assert.match(alert?.detail ?? '', /stderr detail/);
   });
 });
 

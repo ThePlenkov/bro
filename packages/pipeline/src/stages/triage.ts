@@ -38,6 +38,7 @@ import {
   settleQuestions,
 } from './asked.ts';
 import { backlogPeers, DEFAULT_MAX_PEERS, DEFAULT_PEER_LIMIT, judgeDuplicate } from './classify.ts';
+import { blockedCloseOrder, closeFailureDetail } from './close-order.ts';
 import { type InceptSlice, shipRunLabel } from './incept.ts';
 
 /** The stage's declared verdicts — the formula's enum. */
@@ -163,6 +164,10 @@ const RECHECK = 'recheck';
 const DUPLICATES_REL = 'duplicates';
 const BLOCKED_REL = 'blocked';
 
+/** Fail-closed park when a settled write itself refuses — journaled by
+ *  the runner with stderr/stdout detail, never an empty exit-1 crash. */
+export const TRIAGE_SETTLE_FAILED = 'triage-settle-failed';
+
 /** Incept's slice-key shape — label-safe, so it is id-safe here. */
 const SLICE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 
@@ -250,9 +255,71 @@ interface Cx {
   call: StageCall;
   store: TriageTasks;
   slices: InceptSlice[];
-  /** the run's own slice bead ids — never a peer, never a conflict */
+  /** the run's own work — its item, slice beads, and beads the intent
+   *  explicitly ships; never a peer, never a conflict */
   own: ReadonlySet<string>;
   runLabel: string;
+}
+
+const idChar = (c: string | undefined): boolean =>
+  c !== undefined && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'));
+
+const suffixChar = (c: string | undefined): boolean => idChar(c) || c === '.';
+
+/** The id namespace `item` belongs to — `bro-3lzqz` scans `bro-…`
+ *  references. Without a hyphen there is no namespace to scan. */
+function beadPrefix(item: string): string {
+  const at = item.indexOf('-');
+  return at > 0 ? item.slice(0, at + 1) : '';
+}
+
+interface BeadReference {
+  id?: string;
+  end: number;
+}
+
+function scanReferenceEnd(intent: string, start: number, prefix: string): number {
+  let end = start + prefix.length;
+  while (suffixChar(intent.charAt(end))) end += 1;
+  while (end > start + prefix.length && intent.charAt(end - 1) === '.') end -= 1;
+  return end;
+}
+
+/** One prefix hit scanned into a candidate id — trailing sentence
+ *  punctuation is not part of the id. */
+function referenceAt(intent: string, start: number, prefix: string): BeadReference {
+  const before = intent.charAt(start - 1);
+  const end = scanReferenceEnd(intent, start, prefix);
+  const validBoundary = !idChar(before) && before !== '.' && before !== '-';
+  const id = validBoundary && end > start + prefix.length ? intent.slice(start, end) : undefined;
+  return { end, ...(id === undefined ? {} : { id }) };
+}
+
+/** Bead ids explicitly named in the intent. A named bead is input to
+ *  the work (typically the very bead being shipped), never duplicate
+ *  backlog it should be triaged against. Scanner is linear and manual:
+ *  the prefix comes from the run item, so no dynamic regex is needed. */
+function referencedBeads(intent: string, prefix: string): string[] {
+  if (prefix === '') return [];
+  const found = new Set<string>();
+  let at = 0;
+  while (at < intent.length) {
+    const start = intent.indexOf(prefix, at);
+    if (start < 0) break;
+    const hit = referenceAt(intent, start, prefix);
+    if (hit.id !== undefined) found.add(hit.id);
+    at = Math.max(hit.end, start + prefix.length);
+  }
+  return [...found];
+}
+
+function ownBeads(call: StageCall, slices: readonly InceptSlice[]): Set<string> {
+  const intent = typeof call.ctx.intent === 'string' ? call.ctx.intent : '';
+  return new Set([
+    ...slices.map(s => s.id),
+    call.item,
+    ...referencedBeads(intent, beadPrefix(call.item)),
+  ]);
 }
 
 function contextOf(deps: TriageDeps, call: StageCall): Cx {
@@ -270,7 +337,7 @@ function contextOf(deps: TriageDeps, call: StageCall): Cx {
     call,
     store,
     slices,
-    own: new Set(slices.map(s => s.id)),
+    own: ownBeads(call, slices),
     runLabel: shipRunLabel(call.runId),
   };
 }
@@ -598,15 +665,23 @@ function chosen<T>(
     .filter((f): f is T => f !== undefined);
 }
 
-/** Apply the settled decisions; the slices develop fans out. */
-function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
-  const dups = new Map(f.duplicates.map(d => [duplicateQuestionId(d.slice), d]));
-  const conflicts = new Map(f.conflicts.map(c => [conflictQuestionId(c.slice), c]));
-  const linked = chosen(decisions, LINK, dups);
-  for (const d of linked) closeDuplicate(cx, d);
-  const dupOf = new Map(linked.map(d => [d.id, d.dupOf]));
+const settleFailure = (error: unknown): EngineOutcome => ({
+  alert: TRIAGE_SETTLE_FAILED,
+  detail: `settled write failed: ${closeFailureDetail(error)}`,
+});
+
+function closeLinkedDuplicates(cx: Cx, linked: readonly TriageDuplicate[]): void {
+  const byId = new Map(linked.map(d => [d.id, d]));
+  for (const id of blockedCloseOrder(cx.store, [...byId.keys()])) {
+    const d = byId.get(id);
+    if (d === undefined) throw new TriageError(`close order named non-duplicate ${id}`);
+    closeDuplicate(cx, d);
+  }
+}
+
+function linkSerializeEdges(cx: Cx, picked: readonly TriageConflict[]): Map<string, string[]> {
   const waits = new Map<string, string[]>();
-  for (const c of chosen(decisions, SERIALIZE, conflicts)) {
+  for (const c of picked) {
     if (isClosed(rowOf(cx, c.id))) continue;
     for (const e of c.proposed) linkOnce(cx.store, e.from, e.to, e.rel);
     waits.set(
@@ -614,6 +689,24 @@ function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
       c.proposed.map(e => e.to)
     );
   }
+  return waits;
+}
+
+/** Apply the settled decisions; the slices develop fans out. Write
+ *  failures become a journaled alert — a backend refusal must never be
+ *  the bare exit-1 crash the wake deterministically re-executes. */
+function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
+  const dups = new Map(f.duplicates.map(d => [duplicateQuestionId(d.slice), d]));
+  const conflicts = new Map(f.conflicts.map(c => [conflictQuestionId(c.slice), c]));
+  const linked = chosen(decisions, LINK, dups);
+  let waits: Map<string, string[]>;
+  try {
+    closeLinkedDuplicates(cx, linked);
+    waits = linkSerializeEdges(cx, chosen(decisions, SERIALIZE, conflicts));
+  } catch (error) {
+    return settleFailure(error);
+  }
+  const dupOf = new Map(linked.map(d => [d.id, d.dupOf]));
   const closed = cx.slices.filter(s => isClosed(rowOf(cx, s.id)));
   const payload: TriagePayload = {
     verdict: 'clear',

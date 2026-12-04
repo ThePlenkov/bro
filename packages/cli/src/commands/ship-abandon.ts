@@ -34,7 +34,7 @@ Exit: 1 abandoned · 2 usage`;
 
 export interface AbandonCliDeps {
   dir: string;
-  tasks: Pick<TaskStore, 'list' | 'close'>;
+  tasks: Pick<TaskStore, 'list' | 'close' | 'deps'>;
   prs: AbandonPrs;
   now(): number;
   out(line: string): void;

@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { TaskFilter, TaskInput, TaskRow } from '@broject/core';
+import type { TaskDepEdge, TaskFilter, TaskInput, TaskRow } from '@broject/core';
 import type { JournalRow } from '../journal.ts';
 import { row } from '../testkit.ts';
 import {
@@ -23,8 +23,44 @@ import {
 
 const RUN = 'ship-run-1';
 
-function memoryTasks(seed: TaskRow[]) {
+function openBlockers(
+  rows: readonly TaskRow[],
+  edges: readonly TaskDepEdge[],
+  id: string
+): string[] {
+  return edges
+    .filter(e => e.type === 'blocked' && e.issue_id === id)
+    .map(e => rows.find(x => x.id === e.depends_on_id))
+    .filter((x): x is TaskRow => x !== undefined && x.status !== 'closed')
+    .map(x => x.id);
+}
+
+interface CloseRowInput {
+  rows: TaskRow[];
+  edges: readonly TaskDepEdge[];
+  writes: string[];
+  id: string;
+  reason?: string;
+}
+
+function closeRow(input: CloseRowInput): void {
+  const blockers = openBlockers(input.rows, input.edges, input.id);
+  if (blockers.length > 0) {
+    throw new Error(
+      `cannot close blocked issue: ${input.id} is blocked by [${blockers.join(', ')}]`
+    );
+  }
+  input.writes.push(`close ${input.id}`);
+  const r = input.rows.find(x => x.id === input.id);
+  if (r !== undefined) {
+    r.status = 'closed';
+    r.close_reason = input.reason;
+  }
+}
+
+function memoryTasks(seed: TaskRow[], seedEdges: TaskDepEdge[] = []) {
   const rows = seed.map(r => ({ ...r }));
+  const edges = seedEdges.map(e => ({ ...e }));
   const writes: string[] = [];
   const matches = (r: TaskRow, f?: TaskFilter): boolean =>
     (f?.status === undefined || r.status === f.status) &&
@@ -36,6 +72,8 @@ function memoryTasks(seed: TaskRow[]) {
       rows.find(r => r.id === id) as T | undefined,
     list: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] =>
       rows.filter(r => matches(r, f)) as T[],
+    deps: <T = TaskDepEdge>(ids: string[]): T[] =>
+      edges.filter(e => ids.includes(e.issue_id) || ids.includes(e.depends_on_id)) as T[],
     create: <T extends TaskRow = TaskRow>(t: TaskInput): T => {
       const r = row(`bro-new${rows.length}`, {
         title: t.title,
@@ -47,12 +85,7 @@ function memoryTasks(seed: TaskRow[]) {
       return r as T;
     },
     close: (id: string, reason?: string): void => {
-      writes.push(`close ${id}`);
-      const r = rows.find(x => x.id === id);
-      if (r !== undefined) {
-        r.status = 'closed';
-        r.close_reason = reason;
-      }
+      closeRow({ rows, edges, writes, id, ...(reason === undefined ? {} : { reason }) });
     },
   };
 }
@@ -105,6 +138,19 @@ describe('abandonShipRun (BRO-21 S7, R10)', () => {
       { tasks: leaky, prs: memoryPrs({}) }
     );
     assert.deepEqual(r.closed, ['bro-1', 'bro-2']);
+  });
+
+  test('blocked ship beads close blockers first, even when listed leaf-first', async () => {
+    const chain = [row('bro-2', { labels: [label] }), row('bro-1', { labels: [label] })];
+    const edges = [{ issue_id: 'bro-2', depends_on_id: 'bro-1', type: 'blocked' }];
+    const tasks = memoryTasks(chain, edges);
+    const r = await abandonShipRun(
+      { run: RUN, reason: 'stop', prs: [] },
+      { tasks, prs: memoryPrs({}) }
+    );
+    assert.deepEqual(r.closed, ['bro-1', 'bro-2']);
+    assert.deepEqual(tasks.writes, ['close bro-1', 'close bro-2']);
+    assert.equal(tasks.rows.find(x => x.id === 'bro-2')?.status, 'closed');
   });
 
   test('open PRs close (branch kept); merged PRs stay merged and are reported', async () => {

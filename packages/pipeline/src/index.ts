@@ -429,6 +429,7 @@ export {
   duplicateQuestionId,
   judgeDuplicates,
   pathsOverlap,
+  TRIAGE_SETTLE_FAILED,
   TRIAGE_VERDICTS,
   TriageError,
   triageStage,
