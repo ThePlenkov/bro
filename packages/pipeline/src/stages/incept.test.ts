@@ -8,12 +8,22 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import type { TaskDepEdge, TaskFilter, TaskInput, TaskRow } from '@broject/core';
+import {
+  parseTaskSpecBody,
+  type TaskDepEdge,
+  type TaskFilter,
+  type TaskInput,
+  type TaskRow,
+  type TaskSpec,
+  type TaskStore,
+  taskSpecFacade,
+} from '@broject/core';
 import { parse } from 'smol-toml';
 import type { AnswerFeed } from '../customer.ts';
 import { parsePipelineFormula } from '../formula.ts';
 import { memoryJournal, type PipelineJournal } from '../journal.ts';
 import { resumePipeline, runPipeline, type StageCall } from '../runner.ts';
+import { settled } from '../testkit.ts';
 import {
   BUDGET_QUESTION,
   InceptError,
@@ -22,6 +32,7 @@ import {
   inceptStage,
   sliceContentLabel,
 } from './incept.ts';
+import { type IntakePayload, intakeStage } from './intake.ts';
 import type { SliceDraft } from './spec-slices.ts';
 
 const ITEM = 'ship-4';
@@ -45,6 +56,48 @@ const BRO_21 = readFileSync(
   new URL('../../../../specs/BRO-21-ship.spec.md', import.meta.url),
   'utf8'
 );
+
+const BRO31_REQUIREMENT =
+  'printUsage in packages/core/src/exits.ts emits the usage text through exactly one mechanism.';
+
+/** The requirement-only spec shape round 9 dogfooded: no Slices list,
+ *  one requirement, one owned path. */
+const BRO31_TEXT = [
+  '---',
+  'template: brotocol/spec@2',
+  'id: BRO-31',
+  'title: "CLI: single render site for --help usage"',
+  'status: draft',
+  'area: cli',
+  'owns:',
+  '  - "packages/core/src/exits.ts"',
+  'beads: []',
+  'aliases: []',
+  '---',
+  '',
+  '# BRO-31 — CLI: single render site for --help usage',
+  '',
+  '## Problem',
+  '',
+  'help prints twice',
+  '',
+  '## Design',
+  '',
+  'render once',
+  '',
+  '## Requirements',
+  '',
+  `- R1: ${BRO31_REQUIREMENT}`,
+  '',
+  '## Verify',
+  '',
+  'run the regression test',
+].join('\n');
+
+const includesText = (text: string | undefined, part: string): boolean =>
+  text?.includes(part) === true;
+const someStart = (rows: readonly string[] | undefined, prefix: string): boolean =>
+  rows?.some(row => row.startsWith(prefix)) === true;
 
 /** An in-memory TaskStore slice — create / list-by-label / deps / link. */
 function memoryTasks(): InceptTasks & {
@@ -77,6 +130,14 @@ function memoryTasks(): InceptTasks & {
     },
     deps: <T = TaskDepEdge>(ids: string[]): T[] =>
       edges.filter(e => ids.includes(e.issue_id) || ids.includes(e.depends_on_id)) as T[],
+    get: <T extends TaskRow = TaskRow>(id: string): T | undefined =>
+      rows.find(r => r.id === id) as T | undefined,
+    update: (id: string, patch: Record<string, string | number>): void => {
+      const row = rows.find(r => r.id === id);
+      if (row !== undefined && typeof patch.description === 'string') {
+        row.description = patch.description;
+      }
+    },
     link: (from: string, to: string, rel?: string): void => {
       store.links++;
       edges.push({ issue_id: from, depends_on_id: to, type: rel ?? 'related' });
@@ -168,6 +229,28 @@ async function planned(): Promise<{
 const rowOf = (h: ReturnType<typeof harness>, p: InceptPayload, i: number): TaskRow | undefined =>
   h.tasks.rows.find(row => row.id === p.slices[i]?.id);
 
+/** Drive one incepted bead through the production intake engine shape:
+ *  real `taskSpecFacade` parse, real `intakeStage` fingerprinting, and
+ *  only the worker's final judgment stubbed (the seam boundary). */
+async function intakeBead(
+  tasks: ReturnType<typeof memoryTasks>,
+  item: string
+): Promise<{ fingerprint: IntakePayload['spec']; spec: TaskSpec }> {
+  const seen: TaskSpec[] = [];
+  const result = settled(
+    await intakeStage({
+      taskSpec: taskSpecFacade(tasks as unknown as TaskStore),
+      intake: (_call, spec) => {
+        seen.push(spec);
+        return { verdict: 'accepted' };
+      },
+    }).invoke({ ...callOf({}, 'child-run'), item })
+  );
+  const spec = seen[0];
+  if (spec === undefined) throw new Error('intake seam was not called');
+  return { fingerprint: (result.payload as IntakePayload).spec, spec };
+}
+
 describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
   test('one bead per slice, each with spec: KEY-N#Rn, ship:<run> and a task type', async () => {
     const { h, p, verdict } = await planned();
@@ -197,6 +280,43 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
     for (const row of h.tasks.rows) assert.ok(SPEC_LINK.test(row.description ?? ''), row.id);
   });
 
+  test("an incepted slice bead passes intake's real taskSpec DoR read path", async () => {
+    const { h, p } = await planned();
+    const slice = p.slices[0];
+    assert.ok(slice !== undefined);
+    const { fingerprint, spec } = await intakeBead(h.tasks, slice.id);
+    assert.deepEqual(
+      { ...fingerprint, sha: '<sha>' },
+      { sha: '<sha>', acceptance: 4, scenarios: 1, dod: true, dor: true, body: true }
+    );
+    assert.ok(someStart(spec.acceptance, 'BRO-21#R8 — Merges land only'));
+    assert.ok(someStart(spec.acceptance, 'BRO-21#R9 — `end` requires'));
+    assert.ok(someStart(spec.acceptance, 'Slice S1 AC —'));
+    assert.ok(includesText(spec.dor, 'Outcome: Adds `bro ship <PR>`,'));
+    assert.ok(includesText(spec.dor, '- packages/pipeline/src/stages/evidence.ts'));
+    assert.ok(includesText(spec.dod, 'Every acceptance criterion above is verified with evidence'));
+    assert.ok(someStart(spec.scenarios, 'Prove slice S1:'));
+  });
+
+  test('a requirement-only spec slice — the round-9 dogfood shape — is intake-ready', async () => {
+    const h = harness({
+      text: BRO31_TEXT,
+      ctx: { key: 'BRO-31', path: 'specs/BRO-31-cli-single-render-site-for-help.spec.md' },
+    });
+    const r = await h.run(memoryJournal('run1'));
+    const slice = payloadOf(r.ctx).slices[0];
+    assert.ok(slice !== undefined);
+    const { fingerprint, spec } = await intakeBead(h.tasks, slice.id);
+    assert.deepEqual(
+      { ...fingerprint, sha: '<sha>' },
+      { sha: '<sha>', acceptance: 1, scenarios: 1, dod: true, dor: true, body: true }
+    );
+    assert.deepEqual(spec.acceptance, [`BRO-31#R1 — ${BRO31_REQUIREMENT}`]);
+    assert.ok(includesText(spec.dor, 'Outcome: printUsage in packages/core/src/exits.ts emits'));
+    assert.ok(includesText(spec.dor, '- packages/core/src/exits.ts'));
+    assert.deepEqual(spec.scenarios, [`Demonstrate BRO-31#R1 — ${BRO31_REQUIREMENT}`]);
+  });
+
   test('the blocks edges follow the slice order', async () => {
     const h = harness();
     const r = await h.run(memoryJournal('run1'));
@@ -222,6 +342,35 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
       payloadOf(first.ctx).slices.map(s => s.id)
     );
     assert.ok(payloadOf(again.ctx).slices.every(s => !s.created));
+  });
+
+  test('a re-run repairs a legacy slice bead without rewriting its provenance', async () => {
+    const tasks = memoryTasks();
+    await harness({ tasks }).run(memoryJournal('run1'));
+    const legacy = new Map<string, string>();
+    for (const row of tasks.rows) {
+      const head = row.description?.split('\n## Acceptance')[0] ?? '';
+      row.description = head;
+      legacy.set(row.id, head);
+    }
+    await harness({ tasks }).run(memoryJournal('run2'));
+    assert.equal(tasks.creates, 8);
+    for (const row of tasks.rows) {
+      const head = legacy.get(row.id);
+      assert.ok(head !== undefined);
+      assert.ok(row.description?.startsWith(head), row.id);
+      assert.equal(row.description?.split('\n').filter(l => l === '## Acceptance').length, 1);
+      const spec = parseTaskSpecBody(row.description);
+      assert.ok((spec.acceptance?.length ?? 0) > 0, row.id);
+      assert.ok(spec.dor !== undefined, row.id);
+      assert.ok(spec.dod !== undefined, row.id);
+      assert.ok((spec.scenarios?.length ?? 0) > 0, row.id);
+    }
+    const first = tasks.rows[0];
+    assert.ok(first !== undefined);
+    const { fingerprint } = await intakeBead(tasks, first.id);
+    assert.equal(fingerprint.acceptance, 4);
+    assert.equal(fingerprint.scenarios, 1);
   });
 
   test('a partial create resumes: the missing beads and edges are filled in', async () => {

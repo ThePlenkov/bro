@@ -55,7 +55,7 @@ const repo = (): string =>
   }).main;
 
 /** The incept seam over rows in memory — the facade's write surface. */
-function rowsStore(): Pick<TaskStore, 'list' | 'create' | 'deps' | 'link'> & {
+function rowsStore(): Pick<TaskStore, 'list' | 'create' | 'deps' | 'link' | 'get' | 'update'> & {
   rows: TaskRow[];
   edges: TaskDepEdge[];
 } {
@@ -78,6 +78,14 @@ function rowsStore(): Pick<TaskStore, 'list' | 'create' | 'deps' | 'link'> & {
       return row as T;
     },
     deps: <T = TaskDepEdge>(): T[] => edges as T[],
+    get: <T extends TaskRow = TaskRow>(id: string): T | undefined =>
+      rows.find(r => r.id === id) as T | undefined,
+    update: (id: string, patch: Record<string, string | number>): void => {
+      const row = rows.find(r => r.id === id);
+      if (row !== undefined && typeof patch.description === 'string') {
+        row.description = patch.description;
+      }
+    },
     link: (from, to, rel) => {
       edges.push({ issue_id: from, depends_on_id: to, type: rel ?? 'related' });
     },

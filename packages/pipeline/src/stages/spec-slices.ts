@@ -8,6 +8,7 @@
  * Every scan is a line walk with `indexOf`/`startsWith` and anchored,
  * bounded token patterns — linear on any input.
  */
+import { parseFrontmatter } from '@broject/brose';
 
 /** One planned slice as a draft — what the `slice` seam returns. */
 export interface SliceDraft {
@@ -16,6 +17,8 @@ export interface SliceDraft {
   title: string;
   /** the requirement anchors the slice cites — `R5` */
   requirements: string[];
+  /** the slice's outcome sentence — the item's prose before `AC:` */
+  outcome?: string;
   /** the slice's acceptance text */
   ac?: string;
   /** earlier slice keys this one waits on — absent means the previous
@@ -80,7 +83,12 @@ function requirementsOf(lines: readonly Line[]): Requirement[] {
   const out: Requirement[] = [];
   for (const { text: line } of section(lines, isRequirementsHeading)) {
     const m = REQUIREMENT_LINE.exec(line.trim());
-    if (m?.[1] !== undefined) out.push({ id: m[1], text: line.trim().slice(m[0].length) });
+    if (m?.[1] !== undefined) {
+      out.push({ id: m[1], text: line.trim().slice(m[0].length) });
+    } else if (isContinuation({ text: line })) {
+      const last = out.at(-1);
+      if (last !== undefined) last.text = `${last.text} ${line.trim()}`;
+    }
   }
   return out;
 }
@@ -94,6 +102,20 @@ export function specRequirements(text: string): string[] {
  *  order (the develop stage's work orders quote them). */
 export function specRequirementTexts(text: string): Array<{ id: string; text: string }> {
   return requirementsOf(linesOf(text)).map(r => ({ id: r.id, text: r.text }));
+}
+
+const isOwnsEntry = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+/** The spec frontmatter's `owns` paths — the scope boundary incept
+ *  copies into every slice bead. A malformed shape fails loud: a
+ *  silently narrowed scope would turn the bead's DoR into a weaker
+ *  contract than the spec it cites. */
+export function specOwns(text: string): string[] {
+  const owns = parseFrontmatter(text).data.owns;
+  if (owns === undefined || owns === null) return [];
+  if (typeof owns === 'string') return isOwnsEntry(owns) ? [owns] : [];
+  if (Array.isArray(owns) && owns.every(isOwnsEntry)) return [...owns];
+  throw new Error('spec-slices: frontmatter owns must be a string or a list of non-empty strings');
 }
 
 /** Bound a title at a word edge. */
@@ -158,10 +180,25 @@ function acOf({ text: rest }: Line): string | undefined {
   return (citedAnchors({ text: ac }).length > 0 ? ac.slice(0, open) : ac).trim();
 }
 
+/** The item prose before `AC:`, with a trailing pure-anchor citation
+ *  group trimmed. This is the outcome statement a slice bead's DoR
+ *  carries; the bold head is only the bead title. */
+function outcomeOf({ text: rest }: Line): string | undefined {
+  const at = rest.indexOf('AC:');
+  const raw = (at === -1 ? rest : rest.slice(0, at)).trim();
+  const open = raw.lastIndexOf('(');
+  const close = open === -1 ? -1 : raw.indexOf(')', open);
+  const cited = close === raw.length - 1 && citedAnchors({ text: raw }).length > 0;
+  const out = (cited ? raw.slice(0, open) : raw).trim();
+  return out === '' ? undefined : out;
+}
+
 function sliceOf(item: Line, i: number): SliceDraft {
   const { key, title, rest } = itemHead(item, i + 1);
   const ac = acOf(rest);
   const draft: SliceDraft = { key, title, requirements: citedAnchors(rest) };
+  const outcome = outcomeOf(rest);
+  if (outcome !== undefined) draft.outcome = outcome;
   if (ac !== undefined) draft.ac = ac;
   return draft;
 }
@@ -176,5 +213,6 @@ export function specSlices(text: string): SliceDraft[] {
     key: `S${i + 1}`,
     title: boundTitle(r.text),
     requirements: [r.id],
+    outcome: r.text,
   }));
 }
