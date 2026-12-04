@@ -31,7 +31,14 @@
  * uncertain intake falls back to the safe shape (solo + complex),
  * never to closing or parking someone's work on a dim answer.
  */
-import type { DecideResult, JudgeFacade, JudgeQuestion, TaskRow, TaskStore } from '@broject/core';
+import type {
+  DecideResult,
+  JudgeFacade,
+  JudgeQuestion,
+  TaskFilter,
+  TaskRow,
+  TaskStore,
+} from '@broject/core';
 import {
   STAGE_INTENTS,
   type EngineFn,
@@ -223,14 +230,14 @@ const deferReasonQuestion = (): JudgeQuestion => ({
 /** The group choice — `solo`, `new` (the founding member names the
  *  clump), or an existing `clump:<id>` seen on a peer's labels. */
 const clumpQuestion = (peers: TaskRow[]): JudgeQuestion => {
-  const criteria: Record<string, string> = {
-    [NO_CLUMP]: 'stands alone — shares no surface with any peer',
-    [NEW_CLUMP]:
+  const criteria: Record<string, string> = Object.fromEntries([
+    [NO_CLUMP, 'stands alone — shares no surface with any peer'],
+    [
+      NEW_CLUMP,
       'forms a NEW group with one or more peers — name the shared surface via the mate_* answers',
-  };
-  for (const id of existingClumps(peers)) {
-    criteria[id] = `joins the existing group "${id}"`;
-  }
+    ],
+    ...existingClumps(peers).map(id => [id, `joins the existing group "${id}"`] as const),
+  ]);
   return {
     type: 'choice',
     instructions:
@@ -555,7 +562,7 @@ export function stageDispatch(
       if (h.recheck !== undefined) {
         return h.recheck(call);
       }
-      const intent = STAGE_INTENTS[call.stage.engine] ?? call.stage.engine;
+      const intent = STAGE_INTENTS[call.stage.engine];
       return admitIntents.includes(intent) ? 'pending' : undefined;
     },
   };
@@ -591,6 +598,12 @@ function affinity(item: TaskRow, p: TaskRow): number {
   return parent + 2 * labels + tokens;
 }
 
+export interface BacklogPeerOptions {
+  /** labels excluded before the cap — pushed into the backend filter AND
+   *  enforced locally, so capped rows cannot crowd out eligible peers */
+  excludeLabels?: readonly string[];
+}
+
 /**
  * The open backlog's candidate peers for `item` — ready ∪ open ∪
  * in-progress rows, the item excluded, capped at `limit` by
@@ -600,24 +613,31 @@ function affinity(item: TaskRow, p: TaskRow): number {
 export function backlogPeers(
   store: Pick<TaskStore, 'ready' | 'list'>,
   item: TaskRow,
-  limit: number
+  limit: number,
+  opts: BacklogPeerOptions = {}
 ): TaskRow[] {
   if (limit === 0) {
     return []; // a zero cap never touches the store
   }
+  const excluded = new Set(opts.excludeLabels ?? []);
+  const eligible = (r: TaskRow): boolean =>
+    [...excluded].every(label => !(r.labels ?? []).includes(label));
+  const filter = (f: TaskFilter): TaskFilter =>
+    excluded.size === 0 ? f : { ...f, excludeLabels: [...excluded] };
   const seen = new Set<string>([item.id]);
   const out: TaskRow[] = [];
   const push = (rows: TaskRow[]): void => {
-    for (const r of rows) {
-      if (!seen.has(r.id)) {
-        seen.add(r.id);
-        out.push(r);
-      }
-    }
+    const fresh = [...new Map(rows.filter(eligible).map(r => [r.id, r])).values()].filter(
+      r => !seen.has(r.id)
+    );
+    fresh.forEach(r => {
+      seen.add(r.id);
+      out.push(r);
+    });
   };
-  push(store.ready());
-  push(store.list({ status: 'open', limit }));
-  push(store.list({ status: 'in_progress', limit }));
+  push(store.ready(filter({})));
+  push(store.list(filter({ status: 'open', limit })));
+  push(store.list(filter({ status: 'in_progress', limit })));
   return out
     .map((r, i) => ({ r, i, s: affinity(item, r) }))
     .sort((a, b) => b.s - a.s || a.i - b.i)
