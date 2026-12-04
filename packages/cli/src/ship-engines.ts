@@ -259,7 +259,7 @@ function dispositionOf(raw: unknown): OpenPointDisposition | undefined {
 /** One question option the customer picks between — the shape
  *  `askQuestion` requires of every entry downstream. */
 const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[number] =>
-  isRecord(v) && nonEmptyText(v.id) && nonEmptyText(v.label) && nonEmptyText(v.consequence);
+  isRecord(v) && (['id', 'label', 'consequence'] as const).every(f => nonEmptyText(v[f]));
 
 /** A customer point's options must survive the stage's own contract:
  *  `checkDraft` requires the array, `askQuestion` requires every entry
@@ -267,9 +267,12 @@ const isQuestionOption = (v: unknown): v is NonNullable<OpenPoint['options']>[nu
  *  judge id. Anything less is a draft that parses here and dies in the
  *  stage — so the seam rejects it instead (bro kody finding). */
 const isCustomerOptions = (v: unknown): v is NonNullable<OpenPoint['options']> => {
-  if (!Array.isArray(v) || v.length < 2 || !v.every(isQuestionOption)) return false;
+  if (!Array.isArray(v)) return false;
+  if (v.length < 2) return false;
+  if (!v.every(isQuestionOption)) return false;
   const ids = v.map(o => o.id);
-  return !ids.includes(JUDGE_OPTION) && new Set(ids).size === ids.length;
+  if (ids.includes(JUDGE_OPTION)) return false;
+  return new Set(ids).size === ids.length;
 };
 
 /** An object-shaped open point: id/point/disposition, with optional
