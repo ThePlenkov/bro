@@ -1589,10 +1589,14 @@ async function BroSetup(ctx) {
 		const slashName = (base) => natives.has(base) ? `bro:${base}` : base;
 		editor.add?.({
 			name: "bro",
-			description: "bro orchestration — `/bro [args]` runs a limited plugin command set",
+			description: "bro orchestration — `/bro` plugin help, `/bro <verb>` runs any bro verb",
 			execute: async ({ sessionID, prompt }) => {
 				const args = splitArgs(prompt?.text ?? "");
-				if (args.length === 0 || args[0] === "help") {
+				if (args.length === 0 || args.length === 1 && [
+					"help",
+					"--help",
+					"-h"
+				].includes(args[0] ?? "")) {
 					if (!sessionID || !ctx.session?.prompt) return;
 					await ctx.session.prompt({
 						sessionID,

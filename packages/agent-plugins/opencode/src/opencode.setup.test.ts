@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import plugin from './opencode.ts';
+import { BRO_COMMANDS } from '@broject/adapter-core/core';
 
 // OpenCode server plugin: `Plugin.define({ id, setup })`.
 describe('plugin shape', () => {
@@ -546,13 +547,35 @@ describe('transforms', () => {
     assert.match(text, /bro help \(in the shell/);
   });
 
-  test('/bro help text reflects the command table — /wtf is wired, so it is listed', async () => {
+  test('/bro help <topic> passes through to the CLI', async () => {
+    respond({ 'help act': 'act usage text' });
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'help act' } });
+    // the topic form is a real CLI command — it must reach bro, not the
+    // plugin overview
+    assert.match(prompts[0]?.text ?? '', /^bro help act/);
+  });
+
+  test('/bro --help shows the plugin-scoped help, not the CLI dump', async () => {
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: '--help' } });
+    assert.match(prompts[0]?.text ?? '', /limited command set/);
+    assert.doesNotMatch(prompts[0]?.text ?? '', /^bro \w+:/);
+  });
+
+  test('/bro help lists every wired command from the table', async () => {
     const { commands, prompts } = await makeSetup();
     await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'help' } });
-    // a data-driven help cannot drift from BRO_COMMANDS: wtf is in the
-    // table, so it must appear; the native-owned goal renders as bro:goal
-    assert.match(prompts[0]?.text ?? '', /\/wtf/);
-    assert.match(prompts[0]?.text ?? '', /bro:goal/);
+    const text = prompts[0]?.text ?? '';
+    // every BRO_COMMANDS entry must appear under its registered slash
+    // name — the native-owned goal lands on bro:goal, the rest are bare
+    for (const c of BRO_COMMANDS) {
+      const slash = c.name === 'goal' ? 'bro:goal' : c.name;
+      assert.ok(
+        text.includes(`/${slash}`),
+        `help must list /${slash} — got:\n${text}`
+      );
+    }
   });
 
   test('the mcp transform registers only when mcpPort is configured', async () => {

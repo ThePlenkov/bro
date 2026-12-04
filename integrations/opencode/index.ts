@@ -37,6 +37,18 @@ import { fileURLToPath } from 'node:url';
 import { Plugin } from '@opencode/plugin';
 import { Bro, type BroBoard, emptyBoard, parseBoard } from './rpc.ts';
 
+/** Plugin-scoped help for bare `/bro` and `/bro help` — the shim wires a
+ *  small fixed set, so a static text cannot drift. The full CLI help does
+ *  not belong in the session: bounding it is the point of the plugin. */
+const BRO_PLUGIN_HELP = `bro plugin — limited command set (not the full CLI)
+
+Usage:
+  /bro or /bro help   this help
+  /bro <verb> [args]  run any bro verb, output lands in the session
+  /act [args]         shortcut for /bro act — PR review gate/threads
+
+Full CLI reference: bro help (in the shell, not /bro).`;
+
 type Level = 'debug' | 'info' | 'warn' | 'error';
 
 /** `["@broject/bro", { command: … }]` — opencode's tuple plugin form. */
@@ -1310,11 +1322,20 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
       };
       editor.add?.({
         name: 'bro',
-        description: 'bro orchestration — `/bro [args]` runs the CLI and submits the output',
+        description: 'bro orchestration — `/bro` plugin help, `/bro <verb>` runs any bro verb',
         execute: async ({ sessionID, prompt }) => {
           const args = splitArgs(prompt?.text ?? '');
-          const verb = args.length > 0 ? args : ['status'];
-          await run(sessionID, verb, `bro ${verb.join(' ')}`);
+          const isHelpAsk =
+            args.length === 0 ||
+            (args.length === 1 && ['help', '--help', '-h'].includes(args[0] ?? ''));
+          if (isHelpAsk) {
+            if (!sessionID || !ctx.session?.prompt) {
+              return;
+            }
+            await ctx.session.prompt({ sessionID, text: BRO_PLUGIN_HELP });
+            return;
+          }
+          await run(sessionID, args, `bro ${args.join(' ')}`);
         },
       });
       editor.add?.({

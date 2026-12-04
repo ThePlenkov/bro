@@ -1181,10 +1181,13 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
         natives.has(base) ? `bro:${base}` : base;
       editor.add?.({
         name: 'bro',
-        description: 'bro orchestration — `/bro [args]` runs a limited plugin command set',
+        description: 'bro orchestration — `/bro` plugin help, `/bro <verb>` runs any bro verb',
         execute: async ({ sessionID, prompt }) => {
           const args = splitArgs(prompt?.text ?? '');
-          if (args.length === 0 || args[0] === 'help') {
+          const isHelpAsk =
+            args.length === 0 ||
+            (args.length === 1 && ['help', '--help', '-h'].includes(args[0] ?? ''));
+          if (isHelpAsk) {
             if (!sessionID || !ctx.session?.prompt) {
               return;
             }
