@@ -34,12 +34,13 @@ export function npmPublishedVersions(packageName: string): string[] {
 }
 
 function main(): void {
-  const [candidate, disk, packageName] = process.argv.slice(2);
-  if (!candidate || !disk || !packageName) {
+  const args = process.argv.slice(2);
+  if (args.length !== 3) {
     throw new Error(
       'usage: node scripts/check-release-version.ts <candidate> <disk-version> <package-name>'
     );
   }
+  const [candidate = '', disk = '', packageName = ''] = args;
   assertReleaseVersion({
     candidate,
     disk,
