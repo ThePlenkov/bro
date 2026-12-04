@@ -136,6 +136,46 @@ describe('runPipeline — happy path', () => {
   });
 });
 
+describe('seeded context durability', () => {
+  test('the seed rides the first journal row — a wake replay carries it without opts.ctx', async () => {
+    const formula = parsePipelineFormula(
+      parse(`
+version = 1
+[[stages]]
+name = "interview"
+engine = "interview"
+verdicts = ["ready", "questions"]
+[transitions]
+interview = { ready = "end", questions = "park" }
+`)
+    );
+    const j = memoryJournal('seeded-run');
+    const first = await runPipeline(formula, 'ship-1', {
+      engines: { interview: () => 'pending' },
+      journal: j,
+      formulaSha: SHA,
+      ctx: { intent: 'ship the fix', mode: 'orchestrated' },
+    });
+    assert.equal(first.outcome, 'park');
+    assert.deepEqual(j.rows()[0]?.seed_ctx, { intent: 'ship the fix', mode: 'orchestrated' });
+
+    const seen: StageCall[] = [];
+    const resumed = await resumePipeline(formula, 'ship-1', j, {
+      engines: {
+        interview: call => {
+          seen.push(call);
+          return { verdict: 'ready' };
+        },
+      },
+      formulaSha: SHA,
+      // no ctx — the journal is the resume state
+    });
+    assert.equal(resumed.outcome, 'end');
+    assert.equal(seen[0]?.ctx.intent, 'ship the fix');
+    assert.equal(seen[0]?.ctx.mode, 'orchestrated');
+  });
+});
+
 describe('gate_on — three outcomes, fail closed', () => {
   test('cheap items synthesize skip — review engine never invoked', async () => {
     const e = happyScript('cheap');

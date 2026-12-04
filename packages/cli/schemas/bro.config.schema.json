@@ -2033,6 +2033,20 @@
             "minLength": 1
           }
         },
+        "delegate": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
         "evidence": {
           "type": "object",
           "properties": {

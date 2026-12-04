@@ -379,14 +379,28 @@ describe('bro ship status', () => {
 
 describe('ship config section', () => {
   test('defaults and loud rejection of an invalid wait budget', () => {
-    assert.deepEqual(shipSection(undefined), { evidence: { timeoutMin: 30 }, prePush: [] });
+    assert.deepEqual(shipSection(undefined), {
+      evidence: { timeoutMin: 30 },
+      prePush: [],
+      delegate: {},
+    });
     assert.deepEqual(shipSection({ evidence: { timeoutMin: 5 } }), {
       evidence: { timeoutMin: 5 },
       prePush: [],
+      delegate: {},
     });
     assert.throws(() => shipSection({ evidence: { timeoutMin: -1 } }), /timeoutMin/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: 1.5 } }), /must be an integer/);
     assert.throws(() => shipSection({ evidence: { timeoutMin: '5' } }), /timeoutMin/);
+  });
+
+  test('delegate: provider/model pin validates as a pair with the provider', () => {
+    assert.deepEqual(
+      shipSection({ delegate: { provider: ' orcarouter ', model: ' orcarouter/free ' } }).delegate,
+      { provider: 'orcarouter', model: 'orcarouter/free' }
+    );
+    assert.throws(() => shipSection({ delegate: { model: 'm' } }), /requires/);
+    assert.throws(() => shipSection({ delegate: { provider: '' } }), /provider/);
   });
 
   test('prePush: ordered guard commands; malformed or bypassing ones fail loud (S6, R7)', () => {

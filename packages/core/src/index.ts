@@ -363,6 +363,8 @@ export type {
   ApprovalProbeOpts,
   ApprovalVerdict,
   CheckInfo,
+  CreatePrInput,
+  CreatedPr,
   EnqueueOpts,
   MergeOpts,
   MergeQueueFacade,

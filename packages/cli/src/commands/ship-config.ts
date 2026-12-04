@@ -17,6 +17,12 @@ export interface ShipConfig {
    *  slice worktree before every push; a red one opens a fix round. A
    *  command carrying `--no-verify` is refused. */
   prePush: string[];
+  /** spec-author's pooled delegate pin — provider required when model
+   *  is pinned; absent keeps fleet.routing's default lane. */
+  delegate: {
+    provider?: string;
+    model?: string;
+  };
 }
 
 /** Default wait budget — a CI pipeline's usual post-merge run fits. */
@@ -65,6 +71,28 @@ function prePush(raw: unknown): string[] {
   return raw.map((cmd: unknown, i: number) => guardCommand(cmd, i));
 }
 
+function delegateString(raw: unknown, key: 'provider' | 'model'): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new Error(`ship.delegate.${key} must be a non-empty string`);
+  }
+  return raw.trim();
+}
+
+function delegate(raw: unknown): ShipConfig['delegate'] {
+  if (raw === undefined) return {};
+  if (!isObj(raw)) throw new Error('ship.delegate must be an object');
+  const out: ShipConfig['delegate'] = {};
+  const provider = delegateString(raw.provider, 'provider');
+  const model = delegateString(raw.model, 'model');
+  if (provider !== undefined) out.provider = provider;
+  if (model !== undefined) out.model = model;
+  if (out.model !== undefined && out.provider === undefined) {
+    throw new Error('ship.delegate.model requires ship.delegate.provider');
+  }
+  return out;
+}
+
 /** bro.config.json `ship` section. */
 export const shipSection: ConfigSection<ShipConfig> = raw => {
   const obj = isObj(raw) ? raw : {};
@@ -72,11 +100,16 @@ export const shipSection: ConfigSection<ShipConfig> = raw => {
   return {
     evidence: { timeoutMin: timeoutMin(evidence.timeoutMin) },
     prePush: prePush(obj.prePush),
+    delegate: delegate(obj.delegate),
   };
 };
 
 shipSection.jsonSchema = js.obj({
   prePush: { type: 'array', items: { type: 'string', minLength: 1 } },
+  delegate: js.obj({
+    provider: { type: 'string', minLength: 1 },
+    model: { type: 'string', minLength: 1 },
+  }),
   evidence: js.obj({
     timeoutMin: { type: 'integer', minimum: 0, maximum: MAX_EVIDENCE_TIMEOUT_MIN },
   }),

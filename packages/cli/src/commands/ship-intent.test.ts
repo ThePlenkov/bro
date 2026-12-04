@@ -11,8 +11,11 @@ import type { JudgeFacade, TaskInput, TaskRow } from '@broject/core';
 import {
   customerChannelPath,
   type EngineMap,
+  fileJournal,
   interviewStage,
   pipelineDir,
+  pipelineJournalPath,
+  resumePipeline,
   type StageCall,
 } from '@broject/pipeline';
 import { embeddedFormula, SHIP_FORMULA } from '../ship-drive.ts';
@@ -41,6 +44,7 @@ interface Harness {
   seen: Map<string, StageCall>;
   created: TaskInput[];
   out: string[];
+  map: EngineMap;
 }
 
 function harness(main: string, judge: JudgeFacade, rows: TaskRow[] = []): Harness {
@@ -66,6 +70,7 @@ function harness(main: string, judge: JudgeFacade, rows: TaskRow[] = []): Harnes
     seen,
     created,
     out,
+    map,
     deps: {
       dir: main,
       formula: embeddedFormula(SHIP_FORMULA),
@@ -146,6 +151,37 @@ describe('bro ship <free text> — intent path through the pipeline', () => {
     const h = harness(main, statingJudge(0.05));
     assert.equal(await ship(['do something', '--orchestrated'], h), 'parked');
     assert.equal(h.seen.size, 0);
+  });
+
+  test('wake replay carries the seeded intent and mode — no opts.ctx on resume', async () => {
+    const { main } = initRepo('bro-ship-wake-seed-');
+    const h = harness(main, statingJudge(0.05));
+    assert.equal(await ship(['ship the seeded intent', '--orchestrated'], h), 'parked');
+    const file = pipelineJournalPath({ dir: main, runId: 'shiprun1' });
+    assert.ok(file !== null);
+    const journal = fileJournal(file);
+    assert.equal(journal.rows()[0]?.seed_ctx?.intent, 'ship the seeded intent');
+    assert.equal(journal.rows()[0]?.seed_ctx?.mode, 'orchestrated');
+
+    const seen: StageCall[] = [];
+    const engines: EngineMap = {
+      ...h.map,
+      interview: call => {
+        seen.push(call);
+        return { verdict: 'ready' };
+      },
+    };
+    const resumed = await resumePipeline(h.deps.formula.formula, 'bro-epic1', journal, {
+      dir: main,
+      runId: 'shiprun1',
+      engines,
+      formulaSha: h.deps.formula.sha,
+      admit: () => true,
+      // deliberately no ctx: the wake resolver reconstructs it from the journal
+    });
+    assert.equal(resumed.outcome, 'end');
+    assert.equal(seen[0]?.ctx.intent, 'ship the seeded intent');
+    assert.equal(seen[0]?.ctx.mode, 'orchestrated');
   });
 
   test('--dry-run resolves the entry and writes nothing', async () => {
