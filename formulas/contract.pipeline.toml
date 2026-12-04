@@ -1,0 +1,103 @@
+# The per-slice contract (BRO-17 bro-7d5nb) — the child formula the
+# ship develop stage (fanout) drives once per slice (BRO-21 R1).
+kind = "pipeline"
+version = 1
+
+[limits]
+in_flight = 1              # items moving through the pipeline at once;
+                           # SERIAL is the default — parallelism must be
+                           # declared, never assumed
+
+[[stages]]
+name = "classify"          # G1: dedup, group, rank (judge)
+engine = "judge"
+verdicts = ["solo", "clump", "duplicate", "defer"]
+
+[[stages]]
+name = "route"             # G2: agent/model/orchestrator/now|queue
+engine = "judge"
+verdicts = ["spawn", "queue", "defer"]
+
+[[stages]]
+name = "intake"            # task acceptance — worker validates the spec (DoR)
+engine = "intake"
+verdicts = ["accepted", "questions", "declined"]
+
+[[stages]]
+name = "work"              # spawn via fleet facade → exit taxonomy
+engine = "fleet"
+concurrency = 1            # stage-level cap; absent → in_flight applies
+verdicts = ["done", "rate_limited", "crash", "stopped"]
+
+[[stages]]
+name = "verify"            # DoD — work validated against the item's AC, evidence-backed
+engine = "e2e"
+verdicts = ["verified", "failed", "unverifiable"]
+
+[[stages]]
+name = "review"            # G3: internal review — risk-gated
+engine = "judge"
+gate_on = "complexity == complex"   # cheap-class items skip
+verdicts = ["push", "fix", "abandon"]
+
+[[stages]]
+name = "accept"            # customer acceptance — the run's customer signs the evidence
+engine = "accept"
+verdicts = ["accepted", "rejected", "abandon"]
+
+[[stages]]
+name = "merge"             # act gate — threads/CI/reviewers settle
+engine = "act-gate"
+verdicts = ["landed", "blocked", "dropped"]
+
+[[stages]]
+name = "capture"           # G4: self-learn + plan next tasks
+engine = "learn"
+mode = "always-capture"    # per-item cheap; batch retro is separate
+verdicts = ["captured"]
+
+[transitions.classify]
+solo = "route"
+clump = "route"
+duplicate = "close"
+defer = "park"
+
+[transitions.route]
+spawn = "intake"
+queue = "park"
+defer = "park"
+
+[transitions.intake]
+accepted = "work"
+questions = "park"           # questions journaled; wake on customer's answers
+declined = "close"           # feedback → item returns to the customer for redrafting
+
+[transitions.work]
+done = "verify"
+rate_limited = "route"       # re-enter routing — honors onWall chain
+crash = "retry"
+stopped = "abandon"
+
+[transitions.verify]
+verified = "review"
+failed = "work"              # failed ACs scope the fix round
+unverifiable = "park"        # no/ambiguous AC — DoR violation, never silently skipped
+
+[transitions.review]
+skip = "accept"              # cheap-class bypass still crosses acceptance
+push = "accept"
+fix = "work"
+abandon = "abandon"          # review-abandon IS terminal failure
+
+[transitions.accept]
+accepted = "merge"
+rejected = "work"            # customer's notes scope the fix round
+abandon = "abandon"
+
+[transitions.merge]
+landed = "capture"
+blocked = "retry"
+dropped = "close"
+
+[transitions.capture]
+captured = "end"

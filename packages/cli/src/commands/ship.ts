@@ -30,7 +30,10 @@ import { loadBroConfig } from '../plugins.ts';
 import { gateLines } from './act-report.ts';
 import { type MergeGateSnapshot, type MergeObserver, runMergeCycle } from './merge.ts';
 import { type AbandonCliDeps, runShipAbandon } from './ship-abandon.ts';
+import { classifyTarget, intentOnlyFlag, parseShipArgv } from './ship-args.ts';
 import { type ShipConfig, shipSection } from './ship-config.ts';
+import { runShipIntent } from './ship-intent.ts';
+import { beadExists, intentDeps } from './ship-intent-deps.ts';
 import { hostAbandonPrs, observeEvidence } from './ship-observe.ts';
 import {
   claimRunDir,
@@ -53,10 +56,22 @@ import {
   writeJsonAtomic,
 } from './ship-store.ts';
 
-const USAGE = `Usage: bro ship <PR> [--dry-run] [--json]
+const USAGE = `Usage: bro ship <target> [--from <stage>] [--delegate judge[=<stage>,…]]
+                         [--customer <id>] [--interactive|--orchestrated]
+                         [--dry-run] [--max-slices N] [--json]
        bro ship status [<run>] [--json]
        bro ship abandon <run> --reason <text> [--json]
 
+  <target>    free text or a bead id → interview; KEY-N → incept — one
+              pipeline run under formulas/ship.pipeline.toml (interview →
+              spec → incept → triage → develop → evidence → capture)
+  --from      enter the ship formula at this stage instead
+  --delegate  judge[=<stage>,…] — a customer-signed standing delegation:
+              the judge settles those stages' questions (no human)
+  --customer  the run's customer (else $BRO_CUSTOMER, else the bd actor)
+  --interactive|--orchestrated
+              default: interactive on a TTY, orchestrated otherwise
+  --max-slices bound incept's slice count
   <PR>        a PR number or link — the fast path: merge (the act-gated
               bro merge cycle) → evidence (required checks green on the
               landed commit), proof bundle at <git-common>/bro/ship/<run>/
@@ -99,9 +114,7 @@ export interface ShipDeps {
 /** Evidence re-read cadence while required checks are pending. */
 export const EVIDENCE_POLL_MS = 30_000;
 
-const SHIP_FLAGS = new Set(['--dry-run', '--json']);
-
-interface ShipArgs {
+interface PrArgs {
   target: string;
   dryRun: boolean;
   json: boolean;
@@ -111,26 +124,25 @@ function usageError(msg: string): CommandError {
   return new CommandError(`ship: ${msg}`, { kind: 'usage', code: EXIT.usage, usage: USAGE });
 }
 
-/** Strict argv: one target, known flags only. `--admin` and any other
- *  merge override is refused — no ship path bypasses the gate (R8). */
-function parseShipArgs(argv: string[]): ShipArgs {
-  const positional = argv.filter(a => !a.startsWith('-'));
-  const unknown = argv.filter(a => a.startsWith('-') && !SHIP_FLAGS.has(a));
-  if (unknown.length > 0) {
-    throw usageError(`unknown flag ${unknown[0]} — ship lands only through the act gate`);
+const failUsage = (msg: string): never => {
+  throw usageError(msg);
+};
+
+/** The PR fast path's argv — the shared grammar, minus the flags only
+ *  the intent path reads. */
+function parseShipArgs(argv: string[]): PrArgs {
+  const args = parseShipArgv(argv, failUsage);
+  if (args.target === undefined) {
+    throw usageError('a target is required — free text, a bead id, KEY-N, or a PR number or link');
   }
-  if (positional.length !== 1) {
-    throw usageError('exactly one target — a PR number or link');
-  }
-  return {
-    target: positional[0] ?? '',
-    dryRun: argv.includes('--dry-run'),
-    json: argv.includes('--json'),
-  };
+  const intentOnly = intentOnlyFlag(args);
+  if (intentOnly !== undefined)
+    throw usageError(`${intentOnly} applies to an intent target, not a PR`);
+  return { target: args.target, dryRun: args.dryRun, json: args.json };
 }
 
-/** Target forms → entry stage. S1 knows the PR form; free text, bead
- *  ids and KEY-N arrive with the slices that own their entry stages. */
+/** The PR target form → the fast path's entry (merge); free text, bead
+ *  ids and KEY-N run the pipeline intent path (ship-intent.ts). */
 function resolveTarget(rev: ShipHost, target: string): PrTarget {
   if (/^\d+$/.test(target)) {
     const pr = Number(target);
@@ -360,7 +372,7 @@ function report(ctx: RunCtx): void {
   if (record.bundle !== undefined) deps.log(`ship: proof bundle ${record.bundle}`);
 }
 
-function dryRun(deps: ShipDeps, t: PrTarget, args: ShipArgs): void {
+function dryRun(deps: ShipDeps, t: PrTarget, args: PrArgs): void {
   const plan = planFrom(ENTRY_STAGE);
   const link = deps.rev.prLink(t.repo, t.pr);
   if (args.json) {
@@ -554,20 +566,38 @@ export async function runShipCommand(argv: string[]): Promise<void> {
   // every status print (ship's and the composed merge cycle's) is
   // chatter — under --json only the verdict line belongs on stdout
   if (json) console.log = console.error;
-  if (argv[0] === 'status') {
-    const ok = runShipStatus(argv.slice(1), {
-      dir: process.cwd(),
-      out: stdout,
-      log: chatter(json),
-    });
-    if (!ok) process.exitCode = EXIT.error;
+  const sub = SHIP_SUBCOMMANDS.get(argv[0] ?? '');
+  if (sub !== undefined) {
+    await sub(argv.slice(1), json);
     return;
   }
-  if (argv[0] === 'abandon') {
-    await runShipAbandon(argv.slice(1), abandonDeps(chatter(json)));
-    process.exitCode = EXIT.error;
-    return;
-  }
-  const verdict = await runShip(argv, productionDeps(json));
+  const verdict = await shipTarget(argv, json);
   process.exitCode = verdict === 'proven' || verdict === 'dry-run' ? EXIT.ok : EXIT.error;
+}
+
+/** `ship status` / `ship abandon` — data-driven, each sets its exit. */
+const SHIP_SUBCOMMANDS = new Map<string, (rest: string[], json: boolean) => Promise<void>>([
+  [
+    'status',
+    async (rest, json) => {
+      const ok = runShipStatus(rest, { dir: process.cwd(), out: stdout, log: chatter(json) });
+      if (!ok) process.exitCode = EXIT.error;
+    },
+  ],
+  [
+    'abandon',
+    async (rest, json) => {
+      await runShipAbandon(rest, abandonDeps(chatter(json)));
+      process.exitCode = EXIT.error;
+    },
+  ],
+]);
+
+/** A PR target keeps the merge fast path; free text, a bead or KEY-N
+ *  mint one ship pipeline run at its entry stage. */
+async function shipTarget(argv: string[], json: boolean): Promise<string> {
+  const args = parseShipArgv(argv, failUsage);
+  const target = args.target === undefined ? undefined : classifyTarget(args.target, beadExists);
+  if (target === undefined || target.kind === 'pr') return runShip(argv, productionDeps(json));
+  return runShipIntent(args, target, intentDeps(args), failUsage);
 }
