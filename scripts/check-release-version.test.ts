@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareSemverVersions, releaseVersionViolations } from './check-release-version.ts';
+import { compareSemverVersions, releaseVersionViolations } from './release-version-core.ts';
 
 test('orders release versions by semver rather than lexicographically', () => {
   assert.equal(compareSemverVersions('0.3.1', '0.3.0'), 1);
