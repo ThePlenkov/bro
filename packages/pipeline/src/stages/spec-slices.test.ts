@@ -1,0 +1,80 @@
+/**
+ * spec-slices — reads a brotocol/spec@2 body into the incept stage's
+ * slice drafts (specs/BRO-21-ship.spec.md slice S4). The real BRO-21
+ * spec is the fixture: its `### Slices` list is the shape incept plans.
+ */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { describe, test } from 'node:test';
+import { renderSpec } from './spec-author.ts';
+import { specRequirements, specSlices } from './spec-slices.ts';
+
+const BRO_21 = readFileSync(
+  new URL('../../../../specs/BRO-21-ship.spec.md', import.meta.url),
+  'utf8'
+);
+
+describe('spec-slices — spec body → slice drafts (BRO-21 S4)', () => {
+  test('the Requirements section yields its anchors in order', () => {
+    assert.deepEqual(
+      specRequirements(BRO_21),
+      Array.from({ length: 12 }, (_, i) => `R${i + 1}`)
+    );
+  });
+
+  test('the ordered Slices list yields one draft per item, keys and anchors kept', () => {
+    const slices = specSlices(BRO_21);
+    assert.deepEqual(
+      slices.map(s => s.key),
+      ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8']
+    );
+    const s4 = slices[3];
+    assert.equal(s4?.title, 'incept');
+    assert.deepEqual(s4?.requirements, ['R5']);
+    assert.match(s4?.ac ?? '', /^re-running creates no duplicates; /);
+    assert.deepEqual(slices[0]?.requirements, ['R8', 'R9', 'R11']);
+    // a slice citing no anchor carries none — never a prose false positive
+    assert.deepEqual(slices[7]?.requirements, []);
+  });
+
+  test('an unkeyed Slices item is keyed by its list position', () => {
+    const text =
+      '## Design\n\n### Slices\n\n1. first step (R1)\n2. **S9 — named.** (R2)\n3. third step\n';
+    assert.deepEqual(
+      specSlices(text).map(s => s.key),
+      ['S1', 'S9', 'S3']
+    );
+  });
+
+  test('a spec without a Slices list plans one slice per requirement', () => {
+    const text = renderSpec(
+      'BRO-42',
+      {
+        title: 'Keys',
+        area: 'spec',
+        owns: [],
+        problem: 'p',
+        design: 'd',
+        requirements: ['`bro spec key` prints the next KEY-N.', 'Keys never collide.'],
+        verify: 'v',
+        openPoints: [],
+      },
+      []
+    );
+    assert.deepEqual(specRequirements(text), ['R1', 'R2']);
+    assert.deepEqual(specSlices(text), [
+      { key: 'S1', title: '`bro spec key` prints the next KEY-N.', requirements: ['R1'] },
+      { key: 'S2', title: 'Keys never collide.', requirements: ['R2'] },
+    ]);
+  });
+
+  test('a long requirement is cut to a bounded title', () => {
+    const text = `## Requirements\n\n- R1: ${'word '.repeat(40)}\n`;
+    const [s1] = specSlices(text);
+    assert.ok((s1?.title.length ?? 0) <= 80);
+  });
+
+  test('a spec with neither slices nor requirements yields nothing', () => {
+    assert.deepEqual(specSlices('# X\n\n## Problem\n\np\n'), []);
+  });
+});

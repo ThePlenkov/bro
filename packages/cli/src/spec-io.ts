@@ -7,14 +7,31 @@
  * symlinked parent must not receive new directories outside the
  * root), the parent again after, and a symlinked leaf is refused
  * (`writeFileSync` would follow it).
+ *
+ * The incept stage (slice S4) reads a spec back through the same seam:
+ * the file's canonical path must stay under the canonical root.
  */
-import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 
 export class ContainedWriteError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ContainedWriteError';
+  }
+}
+
+export class ContainedReadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ContainedReadError';
   }
 }
 
@@ -54,4 +71,23 @@ export function writeContained(w: ContainedWrite): void {
   const leaf = lstatSync(w.path, { throwIfNoEntry: false });
   if (!within(realRoot, realpathSync(parent)) || leaf?.isSymbolicLink() === true) throw refused;
   writeFileSync(w.path, w.text);
+}
+
+/** A read confined to `root`: `path` is absolute and already lexically
+ *  inside `root` (the caller owns that check). */
+export interface ContainedRead {
+  root: string;
+  path: string;
+}
+
+/** Read `r.path` as UTF-8, refusing a file whose canonical path leaves
+ *  `r.root` through a symlinked directory or leaf — fails loud. */
+export function readContained(r: ContainedRead): string {
+  const real = realpathSync(r.path);
+  if (!within(realpathSync(r.root), real)) {
+    throw new ContainedReadError(
+      `${JSON.stringify(r.path)} leaves ${JSON.stringify(r.root)} through a symlink`
+    );
+  }
+  return readFileSync(real, 'utf8');
 }

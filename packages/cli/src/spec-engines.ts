@@ -48,7 +48,7 @@ const ESCAPES: readonly ((rel: string) => boolean)[] = [
 
 /** A repo-relative path that must stay inside the spec root — the
  *  lexical half; {@link writeContained} proves it on disk. */
-function insideSpecRoot(root: string, specDir: string, path: string): string {
+export function insideSpecRoot(root: string, specDir: string, path: string): string {
   const abs = resolve(root, path);
   const rel = relative(resolve(root, specDir), abs);
   if (isAbsolute(path) || ESCAPES.some(escapes => escapes(rel))) {

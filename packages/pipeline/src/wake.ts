@@ -363,10 +363,16 @@ const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delega
 /** Engines whose input is the customer channel — a corrected record
  *  repairs their alerts, and their `questions` parks wait on pending
  *  answers (BRO-21 S3 adds the ship molecule's question rounds). */
-const CUSTOMER_GATE_ENGINES = new Set<string>(['accept', 'intake', 'interview', 'spec-author']);
+const CUSTOMER_GATE_ENGINES = new Set<string>([
+  'accept',
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+]);
 
 /** Engines that park on a question round — woken by pending answers. */
-const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author']);
+const ANSWER_PARK_ENGINES = new Set<string>(['intake', 'interview', 'spec-author', 'incept']);
 
 /** The stage's engine is one of `engines` — an unresolved stage is in none. */
 const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>
@@ -501,6 +507,14 @@ function capsFor(
 const customerSpoke = (rows: unknown[]): boolean =>
   latestVerdict(rows) !== undefined || hasDelegation(rows);
 
+/** The re-emit cadence bucket — the tail's age in `reemitMs` units
+ *  (default 30 min); an unparseable tail ts counts as one bucket. */
+function reemitBucket(deps: WakeDeps, view: PipelineRunView): number {
+  const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
+  const reemit = deps.reemitMs ?? 30 * 60_000;
+  return Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+}
+
 /** The pending-intent decision — per intent word. `emit` waits on
  *  the customer channel (verdict candidate OR the re-emit cadence);
  *  `gate` on the PR probe; `spawn` on registry churn (the sig gate
@@ -520,9 +534,7 @@ async function decidePending(
   const at = { a: tag, at: view.tail.attempt };
   if (anchor.intent === STAGE_INTENTS.accept) {
     const verdict = customerSpoke(rows);
-    const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-    const reemit = deps.reemitMs ?? 30 * 60_000;
-    const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+    const bucket = reemitBucket(deps, view);
     const inputs = { ...at, ch: rowsHash(rows), rb: bucket };
     return verdict || bucket > 0 ? fire(inputs) : wait('no customer verdict yet', inputs);
   }
@@ -538,9 +550,7 @@ async function decidePending(
     // journal row — a constant {pr:true} sig would dedupe the anchor
     // forever. The age bucket re-asks once per reemitMs while the
     // tail stands still (accept's cadence contract).
-    const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-    const reemit = deps.reemitMs ?? 30 * 60_000;
-    const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+    const bucket = reemitBucket(deps, view);
     return fire({ ...at, pr: true, rb: bucket });
   }
   if (anchor.intent === STAGE_INTENTS.fleet) {
@@ -552,9 +562,7 @@ async function decidePending(
   // so an identical tail would dedup the anchor forever even after
   // the side effect settles. The age bucket re-asks once per
   // reemitMs while the tail stands still (accept's cadence contract).
-  const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-  const reemit = deps.reemitMs ?? 30 * 60_000;
-  const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+  const bucket = reemitBucket(deps, view);
   return fire({ ...at, rb: bucket });
 }
 
