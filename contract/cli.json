@@ -251,6 +251,7 @@
       "spellings": ["ship", "pipeline ship"],
       "aliases": [],
       "hidden": false,
+      "skill": "ship",
       "configKey": "ship",
       "plan": false,
       "contract": {
