@@ -31,12 +31,17 @@
  * transactionally, under a persistent per-key generation a late write
  * cannot resurrect.
  */
-import type { BrouterRouter, DecideResult, FleetRouter, ProviderEntry } from '@broject/core';
+import {
+  compareCodeUnits,
+  type BrouterRouter,
+  type DecideResult,
+  type FleetRouter,
+  type ProviderEntry,
+} from '@broject/core';
 import type { RouteCacheInfo, RouteTable, RouteTask } from '@broject/router-routes';
 import {
   cacheGeneration,
   canonicalJson,
-  compareCanonicalStrings,
   contentHash,
   migrateStore,
   openStore,
@@ -100,8 +105,8 @@ export function normalizeTask(task: RouteTask): Record<string, unknown> {
   if (task.complexity !== undefined) out.complexity = task.complexity;
   if (task.priority !== undefined) out.priority = task.priority;
   if (task.repo !== undefined) out.repo = task.repo;
-  if (task.labels !== undefined) out.labels = [...task.labels].sort(compareCanonicalStrings);
-  if (task.paths !== undefined) out.paths = [...task.paths].sort(compareCanonicalStrings);
+  if (task.labels !== undefined) out.labels = [...task.labels].sort(compareCodeUnits);
+  if (task.paths !== undefined) out.paths = [...task.paths].sort(compareCodeUnits);
   if (task.features !== undefined) out.features = task.features;
   return out;
 }

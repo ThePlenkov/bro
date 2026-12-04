@@ -12,6 +12,7 @@
  * non-joinable by the readers, never silently assigned an outcome.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { compareCodeUnits } from '@broject/core';
 import { and, asc, eq, gte, or } from 'drizzle-orm';
 import type { RouterDb } from './store.ts';
 import { decisions } from './schema.ts';
@@ -117,13 +118,6 @@ export interface DecisionRow {
   pr: string | null;
 }
 
-/** Canonical string ordering — UTF-16 code-unit order, stable across
- *  host locales so equal canonical values hash equal everywhere. */
-export function compareCanonicalStrings(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
 /** Canonical JSON — sorted keys, so equal values hash and compare
  *  equal regardless of the writer's key order. */
 export function canonicalJson(value: unknown): string {
@@ -135,7 +129,7 @@ export function canonicalJson(value: unknown): string {
   }
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => compareCanonicalStrings(a, b))
+    .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`);
   return `{${entries.join(',')}}`;
 }
@@ -209,17 +203,14 @@ export function newDecisionId(): string {
 }
 
 /** One journaled decision — undefined when the id was never journaled
- *  (an outcome for it fails loud at the write). */
+ *  (an outcome for it fails loud at the write). Store read failures
+ *  propagate as themselves; they are not proof of absence. */
 export async function getDecision(
   db: RouterDb,
   decisionId: string
 ): Promise<DecisionRow | undefined> {
-  try {
-    const rows = await db.select().from(decisions).where(eq(decisions.decisionId, decisionId));
-    return rows[0] as DecisionRow | undefined;
-  } catch {
-    return undefined;
-  }
+  const rows = await db.select().from(decisions).where(eq(decisions.decisionId, decisionId));
+  return rows[0] as DecisionRow | undefined;
 }
 
 /** Repair the run links — pin reconciliation writes the bead/worker/

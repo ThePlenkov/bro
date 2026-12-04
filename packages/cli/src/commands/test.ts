@@ -10,6 +10,7 @@
 import { spawnSync } from 'node:child_process';
 import { type Dirent, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { compareCodeUnits } from '@broject/core';
 
 /** The repo root the verb walks — the cwd's git toplevel when inside a
  *  worktree, else cwd. Tests are addressed root-relative so a filter
@@ -63,7 +64,7 @@ export function inventory(root: string, includeE2e: boolean): string[] {
       walkTests(b, includeE2e, out);
     }
   }
-  return out.sort((a, b) => a.localeCompare(b));
+  return out.sort(compareCodeUnits);
 }
 
 /** Filter semantics: each argument is a substring matched against the

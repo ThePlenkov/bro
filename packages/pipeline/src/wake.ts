@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  compareCodeUnits,
   holdFileLock,
   LockTimeout,
   lockHolderPid,
@@ -676,7 +677,7 @@ async function decideParked(
       const walled = new Set(walls.map(w => w.provider));
       const wallSig = walls
         .map(w => `${w.provider}:${w.cause}:${w.until ?? ''}`)
-        .sort((a, b) => a.localeCompare(b))
+        .sort(compareCodeUnits)
         .join(',');
       // `onwall` parked waiting on ONE wall — wake when that provider
       // is no longer walled (the payload's wall.provider is the one
@@ -757,7 +758,7 @@ function stable(v: unknown): string {
   }
   if (isRecord(v)) {
     return `{${Object.keys(v)
-      .sort((a, b) => a.localeCompare(b))
+      .sort(compareCodeUnits)
       .map(k => `${JSON.stringify(k)}:${stable(v[k])}`)
       .join(',')}}`;
   }

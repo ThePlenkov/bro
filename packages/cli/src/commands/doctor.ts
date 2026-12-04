@@ -41,6 +41,7 @@ import {
   bdTry,
   CONFIG_SECTION_LAYERS,
   CORE_CONFIG_SECTIONS,
+  compareCodeUnits,
   connectors,
   displayUrl,
   doltDirHealth,
@@ -3432,10 +3433,10 @@ function ledgerAdaptersCheck(dir: string, env: NodeJS.ProcessEnv): DoctorCheck {
   // artifact bytes, so coverage dedupes by name
   const uncovered = [
     ...new Set(installed.filter(r => !adapterEmitProbe(r.path)).map(r => r.client)),
-  ].sort((a, b) => a.localeCompare(b));
+  ].sort(compareCodeUnits);
   const covered = [
     ...new Set(installed.map(r => r.client).filter(c => !uncovered.includes(c))),
-  ].sort((a, b) => a.localeCompare(b));
+  ].sort(compareCodeUnits);
   if (uncovered.length > 0) {
     return check(
       'ledger-adapters',

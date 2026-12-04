@@ -33,7 +33,7 @@ export const DATA_REF = 'refs/bro/data';
 let materializeTempCounter = 0;
 
 function g(root: string, args: string[], input?: string): string {
-  const proc = execFileSync(/* NOSONAR */ 'git', ['-C', root, ...args], {
+  const proc = execFileSync(/* NOSONAR — PATH contract */ 'git', ['-C', root, ...args], {
     encoding: 'utf8',
     input,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -44,7 +44,7 @@ function g(root: string, args: string[], input?: string): string {
 
 /** Untrimmed read — file contents must survive byte-for-byte. */
 function gRaw(root: string, args: string[]): string {
-  return execFileSync(/* NOSONAR */ 'git', ['-C', root, ...args], {
+  return execFileSync(/* NOSONAR — PATH contract */ 'git', ['-C', root, ...args], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -69,7 +69,7 @@ function withIndex<T>(root: string, fn: (ix: (args: string[], input?: string) =>
   const dir = mkdtempSync(join(tmpdir(), 'bro-dataref-'));
   const indexPath = join(dir, 'index');
   const ix = (args: string[], input?: string): string =>
-    execFileSync(/* NOSONAR */ 'git', ['-C', root, ...args], {
+    execFileSync(/* NOSONAR — PATH contract */ 'git', ['-C', root, ...args], {
       encoding: 'utf8',
       input,
       env: { ...process.env, GIT_INDEX_FILE: indexPath },
