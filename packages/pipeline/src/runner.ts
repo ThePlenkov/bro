@@ -567,7 +567,7 @@ const groupByRun = (rows: JournalRow[], selfId: string): Map<string, JournalRow[
  *  are never empty by construction (the first row is what put the run
  *  id in the map), so the reduce always has a row to start from. */
 const flowTailFor = (run: Run, rows: JournalRow[]): FlowTail | undefined => {
-  const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a));
+  const latest = rows.reduce((a, b) => (b.seq >= a.seq ? b : a), rows[0]);
   if (!sameSemaphore(latest.formula_sha, run.sha)) {
     return undefined;
   }
