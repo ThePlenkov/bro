@@ -165,7 +165,7 @@ function sliceOf(item: Line, i: number): SliceDraft {
 export function specSlices(text: string): SliceDraft[] {
   const lines = linesOf(text);
   const items = listItems(section(lines, isSlicesHeading));
-  if (items.length > 0) return items.map(sliceOf);
+  if (items.length > 0) return items.map((item, i) => sliceOf(item, i));
   return requirementsOf(lines).map((r, i) => ({
     key: `S${i + 1}`,
     title: boundTitle(r.text),

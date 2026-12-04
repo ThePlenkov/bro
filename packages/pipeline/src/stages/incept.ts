@@ -230,8 +230,10 @@ type Budget = { take: number; decisions: AskedAnswer[] } | { outcome: EngineOutc
 
 const isAlert = (v: unknown): v is EngineAlert => isRecord(v) && typeof v.alert === 'string';
 
-const takeFor = (a: AskedAnswer | undefined, n: number, max: number): number | undefined =>
-  a === undefined ? undefined : a.option === 'cap' ? max : n;
+function takeFor(a: AskedAnswer | undefined, n: number, max: number): number | undefined {
+  if (a === undefined) return undefined;
+  return a.option === 'cap' ? max : n;
+}
 
 function parked(plan: Plan, decisions: AskedAnswer[], questions: Question[]): EngineOutcome {
   const payload: InceptPayload = {

@@ -37,6 +37,15 @@ describe('spec-slices — spec body → slice drafts (BRO-21 S4)', () => {
     assert.deepEqual(slices[7]?.requirements, []);
   });
 
+  test('an unkeyed Slices item is keyed by its list position', () => {
+    const text =
+      '## Design\n\n### Slices\n\n1. first step (R1)\n2. **S9 — named.** (R2)\n3. third step\n';
+    assert.deepEqual(
+      specSlices(text).map(s => s.key),
+      ['S1', 'S9', 'S3']
+    );
+  });
+
   test('a spec without a Slices list plans one slice per requirement', () => {
     const text = renderSpec(
       'BRO-42',
