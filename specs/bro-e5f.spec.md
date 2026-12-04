@@ -1,4 +1,16 @@
-# bro-e5f — opencode backlog pane — location-routed board + ready ages
+---
+template: brotocol/spec@2
+id: BRO-22
+title: opencode backlog pane — location-routed board + ready ages
+status: draft
+area: opencode
+owns: []
+beads: []
+aliases:
+  - bro-e5f
+---
+
+# BRO-22 — opencode backlog pane — location-routed board + ready ages
 
 ## Problem
 
@@ -93,7 +105,7 @@ refresh still reads through the location-routed `board` call.
 
 ### Ages and priorities in `bro status --json`
 
-The CLI's bead rows gain an optional `created_at` ISO-8601 string in
+The CLI's bead rows gain an optional `created_at` ISO 8601 string in
 `beads.ready` and `beads.inProgress`. That spelling matches the existing
 bead-row contract style (`issue_type`, and `created_at` in `next.schema.json`).
 bd already emits the field; the backend-neutral facade carries it when the

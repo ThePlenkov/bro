@@ -100,6 +100,7 @@ function harness(
       }),
     },
     keymap: { layer: (f: () => unknown) => layers.push(f() as never) },
+    data: { listen: (_handler: (event: unknown) => void) => () => {} },
     ui: {
       toast: { show: (t: Toast) => toasts.push(t) },
       slot: (claim: { append?: string; render: (input: unknown) => unknown }) => {
@@ -246,10 +247,13 @@ describe('tui setup', () => {
     const h = harness();
     const teardown = await setup(h);
     assert.ok(h.listeners.has('changed'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const initial = h.boardCalls();
     h.listeners.get('changed')?.({
       location: { directory: dir },
       data: { inWork: 1, ready: 1, agents: 0 },
     });
+    assert.equal(h.boardCalls(), initial + 1);
     await teardown();
   });
 

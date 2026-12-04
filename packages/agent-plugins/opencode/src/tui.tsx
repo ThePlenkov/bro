@@ -466,10 +466,15 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
   };
   const locationTimer = setInterval(reconcileLocation, LOCATION_POLL_MS);
   locationTimer.unref();
+  // Host data events are the closest public invalidation signal opencode
+  // exposes; they make the common location switch immediate while the
+  // one-second local reconcile remains the no-event fallback.
+  const stopDataListen = context.data.listen(() => reconcileLocation());
 
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    stopDataListen();
     clearInterval(locationTimer);
     for (const timer of retryTimers) clearTimeout(timer);
     retryTimers.clear();
