@@ -29,7 +29,7 @@ import type { PrActState } from './types.ts';
 // Word boundaries: a check merely *containing* "kilo"/"gemini" (e.g.
 // "kilometer-tests") is not an AI reviewer.
 const AI_REVIEWER_RE =
-  /\b(cubic|code\s*rabbit|amazon\s*q|qodo|chatgpt\s*codex|gemini|kilo|codeant|devin\s*review)\b/i;
+  /\b(cubic|code\s*rabbit|amazon\s*q|qodo|chatgpt\s*codex|gemini|kilo|kody|codeant|devin\s*review)\b/i;
 
 /** Static-scanner check-name stems — the must-fix set BY DEFAULT. A
  *  scanner's failed job or error annotation is a real project finding,
@@ -533,7 +533,7 @@ async function fetchState(
         (t: PrTarget, o?: ApprovalProbeOpts): ApprovalVerdict | boolean | undefined =>
           rev.humanApproved?.(t, o),
         target,
-        { approvers: opts?.approvers ?? [] }
+        { approvers: opts.approvers ?? [] }
       ).catch((): undefined => undefined)
     : undefined;
   // the #561 contract answered a bare boolean — the union type keeps
@@ -582,7 +582,7 @@ async function fetchState(
   }
   // the allowlist the verdict was probed under — cached entries must
   // not serve a caller trusting a different set (usable() compares)
-  const humanApprovalApprovers = requireApproval ? [...(opts?.approvers ?? [])] : undefined;
+  const humanApprovalApprovers = requireApproval ? [...(opts.approvers ?? [])] : undefined;
   // provenance pins the verdict to this snapshot's head and this probe
   // generation — cached/in-flight reuse checks both before serving
   const humanApprovalHeadSha = requireApproval ? approvalProbe?.headSha : undefined;
