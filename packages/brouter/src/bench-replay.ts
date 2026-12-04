@@ -28,7 +28,7 @@
  */
 import { performance } from 'node:perf_hooks';
 import type { JudgeFacade, ProviderEntry } from '@broject/core';
-import { loadConfig } from '@broject/core';
+import { compareCodeUnits, loadConfig } from '@broject/core';
 import {
   chainedJudge,
   judgeConfig,
@@ -1100,7 +1100,7 @@ export async function runBenchReplay(opts: BenchReplayOptions): Promise<BenchRep
           since: opts.since ?? null,
           until: journalEnd === 0 ? now : journalEnd,
         },
-        contexts: [...contexts].sort(),
+        contexts: [...contexts].sort(compareCodeUnits),
         decisions: rows.length,
         replayable: decisions.length,
         skipped: plainBag(skipped),

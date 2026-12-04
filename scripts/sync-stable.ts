@@ -159,7 +159,7 @@ interface GitResult {
 /** git in this repo — stdout trimmed, stderr inherited so the operator sees
  *  what git said (merge conflicts, refused pushes, …). */
 function git(args: string[]): GitResult {
-  const proc = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
+  const proc = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' }); // NOSONAR — PATH lookup is the contract
   const code = proc.status === null ? -1 : proc.status;
   return { ok: code === 0, code, out: (proc.stdout ?? '').trim() };
 }

@@ -27,6 +27,7 @@
  */
 
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { compareCodeUnits } from '@broject/core';
 import { and, eq, gte, sql } from 'drizzle-orm';
 import { invalidateCacheKey } from './cache.ts';
 import type { DecisionRow, StoreFace } from './decisions.ts';
@@ -553,7 +554,7 @@ function featureBucket(featuresJson: string | null, keys: readonly string[]): st
     return '{}';
   }
   const picked = Object.fromEntries(
-    [...keys].sort().flatMap(key => {
+    [...keys].sort(compareCodeUnits).flatMap(key => {
       const value = Object.getOwnPropertyDescriptor(features, key);
       return value === undefined ? [] : [[key, value.value]];
     })

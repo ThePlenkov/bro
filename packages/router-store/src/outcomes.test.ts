@@ -114,6 +114,16 @@ test('linkDecision repairs worker/run/bead links and findDecisions joins on them
 // recordOutcome
 // ---------------------------------------------------------------------------
 
+test('getDecision propagates store read failures instead of reading them as absence', async () => {
+  const failure = new Error('database is locked');
+  const db = {
+    select: () => {
+      throw failure;
+    },
+  } as never;
+  await assert.rejects(getDecision(db, 'missing'), /database is locked/);
+});
+
 test('unknown decision ids fail loudly', async () => {
   const s = await store('unknown');
   await assert.rejects(recordOutcome(s, report('no-such-id')), /unknown decision id/);

@@ -4668,13 +4668,16 @@ export function tmuxRun(socket: string, args: string[]): TmuxResult {
   // BRO_HOOKS=0 pins the machine-backend turn (spec bro-ddksm) — it must
   // not inherit into fleet workers, which fire hooks of their own.
   delete env.BRO_HOOKS;
-  const proc = spawnSync('tmux', socket === '' ? args : ['-L', socket, ...args], {
-    // NOSONAR — PATH lookup is the contract (same as git/bd)
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: 10_000,
-    env,
-  });
+  const proc = spawnSync(
+    'tmux', // NOSONAR — PATH lookup is the contract
+    socket === '' ? args : ['-L', socket, ...args],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 10_000,
+      env,
+    }
+  );
   return {
     code: proc.status ?? 1,
     out: proc.stdout ?? '',
@@ -5347,13 +5350,16 @@ export interface GhResult {
  *  spawnSync (the connector's other shell-outs are all synchronous,
  *  and admission runs inside the registry lock). */
 export function ghRun(args: string[], timeoutMs = 30_000): GhResult {
-  const proc = spawnSync('gh', args, {
-    // NOSONAR — PATH lookup is the contract (same as docker/git/bd)
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const proc = spawnSync(
+    'gh', // NOSONAR — PATH lookup is the contract
+    args,
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+    }
+  );
   return {
     code: proc.status ?? 1,
     out: proc.stdout ?? '',

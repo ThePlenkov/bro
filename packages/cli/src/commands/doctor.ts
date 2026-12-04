@@ -41,6 +41,7 @@ import {
   bdTry,
   CONFIG_SECTION_LAYERS,
   CORE_CONFIG_SECTIONS,
+  compareCodeUnits,
   connectors,
   displayUrl,
   doltDirHealth,
@@ -3057,7 +3058,8 @@ function pluginDirEvidence(pluginsDir: string): string | null {
   } catch {
     // unreadable plugins dir — the fixed candidates still apply
   }
-  return candidates.some(existsSync) ? 'plugin dir' : null;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- candidates are fixed bro plugin paths plus directory entries returned by this same scan; existence is the only probe
+  return candidates.some(path => existsSync(path)) ? 'plugin dir' : null;
 }
 
 interface WiredHosts {
@@ -3431,10 +3433,10 @@ function ledgerAdaptersCheck(dir: string, env: NodeJS.ProcessEnv): DoctorCheck {
   // artifact bytes, so coverage dedupes by name
   const uncovered = [
     ...new Set(installed.filter(r => !adapterEmitProbe(r.path)).map(r => r.client)),
-  ].sort();
+  ].sort(compareCodeUnits);
   const covered = [
     ...new Set(installed.map(r => r.client).filter(c => !uncovered.includes(c))),
-  ].sort();
+  ].sort(compareCodeUnits);
   if (uncovered.length > 0) {
     return check(
       'ledger-adapters',

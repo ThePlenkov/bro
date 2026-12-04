@@ -202,7 +202,7 @@ function checkoutRequest(input: {
   console.log(`thread: ${posted.id} — track it with \`bro mesh wait ${posted.id}\``);
 }
 
-export function runRequestCommand(argv: string[]): void {
+export async function runRequestCommand(argv: string[]): Promise<void> {
   const dir = process.cwd();
   const [target, titleText, ...rest] = argv;
   if (hasHelpFlag(argv)) {
@@ -220,7 +220,7 @@ export function runRequestCommand(argv: string[]): void {
 
   // no live checkout → the own-store post, flag-for-flag `bro mesh request`
   if (t.checkout === undefined) {
-    runMeshCommand(['request', t.rig, titleText, ...rest]);
+    await runMeshCommand(['request', t.rig, titleText, ...rest]);
     return;
   }
   checkoutRequest({ dir, t, titleText, rest });

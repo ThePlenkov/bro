@@ -15,13 +15,16 @@ export function dockerRun({ args, timeoutMs = 30_000 }: DockerRunOptions): {
   err: string;
   missing: boolean;
 } {
-  const proc = spawnSync('docker', args, {
-    // NOSONAR — PATH lookup is the contract (same as gh/git/bd)
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const proc = spawnSync(
+    'docker', // NOSONAR — PATH lookup is the contract
+    args,
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+    }
+  );
   return {
     code: proc.status ?? 1,
     out: proc.stdout ?? '',

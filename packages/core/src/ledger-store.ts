@@ -310,11 +310,15 @@ function sessionBranch(cwd: string): string | undefined {
  *  fact, not an error. */
 function pidStart(pid: number): string | undefined {
   try {
-    const out = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
-      encoding: 'utf8',
-      timeout: 1000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
+    const out = execFileSync(
+      'ps', // NOSONAR — PATH lookup is the contract
+      ['-p', String(pid), '-o', 'lstart='],
+      {
+        encoding: 'utf8',
+        timeout: 1000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    ).trim();
     return out === '' ? undefined : out;
   } catch {
     return undefined;

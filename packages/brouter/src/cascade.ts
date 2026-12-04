@@ -10,6 +10,7 @@
  * optional and fail-open. `mode` still owns TRUST — whether a T2/T3
  * answer may route; `invoke` owns whether the judge is ASKED.
  */
+import { compareCodeUnits } from '@broject/core';
 import type {
   CascadeDecider,
   CascadeStage,
@@ -201,7 +202,9 @@ export async function runT1(opts: RunT1Opts): Promise<T1Result> {
  *  retrieving the same evidence share the cluster; fresh evidence
  *  always produces a new one. */
 function recallClusterHash(rows: readonly RecallOutcomeRow[]): string {
-  const parts = rows.map(row => canonicalJson([row.route, row.result, row.rounds, row.at])).sort();
+  const parts = rows
+    .map(row => canonicalJson([row.route, row.result, row.rounds, row.at]))
+    .sort(compareCodeUnits);
   return contentHash(parts);
 }
 

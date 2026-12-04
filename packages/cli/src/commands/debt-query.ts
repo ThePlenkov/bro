@@ -1,4 +1,4 @@
-import { CommandError } from '@broject/core';
+import { CommandError, compareCodeUnits } from '@broject/core';
 /** `bro debt`'s read-only reports — status/stats/trend over the ledger
  *  plus the prs/list/next views. Split out of debt.ts — the module was
  *  past the CodeScene file-size bar. */
@@ -32,7 +32,9 @@ export function cmdStatus(): void {
   }
 
   console.log(`rows: ${records.length} total`);
-  for (const [status, count] of Object.entries(byStatus).sort()) {
+  for (const [status, count] of Object.entries(byStatus).sort(([a], [b]) =>
+    compareCodeUnits(a, b)
+  )) {
     console.log(`  ${status}: ${count}`);
   }
   if (summary.open_count > 0) {

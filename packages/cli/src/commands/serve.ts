@@ -1800,7 +1800,7 @@ export interface TickWatch {
   link: string;
   pid: number;
   /** 'wait' for an `act wait` marker, the supervisor's kind word
- *  ('drive') for a coverage marker. */
+   *  ('drive') for a coverage marker. */
   kind: string;
   merge?: boolean;
   cleanup?: boolean;
@@ -1923,7 +1923,7 @@ function realDeps(
   // the catalog is read ONCE — at start, in the background, so the first
   // client read finds the rows already there instead of waiting on a
   // cold provider enumeration (a client's discovery must not race one)
-  conductor?.warmCatalog();
+  void conductor?.warmCatalog();
   // /api/v1/acp — the native transport rides the same conductor
   // config: one acp backend, two surfaces (bro-ymbq1)
   const acp = conductorCfg !== undefined ? acpTransport(conductorCfg) : undefined;

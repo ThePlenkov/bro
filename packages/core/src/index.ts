@@ -17,6 +17,7 @@ export {
   resolveRepoAsync,
 } from './gh.ts';
 export type { PrRef } from './gh.ts';
+export { compareCodeUnits } from './compare.ts';
 export {
   git,
   gitTry,

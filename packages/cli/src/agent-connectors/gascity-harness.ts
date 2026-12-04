@@ -24,13 +24,16 @@ export function gcRun({ args, timeoutMs = 30_000 }: GcRunOptions): {
   out: string;
   err: string;
 } {
-  const proc = spawnSync('gc', args, {
-    // NOSONAR — PATH lookup is the contract (same as gh/git/bd)
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  const proc = spawnSync(
+    'gc', // NOSONAR — PATH lookup is the contract
+    args,
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      maxBuffer: 64 * 1024 * 1024,
+    }
+  );
   return {
     code: proc.status ?? 1,
     out: proc.stdout ?? '',
