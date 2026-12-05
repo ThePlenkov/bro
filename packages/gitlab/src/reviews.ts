@@ -103,6 +103,17 @@ function remoteUrl(dir: string): string | undefined {
   return r.code === 0 && r.out.trim() !== '' ? r.out.trim() : undefined;
 }
 
+/** A capture a static regex shape guarantees. Indexing is unchecked in
+ *  this repo's TypeScript config, so the invariant is explicit and fails
+ *  loud rather than smuggling a non-null assertion through the scanner. */
+function regexCapture(m: RegExpExecArray, index: number, pattern: string): string {
+  const value = m.at(index);
+  if (value === undefined) {
+    throw new Error(`${pattern}: regex capture ${index} missing`);
+  }
+  return value;
+}
+
 /** host + path split for GitLab remotes — https, ssh:// and scp-style
  *  `git@host:path.git`. Nested groups keep their slashes; an ssh://
  *  `user@` prefix is not part of the host; the port, when present,
@@ -113,7 +124,9 @@ function remoteParts(url: string): { host: string; path: string } | null {
   if (!m) {
     return null;
   }
-  return { host: m[1]!.replace(/^[^@]+@/, '').toLowerCase(), path: m[2]!.replace(/\.git$/, '') };
+  const host = regexCapture(m, 1, 'remote');
+  const path = regexCapture(m, 2, 'remote');
+  return { host: host.replace(/^[^@]+@/, '').toLowerCase(), path: path.replace(/\.git$/, '') };
 }
 
 /** The GitLab host a dir points at — the origin remote's authority, the
@@ -271,7 +284,7 @@ function toThreads(discussions: GlDiscussion[], t: PrTarget, headSha?: string): 
   const out: ReviewThread[] = [];
   for (const d of discussions) {
     const notes = (d.notes ?? []).filter(n => n.system !== true);
-    const first = notes[0];
+    const first = notes.at(0);
     // a resolvable discussion is a review thread; individual notes and
     // unresolvable discussions are MR comments — not threads
     if (d.individual_note === true || first?.resolvable !== true) {
@@ -304,7 +317,11 @@ function parseThreadId(id: string): { repo: string; iid: number; did: string } {
   if (!m) {
     throw new Error(`bad thread id "${id}" — expected repo/iid/discussion-id`);
   }
-  return { repo: m[1]!, iid: Number(m[2]), did: m[3]! };
+  return {
+    repo: regexCapture(m, 1, 'thread id'),
+    iid: Number(regexCapture(m, 2, 'thread id')),
+    did: regexCapture(m, 3, 'thread id'),
+  };
 }
 
 // --- checks: pipelines ---------------------------------------------------------
@@ -335,11 +352,20 @@ const BUCKET: Record<string, string> = {
  *  the win is overlapping `glab` processes. A cap <= 0 clamps to one
  *  serial worker — zero workers would silently process nothing. */
 async function pooled<T>(items: T[], cap: number, fn: (item: T) => Promise<void>): Promise<void> {
+  // Shared monotonic index instead of `pending.shift()` — shift is O(n)
+  //  per take, so the queue degrades to O(n²) on bulk scans/writes. The
+  //  index is safe across workers because JS runs each worker's
+  //  take-and-increment synchronously between awaits. Same shape as the
+  //  pool in @bro/github reviews.
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.max(1, Math.min(cap, items.length)) }, async () => {
       while (next < items.length) {
-        await fn(items[next++]!); // NOSONAR — serial within a worker; the workers overlap
+        const index = next;
+        next += 1;
+        const item = items.at(index);
+        if (item === undefined) break;
+        await fn(item); // NOSONAR — serial within a worker; the workers overlap
       }
     })
   );
@@ -391,6 +417,7 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
       baseRef: mr.target_branch ?? '',
       mergeable: toMergeable(mr),
       mergeState: toMergeState(mr),
+      mergeSha: mr.merge_commit_sha ?? mr.squash_commit_sha ?? undefined,
     };
   }
 
@@ -460,7 +487,7 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
       url: mr.web_url ?? `https://${hostOnce()}/${t.repo}/-/merge_requests/${t.pr}`,
       mergedAt: ts || '',
       mergeSha: mergeSha || mr.merge_commit_sha || mr.squash_commit_sha || '',
-      state: mr.state?.toUpperCase(),
+      state: mr.state.toUpperCase(),
       closedAt: mr.closed_at ?? null,
     };
   }
@@ -693,14 +720,14 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
           gopts()
         );
         const mr =
-          open[0] ??
+          open.at(0) ??
           glabJson<MrRow[]>(
             [
               'api',
               api(repo, `merge_requests?source_branch=${enc}&order_by=updated_at&per_page=1`),
             ],
             gopts()
-          )[0];
+          ).at(0);
         if (!mr) {
           return null;
         }
@@ -740,7 +767,9 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
       const tail = /^([\w./-]+?)\/-\/merge_requests\/(\d+)/i;
       for (let at = lower.indexOf(needle); at >= 0; at = lower.indexOf(needle, at + 1)) {
         const m = tail.exec(text.slice(at + marker.length));
-        if (m) return { repo: m[1]!, pr: Number(m[2]) };
+        if (m) {
+          return { repo: regexCapture(m, 1, 'MR ref'), pr: Number(regexCapture(m, 2, 'MR ref')) };
+        }
       }
       return null;
     },

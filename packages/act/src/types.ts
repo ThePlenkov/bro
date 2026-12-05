@@ -70,6 +70,10 @@ export interface PrActState {
    *  isn't merged): the landed verdict then names the landing without
    *  naming an actor — never a guess. */
   mergedBy?: string;
+  /** The merge commit sha the host recorded (the squash/merge/queue
+   *  commit on the base branch). undefined while open or when the host
+   *  cannot say — landed evidence may never invent it. */
+  mergeSha?: string;
   /** 'a trusted human's approving review stands on the current head' —
    *  the probe behind act.requireApproval. Latest decision review per
    *  reviewer: head-bound approval, bots excluded, standing

@@ -1,32 +1,30 @@
 /**
- * The `act-gate` stage engine (specs/bro-7d5nb.md §merge, epic child
- * bro-v0pvd.2) — the PR settle probe. The formula's `merge` stage
- * declares `engine = "act-gate"` with verdicts `landed|blocked|
- * dropped`; this factory is the EngineHandler that binds it:
+ * The `act-gate` stage engine (specs/BRO-21-ship.spec.md §Watch and
+ * merge) — the PR settle probe AND the pinned landing it authorizes.
+ * The formula's `merge` stage declares `engine = "act-gate"` with
+ * verdicts `landed|blocked|dropped`; this factory binds it:
  *
- *   invoke  — resolve the run's PR identity from the pipeline ctx,
- *             probe the act state through the injected seam, map the
- *             lifecycle + gate read onto the verdict enum. Still
- *             settling → 'pending' (the runner parks WITHOUT a
- *             verdict row — the gate intent stays the resume
- *             anchor); settled → the verdict lands in the same wake.
- *   recheck — the SAME probe on wake: read-only and idempotent, so
- *             invoke and recheck share one settle path — no dedup
- *             channel is needed (unlike accept's emit, nothing was
- *             fired that could double). 'pending' re-parks; a
- *             settled observation completes the pending record.
- *             recheck never returns undefined — there is no "did the
- *             side effect land" question: the intent IS the read,
- *             and the probe always answers the CURRENT state.
+ *   invoke  — resolve the run's PR identity from pipeline ctx and probe
+ *             the act state. Still settling → 'pending'. Settled red →
+ *             blocked. Settled green on OPEN → perform the pinned merge
+ *             through the injected host seam IN-BAND (never a blind
+ *             auto-merge arm), then re-probe: only a MERGED observation
+ *             carrying the host's merge commit sha may journal `landed`.
+ *   recheck — the same settle path on wake. The probe always answers
+ *             the current state first, so a crash after a successful
+ *             merge re-reads MERGED instead of merging twice; a still
+ *             OPEN green PR means the mutation did not land and the
+ *             pinned merge may safely fire again. A non-MERGED merge
+ *             result means the host/queue owns the landing and stays
+ *             pending until a later probe reaches a terminal state.
  *
- * Lifecycle → verdict (the act gate's settle state, mapped once):
+ * Lifecycle → verdict:
  *
- *   MERGED                    → landed   (it landed — gate moot)
+ *   MERGED + mergeSha         → landed   (landed means a merged sha)
  *   CLOSED                    → dropped  (closed unmerged → close)
  *   OPEN + gate.settling      → pending  (still in flight — wait)
- *   OPEN + settled + gate.ok  → landed   (the gate settled green)
- *   OPEN + settled + !gate.ok → blocked  (settled with blockers →
- *                                        retry, bounded by
+ *   OPEN + settled + gate.ok  → merge, then as above
+ *   OPEN + settled + !gate.ok → blocked  (retry, bounded by
  *                                        pipeline.maxAttempts)
  *
  * `settling` is checked FIRST: a PR carrying a settled blocker AND a
@@ -35,31 +33,19 @@
  * not finished computing (the @broject/act `gatePending` semantics,
  * which the probe dep owns).
  *
- * PR identity comes from the pipeline ctx — the work stage's
- * payload carries `pr`/`worktree` (bro-qjji2.12), `draft_pr` is the
- * accept bundle's established alias. Payloads merge flat AND under
- * their stage name, so the candidates read flat-first (the merged
- * view `gate_on` also reads — freshest wins) with `work.*` as the
- * defensive fallback. Absent or malformed identity parks fail-closed
- * (`pr-identity-missing`) — the same contract as accept's missing
- * run.customer: the gate cannot probe what it cannot name, and a
- * corrected context on a later wake can still settle. A probe
- * answering `undefined` — definitive "no PR at this ref" — parks
- * `pr-unreadable`; transient/read failures THROW through the seam
- * (the pending intent is the crash marker, the bounded re-fire is
- * the retry).
- *
- * The payload keeps probe provenance NESTED under `gate` — flat
- * `provider`/`model` keys belong to route's payload and would flip
- * their meaning mid-pipeline (review's `reviewer` slot set the
- * precedent). `pr` echoes the resolved ref verbatim — capture's land
- * scan reads the `landed` record's payload as lesson evidence.
+ * PR identity comes from the pipeline ctx — the work stage's payload
+ * carries `pr`/`worktree` (bro-qjji2.12), `draft_pr` is the accept
+ * bundle's established alias. Absent or malformed identity parks
+ * fail-closed (`pr-identity-missing`). A probe answering `undefined` —
+ * definitive "no PR at this ref" — parks `pr-unreadable`; read and
+ * merge failures THROW (the pending intent is the crash marker and the
+ * wake report's honest failure, never a silent open).
  *
  * Injected seams keep the stage provider- and store-agnostic: `probe`
- * IS the whole host surface — prod binds `fetchPrActState` +
- * `evaluateExitGate` + `gatePending` behind it (the act package owns
- * the settle semantics; this file maps the normalized observation
- * onto the formula enum and never sees a vendor type).
+ * normalizes `fetchPrActState` + the exit gate; `merge` is the review
+ * host's pinned-sha merge primitive (`mergePr` in production), with the
+ * same no-blind-arm discipline `bro merge` owns. This file never sees a
+ * vendor type.
  */
 import type { MaybePromise } from '@broject/core';
 import type { JournalRow } from '../journal.ts';
@@ -111,6 +97,9 @@ export interface ActGateObservation {
   state: string;
   /** head sha the probe read — landed/blocked provenance */
   headSha?: string;
+  /** the merge commit sha the host recorded — REQUIRED when state is
+   *  'MERGED': `landed` is a merged sha, never a merge-ready open PR */
+  mergeSha?: string;
   /** PR url — display provenance */
   url?: string;
   /** who landed it — `landed` provenance when the host reports it */
@@ -124,10 +113,15 @@ export interface ActGateObservation {
 }
 
 export interface ActGateDeps {
-  /** the act-state read — see the module doc for the contract:
-   *  read-only, idempotent, `undefined` only for a definitive "no PR
-   *  at this ref", throws on read failure. */
+  /** the act-state read — idempotent, `undefined` only for a
+   *  definitive "no PR at this ref", throws on read failure. */
   probe: (call: StageCall, pr: ActGatePrRef) => MaybePromise<ActGateObservation | undefined>;
+  /** the pinned in-band merge on the exact head the gate evaluated.
+   *  Returns the host's post-merge lifecycle: 'MERGED' when the landing
+   *  completed, any other state when a host/queue owns it. Throws on a
+   *  refusal/conflict — never arms blind auto-merge and never reports
+   *  success for a still-open PR. */
+  merge: (call: StageCall, pr: ActGatePrRef, headSha: string) => MaybePromise<string>;
 }
 
 /** The stage's typed payload — merged into the pipeline context flat
@@ -139,16 +133,17 @@ export interface ActGatePayload {
   /** the emitted verdict, restated in the payload per the spec's
    *  `{verdict, …}` shape */
   verdict: ActGateVerdict;
-  /** the PR lifecycle the probe read — 'OPEN' | 'MERGED' | 'CLOSED'.
-   *  `landed` covers BOTH a physically-merged PR and an OPEN one the
-   *  gate cleared (merge-ready, host auto-merge owns the landing);
-   *  downstream stages read `state` to tell them apart. */
+  /** the PR lifecycle the proof probe read — 'OPEN' | 'MERGED' |
+   *  'CLOSED'. `landed` is only ever paired with MERGED plus mergeSha;
+   *  a merge-ready OPEN is pending or blocked, never landed. */
   state: string;
   /** the resolved PR ref, echoed verbatim — capture's land scan
    *  reads it as lesson evidence */
   pr: ActGatePrRef;
   /** the probed head sha */
   headSha?: string;
+  /** the merge commit sha — required evidence on `landed` */
+  mergeSha?: string;
   /** the PR url */
   url?: string;
   /** who merged — `landed` provenance when the host reports it */
@@ -211,7 +206,7 @@ function prCandidate(ctx: PipelineContext): unknown {
  *  fail-closed alert. */
 function actGatePrFromContext(ctx: PipelineContext): ActGatePrRef | undefined {
   const raw = prCandidate(ctx);
-  return raw !== undefined && isPrRef(raw) ? raw : undefined;
+  return isPrRef(raw) ? raw : undefined;
 }
 
 /** The PR ref a pending act-gate journal was acting on, reconstructed
@@ -267,6 +262,7 @@ const isOptCount = (v: unknown): boolean => v === undefined || typeof v === 'num
 function checkStrings(obs: Record<string, unknown>): void {
   const fields: Array<[string, unknown]> = [
     ['headSha', obs.headSha],
+    ['mergeSha', obs.mergeSha],
     ['url', obs.url],
     ['mergedBy', obs.mergedBy],
     ['provider', obs.provider],
@@ -336,6 +332,11 @@ function checkObservation(raw: unknown): asserts raw is ActGateObservation {
       'act-gate: probe returned an OPEN PR with no gate read — the settle state is required'
     );
   }
+  if (raw.state === 'MERGED' && (typeof raw.mergeSha !== 'string' || raw.mergeSha === '')) {
+    throw new Error(
+      'act-gate: probe returned a MERGED PR with no merge sha — landed requires the merge commit'
+    );
+  }
 }
 
 // --- the verdict -----------------------------------------------------------------
@@ -400,6 +401,9 @@ function payloadFor(
   if (obs.headSha !== undefined) {
     p.headSha = obs.headSha;
   }
+  if (obs.mergeSha !== undefined) {
+    p.mergeSha = obs.mergeSha;
+  }
   if (obs.url !== undefined) {
     p.url = obs.url;
   }
@@ -414,9 +418,70 @@ function payloadFor(
   return p;
 }
 
+/** The merge seam's answer, normalized onto the host lifecycle. An
+ *  unknown word is malformed host data — never a quiet indefinite pend. */
+function mergeState(raw: string): string {
+  const state = raw.toUpperCase();
+  if (!isLifecycle(state)) {
+    throw new Error(
+      `act-gate: the merge seam returned an unknown PR state ${JSON.stringify(raw)} — ` +
+        `expected ${LIFECYCLE.join('|')}`
+    );
+  }
+  return state;
+}
+
+/** The merge pin — a green OPEN without a head sha cannot be landed
+ *  honestly, so the missing input is malformed seam data. */
+function mergePin(obs: ActGateObservation): string {
+  const headSha = obs.headSha;
+  if (!headSha) {
+    throw new Error('act-gate: cannot merge a green PR whose probe omitted headSha — no pin');
+  }
+  return headSha;
+}
+
+/** The post-merge probe must independently confirm the seam's terminal
+ *  claim. A missing or different lifecycle means the host seam and the
+ *  read seam disagree — never payload provenance. */
+async function terminalObservation(
+  call: StageCall,
+  deps: ActGateDeps,
+  ref: ActGatePrRef,
+  after: string
+): Promise<ActGateObservation> {
+  const terminal = await deps.probe(call, ref);
+  if (terminal === undefined) {
+    throw new Error(`act-gate: ${after} post-merge probe found no PR at ${JSON.stringify(ref)}`);
+  }
+  checkObservation(terminal);
+  if (terminal.state !== after) {
+    throw new Error(
+      `act-gate: merge seam reported ${after} but the post-merge probe read ${terminal.state}`
+    );
+  }
+  return terminal;
+}
+
+/** Perform the pinned merge authorized by one green gate read, then
+ *  re-probe the world. Only the post-merge observation may become the
+ *  verdict payload: a merge result is a host claim, the probe is the
+ *  journaled proof. OPEN means the host/queue still owns the landing. */
+async function mergeAndObserve(
+  call: StageCall,
+  deps: ActGateDeps,
+  ref: ActGatePrRef,
+  obs: ActGateObservation
+): Promise<ActGateObservation | 'pending'> {
+  const after = mergeState(await deps.merge(call, ref, mergePin(obs)));
+  return after === 'OPEN' ? 'pending' : terminalObservation(call, deps, ref, after);
+}
+
 /** One validated observation → the stage's answer. Lifecycle decides
- *  first (MERGED/CLOSED never consult the gate read); OPEN maps
- *  settling → pending, then ok → landed, else blocked. */
+ *  first (MERGED/CLOSED never consult the gate read); OPEN is either
+ *  still settling or blocked here — a green OPEN must already have gone
+ *  through mergeAndObserve, so reaching this branch would be an internal
+ *  contract break, never a landed verdict. */
 function outcomeFor(obs: ActGateObservation, ref: ActGatePrRef): EngineOutcome {
   if (obs.state === 'MERGED') {
     return { verdict: 'landed', payload: payloadFor('landed', obs, ref) };
@@ -424,24 +489,43 @@ function outcomeFor(obs: ActGateObservation, ref: ActGatePrRef): EngineOutcome {
   if (obs.state === 'CLOSED') {
     return { verdict: 'dropped', payload: payloadFor('dropped', obs, ref) };
   }
-  // OPEN — the gate read is required (checkObservation proved it)
   const gate = obs.gate as ActGateRead;
   if (gate.settling) {
     return 'pending';
   }
-  const verdict: ActGateVerdict = gate.ok ? 'landed' : 'blocked';
-  return { verdict, payload: payloadFor(verdict, obs, ref) };
+  if (gate.ok) {
+    throw new Error('act-gate: internal contract break — merge-ready OPEN bypassed the merge seam');
+  }
+  return { verdict: 'blocked', payload: payloadFor('blocked', obs, ref) };
 }
 
-/** ctx identity → probe → outcome — the one path invoke and recheck
- *  share. Identity failures and probe-undefined are fail-closed
- *  EngineAlerts; malformed seam answers throw (crash marker). */
+/** The one observation shape that authorizes a merge attempt. Kept as
+ *  a named predicate so the state machine reads as data, not as one
+ *  compound boolean at the mutation boundary. */
+function greenOpen(obs: ActGateObservation): boolean {
+  if (obs.state !== 'OPEN') {
+    return false;
+  }
+  const gate = obs.gate;
+  if (gate === undefined) {
+    return false;
+  }
+  if (gate.settling) {
+    return false;
+  }
+  return gate.ok === true;
+}
+
+/** ctx identity → probe → optional pinned merge → outcome — the one
+ *  path invoke and recheck share. Identity failures and probe-undefined
+ *  are fail-closed EngineAlerts; malformed seam answers and merge
+ *  failures throw (the pending intent is the crash marker). */
 async function settle(call: StageCall, deps: ActGateDeps): Promise<EngineOutcome> {
   const pr = resolvePr(call);
   if ('alert' in pr) {
     return pr.alert;
   }
-  const obs = await deps.probe(call, pr.ref);
+  let obs = await deps.probe(call, pr.ref);
   if (obs === undefined) {
     return {
       alert: PARK_ALERTS.prUnreadable,
@@ -449,17 +533,23 @@ async function settle(call: StageCall, deps: ActGateDeps): Promise<EngineOutcome
     };
   }
   checkObservation(obs);
+  if (greenOpen(obs)) {
+    const landed = await mergeAndObserve(call, deps, pr.ref, obs);
+    if (landed === 'pending') {
+      return 'pending';
+    }
+    obs = landed;
+  }
   return outcomeFor(obs, pr.ref);
 }
 
 /**
  * The act-gate stage as an EngineHandler for the runner's `act-gate`
- * slot — probe the run's PR settle state, map it onto
- * landed|blocked|dropped, suspend on 'pending' with the intent as
- * the resume anchor. `invoke` and `recheck` are the same read-only
- * probe: the gate intent carries no side effect to attest, so a
- * wake re-asks the world and the answer settles or re-parks
- * idempotently.
+ * slot — probe the run's PR settle state, perform the pinned merge a
+ * settled green gate authorizes, and map only the post-merge proof onto
+ * landed|blocked|dropped. `invoke` and `recheck` share one settle path:
+ * the current-state probe comes first, so a completed merge is never
+ * re-fired and a still-open green PR can safely resume the pinned landing.
  */
 export function actGateStage(deps: ActGateDeps): EngineHandler {
   return {

@@ -647,6 +647,7 @@ async function fetchState(
     reviewDecision,
     vetoReviews,
     mergedBy: meta.mergedBy,
+    mergeSha: meta.mergeSha,
     humanApproval,
     humanApprovalReason,
     humanApprovalApprovers,

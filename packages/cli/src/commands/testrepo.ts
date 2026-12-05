@@ -1060,6 +1060,8 @@ const facade = {
       mergeState: per.mergeState ?? s.mergeState ?? 'CLEAN',
       // who landed it — the host's merge record (GitHub's mergedBy.login)
       mergedBy: per.mergedBy ?? s.mergedBy,
+      // the merge commit the host recorded once the PR landed
+      mergeSha: per.mergeSha ?? s.mergeSha,
       // the review verdict axis (bro-n1foa) — seeded flat or per-PR
       reviewDecision: per.reviewDecision ?? s.reviewDecision,
       ...over,
@@ -1260,21 +1262,29 @@ const facade = {
     s.headSha = 'updated-' + t.pr
     return true
   }),
-  mergePr: (t) => withState((s) => {
+  mergePr: (t, opts) => withState((s) => {
     s.merges = (s.merges ?? 0) + 1
     s.events = (s.events ?? []).concat([{ merge: t.pr }])
+    s.mergeOpts = (s.mergeOpts ?? []).concat([{ pr: t.pr, opts }])
+    if (s.mergeError !== undefined) throw new Error(String(s.mergeError))
+    const per = s.prs
+      ? Object.values(s.prs).find((p) => p.number === t.pr)
+      : undefined
+    const current = per?.headSha ?? s.headSha ?? 'abc123'
+    if (opts?.expectedHeadSha !== undefined && opts.expectedHeadSha !== current) {
+      throw new Error('head sha mismatch: expected ' + opts.expectedHeadSha + ', current ' + current)
+    }
     // merge order is asserted in stack e2e — per-layer must go bottom→top
     s.mergeLog = (s.mergeLog ?? []).concat([t.pr])
     // a merge lands on the per-branch entry too — otherwise a mapped
     // stack member keeps reporting OPEN after its merge
-    if (s.prs) {
-      const p = Object.values(s.prs).find((p) => p.number === t.pr)
-      if (p) {
-        p.state = p.mergeResult ?? s.mergeResult ?? 'MERGED'
-        return p.state
-      }
+    if (per !== undefined) {
+      per.state = per.mergeResult ?? s.mergeResult ?? 'MERGED'
+      if (per.state === 'MERGED') per.mergeSha = per.mergeSha ?? 'merge-' + current
+      return per.state
     }
     s.prState = s.mergeResult ?? 'MERGED'
+    if (s.prState === 'MERGED') s.mergeSha = s.mergeSha ?? 'merge-' + current
     return s.prState
   }),
 }

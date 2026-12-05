@@ -39,8 +39,12 @@ if (MERGE_STAGE === undefined) {
 const ITEM = 'bro-v0pvd.2';
 const SHA = 'feedface';
 
-/** The stage under test — deps with a scripted probe. */
-const stageOf = (probe: ActGateDeps['probe']): EngineHandler => actGateStage({ probe });
+/** The stage under test — deps with scripted probe/merge seams. The
+ *  default merge answers MERGED; tests that care assert its calls. */
+const stageOf = (
+  probe: ActGateDeps['probe'],
+  merge: ActGateDeps['merge'] = async () => 'MERGED'
+): EngineHandler => actGateStage({ probe, merge });
 
 const call = (journal: PipelineJournal, over: Partial<StageCall> = {}): StageCall =>
   ({
@@ -65,6 +69,11 @@ const openObs = (
   ...over,
 });
 
+/** A settled-blocked OPEN read — identity/probe-contract tests use it
+ *  when the merge mutation is outside their scope. */
+const blockedObs = (): ActGateObservation =>
+  openObs({ ok: false, settling: false, blockers: ['blocked'] });
+
 /** A scripted probe seam — answers each call with the next queued
  *  result; `calls` records (call, pr) pairs for assertions.
  *  `undefined` IS a scriptable answer (probe-undefined → the
@@ -88,6 +97,36 @@ const probeSpy = (results: (ActGateObservation | undefined | Error)[]) => {
   };
 };
 
+/** A scripted pinned-merge seam — records the head sha it was asked to
+ *  land; a string result is the host's post-merge state, an Error a
+ *  refusal that must propagate honestly. */
+const mergeSpy = (results: (string | Error)[] = ['MERGED']) => {
+  const calls: { call: StageCall; pr: ActGatePrRef; headSha: string }[] = [];
+  return {
+    calls,
+    fn: async (c: StageCall, pr: ActGatePrRef, headSha: string): Promise<string> => {
+      calls.push({ call: c, pr, headSha });
+      if (results.length === 0) {
+        throw new Error(`scripted merge exhausted at attempt ${c.attempt}`);
+      }
+      const next = results.shift();
+      if (next instanceof Error) {
+        throw next;
+      }
+      return next ?? 'MERGED';
+    },
+  };
+};
+
+/** The host-merged re-observation a successful pinned merge re-probes. */
+const mergedObs = (over: Partial<ActGateObservation> = {}): ActGateObservation => ({
+  state: 'MERGED',
+  headSha: 'abc123def',
+  mergeSha: 'merge-abc123def',
+  url: 'https://example.test/pull/42',
+  ...over,
+});
+
 /** Narrow an invoke/recheck outcome to a settling result — 'pending',
  *  alerts, and an absent recheck hook all throw like testkit's
  *  `settled` (fixture bug, not a branch). Split ifs keep each
@@ -104,19 +143,20 @@ const settled = (r: EngineOutcome | undefined): EngineResult => {
 
 describe('act-gate — lifecycle → verdict', () => {
   test('MERGED settles landed with merge provenance', async () => {
-    const probe = probeSpy([
-      { state: 'MERGED', headSha: 'abc123def', mergedBy: 'octocat', url: 'u' },
-    ]);
-    const res = settled(await stageOf(probe.fn).invoke(call(memoryJournal())));
+    const probe = probeSpy([mergedObs({ mergedBy: 'octocat', url: 'u' })]);
+    const merge = mergeSpy([]);
+    const res = settled(await stageOf(probe.fn, merge.fn).invoke(call(memoryJournal())));
     assert.equal(res.verdict, 'landed');
     const p = res.payload as Record<string, unknown>;
     assert.equal(p.state, 'MERGED'); // lifecycle echoed — landed via merge
     assert.equal(p.pr, 42); // the ctx ref echoed verbatim
     assert.equal(p.headSha, 'abc123def');
+    assert.equal(p.mergeSha, 'merge-abc123def');
     assert.equal(p.mergedBy, 'octocat');
     assert.equal(p.gate, undefined); // no gate read on a merged PR
     assert.match(String(p.summary), /merged by octocat/);
     assert.equal(probe.calls[0]?.pr, 42);
+    assert.equal(merge.calls.length, 0); // already landed — no second mutation
   });
 
   test('CLOSED settles dropped — closed unmerged is terminal', async () => {
@@ -145,21 +185,51 @@ describe('act-gate — lifecycle → verdict', () => {
     assert.equal(probe.calls.length, 2);
   });
 
-  test('OPEN settled green lands — gate detail nests provider/model', async () => {
-    const probe = probeSpy([openObs({}, { provider: 'github', model: 'gh' })]);
-    const res = settled(await stageOf(probe.fn).invoke(call(memoryJournal())));
+  test('OPEN settled green performs the pinned merge, then journals the merged sha', async () => {
+    const probe = probeSpy([
+      openObs({}, { provider: 'github', model: 'gh' }),
+      mergedObs({ mergedBy: 'octocat' }),
+    ]);
+    const merge = mergeSpy(['MERGED']);
+    const res = settled(await stageOf(probe.fn, merge.fn).invoke(call(memoryJournal())));
     assert.equal(res.verdict, 'landed');
     const p = res.payload as {
       verdict: string;
       state: string;
-      gate: Record<string, unknown>;
+      gate?: Record<string, unknown>;
       headSha?: string;
+      mergeSha?: string;
     };
     assert.equal(p.verdict, 'landed');
-    assert.equal(p.state, 'OPEN'); // merge-ready, not yet physically merged
+    assert.equal(p.state, 'MERGED'); // landed means merged, never merge-ready-open
     assert.equal(p.headSha, 'abc123def');
-    assert.deepEqual(p.gate, { ok: true, settling: false, provider: 'github', model: 'gh' });
-    assert.match(String((res.payload as Record<string, unknown>).summary), /settled green/);
+    assert.equal(p.mergeSha, 'merge-abc123def');
+    assert.equal(p.gate, undefined); // the post-merge re-observation is the landed provenance
+    assert.match(String((res.payload as Record<string, unknown>).summary), /merged/);
+    assert.equal(merge.calls.length, 1);
+    assert.equal(merge.calls[0]?.pr, 42);
+    assert.equal(merge.calls[0]?.headSha, 'abc123def'); // exactly the evaluated head
+    assert.equal(probe.calls.length, 2); // pre-merge gate + post-merge proof
+  });
+
+  test('a non-MERGED merge answer is pending — the host/queue owns the landing', async () => {
+    const probe = probeSpy([openObs()]);
+    const merge = mergeSpy(['OPEN']);
+    const res = await stageOf(probe.fn, merge.fn).invoke(call(memoryJournal()));
+    assert.equal(res, 'pending');
+    assert.equal(merge.calls.length, 1);
+    assert.equal(probe.calls.length, 1); // no post-merge proof claim before MERGED
+  });
+
+  test('a merge refusal propagates — no silent open, no landed verdict', async () => {
+    const probe = probeSpy([openObs()]);
+    const merge = mergeSpy([new Error('merge conflict')]);
+    await assert.rejects(
+      async () => stageOf(probe.fn, merge.fn).invoke(call(memoryJournal())),
+      /merge conflict/
+    );
+    assert.equal(merge.calls.length, 1);
+    assert.equal(probe.calls.length, 1);
   });
 
   test('OPEN settled with blockers answers blocked — blockers journal as detail', async () => {
@@ -185,20 +255,20 @@ describe('act-gate — lifecycle → verdict', () => {
 describe('act-gate — PR identity from ctx', () => {
   test('ctx.pr reaches the probe verbatim — number, string, record', async () => {
     for (const pr of [42, '#42', { repo: 'o/r', number: 7 }]) {
-      const probe = probeSpy([openObs()]);
+      const probe = probeSpy([blockedObs()]);
       await stageOf(probe.fn).invoke(call(memoryJournal(), { ctx: { pr } }));
       assert.deepEqual(probe.calls[0]?.pr, pr);
     }
   });
 
   test('draft_pr is the fallback alias — the accept bundle convention', async () => {
-    const probe = probeSpy([openObs()]);
+    const probe = probeSpy([blockedObs()]);
     await stageOf(probe.fn).invoke(call(memoryJournal(), { ctx: { draft_pr: 'pr://77' } }));
     assert.equal(probe.calls[0]?.pr, 'pr://77');
   });
 
   test('work-scoped pr/draft_pr resolve when flat keys are absent', async () => {
-    const probe = probeSpy([openObs(), openObs()]);
+    const probe = probeSpy([blockedObs(), blockedObs()]);
     const h = stageOf(probe.fn);
     await h.invoke(call(memoryJournal(), { ctx: { work: { pr: 9, worktree: '/wt' } } }));
     await h.invoke(call(memoryJournal(), { ctx: { work: { draft_pr: 'pr://5' } } }));
@@ -207,7 +277,7 @@ describe('act-gate — PR identity from ctx', () => {
   });
 
   test('flat pr wins over work.pr — the merged view is the contract', async () => {
-    const probe = probeSpy([openObs()]);
+    const probe = probeSpy([blockedObs()]);
     await stageOf(probe.fn).invoke(call(memoryJournal(), { ctx: { pr: 1, work: { pr: 2 } } }));
     assert.equal(probe.calls[0]?.pr, 1);
   });
@@ -266,7 +336,9 @@ describe('act-gate — probe contract', () => {
       { state: 'OPEN', gate: { ok: true, settling: false, ciPending: '2' } },
       { state: 'OPEN', gate: { ok: true, settling: false }, headSha: 5 },
       { state: 'CLOSED', url: 9 }, // optional fields validate on every lifecycle
-      { state: 'MERGED', gate: { ok: true } }, // gate present must be well-formed too
+      { state: 'MERGED' }, // landed requires the merge commit sha
+      { state: 'MERGED', mergeSha: 9 },
+      { state: 'MERGED', mergeSha: 'sha', gate: { ok: true } }, // gate present must be well-formed too
     ];
     for (const obs of bad) {
       const probe = probeSpy([obs as ActGateObservation]);
@@ -280,17 +352,21 @@ describe('act-gate — probe contract', () => {
 });
 
 describe('act-gate — recheck', () => {
-  test('recheck shares the probe — settling re-parks pending, idempotent', async () => {
+  test('recheck shares the probe — settling re-parks pending, green merges once', async () => {
     const probe = probeSpy([
       openObs({ ok: false, settling: true, ciPending: 1 }),
       openObs({ ok: true, settling: false }),
+      mergedObs(),
     ]);
-    const h = stageOf(probe.fn);
+    const merge = mergeSpy(['MERGED']);
+    const h = stageOf(probe.fn, merge.fn);
     assert.equal(await h.recheck?.(call(memoryJournal())), 'pending');
     const res = settled(await h.recheck?.(call(memoryJournal())));
     assert.equal(res.verdict, 'landed');
-    // read-only probe — every wake re-asks, no dedup channel
-    assert.equal(probe.calls.length, 2);
+    assert.equal((res.payload as { mergeSha?: string }).mergeSha, 'merge-abc123def');
+    // every wake re-asks, and the successful mutation re-probes for proof
+    assert.equal(probe.calls.length, 3);
+    assert.equal(merge.calls.length, 1);
   });
 
   test('recheck answers the same outcomes invoke does — never undefined', async () => {
@@ -375,8 +451,10 @@ describe('act-gate — runPipeline', () => {
     const probe = probeSpy([
       openObs({ ok: false, settling: true, ciPending: 3, reviewersPending: 1 }),
       openObs({ ok: true, settling: false }),
+      mergedObs(),
     ]);
-    const gate = stageOf(probe.fn);
+    const merge = mergeSpy(['MERGED']);
+    const gate = stageOf(probe.fn, merge.fn);
     const res = await sliceRun(j, gate);
     assert.equal(res.outcome, 'park');
     assert.equal(res.stage, 'merge');
@@ -395,8 +473,10 @@ describe('act-gate — runPipeline', () => {
     const landed = recs.find(r => r.stage === 'merge' && r.verdict === 'landed');
     assert.ok(landed !== undefined);
     assert.equal((landed.payload as { pr: number }).pr, 42);
+    assert.equal((landed.payload as { mergeSha?: string }).mergeSha, 'merge-abc123def');
     assert.ok(recs.some(r => r.stage === 'capture' && r.verdict === 'captured'));
-    assert.equal(probe.calls.length, 2);
+    assert.equal(probe.calls.length, 3);
+    assert.equal(merge.calls.length, 1);
   });
 
   test('blocked → retry bounded by maxAttempts → attempts-exhausted park', async () => {
