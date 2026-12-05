@@ -33,6 +33,7 @@
     "mcp",
     "status",
     "sweep",
+    "pipeline",
     "trace",
     "utility",
     "maintenance",
