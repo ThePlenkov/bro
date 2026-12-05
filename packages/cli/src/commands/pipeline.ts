@@ -68,7 +68,7 @@ import {
 } from '@broject/pipeline';
 import { readyBeads } from '@broject/rig';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from '../agent-connectors.ts';
-import { engines as productionEngines } from '../pipeline-engines.ts';
+import { engines as productionEngines, productionPrSettled } from '../pipeline-engines.ts';
 import { inheritWakeDelegation } from '../ship-drive.ts';
 import { flag, flagAll, positionals } from './args.ts';
 
@@ -964,6 +964,7 @@ async function wakeDeps(dir: string, b: WakeBindings): Promise<WakeDeps> {
     probes: {
       walls: () => deriveProviderWalls(readAgentRegistry(dir), Date.now(), env.providers),
       fleetLoad: () => ({ live: fleetOccupancyFor(dir, env), cap: fleetCapOf(env) }),
+      prSettled: productionPrSettled(dir),
     },
   };
 }

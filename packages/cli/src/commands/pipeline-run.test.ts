@@ -6,9 +6,11 @@
  *  these tests pin the command's own contract. `--dry-run` exercises
  *  every resolution step without invoking runPipeline. */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, test } from 'node:test';
+import { registerConnector, unregisterConnector } from '@broject/core';
 import {
   appendCustomerRecord,
   appendJournalRow,
@@ -23,7 +25,14 @@ import {
   SHIP_LINEAGE_CTX,
 } from '@broject/pipeline';
 import { runPipelineCommand } from './pipeline.ts';
-import { git, initRepo, insideAsync, installFakeBd } from './testrepo.ts';
+import {
+  git,
+  hostFixture,
+  initRepo,
+  insideAsync,
+  installFakeBd,
+  writeHostState,
+} from './testrepo.ts';
 
 class Exit extends Error {
   constructor(public code: number) {
@@ -955,5 +964,121 @@ export const engines = {
         assertWakeInherited(fixture);
       })
     );
+  });
+});
+
+describe('bro pipeline wake — production act-gate PR probe (bro-l42lx.25)', () => {
+  const PR_WAKE_FORMULA = `version = 1
+
+[limits]
+in_flight = 1
+
+[[stages]]
+name = "work"
+engine = "fleet"
+verdicts = ["done"]
+
+[[stages]]
+name = "merge"
+engine = "act-gate"
+verdicts = ["landed", "blocked", "dropped"]
+
+[transitions]
+work = { done = "merge" }
+merge = { landed = "end", blocked = "work", dropped = "close" }
+`;
+  const TS = '2026-01-01T00:00:00.000Z';
+
+  const seedPendingMerge = (main: string): { formula: string; journal: string } => {
+    const formula = join(main, 'pr-wake-formula.toml');
+    writeFileSync(formula, PR_WAKE_FORMULA);
+    const sha = loadPipelineFormula(formula).sha;
+    const plane = pipelineDir({ dir: main });
+    assert.ok(plane !== null);
+    mkdirSync(plane, { recursive: true });
+    const journal = join(plane, 'run-pr.journal.jsonl');
+    const row = {
+      run_id: 'run-pr',
+      item: 'fx-pr',
+      stage: '',
+      intent: '',
+      seq: 0,
+      attempt: 1,
+      formula_sha: sha,
+      ts: TS,
+    };
+    appendJournalRow(journal, {
+      ...row,
+      seq: 1,
+      stage: 'work',
+      intent: 'spawn',
+      verdict: 'done',
+      payload: { pr: 7 },
+    });
+    appendJournalRow(journal, { ...row, seq: 2, stage: 'merge', intent: 'gate' });
+    return { formula, journal };
+  };
+
+  const wakeReport = async (formula: string): Promise<{ action?: string; detail?: string }> => {
+    const r = await exits(() => runPipelineCommand(['wake', '--formula', formula, '--json']));
+    assert.equal(r.code, -1, r.err.join('\n'));
+    const report = JSON.parse(r.out.join('\n')) as {
+      runs: Array<{ action?: string; detail?: string }>;
+    };
+    return report.runs[0] ?? {};
+  };
+
+  const registerWakeHost = async (main: string): Promise<() => void> => {
+    type Connector = Parameters<typeof registerConnector>[0];
+    const plugin = (await import(pathToFileURL(join(main, 'fakehost.ts')).href)) as {
+      default: { connectors: Connector[] };
+    };
+    const source = plugin.default.connectors[0];
+    assert.ok(source !== undefined);
+    const connector = { ...source, name: 'pipewake-host' };
+    registerConnector(connector);
+    writeFileSync(
+      join(main, 'bro.config.json'),
+      JSON.stringify({
+        connectors: { reviews: connector.name },
+        act: { reviewSettleMinutes: 0 },
+      })
+    );
+    return () => unregisterConnector(connector.name);
+  };
+
+  test('a pending merge intent waits while act is settling and resumes when settled', async () => {
+    const fx = hostFixture('bro-pipe-wake-pr-');
+    const unregister = await registerWakeHost(fx.main);
+    try {
+      await insideAsync(fx.main, fx.root, () =>
+        cleanEnv(async () => {
+          const seeded = seedPendingMerge(fx.main);
+          writeHostState(fx.hostState, {
+            prState: 'OPEN',
+            checks: [{ name: 'ci', state: 'PENDING', bucket: 'pending' }],
+            threads: [],
+          });
+
+          const waiting = await wakeReport(seeded.formula);
+          assert.equal(waiting.action, 'waiting', JSON.stringify(waiting));
+          assert.match(waiting.detail ?? '', /PR still settling/);
+          assert.equal(readJournalFile(seeded.journal).length, 2, 'no blind resume row');
+
+          writeHostState(fx.hostState, { checks: [], threads: [] });
+          rmSync(join(fx.main, '.git', 'bro', 'act-state'), { recursive: true, force: true });
+          const woken = await wakeReport(seeded.formula);
+          assert.equal(woken.action, 'woken');
+
+          const merge = readJournalFile(seeded.journal).find(
+            row => row.seq === 2 && row.stage === 'merge' && row.verdict !== undefined
+          );
+          assert.equal(merge?.verdict, 'landed');
+          assert.equal((merge?.payload as { pr?: number } | undefined)?.pr, 7);
+        })
+      );
+    } finally {
+      unregister();
+    }
   });
 });
