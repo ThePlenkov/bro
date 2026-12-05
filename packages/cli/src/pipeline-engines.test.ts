@@ -6,14 +6,14 @@
  *  require a configured judge or review connector (both resolve lazily
  *  on first use). */
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { JudgeUnavailable, UnknownProviderError } from '@broject/core';
+import { JudgeUnavailable, UnknownProviderError, writeAgentRegistry } from '@broject/core';
 import { type EngineHandler, type EngineMap, memoryJournal } from '@broject/pipeline';
 import { initRepo, inside, insideAsync } from './commands/testrepo.ts';
-import { delegatedJudge, engines } from './pipeline-engines.ts';
+import { delegatedJudge, engines, observeAgent } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
 
@@ -127,5 +127,84 @@ describe('delegatedJudge — a misconfigured judge fails loud (BRO-21 R3)', () =
       if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
       else process.env.XDG_CONFIG_HOME = prevXdg;
     }
+  });
+});
+
+describe('observeAgent — the registry→AgentInfo mapping is faithful (bro-l42lx.15)', () => {
+  test('a registry entry carrying worktree/provenance propagates every field', () => {
+    const { root, main } = initRepo('bro-observe-faithful-');
+    inside(main, root, () => {
+      writeAgentRegistry(main, {
+        'bro-w7v7b': {
+          agentId: 'native-9a06d026',
+          backend: 'native',
+          spawnedAt: new Date().toISOString(),
+          runId: 'run-1',
+          provider: 'opencode-free',
+          model: 'opencode/iceman-free',
+          class: 'default',
+          matrix: 'batch',
+          delegatedBy: 'native-delegator',
+          worktree: '/home/ubuntu/repos/bro--bro-w7v7b',
+          log: '/tmp/x.log',
+          stderrLog: '/tmp/x.stderr',
+          learnCheck: 'ok',
+          learnEvidence: 'bd commit abc',
+        },
+      });
+      const obs = observeAgent(main)({
+        runId: 'R1',
+        item: 'bro-w7v7b',
+        stage: { name: 'work', engine: 'fleet', verdicts: ['done'] } as never,
+        attempt: 1,
+        ctx: {},
+        journal: memoryJournal('R1'),
+      });
+      assert.ok(obs !== undefined, 'the registry entry must observe');
+      assert.equal(obs.worktree, '/home/ubuntu/repos/bro--bro-w7v7b');
+      assert.equal(obs.log, '/tmp/x.log');
+      assert.equal(obs.stderrLog, '/tmp/x.stderr');
+      assert.equal(obs.provider, 'opencode-free');
+      assert.equal(obs.model, 'opencode/iceman-free');
+      assert.equal(obs.class, 'default');
+      assert.equal(obs.matrix, 'batch');
+      assert.equal(obs.delegatedBy, 'native-delegator');
+      assert.equal(obs.learnCheck, 'ok');
+      assert.equal(obs.learnEvidence, 'bd commit abc');
+      assert.equal(obs.runId, 'run-1');
+      assert.equal(obs.state, 'spawned');
+    });
+  });
+
+  test('an exited entry prefers the harvest-classified cause over the exit-code fallback', () => {
+    const { root, main } = initRepo('bro-observe-cause-');
+    inside(main, root, () => {
+      writeAgentRegistry(main, {
+        'bro-x1': {
+          agentId: 'native-dead1',
+          backend: 'native',
+          spawnedAt: '2020-01-01T00:00:00.000Z',
+          runId: 'run-9',
+          cause: 'rate_limited',
+          resetAt: '2030-01-01T00:00:00.000Z',
+        },
+      });
+      // the exit record marks the death — a nonzero rc alone would read 'crash'
+      const dir = join(main, '.git', 'bro', 'agents');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'native-dead1.run-9.exit'), '1\n');
+      const obs = observeAgent(main)({
+        runId: 'R1',
+        item: 'bro-x1',
+        stage: { name: 'work', engine: 'fleet', verdicts: ['done'] } as never,
+        attempt: 1,
+        ctx: {},
+        journal: memoryJournal('R1'),
+      });
+      assert.ok(obs !== undefined);
+      assert.equal(obs.state, 'exited');
+      assert.equal(obs.cause, 'rate_limited');
+      assert.equal(obs.resetAt, '2030-01-01T00:00:00.000Z');
+    });
   });
 });

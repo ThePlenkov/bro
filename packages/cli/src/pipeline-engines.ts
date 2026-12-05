@@ -88,7 +88,14 @@ import {
   taskBacklog,
   workStage,
 } from '@broject/pipeline';
-import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
+import {
+  fleetCapOf,
+  fleetOccupancyFor,
+  infoCause,
+  infoLearn,
+  infoProvenance,
+  loadAgentEnv,
+} from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
 import { delegate } from './commands/delegate.ts';
 import { developWorkspace, shipConfigOf } from './develop-workspace.ts';
@@ -326,13 +333,25 @@ function gitCommonFor(dir: string): string | null {
   }
 }
 
+/** A connector-private string field riding the registry row untyped
+ *  (spec bro-l8c4f — `worktree`/`log`/`stderrLog` are connector
+ *  bookkeeping) — propagate it when it is a string, drop it honestly
+ *  otherwise. */
+const stringField = (raw: Record<string, unknown>, key: string): Record<string, string> =>
+  typeof raw[key] === 'string' ? { [key]: raw[key] as string } : {};
+
 /** Synthesize the AgentInfo `observe` reports from the agent registry —
  *  the registry is keyed by molStep (= the pipeline item). State is
  *  derived conservatively: a recorded exit → 'exited' (cause from the
  *  exit code), a live pid → 'running', a fresh spawn-handoff → 'spawned',
  *  a dead pid with no exit record → 'lost'. No entry → undefined (the
- *  spawn never landed → the runner's bounded re-fire). */
-function observeAgent(dir: string) {
+ *  spawn never landed → the runner's bounded re-fire). The mapping is
+ *  FAITHFUL — every provenance/artifact field the registry carries
+ *  reaches the journaled payload: the work stage's payloadFor journals
+ *  `obs.worktree` for bound-e2e's guards, so dropping the registry's
+ *  worktree here blocks every ship child at verify (bro-l42lx.15).
+ *  Exported for the regression test. */
+export function observeAgent(dir: string) {
   return (call: StageCall): AgentInfo | undefined => {
     const registry = readAgentRegistry(dir);
     const entry = registry[call.item] ?? Object.values(registry).find(e => e.agentId === call.item);
@@ -361,6 +380,12 @@ function observeAgent(dir: string) {
       state = 'lost';
       cause = 'crash';
     }
+    // the exit-harvest's classified cause (rate_limited/quota/auth —
+    // spec bro-9eeld) outranks the exit-code fallback: it is the
+    // entry's recorded truth, and a lost/unharvested death keeps the
+    // conservative crash classification either way
+    const harvested = infoCause(entry);
+    const effectiveCause = harvested.cause ?? cause;
     return {
       id: entry.agentId,
       molStep: call.item,
@@ -369,10 +394,13 @@ function observeAgent(dir: string) {
       ...(entry.spawnedAt !== undefined ? { spawnedAt: entry.spawnedAt } : {}),
       ...(entry.runId !== undefined ? { runId: entry.runId } : {}),
       ...(pid !== undefined ? { pid } : {}),
-      ...(entry.provider !== undefined ? { provider: entry.provider } : {}),
-      ...(entry.model !== undefined ? { model: entry.model } : {}),
-      ...(entry.class !== undefined ? { class: entry.class } : {}),
-      ...(cause !== undefined ? { cause } : {}),
+      ...infoProvenance(entry),
+      ...infoLearn(entry),
+      ...stringField(raw, 'worktree'),
+      ...stringField(raw, 'log'),
+      ...stringField(raw, 'stderrLog'),
+      ...(harvested.resetAt !== undefined ? { resetAt: harvested.resetAt } : {}),
+      ...(effectiveCause !== undefined ? { cause: effectiveCause } : {}),
     };
   };
 }
