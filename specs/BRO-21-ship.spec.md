@@ -148,13 +148,17 @@ and skipping a guard are forbidden. These guards are gates, unlike
 Scoped fix re-entry: a red guard or acceptance command produces the
 runner's scoped continuation (`fix_round` plus non-empty fix notes) in
 the same already-admitted child run. That continuation is not a fresh
-queue admission and it is not an admission bypass: the waker may bind
-the spawn seam only when the journaled tail proves this minted
-continuation or the settled fix verdict itself carries the scope toward
-the spawn stage, and the bound admission callback re-checks the round
-and notes before the engine fires. A fresh or capacity-queued spawn
-intent has no such proof, binds no seam, and still parks
-`admission-unavailable` fail-closed.
+queue admission and it is not an admission bypass: the run creation
+stamps its configured fix-verdict set into the journal, the mint is a
+settled verdict in THAT set whose non-empty notes transition toward the
+spawn stage, and a later `fix_round` plus notes row is proof only when
+an earlier mint exists in the same journal. The waker restores the
+journaled verdict set, binds the spawn seam only for that mint or one
+of its continuations, and the bound admission callback re-checks the
+round and notes before the engine fires. A fresh or capacity-queued
+spawn intent — or a bare tail edited into the same `fix_round` shape
+with no mint behind it — has no such proof, binds no seam, and still
+parks `admission-unavailable` fail-closed.
 
 Watch and merge: the canonical `merge` stage is the act gate. Orphaned
 PRs are adopted by `bro review drive`. A merge lands only as a
@@ -198,6 +202,14 @@ rather than by command filtering:
    before the test in an npm-lockfile repo). Dependency directories must
    stay ignored so the committed-tree check still proves a clean worktree;
    a missing dependency is an honest red verification, never a pass.
+6. **Journal provenance is a correctness contract, not a privilege
+   boundary.** The pipeline journal lives inside the same operator trust
+   domain and is the state of record; writers with machine access are
+   already inside that domain. Requiring an earlier mint therefore does
+   not pretend to authenticate a hostile local writer — it prevents a
+   malformed or hand-shaped tail row from being interpreted as a
+   runner continuation, and keeps admission tied to the journal's own
+   durable provenance chain.
 
 An operator who does not trust the intent source does not have a
 verification problem — they have a work-stage problem, and the answer
@@ -464,3 +476,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-05 — Round-11 review repaired: `superseded` requires duplicate-link settles to account for every closure; unaccounted closure leaving no live slices is terminal `abandon`, an empty incept slice list is rejected, and lineage/label exclusions refill bounded peer scans instead of letting same-run rows consume the candidate pages.
 - 2026-12-05 — Round-12 review repaired: the spec gains §Trust model — verify execution in the slice worktree is the intended trust domain by design (the work stage's agent already holds unrestricted shell there), bounded by contract instead of command filtering. The contract hardened: one verify command carries into exactly one prose-only requirement row, never across rows it cannot prove; ambiguous multi-command verify prose carries nothing; bound-e2e re-proves the committed revision and the clean tree after verification and before any push, so drift is `failed` evidence, never a push of unproven content; the production command seam is budget-bounded (a hung check is a red exit naming the kill, never an indefinite block); apostrophes in verify commands escape as POSIX shell words; compact shell operators (`a&&b`) still wrap in `sh -c`; pipeline-provenance respawns recompose the current bead and every pipeline-composed prompt carries the committed-tree completion contract.
 - 2026-12-05 — Round-14 frontier repaired (bro-l42lx.23): scoped fix re-entry is specified as continuation of the already-admitted run, never fresh queue admission and never a go-marker bypass; the generic waker binds the spawn seam only on journaled scoped-fix proof and re-checks round plus notes before invoking the engine, while fresh or capacity-queued spawn intents remain fail-closed. Workspace provisioning is explicit: linked worktrees do not inherit ignored dependency directories, ship does not guess a package manager, and the worker or acceptance command must provision declared dependencies while keeping those directories ignored.
+- 2026-12-05 — Round-15 review hardening: scoped-fix verdict sets are durable journal state restored on wake, custom sets no longer fall back to the defaults, and a `fix_round` plus notes tail admits only with an earlier minted fix verdict in the same journal; the trust model states explicitly that this provenance chain is a correctness contract inside the operator trust domain, not a privilege boundary.

@@ -83,6 +83,8 @@ export interface PipelineRunView {
   customer?: string;
   /** machine cap journaled when this run was created */
   maxInFlight?: number;
+  /** scoped-fix verdict names journaled when this run was created */
+  fixVerdicts?: string[];
   /** the last seq-collapsed record — decides the anchor */
   tail: JournalRow;
   /** this item's seq-collapsed records */
@@ -252,6 +254,7 @@ export function scanPipelineRuns(
         formulaSha: tail.formula_sha,
         customer: records.find(r => typeof r.customer === 'string')?.customer,
         maxInFlight: records.find(r => Number.isInteger(r.max_in_flight))?.max_in_flight,
+        fixVerdicts: records.find(r => Array.isArray(r.fix_verdicts))?.fix_verdicts?.slice(),
         tail,
         records,
       });

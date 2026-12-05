@@ -27,7 +27,7 @@
  * The target run resolves by scanning the pipeline plane for the run
  * parked at the gate for `<item>`; `--run` pins it explicitly.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -48,6 +48,7 @@ import {
   type DelegationSpec,
   delegationRecord,
   type EngineMap,
+  type JournalRow,
   loadPipelineFormula,
   type PipelineFormula,
   type PipelineRunView,
@@ -295,8 +296,8 @@ function answersFromFile(f: Flags): unknown {
   const file = f.answersFile ?? fail('answer needs -m/--message or --answers-file', 2);
   let text: string;
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- --answers-file is explicit operator input; the command contract is to read exactly that file
-    text = readFileSync(file, 'utf8');
+    /* eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit operator input */
+    text = readFileSync(file, 'utf8'); // NOSONAR — --answers-file is explicit operator input; the command contract is to read exactly that file
   } catch (e) {
     fail(`cannot read --answers-file ${file}: ${(e as Error).message}`);
   }
@@ -755,17 +756,14 @@ function formulaFor(
     const d = pipelineDir({ dir });
     if (d !== null) {
       const sidecar = join(d, `${view.runId}.formula.toml`);
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- sidecar is composed inside the repo-scoped pipeline dir from the path-safe journal run id
-      if (existsSync(sidecar)) {
-        candidates.push({ file: sidecar, matchSha: false });
-      }
+      candidates.push({ file: sidecar, matchSha: false });
     }
     if (src.formulaDir !== undefined) {
       const fd = resolve(dir, src.formulaDir);
       let files: string[] = [];
       try {
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- --formula-dir is explicit operator input and only its directory entries are enumerated
-        files = readdirSync(fd)
+        /* eslint-disable-next-line security/detect-non-literal-fs-filename -- explicit operator input */
+        files = readdirSync(fd) // NOSONAR — --formula-dir is explicit operator input and only its directory entries are enumerated
           .filter(f => f.endsWith('.toml'))
           .sort();
       } catch {
@@ -848,28 +846,41 @@ function spawnReentryTarget(formula: PipelineFormula, stage: string, verdict: st
   return STAGE_INTENTS[next.engine] === 'spawn';
 }
 
+/** The runner-minted scoped-fix evidence: a settled verdict the run's
+ *  configured fix set owns, carrying non-empty notes and transitioning
+ *  directly into a spawn-intent stage. */
+const scopedFixMint = (
+  row: JournalRow,
+  formula: PipelineFormula,
+  fixVerdicts: readonly string[]
+): boolean => {
+  if (row.verdict === undefined) {
+    return false;
+  }
+  if (!fixVerdicts.includes(row.verdict)) {
+    return false;
+  }
+  if (payloadNotes(row.payload) === undefined) {
+    return false;
+  }
+  return spawnReentryTarget(formula, row.stage, row.verdict);
+};
+
 /** The durable scoped-fix marker this view carries. A settled
- *  fix/rejected/failed verdict is the mint: its non-empty notes are
- *  the runner's fix scope and its transition names the spawn stage.
- *  Once the runner has re-entered, the pending/alert/settled rows it
- *  writes carry the same `fix_round` + notes forward — those rows are
- *  the marker's continuation, not a fresh grant. Anything else stays
- *  on bro-qjji2.10's queue→run boundary with no admit seam. */
+ *  configured fix verdict is the mint: its non-empty notes are the
+ *  runner's fix scope and its transition names the spawn stage. Once
+ *  the runner has re-entered, the pending/alert/settled rows it writes
+ *  carry the same `fix_round` + notes forward — but those rows are a
+ *  continuation only when an earlier mint exists in the same journal.
+ *  A bare tail-shaped `fix_round` + notes pair is not a grant. Anything
+ *  else stays on bro-qjji2.10's queue→run boundary with no admit seam. */
 function scopedFixReentry(view: PipelineRunView, formula: PipelineFormula): boolean {
   const tail = view.tail;
+  const fixVerdicts = view.fixVerdicts ?? DEFAULT_FIX_VERDICTS;
   if (scopedContinuation(tail.fix_round, tail.notes)) {
-    return true;
+    return view.records.some(row => row.seq < tail.seq && scopedFixMint(row, formula, fixVerdicts));
   }
-  if (tail.verdict === undefined) {
-    return false;
-  }
-  if (!DEFAULT_FIX_VERDICTS.includes(tail.verdict)) {
-    return false;
-  }
-  if (payloadNotes(tail.payload) === undefined) {
-    return false;
-  }
-  return spawnReentryTarget(formula, tail.stage, tail.verdict);
+  return scopedFixMint(tail, formula, fixVerdicts);
 }
 
 /** Admission for a journaled scoped-fix continuation. This never
@@ -941,6 +952,7 @@ async function wakeDeps(dir: string, b: WakeBindings): Promise<WakeDeps> {
           dir,
           formulaSha: hit.loaded.sha,
           ...(scopedFixReentry(view, hit.loaded.formula) ? { admit: scopedFixAdmission } : {}),
+          ...(view.fixVerdicts !== undefined ? { fixVerdicts: view.fixVerdicts } : {}),
           ...(view.maxInFlight !== undefined ? { maxInFlight: view.maxInFlight } : {}),
         },
       };

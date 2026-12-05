@@ -650,12 +650,12 @@ verdicts = ["done"]
 [[stages]]
 name = "verify"
 engine = "e2e"
-verdicts = ["verified", "failed"]
+verdicts = ["verified", "failed", "redo"]
 
 [transitions]
 intake = { accepted = "work" }
 work = { done = "verify" }
-verify = { verified = "end", failed = "work" }
+verify = { verified = "end", failed = "work", redo = "work" }
 `;
   const FIX_NOTES = 'address the failed acceptance criteria — ac-1 evidence exits 1';
   const TS = '2026-01-01T00:00:00.000Z';
@@ -676,9 +676,12 @@ const read = () => existsSync(eventsFile) ? JSON.parse(readFileSync(eventsFile, 
 const record = (entry) => writeFileSync(eventsFile, JSON.stringify([...read(), entry]));
 export const engines = {
   intake: () => ({ verdict: 'accepted' }),
-  fleet: (call) => {
-    record({ runId: call.runId, fixRound: call.fixRound ?? null, notes: call.notes ?? null });
-    return { verdict: 'done' };
+  fleet: {
+    invoke: (call) => {
+      record({ runId: call.runId, fixRound: call.fixRound ?? null, notes: call.notes ?? null });
+      return { verdict: 'done' };
+    },
+    recheck: () => undefined,
   },
   e2e: () => ({ verdict: 'verified' }),
 };
@@ -687,8 +690,7 @@ export const engines = {
     return file;
   };
 
-  const appendRow = (row: {
-    plane: string;
+  interface SeedRow {
     runId: string;
     item: string;
     seq: number;
@@ -696,8 +698,12 @@ export const engines = {
     intent: string;
     verdict?: string;
     payload?: unknown;
-    sha: string;
-  }): void => {
+    fixRound?: number;
+    notes?: string;
+    fixVerdicts?: string[];
+  }
+
+  const appendRow = (row: SeedRow & { plane: string; sha: string }): void => {
     appendJournalRow(join(row.plane, `${row.runId}.journal.jsonl`), {
       run_id: row.runId,
       item: row.item,
@@ -707,48 +713,52 @@ export const engines = {
       attempt: 1,
       ...(row.verdict !== undefined ? { verdict: row.verdict } : {}),
       ...(row.payload !== undefined ? { payload: row.payload } : {}),
+      ...(row.fixRound !== undefined ? { fix_round: row.fixRound } : {}),
+      ...(row.notes !== undefined ? { notes: row.notes } : {}),
+      ...(row.fixVerdicts !== undefined ? { fix_verdicts: row.fixVerdicts } : {}),
       formula_sha: row.sha,
       ts: TS,
     });
   };
 
-  const seedWakePlane = (fx: { main: string }): string => {
+  const BASE_ROWS: SeedRow[] = [
+    {
+      runId: 'run-fix',
+      item: 'fx-fix',
+      seq: 1,
+      stage: 'work',
+      intent: 'spawn',
+      verdict: 'done',
+    },
+    {
+      runId: 'run-fix',
+      item: 'fx-fix',
+      seq: 2,
+      stage: 'verify',
+      intent: 'verify',
+      verdict: 'failed',
+      payload: { notes: FIX_NOTES },
+    },
+    {
+      runId: 'run-fresh',
+      item: 'fx-fresh',
+      seq: 1,
+      stage: 'intake',
+      intent: 'spec',
+      verdict: 'accepted',
+    },
+  ];
+
+  const seedWakePlane = (fx: { main: string }, rows: SeedRow[] = BASE_ROWS): string => {
     const formulaFile = join(fx.main, 'wake-formula.toml');
     writeFileSync(formulaFile, WAKE_FORMULA);
     const sha = loadPipelineFormula(formulaFile).sha;
     const plane = pipelineDir({ dir: fx.main });
     assert.ok(plane !== null);
     mkdirSync(plane, { recursive: true });
-    for (const runId of ['run-fix', 'run-fresh']) {
+    for (const runId of new Set(rows.map(row => row.runId))) {
       writeFileSync(join(plane, `${runId}.formula.toml`), WAKE_FORMULA);
     }
-    const rows = [
-      {
-        runId: 'run-fix',
-        item: 'fx-fix',
-        seq: 1,
-        stage: 'work',
-        intent: 'spawn',
-        verdict: 'done',
-      },
-      {
-        runId: 'run-fix',
-        item: 'fx-fix',
-        seq: 2,
-        stage: 'verify',
-        intent: 'verify',
-        verdict: 'failed',
-        payload: { notes: FIX_NOTES },
-      },
-      {
-        runId: 'run-fresh',
-        item: 'fx-fresh',
-        seq: 1,
-        stage: 'intake',
-        intent: 'spec',
-        verdict: 'accepted',
-      },
-    ];
     for (const row of rows) {
       appendRow({ ...row, plane, sha });
     }
@@ -783,6 +793,126 @@ export const engines = {
         const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
         assert.equal(r.code, -1);
         assertWakeOutcome({ plane, eventsFile });
+      })
+    );
+  });
+
+  test('a continuation needs an earlier mint — a bare fix_round tail stays unadmitted', async () => {
+    const { root, main } = initRepo('bro-pipe-wake-forge-');
+    await insideAsync(main, root, () =>
+      cleanEnv(async () => {
+        const rows: SeedRow[] = [
+          {
+            runId: 'run-continued',
+            item: 'fx-continued',
+            seq: 1,
+            stage: 'work',
+            intent: 'spawn',
+            verdict: 'done',
+          },
+          {
+            runId: 'run-continued',
+            item: 'fx-continued',
+            seq: 2,
+            stage: 'verify',
+            intent: 'verify',
+            verdict: 'failed',
+            payload: { notes: FIX_NOTES },
+          },
+          {
+            runId: 'run-continued',
+            item: 'fx-continued',
+            seq: 3,
+            stage: 'work',
+            intent: 'spawn',
+            fixRound: 1,
+            notes: FIX_NOTES,
+          },
+          {
+            runId: 'run-forged',
+            item: 'fx-forged',
+            seq: 1,
+            stage: 'work',
+            intent: 'spawn',
+            fixRound: 1,
+            notes: FIX_NOTES,
+          },
+        ];
+        const plane = seedWakePlane({ main }, rows);
+        const eventsFile = join(main, 'wake-events.json');
+        const engines = seedEventsModule({ main, eventsFile });
+        const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
+        assert.equal(r.code, -1);
+        const events = JSON.parse(readFileSync(eventsFile, 'utf8')) as WakeEvent[];
+        assert.deepEqual(events, [{ runId: 'run-continued', fixRound: 1, notes: FIX_NOTES }]);
+        const forgedRows = readJournalFile(join(plane, 'run-forged.journal.jsonl'));
+        assert.ok(forgedRows.some(row => row.alert === 'admission-unavailable'));
+        assert.equal(
+          events.some(event => event.runId === 'run-forged'),
+          false
+        );
+      })
+    );
+  });
+
+  test('journaled custom fix verdicts drive re-entry; an excluded default verdict does not', async () => {
+    const { root, main } = initRepo('bro-pipe-wake-custom-fix-');
+    await insideAsync(main, root, () =>
+      cleanEnv(async () => {
+        const custom = ['redo'];
+        const rows: SeedRow[] = [
+          {
+            runId: 'run-custom',
+            item: 'fx-custom',
+            seq: 1,
+            stage: 'work',
+            intent: 'spawn',
+            verdict: 'done',
+            fixVerdicts: custom,
+          },
+          {
+            runId: 'run-custom',
+            item: 'fx-custom',
+            seq: 2,
+            stage: 'verify',
+            intent: 'verify',
+            verdict: 'redo',
+            payload: { notes: FIX_NOTES },
+            fixVerdicts: custom,
+          },
+          {
+            runId: 'run-excluded',
+            item: 'fx-excluded',
+            seq: 1,
+            stage: 'work',
+            intent: 'spawn',
+            verdict: 'done',
+            fixVerdicts: custom,
+          },
+          {
+            runId: 'run-excluded',
+            item: 'fx-excluded',
+            seq: 2,
+            stage: 'verify',
+            intent: 'verify',
+            verdict: 'failed',
+            payload: { notes: FIX_NOTES },
+            fixVerdicts: custom,
+          },
+        ];
+        const plane = seedWakePlane({ main }, rows);
+        const eventsFile = join(main, 'wake-events.json');
+        const engines = seedEventsModule({ main, eventsFile });
+        const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
+        assert.equal(r.code, -1);
+        const events = JSON.parse(readFileSync(eventsFile, 'utf8')) as WakeEvent[];
+        assert.deepEqual(events, [{ runId: 'run-custom', fixRound: 1, notes: FIX_NOTES }]);
+        const excludedRows = readJournalFile(join(plane, 'run-excluded.journal.jsonl'));
+        assert.ok(excludedRows.some(row => row.alert === 'admission-unavailable'));
+        assert.equal(
+          excludedRows.some(row => row.stage === 'work' && row.verdict === 'done' && row.seq > 2),
+          false
+        );
       })
     );
   });

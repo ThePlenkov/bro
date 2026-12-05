@@ -443,6 +443,46 @@ describe('scoped-fix mode — review.fix → work', () => {
     assert.equal(fleet.calls[2].attempt, 2);
   });
 
+  test('journaled custom fixVerdicts restore on resume without re-passing the option', async () => {
+    const formula: PipelineFormula = {
+      kind: 'pipeline',
+      version: 1,
+      limits: { in_flight: 1 },
+      stages: [
+        { name: 'review', engine: 'judge', verdicts: ['redo'] },
+        { name: 'work', engine: 'fleet', verdicts: ['done'] },
+      ],
+      transitions: {
+        review: { redo: 'work' },
+        work: { done: 'end' },
+      },
+    };
+    const j = memoryJournal('custom-fix-run');
+    j.append({
+      run_id: 'custom-fix-run',
+      item: 'fx-custom',
+      seq: 1,
+      stage: 'review',
+      intent: 'judge',
+      attempt: 1,
+      verdict: 'redo',
+      payload: { notes: 'repair the custom verdict path' },
+      fix_verdicts: ['redo'],
+      formula_sha: SHA,
+      ts: new Date().toISOString(),
+    });
+    const fleet = spy([{ verdict: 'done' }]);
+    const res = await resumePipeline(formula, 'fx-custom', j, {
+      engines: { fleet: fleet.fn },
+      formulaSha: SHA,
+      admit: () => true,
+    });
+    assert.equal(res.outcome, 'end');
+    assert.equal(fleet.calls[0].fixRound, 1);
+    assert.equal(fleet.calls[0].notes, 'repair the custom verdict path');
+    assert.ok(records(j).every(r => r.fix_verdicts?.at(0) === 'redo'));
+  });
+
   test('an attempts-exhausted park during scoped fix keeps its scope on wake', async () => {
     const j = memoryJournal('r9');
     const judge = spy([
