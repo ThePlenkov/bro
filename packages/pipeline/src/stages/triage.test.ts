@@ -461,6 +461,30 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.equal(h.tasks.rows.find(x => x.id === 'bro-1')?.status, 'closed');
   });
 
+  test('choosing abandon closes every still-open slice bead — a terminal run leaves no open work', async () => {
+    const h = harness({ ...dupS1(), failCloseOn: 'bro-1' });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'proceed' });
+    const failed = await h.resume(j);
+    assert.equal(failed.outcome, 'park');
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-2')?.status, 'open');
+
+    h.tasks.failure.closeOn = undefined; // the backend is repaired
+    h.answer({ 'triage-settle-write': 'abandon' });
+    const r = await h.resume(j);
+    assert.equal(r.verdict, 'abandon');
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-1')?.status, 'closed');
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-2')?.status, 'closed');
+    const p = payloadOf(r.ctx);
+    assert.deepEqual(
+      p.closed.map(c => c.id).sort(),
+      ['bro-1', 'bro-2'],
+      'the payload reports the closures the abandon effected'
+    );
+    assert.deepEqual(p.slices, []);
+  });
+
   test('a partial duplicate settle resumes from journaled decisions without re-answering', async () => {
     const h = harness({ ...dupS1(), failCloseOn: 'bro-2' });
     const j = memoryJournal(RUN);

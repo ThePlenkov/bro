@@ -20,6 +20,7 @@ import {
   pipelineDir,
   pipelineJournalPath,
   planeIO,
+  provenChildRunId,
   readJournalFile,
   runPrRefs,
   SHIP_ABANDONED_ALERT,
@@ -97,12 +98,12 @@ interface AbandonScope {
   ts: string;
 }
 
-interface Footprint {
-  /** journal files of the run and every child run, in discovery order */
-  journals: string[];
+/** One run in the abandon footprint — its journal (when one exists)
+ *  and the PRs its own rows journaled. */
+interface RunEntry {
+  id: string;
+  file?: string;
   prs: PrRef[];
-  /** the fast-path ship-store record exists */
-  stored: boolean;
 }
 
 /** The run's journal and its rows — a missing file reads as no rows
@@ -119,22 +120,23 @@ function journalOf(
 
 const JOURNAL_SUFFIX = '.journal.jsonl';
 
-/** Fanout child run ids are prefixed by their parent (`run.S1.hash`),
- *  recursively. The pending-fanout window journals no payload naming
- *  them, so the terminal cascade cannot rely on payload discovery alone:
- *  scan the plane's namespace as the authoritative naming-contract
- *  fallback, then let payload discovery cover any future non-prefixed
- *  child scheme. */
-function prefixedChildRuns(scope: AbandonScope): string[] {
+/** Fanout child run ids are derived over the canonical (parent, slice
+ *  key, generation) tuple — `provenChildRunId` re-verifies the hash, so
+ *  an independent run that merely shares the parent's dot-prefix is
+ *  NEVER swept into the footprint. The pending-fanout window journals
+ *  no payload naming the children, so the terminal cascade cannot rely
+ *  on payload discovery alone: scan the plane's namespace as the
+ *  naming-contract fallback, then let payload discovery cover any
+ *  future non-prefixed child scheme. */
+function provenNamespaceChildren(scope: AbandonScope, runId: string): string[] {
   const dir = pipelineDir({ dir: scope.dir });
   if (dir === null) return [];
-  const prefix = `${scope.run}.`;
   try {
     return planeIO(dir)
       .readDir()
-      .filter(name => name.startsWith(prefix) && name.endsWith(JOURNAL_SUFFIX))
+      .filter(name => name.endsWith(JOURNAL_SUFFIX))
       .map(name => name.slice(0, name.length - JOURNAL_SUFFIX.length))
-      .filter(id => SHIP_RUN_ID_RE.test(id))
+      .filter(id => SHIP_RUN_ID_RE.test(id) && provenChildRunId(runId, id))
       .sort();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -143,23 +145,23 @@ function prefixedChildRuns(scope: AbandonScope): string[] {
 }
 
 /** Walk the run and its fanout children breadth-first — every journal
- *  read once (the seen set bounds a cyclic payload). */
-function journalFootprint(scope: AbandonScope): { journals: string[]; prs: PrRef[] } {
-  const seen = new Set<string>();
-  const journals: string[] = [];
-  const prs: PrRef[] = [];
-  const queue = [scope.run, ...prefixedChildRuns(scope)];
+ *  read once per pass (the seen set bounds a cyclic payload). Discovery
+ *  order is parent-first, so the returned entries cascade parent-down. */
+function collectEntries(scope: AbandonScope): RunEntry[] {
+  const entries = new Map<string, RunEntry>();
+  const queue = [scope.run];
   while (queue.length > 0) {
     const id = queue.shift() as string;
-    const found = seen.has(id) ? undefined : journalOf(scope, id);
-    seen.add(id);
-    if (found === undefined) continue;
-    journals.push(found.file);
-    const refs = runPrRefs(found.rows);
-    prs.push(...refs.prs);
+    if (entries.has(id)) continue;
+    const found = journalOf(scope, id);
+    const refs = found === undefined ? { prs: [], children: [] } : runPrRefs(found.rows);
+    const entry: RunEntry = { id, prs: refs.prs };
+    if (found !== undefined) entry.file = found.file;
+    entries.set(id, entry);
     queue.push(...refs.children.filter(c => SHIP_RUN_ID_RE.test(c)));
+    queue.push(...provenNamespaceChildren(scope, id));
   }
-  return { journals, prs };
+  return [...entries.values()];
 }
 
 /** The fast-path store record's PR — an unreadable record fails loud. */
@@ -170,19 +172,18 @@ function storedTarget(scope: AbandonScope): PrRef[] | undefined {
   return [{ repo: read.run.target.repo, pr: read.run.target.pr }];
 }
 
-function footprint(scope: AbandonScope): Footprint {
+/** Existence gate — a run neither journaled nor stored is nobody's
+ *  work, and abandoning it must fail loud rather than report an empty
+ *  success. */
+function checkExists(scope: AbandonScope, entries: RunEntry[]): boolean {
   const own = storedTarget(scope);
-  const fromJournal = journalFootprint(scope);
-  if (own === undefined && fromJournal.journals.length === 0) {
+  const journaled = entries.some(e => e.file !== undefined);
+  if (own === undefined && !journaled) {
     throw new CommandError(
       `ship abandon: no ship run ${scope.run} — nothing journaled, nothing stored`
     );
   }
-  return {
-    journals: fromJournal.journals,
-    prs: [...(own ?? []), ...fromJournal.prs],
-    stored: own !== undefined,
-  };
+  return own !== undefined;
 }
 
 // --- journaling (R10) -------------------------------------------------------------
@@ -232,6 +233,75 @@ function printReport(deps: AbandonCliDeps, report: AbandonReport, args: AbandonA
   for (const line of lines) deps.log(line);
 }
 
+/** Merge one run's abandon report into the accumulator — beads and
+ *  branches dedupe, PR actions concatenate in cascade order. */
+function mergeReport(acc: AbandonReport, next: AbandonReport): AbandonReport {
+  return {
+    run: acc.run,
+    reason: acc.reason,
+    closed: [...new Set([...acc.closed, ...next.closed])],
+    prs: [...acc.prs, ...next.prs],
+    branches: [...new Set([...acc.branches, ...next.branches])],
+    spec: 'draft',
+  };
+}
+
+/** Re-scan passes before the cascade gives up — a concurrent fanout
+ *  that keeps minting children faster than the cascade closes them is
+ *  an operator-visible failure, never a silent partial abandon. */
+const MAX_CASCADE_PASSES = 16;
+
+const emptyReport = (scope: AbandonScope): AbandonReport => ({
+  run: scope.run,
+  reason: scope.reason,
+  closed: [],
+  prs: [],
+  branches: [],
+  spec: 'draft',
+});
+
+/** One footprint entry end-to-end: close its labelled work and PRs,
+ *  then stamp its journal terminal. The parent's fast-path store PR
+ *  rides only the parent's own abandon. */
+async function abandonEntry(
+  scope: AbandonScope,
+  deps: AbandonCliDeps,
+  entry: RunEntry,
+  storedPrs: PrRef[]
+): Promise<AbandonReport> {
+  const prs = entry.id === scope.run ? [...storedPrs, ...entry.prs] : entry.prs;
+  const one = await abandonShipRun({ run: entry.id, reason: scope.reason, prs }, deps);
+  if (entry.file !== undefined) stampJournal(entry.file, scope);
+  return one;
+}
+
+/** Abandon the run and every fanout child, cascading. Each run's own
+ *  `ship:<run>`-labelled beads close with THAT run's id (child-labelled
+ *  work is never left open), and each journal is stamped terminal. The
+ *  namespace is re-scanned after every pass: a child the fanout
+ *  journals mid-abandon is swept by a later pass, and the wake pass
+ *  independently refuses children of terminal parents — the race
+ *  closes from both sides. */
+async function cascadeAbandon(
+  scope: AbandonScope,
+  deps: AbandonCliDeps,
+  storedPrs: PrRef[]
+): Promise<AbandonReport> {
+  const processed = new Set<string>();
+  let report = emptyReport(scope);
+  for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
+    const fresh = collectEntries(scope).filter(e => !processed.has(e.id));
+    if (fresh.length === 0) return report;
+    for (const entry of fresh) {
+      report = mergeReport(report, await abandonEntry(scope, deps, entry, storedPrs));
+      processed.add(entry.id);
+    }
+  }
+  throw new CommandError(
+    `ship abandon: children keep appearing after ${MAX_CASCADE_PASSES} passes — a live fanout is racing the abandon`
+  );
+}
+
 /** `bro ship abandon` — returns the report; the caller exits 1. */
 export async function runShipAbandon(
   argv: readonly string[],
@@ -242,10 +312,10 @@ export async function runShipAbandon(
   if (root === null) throw new CommandError('ship abandon: not inside a git repository');
   const ts = new Date(deps.now()).toISOString();
   const scope: AbandonScope = { dir: deps.dir, root, run: args.run, reason: args.reason, ts };
-  const fp = footprint(scope);
-  const report = await abandonShipRun({ run: args.run, reason: args.reason, prs: fp.prs }, deps);
-  for (const file of fp.journals) stampJournal(file, scope);
-  recordShipAbandon({ root, run: report.run }, { ...report, at: ts }, fp.stored);
+  const stored = checkExists(scope, collectEntries(scope));
+  const storedPrs = storedTarget(scope) ?? [];
+  const report = await cascadeAbandon(scope, deps, storedPrs);
+  recordShipAbandon({ root, run: report.run }, { ...report, at: ts }, stored);
   printReport(deps, report, args);
   return report;
 }

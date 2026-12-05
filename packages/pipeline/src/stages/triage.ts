@@ -720,6 +720,11 @@ function parked(round: ParkedRound): EngineOutcome {
   return { verdict, payload };
 }
 
+/** Terminal abandon after a settle-write failure: a terminal outcome
+ *  must not leave slice beads open — unfinished work would survive the
+ *  run it belongs to. Every still-open slice closes (blockers first,
+ *  the cancelled-work close), and the payload reports the closures it
+ *  effected, not just the ones already closed. */
 function settleAbandoned(
   cx: Cx,
   round: Round,
@@ -727,6 +732,14 @@ function settleAbandoned(
   answer: AskedAnswer
 ): EngineOutcome {
   const detail = round.settleFailure ?? 'settled write failed';
+  const reason = `run abandoned after a triage settle write failure — ship triage (${cx.call.runId})`;
+  const open = cx.slices.filter(s => !isClosed(rowOf(cx, s.id)));
+  const byId = new Map(open.map(s => [s.id, s]));
+  for (const id of blockedCloseOrder(cx.store, [...byId.keys()])) {
+    const s = byId.get(id);
+    if (s === undefined) throw new TriageError(`close order named non-slice ${id}`);
+    closeCancelling(cx, s.id, reason);
+  }
   const payload: TriagePayload = {
     verdict: 'abandon',
     slices: [],
@@ -806,21 +819,25 @@ function openCloseBlockers(cx: Cx, id: string): string[] {
     });
 }
 
+/** Close a bead whose work is cancelled. BRO-21 structural choice:
+ *  this close cancels work; it is not an attestation that the bead's
+ *  own dependency chain completed. Beads documents --force for exactly
+ *  that gate bypass, while graph surgery would rewrite planning
+ *  evidence the run does not own. Use the backend's explicit force
+ *  capability only when a surviving blocker gates the close; an
+ *  ungated close stays ordinary. */
+function closeCancelling(cx: Cx, id: string, reason: string): void {
+  if (openCloseBlockers(cx, id).length > 0 && cx.store.forceClose !== undefined) {
+    cx.store.forceClose(id, reason);
+  } else {
+    cx.store.close(id, reason);
+  }
+}
+
 function closeDuplicate(cx: Cx, d: TriageDuplicate): void {
   linkOnce(cx.store, d.id, d.dupOf, DUPLICATES_REL);
   if (!isClosed(rowOf(cx, d.id))) {
-    const reason = `duplicate of ${d.dupOf} — ship triage (${cx.call.runId})`;
-    // BRO-21 structural choice: this close cancels redundant work; it is
-    // not an attestation that the bead's own dependency chain completed.
-    // Beads documents --force for exactly that gate bypass, while graph
-    // surgery would rewrite planning evidence the run does not own. Use
-    // the backend's explicit force capability only when a surviving
-    // blocker gates the close; an ungated close stays ordinary.
-    if (openCloseBlockers(cx, d.id).length > 0 && cx.store.forceClose !== undefined) {
-      cx.store.forceClose(d.id, reason);
-    } else {
-      cx.store.close(d.id, reason);
-    }
+    closeCancelling(cx, d.id, `duplicate of ${d.dupOf} — ship triage (${cx.call.runId})`);
   }
 }
 

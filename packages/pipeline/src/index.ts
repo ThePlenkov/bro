@@ -240,11 +240,13 @@ export type {
 } from './stages/fanout.ts';
 export {
   ABANDON_SLICE,
+  CHILD_PROOF_GENERATIONS,
   childRunId,
   depOrder,
   FANOUT_VERDICTS,
   FanoutError,
   fanoutStage,
+  provenChildRunId,
   RESCOPE,
   sliceQuestionId,
   WAIT,
