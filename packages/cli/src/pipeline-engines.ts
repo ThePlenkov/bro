@@ -22,8 +22,8 @@
  * this map only serves FRESH `runPipeline` invocations.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
   type ExitGate,
   evaluateExitGate,
@@ -88,7 +88,14 @@ import {
   taskBacklog,
   workStage,
 } from '@broject/pipeline';
-import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from './agent-connectors.ts';
+import {
+  fleetCapOf,
+  fleetOccupancyFor,
+  infoCause,
+  infoLearn,
+  infoProvenance,
+  loadAgentEnv,
+} from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
 import { delegate } from './commands/delegate.ts';
 import { developWorkspace, shipConfigOf } from './develop-workspace.ts';
@@ -326,13 +333,69 @@ function gitCommonFor(dir: string): string | null {
   }
 }
 
+/** A connector-private string field riding the registry row untyped
+ *  (spec bro-l8c4f — `worktree`/`log`/`stderrLog` are connector
+ *  bookkeeping) — propagate it when it is a string, drop it honestly
+ *  otherwise. The read goes through getOwnPropertyDescriptor: the
+ *  registry is outside data, and computed-key access on it must not
+ *  index the row directly (the computed-key boundary, CONTRIBUTING). */
+const stringField = (raw: Record<string, unknown>, key: string): Record<string, string> => {
+  const value = Object.getOwnPropertyDescriptor(raw, key)?.value;
+  return typeof value === 'string' ? { [key]: value } : {};
+};
+
+/** The canonical absolute git common dir of `dir` — null outside a
+ *  repository. `--git-common-dir` prints relative to the git process's
+ *  cwd (the `-C` dir) for a plain checkout, absolute for a linked
+ *  worktree, so resolve against the dir before the realpath. */
+function commonDirOf(dir: string): string | null {
+  try {
+    const out = execFileSync(
+      'git', // NOSONAR — PATH lookup is the contract
+      ['-C', dir, 'rev-parse', '--git-common-dir'],
+      { encoding: 'utf8' }
+    ).trim();
+    return realpathSync(resolve(dir, out));
+  } catch {
+    return null;
+  }
+}
+
+/** The registry is worker-writable — a compromised or malicious worker
+ *  naming a foreign checkout as its `worktree` would redirect verify's
+ *  guard/test commands and the push seam into that directory. The
+ *  recorded path is trusted only when it belongs to THIS repository:
+ *  the same git common dir as the run dir (linked worktrees share it).
+ *  A foreign or unverifiable path is dropped, never forwarded — verify
+ *  then fails loud on the missing worktree with the push withheld,
+ *  never running commands in an attacker-chosen directory (fail
+ *  closed). */
+function trustedWorktree(dir: string, wt: string | undefined): string | undefined {
+  if (wt === undefined || !existsSync(wt)) {
+    return undefined;
+  }
+  const mine = commonDirOf(dir);
+  if (mine === null) {
+    return undefined;
+  }
+  return commonDirOf(wt) === mine ? wt : undefined;
+}
+
 /** Synthesize the AgentInfo `observe` reports from the agent registry —
  *  the registry is keyed by molStep (= the pipeline item). State is
- *  derived conservatively: a recorded exit → 'exited' (cause from the
- *  exit code), a live pid → 'running', a fresh spawn-handoff → 'spawned',
- *  a dead pid with no exit record → 'lost'. No entry → undefined (the
- *  spawn never landed → the runner's bounded re-fire). */
-function observeAgent(dir: string) {
+ *  derived conservatively: a recorded exit → 'exited', a live pid →
+ *  'running', a fresh spawn-handoff → 'spawned', a dead pid with no
+ *  exit record → 'lost'. The cause prefers the registry's harvested
+ *  classification (rate_limited/quota/auth — the exit harvest's
+ *  recorded truth) over the exit-code fallback (0 → 'ok', else
+ *  'crash'). No entry → undefined (the
+ *  spawn never landed → the runner's bounded re-fire). The mapping is
+ *  FAITHFUL — every provenance/artifact field the registry carries
+ *  reaches the journaled payload: the work stage's payloadFor journals
+ *  `obs.worktree` for bound-e2e's guards, so dropping the registry's
+ *  worktree here blocks every ship child at verify (bro-l42lx.15).
+ *  Exported for the regression test. */
+export function observeAgent(dir: string) {
   return (call: StageCall): AgentInfo | undefined => {
     const registry = readAgentRegistry(dir);
     const entry = registry[call.item] ?? Object.values(registry).find(e => e.agentId === call.item);
@@ -361,6 +424,13 @@ function observeAgent(dir: string) {
       state = 'lost';
       cause = 'crash';
     }
+    // the exit-harvest's classified cause (rate_limited/quota/auth —
+    // spec bro-9eeld) outranks the exit-code fallback: it is the
+    // entry's recorded truth, and a lost/unharvested death keeps the
+    // conservative crash classification either way
+    const harvested = infoCause(entry);
+    const effectiveCause = harvested.cause ?? cause;
+    const worktree = trustedWorktree(dir, stringField(raw, 'worktree').worktree);
     return {
       id: entry.agentId,
       molStep: call.item,
@@ -369,10 +439,13 @@ function observeAgent(dir: string) {
       ...(entry.spawnedAt !== undefined ? { spawnedAt: entry.spawnedAt } : {}),
       ...(entry.runId !== undefined ? { runId: entry.runId } : {}),
       ...(pid !== undefined ? { pid } : {}),
-      ...(entry.provider !== undefined ? { provider: entry.provider } : {}),
-      ...(entry.model !== undefined ? { model: entry.model } : {}),
-      ...(entry.class !== undefined ? { class: entry.class } : {}),
-      ...(cause !== undefined ? { cause } : {}),
+      ...infoProvenance(entry),
+      ...infoLearn(entry),
+      ...(worktree !== undefined ? { worktree } : {}),
+      ...stringField(raw, 'log'),
+      ...stringField(raw, 'stderrLog'),
+      ...(harvested.resetAt !== undefined ? { resetAt: harvested.resetAt } : {}),
+      ...(effectiveCause !== undefined ? { cause: effectiveCause } : {}),
     };
   };
 }

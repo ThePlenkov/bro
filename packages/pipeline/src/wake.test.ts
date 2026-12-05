@@ -457,8 +457,10 @@ describe('wakePipeline — customer channel', () => {
     assert.equal(r2.runs[0].action, 'waiting');
   });
 
-  test('intake questions park waits on pending answers, wakes on one', async () => {
-    const { dir, d } = repo();
+  /** A questions-parked intake run with scripted post-anchor engines —
+   *  the fixture both customer-input wake tests (answer, delegation)
+   *  share: intake re-enters as 'accepted', the tail carries to end. */
+  const intakeParkFixture = (dir: string, d: string): { deps: WakeDeps; intakeCalls: string[] } => {
     writeRun(d, 'R1', ITEM, [
       { stage: 'classify', intent: 'judge', verdict: 'solo' },
       { stage: 'route', intent: 'judge', verdict: 'spawn' },
@@ -478,11 +480,21 @@ describe('wakePipeline — customer channel', () => {
       verdictStore: fileVerdictStore(dir),
       keyFor: noKey,
     });
-    const deps: WakeDeps = { dir, resolve: resolver(dir, engines) };
-    const r1 = await wakePipeline(deps);
-    assert.equal(r1.runs[0].action, 'waiting');
-    assert.match(r1.runs[0].detail ?? '', /answers/);
+    return { deps: { dir, resolve: resolver(dir, engines) }, intakeCalls };
+  };
+
+  /** The parked round waits before any customer input lands. */
+  const assertParkWaits = async (deps: WakeDeps, intakeCalls: string[]): Promise<void> => {
+    const r = await wakePipeline(deps);
+    assert.equal(r.runs[0].action, 'waiting');
+    assert.match(r.runs[0].detail ?? '', /answers/);
     assert.equal(intakeCalls.length, 0);
+  };
+
+  test('intake questions park waits on pending answers, wakes on one', async () => {
+    const { dir, d } = repo();
+    const { deps, intakeCalls } = intakeParkFixture(dir, d);
+    await assertParkWaits(deps, intakeCalls);
     const channel = customerChannelPath({ dir, runId: 'R1' });
     assert.ok(channel !== null);
     appendCustomerRecord(channel, {
@@ -494,6 +506,27 @@ describe('wakePipeline — customer channel', () => {
     const r2 = await wakePipeline(deps);
     assert.equal(r2.runs[0].action, 'woken');
     assert.ok(intakeCalls.length >= 1); // intake re-entered and answered
+  });
+
+  test('a standing delegation wakes a questions park with no answers (bro-l42lx.14)', async () => {
+    const { dir, d } = repo();
+    const { deps, intakeCalls } = intakeParkFixture(dir, d);
+    // no answers, no delegation — the park waits
+    await assertParkWaits(deps, intakeCalls);
+    // a customer-signed standing delegation is customer input: the
+    // parked question round wakes so the stage settles it through the
+    // delegated judge — no kind=answer record is ever written
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, TS);
+    const r2 = await wakePipeline(deps);
+    assert.equal(r2.runs[0].action, 'woken');
+    assert.ok(intakeCalls.length >= 1); // intake re-entered on the delegation
+    // the delegation row is unchanged — a re-park against the same
+    // channel dedupes, never loops the wake. 'waiting' is the dedup
+    // proof: a failed dedup would re-fire the wake ('woken')
+    const r3 = await wakePipeline(deps);
+    assert.equal(r3.runs[0].action, 'waiting');
   });
 });
 

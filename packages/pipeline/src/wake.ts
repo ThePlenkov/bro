@@ -669,9 +669,27 @@ async function decideAlert(
   return skip(`alert "${anchor.alert}" is operator domain`);
 }
 
+/** The question-park decision — pending answers OR a standing
+ *  delegation (specs/BRO-21-ship.spec.md §standing delegation,
+ *  bro-l42lx.14): a delegation row is customer input the stage's
+ *  settle honors on resume — the judge answers with the delegation
+ *  record as authority. The wake is a hint, not trust validation: the
+ *  stage re-validates the row on resume (an invalid row wakes into
+ *  the loud `delegation-invalid` alert rather than stalling the park
+ *  silently), and the sig gate dedupes a re-park against an unchanged
+ *  channel, so a revocation or a delegation scoping another stage
+ *  costs one redundant wake at most. */
+const answerParkDecision = (tag: string, rows: unknown[]): Decision => {
+  const inputs = { a: tag, ch: rowsHash(rows) };
+  return hasPendingAnswers(rows) || hasDelegation(rows)
+    ? fire(inputs)
+    : wait('no pending answers', inputs);
+};
+
 /** The parked (settled→`park`) decision — intake waits on pending
- *  answers; route's queue waits on its reason's signal (walls,
- *  fleet load); every other park verdict is an operator decision. */
+ *  answers or a standing delegation; route's queue waits on its
+ *  reason's signal (walls, fleet load); every other park verdict is
+ *  an operator decision. */
 async function decideParked(
   deps: WakeDeps,
   view: PipelineRunView,
@@ -683,8 +701,7 @@ async function decideParked(
   const stage = stageOf(resolved.formula, anchor.stage);
   const tag = `parked:${anchor.verdict}@${anchor.stage}`;
   if (engineIn(ANSWER_PARK_ENGINES, stage?.engine)) {
-    const inputs = { a: tag, ch: rowsHash(rows) };
-    return hasPendingAnswers(rows) ? fire(inputs) : wait('no pending answers', inputs);
+    return answerParkDecision(tag, rows);
   }
   const payload = isRecord(view.tail.payload) ? view.tail.payload : undefined;
   const reason = typeof payload?.reason === 'string' ? payload.reason : undefined;
