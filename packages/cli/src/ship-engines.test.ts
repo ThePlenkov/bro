@@ -20,6 +20,7 @@ import {
   parsePipelineFormula,
   resumePipeline,
   runPipeline,
+  SHIP_LINEAGE_CTX,
 } from '@broject/pipeline';
 import { initRepo, inside } from './commands/testrepo.ts';
 import { engines } from './pipeline-engines.ts';
@@ -671,6 +672,7 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
     const out = await drive(parent, { slice, run: 'ship1.s1.0', workOrder: 'WO' });
     assert.deepEqual([out.runId, out.outcome, out.stage], ['ship1.s1.0', 'end', 'capture']);
     assert.equal(seen[0]?.ctx.work_order, 'WO');
+    assert.deepEqual(seen[0]?.ctx[SHIP_LINEAGE_CTX], { run: 'ship1', item: 'bro-epic' });
     assert.equal(seen[0]?.customer, 'alice');
     assert.equal(seen[0]?.item, 'bro-s1');
     const n = seen.length;

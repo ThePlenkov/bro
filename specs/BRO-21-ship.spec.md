@@ -127,7 +127,7 @@ existing primitives.
 | 1 | `interview` | `interview` | `ready`→spec · `questions`→park · `declined`→close | customer channel, `bro pipeline answer`, intake park/wake | intent DoR check; question shape with a mandatory judge option (§Interview) |
 | 2 | `spec` | `spec-author` | `drafted`→incept · `questions`→park · `failed`→retry | brotocol/spec@2, `bro spec lint`, `allocateKey` (lib only) | KEY-N allocation reachable from the CLI; drafting a spec from interview answers; the spec PR is slice 0 |
 | 3 | `incept` | `incept` | `planned`→triage · `questions`→park | `TaskStore` create/dep, `spec:` links | slices the spec into beads carrying `spec: KEY-N#Rn`, the TaskSpec `Acceptance`/`DoR`/`DoD`/`Scenarios` sections intake and verify read, `blocks` edges and the `ship:<run>` label; idempotent on `(spec sha, slice key)` |
-| 4 | `triage` | `triage` | `clear`→develop · `duplicate`/`conflict`→park(ask) | classify engine (judge `choice` over peers), `bd find-duplicates`, claim conflicts (runtime) | duplicates against the *open backlog*; a static conflict probe (slice `owns`/paths ∩ open PRs' files ∩ live claims) |
+| 4 | `triage` | `triage` | `clear`→develop · `duplicate`/`conflict`→park(ask) · `superseded`→close · `abandon`→abandon | classify engine (judge `choice` over peers), `bd find-duplicates`, claim conflicts (runtime) | duplicates against the *open backlog*; a static conflict probe (slice `owns`/paths ∩ open PRs' files ∩ live claims); when the settled duplicate answers close every slice, the terminal verdict is `superseded`, never `clear` with zero slices; closures no duplicate-link settle accounts for are terminal `abandon`, never false `superseded` |
 | 5 | `develop` | `fanout` | `landed`→evidence · `partial`→park(ask) · `abandon`→abandon | canonical formula and its engines; act gate; drive; `bro merge` pinned-merge semantics | fanout engine (children in dep order, under `limits.in_flight`); review-ahead work orders; push guards; a minimal bound `e2e` engine |
 | 6 | `evidence` | `evidence` | `proven`→capture · `red`→park(ask) · `unverifiable`→park(ask) | act settle state, check history, `bro self dogfood` | post-merge default-branch checks; probe runner; proof bundle (§Evidence) |
 | 7 | `capture` | `learn` | `captured`→end | `self learn capture`, merge-cycle retro | ship-level retro (rounds and questions per phase) |
@@ -218,7 +218,7 @@ channel):
 | spec | lint red | retry with findings up to `maxAttempts`, then park and ask |
 | spec | customer rejects | re-enter `spec` scoped by the notes |
 | incept | partial create | re-run is idempotent on the content key; every created bead carries `ship:<run>` |
-| triage | duplicate | ask: link and close the new bead · proceed · judge |
+| triage | duplicate | ask: link and close the new bead · proceed · judge; if those answers close every slice, settle `superseded` → close; if every slice is closed without those duplicate-link settles accounting for the closures, settle `abandon` |
 | triage | conflict | propose a `blocks` edge (serialize) or ask |
 | develop | slice parks | only its dependents block, independent slices continue, and the run verdict becomes `partial`, which triggers an ask (wait · rescope · abandon slice · judge) |
 | develop | slice abandoned | close its bead with the reason, and amend the spec to drop the requirement or keep a deferred bead (spec-ahead needs an open bead) |
@@ -319,10 +319,18 @@ bro ship abandon <run> --reason <text>
   the TaskSpec write path without rewriting existing prose.
 - **R6** — Triage checks for duplicates against the open backlog and
   for conflicts against open PRs and live claims before develop
-  starts.
+  starts. `clear` always carries at least one live slice; when the
+  settled duplicate-link writes account for every closure, triage
+  settles terminal `superseded` instead. Closures those writes do not
+  account for are not foreign-work evidence: if they leave no live
+  slice, triage settles terminal `abandon`. An empty incept slice list
+  is malformed input and fails loud.
 - **R7** — Each slice work order includes the spec requirements and
-  the review policy. `ship.prePush` runs before every push, and a red
-  guard opens a fix round. Guard bypass is never permitted.
+  the review policy. The child run is seeded with its ship lineage
+  (parent run and intent epic); classify excludes that lineage — the
+  parent epic and the run's `ship:<run>` beads — from duplicate peers.
+  `ship.prePush` runs before every push, and a red guard opens a fix
+  round. Guard bypass is never permitted.
 - **R8** — Merges land only through the act gate on the evaluated head
   sha. No ship path bypasses or arms a blind merge.
 - **R9** — `end` requires `evidence: proven`. Unknown evidence is
@@ -396,3 +404,5 @@ bro ship abandon <run> --reason <text>
 - 2026-12-03 — S8 landed: the thin `ship` skill (`skills/ship/`, policy only — only exit 0 is shipped, claims quote the proof bundle, the act gate is never bypassed, questions and delegation stay the customer's), the plugin command `/bro:ship` that `scripts/gen-plugins.ts` derives from the skill body into `commands/ship.md` (namespaced: Claude Code owns the bare `/ship`; drift fails `check:plugins`), the `ship` registry entry's skill link, and the site docs (`commands/ship` guide, the skills table, the `/bro` dispatch row).
 - 2026-12-04 — Production wiring (bro-l42lx.2, bro-vzatz): the dogfood found S1–S8 unreachable from the CLI. `formulas/ship.pipeline.toml` is the ship molecule (R1; evidence's `fix-forward`/`revert` answers close the run) and `formulas/contract.pipeline.toml` the canonical bro-7d5nb child formula. `bro ship <target>` accepts the full §CLI surface (`--from`, `--delegate`, `--customer`, `--interactive|--orchestrated`, `--max-slices`, `--dry-run`, `--json`); free text and a known bead mint a run at interview, `KEY-N` at incept, a PR keeps the fast path, and `--delegate` records the customer's standing delegation on the run channel before the first stage. The production `EngineMap` binds interview (the judge reads each DoR element), spec-author (one pooled `delegate --wait` turn drafts; publish refuses loudly — no review host exposes PR create yet), incept, triage (open PRs + files from the host, live claims from the ledger, paths from the spec's `owns`) and fanout (`drive` starts or resumes the slice's child contract run), and bound-e2e's `push` seam pushes the verified worktree through its hooks.
 - 2026-12-04 — Production blockers fixed (bro-hzrc3, bro-lvyta, bro-l42lx.3): the run's creation ctx is journaled as a seed envelope on its first row and replayed before settled payloads, so a wake carries ship's intent/mode with no resolver ctx; `delegate --wait` serves an `api` provider through its declared chat surface while keeping ACP pooled turns, and `ship.delegate.{provider,model}` pins spec-author's draft turn; the review facade gained idempotent-by-head PR creation, GitHub implements it through `gh pr create`, and spec-author publish pushes the exact linted spec file from a private worktree before creating or finding the `ship/<key>-spec` PR.
+- 2026-12-05 — Round-10 blockers fixed (bro-l42lx.13/.10): fanout seeds each child with its ship lineage (parent run + intent epic), classify excludes that lineage and same-run `ship:<run>` beads from duplicate peers, triage settles terminal `superseded` when link-and-close answers close every slice, and fanout journals a terminal abandon rather than throwing if malformed input still hands it zero slices.
+- 2026-12-05 — Round-11 review repaired: `superseded` requires duplicate-link settles to account for every closure; unaccounted closure leaving no live slices is terminal `abandon`, an empty incept slice list is rejected, and lineage/label exclusions refill bounded peer scans instead of letting same-run rows consume the candidate pages.

@@ -21,6 +21,7 @@ import {
   readJournalFile,
   resumePipeline,
   runPipeline,
+  SHIP_LINEAGE_CTX,
   type StageCall,
   writeFormulaSidecar,
 } from '@broject/pipeline';
@@ -76,7 +77,11 @@ export function childDriver(
       engines: engines(f),
       formulaSha: f.sha,
       admit: () => true,
-      ctx: { work_order: child.workOrder, slice: child.slice.key },
+      ctx: {
+        work_order: child.workOrder,
+        slice: child.slice.key,
+        [SHIP_LINEAGE_CTX]: { run: call.runId, item: call.item },
+      },
       ...(call.customer !== undefined ? { customer: call.customer } : {}),
     };
     const r = hasJournal(file)

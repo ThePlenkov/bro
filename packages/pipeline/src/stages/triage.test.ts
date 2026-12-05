@@ -37,9 +37,9 @@ version = 1
 [[stages]]
 name = "triage"
 engine = "triage"
-verdicts = ["clear", "duplicate", "conflict"]
+verdicts = ["clear", "duplicate", "conflict", "superseded", "abandon"]
 [transitions]
-triage = { clear = "end", duplicate = "park", conflict = "park" }
+triage = { clear = "end", duplicate = "park", conflict = "park", superseded = "close", abandon = "abandon" }
 `)
 );
 
@@ -308,6 +308,41 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.equal(payloadOf(r.ctx).slices.length, 2);
   });
 
+  test('linking every slice settles terminal superseded — never clear with zero slices', async () => {
+    const h = harness(dupS1());
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
+    const r = await h.resume(j);
+    assert.equal(r.outcome, 'close');
+    assert.equal(r.verdict, 'superseded');
+    const p = payloadOf(r.ctx);
+    assert.equal(p.verdict, 'superseded');
+    assert.deepEqual(p.slices, []);
+    assert.deepEqual(
+      p.closed.map(c => c.key),
+      ['S1', 'S2']
+    );
+    assert.ok(p.closed.every(c => c.dupOf === 'bro-7'));
+  });
+
+  test('a closure triage did not duplicate-link never settles superseded', async () => {
+    const rows = seedRows().map(r => (r.id === 'bro-1' ? { ...r, status: 'closed' } : r));
+    const h = harness({ ...dupS1(), rows });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S2')]: 'link' });
+    const r = await h.resume(j);
+    assert.equal(r.outcome, 'abandon');
+    assert.equal(r.verdict, 'abandon');
+    const p = payloadOf(r.ctx);
+    assert.equal(p.verdict, 'abandon');
+    assert.match(p.reason ?? '', /without a triage duplicate settle/);
+    assert.deepEqual(p.slices, []);
+    assert.deepEqual(p.closed.find(c => c.key === 'S1')?.dupOf, undefined);
+    assert.equal(p.closed.find(c => c.key === 'S2')?.dupOf, 'bro-7');
+  });
+
   test('a partial answer stays parked on the unanswered question', async () => {
     const h = harness(dupS1());
     const j = memoryJournal(RUN);
@@ -347,7 +382,7 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     await h.run(j);
     h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
     const r = await h.resume(j);
-    assert.equal(r.verdict, 'clear');
+    assert.equal(r.verdict, 'superseded');
     assert.deepEqual(h.tasks.writes, [
       'link bro-2 duplicates bro-7',
       'close bro-2',
@@ -386,7 +421,7 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
 
     h.tasks.failure.closeOn = undefined;
     const r = await h.resume(j);
-    assert.equal(r.verdict, 'clear');
+    assert.equal(r.verdict, 'superseded');
     assert.deepEqual(h.tasks.writes.slice(3), ['close bro-2']);
     assert.equal(payloadOf(r.ctx).decisions.length, 2);
   });
@@ -587,6 +622,7 @@ describe('triage — invalid input fails loud', () => {
       ['no incept payload', {}],
       ['slices not an array', { incept: { slices: 'S1' } }],
       ['slice without id', { incept: { slices: [{ key: 'S1', title: 't' }] } }],
+      ['empty slice list', { incept: { slices: [] } }],
       ['slice bead missing', { incept: { slices: [slice('S1', 'bro-404')] } }],
       ['unsafe run id', { incept: { slices: SLICES } }, 'a,b'],
     ];

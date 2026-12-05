@@ -39,6 +39,7 @@ import type {
   TaskRow,
   TaskStore,
 } from '@broject/core';
+import { RUN_ID_RE } from '../journal.ts';
 import {
   STAGE_INTENTS,
   type EngineFn,
@@ -47,6 +48,7 @@ import {
   type StageCall,
 } from '../runner.ts';
 import { affirmed, choiceOf, confident, scoreOf } from './answers.ts';
+import { shipRunLabel } from './incept.ts';
 
 /** Label a duplicate carries — `dup:<id>` names the peer it duplicates. */
 export const DUP_LABEL_PREFIX = 'dup:';
@@ -96,6 +98,52 @@ const mateQid = (peerId: string): string => `mate_${peerId}`;
 export type ClassifyGroup = 'solo' | 'clump' | 'duplicate' | 'defer';
 export type ClassifyComplexity = 'cheap' | 'complex';
 
+/** Context key a ship fanout child carries — the parent run and the
+ *  intent epic the child slice implements. The runner JSON-seeds it, so
+ *  the relation is canonical run lineage rather than title similarity. */
+export const SHIP_LINEAGE_CTX = 'ship_lineage';
+export interface ShipRunLineage {
+  run: string;
+  item: string;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const own = (o: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(o, key)?.value;
+
+const LINEAGE_INPUT_ERROR = `classify: ${SHIP_LINEAGE_CTX} needs label-safe run and non-empty item`;
+
+function assertLineagePart(v: unknown): asserts v is string {
+  if (typeof v !== 'string') throw new Error(LINEAGE_INPUT_ERROR);
+  if (v.trim() === '') throw new Error(LINEAGE_INPUT_ERROR);
+}
+
+/** The seeded ship lineage, or undefined outside a ship child. A present
+ *  but malformed lineage is invalid input — never silently ignored,
+ *  because ignoring it can close the slice as a duplicate of its parent. */
+function shipLineageOf(ctx: Record<string, unknown>): ShipRunLineage | undefined {
+  const raw = own(ctx, SHIP_LINEAGE_CTX);
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new Error(`classify: ${SHIP_LINEAGE_CTX} must be an object`);
+  }
+  const run = own(raw, 'run');
+  const item = own(raw, 'item');
+  assertLineagePart(run);
+  if (!RUN_ID_RE.test(run)) throw new Error(LINEAGE_INPUT_ERROR);
+  assertLineagePart(item);
+  return { run, item };
+}
+
+/** Own-lineage peers are implementation coordinates, not duplicate
+ *  backlog: the parent intent epic itself, plus every bead already
+ *  carrying this ship run's label (the sibling slices). */
+const lineagePeer = (p: TaskRow, lineage: ShipRunLineage | undefined): boolean =>
+  lineage !== undefined &&
+  (p.id === lineage.item || (p.labels ?? []).includes(shipRunLabel(lineage.run)));
+
 /** The stage's typed payload — merged into the pipeline context flat
  *  AND under `classify`, so `complexity` resolves for review's
  *  `gate_on`. */
@@ -111,6 +159,17 @@ export interface ClassifyPayload {
   lowConfidence?: string[];
 }
 
+/** Peer-read exclusions — backend-aware seams push labels into their
+ *  store filter and over-read ids so excluded lineage cannot consume the
+ *  candidate cap before the stage's own defensive filter. When present
+ *  they are mandatory pre-cap filters, not hints: a seam that caps its
+ *  result must apply them before the cap (or expose enough uncapped rows
+ *  for the stage to do so). */
+export interface ClassifyPeerOptions {
+  excludeLabels?: readonly string[];
+  excludeIds?: readonly string[];
+}
+
 /** The task-store seam — prod binds {@link taskBacklog} over
  *  `TaskStore`, tests fake it. Peers are the candidate set the judge
  *  compares against: ready/open (and claimed) beads minus the item. */
@@ -119,8 +178,10 @@ export interface ClassifyBacklog {
    *  it (a miss is invalid input: the engine throws, never classifies
    *  a phantom) */
   item(id: string): TaskRow | undefined;
-  /** candidate peers for dedup/grouping — the item itself excluded */
-  peers(item: TaskRow): TaskRow[];
+  /** candidate peers for dedup/grouping — the item itself excluded. A
+   *  capped read applies `opts` before its cap; otherwise excluded lineage
+   *  can crowd every eligible foreign peer out of the page. */
+  peers(item: TaskRow, opts?: ClassifyPeerOptions): TaskRow[];
   addLabel(id: string, label: string): void;
   removeLabel(id: string, label: string): void;
 }
@@ -504,9 +565,9 @@ export function classifyStage(deps: ClassifyDeps): EngineHandler {
       if (!Number.isInteger(maxPeers) || maxPeers < 0) {
         throw new Error(`classify: maxPeers must be a non-negative integer, got ${maxPeers}`);
       }
-      const peers = deps.backlog
-        .peers(item)
-        .filter(p => p.id !== item.id)
+      const lineage = shipLineageOf(call.ctx);
+      const peers = peerPool(deps, item, maxPeers, lineage)
+        .filter(p => p.id !== item.id && !lineagePeer(p, lineage))
         .slice(0, maxPeers);
       const res = await deps.judge.decide(stateFor(item, peers), classifyQuestions(peers));
       const cx: Cx = { deps, itemId: call.item, item, peers, res };
@@ -602,6 +663,102 @@ export interface BacklogPeerOptions {
   /** labels excluded before the cap — pushed into the backend filter AND
    *  enforced locally, so capped rows cannot crowd out eligible peers */
   excludeLabels?: readonly string[];
+  /** ids excluded before the cap — the list reads over-fetch by this
+   *  count so lineage rows cannot consume the candidate cap */
+  excludeIds?: readonly string[];
+}
+
+/** Widest page scan a peer read pays for while refilling around rows a
+ *  backend could only post-filter. Matches the remote connectors' own
+ *  page ceiling; scans stop as soon as enough eligible candidates exist. */
+const PEER_SCAN_CAP = 1000;
+
+interface PeerScan {
+  rows: TaskRow[];
+  /** at least one bounded tier came back full — a larger read may expose
+   *  rows that the post-filtered page hid */
+  saturated: boolean;
+}
+
+interface PeerScanInput {
+  store: Pick<TaskStore, 'ready' | 'list'>;
+  filter: (f: TaskFilter) => TaskFilter;
+  excludedIds: ReadonlySet<string>;
+  eligible: (r: TaskRow) => boolean;
+  scanLimit: number;
+}
+
+/** One scan at `scanLimit`. `ready` stays unbounded (it is already the
+ *  backend's claimable queue); open/in-progress are the bounded pages a
+ *  connector may post-filter, so their fullness drives the refill loop. */
+function scanPeers(input: PeerScanInput): PeerScan {
+  const { store, filter, excludedIds, eligible, scanLimit } = input;
+  const seen = new Set(excludedIds);
+  const rows: TaskRow[] = [];
+  let saturated = false;
+  const push = (tier: TaskRow[], capped: boolean): void => {
+    saturated = saturated || capped;
+    const fresh = [...new Map(tier.filter(eligible).map(r => [r.id, r])).values()].filter(
+      r => !seen.has(r.id)
+    );
+    fresh.forEach(r => {
+      seen.add(r.id);
+      rows.push(r);
+    });
+  };
+  push(store.ready(filter({})), false);
+  const open = store.list(filter({ status: 'open', limit: scanLimit }));
+  push(open, open.length >= scanLimit);
+  const inProgress = store.list(filter({ status: 'in_progress', limit: scanLimit }));
+  push(inProgress, inProgress.length >= scanLimit);
+  return { rows, saturated };
+}
+
+/** An explicitly excluded id in the seam's answer is a broken peer read,
+ *  not a noisy page: once the cap is unknown the stage cannot know which
+ *  foreign duplicates it hid, so classify fails loud instead of degrading
+ *  to a false negative. */
+function assertExclusionsHonored(batch: readonly TaskRow[], excluded: ReadonlySet<string>): void {
+  const ignored = batch.find(p => excluded.has(p.id));
+  if (ignored !== undefined) {
+    throw new Error(`classify: backlog returned excluded peer ${ignored.id}`);
+  }
+}
+
+/** Read lineage exclusions adaptively: a seam that post-filters labels
+ *  but honors ids gets the discovered lineage ids on the next read, so
+ *  the first capped page cannot be the end of the candidate set. The loop
+ *  is bounded by the decide's peer budget plus the initial read. */
+function peerPool(
+  deps: ClassifyDeps,
+  item: TaskRow,
+  maxPeers: number,
+  lineage: ShipRunLineage | undefined
+): TaskRow[] {
+  if (lineage === undefined) return deps.backlog.peers(item);
+  const label = shipRunLabel(lineage.run);
+  const excluded = new Set([lineage.item]);
+  const foreign = new Map<string, TaskRow>();
+  let round = 0;
+  for (;;) {
+    const before = excluded.size;
+    const batch = deps.backlog.peers(item, {
+      excludeLabels: [label],
+      excludeIds: [...excluded],
+    });
+    assertExclusionsHonored(batch, excluded);
+    for (const p of batch) {
+      if (lineagePeer(p, lineage)) {
+        excluded.add(p.id);
+      } else if (p.id !== item.id) {
+        foreign.set(p.id, p);
+      }
+    }
+    round += 1;
+    if (round >= maxPeers + 1) break;
+    if (excluded.size === before) break;
+  }
+  return [...foreign.values()];
 }
 
 /**
@@ -624,21 +781,20 @@ export function backlogPeers(
     [...excluded].every(label => !(r.labels ?? []).includes(label));
   const filter = (f: TaskFilter): TaskFilter =>
     excluded.size === 0 ? f : { ...f, excludeLabels: [...excluded] };
-  const seen = new Set<string>([item.id]);
-  const out: TaskRow[] = [];
-  const push = (rows: TaskRow[]): void => {
-    const fresh = [...new Map(rows.filter(eligible).map(r => [r.id, r])).values()].filter(
-      r => !seen.has(r.id)
-    );
-    fresh.forEach(r => {
-      seen.add(r.id);
-      out.push(r);
-    });
-  };
-  push(store.ready(filter({})));
-  push(store.list(filter({ status: 'open', limit })));
-  push(store.list(filter({ status: 'in_progress', limit })));
-  return out
+  const excludedIds = new Set([item.id, ...(opts.excludeIds ?? [])]);
+  const needed = limit + excludedIds.size;
+  const ceiling = Math.max(PEER_SCAN_CAP, needed);
+  let scanLimit = Math.min(needed, PEER_SCAN_CAP);
+  const input = { store, filter, excludedIds, eligible, scanLimit };
+  let scan = scanPeers(input);
+  for (;;) {
+    if (scan.rows.length >= limit) break;
+    if (!scan.saturated) break;
+    if (scanLimit >= ceiling) break;
+    scanLimit = Math.min(ceiling, scanLimit * 2);
+    scan = scanPeers({ ...input, scanLimit });
+  }
+  return scan.rows
     .map((r, i) => ({ r, i, s: affinity(item, r) }))
     .sort((a, b) => b.s - a.s || a.i - b.i)
     .slice(0, limit)
@@ -663,7 +819,7 @@ export function taskBacklog(store: TaskStore, opts: { limit?: number } = {}): Cl
   }
   return {
     item: id => store.get(id),
-    peers: item => backlogPeers(store, item, limit),
+    peers: (item, peerOpts) => backlogPeers(store, item, limit, peerOpts ?? {}),
     addLabel: (id, label) => store.update(id, { 'add-label': label }),
     removeLabel: (id, label) => store.update(id, { 'remove-label': label }),
   };

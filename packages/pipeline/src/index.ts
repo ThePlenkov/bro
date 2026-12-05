@@ -195,7 +195,9 @@ export type {
   ClassifyDeps,
   ClassifyGroup,
   ClassifyPayload,
+  ClassifyPeerOptions,
   DeferReason,
+  ShipRunLineage,
 } from './stages/classify.ts';
 export {
   backlogPeers,
@@ -206,6 +208,7 @@ export {
   DEFER_REASONS,
   DUP_LABEL_PREFIX,
   judgeDuplicate,
+  SHIP_LINEAGE_CTX,
   stageDispatch,
   taskBacklog,
 } from './stages/classify.ts';
