@@ -1040,6 +1040,85 @@ function fixRoundsUsed(run: Run): number {
   return recordsOf(run).reduce((m, r) => Math.max(m, r.fix_round ?? 0), 0);
 }
 
+interface FixMint {
+  target: string;
+  notes: string;
+}
+
+interface NumberedFixMint extends FixMint {
+  round: number;
+}
+
+/** A settled scoped-fix verdict is the runner's mint: its notes are
+ *  the scope and its transition is the stage the round re-enters.
+ *  Admission-refusal rows are not stage output and never mint. */
+const fixMintFor = (run: Run, row: JournalRow): FixMint | undefined => {
+  if (row.admit === true || row.verdict === undefined) return undefined;
+  if (!run.fixVerdicts.includes(row.verdict)) return undefined;
+  const notes = notesFor(row.payload);
+  if (notes === undefined) return undefined;
+  const target = transitionFor(run.formula, row.stage, row.verdict);
+  if (target === undefined || !isStageName(run, target)) return undefined;
+  return { target, notes };
+};
+
+const positiveFixRound = (round: number | undefined): round is number =>
+  round !== undefined && Number.isInteger(round) && round > 0;
+
+interface ScopedContinuation extends NextStep {
+  fixRound: number;
+  notes: string;
+}
+
+/** The continuation marker must be complete — a positive round and a
+ *  non-empty scope; partial markers fail closed. */
+const scopedContinuation = (to: NextStep): to is ScopedContinuation =>
+  positiveFixRound(to.fixRound) && typeof to.notes === 'string' && to.notes.trim() !== '';
+
+/** Is this spawn-like re-entry the continuation the journal already
+ *  minted? The proof must be ordered BEFORE the pending spawn row:
+ *  the Nth scoped-fix mint authorizes round N only for its own target
+ *  and exact scope. This closes the same-drive ordering gap — a wake
+ *  can settle work, fail verify, and re-enter work in one resume
+ *  without clairvoyantly binding an admit seam before the mint exists. */
+function journaledFixAdmission(
+  run: Run,
+  stage: PipelineStage,
+  to: NextStep,
+  beforeSeq: number
+): boolean {
+  if (!scopedContinuation(to)) return false;
+  const mints: NumberedFixMint[] = [];
+  let roundsUsed = 0;
+  for (const row of recordsOf(run)) {
+    if (row.seq >= beforeSeq) break;
+    const mint = fixMintFor(run, row);
+    if (mint !== undefined) mints.push({ ...mint, round: roundsUsed + 1 });
+    if (positiveFixRound(row.fix_round)) roundsUsed = Math.max(roundsUsed, row.fix_round);
+  }
+  return mints.some(
+    mint => mint.round === to.fixRound && mint.target === stage.name && mint.notes === to.notes
+  );
+}
+
+/** Without an external go-marker seam, a scoped-fix continuation may
+ *  still admit on the journal's own ordered mint; every other
+ *  spawn-like intent fails closed. A bound admit remains authoritative:
+ *  the starter/operator that admitted the run owns its continuations. */
+function admissionRefused(
+  run: Run,
+  stage: PipelineStage,
+  to: NextStep,
+  beforeSeq: number
+): boolean {
+  if (!run.admitIntents.includes(intentFor(stage))) return false;
+  if (run.admit !== undefined) return false;
+  if (to.fixRound !== undefined || to.notes !== undefined) {
+    return !journaledFixAdmission(run, stage, to, beforeSeq);
+  }
+  return true;
+}
+
 /** Transition into another stage — plain re-entry, or the scoped-fix
  *  mode when the verdict binds it: notes REQUIRED non-empty (else park
  *  + alert, never a scopeless re-entry) and rounds bounded (exhaustion
@@ -1185,7 +1264,7 @@ async function invokeStage(run: Run, stage: PipelineStage, to: NextStep): Promis
   }
   const intent = rowFor(run, to, intentFor(stage));
   run.journal.append(intent);
-  if (run.admit === undefined && run.admitIntents.includes(intent.intent)) {
+  if (admissionRefused(run, stage, to, intent.seq)) {
     return alertStep(run, to, {
       alert: PARK_ALERTS.admissionUnavailable,
       detail: `"${intent.intent}" is a spawn-like intent and no admit seam is bound — never spawn without a go-marker`,

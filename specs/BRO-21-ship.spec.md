@@ -152,13 +152,18 @@ queue admission and it is not an admission bypass: the run creation
 stamps its configured fix-verdict set into the journal, the mint is a
 settled verdict in THAT set whose non-empty notes transition toward the
 spawn stage, and a later `fix_round` plus notes row is proof only when
-an earlier mint exists in the same journal. The waker restores the
-journaled verdict set, binds the spawn seam only for that mint or one
-of its continuations, and the bound admission callback re-checks the
-round and notes before the engine fires. A fresh or capacity-queued
-spawn intent — or a bare tail edited into the same `fix_round` shape
-with no mint behind it — has no such proof, binds no seam, and still
-parks `admission-unavailable` fail-closed.
+an earlier mint exists in the same journal. Admission is evaluated
+when the spawn intent fires, not only when a wake pass begins: the
+runner re-reads the ordered journal proof and admits exactly the
+continuation whose round, target, and notes that mint chain proves, so
+a wake that settles work and fails verify in the same drive re-enters
+the fix round without a spurious first `admission-unavailable` park.
+The waker restores the journaled verdict set, binds the spawn seam only
+for that mint or one of its continuations, and the bound admission
+callback re-checks the round and notes before the engine fires. A fresh
+or capacity-queued spawn intent — or a bare tail edited into the same
+`fix_round` shape with no mint behind it — has no such proof, binds no
+seam, and still parks `admission-unavailable` fail-closed.
 
 Watch and merge: the canonical `merge` stage is the act gate. Orphaned
 PRs are adopted by `bro review drive`. A merge lands only as a
@@ -480,3 +485,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-05 — Round-14 frontier repaired (bro-l42lx.23): scoped fix re-entry is specified as continuation of the already-admitted run, never fresh queue admission and never a go-marker bypass; the generic waker binds the spawn seam only on journaled scoped-fix proof and re-checks round plus notes before invoking the engine, while fresh or capacity-queued spawn intents remain fail-closed. Workspace provisioning is explicit: linked worktrees do not inherit ignored dependency directories, ship does not guess a package manager, and the worker or acceptance command must provision declared dependencies while keeping those directories ignored.
 - 2026-12-05 — Round-15 review hardening: scoped-fix verdict sets are durable journal state restored on wake, custom sets no longer fall back to the defaults, and a `fix_round` plus notes tail admits only with an earlier minted fix verdict in the same journal; the trust model states explicitly that this provenance chain is a correctness contract inside the operator trust domain, not a privilege boundary.
 - 2026-12-05 — Round-15 frontier repaired (bro-7ppcu, bro-blzlc): the standing delegation is the customer's authority grant for the WHOLE ship run, so the fanout drive derives a child-scoped delegation record onto each child run's channel before the child starts or resumes — same `delegate`/`stages` verbatim (stage names are the child formula's to interpret), same customer signer, re-signed for the child run id under the channel key; inheritance never overrides a delegation row written directly to the child channel, and an invalid or revoked parent row inherits nothing. PR creation is owned by verify-push, not review or accept: review is complexity-gated (a cheap slice skips it yet still needs its PR) and accept emits the PR as evidence — it cannot create the object it presents. The bound-e2e `publish` seam opens the implementation PR through the review host's idempotent-by-head `createPr` (the spec-author publish seam) in the same invocation as the push, and verify journals its identity as `draft_pr` — review/accept/merge resolve one object, and a host without PR creation fails loud rather than parking the run objectless.
+- 2026-12-05 — Round-20 ordering repair: the scoped-fix admission proof is evaluated at side-effect time against the ordered journal, closing the same-drive race in which a wake settled work, minted `verify.failed`, and then probed admission before any resolver could see the new mint. Continuation admission requires the derived round, spawn target, and exact notes to match the mint chain.

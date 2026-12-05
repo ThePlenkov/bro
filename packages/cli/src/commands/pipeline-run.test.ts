@@ -604,7 +604,15 @@ verify = { verified = "end", failed = "work", redo = "work" }
     notes: string | null;
   }
 
-  const seedEventsModule = (fx: { main: string; eventsFile: string }): string => {
+  interface WakeEngineShape {
+    workLanded: boolean;
+    verifyFailsFirst: boolean;
+  }
+
+  const seedEventsModule = (
+    fx: { main: string; eventsFile: string },
+    shape: WakeEngineShape = { workLanded: false, verifyFailsFirst: false }
+  ): string => {
     const file = join(fx.main, 'wake-engines-fixture.ts');
     writeFileSync(
       file,
@@ -612,6 +620,7 @@ verify = { verified = "end", failed = "work", redo = "work" }
 const eventsFile = ${JSON.stringify(fx.eventsFile)};
 const read = () => existsSync(eventsFile) ? JSON.parse(readFileSync(eventsFile, 'utf8')) : [];
 const record = (entry) => writeFileSync(eventsFile, JSON.stringify([...read(), entry]));
+let e2eCalls = 0;
 export const engines = {
   intake: () => ({ verdict: 'accepted' }),
   fleet: {
@@ -619,9 +628,15 @@ export const engines = {
       record({ runId: call.runId, fixRound: call.fixRound ?? null, notes: call.notes ?? null });
       return { verdict: 'done' };
     },
-    recheck: () => undefined,
+    recheck: () => (${shape.workLanded ? "{ verdict: 'done' }" : 'undefined'}),
   },
-  e2e: () => ({ verdict: 'verified' }),
+  e2e: () => {
+    e2eCalls += 1;
+    if (${shape.verifyFailsFirst} && e2eCalls === 1) {
+      return { verdict: 'failed', payload: { notes: ${JSON.stringify(FIX_NOTES)} } };
+    }
+    return { verdict: 'verified' };
+  },
 };
 `
     );
@@ -764,10 +779,14 @@ export const engines = {
     }),
   ];
 
-  const runWakeRows = async (main: string, rows: SeedRow[]) => {
+  const runWakeRows = async (
+    main: string,
+    rows: SeedRow[],
+    shape?: WakeEngineShape
+  ): Promise<{ plane: string; events: WakeEvent[] }> => {
     const plane = seedWakePlane({ main }, rows);
     const eventsFile = join(main, 'wake-events.json');
-    const engines = seedEventsModule({ main, eventsFile });
+    const engines = seedEventsModule({ main, eventsFile }, shape);
     const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
     assert.equal(r.code, -1);
     return { plane, events: JSON.parse(readFileSync(eventsFile, 'utf8')) as WakeEvent[] };
@@ -783,6 +802,24 @@ export const engines = {
         const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
         assert.equal(r.code, -1);
         assertWakeOutcome({ plane, eventsFile });
+      })
+    );
+  });
+
+  test('round-20 shape: a wake that mints verify.failed re-enters the fix round in the same drive', async () => {
+    const { root, main } = initRepo('bro-pipe-wake-round20-');
+    await insideAsync(main, root, () =>
+      cleanEnv(async () => {
+        const outcome = await runWakeRows(main, [scenarioRow('run-round20', 1, 'work', {})], {
+          workLanded: true,
+          verifyFailsFirst: true,
+        });
+        assert.deepEqual(outcome.events, [{ runId: 'run-round20', fixRound: 1, notes: FIX_NOTES }]);
+        const rows = readJournalFile(join(outcome.plane, 'run-round20.journal.jsonl'));
+        assert.equal(
+          rows.some(row => row.alert === 'admission-unavailable'),
+          false
+        );
       })
     );
   });
