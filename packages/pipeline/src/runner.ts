@@ -19,9 +19,8 @@
  * go-stamp protocol the agents registry uses: an unadmitted survivor
  * can never double a respawn.
  */
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { type MaybePromise, mintRunId } from '@broject/core';
+import { holdFileLock, type MaybePromise, mintRunId } from '@broject/core';
 import {
   entryStage,
   type GateOn,
@@ -32,6 +31,7 @@ import {
   type StageEngine,
   transitionFor,
 } from './formula.ts';
+import { planeIO } from './io.ts';
 import {
   fileJournal,
   type JournalRow,
@@ -40,6 +40,7 @@ import {
   type PipelineJournal,
   pendingRecord,
   pipelineDir,
+  pipelineStarterLockPath,
 } from './journal.ts';
 
 /** The side-effect word a stage's intent carries — derived from its
@@ -53,6 +54,19 @@ export const STAGE_INTENTS: Record<StageEngine, string> = {
   intake: 'spec',
   e2e: 'verify',
   accept: 'emit',
+  // read-only post-merge proof — the same intent word as e2e's DoD rows
+  evidence: 'verify',
+  // the DoR read asks the customer — a question round, like intake
+  interview: 'ask',
+  // writes the spec file and opens the slice-0 PR
+  'spec-author': 'draft',
+  // writes the slice beads and their edges — idempotent on content
+  incept: 'plan',
+  // probes duplicates/conflicts; writes only the answered link/close/edge
+  triage: 'triage',
+  // drives the slice child runs — each child's own stages carry the
+  // spawn intents, so the fanout itself is not spawn-like
+  fanout: 'develop',
 };
 
 /** Intents `opts.admit` is consulted for by default — spawn-like side
@@ -121,6 +135,19 @@ export const PARK_ALERTS = {
    *  cannot settle on a PR that isn't there; the world must repair
    *  (wrong ref, recreated PR) before a wake helps */
   prUnreadable: 'pr-unreadable',
+  /** a delegated question came back — the judge answered below
+   *  `judge.confidence`, flagged low confidence, abstained, or leaned
+   *  to an option it may not sign alone; the customer decides
+   *  (specs/BRO-21-ship.spec.md R3) */
+  judgeAbstained: 'judge-abstained',
+  /** a delegated question came back — no judge is configured or the
+   *  backend is unreachable; never a silent default (R3) */
+  judgeUnavailable: 'judge-unavailable',
+  /** the latest delegation record failed shape, MAC or signer
+   *  validation — keyed, workers cannot write delegation records;
+   *  unkeyed, only the `by` label is checked (same trust rules as
+   *  accept verdicts); the customer decides */
+  delegationInvalid: 'delegation-invalid',
 } as const;
 export type ParkAlert = (typeof PARK_ALERTS)[keyof typeof PARK_ALERTS];
 
@@ -353,8 +380,13 @@ interface Run {
   /** effective pipeline cap — min(formula limits.in_flight, machine
    *  budget); stage caps narrow it further, never widen it */
   inFlight: number;
+  maxInFlight?: number;
   customer?: string;
   ctx: PipelineContext;
+  /** creation-time seed, snapshotted for the first durable row */
+  seedCtx?: Record<string, unknown>;
+  /** true until the first row this run writes carries `seed_ctx` */
+  seedPending: boolean;
   seq: number;
 }
 
@@ -364,7 +396,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const isStageName = (run: Run, name: string): boolean =>
   run.formula.stages.some(s => s.name === name);
 
-const intentFor = (stage: PipelineStage): string => STAGE_INTENTS[stage.engine] ?? stage.engine;
+const intentFor = (stage: PipelineStage): string =>
+  Object.getOwnPropertyDescriptor(STAGE_INTENTS, stage.engine)?.value ?? stage.engine;
 
 /** This run's records only — a shared/injected journal may carry rows
  *  for other run ids AND items; seq order is per-run. */
@@ -459,7 +492,7 @@ function siblingJournalRows(dir: string): JournalRow[] {
   }
   let files: string[];
   try {
-    files = readdirSync(d);
+    files = planeIO(d).readDir();
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -491,14 +524,33 @@ function occupancyRows(run: Run): JournalRow[] {
   return [...run.journal.rows(), ...run.siblingRows];
 }
 
-/** Every other flow's tail, reconstructed from the journal — rows
- *  group per run_id BEFORE seq-collapse (seqs are per-run; collapsing
- *  across runs would merge unrelated intents). This run's own rows are
- *  excluded: its slot is already held, never counted against itself. */
-function flowTails(run: Run): FlowTail[] {
+/** Does a sibling run's tail row belong to THIS run's formula
+ *  semaphore? Only a definitive different-formula stamp excludes:
+ *  `limits.in_flight` is a formula-level contract (spec §Concurrency:
+ *  "parallelism is a formula property"), never a pipeline-dir-wide
+ *  one, so a row stamped by another formula — a ship parent
+ *  mid-develop beside its contract-formula children — cannot spend
+ *  this formula's seats. An UNSTAMPED tail (`formula_sha: ''` — a
+ *  pre-stamping legacy journal) proves nothing either way and counts
+ *  conservatively toward every formula: a semaphore that cannot
+ *  place a live mover must fail closed, never admit past cap on a
+ *  row it cannot see. */
+const sameSemaphore = (tailSha: string, runSha: string): boolean =>
+  tailSha === '' || runSha === '' || tailSha === runSha;
+
+/** The scan's rows grouped per run_id, excluding the candidate's own
+ *  (its slot is already held, never counted against itself). Grouping
+ *  precedes ALL formula filtering: the run's journal collapses to its
+ *  latest row first — seqs are per-run, so collapsing across runs
+ *  would merge unrelated intents — and only the tail decides which
+ *  semaphore the run occupies. Filtering rows up front would
+ *  resurrect an older same-formula row as the apparent tail of a run
+ *  that has since moved under another formula — a parked mover
+ *  keeping its seat forever. */
+const groupByRun = (rows: JournalRow[], selfId: string): Map<string, JournalRow[]> => {
   const byRun = new Map<string, JournalRow[]>();
-  for (const r of occupancyRows(run)) {
-    if (r.run_id === run.runId) {
+  for (const r of rows) {
+    if (r.run_id === selfId) {
       continue;
     }
     const g = byRun.get(r.run_id);
@@ -508,7 +560,28 @@ function flowTails(run: Run): FlowTail[] {
       g.push(r);
     }
   }
-  return [...byRun.values()].map(rows => flowTail(run.formula, journalRecords(rows)));
+  return byRun;
+};
+
+/** One grouped run's occupancy contribution — undefined when its
+ *  latest LIFECYCLE row proves it lives in another formula's semaphore.
+ *  The stamp comes from the same observe-filtered records that decide
+ *  the flow tail: diagnostic rows annotate lifecycle state, they never
+ *  move a run between semaphores. */
+const flowTailFor = (run: Run, rows: JournalRow[]): FlowTail | undefined => {
+  const records = journalRecords(rows);
+  const latest = records.at(-1);
+  if (latest === undefined || !sameSemaphore(latest.formula_sha, run.sha)) {
+    return undefined;
+  }
+  return flowTail(run.formula, records);
+};
+
+/** Every other flow's tail, reconstructed from the journal. */
+function flowTails(run: Run): FlowTail[] {
+  return [...groupByRun(occupancyRows(run), run.runId).values()]
+    .map(rows => flowTailFor(run, rows))
+    .filter((t): t is FlowTail => t !== undefined);
 }
 
 /** Is THIS run still moving — its own tail, same rule as the others. */
@@ -597,12 +670,80 @@ function journalFor(
  *  handler, an object carries invoke + optional recheck. */
 function engineMapFor(engines: EngineMap): Map<string, EngineHandler> {
   const map = new Map<string, EngineHandler>();
-  for (const [name, e] of Object.entries(engines)) {
+  const entries = Object.entries(engines) as Array<[string, EngineMap[keyof EngineMap]]>;
+  for (const [name, e] of entries) {
     if (e !== undefined) {
       map.set(name, typeof e === 'function' ? { invoke: e } : e);
     }
   }
   return map;
+}
+
+function seedTypeName(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (Array.isArray(value)) return 'Array';
+  if (typeof value !== 'object') return typeof value;
+  if (value === null) return 'object';
+  if (Object.getPrototypeOf(value) === null) return 'null-prototype object';
+  return 'object';
+}
+
+function rejectSeed(path: string, value: unknown, why = 'is not JSON-wire data'): never {
+  throw new Error(`pipeline seed ctx ${path} ${why} (${seedTypeName(value)})`);
+}
+
+const JSON_SCALAR_TYPES = new Set(['string', 'boolean']);
+
+/** Scalars the JSON wire round-trips exactly; returns true when handled.
+ *  Objects and arrays are composites, not scalars — false hands them to
+ *  assertJsonComposite. Everything else (undefined, bigint, symbol,
+ *  function) is non-wire and rejected here. */
+function assertJsonScalar(value: unknown, path: string): boolean {
+  if (value === null) return true;
+  if (JSON_SCALAR_TYPES.has(typeof value)) return true;
+  if (typeof value === 'object') return false;
+  if (typeof value !== 'number') rejectSeed(path, value);
+  if (!Number.isFinite(value)) rejectSeed(path, value, 'is not a finite JSON number');
+  return true;
+}
+
+/** Arrays and plain/null-prototype objects are the JSON composite shapes. */
+function assertJsonComposite(value: object, path: string): void {
+  if (Array.isArray(value)) return;
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Object.prototype) return;
+  if (proto === null) return;
+  rejectSeed(path, value, 'is not a plain JSON object');
+}
+
+function assertJsonSeedValue(value: unknown, path: string, seen: Set<object>): void {
+  if (assertJsonScalar(value, path)) return;
+  const composite = value as object;
+  if (seen.has(composite)) rejectSeed(path, value, 'is circular');
+  assertJsonComposite(composite, path);
+  if (Object.getOwnPropertySymbols(composite).length > 0) {
+    rejectSeed(path, value, 'has symbol-keyed properties');
+  }
+  seen.add(composite);
+  for (const [key, child] of Object.entries(composite)) {
+    assertJsonSeedValue(child, `${path}.${key}`, seen);
+  }
+  seen.delete(composite);
+}
+
+/** The seed is replayed from the journal's JSONL rows. Validate it before
+ *  the first append: BigInt would throw inside the journal write, while
+ *  Map/Set/RegExp/undefined/NaN silently re-read as a different value. */
+function assertJsonSeed(ctx: PipelineContext): void {
+  for (const [key, value] of Object.entries(ctx)) {
+    assertJsonSeedValue(value, key, new Set([ctx]));
+  }
+}
+
+function seedSnapshot(ctx: PipelineContext | undefined): Record<string, unknown> | undefined {
+  if (ctx === undefined || Object.keys(ctx).length === 0) return undefined;
+  assertJsonSeed(ctx);
+  return structuredClone(ctx);
 }
 
 function initRun(
@@ -620,6 +761,9 @@ function initRun(
     );
   }
   const runId = runIdFor(opts, journal);
+  const runJournal = journalFor(opts, journal, runId);
+  const fresh = !runJournal.rows().some(r => r.run_id === runId && r.item === item);
+  const seedCtx = seedSnapshot(opts.ctx);
   return {
     formula,
     item,
@@ -630,7 +774,7 @@ function initRun(
     // injected journal's rows UNION in; they never subtract from the
     // durable plane
     occupancyDir: opts.dir,
-    journal: journalFor(opts, journal, runId),
+    journal: runJournal,
     engines: engineMapFor(opts.engines),
     admit: opts.admit,
     admitIntents: opts.admitIntents ?? [...DEFAULT_ADMIT_INTENTS],
@@ -642,10 +786,13 @@ function initRun(
     fixRounds: bounded('fixRounds', opts.fixRounds, DEFAULT_FIX_ROUNDS, 0),
     fixVerdicts: fixVerdictsFor(opts),
     inFlight: inFlightFor(formula, opts),
+    ...(opts.maxInFlight !== undefined ? { maxInFlight: opts.maxInFlight } : {}),
     customer: opts.customer,
     // null-prototype: engine payloads flat-merge onto ctx, and a
     // hostile `__proto__` key must land as inert data, never a setter
     ctx: Object.assign(Object.create(null), opts.ctx) as PipelineContext,
+    ...(seedCtx !== undefined ? { seedCtx } : {}),
+    seedPending: fresh && seedCtx !== undefined,
     seq: 0,
   };
 }
@@ -682,6 +829,11 @@ function rowFor(run: Run, to: NextStep, intent: string): JournalRow {
   if (to.fixRound !== undefined) row.fix_round = to.fixRound;
   if (to.notes !== undefined) row.notes = to.notes;
   if (run.customer !== undefined) row.customer = run.customer;
+  if (run.maxInFlight !== undefined) row.max_in_flight = run.maxInFlight;
+  if (run.seedPending && run.seedCtx !== undefined) {
+    row.seed_ctx = run.seedCtx;
+    run.seedPending = false;
+  }
   return row;
 }
 
@@ -1237,10 +1389,23 @@ async function resumeStep(
 const settledRow = (r: JournalRow): boolean =>
   r.alert === undefined && r.verdict !== undefined && r.admit !== true;
 
+/** The creation seed replay — flat context entries only (it is not a
+ *  stage payload), before the row's own payload so stage output wins. */
+function absorbSeed(run: Run, seed: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(seed)) {
+    if (!Reflect.set(run.ctx, key, value)) {
+      throw new TypeError(`pipeline context is not writable (seed ${key})`);
+    }
+  }
+}
+
 /** Journaled payloads replay into the context — verdict-settled
- *  records only, in seq order (a pending intent produced nothing). */
+ *  records only, in seq order (a pending intent produced nothing). The
+ *  seed envelope on the first row replays first: it is the run's
+ *  creation input, not stage output. */
 function replayCtx(run: Run, records: JournalRow[]): void {
   for (const r of records) {
+    if (r.seed_ctx !== undefined) absorbSeed(run, r.seed_ctx);
     if (settledRow(r)) {
       absorb(run, r.stage, r.payload);
     }
@@ -1299,23 +1464,31 @@ function bindCustomer(run: Run, records: JournalRow[]): RunResult | undefined {
 /** The shared entry: reconstruct journal state, then drive — fresh at
  *  the entry stage, or from wherever the journal last settled. */
 async function begin(run: Run): Promise<RunResult> {
-  const guard = foreignItemGuard(run);
-  if (guard !== undefined) {
-    return guard;
+  const lock =
+    run.dir === undefined ? null : pipelineStarterLockPath({ dir: run.dir, runId: run.runId });
+  const release =
+    lock === null ? undefined : holdFileLock(lock, { waitMs: 0, label: 'pipeline starter' });
+  try {
+    const guard = foreignItemGuard(run);
+    if (guard !== undefined) {
+      return guard;
+    }
+    const records = recordsOf(run);
+    const customerPark = bindCustomer(run, records);
+    if (customerPark !== undefined) {
+      return customerPark;
+    }
+    run.seq = records.reduce((m, r) => Math.max(m, r.seq), 0);
+    replayCtx(run, records);
+    const last = records.at(-1);
+    if (last === undefined) {
+      return drive(run, { stage: entryStage(run.formula).name, attempt: 1 });
+    }
+    const step = await resumeStep(run, last, pendingRecord(records));
+    return 'halt' in step ? step.halt : drive(run, step.go);
+  } finally {
+    release?.();
   }
-  const records = recordsOf(run);
-  const customerPark = bindCustomer(run, records);
-  if (customerPark !== undefined) {
-    return customerPark;
-  }
-  run.seq = records.reduce((m, r) => Math.max(m, r.seq), 0);
-  replayCtx(run, records);
-  const last = records.at(-1);
-  if (last === undefined) {
-    return drive(run, { stage: entryStage(run.formula).name, attempt: 1 });
-  }
-  const step = await resumeStep(run, last, pendingRecord(records));
-  return 'halt' in step ? step.halt : drive(run, step.go);
 }
 
 /** Run an item through the formula from the top — or continue the

@@ -18,6 +18,7 @@
 import { basename } from 'node:path';
 import {
   CommandError,
+  compareCodeUnits,
   EXIT,
   facade,
   hasHelpFlag,
@@ -196,7 +197,7 @@ function hostRow(a: HostAcc, now: number): FleetHostRow {
   return {
     host: a.host,
     ...(a.adapter !== undefined ? { adapter: a.adapter } : {}),
-    pluginRoots: [...a.roots].sort(),
+    pluginRoots: [...a.roots].sort(compareCodeUnits),
     firstSeen: a.firstSeen === Number.POSITIVE_INFINITY ? 0 : a.firstSeen,
     lastSeen: a.lastSeen,
     status: hostStatusFor(a.lastSeen, now),
@@ -266,7 +267,7 @@ function projectRow(key: string, p: ProjectAcc): FleetProjectRow {
     label: key === '\0none' ? '—' : label,
     sessions: p.sessions,
     liveSessions: p.liveSessions,
-    hosts: [...p.hosts].sort(),
+    hosts: [...p.hosts].sort(compareCodeUnits),
   };
 }
 
@@ -319,10 +320,10 @@ function fmtMs(ms: number | undefined): string {
 }
 
 function tableLines(header: string[], rows: string[][]): string[] {
-  const widths = header.map((h, i) => Math.max(h.length, ...rows.map(r => r[i]!.length)));
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map(r => r.at(i)?.length ?? 0)));
   const line = (vals: string[]) =>
     vals
-      .map((v, i) => v.padEnd(widths[i]!))
+      .map((v, i) => v.padEnd(widths.at(i) ?? v.length))
       .join('  ')
       .trimEnd();
   return [line(header), ...rows.map(r => line(r))];
@@ -399,7 +400,7 @@ function hostsLedger(dir: string, deps: FleetHostsDeps): LedgerFacade {
     return deps.ledger;
   }
   const prefer = loadBroConfig(dir).connectors;
-  return facade('ledger', { dir }, prefer === undefined ? {} : { prefer });
+  return facade('ledger', { dir }, { prefer });
 }
 
 export async function runFleetHostsCommand(

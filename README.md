@@ -102,21 +102,21 @@ in `bro.config.local.json`.)
 This repo is a plugin marketplace + registry — one `bro` plugin packaged
 per client:
 
-| Client      | Install                                                                                |
-| ----------- | -------------------------------------------------------------------------------------- |
-| Devin       | `devin plugins install ThePlenkov/bro` (or `ThePlenkov/bro#plugins/devin/bro`)         |
-| Claude Code | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
-| Codex       | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
-| Cursor      | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
-| OpenCode    | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro plugins install opencode` |
-| Kilo        | `bro plugins install kilo`                                                             |
-| pi          | `bro plugins install pi`                                                               |
-| omp         | `omp plugin install ./plugins/omp/bro`, or `bro plugins install omp`                   |
+| Client        | Install                                                                                |
+| ------------- | -------------------------------------------------------------------------------------- |
+| Other clients | `bro plugins install <client>`                                                         |
+| Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
+| Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
+| Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
+| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro plugins install opencode` |
+| Kilo          | `bro plugins install kilo`                                                             |
+| pi            | `bro plugins install pi`                                                               |
+| omp           | `omp plugin install ./integrations/omp`, or `bro plugins install omp`                  |
 
 Every adapter ships the same skills and lifecycle hooks (session
 rehydration, review-gate stop, self-approve for `bro`/`bd`) wired through
 `hooks/run.sh` — local dist → `bro` on PATH → major-pinned `npx`, always
-fail-open. Cursor's adapter is `plugins/cursor/bro`; its hooks speak
+fail-open. Cursor's adapter is `integrations/cursor`; its hooks speak
 Cursor's schema (`additional_context`, one `followup_message` on stop).
 Cloud agents do not run `sessionStart`, so the first prompt rehydrates
 once.
@@ -146,8 +146,8 @@ so the three land together in `plugins/bro/`. Two consequences:
   loads those too, and two bro plugins would fight over the session.
 - **The stop gate re-prompts instead of blocking.** OpenCode has no pre-stop
   hook; `session.idle` arrives after the turn is over. bro feeds the blocker
-  back as a synthetic turn **once per session** — a second block is logged, not
-  re-prompted. Same "gates, not loops" rule the other adapters get from
+  back as a synthetic turn **once per session** — a second block is logged but
+  never re-prompted. Same "gates, not loops" rule the other adapters get from
   `stop_hook_active`, and an aborted or errored turn never gates at all.
 
 ## Commands
@@ -166,17 +166,17 @@ Full reference: [broject.dev/docs](https://broject.dev/docs).
 
 ### Orchestration
 
-| Command                                                                       | What bro does                                                                                                                                               |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bro loop [--max N] [--dry-run] [--stack NAME] [--label a,b]`                 | Claim, work, pass the gate, close, and repeat                                                                                                               |
-| `bro convoy pour\|status\|next\|claim\|done\|list\|run`                       | Run a beads formula as a claimable molecule — `run` is the molecule queue                                                                                   |
-| `bro fleet [--json\|--live]`                                                  | View molecules, steps, agents, worktrees, and PRs                                                                                                           |
-| `bro fleet walls [--json]` / `bro fleet walls clear <account>\|--all`         | Inspect or clear host-wide provider account walls                                                                                                           |
-| `bro agents status\|up\|down\|prune`                                          | Inspect, spawn, respawn, stop, or reap detached agents                                                                                                      |
-| `bro watch [--once\|--every N\|--notify]`, `bro watch install\|uninstall`     | Read-only heartbeat; `--every` is the session pulse (`bro/pulse.lock`, one per repo); `install` arms the want-marker (`bro/pulse.json`) — OS timers retired |
-| `bro notify <text>`                                                           | Drop an event into the session mailbox — addressed, typed, coalesced                                                                                        |
-| `bro bus serve\|publish\|subscribe\|status`                                   | The local event broker behind the events facade                                                                                                             |
-| `bro drive [--once\|--every N\|--no-merge]` (+ `install\|uninstall` in 0.3.0) | Apply the act gate to fleet PRs; merge only on green. `install` arms the merge path (`bro/drive.json`) — session checkpoints rearm a dead supervisor        |
+| Command                                                                       | What bro does                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bro loop [--max N] [--dry-run] [--stack NAME] [--label a,b]`                 | Claim, work, pass the gate, close, and repeat                                                                                                                                                                   |
+| `bro convoy pour\|status\|next\|claim\|done\|list\|run`                       | Run a beads formula as a claimable molecule — `run` is the molecule queue                                                                                                                                       |
+| `bro fleet [--json\|--live]`                                                  | View molecules, steps, agents, worktrees, and PRs                                                                                                                                                               |
+| `bro fleet walls [--json]` / `bro fleet walls clear <account>\|--all`         | Inspect or clear host-wide provider account walls                                                                                                                                                               |
+| `bro agents status\|up\|down\|prune`                                          | Inspect, spawn, respawn, stop, or reap detached agents                                                                                                                                                          |
+| `bro watch [--once\|--every N\|--notify]`, `bro watch install\|uninstall`     | Read-only observer; its durable last-state file is `bro/heartbeat.json`; `--every` is the session pulse (`bro/pulse.lock`, one per repo); `install` arms the want-marker (`bro/pulse.json`) — OS timers retired |
+| `bro notify <text>`                                                           | Drop an event into the session mailbox — addressed, typed, coalesced                                                                                                                                            |
+| `bro bus serve\|publish\|subscribe\|status`                                   | The local event broker behind the events facade                                                                                                                                                                 |
+| `bro drive [--once\|--every N\|--no-merge]` (+ `install\|uninstall` in 0.3.0) | Apply the act gate to fleet PRs; merge only on green. `install` arms the merge path (`bro/drive.json`) — session checkpoints rearm a dead supervisor                                                            |
 
 ### Review
 

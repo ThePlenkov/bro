@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * The route surface — the table, the health, and the decision.
  *
@@ -55,7 +56,7 @@ export function routePlugins(): CommandPlugin[] {
         return runStatsOutcomesCommand(rest);
       }
       console.error(`brouter stats: unknown subject "${sub ?? ''}" — outcomes`);
-      process.exit(2);
+      commandFailure(2);
     },
   });
 

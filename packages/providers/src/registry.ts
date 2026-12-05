@@ -28,6 +28,9 @@ export interface ProviderChatResult {
   content: string;
   /** The wire-reported model, or the one the request pinned. */
   model: string;
+  /** The chat wire's finish reason when it reports one; absent stays
+   *  absent — a prose turn has no ACP stop reason to fabricate. */
+  finishReason?: string;
   usage?: DecideResult['usage'];
 }
 
@@ -86,6 +89,11 @@ export interface AcpSeam {
    *  and the rest get the SDK's method-not-found. Only meaningful on
    *  the pooled path (acpOpen); one-shot calls keep the deny posture. */
   bridge?: AcpClientBridge;
+  /** Identity carried by a served child so a later orphan sweep can
+   * distinguish it from an operator-launched ACP process. */
+  parentToken?: string;
+  /** The served child's orphan/idle lease, in milliseconds. */
+  idleTtlMs?: number;
 }
 
 /** Load an entry → its typed client. `name` is the registry key —
@@ -108,8 +116,15 @@ export function providerClient(
       // each wire binding owns its own versioned mount — the host's
       // baseUrl flows through unchanged
       return wire === 'systemone'
-        ? { call: systemoneCall(`provider:${name}`, target, { ...opts, model, keyField }) }
-        : { chat: openaiCompatChat(target, { ...opts, model, keyField }) };
+        ? {
+            call: systemoneCall(`provider:${name}`, target, {
+              ...opts,
+              model,
+              keyField,
+              provider: name,
+            }),
+          }
+        : { chat: openaiCompatChat(target, { ...opts, model, keyField, provider: name }) };
     }
     case 'acp':
       // 'auto' grade — the binding picks call vs chat on the resolved

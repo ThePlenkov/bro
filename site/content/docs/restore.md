@@ -1,7 +1,7 @@
 ---
 
 title: Restoring a rig on a fresh machine
-description: A rig's durable state lives on git refs and branches — clone, bro sync --pull, bd sync through a dolt remote, bro drive install re-supervises open PRs.
+description: A rig's durable state lives on git refs and branches — clone, bro sync --pull, bd sync through a dolt remote, bro drive install re-supervises open PRs; the machine-local agent registry must be rebuilt.
 ---
 
 _Everything below runs on npm `latest` (**0.3.0**) as written. These
@@ -28,6 +28,12 @@ state ride `refs/bro/data`.
 | Operator config — providers, agent templates, global skills                                                                                                                                                                                                                                                                                 | outside the repo (`~/.config/bro`, `~/.agents`)            | the operator's own backup — restore this first |
 | Running processes + machine-local state — daemon, watchers, shells, the `bro/drive.json` install marker, act watch markers (`<git-common>/bro/watches/`), agent logs, the agent registry (`<git-common>/bro/agents.json`), git worktree registrations, loop run records (`<git-common>/bro/loop/`), stack edges (`<git-common>/bro/stack/`) | nowhere                                                    | restarted below                                |
 
+The agent registry is deliberately machine-local: it lives under the git
+common directory, not in `refs/dolt/data` or another synced ref. A fresh clone
+therefore starts with no registry entries; `bro agents status` cannot report
+workers from the lost machine, and `bro agents up` must create new entries
+before a worker can be respawned.
+
 ## Sequence
 
 ```bash
@@ -38,7 +44,9 @@ bro sync --pull             # materializes refs/bro/data into the worktree, then
 git fetch origin 'loop/*:loop/*' 'work/*:work/*' 'stack/*:stack/*'
                             # in-flight work as LOCAL refs — `bro drive`
                             # enumerates open PRs from local branches, and a
-                            # clone's are remote-tracking only until fetched
+                            # clone's are remote-tracking only until fetched;
+                            # fetching does not recreate the old worktrees
+git worktree add ../<repo>--<slug> work/<slug>  # repeat for trees you need
 bro drive install           # (0.3.0) re-arms the merge path and brings the supervisor up —
                             # the want-marker is machine-local, so a clone starts with none
 ```

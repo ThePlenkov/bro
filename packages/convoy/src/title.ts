@@ -27,14 +27,50 @@ function isLiteral(seg: TitleSegment): seg is { kind: 'literal'; text: string } 
   return seg.kind === 'literal';
 }
 
-/** Where a `{{var}}` ends in the pattern — the offset just past its
- *  `}}`, or -1 when the pattern holds no variable there. A name holds
- *  no `}`: `{{a}b}}` is no variable. */
-function variableEnd(pattern: string, at: number): number {
-  const close = pattern.indexOf('}}', at + 2);
-  if (close < 0) return -1;
-  if (pattern.slice(at + 2, close).includes('}')) return -1;
-  return close + 2;
+/** A monotonic delimiter cursor — the scan only ever moves forward, so
+ *  successive `{{` openings resume where the last search stopped instead
+ *  of re-walking the pattern's tail. */
+interface DelimCursor {
+  pos: number;
+  searchAt: number;
+}
+
+/** Advance the cursor to the next delimiter occurrence at or after
+ *  `floor`. A cursor already past the floor does not move; an exhausted
+ *  one stays exhausted — both matching the original inline scan. */
+function advanceCursor(
+  pattern: string,
+  cursor: DelimCursor,
+  delim: string,
+  floor: number
+): void {
+  while (cursor.pos < floor && cursor.searchAt < pattern.length) {
+    if (pattern.startsWith(delim, cursor.searchAt)) {
+      cursor.pos = cursor.searchAt;
+      cursor.searchAt += delim.length;
+      return;
+    }
+    cursor.searchAt += 1;
+  }
+}
+
+/** End index of the wildcard opening at `i`, or -1 when what starts
+ *  there is not a well-formed `{{var}}` — a malformed opening is
+ *  literal text. A `}` inside the variable name (before the closing
+ *  pair) disqualifies the wildcard, as does a missing close. */
+function wildcardEnd(
+  pattern: string,
+  i: number,
+  closeCursor: DelimCursor,
+  braceCursor: DelimCursor
+): number {
+  if (!pattern.startsWith('{{', i)) return -1;
+  const contentStart = i + 2;
+  advanceCursor(pattern, closeCursor, '}}', contentStart);
+  advanceCursor(pattern, braceCursor, '}', contentStart);
+  const hasNameBrace = braceCursor.pos >= contentStart && braceCursor.pos < closeCursor.pos;
+  if (closeCursor.pos >= contentStart && !hasNameBrace) return closeCursor.pos + 2;
+  return -1;
 }
 
 /** The pattern's segments — the literals and the wildcards. The literal
@@ -44,8 +80,10 @@ function titleSegments(pattern: string): TitleSegment[] {
   const segments: TitleSegment[] = [];
   let literalStart = 0;
   let i = 0;
+  const closeCursor: DelimCursor = { pos: -1, searchAt: 2 };
+  const braceCursor: DelimCursor = { pos: -1, searchAt: 2 };
   while (i < pattern.length) {
-    const end = pattern.startsWith('{{', i) ? variableEnd(pattern, i) : -1;
+    const end = wildcardEnd(pattern, i, closeCursor, braceCursor);
     if (end > 0) {
       segments.push({ kind: 'literal', text: pattern.slice(literalStart, i) });
       segments.push({ kind: 'wildcard' });

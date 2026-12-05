@@ -42,6 +42,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkPlanVersion } from '@broject/core';
 import { parse } from 'smol-toml';
+import { JUDGE_OPTION } from './questions.ts';
 
 export const PIPELINE_KIND = 'pipeline';
 
@@ -55,7 +56,15 @@ export const PIPELINE_VERSION = 1;
  *  The agile-contract engines: `intake` validates the task spec before
  *  the worker commits (DoR); `e2e` verifies work against the item's
  *  declared AC (DoD, evidence rows); `accept` is the customer gate —
- *  only the recorded customer identity can pass it. */
+ *  only the recorded customer identity can pass it. `evidence` is the
+ *  post-merge proof engine (BRO-21 §Evidence contract): required checks
+ *  green on the landed commit, unknown never green. `interview` is the
+ *  ship molecule's Definition-of-Ready gate and `spec-author` drafts
+ *  the slice-0 spec (BRO-21 §Interview contract, slice S3). `incept`
+ *  slices the spec into beads (BRO-21 slice S4); `triage` checks the
+ *  slices for duplicates and conflicts before develop (slice S5);
+ *  `fanout` drives the slices as child runs of the canonical formula
+ *  in dependency order (develop, slice S6). */
 export const STAGE_ENGINES = [
   'judge',
   'fleet',
@@ -64,6 +73,12 @@ export const STAGE_ENGINES = [
   'intake',
   'e2e',
   'accept',
+  'evidence',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+  'fanout',
 ] as const;
 export type StageEngine = (typeof STAGE_ENGINES)[number];
 
@@ -195,7 +210,12 @@ function stageEngine(raw: unknown, at: string, c: Checks): StageEngine | undefin
   return raw as StageEngine;
 }
 
-function verdictList(raw: unknown, at: string, c: Checks): string[] | undefined {
+function verdictList(
+  raw: unknown,
+  at: string,
+  c: Checks,
+  engine: string | undefined
+): string[] | undefined {
   const bad =
     !Array.isArray(raw) ||
     raw.length === 0 ||
@@ -206,6 +226,11 @@ function verdictList(raw: unknown, at: string, c: Checks): string[] | undefined 
   if ((raw as string[]).includes(SKIP_VERDICT)) {
     return c.fail(
       `${at}.verdicts: "${SKIP_VERDICT}" is reserved — the runner synthesizes it on gate_on failure`
+    );
+  }
+  if (engine === 'accept' && (raw as string[]).includes(JUDGE_OPTION)) {
+    return c.fail(
+      `${at}.verdicts: "${JUDGE_OPTION}" is reserved on an accept stage — the core appends it as the delegation option (specs/BRO-21-ship.spec.md R2)`
     );
   }
   return raw as string[];
@@ -253,7 +278,7 @@ function parseStage(raw: unknown, i: number, c: Checks): PipelineStage | undefin
   if (name === undefined) return undefined;
   const at = `${where} ("${name}")`;
   const engine = stageEngine(raw.engine, at, c);
-  const verdicts = verdictList(raw.verdicts, at, c);
+  const verdicts = verdictList(raw.verdicts, at, c, engine);
   const mode = raw.mode;
   if (mode !== undefined && typeof mode !== 'string') {
     c.fail(`${at}.mode: must be a string`);
@@ -276,7 +301,7 @@ const covered = (s: PipelineStage): string[] =>
 
 /** Transition-validation context — stage names + the error sink, so
  *  the helpers stay under the 4-arg ceiling. */
-interface TCtx {
+interface TransitionContext {
   names: Set<string>;
   c: Checks;
 }
@@ -290,8 +315,8 @@ function validTarget(target: unknown, names: Set<string>): target is string {
 
 /** One verdict→target pair — the mapped target, or fail() with
  *  undefined. Sequential guards, no nesting. */
-function mapVerdict(
-  ctx: TCtx,
+function validateTransition(
+  ctx: TransitionContext,
   stage: PipelineStage,
   [verdict, target]: [string, unknown],
   allowed: string[]
@@ -309,7 +334,11 @@ function mapVerdict(
   return target;
 }
 
-function requireCoverage(map: Record<string, string>, stage: PipelineStage, c: Checks): void {
+function validateTransitionCoverage(
+  map: Record<string, string>,
+  stage: PipelineStage,
+  c: Checks
+): void {
   for (const v of covered(stage)) {
     if (!Object.hasOwn(map, v)) {
       c.fail(`transitions.${stage.name}: verdict "${v}" has no transition`);
@@ -317,25 +346,38 @@ function requireCoverage(map: Record<string, string>, stage: PipelineStage, c: C
   }
 }
 
-function transitionEntry(
+function transitionEntries(
+  ctx: TransitionContext,
   stage: PipelineStage,
-  vmap: Record<string, unknown>,
-  ctx: TCtx
+  vmap: Record<string, unknown>
 ): Record<string, string> {
-  // null prototype — a verdict literally named "__proto__" lands as
-  // data, not the prototype setter
   const map: Record<string, string> = Object.create(null);
   const allowed = covered(stage);
   for (const entry of Object.entries(vmap)) {
-    const t = mapVerdict(ctx, stage, entry, allowed);
+    const t = validateTransition(ctx, stage, entry, allowed);
     if (t !== undefined) map[entry[0]] = t;
   }
-  requireCoverage(map, stage, ctx.c);
+  return map;
+}
+
+/** Validate one stage's verdict map. Keeping map construction separate from
+ * coverage makes the runner-facing contract explicit: valid entries are
+ * retained even when another entry in the same table is invalid, while the
+ * caller reports the aggregate formula error. */
+function validateTransitionEntry(
+  stage: PipelineStage,
+  vmap: Record<string, unknown>,
+  ctx: TransitionContext
+): Record<string, string> {
+  // null prototype — a verdict literally named "__proto__" lands as
+  // data, not the prototype setter
+  const map = transitionEntries(ctx, stage, vmap);
+  validateTransitionCoverage(map, stage, ctx.c);
   return map;
 }
 
 function tableRow(
-  ctx: TCtx,
+  ctx: TransitionContext,
   byName: Map<string, PipelineStage>,
   stage: string,
   vmap: unknown
@@ -347,7 +389,7 @@ function tableRow(
   if (!isRecord(vmap)) {
     return ctx.c.fail(`transitions.${stage}: must be a verdict→target table`);
   }
-  return transitionEntry(decl, vmap, ctx);
+  return validateTransitionEntry(decl, vmap, ctx);
 }
 
 // a stage emitting verdicts with no transitions table entry dead-ends —
@@ -371,7 +413,7 @@ function transitionTable(
 ): Record<string, Record<string, string>> {
   const transitions: Record<string, Record<string, string>> = Object.create(null);
   const byName = new Map(stages.map(s => [s.name, s]));
-  const ctx: TCtx = { names: new Set(stages.map(s => s.name)), c };
+  const ctx: TransitionContext = { names: new Set(stages.map(s => s.name)), c };
   if (raw !== undefined && !isRecord(raw)) {
     c.fail('transitions: must be a TOML table');
     return transitions;
@@ -414,6 +456,19 @@ function stageList(raw: unknown, c: Checks): PipelineStage[] {
   return stages;
 }
 
+interface FormulaParts {
+  limits: PipelineLimits;
+  stages: PipelineStage[];
+  transitions: Record<string, Record<string, string>>;
+}
+
+function parseFormulaParts(doc: Record<string, unknown>, c: Checks): FormulaParts {
+  const limits = limitsTable(doc.limits, c);
+  const stages = stageList(doc.stages, c);
+  const transitions = transitionTable(doc.transitions, stages, c);
+  return { limits, stages, transitions };
+}
+
 /** Validate an already-parsed formula document — the plugin planSchema.
  *  Throws one error listing every problem. */
 export function parsePipelineFormula(doc: unknown, source = 'formula'): PipelineFormula {
@@ -423,18 +478,14 @@ export function parsePipelineFormula(doc: unknown, source = 'formula'): Pipeline
   const errors: string[] = [];
   const c = new Checks(errors);
   envelope(doc, c);
-  const limits = limitsTable(doc.limits, c);
-  const stages = stageList(doc.stages, c);
-  const transitions = transitionTable(doc.transitions, stages, c);
+  const parts = parseFormulaParts(doc, c);
   if (c.failed) {
     throw new Error(`${source}: invalid pipeline formula\n  ${errors.join('\n  ')}`);
   }
   return {
     kind: PIPELINE_KIND,
     version: typeof doc.version === 'number' ? doc.version : PIPELINE_VERSION,
-    limits,
-    stages,
-    transitions,
+    ...parts,
   };
 }
 

@@ -1,3 +1,4 @@
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro work` — parallel-friendly worktree lifecycle. One linked worktree
  * per task keeps concurrent agent sessions out of each other's working
@@ -29,6 +30,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import {
   existsSync,
   mkdirSync,
@@ -49,9 +51,14 @@ import {
   type ClaimRow,
   type Connector,
   emitLifecycle,
+  type LeaseHolder,
+  type LeaseStore,
+  leaseStoreFor,
+  projectId,
   facade,
   GIT_SYNC_PROBE_TIMEOUT_MS,
   git,
+  gitCommonDir,
   gitTry,
   hasHelpFlag,
   LockTimeout,
@@ -82,6 +89,7 @@ import {
   worktreeClaimInfo,
   worktreeGitDir,
   worktreeIdleMs,
+  worktreeHasLiveSession,
 } from '@broject/rig';
 import { parseStackBranch } from '@broject/stack';
 import { assertMutableConfig } from '../config-policy.ts';
@@ -275,7 +283,7 @@ export function mainWorktree(): WorktreeInfo {
   const main = all[0];
   if (!main) {
     console.error('bro work: not inside a git worktree');
-    process.exit(1);
+    runtimeFailure();
   }
   return main;
 }
@@ -337,7 +345,13 @@ export function hasSubmodules(worktreePath: string): boolean {
  *  non-bead slugs pass silently; a refused claim (another actor holds the
  *  bead) is reported — the worktree still stands, but the bead isn't ours
  *  and the session's `.task` marker must not read as ownership. */
-export function claimBead(slug: string): { claimed?: string; refused?: boolean } {
+export interface BeadClaimOutcome {
+  claimed?: string;
+  refused?: boolean;
+  leaseWarning?: string;
+}
+
+export function claimBead(slug: string): BeadClaimOutcome {
   // resolve through the configured tasks backend — connectors.tasks
   // pins a non-beads store; the anchor is the git root so a linked
   // worktree or subdirectory resolves the same backend
@@ -355,11 +369,20 @@ export function claimBead(slug: string): { claimed?: string; refused?: boolean }
   } catch {
     return {}; // task-store-less repo or a dead store — nothing to say
   }
+  // the soft lease dance (spec bro-r8y77 §C phase 2): an interactive
+  // claim must be VISIBLE to the fleet spawn path (which skips leased
+  // beads), and a claim over somebody else's live lease warns — never
+  // blocks. Soft means soft: every lease step is best-effort, a store
+  // failure silently degrades to the pre-lease behavior because the
+  // human's checkout is never lease-gated.
+  const leases = softLeaseStore(root);
+  const leaseWarning = leaseCollision(leases, slug);
   try {
     store.claim(slug);
   } catch {
     return { refused: true };
   }
+  acquireSoftLease(leases, root, slug);
   emitLifecycle(root, {
     kind: 'claim',
     bead: slug,
@@ -367,7 +390,75 @@ export function claimBead(slug: string): { claimed?: string; refused?: boolean }
     to: 'in_progress',
     detail: { via: 'work' },
   });
-  return { claimed: slug };
+  return { claimed: slug, ...(leaseWarning === undefined ? {} : { leaseWarning }) };
+}
+
+/** The store behind soft bead leases — the config-selected seam, or
+ *  null when the project resolves none (config failure is advisory,
+ *  never a claim blocker). */
+function softLeaseStore(root: string): LeaseStore | null {
+  try {
+    return leaseStoreFor(root);
+  } catch {
+    return null;
+  }
+}
+
+/** The collision half: a live lease held by a DIFFERENT rig or host or
+ *  session is worth one warning line. Same-holder overlap is the human
+ *  re-entering their own work — silent. */
+function leaseCollision(store: LeaseStore | null, slug: string): string | undefined {
+  if (store === null) {
+    return undefined;
+  }
+  try {
+    const lease = store.read(`bead/${slug}`);
+    if (lease === undefined) {
+      return undefined;
+    }
+    const self = softLeaseHolder();
+    const own =
+      lease.holder.host === self.host &&
+      lease.holder.pid === self.pid &&
+      lease.holder.sessionId === self.sessionId;
+    if (own) {
+      return undefined;
+    }
+    const who = `${lease.holder.rig}@${lease.holder.host}`;
+    return `bead ${slug} is soft-leased by ${who} until ${lease.expiresAt} — proceeding anyway (soft lease, never a block)`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The interactive holder identity. pid is the PARENT process: the
+ *  CLI exits the moment the claim lands, so its own pid would make
+ *  every lease instantly dead on the host that wrote it. The parent
+ *  is the shell or agent host that invoked the claim — the closest
+ *  liveness proxy an interactive session has. SOFT leases tolerate
+ *  the approximation: worst case either way is a wrong warning,
+ *  never a block. */
+function softLeaseHolder(): LeaseHolder {
+  return {
+    host: hostname(),
+    pid: process.ppid,
+    rig: projectId(process.cwd()),
+    ...(sessionIdFromEnv() === undefined ? {} : { sessionId: sessionIdFromEnv() }),
+  };
+}
+
+/** The acquire half — after the claim landed, never before: a refused
+ *  claim must not leak a lease. Best-effort throughout. */
+function acquireSoftLease(store: LeaseStore | null, root: string, slug: string): void {
+  if (store === null) {
+    return;
+  }
+  try {
+    const ttlMs = loadConfig(root).fleet.leases.workTtlMinutes * 60_000;
+    store.acquire(`bead/${slug}`, softLeaseHolder(), ttlMs);
+  } catch {
+    // soft means soft — the claim stands either way
+  }
 }
 
 /** Base ref for a new worktree's branch. `git worktree add` alone would
@@ -502,17 +593,39 @@ export function initSubmodules(path: string): void {
 
 /** Everything that decides where the new branch forks from. */
 function enterBase(argv: string[], main: WorktreeInfo): { base?: string } {
+  const defaultRef = defaultBranchName();
+  const defaultBase =
+    defaultRef !== undefined &&
+    gitTry(['rev-parse', '--verify', '--quiet', `origin/${defaultRef}`]).code === 0
+      ? `origin/${defaultRef}`
+      : defaultRef !== undefined
+        ? defaultRef
+        : 'main';
+  const current = gitTry(['branch', '--show-current']).out.trim() || undefined;
   const { base, err } = resolveEnterBase(
     flag(argv, '--base'),
     argv.includes('--stack'),
     stackMode() === 'auto',
-    gitTry(['branch', '--show-current']).out.trim() || undefined,
-    main.branch ?? main.head,
-    defaultBranchName()
+    current,
+    defaultBase,
+    defaultRef
   );
   if (err) {
     console.error(`error: ${err}`);
-    process.exit(1);
+    runtimeFailure();
+  }
+  const warnAboutBase = [
+    flag(argv, '--base') === undefined,
+    !argv.includes('--stack'),
+    current !== undefined,
+    defaultRef !== undefined,
+    current !== defaultRef,
+    base === defaultBase,
+  ].every(Boolean);
+  if (warnAboutBase) {
+    console.error(
+      `warning: current checkout is on ${current}; using ${base} (the default branch) as the worktree base`
+    );
   }
   return { base };
 }
@@ -531,6 +644,19 @@ export function defaultBranchName(): string | undefined {
       return head.out.trim().replace(/^[^/]+\//, '');
     }
   }
+  const shown = gitTry(['remote', 'show', 'origin']);
+  const advertised = shown.out.match(/^\s*HEAD branch:\s*(\S+)/m)?.[1];
+  const unusableAdvertised = [undefined, '', '(unknown)'];
+  if (!unusableAdvertised.includes(advertised)) {
+    return advertised;
+  }
+  const local = gitTry(['branch', '--format=%(refname:short)'])
+    .out.split('\n')
+    .map(s => s.trim())
+    .find(branch => branch === 'main' || branch === 'master');
+  if (local !== undefined) {
+    return local;
+  }
   return undefined;
 }
 
@@ -541,7 +667,7 @@ export interface EnterWorktreeResult {
   /** base is a real local branch other than main — a stack edge was
    *  recorded for bottom-up merge order */
   stacked: boolean;
-  claim: { claimed?: string; refused?: boolean };
+  claim: BeadClaimOutcome;
   /** the worktree vanished between `worktree add` and the claim stamp —
    *  a `bro drive` retire won the claim lock. Callers must abort rather
    *  than report the dead path as ready */
@@ -609,7 +735,7 @@ export function createWorktree(opts: EnterWorktreeOpts): WorktreeCreateResult {
       throw new Error(msg);
     }
     console.error(`error: ${msg}`);
-    process.exit(1);
+    runtimeFailure();
   };
   const path = worktreePathFor(main.path, slug);
   const existing = existingTreeVerdict(path, branch, main.path, reusePath);
@@ -740,7 +866,7 @@ export function finishWorktreeEnter(
 ): EnterWorktreeResult {
   const { slug, branch, base } = opts;
   const { path } = created;
-  const claimBeadFor = () => (opts.beadClaim === false ? {} : claimBead(slug));
+  const claimBeadFor = (): BeadClaimOutcome => (opts.beadClaim === false ? {} : claimBead(slug));
   const stamp = claimWorktree(path, slug, {
     waitMs: opts.claimWaitMs,
     preLocked: opts.preLocked,
@@ -774,7 +900,7 @@ export function finishWorktreeEnter(
               e => typeof e.worktree === 'string' && resolve(e.worktree) === resolve(path)
             ) ||
             worktreeClaim(path) !== undefined ||
-            processesRootedIn(path).length > 0;
+            worktreeHasLiveSession(path);
           partialRemoved =
             !movedIn &&
             gitTry(['-C', opts.main.path, 'worktree', 'remove', '--force', path]).code === 0;
@@ -847,7 +973,7 @@ function cmdEnter(argv: string[]): void {
     console.error(
       `error: --base/--stack only apply when creating the branch; ${branch} already exists`
     );
-    process.exit(1);
+    runtimeFailure();
   }
   const r = enterWorktree({ slug, branch, base, main, defaultRef });
   if (r.claimLockTimedOut) {
@@ -857,11 +983,11 @@ function cmdEnter(argv: string[]): void {
           ? 'removed the partial worktree; retry enter'
           : `worktree left at ${r.path} — inspect it before retrying`)
     );
-    process.exit(1);
+    runtimeFailure();
   }
   if (r.gone) {
     console.error(`error: ${r.path} was retired before the claim could land — nothing to enter`);
-    process.exit(1);
+    runtimeFailure();
   }
   console.log(`worktree ready: ${r.path}  (branch ${r.branch})
   cd ${r.path}
@@ -871,6 +997,9 @@ note: gitignored dirs (node_modules, dist) are not shared — install deps there
   }
   if (r.claim.claimed) {
     console.log(`claimed bead ${r.claim.claimed} for this session`);
+    if (r.claim.leaseWarning !== undefined) {
+      console.error(`warning: ${r.claim.leaseWarning}`);
+    }
   } else if (r.claim.refused) {
     console.error(`note: could not claim bead ${slug} — another actor may hold it`);
   }
@@ -896,11 +1025,11 @@ function resolveLeaveTarget(
   if (!target) {
     const what = selector ? `matching "${selector}"` : 'at the current directory';
     console.error(`error: no worktree ${what}`);
-    process.exit(1);
+    runtimeFailure();
   }
   if (target.path === main.path) {
     console.error('error: refusing to remove the main worktree');
-    process.exit(1);
+    runtimeFailure();
   }
   return { target, wasCurrent: target.path === cur };
 }
@@ -912,13 +1041,13 @@ function assertRemovable(target: WorktreeInfo, force: boolean): void {
   if (target.locked !== undefined) {
     const why = target.locked ? ` (${target.locked})` : '';
     console.error(`error: ${target.path} is locked${why} — run \`git worktree unlock\` first`);
-    process.exit(1);
+    runtimeFailure();
   }
   const dirty = dirtyCount(target.path);
   if (!force && (dirty > 0 || (dirty < 0 && existsSync(target.path)))) {
     const why = dirty > 0 ? 'has uncommitted changes' : 'could not be verified clean';
     console.error(`error: ${target.path} ${why} (use --force to override)`);
-    process.exit(1);
+    runtimeFailure();
   }
 }
 
@@ -930,7 +1059,7 @@ function cmdLeave(argv: string[]): void {
   const main = all[0];
   if (!main) {
     console.error('bro work: not inside a git worktree');
-    process.exit(1);
+    runtimeFailure();
   }
   const { target, wasCurrent } = resolveLeaveTarget(all, main, pos[0]);
   assertRemovable(target, force);
@@ -950,7 +1079,7 @@ function cmdLeave(argv: string[]): void {
   const res = gitTry(args);
   if (res.code !== 0) {
     console.error(`error: git worktree remove failed — ${res.err} (use --force to override)`);
-    process.exit(1);
+    runtimeFailure();
   }
   emitLifecycle(main.path, {
     kind: 'worktree',
@@ -1029,7 +1158,7 @@ function pruneStaleEntries(): void {
   }
   if (res.code !== 0) {
     console.error(`error: git worktree prune failed — ${res.err}`);
-    process.exit(1);
+    runtimeFailure();
   }
   if (prunable.length > 0) {
     const plural = prunable.length === 1 ? 'y' : 'ies';
@@ -1215,6 +1344,10 @@ export function removeMergedWorktree(
     console.error(`cleanup: ${root} hosts live process(es): ${who} — worktree kept`);
     return false;
   }
+  if (worktreeHasLiveSession(root)) {
+    console.error(`cleanup: ${root} is a live session's worktree — worktree kept`);
+    return false;
+  }
   // a registry-pinned agent occupant whose process runs OUTSIDE the
   // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
   // the merge verdict says nothing about who still works inside
@@ -1302,6 +1435,18 @@ export function deleteMergedLocalBranch(headRef: string, headSha: string): void 
   }
 }
 
+/** A non-merged cleanup path may delete a branch only when its final tree is
+ * identical to origin/main.  This is deliberately fail-closed: a missing
+ * base or branch tip is not evidence that unpublished work is disposable. */
+export function branchHasEmptyDiff(root: string, branch: string): boolean {
+  const base = gitTry(['-C', root, 'rev-parse', '--verify', 'origin/main']);
+  const tip = gitTry(['-C', root, 'rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (base.code !== 0 || tip.code !== 0) {
+    return false;
+  }
+  return gitTry(['-C', root, 'diff', '--quiet', base.out.trim(), tip.out.trim()]).code === 0;
+}
+
 // --- litter sweep ---------------------------------------------------------------
 //
 // Litter worktrees are disposable by design: the bead's status is the
@@ -1370,6 +1515,14 @@ export interface LitterReapOpts {
   sessionClaims?: ClaimRow[];
   dryRun?: boolean;
   now?: number;
+  /** Optional two-observation grace for the fleet worktree reaper. When
+   * supplied, the first eligible observation is stamped and kept. */
+  graceMs?: number;
+  /** Fleet reaping keeps branch refs; callers may opt into that policy
+   * without changing the historical loop-litter cleanup contract. */
+  keepBranches?: boolean;
+  /** Push a non-empty committed tree to origin before removing its checkout. */
+  backupNonEmptyDiff?: boolean;
 }
 
 /** Branch prefixes whose tail is a human/agent label, not a
@@ -1509,10 +1662,33 @@ function litterCandidates(
   }
   const sink: CandSink = { opts, rep, main, onTree, cands, tipIndex: lazyTipIndex(opts, rep) };
   for (const w of all.slice(1)) {
-    treeCand(w, sink);
+    opts.graceMs === undefined ? treeCand(w, sink) : fleetTreeCand(w, sink);
   }
   litterBranches(opts, rep, onTree, cands);
   return { main, cands };
+}
+
+/** Fleet cleanup is deliberately broader than loop litter: a completed bead
+ * can leave a checkout on any branch name. The branch itself is retained by
+ * the fleet policy, so this pass only needs to attribute the worktree. */
+function fleetTreeCand(w: WorktreeInfo, sink: CandSink): void {
+  if (w.prunable !== undefined || !existsSync(w.path)) {
+    return;
+  }
+  const branch = w.branch;
+  if (branch !== undefined) {
+    sink.onTree.add(branch);
+    sink.cands.push({
+      w,
+      branch,
+      slug: branch.split('/').at(-1) ?? branch,
+      label: true,
+    });
+    return;
+  }
+  if (w.detached === true) {
+    detachedTreeCand(w, sink);
+  }
 }
 
 /** `worktree list --porcelain`, parsed — undefined (and reported)
@@ -1914,13 +2090,15 @@ function retireLitterBranch(c: LitterCandidate, ctx: LitterCtx, pr: PrEvidence):
     return;
   }
   if (pr.mergedSha === undefined) {
+    if (!branchHasEmptyDiff(opts.root, c.branch)) {
+      rep.kept.push(`${c.branch} (unpublished commits)`);
+      return;
+    }
     const del = gitTry(['-C', opts.root, 'branch', '-d', c.branch]);
     if (del.code === 0) {
       rep.branches.push(c.branch);
     } else {
-      rep.kept.push(
-        `${c.branch} (${/not fully merged/i.test(del.err) ? 'unlanded commits' : 'branch delete refused'})`
-      );
+      rep.kept.push(`${c.branch} (unpublished commits)`);
     }
     return;
   }
@@ -1989,7 +2167,19 @@ function reapCandidate(c: LitterCandidate, ctx: LitterCtx, parked: ParkedCand[])
   // the branch retires only when the tree is gone (or, under dry-run,
   // would be): a kept tree keeps its branch — it is still checked out
   // there, and a dry-run 'would delete' line on a kept tree is a lie
-  if (reapTreeUnderLock(c.w, c, ctx, label)) {
+  reapWorktreeCandidate(c, ctx, label, pr);
+}
+
+function reapWorktreeCandidate(
+  c: LitterCandidate,
+  ctx: LitterCtx,
+  label: string,
+  pr: PrEvidence
+): void {
+  if (!reapTreeUnderLock(c.w!, c, ctx, label)) {
+    return;
+  }
+  if (ctx.opts.keepBranches !== true) {
     retireLitterBranch(c, ctx, pr);
   }
 }
@@ -2037,20 +2227,100 @@ function reapTreeUnderLock(
     return false;
   }
   try {
-    const why = litterTreeVerdict(c, ctx);
-    if (why !== undefined) {
-      rep.kept.push(`${label} (${why})`);
-      return false;
-    }
-    if (opts.dryRun !== true && !removeMergedWorktree(w.path, w, main)) {
-      rep.errors.push(`worktree ${w.path} not removed`);
-      return false;
-    }
-    rep.reaped.push(litterReapedLabel(c));
-    return true;
+    return reapTreeLocked(w, c, ctx, label);
   } finally {
     release();
   }
+}
+
+function reapTreeLocked(
+  w: WorktreeInfo,
+  c: LitterCandidate,
+  ctx: LitterCtx,
+  label: string
+): boolean {
+  const { opts, rep, main } = ctx;
+  const why = litterTreeVerdict(c, ctx);
+  if (why !== undefined) {
+    rep.kept.push(`${label} (${why})`);
+    return false;
+  }
+  if (!fleetGraceSatisfied(c.w!.path, ctx.opts)) {
+    rep.kept.push(`${label} (grace window)`);
+    return false;
+  }
+  if (!backupFleetDiff(c, ctx, label)) {
+    return false;
+  }
+  if (opts.dryRun !== true && !removeMergedWorktree(w.path, w, main)) {
+    rep.errors.push(`worktree ${w.path} not removed`);
+    return false;
+  }
+  rep.reaped.push(litterReapedLabel(c));
+  return true;
+}
+
+function backupFleetDiff(c: LitterCandidate, ctx: LitterCtx, label: string): boolean {
+  if (ctx.opts.backupNonEmptyDiff !== true || c.branch === '') {
+    return true;
+  }
+  const diff = gitTry(['-C', c.w!.path, 'diff', '--quiet', 'origin/main...HEAD']);
+  if (diff.code > 1) {
+    ctx.rep.kept.push(`${label} (base diff unverifiable)`);
+    return false;
+  }
+  if (diff.code !== 1) {
+    return true;
+  }
+  const push = gitTry(['-C', c.w!.path, 'push', 'origin', `HEAD:${c.branch}`]);
+  if (push.code === 0) {
+    return true;
+  }
+  ctx.rep.errors.push(`worktree ${c.w!.path} backup push failed — ${push.err || 'git error'}`);
+  return false;
+}
+
+/** Persist the first eligible observation in the shared git dir. A file in
+ * the worktree would disappear with the checkout and could not provide the
+ * second-sighting guarantee. Corrupt state is discarded conservatively. */
+function fleetGraceSatisfied(path: string, opts: LitterReapOpts): boolean {
+  if (opts.graceMs === undefined || opts.dryRun === true) {
+    return true;
+  }
+  const common = gitCommonDir(opts.root);
+  if (common === null) {
+    return false;
+  }
+  const file = join(common, 'bro', 'worktree-reaper.json');
+  let stamps: Record<string, number> = {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof parsed === 'object' && parsed !== null) {
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          stamps[key] = value;
+        }
+      }
+    }
+  } catch {
+    // Missing/corrupt state is equivalent to a first sighting.
+  }
+  const key = resolve(path);
+  const now = opts.now ?? Date.now();
+  const since = stamps[key];
+  if (since === undefined) {
+    stamps[key] = now;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(stamps)}\n`, 'utf8');
+    return false;
+  }
+  if (now - since < opts.graceMs) {
+    return false;
+  }
+  delete stamps[key];
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(stamps)}\n`, 'utf8');
+  return true;
 }
 
 interface ParkedCand {
@@ -2129,7 +2399,9 @@ function reapParkedCand(
   } finally {
     release();
   }
-  retireLitterBranch(c, ctx, pr);
+  if (opts.keepBranches !== true) {
+    retireLitterBranch(c, ctx, pr);
+  }
   return 0;
 }
 

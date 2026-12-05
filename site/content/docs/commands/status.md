@@ -1,28 +1,28 @@
 ---
 
-title: bro fleet status + bro fleet serve
+title: bro status + bro fleet serve
 description: The compact live board in one read, and the loopback HTTP facade for thin clients.
 ---
 
-## `bro fleet status`
+## `bro fleet` / `bro status`
 
-One read returns everything a thin client (pi extension, TUI, dashboard)
-needs per refresh tick — active beads, fleet workers, the drill frame,
-git state — where N shell calls per tick used to be the only way. All
-state is read, never mutated; bead-less or registry-less checkouts still
-answer, with the absent sections empty or null.
+`bro fleet` is the live fleet board; `bro status` is the compact repo board.
+Each returns the state a thin client (pi extension, TUI, dashboard) needs
+per refresh tick. All state is read, never mutated; bead-less or
+registry-less checkouts still answer, with absent sections empty or null.
 
-| Command                   | What it does                                                                                  |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `bro fleet status`        | Compact human board — beads, fleet, drill, git                                                |
-| `bro fleet status --json` | The same board, machine-readable — the thin-client contract                                   |
-| `bro fleet status --deep` | Plus the act exit gate for the current branch's PR (network — the fast path stays local-only) |
+| Command                                     | What it does                                                                                  |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `bro fleet [--live] [--every SEC] [--json]` | Fleet board; `--live` refreshes at the requested interval                                     |
+| `bro status`                                | Compact human board — beads, fleet, drill, git                                                |
+| `bro status --json`                         | The same board, machine-readable                                                              |
+| `bro status --deep`                         | Plus the act exit gate for the current branch's PR (network — the fast path stays local-only) |
 
 Sources: `bd` (in-progress + ready, capped), the shared agent registry
 (`<git-common>/bro/agents.json` — shared across linked worktrees), the
-drill stack, git porcelain, and the heartbeat file
+drill stack, git porcelain, and the last-state file
 (`<git-common>/bro/heartbeat.json` — rewritten by every `bro review watch`
-tick; the `watch:` row is the rig's liveness read).
+tick; the `watch:` row is the rig's last-state read).
 
 ## `bro fleet serve`
 
@@ -66,10 +66,10 @@ an unauthenticated call would spend the upstream credential anyway.
 Which engine answers is fixed by the server's own env, never the
 client request:
 
-| Mode      | Armed by                                                                                                                                           | What answers                                                                                                                                           |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| proxy     | `BRO_PROVIDER_API_KEY` (falls back to `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`); `BRO_PROVIDER_UPSTREAM` overrides `https://api.anthropic.com` | A byte proxy — SSE frames, `tool_use` blocks, and beta surface pass through untouched while the session token is swapped for the real upstream key     |
-| conductor | `BRO_PROVIDER_BACKEND=<name>` naming a `type: "acp"` [provider](/docs/commands/providers) entry                                                    | A conducted ACP session — the model is an agent (`devin acp` carries claude-class models through the operator's existing devin auth, no Anthropic key) |
+| Mode      | Armed by                                                                                                                                           | What answers                                                                                                                                                     |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| proxy     | `BRO_PROVIDER_API_KEY` (falls back to `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`); `BRO_PROVIDER_UPSTREAM` overrides `https://api.anthropic.com` | A byte proxy — SSE frames, `tool_use` blocks, and beta surface pass through untouched while the session token is swapped for the real upstream key               |
+| conductor | `BRO_PROVIDER_BACKEND=<name>` naming a `type: "acp"` [provider](/docs/commands/providers) entry                                                    | A conducted ACP session — the model is an agent (`provider-a acp` carries claude-class models through the operator's existing provider-a auth, no Anthropic key) |
 
 Conductor knobs: `BRO_PROVIDER_MODEL` pins over the entry's `model`
 (the client's requested id is never trusted), `BRO_PROVIDER_CATALOG`

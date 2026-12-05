@@ -19,6 +19,21 @@ export function waitProviderName(req: DelegateRequest, routed: ResolvedClass | u
   return name;
 }
 
+/** The provider's configured entry — a missing pin is the caller's bug,
+ *  a missing routed chain head is config. */
+export function providerEntry(
+  env: AgentConnectorEnv,
+  name: string,
+  pinned: boolean
+): ProviderEntry {
+  const providers = env.providers ?? {};
+  const entry = Object.getOwnPropertyDescriptor(providers, name)?.value as
+    | ProviderEntry
+    | undefined;
+  if (entry !== undefined) return entry;
+  throw new SpawnError(`providers.${name} is not configured`, pinned ? 'input' : 'config');
+}
+
 /** The provider's entry — must be acp-typed: a pooled turn needs an
  *  ACP peer, api/cli kinds have no session to converse over. A
  *  missing entry is the caller's bug when they pinned it, config when
@@ -28,13 +43,10 @@ export function acpEntry(
   name: string,
   pinned: boolean
 ): Extract<ProviderEntry, { type: 'acp' }> {
-  const entry = env.providers?.[name];
-  if (entry === undefined) {
-    throw new SpawnError(`providers.${name} is not configured`, pinned ? 'input' : 'config');
-  }
+  const entry = providerEntry(env, name, pinned);
   if (entry.type !== 'acp') {
     throw new SpawnError(
-      `providers.${name} (type '${entry.type}') cannot serve a delegate turn — --wait needs an 'acp' provider`,
+      `providers.${name} (type '${entry.type}') cannot serve a delegate turn — --wait needs an 'acp' provider or an api provider with a chat surface`,
       'config'
     );
   }

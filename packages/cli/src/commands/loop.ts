@@ -63,14 +63,16 @@ import {
   explainSlicesOrExit,
   facade,
   facadeName,
+  supervise,
   gitTry,
+  ghTry,
   hasHelpFlag,
   holdRoleLease,
   laneBudgetKey,
   laneBudgetRefund,
   type Lease,
   type LeaseStore,
-  localLeaseStore,
+  leaseStoreFor,
   type MirrorPolicy,
   mkdirPrivateSync,
   openPrivateAppendSync,
@@ -134,7 +136,8 @@ import {
 import { type AcpSeam, type FetchFn, otelHeader, otelSpan } from '@broject/providers';
 import { loadBroConfig } from '../plugins.ts';
 import { runActCommand } from './act.ts';
-import { flag, positionals } from './args.ts';
+import { captureLessons } from '@broject/learn';
+import { deprecatedFlag, flag, positionals } from './args.ts';
 import { installLoop, loopLockPath, readLoopMarker, uninstallLoop } from './daemon.ts';
 import { MAX_INTERVAL_SEC, MIN_INTERVAL_SEC } from './drive-config.ts';
 import { listOpenFleetPrs, loopRefTails } from './fleet-prs.ts';
@@ -866,6 +869,21 @@ const laneLabel = (lane: LoopLane): string =>
  *  bead unreclaimed for the whole run). */
 const HEARTBEAT_MIN_MS = 2_000;
 
+/** The e2e land path supplies a long floor so its assertion measures the
+ *  clean-run contract, rather than whether a loaded host crossed the
+ *  production liveness deadline. This is intentionally an e2e-only seam:
+ *  production runs always use HEARTBEAT_MIN_MS. */
+function heartbeatMinMs(): number {
+  if (
+    process.env.E2E_SCENARIO === undefined ||
+    process.env.E2E_LOOP_HEARTBEAT_MIN_MS === undefined
+  ) {
+    return HEARTBEAT_MIN_MS;
+  }
+  const configured = Number(process.env.E2E_LOOP_HEARTBEAT_MIN_MS);
+  return Number.isFinite(configured) && configured >= 0 ? configured : HEARTBEAT_MIN_MS;
+}
+
 /** The worker stage — a spawned member's FIRST gate, before its PR
  *  gate is even meaningful (spec bro-zpa93). It polls the agents
  *  registry, never the review host: 'running'/'spawned' keeps the
@@ -973,7 +991,10 @@ function everySecArg(argv: string[]): number | undefined {
  *  provider cannot spin the loop back into the burn. Anything else (quota,
  *  auth, reset-less rate limit, non-rate causes, unparseable reset) is not
  *  a wait — it parks. */
-export async function runLoopCommand(argv: string[]): Promise<void> {
+export async function runLoopCommand(
+  argv: string[],
+  opts: { daemon?: boolean } = {}
+): Promise<void> {
   if (hasHelpFlag(argv)) {
     usage(0);
   }
@@ -987,13 +1008,20 @@ export async function runLoopCommand(argv: string[]): Promise<void> {
     runLoopSchedLifecycle(argv, root, broCfg);
     return;
   }
+  if (!opts.daemon) {
+    deprecatedFlag(
+      argv,
+      '--every',
+      'use `bro fleet daemon up --loop` (or `bro fleet daemon run --loop` internally) so the owner is recorded'
+    );
+  }
   rejectStrayArgs(argv);
   const everySec = everySecArg(argv);
   const backend = ensureTasksBackend(root, broCfg.connectors);
   const cfg = broCfg.loop as LoopConfig;
   const run = await resolveRunLane(root, argv, cfg);
   const ctx = buildCtx({ root, argv, broCfg, cfg, run, backend });
-  const leaseStore = localLeaseStore(projectId(root));
+  const leaseStore = leaseStoreFor(root);
   ctx.leaseStore = leaseStore;
   // the explain slices ride the run — the spawn path prints them when the
   // operator asked for the routing story
@@ -1085,7 +1113,17 @@ function runLoopSchedLifecycle(
 async function supervisedPasses(ctx: Ctx, everySec: number, releaseAll: () => void): Promise<void> {
   for (;;) {
     ctx.tails.length = 0; // pass N+1's audit must not re-report pass N's cleanup errors
-    await guardedRun(ctx, releaseAll); // NOSONAR — sequential supervised passes
+    await supervise({
+      // NOSONAR — sequential supervised passes must await each pass
+      name: 'loop pass',
+      native: async () => {
+        await guardedRun(ctx, releaseAll); // NOSONAR — sequential supervised passes
+      },
+      detached: async () => {
+        await guardedRun(ctx, releaseAll); // NOSONAR — sequential supervised passes
+      },
+      message: () => 'bro loop pass settled; the next pass is armed',
+    });
     await sleep(everySec * 1000); // NOSONAR — the cadence sleep between passes
   }
 }
@@ -1140,6 +1178,12 @@ export function loopDeps(ctx: Ctx): LoopDeps {
       });
     },
     mergePr: pr => runActCommand(['merge', String(pr)]),
+    disableAutoMerge: pr => {
+      const result = ghTry(['pr', 'merge', String(pr), '--disable-auto', '-R', ctx.repo], root);
+      if (result.code !== 0) {
+        console.error(`loop: --disable-auto refused for PR ${pr} (${result.err || result.out})`);
+      }
+    },
     settleSessions: dir => settleAcpSessions(root, ctx.env, { worktree: dir }),
     reportOutcome: async (beadId, result) => {
       await reportRoutedOutcome({
@@ -1482,6 +1526,20 @@ async function endAudit(
     // reap before the report — a landed bead's leftover tree is not a
     // tail; the audit describes what survived the sweep
     const reap = sweepLoopLitter(ctx, parkedClaims, sessionClaims);
+    let captureLine: string[] = [];
+    try {
+      const captured = captureLessons({
+        sources: ['drill', 'retro', 'act'],
+        dir: ctx.root,
+        beads: seen,
+      });
+      captureLine = [String(captured.plan.write.length + captured.plan.merge.length)];
+    } catch (err) {
+      say(
+        ctx,
+        `  warning: learn capture failed — ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     const { worktrees, worktreeBranches, branches, errors } = loopRefTails(
       ctx.root,
       ctx.stack === undefined ? ['loop/'] : ['loop/', `stack/${ctx.stack}/`]
@@ -1503,6 +1561,7 @@ async function endAudit(
       ['claimed beads', claimed.own],
       ['in_progress elsewhere', claimed.other],
       ['learn misses', learnMissTails(ctx.root, seen)],
+      ['captured lessons', captureLine],
       ['audit errors', errors],
       ['cleanup errors', ctx.tails],
     ]);
@@ -1580,7 +1639,7 @@ async function guardedRun(ctx: Ctx, release: () => void = () => {}): Promise<voi
     () => {
       console.error(`loop: alive — ${ctx.stage}${ctx.bead ? ` on ${ctx.bead}` : ''}`);
     },
-    Math.max(ctx.intervalS * 1000, HEARTBEAT_MIN_MS)
+    Math.max(ctx.intervalS * 1000, heartbeatMinMs())
   );
   const auditDeath = (why: string): void => {
     try {

@@ -59,6 +59,10 @@ export function initRepo(
   seed?.(main);
   git(['add', '-A'], main);
   git(['commit', '-qm', 'init', '--allow-empty'], main);
+  // Reaper safety checks compare unpublished branches with origin/main.
+  // Fixture repos have no remote fetch, so provide the equivalent
+  // remote-tracking ref locally.
+  git(['update-ref', 'refs/remotes/origin/main', 'HEAD'], main);
   return { root, main };
 }
 
@@ -1443,10 +1447,37 @@ const peekLoop = (at) => {
 // spawn resolves after the fork — the first peek may still see the
 // claim-custody stamp; the scenario-end peek reads the worker stamp
 peekLoop('worker-start')
+// Some tests inspect the worker-end snapshot specifically to prove that
+// custody has moved to the registry worker. The worker can finish its own
+// work before the parent receives the spawn event and re-stamps the record,
+// so make that inspection an event-driven barrier rather than a race with
+// the parent. Other fixture users leave this opt-in unset.
+const awaitRegistryRunRecord = () => {
+  if (process.env.E2E_LOOP_RECORD_BARRIER !== '1') return
+  const deadline = Date.now() + 10000
+  for (;;) {
+    try {
+      const common = execFileSync(
+        'git',
+        ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+        { encoding: 'utf8' }
+      ).trim()
+      const p = path.join(common, 'bro', 'loop', 'fx-a.json')
+      const r = JSON.parse(fs.readFileSync(p, 'utf8'))
+      if (typeof r.log === 'string') {
+        const segs = r.log.split(/[\\/]/)
+        if (segs.length >= 3 && segs[segs.length - 3] === 'bro' && segs[segs.length - 2] === 'agents') return
+      }
+    } catch {}
+    if (Date.now() >= deadline) throw new Error('registry run record did not receive its agent log')
+    pause(25)
+  }
+}
 // register the "opened" PR — the per-branch map (seeded prs: {}) is
 // authoritative when present; the flat prOpened flag feeds the legacy
 // single-PR probes
 const markPrOpened = (s) => {
+  const headSha = sh('git', ['rev-parse', 'HEAD']).trim()
   if (s.prs) {
     s.prs[branch] = {
       ...(s.prs[branch] ?? {}),
@@ -1454,10 +1485,12 @@ const markPrOpened = (s) => {
       state: 'OPEN',
       headRef: branch,
       baseRef: 'main',
+      headSha,
     }
   }
   s.prOpened = true
   s.openPrHead = branch
+  s.headSha = headSha
 }
 // a per-bead wall-clock delay — the fairness test's long worker: the
 // detached spawn means the loop must service other members while this
@@ -1549,6 +1582,7 @@ switch (scenario) {
       markPrOpened(s)
     })
     log('opened pr')
+    awaitRegistryRunRecord()
     peekLoop('worker-done')
     break
   }
@@ -1825,12 +1859,17 @@ switch (args[0]) {
   case 'sql': {
     const q = args[args.indexOf('-q') + 1]
     const db = load()
-    // order matters: the mesh-issues query contains a "from labels"
-    // subquery too — the per-issue query is the only "select label"
-    if (q.includes('select label')) {
-      const id = /issue_id = '([^']+)'/.exec(q)[1]
-      const issue = db.issues.find((i) => i.id === id)
-      const rows = (issue?.labels || []).map((label) => ({ label }))
+    // constant queries answer by shape — the replica SQL carries no
+    // interpolated values anymore, so the fake matches the constant forms:
+    // the shipped-check join, the per-issue label scan, then mesh-issues.
+    if (q.includes("l.label like 'provides:%'")) {
+      const rows = db.issues
+        .filter((i) => i.status === 'closed')
+        .flatMap((i) => (i.labels || []).filter((l) => l.startsWith('provides:')).map((l) => ({ id: i.id, label: l })))
+      process.stdout.write(JSON.stringify({ rows }))
+    } else if (q.includes('select l.issue_id as issue_id, l.label as label from labels')) {
+      const meshIssues = db.issues.filter((i) => (i.labels || []).includes('mesh:v:1'))
+      const rows = meshIssues.flatMap((i) => (i.labels || []).map((l) => ({ issue_id: i.id, label: l })))
       process.stdout.write(JSON.stringify({ rows }))
     } else if (q.includes('from issues')) {
       const want = /label = '([^']+)'/.exec(q)[1]
@@ -1964,6 +2003,19 @@ export async function waitFor(cond: () => boolean, ms = 15_000): Promise<boolean
   return false;
 }
 
+/** Wait for a detached fixture worker's observable condition rather than
+ * guessing how long its spawn chain needs. The generous ceiling protects
+ * loaded runners, while the condition lets the test continue immediately
+ * when the worker publishes its marker. */
+export async function waitForCondition(
+  cond: () => boolean,
+  description: string,
+  ms = 30_000
+): Promise<void> {
+  if (await waitFor(cond, ms)) return;
+  throw new Error(`condition not observed within ${ms}ms: ${description}`);
+}
+
 /** Bead rows labelled 'fixer' — the drive sweep's work-order ledger. */
 export function fixerRows(db: string): Array<Record<string, unknown>> {
   return readBeads(db).filter(r => ((r.labels as string[] | undefined) ?? []).includes('fixer'));
@@ -1974,6 +2026,19 @@ export function fixerRows(db: string): Array<Record<string, unknown>> {
 export function exitRecorded(main: string): boolean {
   const agentsDir = join(main, '.git', 'bro', 'agents');
   return existsSync(agentsDir) && readdirSync(agentsDir).some(n => n.endsWith('.exit'));
+}
+
+/** A detached fixture worker completed successfully, rather than merely
+ * publishing a prompt/log marker. The count lets tests distinguish a later
+ * worker from an earlier attempt in the same fixture. */
+export function successfulExitRecords(main: string, count = 1): boolean {
+  const agentsDir = join(main, '.git', 'bro', 'agents');
+  if (!existsSync(agentsDir)) return false;
+  const exits = readdirSync(agentsDir).filter(n => n.endsWith('.exit'));
+  return (
+    exits.length >= count &&
+    exits.every(name => readFileSync(join(agentsDir, name), 'utf8').trim() === '0')
+  );
 }
 
 export function spawnLog(main: string): string {

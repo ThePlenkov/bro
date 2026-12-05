@@ -55,6 +55,9 @@ export interface TreeProjection {
   /** The session-owning agent's `.events.jsonl` archive — the pane's
    *  live cross-process stream (spec bro-l8wqu). */
   events?: string;
+  /** Native session identity projected for every discoverable session,
+   *  including sessions that never entered agents.json. */
+  session?: { id: string; events?: string };
 }
 
 // --- pure classification -------------------------------------------------------
@@ -377,6 +380,9 @@ export interface AgentRow {
   /** The worker's `.events.jsonl` archive path — present only on an
    *  acp row carrying an agentId (the turn plane's archive file). */
   events?: string;
+  /** Native session identity; unlike acpSessionId this is also valid for
+   *  foreign sessions discovered from a host session plane. */
+  session?: { id: string; events?: string };
   /** Recency key — the entry's spawnedAt. */
   at: number;
 }
@@ -447,11 +453,13 @@ function treeSlug(i: TreeInput): string | undefined {
   );
 }
 
-/** The freshest agent names the pipeline driver — a live one wins, a
- *  dead one still identifies who ran the tree. */
+/** The least-silent live agent names the pipeline driver. Never use a
+ *  completed worker to describe currently live work. */
 function driverAgent(agents: AgentRow[]): string | undefined {
-  const named = agents.filter(a => a.agent !== undefined);
-  return (named.find(a => a.live) ?? named[0])?.agent;
+  const live = agents
+    .filter((a): a is AgentRow & { agent: string } => a.live && a.agent !== undefined)
+    .sort((a, b) => (a.silentMs ?? 0) - (b.silentMs ?? 0));
+  return live[0]?.agent;
 }
 
 /** The bead title behind the slug, else the worktree's basename. */
@@ -476,7 +484,10 @@ export function definedFields<T extends object>(
  *  carries them (acp collapses to `true`, never `false`). */
 function sessionFields(
   s: AgentRow | undefined
-): Pick<TreeProjection, 'acpSessionId' | 'provider' | 'model' | 'log' | 'acp' | 'events'> {
+): Pick<
+  TreeProjection,
+  'acpSessionId' | 'provider' | 'model' | 'log' | 'acp' | 'events' | 'session'
+> {
   if (s === undefined) return {};
   return definedFields({
     acpSessionId: s.acpSessionId,
@@ -485,12 +496,13 @@ function sessionFields(
     log: s.log,
     acp: s.acp === true ? true : undefined,
     events: s.events,
+    session: s.session,
   });
 }
 
 /** A carrier is a row holding an acpSessionId or a log. */
 const carriesSession = (a: AgentRow): boolean =>
-  a.acpSessionId !== undefined || a.log !== undefined;
+  a.acpSessionId !== undefined || a.log !== undefined || a.session !== undefined;
 
 /** Live wins over dead; inside a liveness class the newest carrier
  *  wins — the freshest worker on the tree is the session worth
@@ -501,7 +513,12 @@ const outranks = (a: AgentRow, best: AgentRow): boolean =>
 /** The session owner — the agent whose session the `bro: session` pane
  *  attaches (or whose log it tails). */
 function sessionOwner(agents: AgentRow[]): AgentRow | undefined {
-  const carriers = agents.filter(carriesSession);
+  // A live agent owns the pane identity. Never lend session fields from a
+  // dead carrier when the live row has no session of its own: that would
+  // label the old session as the new agent. Dead carriers are only eligible
+  // when no live agent remains.
+  const eligible = agents.some(a => a.live) ? agents.filter(a => a.live) : agents;
+  const carriers = eligible.filter(carriesSession);
   return carriers.reduce<AgentRow | undefined>(
     (best, a) => (best === undefined || outranks(a, best) ? a : best),
     undefined
@@ -531,7 +548,19 @@ const meaningfulToken = (tok: string): string | undefined => {
 export function agentOfCommand(command: string | undefined): string | undefined {
   if (command === undefined) return undefined;
   const last = (command.split('|').pop() ?? '').trim();
-  for (const tok of last.split(/\s+/)) {
+  const tokens = last.split(/\s+/);
+  const consumesNext = new Set(['-u', '--unset', '-C', '--chdir']);
+  let skipNext = false;
+  for (const tok of tokens) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (tok === 'env' || tok === 'npx' || tok === 'bunx' || tok === 'uvx') continue;
+    if (consumesNext.has(tok)) {
+      skipNext = true;
+      continue;
+    }
     const name = meaningfulToken(tok);
     if (name !== undefined) return name;
   }

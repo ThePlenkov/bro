@@ -12,10 +12,16 @@
  * path downstream cannot tell which face answered.
  */
 import { SpawnError } from '@broject/core';
-import type { HealthSnapshot, ResolvedClass } from '@broject/core';
-import { journalDecision } from '@broject/brouter';
+import type { HealthSnapshot, ResolvedClass, RoutingTable } from '@broject/core';
+import { decideRoute, journalDecision } from '@broject/brouter';
 import { healthSnapshot, migrateStore, openStore, routerStorePath } from '@broject/router-store';
-import { readRouteTable, resolveRoute, unservedChains } from '@broject/router-routes';
+import {
+  fleetRoutingTable,
+  readRouteTable,
+  resolveRoute,
+  unservedChains,
+} from '@broject/router-routes';
+import type { BrouterRouter } from '@broject/core';
 import type { RouteDecision, RouteTable, ServedDeclaration } from '@broject/router-routes';
 
 /** The route a bead lands on — the lane, and the verdict behind it. The
@@ -115,6 +121,22 @@ function assertServed(table: RouteTable, file: string, served: ServedDeclaration
   throw new SpawnError(`route table ${file} — routes.${first.route}: ${first.reason}`, 'config');
 }
 
+/** The compatibility projection keeps `default` as the route-table
+ * catch-all, but fleet.routing's default is only selected when no class was
+ * requested. Validate the class before handing the projected table to the
+ * general resolver so an unknown class cannot fall through to that catch-all.
+ */
+function assertLegacyClass(routing: RoutingTable, cls: string | undefined): void {
+  const resolved = cls ?? 'default';
+  if (Object.hasOwn(routing, resolved)) {
+    return;
+  }
+  throw new SpawnError(
+    `fleet.routing has no class "${resolved}" — declare fleet.routing.${resolved}.chain`,
+    'config'
+  );
+}
+
 /** The route a bead lands on — undefined when no table is declared. The
  *  spawn decision journals under a fresh UUID BEFORE the lane returns:
  *  the replayable inputs (task shape, candidates, table snapshot) and
@@ -123,6 +145,8 @@ function assertServed(table: RouteTable, file: string, served: ServedDeclaration
 export async function routeTableLane(opts: {
   /** the route table's path — the operator declares it in the config */
   table?: string;
+  /** legacy fleet face, used only when no explicit table is configured */
+  legacyRouting?: RoutingTable;
   class?: string;
   label?: string;
   priority?: number;
@@ -138,24 +162,62 @@ export async function routeTableLane(opts: {
   beadId?: string;
   /** the task text the decision reads — the bead's title/description */
   text?: string;
+  /** the optional spawn decision model. A missing model preserves the
+   * table's static compatibility face exactly. */
+  router?: BrouterRouter;
 }): Promise<RouteTableLane | undefined> {
   const file = opts.table;
-  if (file === undefined) {
+  const legacy = file === undefined && opts.legacyRouting !== undefined;
+  if (file === undefined && !legacy) {
     return undefined;
   }
   let table: RouteTable;
-  try {
-    table = readRouteTable(file);
-  } catch (err) {
-    throw new SpawnError(
-      `route table ${file} — ${err instanceof Error ? err.message : String(err)}`,
-      'config'
-    );
+  if (legacy) {
+    assertLegacyClass(opts.legacyRouting!, opts.class ?? opts.label);
+    table = fleetRoutingTable(opts.legacyRouting!);
+  } else {
+    try {
+      table = readRouteTable(file!);
+    } catch (err) {
+      throw new SpawnError(
+        `route table ${file} — ${err instanceof Error ? err.message : String(err)}`,
+        'config'
+      );
+    }
   }
-  assertServed(table, file, opts.served ?? {});
-  const snapshot = await routingHealth();
+  // brouter.models is the served catalog, not a restriction on the
+  // provider-first compatibility face.
+  if (!legacy) {
+    assertServed(table, file!, opts.served ?? {});
+  }
   const shape = taskShape(opts);
-  const decision = resolveRoute(table, shape, snapshot);
+  // Legacy routing never required the router ledger. Empty health is
+  // fail-open and leaves fleet's provider-wall handling unchanged.
+  const snapshot = legacy ? {} : await routingHealth();
+  let decisionResult: Awaited<ReturnType<typeof decideRoute>> | undefined;
+  if (opts.router !== undefined) {
+    try {
+      decisionResult = await decideRoute({
+        dir: opts.dir ?? process.cwd(),
+        table,
+        tablePath: opts.table ?? '<fleet.routing>',
+        task: shape,
+        text: opts.text ?? `${opts.class ?? opts.label ?? 'task'}`,
+        // A spawn is an explicit decision-model consultation. The general
+        // brouter surface defaults to ambiguity gating, but that would
+        // silently skip the model for a one-candidate table.
+        router: { ...opts.router, invoke: opts.router.invoke ?? 'always' },
+        kind: 'spawn',
+        ...(opts.beadId === undefined ? {} : { links: { beadId: opts.beadId } }),
+      });
+    } catch (err) {
+      console.error(
+        `warning: brouter.router.provider "${opts.router.provider}" — ` +
+          `${err instanceof Error ? err.message : String(err)}; the table's own order stands`
+      );
+    }
+  }
+  const decision = decisionResult?.decision ?? resolveRoute(table, shape, snapshot);
   const route = decision.route;
   if (route === undefined) {
     return undefined;
@@ -171,11 +233,15 @@ export async function routeTableLane(opts: {
   let decisionId: string | undefined;
   let contextId: string | undefined;
   let journaled: boolean | undefined;
-  if (opts.dir !== undefined) {
+  if (decisionResult !== undefined) {
+    decisionId = decisionResult.decisionId;
+    contextId = decisionResult.contextId;
+    journaled = decisionResult.journaled;
+  } else if (opts.dir !== undefined) {
     const journal = await journalDecision({
       dir: opts.dir,
       kind: 'spawn',
-      tablePath: file,
+      tablePath: file ?? '<fleet.routing>',
       taskText: opts.text ?? `${opts.class ?? opts.label ?? 'task'}`,
       task: shape,
       features: shape as Record<string, string | number | boolean>,

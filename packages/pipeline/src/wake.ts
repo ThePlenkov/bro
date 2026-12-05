@@ -26,11 +26,12 @@
  * This module never admits new work: queue→runPipeline is .10's.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  compareCodeUnits,
   holdFileLock,
   LockTimeout,
+  lockHolderPid,
   type MaybePromise,
   type ProviderWall,
   readAgentRegistry,
@@ -41,13 +42,16 @@ import {
   pendingAnswers,
   readCustomerFile,
 } from './customer.ts';
+import { hasDelegation, latestDelegationConsumed } from './delegation.ts';
 import { type PipelineFormula, type PipelineStage, transitionFor } from './formula.ts';
+import { planeIO } from './io.ts';
 import {
   fileJournal,
   type JournalRow,
   journalRecords,
   type PipelineJournal,
   pipelineDir,
+  pipelineStarterLockPath,
   RUN_ID_RE,
 } from './journal.ts';
 import {
@@ -57,6 +61,7 @@ import {
   SATURATION_ALERT,
   STAGE_INTENTS,
 } from './runner.ts';
+import { SHIP_ABANDONED_ALERT } from './stages/compensation.ts';
 
 // --- discovered runs -------------------------------------------------------
 
@@ -75,6 +80,8 @@ export interface PipelineRunView {
   formulaSha: string;
   /** the run's recorded customer identity (first journaled stamp) */
   customer?: string;
+  /** machine cap journaled when this run was created */
+  maxInFlight?: number;
   /** the last seq-collapsed record — decides the anchor */
   tail: JournalRow;
   /** this item's seq-collapsed records */
@@ -178,7 +185,9 @@ export interface WakeReport {
  *  runs and leave parked anchors unwoken. */
 function journalFileNames(d: string): string[] {
   try {
-    return readdirSync(d).filter(f => f.endsWith('.journal.jsonl'));
+    return planeIO(d)
+      .readDir()
+      .filter(f => f.endsWith('.journal.jsonl'));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       return [];
@@ -241,6 +250,7 @@ export function scanPipelineRuns(
         journal,
         formulaSha: tail.formula_sha,
         customer: records.find(r => typeof r.customer === 'string')?.customer,
+        maxInFlight: records.find(r => Number.isInteger(r.max_in_flight))?.max_in_flight,
         tail,
         records,
       });
@@ -259,10 +269,16 @@ const stageOf = (formula: PipelineFormula, name: string): PipelineStage | undefi
  *  name/`retry`/unknown target is crash-mid-drive residue (always
  *  wake-eligible — the runner's own bounds apply), and the three
  *  done-outcomes are never candidates. */
+/** Alerts that END a run — `bro ship abandon` compensated it; a wake
+ *  must never resume abandoned work. */
+const TERMINAL_ALERTS: ReadonlySet<string> = new Set([SHIP_ABANDONED_ALERT]);
+
 function classifyAnchor(view: PipelineRunView, formula: PipelineFormula): ResumeAnchor | undefined {
   const last = view.tail;
   if (last.alert !== undefined) {
-    return { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
+    return TERMINAL_ALERTS.has(last.alert)
+      ? undefined
+      : { kind: 'alert', alert: last.alert, stage: last.stage, resume: last.resume };
   }
   if (last.verdict === undefined) {
     return { kind: 'pending', intent: last.intent, stage: last.stage };
@@ -281,6 +297,16 @@ function classifyAnchor(view: PipelineRunView, formula: PipelineFormula): Resume
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** JSON.stringify's type says `string`, but undefined input really
+ *  returns undefined — keep the runtime edge visible to type-aware
+ *  checks instead of masking it behind the lib signature. */
+const jsonText = (v: unknown): string | undefined => JSON.stringify(v);
+
+/** Own-key read — Object.keys proved presence; the descriptor form
+ *  keeps computed record access data-only and prototype-safe. */
+const ownValue = (obj: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(obj, key)?.value;
 
 /** The run's customer channel rows scoped to THIS item — a channel
  *  is per-run but records carry `item`; a sibling item's verdict
@@ -340,7 +366,60 @@ const CUSTOMER_ALERTS = new Set([
   'customer-mismatch',
   'fix-notes-missing',
   'answer-malformed',
+  // a delegated question handed back (specs/BRO-21-ship.spec.md R3) —
+  // the customer's verdict or a fresh delegation repairs it
+  'judge-abstained',
+  'judge-unavailable',
+  'delegation-invalid',
 ]);
+
+/** The handback parks — a delegated question returned to the
+ *  customer. Their repair signal is also row IDENTITY: a delegation
+ *  row appended after the handback wakes the gate whatever its `ts`
+ *  claims (clock skew, a backdated row), so a new invalid row reaches
+ *  the gate and alerts instead of stalling silently. */
+const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delegation-invalid']);
+
+/** Engines whose input is the customer channel — a corrected record
+ *  repairs their alerts, and their `questions` parks wait on pending
+ *  answers (BRO-21 S3 adds the ship molecule's question rounds). */
+const CUSTOMER_GATE_ENGINES = new Set<string>([
+  'accept',
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+  'fanout',
+  'evidence',
+]);
+
+/** Engines that park on a question round — woken by pending answers
+ *  (S7: ship evidence's red ask — fix-forward · revert · judge). */
+const ANSWER_PARK_ENGINES = new Set<string>([
+  'intake',
+  'interview',
+  'spec-author',
+  'incept',
+  'triage',
+  'fanout',
+  'evidence',
+]);
+
+/** The stage's engine is one of `engines` — an unresolved stage is in none. */
+const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>
+  engine !== undefined && engines.has(engine);
+
+/** New customer input since an alert — any record newer than the
+ *  alert row, or (for a handback) a delegation row the handback did
+ *  not consume. */
+const customerInputSince = (
+  tail: PipelineRunView['tail'],
+  alert: string,
+  rows: unknown[]
+): boolean =>
+  channelFreshSince(rows, Date.parse(tail.ts)) ||
+  (HANDBACK_ALERTS.has(alert) && !latestDelegationConsumed(rows, tail.detail ?? ''));
 
 const QUEUE_WALL_REASONS = new Set(['onwall', 'chain-spent']);
 
@@ -368,6 +447,16 @@ const fire = (inputs: Record<string, unknown>): Decision => ({
   inputs,
   evaluated: true,
 });
+
+const livePid = (pid: number | null): boolean => {
+  if (pid === null) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /** Per-pass shared probe values — walls/registry/occupancy are read
  *  once and reused across every candidate (a pass over N parked runs
@@ -403,7 +492,7 @@ async function sharedSpawnFp(deps: WakeDeps, shared: Shared): Promise<string> {
     // Hash.update(undefined) throws: a probe answering "can't
     // evaluate" must fingerprint, never crash the pass
     shared.spawnFp = createHash('sha256')
-      .update(JSON.stringify(raw) ?? 'null')
+      .update(jsonText(raw) ?? 'null')
       .digest('hex');
   }
   return shared.spawnFp;
@@ -445,6 +534,19 @@ function capsFor(
   return { inFlight, stageCap };
 }
 
+/** A verdict OR a standing delegation — customer input the accept
+ *  gate can act on. */
+const customerSpoke = (rows: unknown[]): boolean =>
+  latestVerdict(rows) !== undefined || hasDelegation(rows);
+
+/** The re-emit cadence bucket — the tail's age in `reemitMs` units
+ *  (default 30 min); an unparseable tail ts counts as one bucket. */
+function reemitBucket(deps: WakeDeps, view: PipelineRunView): number {
+  const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
+  const reemit = deps.reemitMs ?? 30 * 60_000;
+  return Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+}
+
 /** The pending-intent decision — per intent word. `emit` waits on
  *  the customer channel (verdict candidate OR the re-emit cadence);
  *  `gate` on the PR probe; `spawn` on registry churn (the sig gate
@@ -463,10 +565,8 @@ async function decidePending(
   const tag = `pending:${anchor.intent}@${anchor.stage}`;
   const at = { a: tag, at: view.tail.attempt };
   if (anchor.intent === STAGE_INTENTS.accept) {
-    const verdict = latestVerdict(rows) !== undefined;
-    const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-    const reemit = deps.reemitMs ?? 30 * 60_000;
-    const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+    const verdict = customerSpoke(rows);
+    const bucket = reemitBucket(deps, view);
     const inputs = { ...at, ch: rowsHash(rows), rb: bucket };
     return verdict || bucket > 0 ? fire(inputs) : wait('no customer verdict yet', inputs);
   }
@@ -482,9 +582,7 @@ async function decidePending(
     // journal row — a constant {pr:true} sig would dedupe the anchor
     // forever. The age bucket re-asks once per reemitMs while the
     // tail stands still (accept's cadence contract).
-    const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-    const reemit = deps.reemitMs ?? 30 * 60_000;
-    const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+    const bucket = reemitBucket(deps, view);
     return fire({ ...at, pr: true, rb: bucket });
   }
   if (anchor.intent === STAGE_INTENTS.fleet) {
@@ -496,10 +594,31 @@ async function decidePending(
   // so an identical tail would dedup the anchor forever even after
   // the side effect settles. The age bucket re-asks once per
   // reemitMs while the tail stands still (accept's cadence contract).
-  const ageMs = (deps.now?.() ?? Date.now()) - Date.parse(view.tail.ts);
-  const reemit = deps.reemitMs ?? 30 * 60_000;
-  const bucket = Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
+  const bucket = reemitBucket(deps, view);
   return fire({ ...at, rb: bucket });
+}
+
+/** The formula's occupancy, computed once per formula per wake pass. */
+function sharedOccupancy(
+  shared: Shared,
+  resolved: ResolvedRun,
+  views: PipelineRunView[]
+): ReturnType<typeof occupancyOf> {
+  const key = resolved.opts.formulaSha;
+  const memo = shared.occupancy.get(key);
+  if (memo !== undefined) return memo;
+  // The memo is per formula_sha; the view set must be too. Counting an
+  // unfiltered scan would leak movers across formulas — exactly the
+  // ship-parent/contract-child deadlock the formula-level
+  // `limits.in_flight` contract forbids. Only a DEFINITIVE different
+  // stamp excludes, though: an unstamped legacy view (`formula_sha:
+  // ''` — or a legacy candidate key) proves nothing either way and
+  // counts conservatively toward every formula, so a live mover the
+  // scan cannot place never admits past cap invisibly.
+  const sameFormula = views.filter(v => v.formulaSha === '' || key === '' || v.formulaSha === key);
+  const occ = occupancyOf(resolved.formula, sameFormula);
+  shared.occupancy.set(key, occ);
+  return occ;
 }
 
 /** The alert decision — customer-repairable parks wake on channel
@@ -515,10 +634,9 @@ async function decideAlert(
 ): Promise<Decision> {
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
-  if (CUSTOMER_ALERTS.has(anchor.alert) && (engine === 'accept' || engine === 'intake')) {
-    const sinceMs = Date.parse(view.tail.ts);
+  if (CUSTOMER_ALERTS.has(anchor.alert) && engineIn(CUSTOMER_GATE_ENGINES, engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
-    return channelFreshSince(rows, sinceMs)
+    return customerInputSince(view.tail, anchor.alert, rows)
       ? fire(inputs)
       : wait('no newer customer record', inputs);
   }
@@ -528,11 +646,7 @@ async function decideAlert(
     if (stage === undefined) {
       return skip(`resume stage "${resumeStage}" not in formula`);
     }
-    let occ = shared.occupancy.get(resolved.opts.formulaSha ?? '');
-    if (occ === undefined) {
-      occ = occupancyOf(resolved.formula, views);
-      shared.occupancy.set(resolved.opts.formulaSha ?? '', occ);
-    }
+    const occ = sharedOccupancy(shared, resolved, views);
     const { inFlight, stageCap } = capsFor(resolved.formula, resolved.opts, stage);
     const movers = occ.movers;
     const holders = occ.holders.get(resumeStage) ?? 0;
@@ -568,7 +682,7 @@ async function decideParked(
 ): Promise<Decision> {
   const stage = stageOf(resolved.formula, anchor.stage);
   const tag = `parked:${anchor.verdict}@${anchor.stage}`;
-  if (stage?.engine === 'intake') {
+  if (engineIn(ANSWER_PARK_ENGINES, stage?.engine)) {
     const inputs = { a: tag, ch: rowsHash(rows) };
     return hasPendingAnswers(rows) ? fire(inputs) : wait('no pending answers', inputs);
   }
@@ -584,7 +698,7 @@ async function decideParked(
       const walled = new Set(walls.map(w => w.provider));
       const wallSig = walls
         .map(w => `${w.provider}:${w.cause}:${w.until ?? ''}`)
-        .sort()
+        .sort(compareCodeUnits)
         .join(',');
       // `onwall` parked waiting on ONE wall — wake when that provider
       // is no longer walled (the payload's wall.provider is the one
@@ -653,7 +767,7 @@ interface WakeMark {
   at: string;
   failed?: true;
 }
-type WakeMarks = Record<string, WakeMark>;
+type WakeMarks = Record<string, WakeMark | undefined>;
 
 const WAKE_SIG_VERSION = 1;
 
@@ -665,15 +779,15 @@ function stable(v: unknown): string {
   }
   if (isRecord(v)) {
     return `{${Object.keys(v)
-      .sort()
-      .map(k => `${JSON.stringify(k)}:${stable(v[k])}`)
+      .sort(compareCodeUnits)
+      .map(k => `${JSON.stringify(k)}:${stable(ownValue(v, k))}`)
       .join(',')}}`;
   }
   // ?? 'null' — JSON.stringify(undefined) returns undefined (not a
   // string); interpolating it would bake the literal text "undefined"
   // into records/arrays inconsistently, and a bare undefined reaching
   // Hash.update would throw. Every JS value serializes deterministically.
-  return JSON.stringify(v) ?? 'null';
+  return jsonText(v) ?? 'null';
 }
 
 const sigOf = (inputs: Record<string, unknown>): string =>
@@ -695,7 +809,8 @@ function wakeMarkPath(d: string, runId: string): string {
 
 function readWakeMarks(d: string, runId: string): WakeMarks {
   try {
-    const v = JSON.parse(readFileSync(wakeMarkPath(d, runId), 'utf8')) as unknown;
+    const file = wakeMarkPath(d, runId);
+    const v = JSON.parse(planeIO(d).readFile({ file })) as unknown;
     return isRecord(v) ? (v as WakeMarks) : {};
   } catch {
     return {};
@@ -705,11 +820,17 @@ function readWakeMarks(d: string, runId: string): WakeMarks {
 function writeWakeMark(d: string, runId: string, item: string, mark: WakeMark): void {
   const file = wakeMarkPath(d, runId);
   const marks = readWakeMarks(d, runId);
-  marks[item] = mark;
-  mkdirSync(d, { recursive: true });
+  Object.defineProperty(marks, item, {
+    configurable: true,
+    enumerable: true,
+    value: mark,
+    writable: true,
+  });
+  const plane = planeIO(d);
+  plane.ensureDir();
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(marks, null, 2)}\n`);
-  renameSync(tmp, file);
+  plane.writeFile({ file: tmp, data: `${JSON.stringify(marks, null, 2)}\n` });
+  plane.rename({ from: tmp, to: file });
 }
 
 /** Best-effort mark write — the mark is a dedup HINT (the file
@@ -754,7 +875,7 @@ function channelNeeded(anchor: ResumeAnchor, formula: PipelineFormula): boolean 
     return CUSTOMER_ALERTS.has(anchor.alert);
   }
   if (anchor.kind === 'parked') {
-    return stageOf(formula, anchor.stage)?.engine === 'intake';
+    return engineIn(ANSWER_PARK_ENGINES, stageOf(formula, anchor.stage)?.engine);
   }
   return false;
 }
@@ -772,6 +893,10 @@ async function wakeOne(
   resume: typeof resumePipeline
 ): Promise<WakeRunReport> {
   const b = base(view);
+  const starterLock = pipelineStarterLockPath({ dir: deps.dir, runId: view.runId });
+  if (starterLock !== null && livePid(lockHolderPid(starterLock))) {
+    return { ...b, action: 'waiting', detail: 'starter invocation still live' };
+  }
   let resolved: ResolvedRun | undefined;
   try {
     resolved = await deps.resolve(view);
@@ -838,7 +963,11 @@ async function wakeOne(
     // waker owns both (fresh fileJournal on the path, runId from the
     // filename); everything else passes through verbatim
     const journal = fileJournal(view.journalPath);
-    await resume(resolved.formula, view.item, journal, resolved.opts);
+    const opts =
+      view.maxInFlight !== undefined && resolved.opts.maxInFlight === undefined
+        ? { ...resolved.opts, maxInFlight: view.maxInFlight }
+        : resolved.opts;
+    await resume(resolved.formula, view.item, journal, opts);
     tryWriteWakeMark(d, view.runId, view.item, { sig, at: new Date().toISOString() });
     return { ...b, action: 'woken' };
   } catch (e) {

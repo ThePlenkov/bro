@@ -37,6 +37,7 @@ import {
   laneGateTake,
   loadConfig,
   MAX_TIMER_MS,
+  type ProviderCapLane,
   planesStartingSessions,
   providerCapCensus,
   providerCapHeldRefusal,
@@ -44,14 +45,13 @@ import {
   providerSlotsKind,
   releaseSessionStart,
   reserveSessionStart,
+  type SessionPlane,
+  type SessionStartAdmission,
+  SpawnError,
   sessionCapHeldRefusal,
   sessionCapViews,
   sessionStartCensusDir,
-  SpawnError,
   stateCommonDir,
-  type ProviderCapLane,
-  type SessionPlane,
-  type SessionStartAdmission,
 } from '@broject/core';
 import type {
   AcpContentBlock,
@@ -70,6 +70,7 @@ import {
   AcpDeadLoopError,
   AcpDeadLoopGuard,
   AcpLaneCooldown,
+  AcpUnknownModelError,
   acpOpen,
   acpPooledTurn,
   acpSessionRetain,
@@ -83,10 +84,10 @@ import {
 } from '@broject/providers';
 import { peerAttrs } from './peer.ts';
 import { type CatalogModel, catalogModels } from './providers.ts';
-import { resolveSurface, SURFACE_ENDPOINTS, surfaceAddress } from './serve-surfaces.ts';
 import { clientCall, OPEN_CONTRACT, type ToolContract } from './serve-conductor-bridge.ts';
 import { type ClientTool, clientTools } from './serve-conductor-tools.ts';
 import { forwardBody, type ProviderConfig, providerConfig } from './serve-provider.ts';
+import { resolveSurface, SURFACE_ENDPOINTS, surfaceAddress } from './serve-surfaces.ts';
 import { conductorSessionRefusal, pendingOpensBeyondClaim } from './session-cap.ts';
 
 type AcpEntry = Extract<ProviderEntry, { type: 'acp' }>;
@@ -156,6 +157,8 @@ export interface ConductorConfig {
   /** The per-entry quota budgets (spec bro-ezboq) — `serve.limits`
    *  keyed by lane entry. Absent/empty ⇒ every lane ungated. */
   limits?: Record<string, ServeLaneLimits>;
+  /** Maximum live ACP children owned by this rig. 0 disables the wall. */
+  rigChildCap?: number;
   /** The dead-loop budgets (spec bro-b961a) — sessions opened and not
    *  completed, per conversation (maxOpens) and per peer
    *  (maxAbandoned). Absent = the defaults. */
@@ -513,6 +516,7 @@ export function conductorConfig(
     // the per-entry quota budgets (spec bro-ezboq) — the file's own
     // section, no env pin: a budget is policy, like the session cap
     limits: cfg.serve?.limits,
+    rigChildCap: cfg.fleet?.maxConcurrent,
     // the wall cooldown (spec bro-i6811) — ONE instance for the whole
     // conductor: the default lane and the brokered transport ride the
     // same account, so a wall that closed one must close the other.
@@ -546,9 +550,18 @@ interface ImageBlock {
   source?: { type?: string; media_type?: string; data?: string; url?: string };
 }
 
+interface MessagesThinking {
+  type?: 'enabled' | 'disabled';
+  budget_tokens?: number;
+}
+
 interface MessagesRequest {
   model?: string;
   metadata?: { user_id?: string };
+  /** Accepted for Anthropic compatibility, but intentionally ignored:
+   *  ACP exposes a session-level thought_level pin rather than a
+   *  per-request token budget (spec bro-bvipw). */
+  thinking?: MessagesThinking;
   system?: string | { text?: string }[];
   messages?: { role?: string; content?: string | InBlock[] }[];
   /** `role:'system'` turns lifted out of `messages` — context the client
@@ -808,8 +821,9 @@ const TOOL_CALL = /<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/g;
 //
 // The Messages API is stateless but claude resends full history anyway:
 // keep a retained acp session per conversation and feed ONLY the tail.
-// Identity: explicit `x-bro-session` for clients that can send it, else
-// a fingerprint of prefix+first turn. Correctness is never key-trusted —
+// Identity: explicit `x-bro-session` for clients that can send it, then the
+// native Anthropic `metadata.user_id`, else a fingerprint of prefix+first
+// turn. Correctness is never key-trusted —
 // a candidate re-proves the consumed prefix byte-for-byte (hash over the
 // first `consumed` serializations) before its tail is sliced, so an
 // edited or replayed history falls back to a fresh session instead of
@@ -935,9 +949,11 @@ function probeLabelOf(req: IncomingMessage): string | undefined {
 }
 
 /** Where the conversation id comes from: an explicit `x-bro-session`
- *  wins (clients that can pin); the fingerprint is the birth
- *  certificate — prefix + first turn — stable across the whole
- *  conversation since clients prepend, never rewrite the start. */
+ *  wins (clients that can pin), then Anthropic's native `metadata.user_id`.
+ *  The fingerprint is only the fallback birth certificate — prefix + first
+ *  turn — stable across the whole conversation since clients prepend, never
+ *  rewrite the start. The first turn is still re-proved before continuation;
+ *  identity selects a candidate but never grants it trust. */
 function conversationKey(req: IncomingMessage, body: MessagesRequest): string | undefined {
   const hdr = req.headers['x-bro-session'];
   const named = (Array.isArray(hdr) ? hdr[0] : hdr)?.trim();
@@ -951,10 +967,17 @@ function conversationKey(req: IncomingMessage, body: MessagesRequest): string | 
   if (first === undefined) {
     return undefined;
   }
+  const native =
+    typeof body.metadata?.user_id === 'string' ? body.metadata.user_id.trim() : undefined;
+  if (native !== undefined && native !== '') {
+    // Keep the client identifier out of map keys, telemetry, and response
+    // headers while preserving its identity semantics across rewritten
+    // Anthropic histories.
+    const id = createHash('sha256').update(native).digest('hex');
+    return `n:${id}`;
+  }
   const fp = createHash('sha256')
-    .update(
-      `${body.metadata?.user_id ?? ''}\n${prefixText(body)}\n${stopKeyOf(stopSeqsOf(body) ?? [])}\n${turnHashInput(first)}`
-    )
+    .update(`${prefixText(body)}\n${stopKeyOf(stopSeqsOf(body) ?? [])}\n${turnHashInput(first)}`)
     .digest('hex');
   return `f:${fp}`;
 }
@@ -1047,6 +1070,7 @@ export interface AcpLinkPool {
  *  a per-pool `process.once` leaked a listener per instantiation
  *  (amazon-q #581); dead peers drop out as their abort fires. */
 const pooledPeers = new Set<AcpPeer>();
+const rigChildCounts = new Map<string, number>();
 let poolExitArmed = false;
 
 /** The pids of every live pooled peer this process holds — the lane
@@ -1071,12 +1095,32 @@ export function pooledPeerPids(): ReadonlySet<number> {
   return pids;
 }
 
+/** Reserve one served child for a rig. The serve state is singleton per rig,
+ * so this process-local lease is the atomic wall; release is idempotent. */
+export function claimRigChild(rig: string, cap = 0): () => void {
+  if (cap <= 0) return () => {};
+  const held = rigChildCounts.get(rig) ?? 0;
+  if (held >= cap) {
+    throw new SpawnError(`rig ACP child cap reached — ${held}/${cap} live children`, 'cap');
+  }
+  rigChildCounts.set(rig, held + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (rigChildCounts.get(rig) ?? 1) - 1;
+    if (next <= 0) rigChildCounts.delete(rig);
+    else rigChildCounts.set(rig, next);
+  };
+}
+
 export function acpLinkPool(
   by: string,
   entry: AcpEntry,
-  opts: ProviderWireOpts,
+  wireOpts: ProviderWireOpts,
   timeoutMs: number,
-  idleReleaseMs = 0
+  idleReleaseMs = 0,
+  poolOpts: { claimSpawn?: () => Promise<() => void> } = {}
 ): AcpLinkPool {
   let link: Promise<AcpPeer> | undefined;
   let live: AcpPeer | undefined;
@@ -1089,6 +1133,7 @@ export function acpLinkPool(
   let inflight = 0;
   /** The idle release timer — unref'd, so it never holds the process. */
   let idleTimer: NodeJS.Timeout | undefined;
+  let spawnRelease: (() => void) | undefined;
   const clearIdleTimer = (): void => {
     if (idleTimer !== undefined) {
       clearTimeout(idleTimer);
@@ -1107,6 +1152,8 @@ export function acpLinkPool(
     clearIdleTimer();
     link = undefined;
     live = undefined;
+    spawnRelease?.();
+    spawnRelease = undefined;
     pooledPeers.delete(p);
     for (const cb of deathHooks) {
       cb();
@@ -1166,11 +1213,24 @@ export function acpLinkPool(
     link(parent) {
       if (link === undefined) {
         otelEvent('acp.spawn', { backend: by });
-        link = acpOpen(by, entry, opts, Date.now() + timeoutMs, parent);
+        link = (async (): Promise<AcpPeer> => {
+          if (poolOpts.claimSpawn !== undefined) {
+            spawnRelease = await poolOpts.claimSpawn();
+          }
+          try {
+            return await acpOpen(by, entry, wireOpts, Date.now() + timeoutMs, parent);
+          } catch (err) {
+            spawnRelease?.();
+            spawnRelease = undefined;
+            throw err;
+          }
+        })();
         link.then(
           p => {
             if (disposed) {
               link = undefined;
+              spawnRelease?.();
+              spawnRelease = undefined;
               p.close();
               return;
             }
@@ -1199,6 +1259,8 @@ export function acpLinkPool(
       link = undefined;
       if (p !== undefined) {
         pooledPeers.delete(p);
+        spawnRelease?.();
+        spawnRelease = undefined;
         p.close();
       }
     },
@@ -2335,6 +2397,86 @@ function laneProviderCap(cfg: ConductorConfig): ProviderCapLane | undefined {
   return { provider: cfg.backend, cap };
 }
 
+interface LaneAdmissionResult {
+  admissions: SessionStartAdmission[];
+  refusal?: string;
+  capCause?: 'provider_cap';
+}
+
+/** Admit each session-starting plane against the shared census. A command
+ * can have several kind planes; the provider-only case is intentionally
+ * handled by its own helper below. */
+async function admitLanePlanes(args: {
+  planes: SessionPlane[];
+  command: string;
+  agents: Record<string, Record<string, unknown>>;
+  claimKey: string;
+  providerCap: ProviderCapLane | undefined;
+  excludePids: ReadonlySet<number>;
+}): Promise<LaneAdmissionResult> {
+  const admissions: SessionStartAdmission[] = [];
+  try {
+    for (const plane of args.planes) {
+      const admission = await admitSessionStartAsync({
+        plane,
+        command: args.command,
+        agents: args.agents,
+        key: args.claimKey,
+        providerCap: args.providerCap,
+        excludePids: args.excludePids,
+        waitMs: CAP_LOCK_WAIT_MS,
+      });
+      if (admission === undefined) continue;
+      if (admission.refusal !== undefined) {
+        return { admissions, refusal: admission.refusal, capCause: admission.capCause };
+      }
+      admissions.push(admission);
+    }
+  } catch (err) {
+    releaseSessionStart(admissions.flatMap(a => a.paths));
+    throw err;
+  }
+  return { admissions };
+}
+
+/** Admit a provider cap for a command with no kind plane. Its
+ * provider-namespaced claim ledger is the complete census for that lane. */
+async function admitProviderOnlyLane(
+  providerCap: ProviderCapLane,
+  claimKey: string
+): Promise<SessionStartAdmission | undefined> {
+  return admitProviderSlotAsync(providerCap, () => 0, {
+    key: claimKey,
+    waitMs: CAP_LOCK_WAIT_MS,
+  });
+}
+
+/** Admit the provider lane when the kind planes did not refuse it. The
+ * provider admission is intentionally attempted even when a kind plane
+ * already admitted the command; this preserves the original nested
+ * admission sequence and its shared provider-cap accounting. */
+async function admitProviderOnlyLaneIfNeeded(args: {
+  planes: SessionPlane[];
+  providerCap: ProviderCapLane | undefined;
+  claimKey: string;
+  refusal: string | undefined;
+}): Promise<LaneAdmissionResult> {
+  if (
+    args.refusal !== undefined ||
+    args.providerCap === undefined
+  ) {
+    return { admissions: [] };
+  }
+  const admission = await admitProviderOnlyLane(args.providerCap, args.claimKey);
+  if (admission === undefined) {
+    return { admissions: [] };
+  }
+  if (admission.refusal !== undefined) {
+    return { admissions: [], refusal: admission.refusal, capCause: admission.capCause };
+  }
+  return { admissions: [admission] };
+}
+
 /** The lane's full session admission — every capped plane the entry's
  *  command claims PLUS the provider lane cap (spec bro-x601l), under
  *  the same host-wide mutexes the spawn's admission takes. Shared by
@@ -2372,42 +2514,30 @@ export async function admitLaneCap(
   let capCause: 'provider_cap' | undefined;
   const planes = planesStartingSessions(command);
   try {
-    for (const plane of planes) {
-      const admission = await admitSessionStartAsync({
-        plane,
-        command,
-        agents: cfg.agents,
-        key: claimKey,
-        providerCap,
-        excludePids,
-        waitMs: CAP_LOCK_WAIT_MS,
-      });
-      if (admission === undefined) {
-        continue;
-      }
-      if (admission.refusal !== undefined) {
-        refusal = admission.refusal;
-        capCause = admission.capCause;
-        break;
-      }
-      admissions.push(admission);
-    }
+    const planeResult = await admitLanePlanes({
+      planes,
+      command,
+      agents: cfg.agents,
+      claimKey,
+      providerCap,
+      excludePids,
+    });
+    admissions.push(...planeResult.admissions);
+    refusal = planeResult.refusal;
+    capCause = planeResult.capCause;
     // a provider NO plane counts still gates (spec bro-x601l): the claim
     // ledger is its whole census — the lane's held claims are already
     // inside it, so the caller's own count adds nothing
-    if (refusal === undefined && planes.length === 0 && providerCap !== undefined) {
-      const admission = await admitProviderSlotAsync(providerCap, () => 0, {
-        key: claimKey,
-        waitMs: CAP_LOCK_WAIT_MS,
-      });
-      if (admission !== undefined) {
-        if (admission.refusal !== undefined) {
-          refusal = admission.refusal;
-          capCause = admission.capCause;
-        } else {
-          admissions.push(admission);
-        }
-      }
+    const providerResult = await admitProviderOnlyLaneIfNeeded({
+      planes,
+      providerCap,
+      claimKey,
+      refusal,
+    });
+    admissions.push(...providerResult.admissions);
+    if (providerResult.refusal !== undefined) {
+      refusal = providerResult.refusal;
+      capCause = providerResult.capCause;
     }
   } catch (err) {
     // a later plane's throw (the lock outliving the wait, an
@@ -2864,6 +2994,8 @@ async function probeTurn(env: TurnEnv): Promise<TurnOutcome> {
       // opens fresh rather than piling onto unknown state
       evict(env.sessions, key, cand);
       throw err;
+    } finally {
+      if (env.sessions.get(key ?? '') === cand) cand.busy = false;
     }
   }
   // a stale candidate (dead peer, wrong class) retires before the fresh
@@ -3155,6 +3287,7 @@ function turnError(
   const msg = err instanceof Error ? err.message : String(err);
   const avail = AVAIL.test(msg);
   const rate = RATE.test(msg);
+  const unknownModel = err instanceof AcpUnknownModelError;
   // the dead-loop refusal (spec bro-b961a) — the churn was stopped
   // before it cost a session; the client waits and tries again
   const deadLoop = err instanceof AcpDeadLoopError ? err : undefined;
@@ -3171,6 +3304,7 @@ function turnError(
   if (deadLoop) liveType = 'rate_limit_error';
   if (cooling) liveType = 'rate_limit_error';
   if (budget) liveType = 'rate_limit_error';
+  if (unknownModel) liveType = 'not_found_error';
   if (live !== undefined) {
     live.error(liveType, `bro conductor: ${msg}`);
     res.end();
@@ -3216,6 +3350,12 @@ function turnError(
       kind: budget.kind,
       retry_after: budget.retryAfterSec,
     });
+  }
+  if (unknownModel) {
+    status = 404;
+    // A bad model pin is terminal for this request. Do not let a retry hint
+    // inherited from a provider error invite clients to retry a 404.
+    res.removeHeader('retry-after');
   }
   otelEvent('conductor.error', {
     backend,
@@ -4258,6 +4398,9 @@ function openaiFailKind(
   if (err instanceof ChainBroken) {
     return { status: 400, stream: 'invalid_request_error', wire: 'invalid_request_error' };
   }
+  if (err instanceof AcpUnknownModelError) {
+    return { status: 404, stream: 'not_found_error', wire: 'not_found_error' };
+  }
   if (err instanceof AcpDeadLoopError) {
     // the refusal is the guard's cooldown, not a quota wall (spec
     // bro-b961a): the churn was stopped before it cost a session, so the
@@ -4611,9 +4754,12 @@ async function responses(
   const t0 = Date.now();
   const store = rreq.store !== false;
   const respId = `resp_${randomBytes(12).toString('hex')}`;
+  const probe = probeLabelOf(req);
   const hit =
-    rreq.previous_response_id !== undefined ? chains.get(rreq.previous_response_id) : undefined;
-  if (rreq.previous_response_id !== undefined && hit === undefined) {
+    probe === undefined && rreq.previous_response_id !== undefined
+      ? chains.get(rreq.previous_response_id)
+      : undefined;
+  if (probe === undefined && rreq.previous_response_id !== undefined && hit === undefined) {
     openaiError(
       res,
       400,
@@ -4629,6 +4775,8 @@ async function responses(
   // the predecessor answered under; a fresh one rides the provider its
   // model names.
   const { lane, route } = routeOf(wire, requestModelOf(body), hit);
+  const turnKey = probe === undefined ? key : `probe:${lane.entry}`;
+  if (probe !== undefined && probeWallRefusal(res, lane, route, t0, probe)) return;
   let live: RespLive | undefined;
   let out: TurnOutcome;
   try {
@@ -4638,11 +4786,12 @@ async function responses(
     out = await acpTurn({
       ...laneTurnEnv(lane, peer, {
         body,
-        key,
+        key: turnKey,
         stopKey: stopKeyOf(stopSeqsOf(body) ?? []),
         parent,
         requestModel: requestModelOf(body),
         signal: ac.signal,
+        probe,
       }),
       chained: hit !== undefined,
       chainConsumed: hit?.consumed,
@@ -4661,7 +4810,7 @@ async function responses(
     return;
   }
   if (out.replay === true) {
-    responsesReplay(res, wire, { rreq, out, respId, key, store, chains, lane, route });
+    responsesReplay(res, wire, { rreq, out, respId, key: turnKey, store, chains, lane, route });
     return;
   }
   responsesDeliver(res, wire, {
@@ -4669,12 +4818,13 @@ async function responses(
     body,
     out,
     respId,
-    key,
+    key: turnKey,
     store,
     chains,
     live,
     t0,
     chained: hit !== undefined,
+    probe,
     lane,
     route,
   });
@@ -4713,6 +4863,7 @@ function responsesDeliver(
     live: RespLive | undefined;
     t0: number;
     chained: boolean;
+    probe?: string;
     lane: ProviderLane;
     /** The route the turn ANSWERED under — the predecessor's for a
      *  chained request. */
@@ -4755,13 +4906,15 @@ function responsesDeliver(
       // from the client's view (bro-vfbyc)
       capped.capped || d.live?.capped === true
     );
-    registerChain(
-      d.chains,
-      wire.lanes,
-      { store: d.store, respId: d.respId, key: d.key, consumed: d.out.conv.consumed },
-      d.lane.entry,
-      d.route
-    );
+    if (d.probe === undefined) {
+      registerChain(
+        d.chains,
+        wire.lanes,
+        { store: d.store, respId: d.respId, key: d.key, consumed: d.out.conv.consumed },
+        d.lane.entry,
+        d.route
+      );
+    }
   }
   otelEvent('conductor.turn', {
     // the ROUTE that answered — for a chained turn the predecessor's
@@ -4772,6 +4925,9 @@ function responsesDeliver(
     stream: d.rreq.stream === true,
     session_reused: d.out.reused,
     session_key_ns: keyNs(d.key),
+    ...(d.probe === undefined
+      ? {}
+      : { probe: true, probe_label: d.probe, session_key_ns: 'probe' }),
     input_tokens: inputTokens,
     output_tokens: outTokens,
     duration_ms: Date.now() - d.t0,
@@ -5226,7 +5382,7 @@ async function chatCompletions(
   if (parsed === undefined) return;
   const { rreq: creq, body } = parsed;
   const t0 = Date.now();
-  const key = conversationKey(req, body);
+  const probe = probeLabelOf(req);
   const chatId = `chatcmpl-${randomBytes(12).toString('hex')}`;
   const created = Math.floor(Date.now() / 1000);
   // the lane this request rides — the model's route prefix names it —
@@ -5234,6 +5390,8 @@ async function chatCompletions(
   // records)
   const requestModel = requestModelOf(body);
   const { lane, route } = routeOf(wire, requestModel);
+  const key = probe === undefined ? conversationKey(req, body) : `probe:${lane.entry}`;
+  if (probe !== undefined && probeWallRefusal(res, lane, route, t0, probe)) return;
   const model = servedModel(requestModel, lane.opts, lane.cfg, body);
   const tools = body.tool_choice?.type !== 'none';
   // one filter per turn — the streamed leg feeds it delta-by-delta,
@@ -5254,6 +5412,7 @@ async function chatCompletions(
         parent,
         requestModel,
         signal: ac.signal,
+        probe,
       }),
       openStream:
         creq.stream === true
@@ -5293,6 +5452,7 @@ async function chatCompletions(
     t0,
     lane,
     route,
+    probe,
   });
 }
 
@@ -5317,6 +5477,7 @@ function chatDeliver(
     lane: ProviderLane;
     /** The route the turn ANSWERED under — the journal's public identity. */
     route: string;
+    probe?: string;
   }
 ): void {
   const o = chatOutcome(d.out, d.tools);
@@ -5376,6 +5537,9 @@ function chatDeliver(
     input_tokens: o.inputTokens,
     output_tokens: outTokens,
     duration_ms: Date.now() - d.t0,
+    ...(d.probe === undefined
+      ? {}
+      : { probe: true, probe_label: d.probe, session_key_ns: 'probe' }),
   });
   const usageOrUndef = d.creq.stream_options?.include_usage === true ? usage : undefined;
   if (o.replay && d.creq.stream === true) {
@@ -5427,7 +5591,7 @@ interface LaneCatalog {
  *  collapse to one per window. Deliberately short: the catalog is live
  *  data (the agent's own model options), and 60 s kills the burst a
  *  client startup makes without going stale enough to matter. */
-const CATALOG_TTL_MS = 60_000;
+export const CATALOG_TTL_MS = 60_000;
 
 /** One lane's catalog rows — its own entry, or the catalog override for
  *  the DEFAULT lane. A lane that cannot be read yields a failure, not a
@@ -5565,6 +5729,9 @@ const anthropicServedRow: ServedRow = m => ({
   description: providerPath(m),
   ...(m.prefix === undefined ? {} : { source: m.prefix }),
   created_at: '2025-01-01T00:00:00Z',
+  object: 'model',
+  created: 1_735_689_600,
+  owned_by: m.prefix ?? 'bro',
 });
 
 const servedRowHandlers: Record<string, ServedRow> = {
@@ -5574,6 +5741,11 @@ const servedRowHandlers: Record<string, ServedRow> = {
     object: 'model',
     created: 1_735_689_600,
     owned_by: m.prefix ?? 'bro',
+    type: 'model',
+    display_name: displayName(m),
+    description: providerPath(m),
+    ...(m.prefix === undefined ? {} : { source: m.prefix }),
+    created_at: '2025-01-01T00:00:00Z',
   }),
 };
 
@@ -5639,7 +5811,13 @@ function invalidateCatalog(wire: WireCtx): void {
  *  clients waits on the SAME read; none of them spends its own. */
 async function ensureCatalog(wire: WireCtx): Promise<void> {
   const cache = wire.catalog;
-  if (cache.rows !== undefined) return;
+  if (
+    cache.rows !== undefined &&
+    cache.fetchedAtMs !== undefined &&
+    Date.now() - cache.fetchedAtMs < CATALOG_TTL_MS
+  ) {
+    return;
+  }
   const pending = cache.inflight ?? refreshCatalog(wire).then(() => undefined);
   cache.inflight = pending;
   try {
@@ -5780,7 +5958,13 @@ export function conductorProxy(cfg: ConductorConfig, opts: ProviderWireOpts = {}
   const wireOpts: ProviderWireOpts = {
     ...opts,
     model: opts.model ?? cfg.model,
-    acp: { cwd: cfg.cwd, signal: poolAbort.signal, ...opts.acp },
+    acp: {
+      cwd: cfg.cwd,
+      signal: poolAbort.signal,
+      parentToken: randomUUID(),
+      idleTtlMs: cfg.idleReleaseMs ?? 300_000,
+      ...opts.acp,
+    },
   };
   // the store-side evidence trail — every conductor.* event lands as a
   // JSONL row next to serve.json so a dogfood analyst can read routing,
@@ -5852,7 +6036,10 @@ export function conductorProxy(cfg: ConductorConfig, opts: ProviderWireOpts = {}
       laneCfg.timeoutMs,
       // the idle window (spec bro-7ira8) — the request-scoped plane
       // releases its peer; the /api/v1/acp transport keeps its own
-      laneCfg.idleReleaseMs ?? 300_000
+      laneCfg.idleReleaseMs ?? 300_000,
+      {
+        claimSpawn: async () => claimRigChild(laneCfg.cwd, laneCfg.rigChildCap),
+      }
     );
     // retained conversations — one acp session per client conversation
     // (x-bro-session pin or history fingerprint). Transport death kills

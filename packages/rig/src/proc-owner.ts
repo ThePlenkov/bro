@@ -22,6 +22,7 @@ import {
   gitTry,
   groupMemberAlive,
   handleOwner,
+  lsofCwdRows,
   markerLive,
   pidAlive,
   procStat,
@@ -367,22 +368,6 @@ function darwinPids(): number[] {
     .map(p => Number(p.trim()));
 }
 
-/** one `lsof -Fn` batch → `p<pid>`/`n<path>` rows folded into the
- *  cwd map — the row parser, split out so the chunk loop stays flat */
-function lsofCwdRows(lout: string, cwdMap: Map<number, string>): void {
-  let currentPid: number | null = null;
-  for (const l of lout.split('\n')) {
-    if (l.startsWith('p')) {
-      const v = Number(l.slice(1));
-      currentPid = Number.isInteger(v) ? v : null;
-      continue;
-    }
-    if (l.startsWith('n') && currentPid !== null) {
-      cwdMap.set(currentPid, l.slice(1));
-    }
-  }
-}
-
 /** pid → cwd for a whole pid list, batched through chunked lsof runs.
  *  A failed chunk just leaves its pids to the per-pid fallback. */
 function lsofCwdMap(pids: number[]): Map<number, string> {
@@ -574,6 +559,19 @@ export function processesRootedIn(worktree: string, procDir = '/proc'): ProcHit[
   return [];
 }
 
+/** True when removing this checkout would strand a live session.  A session
+ * can be visible either as a process whose cwd/argv is rooted in the tree or
+ * as a live hook claim that names the checkout while its process is elsewhere
+ * (for example, a herdr/tmux pane).  Cleanup callers must treat either plane
+ * as a hard veto. */
+export function worktreeHasLiveSession(worktree: string, procDir = '/proc'): boolean {
+  if (processesRootedIn(worktree, procDir).length > 0) {
+    return true;
+  }
+  const hooks = hooksDirOf(worktree);
+  return hooks !== null && checkoutOccupants(hooks, worktree).length > 0;
+}
+
 function agentProcessesInProcOverride(procDir: string, root: string): ProcHit[] {
   const hits: ProcHit[] = [];
   try {
@@ -705,6 +703,7 @@ export function agentProcessesIn(worktree: string, procDir = '/proc'): ProcHit[]
   if (process.platform === 'darwin') {
     return agentProcessesInDarwin(root, procDir);
   }
+  process.emitWarning(`unsupported on ${process.platform}: agent process attribution`);
   return [];
 }
 

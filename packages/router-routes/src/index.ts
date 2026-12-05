@@ -15,6 +15,7 @@
  */
 export {
   candidates,
+  type ServedCatalog,
   inTableOrder,
   survivingChain,
   type CandidateSet,
@@ -65,6 +66,7 @@ export {
   type FormulaTrace,
   type SuccessPredicate,
 } from './formula.ts';
+export { fleetRoutingTable } from './legacy.ts';
 export {
   type CandidateScore,
   priorOnlyOutcomes,

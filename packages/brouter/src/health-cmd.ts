@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter health` — the read-model the route decision reads: can this
  * model serve right now, and if not, why and until when.
@@ -7,12 +8,15 @@
  * "walled until" and "N sessions open" — it does not decide.
  */
 import { flag } from '@broject/core';
-import type { HealthSnapshot } from '@broject/core';
+import { healthStatus, type HealthSnapshot } from '@broject/core';
 import { healthSnapshot, migrateStore, openStore, routerStorePath } from '@broject/router-store';
 
 /** One verdict, as the table renders it. */
 function row(key: string, verdict: HealthSnapshot[string]): string {
-  const state = verdict.available ? 'available' : (verdict.reason ?? 'unavailable');
+  const state =
+    healthStatus(verdict) === 'healthy'
+      ? 'healthy'
+      : `${healthStatus(verdict)}${verdict.reason === undefined ? '' : ` — ${verdict.reason}`}`;
   const until =
     verdict.until === undefined ? '' : `\tuntil ${new Date(verdict.until).toISOString()}`;
   const sessions = verdict.openSessions === undefined ? '' : `\t${verdict.openSessions} open`;
@@ -25,7 +29,7 @@ export async function runHealthCommand(argv: string[]): Promise<void> {
   const handle = openStore(path);
   if (!handle.ok) {
     console.error(`brouter health: the ledger is unavailable — ${handle.reason}`);
-    process.exit(1);
+    commandFailure(1);
   }
   try {
     // a fresh machine must still answer — the tables are what the read needs
@@ -40,7 +44,7 @@ export async function runHealthCommand(argv: string[]): Promise<void> {
       console.log(row(key, snapshot[key]!));
     }
     if (keys.length === 0) {
-      console.log('no walls and no open sessions — every served model is available');
+      console.log('no recorded models — every unknown model remains eligible (fail-open)');
     }
   } finally {
     handle.close();

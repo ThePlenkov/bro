@@ -4,7 +4,15 @@
  * the plugins/work imports the verbs need so any act module can pull it
  * in without closing a module cycle.
  */
-import { flag, printUsage, type ExitCode, type PrTarget, type ReviewFacade } from '@broject/core';
+import {
+  CommandError,
+  EXIT,
+  flag,
+  printUsage,
+  type ExitCode,
+  type PrTarget,
+  type ReviewFacade,
+} from '@broject/core';
 
 export function usage(exitCode: ExitCode = 2): never {
   printUsage(
@@ -12,6 +20,7 @@ export function usage(exitCode: ExitCode = 2): never {
 
 Commands:
   status [PR] [--json]              PR state + exit gate JSON
+  annotations [PR] [--json]         check-run annotations for the PR head
   wait [PR] [--interval S] [--timeout M] [--merge] [--cleanup] [--bead ID] [--detach] [--json]
                                     Poll the gate until it settles; --merge lands on green,
                                     --cleanup retires the worktree + local branch after it;
@@ -32,6 +41,10 @@ Commands:
         --file TSV                  Batch resolve: <thread_id>[\t<comment>] per line —
                                     a resolve sweep over N threads in one command
         --unresolve                 resolve → unresolve instead
+  defer ID[,ID...] --bead ID        Append thread bodies to a debt bead, reply
+                                    "deferred -> <bead>", then resolve
+        --new-bead TITLE             Create a debt bead instead of --bead
+        --pr N                       Fetch threads from an explicit PR
   reply --thread ID --comment T     Reply without resolving
         --file TSV                  Batch reply: <thread_id>\t<body> per line
   dismiss [PR] [--dry-run] [--message T]
@@ -51,6 +64,7 @@ export const VALUE_FLAGS = new Set([
   '--interval',
   '--timeout',
   '--bead',
+  '--new-bead',
   '--message',
 ]);
 
@@ -94,14 +108,14 @@ function resolveImplicit(rev: ReviewFacade, repo: string, mode: ResolveMode): Re
     console.error(
       'error: no open PR for current branch — pass a PR number (`bro act status <PR>`), or run `bro watch` for the gated-PR board'
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   const link = rev.prLink(repo, auto.pr);
   if (mode === 'strict') {
     console.error(
       `error: refusing to act on auto-resolved PR ${link} — ` + 'pass a PR number explicitly'
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   if (mode === 'read') {
     console.error(`act: resolved current PR ${link} — most recently updated open PR`);
@@ -124,7 +138,7 @@ export function resolvePr(
   const pr = Number(prRaw);
   if (!Number.isInteger(pr) || pr <= 0) {
     console.error(`error: invalid PR number "${prRaw}"`);
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   return { repo, pr, source: 'explicit' };
 }

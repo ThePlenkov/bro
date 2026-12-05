@@ -33,6 +33,14 @@ describe('evaluateExitGate', () => {
     assert.equal(g.reopened_threads, 0);
   });
 
+  it('treats a malformed legacy reopenedThreads value as absent', () => {
+    const legacy = open();
+    (legacy as { reopenedThreads: unknown }).reopenedThreads = 7;
+    const g = evaluateExitGate(legacy);
+    assert.equal(g.ok, true);
+    assert.equal(g.reopened_threads, 0);
+  });
+
   it('blocks on open threads and pending/failing checks', () => {
     const g = evaluateExitGate(open({ openThreads: 2, ciPending: 1, ciFailing: 1 }));
     assert.equal(g.ok, false);
@@ -50,6 +58,14 @@ describe('evaluateExitGate', () => {
     const g = evaluateExitGate(open({ reviewersFailing: 2 }));
     assert.equal(g.ok, true);
     assert.equal(g.reviewers_failing, 2);
+  });
+
+  it('blocks when a ruleset-required context is absent from the rollup', () => {
+    const gate = evaluateExitGate(open({ requiredChecksMissing: ['SonarCloud Code Analysis'] }));
+    assert.equal(gate.ok, false);
+    assert.deepEqual(gate.blockers, [
+      'required status check "SonarCloud Code Analysis" is missing from the head',
+    ]);
   });
 
   it('blocks on SAST findings, conflicts, drafts, unknown mergeability', () => {

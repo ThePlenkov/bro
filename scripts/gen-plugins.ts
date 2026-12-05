@@ -2,7 +2,7 @@
  * gen-plugins — materialize per-client plugin adapters under plugins/.
  *
  * The repo root is the Agent Plugin (plugin.json + skills/ per
- * agent-plugins.org and agentskills.io) and the Devin plugin. Host
+ * agent-plugins.org and agentskills.io) and the provider plugin. Host
  * directories carry only that client's extras (manifest, hooks). Codex
  * installs the repo root, so it does not get a skills tree of its own.
  *
@@ -23,7 +23,7 @@
  * the event map below. `check:plugins` fails CI when an adapter drifts.
  *
  * `/bro` is the one dispatcher command every client ships: the canonical
- * content is skills/bro/SKILL.md (devin skills ARE slash commands, and
+ * content is skills/bro/SKILL.md (provider skills ARE slash commands, and
  * every skills/-linked client resolves the same file); Claude's native
  * surface is commands/bro.md, generated here from that body so
  * `check:plugins` catches drift.
@@ -47,7 +47,9 @@ import {
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CURSOR_SELF_TOOL_MATCHER } from '../packages/cli/src/cursor-hook.ts';
+import { providerHooksJson } from '../packages/devin/src/plugin.ts';
 import { bundleAdapter } from './bundle-adapter.ts';
+import { renderSkillCommand, SkillCommandError, skillCommands } from './skill-command.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = process.argv.includes('--check');
@@ -98,7 +100,7 @@ if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)
 }
 
 // agent-plugins 1.0 shape — hand-rolled check (no ajv dep): a malformed
-// manifest currently only fails at `devin plugins install` time
+// manifest currently only fails at the client plugin install step
 const REQUIRED_STRING_FIELDS = ['name', 'version', 'description'];
 const KNOWN_TOP_LEVEL = new Set([
   '$schema',
@@ -298,47 +300,6 @@ function cursorHooksJson() {
   return `${JSON.stringify(body, null, 2)}\n`;
 }
 
-/** Devin's hook manifest is generated, not hand-written: the event map,
- * matchers, timeouts, and the command shape live here so check:plugins
- * detects any drift instead of linting a JSON file. Every command is the
- * thin contract the Claude/Codex manifests already ship — one client
- * var, one direct `${DEVIN_PLUGIN_ROOT}/hooks/run.sh` call, fail-fast.
- * The launcher owns plugin-root resolution, the run_bounded watchdog,
- * the Tier-0 mode fast-paths, and every no-CLI answer; a manifest-level
- * `bro hooks` fallback would bypass all of it — unbounded where no
- * watcher wraps it, marginally inside the hook budget where one does —
- * so there is none. */
-function devinHooksJson() {
-  const cmd = event => `"\${DEVIN_PLUGIN_ROOT}/hooks/run.sh" ${event} || true`;
-  // post-tool stays detached (#801): fire-and-forget telemetry must never
-  // block the agent's next turn — stdin is captured to a tempfile first
-  // (a detached child cannot read the parent's pipe once the shell
-  // exits), then run.sh runs in a subshell redirected off the hook's
-  // pipes so a host reading to EOF is not blocked by the detached work.
-  // A mktemp failure drops the event: with no tempfile there is nothing
-  // to detach on, and a synchronous run.sh would block the agent for the
-  // launcher's remaining watchdog budget — the exact stall this contract
-  // exists to prevent (codeant on PR #1025). A cat failure drops it too:
-  // stdin was already consumed, so no fallback can replay the payload.
-  const cmdDetached = event =>
-    `if _f=$(mktemp 2>/dev/null) && [ -n "$_f" ]; then if cat > "$_f"; then ` +
-    `("\${DEVIN_PLUGIN_ROOT}/hooks/run.sh" ${event} < "$_f"; rm -f "$_f") </dev/null >/dev/null 2>&1 & ` +
-    `else rm -f "$_f"; fi; fi; exit 0`;
-  const hook = (event, timeout, matcher = '', command = cmd) => ({
-    matcher,
-    hooks: [{ type: 'command', command: command(event), timeout }],
-  });
-  const body = {
-    SessionStart: [hook('session-start', 20)],
-    PostCompaction: [hook('post-compaction', 20)],
-    UserPromptSubmit: [hook('prompt-submit', 15)],
-    PostToolUse: [hook('post-tool', 10, '^exec$', cmdDetached)],
-    Stop: [hook('stop', 25)],
-    PermissionRequest: [hook('permission', 10, '^exec$')],
-  };
-  return `${JSON.stringify(body, null, 2)}\n`;
-}
-
 function opencodeReadme() {
   return `# bro — opencode plugin
 
@@ -348,8 +309,10 @@ plugin** — opencode loads a plugin as a DIRECTORY, and it raises the TUI
 half only for a package that also has a server, so the three modules here
 belong together:
 
-\`index.ts\` — the server half, a verbatim copy of
-\`packages/agent-plugins/opencode/src/opencode.ts\`. A \`Plugin.define({ id,
+\`index.ts\` — the server half, a bundle of
+\`packages/agent-plugins/opencode/src/opencode.ts\` with the shared
+adapter core folded in (same build as the pi/omp extensions). A
+\`Plugin.define({ id,
 setup })\` default export: the context/compaction/prompt session hooks, the
 tool guard + result enrichment, the permission evaluate hook, the shell env,
 the bro tool namespace (\`bro_status\`, \`bro_convoy_status\`, \`bro_act_status\`,
@@ -384,7 +347,7 @@ they drift.
 ## Install
 
 \`\`\`sh
-bro plugins install opencode            # both scopes
+bro plugins install opencode            # one scope — opencode can't dedupe project+global copies
 bro plugins install opencode --global   # ~/.config/opencode/plugins/bro/
 bro plugins install opencode --local    # <repo>/.opencode/plugins/bro/
 \`\`\`
@@ -407,13 +370,15 @@ function kiloReadme() {
 Agent's sidekick for kilo: bro subcommands as a tool, session-start
 rehydration, a stop-gate warn on \`session.idle\`, and auto-approve for
 bro/bd shell calls — over kilo's native plugin bus. \`bro.ts\` is a
-verbatim copy of \`packages/agent-plugins/kilo/src/kilo.ts\`, generated by
-\`npm run gen:plugins\`; \`check:plugins\` fails when it drifts.
+bundle of \`packages/agent-plugins/kilo/src/kilo.ts\` with the shared
+adapter core folded in (same build as the pi/omp extensions),
+generated by \`npm run gen:plugins\`; \`check:plugins\` fails when it
+drifts.
 
 ## Install
 
 \`\`\`sh
-bro plugins install kilo            # both scopes
+bro plugins install kilo            # one scope — kilo can't dedupe project+global copies
 bro plugins install kilo --global   # ~/.config/kilo/bro/bro.ts + kilo.json plugin[] entry
 bro plugins install kilo --local    # <repo>/.kilo/plugin/bro.ts
 \`\`\`
@@ -459,7 +424,7 @@ one self-contained module (node builtins only) by
 ## Install
 
 \`\`\`sh
-bro plugins install pi            # both scopes
+bro plugins install pi            # one scope — pi can't dedupe project+global copies
 bro plugins install pi --global   # ~/.pi/agent/extensions/bro.ts
 bro plugins install pi --local    # <repo>/.pi/extensions/bro.ts
 \`\`\`
@@ -645,14 +610,29 @@ const ADAPTERS = {
   'plugins/opencode/bro': {
     // the v2 catalog plugin — one directory, three modules. opencode
     // loads a plugin as a directory and raises the TUI half only for a
-    // package that also has a server, so they belong together.
-    'index.ts': 'packages/agent-plugins/opencode/src/opencode.ts',
+    // package that also has a server, so they belong together. The
+    // server half is BUNDLED like pi/omp: the shared adapter core is
+    // folded in and rpc.ts inlines with it; the emitted rpc.ts stays
+    // for tui.tsx, which imports it relatively.
+    'index.ts': [
+      await bundleAdapter('packages/agent-plugins/opencode/src/opencode.ts', {
+        external: [/^@opencode\/plugin/],
+      }),
+    ],
     'tui.tsx': 'packages/agent-plugins/opencode/src/tui.tsx',
     'rpc.ts': 'packages/agent-plugins/opencode/src/rpc.ts',
     'README.md': [opencodeReadme()],
   },
   'plugins/kilo/bro': {
-    'bro.ts': 'packages/agent-plugins/kilo/src/kilo.ts',
+    // BUNDLED like pi/omp: the adapter imports the shared core, and the
+    // shipped file has to stand alone — kilo loads it with no
+    // node_modules to resolve against. `@kilocode/plugin` stays an
+    // import: the host provides it.
+    'bro.ts': [
+      await bundleAdapter('packages/agent-plugins/kilo/src/kilo.ts', {
+        external: [/^@kilocode\/plugin/],
+      }),
+    ],
     'README.md': [kiloReadme()],
   },
   'plugins/pi/bro': {
@@ -676,7 +656,7 @@ const ADAPTERS = {
   },
   'plugins/devin/bro': {
     'plugin.json': 'plugin.json',
-    'hooks.json': [devinHooksJson()],
+    'hooks.json': [providerHooksJson()],
   },
   'plugins/claude/bro': {
     // hand-written (Claude event names). Not hooks/hooks.json: that path
@@ -705,9 +685,10 @@ const VERSIONED_SOURCES = [
   'plugins/codex/bro/hooks/hooks.json',
   // the materialized opencode modules carry the npx fallback pin
   'packages/agent-plugins/opencode/src/opencode.ts',
-  // the pi and omp extensions carry the same pin
+  // the pi, omp and kilo extensions carry the same pin
   'packages/agent-plugins/pi/src/pi.ts',
   'packages/agent-plugins/omp/src/omp.ts',
+  'packages/agent-plugins/kilo/src/kilo.ts',
 ];
 const PIN_RE = /@broject\/bro@[\w.:-]+/g;
 
@@ -771,10 +752,8 @@ function emit(path, content) {
   writeFileSync(p, content);
 }
 
-// the devin hook manifest is generated like every other artifact — the
-// root file and the adapter copy both emit from devinHooksJson(), so a
-// hand-edit to either surfaces as drift here, not as a separate lint
-emit('hooks.json', devinHooksJson());
+// The provider-owned hook manifest is generated like every other artifact.
+emit('hooks.json', providerHooksJson());
 
 // keep every `@broject/bro@…` npx pin equal to plugin.json's version
 for (const src of VERSIONED_SOURCES) {
@@ -878,61 +857,44 @@ emit(
   })
 );
 
-// `/bro` — one dispatcher command across clients. skills/bro/SKILL.md is
-// the canonical content: devin resolves skills as slash commands, codex
-// and every skills/-linked adapter read the same file. Claude's native
-// surface is commands/bro.md; opencode's is .opencode/commands/bro.md —
-// derived from the skill body here so a hand edit on either side surfaces
-// as check:plugins drift. (Codex has no custom prompt surface: it reads
-// the canonical skills/bro/SKILL.md.) opencode's /bro is also native
-// (opencode-tui.ts), but the command file ships too.
-const BRO_SKILL = 'skills/bro/SKILL.md';
-if (!existsSync(join(ROOT, BRO_SKILL))) {
-  // same convention as the `null` adapter entries: generation can't
-  // create a missing hand-written source — error in write mode, drift
-  // in check mode
-  if (!CHECK) {
-    console.error(`required canonical file missing: ${BRO_SKILL}`);
+// Plugin commands derived from skill bodies (scripts/skill-command.ts).
+// `/bro` — one dispatcher command across clients: skills/bro/SKILL.md is
+// the canonical content (the provider client resolves skills as slash
+// commands, codex and every skills/-linked adapter read the same file).
+// Claude's native surface is commands/<name>.md, derived from the skill
+// body here so a hand edit on either side surfaces as check:plugins
+// drift. `/bro:ship` (BRO-21) is namespaced: Claude Code owns the bare
+// `/ship`. (Codex has no custom prompt surface: it reads the canonical
+// skill.) opencode's /bro is native (opencode-tui.ts).
+// the npx fallback pin tracks the release line (major.minor) the skill
+// advertises — the grouped `bro review`/`bro flow` surface needs 0.3+
+const broReleaseLine = cliVersion.split('.').slice(0, 2).join('.');
+for (const cmd of skillCommands(broReleaseLine)) {
+  if (!existsSync(join(ROOT, cmd.skill))) {
+    // same convention as the `null` adapter entries: generation can't
+    // create a missing hand-written source — error in write mode, drift
+    // in check mode
+    if (!CHECK) {
+      console.error(`required canonical file missing: ${cmd.skill}`);
+      process.exit(1);
+    }
+    drift.push(cmd.skill);
+    continue;
+  }
+  try {
+    emit(cmd.out, renderSkillCommand(cmd, readFileSync(join(ROOT, cmd.skill), 'utf8')));
+  } catch (err) {
+    if (!(err instanceof SkillCommandError)) throw err;
+    console.error(err.message);
     process.exit(1);
   }
-  drift.push(BRO_SKILL);
-} else {
-  const skillText = readFileSync(join(ROOT, BRO_SKILL), 'utf8');
-  const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(skillText);
-  if (fm === null) {
-    console.error(`${BRO_SKILL}: no YAML frontmatter — cannot derive commands/bro.md`);
-    process.exit(1);
-  }
-  const body = skillText.slice(fm[0].length);
-  // the skill's leading H1 must come first — markdownlint MD041 wants a
-  // top-level heading before any text, so the `$ARGUMENTS` note follows
-  // the title instead of preceding it (that order also produced the
-  // double blank line MD012 flagged)
-  const trimmed = body.replace(/^\s+/, '');
-  if (!/^#(?:\s|$)/.test(trimmed)) {
-    console.error(`${BRO_SKILL}: body must start with a level-one heading`);
-    process.exit(1);
-  }
-  const h1End = trimmed.indexOf('\n');
-  const h1 = h1End === -1 ? trimmed : trimmed.slice(0, h1End);
-  // one blank line between the $ARGUMENTS note and the body — the skill's
-  // own leading blank run would land as consecutive blanks (MD012); the
-  // emit template already ends the note's line, so rest carries one \n
-  const rest = (h1End === -1 ? '' : trimmed.slice(h1End)).replace(/^(\r?\n)+/, '\n');
-  // the npx fallback pin tracks the release line (major.minor) the skill
-  // advertises — the grouped `bro review`/`bro flow` surface needs 0.3+
-  const broReleaseLine = cliVersion.split('.').slice(0, 2).join('.');
-  emit(
-    'commands/bro.md',
-    `---\ndescription: bro dispatcher — orient on the board, then hand off to the named bro family and its skill\nallowed-tools: Bash(bro *), Bash(npx -y @broject/bro@${broReleaseLine} *)\n---\n\n<!-- GENERATED from ${BRO_SKILL} — edit the skill, then \`npm run gen:plugins\` -->\n\n${h1}\n\nThe user invoked \`/bro\` with arguments: \`$ARGUMENTS\`\n${rest}`
-  );
-  // opencode: /bro is handled by the plugin (TUI/V2 command). A file-based
-  // command here makes opencode expand/dump the template visibly — don't ship it.
-  const ocCmd = join(ROOT, '.opencode/commands/bro.md');
-  if (existsSync(ocCmd)) {
-    if (CHECK) drift.push('.opencode/commands/bro.md');
-    else rmSync(ocCmd, { force: true });
-  }
+}
+// opencode: /bro is handled by the plugin (TUI/V2 command). A file-based
+// command here makes opencode expand/dump the template visibly — don't ship it.
+const ocCmd = join(ROOT, '.opencode/commands/bro.md');
+if (existsSync(ocCmd)) {
+  if (CHECK) drift.push('.opencode/commands/bro.md');
+  else rmSync(ocCmd, { force: true });
 }
 
 for (const [dir, files] of Object.entries(ADAPTERS)) {

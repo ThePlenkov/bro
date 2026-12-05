@@ -4,10 +4,12 @@
  * (spec specs/bro-7d5nb.md §write-ahead journal). A stage's side
  * effects are never the resume point: the runner writes INTENT before
  * invoking an engine, then appends the same record again with `verdict`
- * filled once the stage settles — same `seq`, last row per seq wins on
- * read. An intent whose seq never completed means "the side effect may
- * or may not have landed"; resume re-checks the world instead of
- * re-firing blindly.
+ * filled once the stage settles — same `seq`, last lifecycle row per
+ * seq wins on read. An intent whose seq never completed means "the side
+ * effect may or may not have landed"; resume re-checks the world instead
+ * of re-firing blindly. Observation rows (`observe` set) annotate a
+ * lifecycle row with diagnostics and never participate in that
+ * reconstruction.
  *
  * Alert rows (`alert` set, intent `"alert"`) mark fail-closed parks — a
  * gate that could not evaluate, a fix verdict without notes, an
@@ -18,22 +20,22 @@
  * nothing lands in git); plain append is atomic at this size; reads
  * drop malformed lines so a torn tail can't poison the journal.
  */
-import {
-  appendFileSync,
-  closeSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  statSync,
-} from 'node:fs';
+import { closeSync, fstatSync, readSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from '@broject/core';
+import {
+  GIT_SYNC_PROBE_TIMEOUT_MS,
+  gitCommonDir,
+  mkdirPrivateSync,
+  openPrivateAppendSync,
+  openPrivateReadSync,
+  readPrivateFileSync,
+} from '@broject/core';
 
 /** One journal line — the write-ahead record. Snake_case on purpose:
  *  a stored wire shape like the registry rows, not a TS API surface.
- *  A `seq` appears once while only intent landed (the crash window)
- *  and twice once the verdict completes the record. */
+ *  A lifecycle `seq` appears once while only intent landed (the crash
+ *  window) and twice once the verdict completes the record; diagnostic
+ *  rows copy that seq under `observe` without becoming lifecycle state. */
 export interface JournalRow {
   /** run the record belongs to */
   run_id: string;
@@ -68,10 +70,21 @@ export interface JournalRow {
   detail?: string;
   /** stage a wake re-enters after an alert park */
   resume?: string;
+  /** diagnostic annotation marker — the row observes the lifecycle
+   *  intent whose seq it copies; `journalRecords` skips these rows so
+   *  observability can never change resume semantics */
+  observe?: string;
   /** the run's recorded customer identity — stamped at creation so a
    *  resume can't silently swap who may sign the accept gate (a
    *  different `opts.customer` than the journaled one fails closed) */
   customer?: string;
+  /** machine cap supplied at creation; unlike formula limits this survives
+   *  a wake and is restored into RunOptions.maxInFlight */
+  max_in_flight?: number;
+  /** the run's seed context, stamped on the first row the run writes —
+   *  a wake replays it before any settled stage payload, so ctx the
+   *  creator only held in-process (ship's intent/mode) survives resume */
+  seed_ctx?: Record<string, unknown>;
   /** content-hash of the formula this run interprets */
   formula_sha: string;
   ts: string;
@@ -117,6 +130,17 @@ export function pipelineJournalPath(loc: JournalLocator): string | null {
   }
   const dir = pipelineDir(loc);
   return dir === null ? null : join(dir, `${loc.runId}.journal.jsonl`);
+}
+
+/** Per-run starter lease. A starter holds this while its async invocation is
+ * live; the waker treats a live holder as ineligible, while a dead holder is
+ * crash residue and remains recoverable. */
+export function pipelineStarterLockPath(loc: JournalLocator): string | null {
+  if (!RUN_ID_RE.test(loc.runId)) {
+    throw new Error(`pipeline starter lock: unsafe run id ${JSON.stringify(loc.runId)}`);
+  }
+  const dir = pipelineDir(loc);
+  return dir === null ? null : join(dir, `${loc.runId}.starter.lock`);
 }
 
 /** The durable journal for a run under `loc.dir`'s git common dir —
@@ -173,32 +197,62 @@ export function memoryJournal(runId?: string): PipelineJournal {
 }
 
 /** Plain append is atomic at row size; the journal dir is created on
- *  first write. A file that ends mid-row gets a separator first: a
- *  killed writer leaves a torn tail, and a naive append would
- *  concatenate the next row onto it — losing BOTH (the merged line
- *  parses as garbage and drops). The torn bytes stay torn; the row
- *  lands on a fresh line. O(1): only the last byte is read. The
- *  generic form — every pipeline-plane JSONL file (journals, customer
+ *  first write. Rows are newline-terminated. A file that ends mid-row gets
+ *  a separator first: a killed writer leaves a torn tail, and a naive append
+ *  would concatenate the next row onto it — losing BOTH. The torn bytes stay
+ *  torn; the row lands on a fresh line. O(1): only the last byte is read.
+ *  The generic form — every pipeline-plane JSONL file (journals, customer
  *  channels) shares the same torn-tail append contract. */
-export function appendJsonlRow(file: string, row: unknown): void {
-  mkdirSync(dirname(file), { recursive: true });
-  let sep = '';
+function needsRowSeparator(file: string): boolean {
+  let fd: number;
   try {
-    const size = statSync(file).size;
-    if (size > 0) {
-      const fd = openSync(file, 'r');
-      try {
-        const last = Buffer.alloc(1);
-        readSync(fd, last, 0, 1, size - 1);
-        sep = last[0] === 0x0a ? '' : '\n';
-      } finally {
-        closeSync(fd);
-      }
-    }
-  } catch {
-    sep = ''; // absent/unreadable file — nothing to separate from
+    fd = openPrivateReadSync({ path: file });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
   }
-  appendFileSync(file, `${sep}${JSON.stringify(row)}\n`);
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0) return false;
+    const last = Buffer.alloc(1);
+    if (readSync(fd, last, 0, 1, size - 1) !== 1) {
+      throw new Error(`journal tail probe short-read ${file}`);
+    }
+    return last[0] !== 0x0a;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+interface JournalWrite {
+  fd: number;
+  text: string;
+  file: string;
+}
+
+/** writeSync may legally complete fewer bytes than requested; the write-ahead
+ *  journal must either land the whole row or fail loud, never report a silent
+ *  truncation as a durable lifecycle record. */
+function writeAll(write: JournalWrite): void {
+  const bytes = Buffer.from(write.text);
+  for (let offset = 0; offset < bytes.length; ) {
+    const written = writeSync(write.fd, bytes, offset, bytes.length - offset, null);
+    if (written <= 0) {
+      throw new Error(`journal append short-write ${write.file}`);
+    }
+    offset += written;
+  }
+}
+
+export function appendJsonlRow(file: string, row: unknown): void {
+  mkdirPrivateSync({ path: dirname(file) });
+  const sep = needsRowSeparator(file) ? '\n' : '';
+  const fd = openPrivateAppendSync({ path: file });
+  try {
+    writeAll({ fd, text: `${sep}${JSON.stringify(row)}\n`, file });
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function appendJournalRow(file: string, row: JournalRow): void {
@@ -223,12 +277,20 @@ function isJournalRow(v: unknown): v is JournalRow {
   if (!isRecord(v)) {
     return false;
   }
-  const ints = REQUIRED_INTS.every(k => posInt(v[k]));
-  const strings = REQUIRED_STRINGS.every(k => nonEmpty(v[k]));
+  const entries = new Map(Object.entries(v));
+  const ints = REQUIRED_INTS.every(k => posInt(entries.get(k)));
+  const strings = REQUIRED_STRINGS.every(k => nonEmpty(entries.get(k)));
   // formula_sha must be PRESENT (a missing field would crash the
   // drift check's .slice) but may be the empty string (runs started
   // without a sha stamp '').
-  return ints && strings && typeof v.formula_sha === 'string';
+  return ints && strings && typeof v.formula_sha === 'string' && optionalJournalFields(v);
+}
+
+function optionalJournalFields(v: Record<string, unknown>): boolean {
+  const cap = v.max_in_flight;
+  const capOk = cap === undefined || (Number.isInteger(cap) && (cap as number) >= 0);
+  const observeOk = v.observe === undefined || nonEmpty(v.observe);
+  return capOk && observeOk && (v.seed_ctx === undefined || isRecord(v.seed_ctx));
 }
 
 /** The whole journal file, malformed lines dropped — a torn last line
@@ -236,7 +298,7 @@ function isJournalRow(v: unknown): v is JournalRow {
 export function readJournalFile(file: string): JournalRow[] {
   let text: string;
   try {
-    text = readFileSync(file, 'utf8');
+    text = readPrivateFileSync({ path: file });
   } catch (e) {
     // Only a missing file means "empty journal" — an unreadable file
     // that IS present must not masquerade as an empty run (resume
@@ -263,16 +325,15 @@ export function readJournalFile(file: string): JournalRow[] {
   return rows;
 }
 
-/** Records reconstructed from rows — last row per `seq` wins (an
- *  intent's completing verdict rewrites its line), seq-ordered. The
- *  runner reads this view: a record with `verdict` settled the stage,
- *  one without is the crash window, `alert` rows are fail-closed parks. */
+/** Lifecycle records reconstructed from rows — last lifecycle row per
+ *  `seq` wins (an intent's completing verdict rewrites its line),
+ *  seq-ordered; observation rows stay available in the raw row stream
+ *  but never become resume state. The runner reads this view: a record
+ *  with `verdict` settled the stage, one without is the crash window,
+ *  `alert` rows are fail-closed parks. */
 export function journalRecords(rows: JournalRow[]): JournalRow[] {
-  const bySeq = new Map<number, JournalRow>();
-  for (const r of rows) {
-    bySeq.set(r.seq, r);
-  }
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  const lifecycle = rows.filter(r => r.observe === undefined).map(r => [r.seq, r] as const);
+  return [...new Map(lifecycle).values()].sort((a, b) => a.seq - b.seq);
 }
 
 /** The resume contract — the LAST record when its intent never

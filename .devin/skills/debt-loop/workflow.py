@@ -4,6 +4,7 @@ import asyncio
 import glob
 import json
 import os
+import stat
 
 
 def is_bro_checkout(path):
@@ -105,7 +106,47 @@ LAND_SCHEMA = {
 
 def open_rows_in(path):
     rows = []
-    with open(path) as fh:
+    # The harvest dir is repo-shaped content — a planted symlink could point
+    # a globbed name anywhere. Confinement anchors at the real REPO root, not
+    # the harvest dir: a symlinked harvest dir (or ancestor) must not become
+    # its own anchor. Outside-the-repo paths are the escape that leaks private
+    # files into agent prompts, so they never open.
+    repo_real = os.path.realpath(REPO_DIR)
+    root = os.path.realpath(HARVEST_DIR)
+    if os.path.commonpath([repo_real, root]) != repo_real:
+        return rows
+    real = os.path.realpath(path)
+    if os.path.commonpath([root, real]) != root:
+        print(f"debt-loop: skipping harvest outside the harvest root: {path}")
+        return rows
+    # O_NOFOLLOW closes the race behind the confinement check: a symlink
+    # swapped in after resolution fails the open instead of escaping — and a
+    # failed open skips the file rather than crashing the loop.
+    # O_NONBLOCK matters for exactly one case: a planted FIFO named
+    # x.jsonl — a blocking O_RDONLY open waits forever for a writer that
+    # never comes, hanging the whole loop instead of crashing it. On
+    # regular files the flag is inert, so the classifier below decides.
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        print(f"debt-loop: skipping unreadable harvest: {path}")
+        return rows
+    # a globbed entry can be a DIRECTORY or FIFO named x.jsonl — both
+    # pass the confinement check, but neither yields rows. fstat on the
+    # live fd, not isfile: the verdict is race-free because it describes
+    # the very file object the rows are read from — and it is wrapped
+    # because an fstat failure must close the descriptor, not leak it.
+    try:
+        is_reg = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        os.close(fd)
+        print(f"debt-loop: skipping unreadable harvest: {path}")
+        return rows
+    if not is_reg:
+        os.close(fd)
+        print(f"debt-loop: skipping non-regular harvest: {path}")
+        return rows
+    with os.fdopen(fd) as fh:
         for line in fh:
             line = line.strip()
             if not line:

@@ -62,6 +62,10 @@ describe('parseBrouter', () => {
   test('the decision model is a provider and a mode — the three modes are all legal', () => {
     const cfg = parseBrouter({ router: { provider: 'orca', mode: 'shadow' } });
     assert.deepEqual(cfg.router, { provider: 'orca', mode: 'shadow' });
+    assert.deepEqual(parseBrouter({ router: { provider: 'orca' } }).router, {
+      provider: 'orca',
+      mode: 'shadow',
+    });
     assert.deepEqual(parseBrouter({ router: { provider: 'orca', mode: 'off' } }).router, {
       provider: 'orca',
       mode: 'off',
@@ -70,9 +74,21 @@ describe('parseBrouter', () => {
 
   test('a decision model without a provider or with an unknown mode drops the section', () => {
     const lines = err(() => parseBrouter({ router: { provider: '', mode: 'shadow' } }));
-    assert.ok(lines.some(l => /brouter\.router requires provider \+ mode/.test(l)));
+    assert.ok(
+      lines.some(l =>
+        /brouter\.router requires provider; mode must be shadow\|enforce\|off \(defaults to shadow\) — section dropped/.test(
+          l
+        )
+      )
+    );
     const bad = err(() => parseBrouter({ router: { provider: 'orca', mode: 'yes' } }));
-    assert.ok(bad.some(l => /brouter\.router requires provider \+ mode/.test(l)));
+    assert.ok(
+      bad.some(l =>
+        /brouter\.router requires provider; mode must be shadow\|enforce\|off \(defaults to shadow\) — section dropped/.test(
+          l
+        )
+      )
+    );
     assert.equal(parseBrouter({ router: { provider: 'orca', mode: 'yes' } }).router, undefined);
   });
 

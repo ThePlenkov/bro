@@ -97,6 +97,7 @@ const GUIDES: Record<string, string> = {
   work: 'stack',
   status: 'status',
   serve: 'status',
+  ship: 'ship',
   sweep: 'sweep',
   check: 'utility',
   cleanup: 'utility',

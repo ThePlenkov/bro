@@ -34,4 +34,13 @@ The scheduler ends in `task`, `gated`, or `idle`.
   merge-slot semaphore family) are excluded `bd`-side before
   classification.
 
+## Ordering
+
+`order = "priority"` (the default) ranks by priority, then unblocking
+leverage — `dependent_count`, the number of beads waiting on this one —
+then age. A bead that frees three waiting beads is picked before an
+older bead that frees none. The pick line and `--json` output say so
+(`unblocks N` / `dependent_count`); `oldest` and `newest` order by age
+alone.
+
 The gate, not a prompt, decides when a claimed task is done.

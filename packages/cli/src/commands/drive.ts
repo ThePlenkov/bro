@@ -49,7 +49,7 @@
  *
  * Occupancy is the guard bro-pywx hardens: never spawn into a worktree
  * a live session works in. Planes: the agents facade, a live foreign
- * watch marker on the PR (a `bro loop` heartbeat, `act wait`, convoy —
+ * watch marker on the PR (a `bro loop` coverage marker, `act wait`, convoy —
  * bro-0aa87's mutual exclusion: the gate already has a supervisor),
  * the worktree's own claim marker, fresh .work markers, and a /proc cwd
  * scan that follows a process's ancestry to an agent-shaped root —
@@ -59,7 +59,7 @@
  * one that ages them — a stale occupant is adopted, not obeyed.
  *
  * One drive per repo: `bro/drive.lock` in the git common dir is held
- * heartbeated for the process lifetime — a second `bro drive` (a
+ * renewed for the process lifetime — a second `bro drive` (a
  * respawn wrapper's duplicate) stands by behind the incumbent and
  * takes over when it exits, never runs concurrently (spec bro-2duu9).
  *
@@ -73,8 +73,11 @@ import { type FSWatcher, watch } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, join } from 'node:path';
 import {
+  CommandError,
+  EXIT,
   awaitFileLock,
   busSocketPath,
+  busStatus,
   busSubscribe,
   checkBeads,
   type ClaimFacade,
@@ -85,8 +88,7 @@ import {
   gitCommonDir,
   gitTry,
   holdRoleLease,
-  localLeaseStore,
-  projectId,
+  leaseStoreFor,
   reviewHost,
   sessionProject,
   type BusSubscription,
@@ -114,13 +116,14 @@ import {
   type AgentConnectorEnv,
 } from '../agent-connectors.ts';
 import { reconcileLanePause } from '../lane.ts';
-import { flag } from './args.ts';
+import { deprecatedFlag, flag } from './args.ts';
 import { defaultBranch, runActCommand } from './act.ts';
 import { emitDevinUsage } from '@broject/devin';
 import {
   foreignPushEvent,
   readHeadMemory,
   sessionArmedPrs,
+  sessionsWithOwnPush,
   writeHeadMemory,
 } from './foreign-push.ts';
 import { spawnStepAgent } from './agents.ts';
@@ -166,6 +169,50 @@ export interface DriveArgs {
   connector?: string;
 }
 
+interface BusRecoveryDeps {
+  status: typeof busStatus;
+  spawn: (
+    command: string,
+    args: string[],
+    options: {
+      cwd: string;
+      detached: true;
+      stdio: 'ignore';
+      env: NodeJS.ProcessEnv;
+    }
+  ) => { unref: () => void };
+  entry: string | null;
+}
+
+/** `/run/user` is tmpfs, so a reboot removes the broker socket while the
+ * daemon survives. Recreate the broker from the next drive tick. */
+export async function ensureBusBroker(
+  dir: string,
+  overrides: Partial<BusRecoveryDeps> = {}
+): Promise<boolean> {
+  const socket = busSocketPath(dir);
+  if (socket === null) {
+    return false;
+  }
+  const deps: BusRecoveryDeps = {
+    status: busStatus,
+    spawn,
+    entry: SELF_ENTRY,
+    ...overrides,
+  };
+  if ((await deps.status(socket, { timeoutMs: 1_000 })).running || deps.entry === null) {
+    return false;
+  }
+  const child = deps.spawn(process.execPath, [deps.entry, 'bus', 'serve'], {
+    cwd: dir,
+    detached: true,
+    stdio: 'ignore',
+    env: process.env,
+  });
+  child.unref();
+  return true;
+}
+
 interface EveryToken {
   raw: string;
   value: string | null;
@@ -180,7 +227,7 @@ function everyToken(argv: string[]): EveryToken | undefined {
     });
   if (every.length > 1) {
     console.error('error: --every may be given only once');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   return every[0];
 }
@@ -198,7 +245,7 @@ function everyArgument(argv: string[], defaultEverySec: number): number | undefi
   const everyRaw = everyValue(argv, token);
   if (everyRaw !== undefined && everyRaw.trim() === '') {
     console.error('error: --every requires a value');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   const everySec = everyRaw === undefined ? defaultEverySec : Number(everyRaw);
   if (!Number.isFinite(everySec) || everySec < MIN_INTERVAL_SEC || everySec > MAX_INTERVAL_SEC) {
@@ -385,7 +432,7 @@ interface Ctx {
    *  orphan (bro-ihnlv). */
   occTtlMs: number;
   /** --every interval in seconds — defined only in loop mode, which is
-   *  also what turns on watch heartbeats; a --once pass is a report,
+   *  also what turns on watch coverage markers; a --once pass is a report,
    *  not supervision. */
   everySec?: number;
   /** The loop-litter sweep state (bro-7dgu3) — the pass reaps
@@ -433,6 +480,30 @@ async function publishDriveAlert(
 /** The foreign-push signal — a PR a live session armed moved under it
  *  (spec bro-cqjd0). The bus REPORTS the move; it does not coordinate:
  *  nothing is blocked, no branch is protected, the session decides. */
+/** Resolve which of the armed sessions pushed this head themselves —
+ *  a session whose own worktree carried the commit never hears a
+ *  foreign alarm for it. */
+async function resolveOwnPushSessions(
+  ctx: Ctx,
+  sessions: string[],
+  head: string
+): Promise<Set<string>> {
+  if (ctx.claims === undefined || sessions.length === 0) {
+    return new Set<string>();
+  }
+  const claims = await ctx.claims
+    .list(ctx.project === undefined ? {} : { project: ctx.project })
+    .catch(() => []);
+  const listed = gitTry(['-C', ctx.mainRoot, 'worktree', 'list', '--porcelain']);
+  const worktrees = listed.code === 0 ? parseWorktreePorcelain(listed.out) : [];
+  return sessionsWithOwnPush({
+    sessions,
+    head,
+    claims,
+    worktrees,
+  });
+}
+
 async function signalForeignPush(
   ctx: Ctx,
   pr: number,
@@ -452,7 +523,12 @@ async function signalForeignPush(
   if (hooks === null) {
     return;
   }
-  for (const session of sessionArmedPrs(hooks, pr)) {
+  const sessions = sessionArmedPrs(hooks, pr);
+  const ownSessions = await resolveOwnPushSessions(ctx, sessions, head);
+  for (const session of sessions) {
+    if (ownSessions.has(session)) {
+      continue;
+    }
     try {
       await facade(
         'events',
@@ -583,9 +659,7 @@ async function runLitterSweepChild(ctx: Ctx, entry: string): Promise<void> {
     const done = (warn?: string): void => {
       for (const line of out.split('\n')) {
         const t = line.trim();
-        // kept lines are the sweep's noise floor — same policy as
-        // sayLitterSweep: relay actions, warnings, and the tally only
-        if (t !== '' && !t.startsWith('kept ')) {
+        if (t !== '') {
           say(ctx, `drive litter: ${t}`);
         }
       }
@@ -650,6 +724,12 @@ function litterSweepTick(ctx: Ctx, sessionClaims?: ClaimRow[]): LitterReap {
       // a foreground pass — the default bound reaps in-pass.
       nxKillWaitMs: ctx.everySec === undefined ? undefined : 0,
       sessionClaims,
+      // Fleet cleanup is intentionally more conservative than the
+      // operator-facing loop litter command: observe once, then reap on a
+      // later pass, retaining the branch as the recovery point.
+      graceMs: 5 * 60 * 1000,
+      keepBranches: true,
+      backupNonEmptyDiff: true,
     });
   } finally {
     console.log = log;
@@ -673,6 +753,9 @@ function sayLitterSweep(ctx: Ctx, rep: LitterReap): void {
   }
   for (const b of rep.branches) {
     say(ctx, `drive litter: deleted branch ${b}`);
+  }
+  for (const k of rep.kept) {
+    say(ctx, `drive litter: kept ${k}`);
   }
   for (const e of rep.errors) {
     say(ctx, `warning: litter sweep — ${e}`);
@@ -922,7 +1005,7 @@ function runDriveSched(argv: string[], dir: string, drive: DriveConfig): void {
     const r = uninstallDrive(dir);
     console.log(r.detail);
     if (r.state === 'error') {
-      process.exit(1);
+      throw new CommandError('', EXIT.error);
     }
     return;
   }
@@ -933,14 +1016,14 @@ function runDriveSched(argv: string[], dir: string, drive: DriveConfig): void {
       'error: BRO_AGENT_ID is set — spawned workers never arm the supervisor; ' +
         'the orchestrator session owns it'
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   const everyRaw = flag(argv, '--every');
   const everySec = scheduleInterval(everyRaw, drive.intervalSec);
   const r = installDrive(dir, { everySec, print: argv.includes('--print') });
   console.log(r.detail);
   if (r.state === 'error') {
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   }
 }
 
@@ -954,7 +1037,7 @@ function scheduleInterval(raw: string | undefined, fallback: number): number {
   console.error(
     `error: --every needs a seconds value ≥${MIN_INTERVAL_SEC} up to ${MAX_INTERVAL_SEC}s, got "${raw ?? everySec}"`
   );
-  process.exit(2);
+  throw new CommandError('', EXIT.usage);
 }
 
 async function runSupervisedDrive(
@@ -971,7 +1054,7 @@ async function runSupervisedDrive(
       'error: BRO_AGENT_ID is set — spawned workers never arm supervisors; ' +
         'the orchestrator session owns the cadence'
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   // One drive per repo: a respawn wrapper's duplicate stands by behind
   // the incumbent's hold and supervises once it exits — two drives on
@@ -979,7 +1062,7 @@ async function runSupervisedDrive(
   // (retro bro-l63ji). Taken before auth/facade planes so a standby
   // stays a cheap local wait.
   const env = loadAgentEnv(main.path);
-  const store = localLeaseStore(projectId(main.path));
+  const store = leaseStoreFor(main.path);
   const abort = new AbortController();
   let roleLease: { release: () => void } | undefined;
   let releaseSupervisor = () => {};
@@ -1041,7 +1124,10 @@ async function acquireDriveLock(root: string): Promise<() => void> {
   });
 }
 
-export async function runDriveCommand(argv: string[]): Promise<void> {
+export async function runDriveCommand(
+  argv: string[],
+  opts: { daemon?: boolean } = {}
+): Promise<void> {
   if (hasHelpFlag(argv)) {
     usage(0);
   }
@@ -1061,13 +1147,20 @@ export async function runDriveCommand(argv: string[]): Promise<void> {
     runDriveSched(argv, main.path, drive);
     return;
   }
+  if (!opts.daemon) {
+    deprecatedFlag(
+      argv,
+      '--every',
+      'use `bro fleet daemon up` (or `bro fleet daemon run` internally) so the owner is recorded'
+    );
+  }
   checkBeads();
   let args: DriveArgs;
   try {
     args = driveArgs(argv, drive.intervalSec);
   } catch (err) {
     console.error(`error: ${errText(err)}`);
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   await runSupervisedDrive(main, broCfg, drive, args);
 }
@@ -1141,6 +1234,9 @@ function driveDeps(ctx: Ctx): DriveDeps {
     projectorTick: () => herdrProjectorTick(ctx),
     armProjectorFeed: () => armProjectorEvents(ctx),
     pipelineWake: () => pipelineWakePass(ctx.mainRoot),
+    busTick: async () => {
+      await ensureBusBroker(ctx.mainRoot);
+    },
   };
 }
 

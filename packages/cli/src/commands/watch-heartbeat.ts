@@ -1,5 +1,5 @@
 /**
- * The durable heartbeat file — `<git-common>/bro/heartbeat.json`
+ * The durable last-state file — `<git-common>/bro/heartbeat.json`
  * (bro-dxoa5). Every `bro watch` tick overwrites it with the snapshot
  * it just collected: one repo-shared "last known state", sitting next
  * to `agents.json` in the common dir so worktrees share it.
@@ -15,7 +15,7 @@ import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from '@broject/core';
 import { CLOCK_SKEW_MS } from './watch-clock.ts';
 
 /** `<git-common>/bro/heartbeat.json`; null outside a repository — the
- *  same boundary the mailbox has: no shared state dir, no heartbeat. */
+ *  same boundary the mailbox has: no shared state dir, no last-state file. */
 export function heartbeatFile(dir: string): string | null {
   const common = gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
   return common === null ? null : join(common, 'bro', 'heartbeat.json');
@@ -65,7 +65,7 @@ export interface HeartbeatSummary {
 
 /** The last tick's summary. Absent file, torn JSON, a missing/odd `ts`,
  *  or a non-array `attention` all read as `null` — "never had a
- *  heartbeat" is an ordinary state for a repo, never an error, and a
+ *  last-state file" is an ordinary state for a repo, never an error, and a
  *  half-shaped snapshot must not pass for "quiet". */
 interface RawHeartbeat {
   ts: string;
@@ -77,7 +77,7 @@ interface RawHeartbeat {
 
 /** Raw-read half: parse the file, guard the shape, hand back the
  *  pieces a summary needs. Null on any malformation — a corrupt
- *  heartbeat reads the same as none. */
+ *  malformed last-state file reads the same as none. */
 function parseHeartbeat(file: string): RawHeartbeat | null {
   let raw: unknown;
   try {

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import plugin, { collectBroSkills, skillRoots } from './opencode.ts';
-import { Bro } from './rpc.ts';
+import plugin, { collectBroSkills, isBroSkillsRoot, skillRoots } from './opencode.ts';
+import { Bro, parseBoard } from './rpc.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'bro-oc-rpc-'));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -77,6 +77,87 @@ describe('rpc contract', () => {
   test('the contract declares a not-found error for a missing session', () => {
     assert.ok(Bro.methods.prompt.errors !== undefined);
     assert.ok('no_session' in Bro.methods.prompt.errors);
+  });
+});
+
+describe('board parsing', () => {
+  test('beads carry integer priority and converted creation time', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        dirty: 0,
+        beads: {
+          inProgress: [],
+          ready: [
+            {
+              id: 'bro-a',
+              title: 'ready one',
+              priority: 1,
+              created_at: '2026-01-02T03:04:05.678Z',
+            },
+            {
+              id: 'bro-d',
+              title: 'jira basic offset',
+              priority: 3,
+              created_at: '2026-01-04T00:00:00.000+0000',
+            },
+          ],
+          readyTotal: 2,
+        },
+      })
+    );
+    assert.equal(board.ready[0]?.priority, 1);
+    assert.equal(board.ready[0]?.createdAt, Date.parse('2026-01-02T03:04:05.678Z'));
+    assert.equal(board.ready[1]?.createdAt, Date.parse('2026-01-04T00:00:00.000Z'));
+  });
+
+  test('beads reject malformed creation metadata without losing valid row fields', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        dirty: 0,
+        beads: {
+          inProgress: [],
+          ready: [
+            { id: 'bro-b', title: 'bad metadata', priority: 1.5, created_at: 'not a date' },
+            { id: 'bro-c', title: 'numeric-looking date', priority: 2, created_at: '0' },
+            {
+              id: 'bro-e',
+              title: 'impossible calendar date',
+              priority: 4,
+              created_at: '2026-02-30T00:00:00Z',
+            },
+          ],
+          readyTotal: 3,
+        },
+      })
+    );
+    assert.equal(board.ready[0]?.priority, undefined);
+    assert.equal(board.ready[0]?.createdAt, undefined);
+    assert.equal(board.ready[1]?.priority, 2);
+    assert.equal(board.ready[1]?.createdAt, undefined);
+    assert.equal(board.ready[2]?.createdAt, undefined);
+  });
+
+  test('malformed bead rows are dropped without discarding valid rows', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        beads: {
+          inProgress: [],
+          ready: [null, { id: 'bro-a' }, { id: 'bro-b', title: 'valid' }, 'noise'],
+          readyTotal: 4,
+        },
+      })
+    );
+    assert.deepEqual(board.ready, [{ id: 'bro-b', title: 'valid' }]);
+  });
+
+  test('missing bead metadata stays absent', () => {
+    const board = parseBoard(
+      JSON.stringify({
+        beads: { inProgress: [{ id: 'bro-c', title: 'plain' }], ready: [], readyTotal: 0 },
+      })
+    );
+    assert.equal(board.inWork[0]?.priority, undefined);
+    assert.equal(board.inWork[0]?.createdAt, undefined);
   });
 });
 
@@ -237,6 +318,18 @@ describe('bro skills', () => {
     assert.equal(skills[0].name, 'act');
     assert.equal(skills[0].description, 'PR review gate');
     assert.match(skills[0].content, /Body\./);
+  });
+
+  test('isBroSkillsRoot accepts only trees carrying the sentinel skill', () => {
+    const ours = join(dir, 'ours-skills');
+    mkdirSync(join(ours, 'sdd'), { recursive: true });
+    writeFileSync(join(ours, 'sdd', 'SKILL.md'), '---\nname: sdd\n---\n');
+    const foreign = join(dir, 'foreign-skills');
+    mkdirSync(join(foreign, 'other'), { recursive: true });
+    writeFileSync(join(foreign, 'other', 'SKILL.md'), '---\nname: other\n---\n');
+    assert.equal(isBroSkillsRoot(ours), true);
+    assert.equal(isBroSkillsRoot(foreign), false);
+    assert.equal(isBroSkillsRoot(join(dir, 'missing')), false);
   });
 
   test('a missing tree yields no skills instead of throwing', async () => {

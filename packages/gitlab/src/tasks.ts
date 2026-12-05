@@ -221,54 +221,66 @@ const glabDetail = (r: { code: number; out: string; err: string }): string =>
 
 // --- id resolution -------------------------------------------------------------
 
-function parseIssueRef(dir: string, id: string): { projectPath: string; iid: number } {
-  const t = id.trim();
-  // full URL
-  const url = /^https?:\/\/([^/]+)\/(.+)\/-\/issues\/(\d+)\/?$/.exec(t);
-  if (url) {
-    const host = url[1]!.toLowerCase();
-    const myHost = hostFor(dir).toLowerCase();
-    const path = url[2]!.replace(/\.git$/, '');
-    if (host !== myHost) {
-      throw new Error(`gitlab tasks: "${id}" is from ${host} — this store serves ${myHost}`);
-    }
-    const myProj = resolveProjectPath(dir).toLowerCase();
-    if (path.toLowerCase() !== myProj) {
-      throw new Error(
-        `gitlab tasks: "${id}" is for ${path} — this store serves ${resolveProjectPath(dir)}`
-      );
-    }
-    return { projectPath: resolveProjectPath(dir), iid: Number(url[3]) };
+type IssueRef = { projectPath: string; iid: number };
+type IssueRefParser = (dir: string, id: string, value: string) => IssueRef | undefined;
+
+function parseUrlIssueRef(dir: string, id: string, value: string): IssueRef | undefined {
+  const match = /^https?:\/\/([^/]+)\/(.+)\/-\/issues\/(\d+)\/?$/.exec(value);
+  if (!match) {
+    return undefined;
   }
-  // group/project#iid or group/project:iid
-  const projRef = /^(.+)[:#](\d+)$/.exec(t);
-  if (projRef) {
-    const path = projRef[1]!;
-    // try to validate against current project if it matches host? be permissive but prefer current project context
-    const iid = Number(projRef[2]);
-    // if it points to different project, still allow if it's a full path - but task says iid scoped to project;
-    // use as-is (path) but also compare with current project for safety? be flexible
-    const myProj = resolveProjectPath(dir);
-    if (path.toLowerCase() !== myProj.toLowerCase()) {
-      // still allow - store may be used cross-project? but better to be strict like others
-      // but requirement says "iid двух проектов" in fixtures - so must support different projects
-      return { projectPath: path, iid };
-    }
-    return { projectPath: myProj, iid };
+  const host = match[1]!.toLowerCase();
+  const expectedHost = hostFor(dir).toLowerCase();
+  if (host !== expectedHost) {
+    throw new Error(`gitlab tasks: "${id}" is from ${host} — this store serves ${expectedHost}`);
   }
-  // just number
-  if (!/^(#\d+|\d+)$/.test(t)) {
+  const projectPath = resolveProjectPath(dir);
+  const path = match[2]!.replace(/\.git$/, '');
+  if (path.toLowerCase() !== projectPath.toLowerCase()) {
+    throw new Error(`gitlab tasks: "${id}" is for ${path} — this store serves ${projectPath}`);
+  }
+  return { projectPath, iid: Number(match[3]) };
+}
+
+function parseProjectIssueRef(dir: string, _id: string, value: string): IssueRef | undefined {
+  const match = /^(.+)[:#](\d+)$/.exec(value);
+  if (!match) {
+    return undefined;
+  }
+  const projectPath = match[1]!;
+  const currentProject = resolveProjectPath(dir);
+  return {
+    projectPath:
+      projectPath.toLowerCase() === currentProject.toLowerCase() ? currentProject : projectPath,
+    iid: Number(match[2]),
+  };
+}
+
+function parseNumericIssueRef(dir: string, id: string, value: string): IssueRef | undefined {
+  if (!/^(#\d+|\d+)$/.test(value)) {
+    return undefined;
+  }
+  const iid = Number(value.replace(/^#/, ''));
+  if (!Number.isSafeInteger(iid) || iid <= 0) {
     throw new Error(
       `gitlab tasks: "${id}" is not an issue reference (want 42, #42, group/proj#42, or an issue URL)`
     );
   }
-  const n = Number(t.replace(/^#/, ''));
-  if (!Number.isSafeInteger(n) || n <= 0) {
-    throw new Error(
-      `gitlab tasks: "${id}" is not an issue reference (want 42, #42, group/proj#42, or an issue URL)`
-    );
+  return { projectPath: resolveProjectPath(dir), iid };
+}
+
+function parseIssueRef(dir: string, id: string): IssueRef {
+  const value = id.trim();
+  const parsers: IssueRefParser[] = [parseUrlIssueRef, parseProjectIssueRef, parseNumericIssueRef];
+  for (const parser of parsers) {
+    const parsed = parser(dir, id, value);
+    if (parsed !== undefined) {
+      return parsed;
+    }
   }
-  return { projectPath: resolveProjectPath(dir), iid: n };
+  throw new Error(
+    `gitlab tasks: "${id}" is not an issue reference (want 42, #42, group/proj#42, or an issue URL)`
+  );
 }
 
 // --- list/query ---------------------------------------------------------------
@@ -715,102 +727,70 @@ function isTargetProjectRequiredError(err: unknown): boolean {
   return /(?:^|: )target_project_id is required$/i.test(message);
 }
 
-function linkSync(dir: string, from: string, to: string, rel: string = 'related'): void {
-  const f = parseIssueRef(dir, from);
-  const t = parseIssueRef(dir, to);
-  if (f.projectPath.toLowerCase() !== t.projectPath.toLowerCase()) {
-    throw new Error(`gitlab tasks: cross-project links not supported`);
+interface IssueLink {
+  dir: string;
+  from: { projectPath: string; iid: number };
+  to: { projectPath: string; iid: number };
+  type?: string;
+}
+
+function postIssueLink({ dir, from, to, type }: IssueLink): void {
+  const args = [
+    'api',
+    '-X',
+    'POST',
+    api(from.projectPath, `issues/${from.iid}/links`),
+    '-f',
+    `target_issue_iid=${to.iid}`,
+  ];
+  if (type !== undefined) {
+    args.push('-f', `link_type=${type}`);
   }
-  if (rel === 'parent' || rel === 'parent-child' || rel === 'tracks' || rel === 'discovered') {
-    throw new Error(
-      `gitlab tasks: unsupported dependency operations explicitly rejected (rel '${rel}')`
-    );
-  }
-  if (rel === 'blocked' || rel === 'blocks' || rel === 'blocked-by') {
-    // Direction follows the core contract — link(a, b, 'blocked') means
-    // "a is blocked by b", posted on a's links as `is_blocked_by`
-    // (target b). 'blocks' is the reverse: a blocks b → `blocks`.
-    const linkType = rel === 'blocks' ? 'blocks' : 'is_blocked_by';
-    try {
-      glab(
-        [
-          'api',
-          '-X',
-          'POST',
-          api(f.projectPath, `issues/${f.iid}/links`),
-          '-f',
-          `target_issue_iid=${t.iid}`,
-          '-f',
-          `link_type=${linkType}`,
-        ],
-        gopts(dir)
-      );
-    } catch (err) {
-      if (!isTargetProjectRequiredError(err)) {
-        throw err;
-      }
-      try {
-        glab(
-          [
-            'api',
-            '-X',
-            'POST',
-            api(f.projectPath, `issues/${f.iid}/links`),
-            '-f',
-            `target_project_id=${encodeURIComponent(t.projectPath)}`,
-            '-f',
-            `target_issue_iid=${t.iid}`,
-            '-f',
-            `link_type=${linkType}`,
-          ],
-          gopts(dir)
-        );
-      } catch (err) {
-        throw err;
-      }
+  try {
+    glab(args, gopts(dir));
+  } catch (err) {
+    if (!isTargetProjectRequiredError(err)) {
+      throw err;
     }
-    return;
+    const crossProjectArgs = [
+      'api',
+      '-X',
+      'POST',
+      api(from.projectPath, `issues/${from.iid}/links`),
+      '-f',
+      `target_project_id=${encodeURIComponent(to.projectPath)}`,
+      '-f',
+      `target_issue_iid=${to.iid}`,
+    ];
+    if (type !== undefined) {
+      crossProjectArgs.push('-f', `link_type=${type}`);
+    }
+    glab(crossProjectArgs, gopts(dir));
+  }
+}
+
+function linkType(rel: string): string | undefined {
+  if (rel === 'blocked' || rel === 'blocked-by') {
+    return 'is_blocked_by';
+  }
+  if (rel === 'blocks') {
+    return 'blocks';
   }
   if (rel === 'related') {
-    try {
-      glab(
-        [
-          'api',
-          '-X',
-          'POST',
-          api(f.projectPath, `issues/${f.iid}/links`),
-          '-f',
-          `target_issue_iid=${t.iid}`,
-        ],
-        gopts(dir)
-      );
-    } catch (err) {
-      if (!isTargetProjectRequiredError(err)) {
-        throw err;
-      }
-      try {
-        glab(
-          [
-            'api',
-            '-X',
-            'POST',
-            api(f.projectPath, `issues/${f.iid}/links`),
-            '-f',
-            `target_project_id=${encodeURIComponent(t.projectPath)}`,
-            '-f',
-            `target_issue_iid=${t.iid}`,
-          ],
-          gopts(dir)
-        );
-      } catch (err) {
-        throw err;
-      }
-    }
-    return;
+    return undefined;
   }
   throw new Error(
     `gitlab tasks: unsupported dependency operations explicitly rejected (rel '${rel}')`
   );
+}
+
+function linkSync(dir: string, from: string, to: string, rel: string = 'related'): void {
+  const source = parseIssueRef(dir, from);
+  const target = parseIssueRef(dir, to);
+  if (source.projectPath.toLowerCase() !== target.projectPath.toLowerCase()) {
+    throw new Error(`gitlab tasks: cross-project links not supported`);
+  }
+  postIssueLink({ dir, from: source, to: target, type: linkType(rel) });
 }
 
 export function gitlabTasks(dir: string): TaskStore {

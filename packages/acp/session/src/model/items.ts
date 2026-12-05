@@ -11,7 +11,7 @@
  * sanitize posture — is the providers' `acp-render` module verbatim.
  */
 
-import type { ArchiveRow, PaneLed } from '../archive/index.ts';
+import type { ArchiveRow, PaneVerdict } from '../archive/index.ts';
 import { rowVerdict } from '../archive/index.ts';
 import {
   chunkText,
@@ -194,7 +194,7 @@ const scalar = (v: unknown): string => {
 export class SessionModel {
   readonly items: Item[] = [];
   /** The archive's latest LED verdict — the shell reports it. */
-  verdict: { led: PaneLed; mode: string } | undefined;
+  verdict: PaneVerdict | undefined;
   private readonly tools = new Map<string, ToolRec>();
   private nextId = 1;
   private ops: Op[] = [];
@@ -562,7 +562,11 @@ export class SessionModel {
     if (b.pendDetail >= 0) {
       b.pendText += t;
       b.details[b.pendDetail] = this.microDetail();
-    } else {
+    } else if (b.pendBy === '') {
+      // An orphan chunk (no open turn) — its own call line. Chunks
+      // belonging to a capped open turn are still the same call that
+      // microStart already counted; never let the detail cap change
+      // the call tally.
       b.calls++;
       if (b.details.length < SessionModel.MICRO_DETAILS) {
         const o = shortBy(row.by) ?? '?';

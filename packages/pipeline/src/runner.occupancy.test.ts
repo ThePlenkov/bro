@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { testRepoInit } from '@broject/core';
 import { parse } from 'smol-toml';
-import { parsePipelineFormula } from './formula.ts';
+import { formulaSha, parsePipelineFormula } from './formula.ts';
 import {
   appendJournalRow,
   fileJournal,
@@ -19,36 +19,11 @@ import {
   memoryJournal,
   pipelineDir,
 } from './journal.ts';
-import {
-  type EngineFn,
-  type EngineResult,
-  type RunOptions,
-  resumePipeline,
-  runPipeline,
-  SATURATION_ALERT,
-  type StageCall,
-} from './runner.ts';
+import { type RunOptions, resumePipeline, runPipeline, SATURATION_ALERT } from './runner.ts';
+import { SPEC_FORMULA } from './spec-formula.fixture.ts';
+import { type EngineSpy as Spy, engineSpy as spy } from './testkit.ts';
 
 const SHA = 'deadbeef';
-
-interface Spy {
-  calls: StageCall[];
-  fn: EngineFn;
-}
-
-/** A scripted engine — answers each call with the next queued result;
- *  `calls` records every invocation for assertions. 'pending' is a
- *  valid EngineOutcome — the run parks leaving a verdict-less intent. */
-const spy = (results: (EngineResult | Error | 'pending')[], calls: StageCall[] = []): Spy => ({
-  calls,
-  fn: async call => {
-    calls.push(call);
-    const next = results.shift();
-    if (next === undefined) throw new Error(`scripted engine exhausted at ${call.stage.name}`);
-    if (next instanceof Error) throw next;
-    return next;
-  },
-});
 
 /** accept → merge — the customer-wait → next-door shape the
  *  re-admission tests drive ('accepted' wants merge's door). */
@@ -89,6 +64,44 @@ b = { done = "end" }
 `)
   );
 
+/** Drive item-B through the two-stage capped flow against the supplied
+ *  journal. The semaphore tests differ in the plane they seed, not in
+ *  this admission probe. */
+const runTwoStage = (judge: Spy, journal: ReturnType<typeof memoryJournal>, formula = capped('')) =>
+  runPipeline(formula, 'item-B', {
+    engines: { judge: judge.fn },
+    journal,
+    runId: 'B',
+    formulaSha: SHA,
+  });
+
+/** The admitted probe's success shape — both stages fire in order. */
+const assertFlowsThrough = async (
+  judge: Spy,
+  journal: ReturnType<typeof memoryJournal>,
+  formula = capped('')
+): Promise<void> => {
+  const res = await runTwoStage(judge, journal, formula);
+  assert.equal(res.outcome, 'end');
+  assert.deepEqual(
+    judge.calls.map(c => c.stage.name),
+    ['a', 'b']
+  );
+};
+
+/** The serial semaphore's refusal shape — item-B stops at the entry
+ *  door without reaching an engine. */
+const assertEntryRefused = async (
+  judge: Spy,
+  journal: ReturnType<typeof memoryJournal>
+): Promise<void> => {
+  const res = await runTwoStage(judge, journal);
+  assert.equal(res.outcome, 'park');
+  assert.equal(res.alert, SATURATION_ALERT);
+  assert.equal(res.stage, 'a');
+  assert.equal(judge.calls.length, 0);
+};
+
 /** One journaled seat — the row shape a foreign run's occupation
  *  carries: a verdict-less intent pends between invoke and its settled
  *  transition out ('judge' mid-stage, 'emit' the customer wait); a
@@ -98,11 +111,12 @@ b = { done = "end" }
 const seat = (r: {
   runId: string;
   stage: string;
-  intent: 'judge' | 'emit';
+  intent: 'judge' | 'emit' | 'develop';
   verdict?: string;
   item?: string;
   seq?: number;
   ts?: string;
+  sha?: string;
 }): JournalRow => ({
   run_id: r.runId,
   item: r.item ?? `${r.runId}-item`,
@@ -111,7 +125,7 @@ const seat = (r: {
   intent: r.intent,
   attempt: 1,
   ...(r.verdict !== undefined ? { verdict: r.verdict } : {}),
-  formula_sha: SHA,
+  formula_sha: r.sha ?? SHA,
   ts: r.ts ?? '2026-01-01T00:00:00.000Z',
 });
 
@@ -136,33 +150,15 @@ describe('declared concurrency — the journaled occupancy semaphore', () => {
     const j = memoryJournal();
     j.append(seat({ runId: 'A', stage: 'a', intent: 'judge' })); // A mid-stage at `a`
     const judge = spy([]); // B must never reach an engine
-    const res = await runPipeline(capped(''), 'item-B', {
-      engines: { judge: judge.fn },
-      journal: j,
-      runId: 'B',
-      formulaSha: SHA,
-    });
-    assert.equal(res.outcome, 'park');
-    assert.equal(res.alert, SATURATION_ALERT);
-    assert.equal(res.stage, 'a'); // parked at the entry door — no in_flight slot
-    assert.equal(judge.calls.length, 0);
+    await assertEntryRefused(judge, j); // parked at the entry door — no in_flight slot
   });
 
   test('explicit in_flight=2 admits two — B flows through the occupied stage', async () => {
     const j = memoryJournal();
     j.append(seat({ runId: 'A', stage: 'b', intent: 'judge' })); // A sits inside `b`
     const judge = spy([{ verdict: 'go' }, { verdict: 'done' }]);
-    const res = await runPipeline(capped('[limits]\nin_flight = 2'), 'item-B', {
-      engines: { judge: judge.fn },
-      journal: j,
-      runId: 'B',
-      formulaSha: SHA,
-    });
-    assert.equal(res.outcome, 'end');
-    assert.deepEqual(
-      judge.calls.map(c => c.stage.name),
-      ['a', 'b'] // B entered `b` alongside A — cap = min(in_flight) = 2
-    );
+    // B entered `b` alongside A — cap = min(in_flight) = 2
+    await assertFlowsThrough(judge, j, capped('[limits]\nin_flight = 2'));
   });
 
   test('a stage cap narrower than in_flight holds the second item at the door', async () => {
@@ -324,6 +320,52 @@ describe('declared concurrency — the journaled occupancy semaphore', () => {
     );
   });
 
+  test('a ship parent mid-develop does not spend a contract child seat', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pipeline-occ-'));
+    testRepoInit(dir);
+    const d = pipelineDir({ dir });
+    assert.ok(d !== null);
+    // The round-8 deadlock verbatim: the ship parent's verdict-less
+    // develop intent is permanently moving while fanout must admit its
+    // contract-formula children. Different formula, different semaphore.
+    appendJournalRow(
+      join(d, '5de0b5f5.journal.jsonl'),
+      seat({
+        runId: '5de0b5f5',
+        item: 'bro-zkkgq',
+        stage: 'develop',
+        intent: 'develop',
+        sha: 'ship-formula-sha',
+      })
+    );
+    const contract = parsePipelineFormula(parse(SPEC_FORMULA));
+    const contractSha = formulaSha(SPEC_FORMULA);
+    const classify = spy(['pending']);
+    const child = await runPipeline(contract, 'bro-irfwp', {
+      engines: { judge: classify.fn },
+      dir,
+      runId: '5de0b5f5.S1.94427939cc77',
+      formulaSha: contractSha,
+    });
+    assert.equal(child.outcome, 'park');
+    assert.equal(child.alert, undefined); // admitted — the pending engine outcome parked it later
+    assert.equal(classify.calls.length, 1);
+
+    // The same-formula contract still serializes genuine peers: the
+    // first child's pending classify holds the only in_flight seat.
+    const peerClassify = spy([]);
+    const peer = await runPipeline(contract, 'bro-ii3s4', {
+      engines: { judge: peerClassify.fn },
+      dir,
+      runId: '5de0b5f5.S2.94427939cc77',
+      formulaSha: contractSha,
+    });
+    assert.equal(peer.outcome, 'park');
+    assert.equal(peer.alert, SATURATION_ALERT);
+    assert.equal(peer.stage, 'classify');
+    assert.equal(peerClassify.calls.length, 0);
+  });
+
   test('an accept emit suspension frees the in_flight lane — a customer wait is not work', async () => {
     const j = memoryJournal();
     // a run suspended at the customer gate — the pending `emit`
@@ -331,17 +373,7 @@ describe('declared concurrency — the journaled occupancy semaphore', () => {
     // settled `questions` verdict does; it must not pin the only slot
     j.append(seat({ runId: 'A', stage: 'accept', intent: 'emit' }));
     const judge = spy([{ verdict: 'go' }, { verdict: 'done' }]);
-    const res = await runPipeline(capped(''), 'item-B', {
-      engines: { judge: judge.fn },
-      journal: j,
-      runId: 'B',
-      formulaSha: SHA,
-    });
-    assert.equal(res.outcome, 'end'); // admitted — the waiting gate is not moving
-    assert.deepEqual(
-      judge.calls.map(c => c.stage.name),
-      ['a', 'b']
-    );
+    await assertFlowsThrough(judge, j); // admitted — the waiting gate is not moving
     // …but the stage seat still counts: an `a`-named stage capped at 1
     // and occupied by a suspended emit keeps its occupant
     const j2 = memoryJournal();
@@ -441,5 +473,48 @@ describe('declared concurrency — the journaled occupancy semaphore', () => {
       judge2.calls.map(c => c.stage.name),
       ['merge']
     );
+  });
+
+  test('a run whose tail moved under another formula keeps no same-formula seat', async () => {
+    const j = memoryJournal();
+    // A started under THIS formula — a verdict-less judge intent at
+    // `a`, still moving — then its journal continued under another
+    // formula's stamp. The run's tail decides its semaphore: the
+    // foreign tail means A no longer occupies this formula's lane,
+    // whatever its older same-formula rows say. Filtering rows before
+    // the collapse would resurrect the seq-1 pending row as the
+    // apparent tail and park every same-formula candidate forever.
+    j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', seq: 1 }));
+    j.append(
+      seat({ runId: 'A', stage: 'b', intent: 'judge', verdict: 'done', seq: 2, sha: 'other-sha' })
+    );
+    const judge = spy([{ verdict: 'go' }, { verdict: 'done' }]);
+    await assertFlowsThrough(judge, j); // admitted — the foreign tail freed the seat
+  });
+
+  test('a legacy unstamped mover counts conservatively toward every formula cap', async () => {
+    const j = memoryJournal();
+    // A pre-stamping journal — formula_sha '' proves nothing about
+    // which formula the mover belongs to. The conservative direction
+    // is the only safe one: an unplaceable live mover spends a seat
+    // in every formula's semaphore rather than admitting past cap
+    // invisibly.
+    j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', sha: '' }));
+    const judge = spy([]); // B must never reach an engine
+    await assertEntryRefused(judge, j);
+  });
+
+  test('an observe row never moves a live run into another formula semaphore', async () => {
+    const j = memoryJournal();
+    // A is live under THIS formula. The later diagnostic row copies no
+    // lifecycle state — journalRecords excludes it — so its foreign
+    // stamp must not change which semaphore A occupies.
+    j.append(seat({ runId: 'A', stage: 'a', intent: 'judge', seq: 1 }));
+    j.append({
+      ...seat({ runId: 'A', stage: 'a', intent: 'judge', seq: 2, sha: 'other-sha' }),
+      observe: 'diagnostic',
+    });
+    const judge = spy([]); // B must never reach an engine
+    await assertEntryRefused(judge, j);
   });
 });

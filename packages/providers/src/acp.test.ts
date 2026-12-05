@@ -1,13 +1,12 @@
-import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agent } from '@agentclientprotocol/sdk';
+import { describe, test } from 'node:test';
 import type { AuthMethod, SessionConfigOption } from '@agentclientprotocol/sdk';
-import { RequestError } from '@agentclientprotocol/sdk';
-import { JudgeUnavailable } from '@broject/core';
+import { agent, RequestError } from '@agentclientprotocol/sdk';
 import type { JudgeQuestion, ProviderEntry } from '@broject/core';
+import { JudgeUnavailable } from '@broject/core';
 import {
   acpChildEnv,
   acpClient,
@@ -18,8 +17,8 @@ import {
   isSystemoneFamily,
   shellWords,
 } from './acp.ts';
-import { providerClient } from './registry.ts';
 import { otelJournal } from './otel.ts';
+import { providerClient } from './registry.ts';
 import { fakeAcpAgent } from './testkit.ts';
 
 type AcpEntry = Extract<ProviderEntry, { type: 'acp' }>;
@@ -107,6 +106,7 @@ describe('isSystemoneFamily', () => {
     // suffixed product id, not the jev-1.13 pin
     assert.equal(isSystemoneFamily('typesafe/jev-1.13-router'), false);
     assert.equal(isSystemoneFamily('jev-2-router'), false);
+    assert.equal(isSystemoneFamily('typesafe/jev-1.13/router'), false);
     assert.equal(isSystemoneFamily('qwen3-coder'), false);
     assert.equal(isSystemoneFamily('other/jev-1'), false);
     assert.equal(isSystemoneFamily(undefined), false);
@@ -269,6 +269,21 @@ describe('acp call surface — typed mode', () => {
     const fake = fakeAcpAgent({
       configOptions: [MODEL_OPTION],
       failPrompt: 'auth-gateway-504',
+    });
+    await assert.rejects(
+      acpClient('provider:kilo', entry, { acp: { peer: fake.app } }).call!(
+        's',
+        QUESTIONS,
+        deadline()
+      ),
+      JudgeUnavailable
+    );
+  });
+
+  test('an auth-worded backend outage stays JudgeUnavailable — text is not auth_required', async () => {
+    const fake = fakeAcpAgent({
+      configOptions: [MODEL_OPTION],
+      failPrompt: 'auth-message',
     });
     await assert.rejects(
       acpClient('provider:kilo', entry, { acp: { peer: fake.app } }).call!(
@@ -661,6 +676,60 @@ await agent({ name: 'fake' })
 });
 
 describe('acpOpen teardown — the pool abort seam', () => {
+  test('closing a spawned peer kills descendants in its process group', async () => {
+    const marker = join(tmpdir(), `bro-acp-descendant-${process.pid}`);
+    const previous = process.env.BRO_TEST_DESCENDANT;
+    const ctl = new AbortController();
+    const entry: AcpEntry = {
+      type: 'acp',
+      command:
+        `node -e "const {spawn}=require('node:child_process');const fs=require('node:fs');` +
+        `const c=spawn('sleep',['30']);fs.writeFileSync(process.env.BRO_TEST_DESCENDANT,` +
+        `String(c.pid));setTimeout(()=>{},30000)"`,
+    };
+    process.env.BRO_TEST_DESCENDANT = marker;
+    let descendantPid: number | undefined;
+    const descendantGone = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    try {
+      const pending = acpOpen(
+        'conductor:group',
+        entry,
+        { acp: { signal: ctl.signal } },
+        deadline()
+      );
+      const until = Date.now() + 5_000;
+      while (!existsSync(marker) && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.ok(existsSync(marker), 'the peer spawned its descendant');
+      const descendant = Number(readFileSync(marker, 'utf8'));
+      descendantPid = descendant;
+      assert.ok(Number.isInteger(descendant) && descendant > 0, 'the marker contains a pid');
+      assert.equal(descendantGone(descendant), false, 'descendant should be alive before close');
+      ctl.abort();
+      await assert.rejects(pending);
+      const goneBy = Date.now() + 5_000;
+      while (!descendantGone(descendant) && Date.now() < goneBy) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(descendantGone(descendant), true, 'the peer descendant survived close');
+    } finally {
+      if (previous === undefined) delete process.env.BRO_TEST_DESCENDANT;
+      else process.env.BRO_TEST_DESCENDANT = previous;
+      if (descendantPid !== undefined && !descendantGone(descendantPid)) {
+        process.kill(descendantPid, 'SIGKILL');
+      }
+      if (existsSync(marker)) unlinkSync(marker);
+    }
+  });
+
   test('an abort cancels a pending handshake — no wait for the deadline', async () => {
     const ctl = new AbortController();
     // an agent whose initialize never answers — the open settles only
@@ -708,6 +777,13 @@ describe('acpChildEnv', () => {
       if (prev === undefined) delete process.env.BRO_HOOKS;
       else process.env.BRO_HOOKS = prev;
     }
+  });
+
+  test('marks served children with a parent token, pid, and idle lease', () => {
+    const env = acpChildEnv({ parentToken: 'rig-token', idleTtlMs: 1234 });
+    assert.equal(env.BRO_ACP_PARENT_TOKEN, 'rig-token');
+    assert.equal(env.BRO_ACP_PARENT_PID, String(process.pid));
+    assert.equal(env.BRO_ACP_IDLE_TTL_MS, '1234');
   });
 });
 
@@ -983,6 +1059,46 @@ describe('model pin resolution — [1m] context suffix (bro-0g2l3)', () => {
     });
     assert.equal(await turn(fake, undefined, 'dv/custom[1m]'), 'custom[1m]');
     assert.deepEqual(fake.configSets, [{ configId: 'model-pick', value: 'custom[1m]' }]);
+  });
+});
+
+// bro-vknim — the warm peer carries independent sessions concurrently. ACP
+// multiplexes requests on one JSON-RPC link; the provider must not add a
+// process-wide turn mutex and turn updates remain session-routed.
+describe('acpPooledTurn — independent sessions share one peer', () => {
+  const ENTRY: AcpEntry = { type: 'acp', command: 'dv acp' };
+
+  test('two sessions can keep turns in flight on the same peer', { timeout: 5_000 }, async () => {
+    let reached = 0;
+    let release!: () => void;
+    const bothReached = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const fake = fakeAcpAgent({
+      replyText: 'ok',
+      uniqueSessions: true,
+      holdEnd: async () => {
+        reached += 1;
+        if (reached === 2) release();
+        await bothReached;
+      },
+    });
+    const peer = await acpOpen('conductor:t', ENTRY, { acp: { peer: fake.app } }, deadline());
+    try {
+      const turn = (prompt: string) =>
+        acpPooledTurn(peer, ENTRY, { acp: { peer: fake.app } }, prompt, deadline(), {
+          by: `conductor:${prompt}`,
+        });
+      const first = turn('first');
+      const second = turn('second');
+      await Promise.all([first, second]);
+      assert.equal(reached, 2);
+      assert.deepEqual(fake.prompts.sort(), ['first', 'second']);
+      assert.equal(fake.sessions.length, 2);
+    } finally {
+      release();
+      peer.close();
+    }
   });
 });
 

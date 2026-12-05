@@ -95,7 +95,11 @@ explanation goes to stderr so the run log on stdout stays clean.
 provider) is the escape hatch:
 
 ```json
-{ "loop": { "agent": "opencode --prompt-file {promptFile} -p" } }
+{
+  "loop": {
+    "agent": "opencode run --file {promptFile} \"Complete the work order in the attached file.\""
+  }
+}
 ```
 
 `{promptFile}` is replaced with the work-order file bro writes into the
@@ -122,7 +126,7 @@ knobs below.
 
 **Spawn guard invariant (spec bro-eqi2d)** — every spawn the loop
 prepares passes the external-agent exclusion first: while an agent this
-rig does not own is actively working on the host (an interactive devin
+rig does not own is actively working on the host (an interactive provider-a
 or opencode session, a foreign worker, a live copilot task, a session
 that armed `.work`/`.task` markers here), the pass refuses `cap` —
 `external agent active — <kind>: <detail>` — and holds for the next
@@ -237,6 +241,11 @@ guards are independent, both must hold.
   install` are the daemon's loop legs — `bro fleet daemon run --loop`
   owns the cadence and `bro/drive.json`'s sibling `loop.json` carries
   the want; a raw `--every` run is an unrecorded owner.
+- **Install has one arm contract across planes.** `bro flow loop
+  install` arms `loop.json`, brings the daemon's loop owner up now, and
+  leaves checkpoint rearm enabled. `watch install`, `pulse`'s implicit
+  arm, and `drive install` use the same want-marker + owner-up-now
+  shape; their command names are policy aliases only.
 
 ## Done means verified-clean, not exited
 

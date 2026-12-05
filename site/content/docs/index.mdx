@@ -52,32 +52,51 @@ fill only what no layer supplies.
 
 ## End-to-end scenario (no fleet/model gateway required)
 
+### 1 — Claim work
+
+Start from the task store, then create the branch that will carry the work.
+
 ```bash
-# 1) Claim work from your task store
 npx @broject/bro next
 BEAD="<bead-id>"  # replace <bead-id> with the ID from the claimed work order
 git switch -c "work/$BEAD"  # bro next does not cut a branch — create one before committing
+```
 
-# 2) Implement and open a PR for the claimed work
+### 2 — Implement and open the PR
+
+Stage deliberately, publish the branch, and open the change for review.
+
+```bash
 git add -A
 git diff --cached  # skim what's staged — intended changes only, no secrets
 git commit -m "$BEAD: <summary>"
 git push -u origin HEAD
 gh pr create --fill  # GitHub; GitLab remotes: glab mr create — the gate inspects either
+```
 
-# 3) Drive the PR through the review gate
-npx @broject/bro act status        # verdict: threads/ci/reviewers/sast/mergeable
-npx @broject/bro act threads       # work unresolved threads
-#    Must resolve all listed threads before merging (the gate blocks until clean).
-#    Work and resolve every listed thread (e.g. via `bro act resolve`/replies),
-#    then re-check with `bro act status` until it is green.
-npx @broject/bro act merge --bead "$BEAD"  # merge only when green; pass the claimed bead to close it
+### 3 — Drive the review gate
 
-# 4) Sweep leftovers from earlier merged PRs into debt
-npx @broject/bro debt prs          # merged PRs nobody processed yet
-npx @broject/bro debt collect      # harvest threads → .agents/review-debt/ + labels
-npx @broject/bro debt status       # what's left
-npx @broject/bro debt next         # top open finding
+Check the gate, work its threads, and merge only after it reports green.
+
+```bash
+PR="<pr-number>"  # replace with the PR opened above; an explicit target is required
+npx @broject/bro act status "$PR"   # prints exit_gate=OK|BLOCKED; BLOCKED exits nonzero
+npx @broject/bro act threads "$PR"  # work unresolved threads
+#    resolve with: bro act resolve --thread <THREAD_ID> [--comment "..."]
+#    or reply with: bro act reply --thread <THREAD_ID> --comment "..."
+#    then re-check bro act status "$PR" until exit_gate=OK
+npx @broject/bro act merge "$PR" --bead "$BEAD"  # merge only when green; closes the bead
+```
+
+### 4 — Sweep the debt
+
+Harvest leftovers from earlier merged PRs so follow-up work stays visible.
+
+```bash
+npx @broject/bro debt prs
+npx @broject/bro debt collect
+npx @broject/bro debt status
+npx @broject/bro debt next
 ```
 
 ## As an agent plugin
@@ -88,7 +107,7 @@ host — see the [capability matrix](/docs/integrations#capability-matrix):
 
 | Client | Install |
 | ------ | ------- |
-| Devin | `devin plugins install ThePlenkov/bro` |
+| Other clients | `bro plugins install <client>` |
 | Claude Code | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro` |
 | Codex | `codex plugin marketplace add ThePlenkov/bro` → install `bro` |
 | Cursor | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro` |

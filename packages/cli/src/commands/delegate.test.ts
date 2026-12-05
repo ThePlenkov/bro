@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentPromptPath, loadAgentEnv, type AgentConnectorEnv } from '../agent-connectors.ts';
-import { clearExternalPlanes, readAgentRegistry, writeAgentRegistry } from '@broject/core';
+import {
+  clearExternalPlanes,
+  readAgentRegistry,
+  SpawnError,
+  writeAgentRegistry,
+} from '@broject/core';
 import { fakeAcpAgent, fakeFetch } from '@broject/providers/testkit';
 import { capture, initRepo, installFakeBd, killRun } from './testrepo.ts';
 import { delegate } from './delegate.ts';
@@ -119,6 +124,109 @@ describe('bro fleet delegate — --wait', () => {
       assert.equal(r.stopReason, 'end_turn');
       assert.equal(r.text, 'answer from B');
       assert.deepEqual(fake.prompts, ['review this diff']);
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('an api provider with an openai-compat model serves the wait turn as chat', async () => {
+    const fx = fixture();
+    try {
+      const { fetch, calls } = fakeFetch({
+        status: 200,
+        body: {
+          model: 'chat-model-r2',
+          choices: [{ message: { content: '## Draft\nprose answer' }, finish_reason: 'stop' }],
+        },
+      });
+      const apiEnv = env({
+        providers: {
+          api1: {
+            type: 'api',
+            baseUrl: 'https://orca.test',
+            models: { 'chat-model': 'openai-compat' },
+          },
+        },
+      });
+      const r = await delegate(
+        fx.main,
+        apiEnv,
+        { prompt: 'draft as json', provider: 'api1', model: 'chat-model', mode: 'wait' },
+        { fetch }
+      );
+      assert.equal(r.mode, 'wait');
+      if (r.mode !== 'wait') return assert.fail('wait mode expected');
+      assert.equal(r.provider, 'api1');
+      assert.equal(r.model, 'chat-model-r2');
+      assert.equal(r.stopReason, 'stop');
+      assert.equal(r.text, '## Draft\nprose answer');
+      assert.equal(calls[0]?.url, 'https://orca.test/v1/chat/completions');
+      const body = JSON.parse(calls[0]?.init.body ?? '{}') as {
+        model?: string;
+        response_format?: unknown;
+      };
+      assert.equal(body.model, 'chat-model');
+      assert.equal(body.response_format, undefined, 'delegate turns are prose, not JSON-mode');
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('api chat request rejections classify as config SpawnError', async () => {
+    const fx = fixture();
+    try {
+      const apiEnv = env({
+        providers: {
+          api1: {
+            type: 'api',
+            baseUrl: 'https://orca.test',
+            models: { 'chat-model': 'openai-compat' },
+          },
+        },
+      });
+      for (const status of [400, 404]) {
+        const { fetch } = fakeFetch({ status, body: { error: { message: 'bad model' } } });
+        await assert.rejects(
+          delegate(
+            fx.main,
+            apiEnv,
+            { prompt: 'draft', provider: 'api1', model: 'chat-model', mode: 'wait' },
+            { fetch }
+          ),
+          (err: unknown) =>
+            err instanceof SpawnError &&
+            err.kind === 'config' &&
+            /rejected the request/.test(err.message)
+        );
+      }
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('a systemone-only api model refuses wait as a config error', async () => {
+    const fx = fixture();
+    try {
+      const apiEnv = env({
+        providers: {
+          sys1: {
+            type: 'api',
+            baseUrl: 'https://orca.test',
+            apiKeyEnv: 'ORCA_TEST_KEY',
+            models: { 'typesafe/jev-1.13': 'systemone' },
+          },
+        },
+      });
+      await assert.rejects(
+        delegate(
+          fx.main,
+          apiEnv,
+          { prompt: 'draft', provider: 'sys1', model: 'typesafe/jev-1.13', mode: 'wait' },
+          {}
+        ),
+        (err: unknown) =>
+          err instanceof SpawnError && err.kind === 'config' && /no chat surface/.test(err.message)
+      );
     } finally {
       fx.restore();
     }

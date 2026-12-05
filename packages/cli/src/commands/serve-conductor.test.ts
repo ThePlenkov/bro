@@ -26,6 +26,7 @@ import { AcpLaneCooldown, otelJournal, type AcpTerminals } from '@broject/provid
 import {
   admitLaneCap,
   admitLaneCapUnlocked,
+  CATALOG_TTL_MS,
   conductorConfig,
   conductorProxy,
   parseReply,
@@ -985,6 +986,40 @@ describe('serve /v1/* — the conductor plane', () => {
     }
   });
 
+  test('Anthropic thinking budget is an accepted no-op, not a thought-level mapping', async () => {
+    const fake = fakeAcpAgent({
+      replyText: 'ok',
+      configOptions: [
+        MODEL_OPTION,
+        {
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: [
+            { value: 'medium', name: 'medium' },
+            { value: 'high', name: 'high' },
+          ],
+        },
+      ],
+    });
+    const { r, close } = await postMessages(fake, {
+      model: 'dv-acp/swe-y',
+      thinking: { type: 'enabled', budget_tokens: 32_000 },
+      messages: [{ role: 'user', content: 'think carefully' }],
+      stream: false,
+    });
+    try {
+      assert.equal(r.status, 200);
+      // The model pin is honored, but budget_tokens must not invent a
+      // threshold mapping to ACP's unrelated session-level pin.
+      assert.deepEqual(fake.configSets, [{ configId: 'model', value: 'swe-y' }]);
+    } finally {
+      await close();
+    }
+  });
+
   test('a spawn-pinned composite already live skips the set calls', async () => {
     const LIVE: SessionConfigOption[] = [
       {
@@ -1681,18 +1716,28 @@ describe('serve /v1/* — the conductor plane', () => {
 
 // bro-whn25 — the messages API is stateless but a claude client resends
 // full history anyway, so the conductor retains one acp session per
-// conversation and feeds it only the delta. Identity is the history
-// fingerprint; a pinned x-bro-session namespaces explicitly.
+// conversation and feeds it only the delta. Identity is the native
+// metadata.user_id when available; a pinned x-bro-session namespaces
+// explicitly, and the history fingerprint is the fallback.
 describe('serve /v1/* — retained acp sessions', () => {
   const post = (
     url: string,
     messages: unknown[],
-    opts: { headers?: Record<string, string>; model?: string } = {}
+    opts: {
+      headers?: Record<string, string>;
+      model?: string;
+      userId?: string | number;
+    } = {}
   ): Promise<Response> =>
     fetch(`${url}/v1/messages`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json', ...opts.headers },
-      body: JSON.stringify({ model: opts.model, messages, stream: false }),
+      body: JSON.stringify({
+        model: opts.model,
+        messages,
+        ...(opts.userId === undefined ? {} : { metadata: { user_id: opts.userId } }),
+        stream: false,
+      }),
     });
 
   /** Every case needs the same listener over a scripted acp peer — the
@@ -1779,6 +1824,34 @@ describe('serve /v1/* — retained acp sessions', () => {
       assert.equal((await post(url, more, { headers: { 'x-bro-session': 'a' } })).status, 200);
       assert.equal(fake.sessions.length, 2);
       assert.match(fake.prompts[2] ?? '', /more/);
+    }));
+
+  test('metadata.user_id is the native conversation identity', () =>
+    withConductor({ replyText: 'x', configOptions: [MODEL_OPTION] }, async ({ fake, url }) => {
+      const msgs = [{ role: 'user', content: 'same first turn' }];
+      assert.equal((await post(url, msgs, { userId: 'conversation-a' })).status, 200);
+      // The same first turn with another native identity is a different
+      // conversation; a first-turn fingerprint alone would collide here.
+      assert.equal((await post(url, msgs, { userId: 'conversation-b' })).status, 200);
+      assert.equal(fake.sessions.length, 2);
+
+      const more = [
+        ...msgs,
+        { role: 'assistant', content: 'x' },
+        { role: 'user', content: 'next turn' },
+      ];
+      assert.equal((await post(url, more, { userId: 'conversation-a' })).status, 200);
+      assert.equal(fake.sessions.length, 2);
+      assert.equal(fake.prompts.length, 3);
+      assert.match(fake.prompts[2] ?? '', /next turn/);
+      assert.doesNotMatch(fake.prompts[2] ?? '', /same first turn/);
+    }));
+
+  test('a non-string metadata.user_id falls back to the fingerprint', () =>
+    withConductor({ replyText: 'x', configOptions: [MODEL_OPTION] }, async ({ fake, url }) => {
+      const msgs = [{ role: 'user', content: 'numeric identity' }];
+      assert.equal((await post(url, msgs, { userId: 42 })).status, 200);
+      assert.equal(fake.sessions.length, 1);
     }));
 
   test('a named session outlives the anonymous TTL — probes reuse across cadence', () => {
@@ -3517,6 +3590,35 @@ describe('the provider lane cap (spec bro-x601l)', () => {
       second();
     }));
 
+  test('a multi-start plane claims every session in the locked and fallback paths', () =>
+    withXdg(async () => {
+      const prior = sessionPlanes();
+      registerSessionPlane({
+        kind: 'dv',
+        detectsCli: cli => cli === 'dv',
+        countLive: () => 0,
+        startsSessions: cmd => (commandCliName(cmd) === 'dv' ? 2 : 0),
+      });
+      try {
+        const cfg: ConductorConfig = {
+          ...CFG,
+          agents: { dv: { maxSessions: 2 } },
+        };
+        const release = await admitLaneCap(cfg, 'req-1');
+        assert.equal(countSessionReservations(sessionReservationsDir('dv', cfg.agents)), 2);
+        await assert.rejects(admitLaneCap(cfg, 'req-2'), /dv session quota reached/);
+        release();
+
+        const fallbackRelease = admitLaneCapUnlocked(cfg, 'req-3');
+        assert.equal(countSessionReservations(sessionReservationsDir('dv', cfg.agents)), 2);
+        assert.throws(() => admitLaneCapUnlocked(cfg, 'req-4'), /dv session quota reached/);
+        fallbackRelease();
+      } finally {
+        clearSessionPlanes();
+        for (const plane of prior) registerSessionPlane(plane);
+      }
+    }));
+
   test('the contention fallback sees the same claims — locked and unlocked share one budget', () =>
     withXdg(async () => {
       const cfg: ConductorConfig = { ...CFG, providerCaps: { 'dv-acp': 1 } };
@@ -3545,6 +3647,30 @@ describe('the provider lane cap (spec bro-x601l)', () => {
         // the plane's one live lane already fills the cap — the open
         // refuses before any claim
         await assert.rejects(admitLaneCap(cfg, 'req-1'), providerCapRefusal);
+      } finally {
+        clearSessionPlanes();
+        for (const plane of prior) registerSessionPlane(plane);
+      }
+    }));
+
+  test('a plane with no refusal still attempts provider-cap admission', () =>
+    withXdg(async () => {
+      const prior = sessionPlanes();
+      registerSessionPlane({
+        kind: 'dv',
+        detectsCli: cli => cli === 'dv',
+        countLive: () => 0,
+        startsSessions: cmd => (commandCliName(cmd) === 'dv' ? 1 : 0),
+      });
+      try {
+        const cfg: ConductorConfig = { ...CFG, providerCaps: { 'dv-acp': 3 } };
+        const release = await admitLaneCap(cfg, 'req-1');
+        // The plane and provider admissions use distinct ledgers. The
+        // provider claim proves the provider path was reached even though
+        // the plane itself returned no refusal.
+        assert.equal(countSessionReservations(providerSlotsDir('dv-acp')), 1);
+        release();
+        assert.equal(countSessionReservations(providerSlotsDir('dv-acp')), 0);
       } finally {
         clearSessionPlanes();
         for (const plane of prior) registerSessionPlane(plane);
@@ -3907,6 +4033,32 @@ describe('the catalog cache — one provider read, not one per request', () => {
       assert.deepEqual(snapshot.failures, []);
       assert.ok(fake.sessions.length > read, 'the reload reads the lanes again');
     } finally {
+      await close();
+    }
+  });
+
+  test('an expired merged catalog refreshes without making every read cold', async () => {
+    const fake = fakeAcpAgent({ configOptions: [MODEL_OPTION] });
+    const { url, close } = await listen(
+      deps({ provider: conductorProxy(CFG, { acp: { peer: fake.app } }) })
+    );
+    const realNow = Date.now;
+    try {
+      const first = await fetch(`${url}/v1/models`, { headers: auth });
+      assert.equal(first.status, 200);
+      const readsBeforeExpiry = fake.sessions.length;
+      const fetchedAt = Number(first.headers.get('x-bro-catalog-fetched-at'));
+
+      Date.now = () => realNow() + CATALOG_TTL_MS + 1;
+      const refreshed = await fetch(`${url}/v1/models`, { headers: auth });
+      assert.equal(refreshed.status, 200);
+      assert.ok(fake.sessions.length > readsBeforeExpiry, 'expired catalog must refresh');
+      assert.ok(
+        Number(refreshed.headers.get('x-bro-catalog-fetched-at')) > fetchedAt,
+        'refresh must publish a new catalog timestamp'
+      );
+    } finally {
+      Date.now = realNow;
       await close();
     }
   });

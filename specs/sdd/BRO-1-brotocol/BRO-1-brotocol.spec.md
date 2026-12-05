@@ -1,19 +1,12 @@
 ---
-template: brotocol/spec@1
+template: brotocol/spec@2
 id: BRO-1
 title: Brotocol — bro's native spec engine
 status: draft
 area: sdd
-owns:
-  - packages/core/src/specs.ts
-  - packages/spec
-  - packages/cli/src/connectors.ts
-  - packages/cli/src/spec-connectors.ts
-  - packages/cli/src/spec-drift.ts
-  - packages/cli/src/commands/spec.ts
-  - packages/brose
-  - packages/brotocol
+owns: []
 aliases: []
+beads: []
 ---
 
 # BRO-1 — Brotocol: bro's native spec engine
@@ -194,7 +187,7 @@ A `.spec.md` is a brose document declaring its template:
 
 ```yaml
 ---
-template: brotocol/spec@1
+template: brotocol/spec@2
 id: BRO-1
 title: …
 status: draft
@@ -394,3 +387,9 @@ conventions; the decoupling stands either way.
   `brotocol` as the specs engine; a repo with
   `plugins: ["@broject/openspec"]` resolves openspec;
   `bro spec check|tree|drift` output identical to pre-move.
+
+## Changelog
+
+- 2026-11-12 — Migrated `template:` to `brotocol/spec@2` and adopted
+  the mandatory Changelog section (AGT-1's spec-format ruling);
+  content unchanged.

@@ -29,7 +29,7 @@ import type { PrActState } from './types.ts';
 // Word boundaries: a check merely *containing* "kilo"/"gemini" (e.g.
 // "kilometer-tests") is not an AI reviewer.
 const AI_REVIEWER_RE =
-  /\b(cubic|code\s*rabbit|amazon\s*q|qodo|chatgpt\s*codex|gemini|kilo|codeant|devin\s*review)\b/i;
+  /\b(cubic|code\s*rabbit|amazon\s*q|qodo|chatgpt\s*codex|gemini|kilo|kody|codeant|devin\s*review)\b/i;
 
 /** Static-scanner check-name stems — the must-fix set BY DEFAULT. A
  *  scanner's failed job or error annotation is a real project finding,
@@ -432,15 +432,20 @@ async function fetchState(
       target,
       requiredOnly
     );
-  const [meta, threads, checksAll, required, shas] = await Promise.all([
+  const requiredStatusChecks =
+    rev.requiredStatusChecksAsync === undefined
+      ? Promise.resolve().then(() => rev.requiredStatusChecks?.(target) ?? [])
+      : Promise.resolve().then(() => rev.requiredStatusChecksAsync?.(target) ?? []);
+  const [meta, threads, checksAll, required, shas, rulesetRequired] = await Promise.all([
     orSync(rev.prMetaAsync?.bind(rev), (t: PrTarget) => rev.prMeta(t), target),
     rev.reviewThreads(target),
     checksP(false),
     checksP(true),
-    // a flaky reviews endpoint degrades to [] — fixRounds just reads low
-    orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target).catch(
-      (): string[] => []
-    ),
+    // A failed reviews endpoint is not an empty review history.  Treating it
+    // as [] makes fixRounds fall to zero and can silently omit the
+    // merge-cycle's classify action.
+    orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target),
+    requiredStatusChecks,
   ]);
   const rules = ignoreRules(opts?.ignoreChecks ?? []);
   const alerts: string[] = [];
@@ -472,6 +477,17 @@ async function fetchState(
   const checks = checksAll.filter(
     c => !isSelf(c) && advisoryFilter(c, rules, history, threads, target, meta.headSha, alerts)
   );
+  const reportedNames = new Set(checksAll.map(c => normalizeCheckName(c.name)));
+  const requiredChecksMissing = rulesetRequired
+    .filter(name => {
+      if (selfName === undefined || normalizeCheckName(selfName) === '') {
+        return true;
+      }
+      const normalized = normalizeCheckName(name);
+      const self = normalizeCheckName(selfName);
+      return normalized !== self && !normalized.endsWith(` ${self}`);
+    })
+    .filter(name => !reportedNames.has(normalizeCheckName(name)));
 
   // "CI green" means every check — an optional check that fails is still
   // a red job on the PR. Required names are only kept to decide whether a
@@ -510,6 +526,7 @@ async function fetchState(
   // a trusted human's approval on the current head, latest review per
   // reviewer. A host without the probe is 'unanswerable' — undefined,
   // which the gate reads as "not approved" (never a pass)
+  const approvers = opts?.approvers ?? [];
   const requireApproval = opts?.requireApproval === true;
   const rawProbe = requireApproval
     ? await orSync(
@@ -517,7 +534,7 @@ async function fetchState(
         (t: PrTarget, o?: ApprovalProbeOpts): ApprovalVerdict | boolean | undefined =>
           rev.humanApproved?.(t, o),
         target,
-        { approvers: opts?.approvers ?? [] }
+        { approvers }
       ).catch((): undefined => undefined)
     : undefined;
   // the #561 contract answered a bare boolean — the union type keeps
@@ -566,7 +583,7 @@ async function fetchState(
   }
   // the allowlist the verdict was probed under — cached entries must
   // not serve a caller trusting a different set (usable() compares)
-  const humanApprovalApprovers = requireApproval ? [...(opts?.approvers ?? [])] : undefined;
+  const humanApprovalApprovers = requireApproval ? [...approvers] : undefined;
   // provenance pins the verdict to this snapshot's head and this probe
   // generation — cached/in-flight reuse checks both before serving
   const humanApprovalHeadSha = requireApproval ? approvalProbe?.headSha : undefined;
@@ -626,6 +643,7 @@ async function fetchState(
     maxRounds,
     docsOnly: isDocsOnly,
     alerts,
+    requiredChecksMissing,
     reviewDecision,
     vetoReviews,
     mergedBy: meta.mergedBy,

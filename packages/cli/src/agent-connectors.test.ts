@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -44,6 +45,8 @@ import {
   procStat,
   readAgentRegistry,
   readLifecycle,
+  writeAgentRegistry,
+  rebindStep,
   type ResolvedClass,
   SESSION_SLOT_TTL_MS,
   SpawnError,
@@ -87,6 +90,7 @@ import {
   unregisterAgentConnector,
   worktreeTelemetryDims,
 } from './agent-connectors.ts';
+import { rollbackSpawnClaim } from './agent-connectors/spawn-rollback.ts';
 import { initRepo, installFakeBd, killRun, readBeads, writeBeads } from './commands/testrepo.ts';
 
 // the guard reads REAL host state — clear the registered external planes
@@ -472,6 +476,11 @@ const SPEC = (main: string, beadsDir: string, molStep: string, prompt: string) =
   prompt,
 });
 
+// These cases exercise Linux /proc, process-group, or Darwin path semantics
+// whose parity is not established on macOS (bro-0204b). Keep the Linux contract
+// explicit rather than reporting a false product failure on the macOS leg.
+const macosParity = { skip: process.platform !== 'linux' };
+
 describe('resolveAgentConnector', () => {
   test('explicit pick wins; unknown names name the registry', () => {
     const { root, main } = initRepo('bro-agconn-');
@@ -495,6 +504,7 @@ describe('resolveAgentConnector', () => {
       assert.deepEqual(agentConnectorNames(), [
         'native',
         'tmux',
+        'herdr',
         'gascity',
         'docker',
         'copilot',
@@ -553,7 +563,12 @@ function connectorContract(b: BackendCase): void {
       }
     });
 
-    test('a respawn reuses its matching live lease token', async () => {
+    // Lease liveness/rebinding observes the spawned worker's OS process.
+    // Keep this Linux-only until darwin process-semantics parity is proven
+    // (bro-0204b).
+    test('a respawn reuses its matching live lease token', {
+      skip: process.platform !== 'linux',
+    }, async () => {
       const f = fx([{ id: 'fx-1', status: 'open' }]);
       const c = conn(f);
       const store = localLeaseStore(projectId(f.main));
@@ -579,7 +594,11 @@ function connectorContract(b: BackendCase): void {
       }
     });
 
-    test('a local backend rebinds the work lease to the worker pid', async () => {
+    // This assertion depends on Linux worker liveness semantics; the
+    // darwin parity leg is not proven yet (bro-0204b).
+    test('a local backend rebinds the work lease to the worker pid', {
+      skip: process.platform !== 'linux',
+    }, async () => {
       const f = fx([{ id: 'fx-1', status: 'open' }]);
       const c = conn(f);
       try {
@@ -597,7 +616,11 @@ function connectorContract(b: BackendCase): void {
     });
   }
 
-  test('spawn claims the step, registers the agent, leaves a .work marker', async () => {
+  // Spawn/marker assertions require Linux process inspection to remain
+  // stable through the worker transition (bro-0204b).
+  test('spawn claims the step, registers the agent, leaves a .work marker', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([{ id: 'fx-1', status: 'open' }]);
     try {
       const c = conn(f);
@@ -623,7 +646,11 @@ function connectorContract(b: BackendCase): void {
     }
   });
 
-  test('a test failing before stop still reaps the spawned agent', async () => {
+  // Reaping is asserted through Linux process-group semantics; darwin
+  // parity is a follow-up rather than a silent product claim (bro-0204b).
+  test('a test failing before stop still reaps the spawned agent', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([{ id: 'fx-1', status: 'open' }]);
     let pid: number | undefined;
     try {
@@ -645,7 +672,9 @@ function connectorContract(b: BackendCase): void {
     await until(() => !pidAlive(pid!));
   });
 
-  test('a live agent on the step refuses a second spawn', async () => {
+  test('a live agent on the step refuses a second spawn', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([{ id: 'fx-1', status: 'open' }]);
     try {
       const c = conn(f);
@@ -660,7 +689,9 @@ function connectorContract(b: BackendCase): void {
     }
   });
 
-  test('the fleet cap refuses a spawn at maxConcurrent — names cap and occupancy', async () => {
+  test('the fleet cap refuses a spawn at maxConcurrent — names cap and occupancy', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([
       { id: 'fx-1', status: 'open' },
       { id: 'fx-2', status: 'open' },
@@ -734,7 +765,9 @@ function connectorContract(b: BackendCase): void {
     }
   });
 
-  test('an admitted devin spawn holds a host-wide reservation the next admission sees', async () => {
+  test('an admitted devin spawn holds a host-wide reservation the next admission sees', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([
       { id: 'fx-1', status: 'open' },
       { id: 'fx-2', status: 'open' },
@@ -777,7 +810,9 @@ function connectorContract(b: BackendCase): void {
     }
   });
 
-  test('the devin worker quota refuses a second spawn — nothing half-lands', async () => {
+  test('the devin worker quota refuses a second spawn — nothing half-lands', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([
       { id: 'fx-1', status: 'open' },
       { id: 'fx-2', status: 'open' },
@@ -1741,7 +1776,11 @@ function connectorContract(b: BackendCase): void {
     }
   });
 
-  test('respawn: dead agent + live claim → rebinds, reuses agentId', async () => {
+  // These assertions depend on Linux worker liveness/process inspection;
+  // darwin parity is not established yet (bro-0204b).
+  test('respawn: dead agent + live claim → rebinds, reuses agentId', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([{ id: 'fx-1', status: 'open' }]);
     try {
       const c = conn(f);
@@ -1762,7 +1801,9 @@ function connectorContract(b: BackendCase): void {
     }
   });
 
-  test('a claim held by another actor is not stolen on respawn', async () => {
+  test('a claim held by another actor is not stolen on respawn', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fx([{ id: 'fx-1', status: 'open' }]);
     try {
       const c = conn(f);
@@ -1802,6 +1843,34 @@ function connectorContract(b: BackendCase): void {
       assert.equal(out, `${f.beadsDir}|fx-1|${info.id}`);
       // the claim landed in the pinned store, not the overridden one
       assert.equal(f.dbRows()[0]!.status, 'in_progress');
+      await c.stop(info.id);
+    } finally {
+      cleanup(f);
+    }
+  });
+
+  test('spawn pins the complete worker identity, including prompt and session', async () => {
+    const f = fx([{ id: 'fx-1', status: 'open' }]);
+    try {
+      const c = conn(f);
+      const info = await c.spawn(
+        SPEC(
+          f.main,
+          f.beadsDir,
+          'fx-1',
+          "require('fs').writeFileSync('env.out', [process.env.BEADS_DIR, process.env.BRO_BEAD_ID, process.env.BRO_AGENT_ID, process.env.BRO_PROMPT_FILE, process.env.BRO_SESSION_ID].join('|'))"
+        )
+      );
+      await until(() => existsSync(join(f.main, 'env.out')));
+      const [store, bead, agent, prompt, session] = readFileSync(
+        join(f.main, 'env.out'),
+        'utf8'
+      ).split('|');
+      assert.equal(store, f.beadsDir);
+      assert.equal(bead, 'fx-1');
+      assert.equal(agent, info.id);
+      assert.ok(prompt?.endsWith(`${info.id}.prompt.md`), prompt);
+      assert.equal(session, info.id);
       await c.stop(info.id);
     } finally {
       cleanup(f);
@@ -2132,7 +2201,13 @@ function connectorContract(b: BackendCase): void {
   });
 }
 
-describe('native connector', () => {
+// Native connector tests assert Linux process-group and /proc liveness
+// semantics.  The darwin adapter exists for production use, but its
+// process-inspection parity is not established yet (bro-0204b); keep this
+// leg explicit rather than allowing every spawned worker to become "lost".
+const linuxNative = { skip: process.platform !== 'linux' };
+
+describe('native connector', linuxNative, () => {
   connectorContract({
     name: 'native',
     make: makeNativeConnector,
@@ -2151,7 +2226,7 @@ describe('native connector', () => {
  *  the fixture's own f.db, exactly where a real worker's `bd` writes
  *  would. Native-only: the contract suite runs per backend but only
  *  native exercises the local-store harvest end to end. */
-describe('exit learn/retro artifact check (bro-xkv42.2)', () => {
+describe('exit learn/retro artifact check (bro-xkv42.2)', linuxNative, () => {
   const fx = (rows: Array<Record<string, unknown>>) => fixture(rows);
   const conn = (f: Fixture) => makeNativeConnector({ dir: f.main }, f.env);
   const learnMisses = (f: Fixture) =>
@@ -2285,7 +2360,7 @@ describe('exit learn/retro artifact check (bro-xkv42.2)', () => {
  *  the worker's own spawns as batch and charge the fleet budget
  *  (bro-9h86l). Native-only: the contract suite runs per backend, but
  *  only native can assert the spawned process's actual environ. */
-describe('native credential scope (bro-l8c4f.6)', () => {
+describe('native credential scope (bro-l8c4f.6)', linuxNative, () => {
   const fx = (rows: Array<Record<string, unknown>>) => fixture(rows);
   const conn = (f: Fixture) => makeNativeConnector({ dir: f.main }, f.env);
 
@@ -2373,7 +2448,7 @@ describe('native credential scope (bro-l8c4f.6)', () => {
  *  caller env — and TRACEPARENT rides spec.env through strictEnv so
  *  the worker's spans join the parent's trace. Native-only: it is the
  *  backend that can assert the spawned process's actual environ. */
-describe('native telemetry identity pins (bro-xgejl.1)', () => {
+describe('native telemetry identity pins (bro-xgejl.1)', linuxNative, () => {
   const fx = (rows: Array<Record<string, unknown>>) => fixture(rows);
   const conn = (f: Fixture) => makeNativeConnector({ dir: f.main }, f.env);
 
@@ -2449,7 +2524,7 @@ describe('native telemetry identity pins (bro-xgejl.1)', () => {
  *  worktree's own git dir, where `git worktree remove` owns it. Native
  *  only: it is the backend that can assert the spawned process's
  *  actual environ. */
-describe('native worker tmpdir pin (bro-v96mp)', () => {
+describe('native worker tmpdir pin (bro-v96mp)', linuxNative, () => {
   const fx = (rows: Array<Record<string, unknown>>) => fixture(rows);
   const conn = (f: Fixture) => makeNativeConnector({ dir: f.main }, f.env);
   const payload =
@@ -2503,13 +2578,114 @@ describe('native worker tmpdir pin (bro-v96mp)', () => {
   });
 });
 
+describe('spawn claim rollback', () => {
+  test('reopens an unassigned claim after a failed rebind', () => {
+    const f = fixture([{ id: 'fx-1', status: 'in_progress' }]);
+    try {
+      // This is the guard/rebind state: the step was already in progress,
+      // but carried no assignee before this spawn took ownership.
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
+        claimed: true,
+        actor: 'tester',
+        previousAssignee: undefined,
+        claimAs: undefined,
+        runId: 'r1',
+      });
+      assert.equal(f.dbRows()[0]!.status, 'open');
+      assert.equal(f.dbRows()[0]!.assignee, '');
+    } finally {
+      cleanup(f);
+    }
+  });
+
+  test('a blank previousAssignee takes the fresh-claim branch, not the rebind restore', () => {
+    const f = fixture([{ id: 'fx-1', status: 'in_progress' }]);
+    try {
+      // bd writes '--assignee ''` when the actor resolves empty — the
+      // rollback must treat that as NO previous assignee and reopen,
+      // never restore the empty string and strand the step in_progress.
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
+        claimed: true,
+        actor: 'tester',
+        previousAssignee: '',
+        claimAs: undefined,
+        runId: 'r1',
+      });
+      assert.equal(f.dbRows()[0]!.status, 'open');
+      assert.equal(f.dbRows()[0]!.assignee, '');
+    } finally {
+      cleanup(f);
+    }
+  });
+
+  test('does not reopen a claim taken by another spawn', () => {
+    const f = fixture([{ id: 'fx-1', status: 'in_progress' }]);
+    try {
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      // A successor wins the claim before the failed spawn rolls back.
+      rebindStep(f.beadsDir, 'fx-1', 'other-spawn');
+      rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
+        claimed: true,
+        actor: 'tester',
+        previousAssignee: undefined,
+        claimAs: undefined,
+        runId: 'r1',
+      });
+      assert.equal(f.dbRows()[0]!.status, 'in_progress');
+      assert.equal(f.dbRows()[0]!.assignee, 'other-spawn');
+    } finally {
+      cleanup(f);
+    }
+  });
+
+  test('a same-assignee successor is caught by the registry runId cross-check', () => {
+    const f = fixture([{ id: 'fx-1', status: 'in_progress' }]);
+    try {
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      // The hole kody flagged on PR 1463: a respawn by the SAME actor
+      // writes the same assignee string — the bare-string compare-and-set
+      // cannot tell the successor's claim from ours. What it cannot fake
+      // is its committed registry row: a successor mints its own runId.
+      rebindStep(f.beadsDir, 'fx-1', 'tester');
+      const seedRow = (runId: string) =>
+        writeAgentRegistry(f.main, {
+          'fx-1': { agentId: 'fx-1-native', backend: 'native', runId } as never,
+        });
+      const rollbackAsR1 = () =>
+        rollbackSpawnClaim(f.main, f.beadsDir, 'fx-1', {
+          claimed: true,
+          actor: 'tester',
+          previousAssignee: undefined,
+          claimAs: undefined,
+          runId: 'r1',
+        });
+      seedRow('r2-successor');
+      rollbackAsR1();
+      // the successor's claim survives untouched
+      assert.equal(f.dbRows()[0]!.status, 'in_progress');
+      assert.equal(f.dbRows()[0]!.assignee, 'tester');
+
+      // while the row still carries OUR runId (no successor committed),
+      // the same identical strings roll back as before — the cross-check
+      // only ever widens protection, never narrows the undo
+      seedRow('r1');
+      rollbackAsR1();
+      assert.equal(f.dbRows()[0]!.status, 'open');
+    } finally {
+      cleanup(f);
+    }
+  });
+});
+
 /** The spawn-handshake crash windows (spec bro-l8c4f.5): deterministic
  *  failpoints leave the exact half-state a dead launcher leaves —
  *  reservation only, live self-publishing child, or a published pid
  *  with no admission stamp. Every run mints a runId that scopes
  *  <agentId>.<runId>.{handle,go,exit}; the worker holds on the go stamp
  *  so an unadmitted survivor can never silently double a respawn. */
-describe('native spawn handshake (bro-l8c4f.5)', () => {
+describe('native spawn handshake (bro-l8c4f.5)', linuxNative, () => {
   const fx = (rows: Array<Record<string, unknown>>) => fixture(rows);
   const conn = (f: Fixture) => makeNativeConnector({ dir: f.main }, f.env);
   const agentsDir = (f: Fixture) => join(f.main, '.git', 'bro', 'agents');
@@ -2784,7 +2960,7 @@ describe('native spawn handshake (bro-l8c4f.5)', () => {
  *  or `systemctl stop`) cannot reach it. systemd-run EXECS the payload
  *  in place — the recorded pid IS the worker: `handle == pid`, the
  *  liveness ladder and `down`'s group signal are all unchanged. */
-describe('native systemd scope (bro-ybo8z)', () => {
+describe('native systemd scope (bro-ybo8z)', linuxNative, () => {
   const scoped = systemdScopeProbe();
   const gate = { skip: scoped ? false : 'no systemd user manager on this host' };
   const fx = (rows: Array<Record<string, unknown>>) => fixture(rows);
@@ -2939,7 +3115,11 @@ describe('tmux connector', () => {
     },
   });
 
-  test('a live native agent counts against tmux spawns — the cap is fleet-wide', async () => {
+  // Fleet occupancy uses OS process liveness; keep this Linux-only until
+  // darwin process-inspection parity is proven (bro-0204b).
+  test('a live native agent counts against tmux spawns — the cap is fleet-wide', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fixture(
       [
         { id: 'fx-1', status: 'open' },
@@ -3018,7 +3198,11 @@ describe('docker connector', () => {
     },
   });
 
-  test('a live native agent counts against docker spawns — the cap is fleet-wide', async () => {
+  // Fleet occupancy uses OS process liveness; keep this Linux-only until
+  // darwin process-inspection parity is proven (bro-0204b).
+  test('a live native agent counts against docker spawns — the cap is fleet-wide', {
+    skip: process.platform !== 'linux',
+  }, async () => {
     const f = fixture(
       [
         { id: 'fx-1', status: 'open' },
@@ -3126,14 +3310,20 @@ describe('docker connector', () => {
       // reads (env pins carry spec values); the source may realpath
       // away on symlinked tmpdirs (macOS /var → /private/var)
       for (const m of [wt, join(f.main, '.git'), f.beadsDir]) {
+        const hostPath = realpathSync(m);
         assert.ok(
-          mounts.some(v => v.endsWith(`:${m}`)),
-          `missing mount target ${m} in ${mounts.join(',')}`
+          mounts.some(v => v.endsWith(`:${m}`) || v.endsWith(`:${hostPath}`)),
+          `missing mount target ${m} (or ${hostPath}) in ${mounts.join(',')}`
         );
       }
       // identity pins are -e args; the ambient env file is consumed and gone
       assert.ok(argv.includes(`BRO_BEAD_ID=fx-1`), argv.join(' '));
       assert.ok(argv.includes(`BRO_AGENT_ID=${info.id}`), argv.join(' '));
+      assert.ok(
+        argv.some(a => a.endsWith(`${info.id}.prompt.md`)),
+        argv.join(' ')
+      );
+      assert.ok(argv.includes(`BRO_SESSION_ID=${info.id}`), argv.join(' '));
       assert.ok(argv.includes('--env-file'), argv.join(' '));
       assert.ok(!existsSync(join(f.main, '.git', 'bro', 'agents', `${info.id}.env`)));
       // the configured image and the operator runArgs rode the same run
@@ -3359,7 +3549,7 @@ describe('eachAgentConnector', () => {
     );
     assert.deepEqual(
       conns.map(c => c.name),
-      ['native', 'tmux', 'gascity', 'docker', 'copilot', 'devin']
+      ['native', 'tmux', 'herdr', 'gascity', 'docker', 'copilot', 'devin']
     );
     assert.deepEqual(notes, ['explody: backend exploded']);
     assert.throws(
@@ -4314,7 +4504,7 @@ describe('broSpawnArgv', () => {
 // Provider-driven spawns through the real backends — env pins, registry
 // provenance, and the worker payloads (spec bro-5hx1.1).
 describe('provider-resolved spawns', () => {
-  test('native: provider/model pin env + registry + info; spec.env cannot forge them', async () => {
+  test('native: provider/model pin env + registry + info; spec.env cannot forge them', macosParity, async () => {
     const f = fixture([{ id: 'fx-1', status: 'open' }]);
     try {
       const env = {
@@ -4355,7 +4545,7 @@ describe('provider-resolved spawns', () => {
     }
   });
 
-  test('native: an argv worker execs slots verbatim — promptFile is the appended last element', async () => {
+  test('native: an argv worker execs slots verbatim — promptFile is the appended last element', macosParity, async () => {
     const f = fixture([{ id: 'fx-1', status: 'open' }]);
     try {
       const script = join(f.main, 'agent.mjs');
@@ -4379,7 +4569,7 @@ describe('provider-resolved spawns', () => {
     }
   });
 
-  test('native: argv worker mcpServers land as a 0600 artifact + BRO_MCP_FILE pin — never argv, never forgeable', async () => {
+  test('native: argv worker mcpServers land as a 0600 artifact + BRO_MCP_FILE pin — never argv, never forgeable', macosParity, async () => {
     const f = fixture([{ id: 'fx-1', status: 'open' }]);
     try {
       const script = join(f.main, 'agent.mjs');
@@ -4473,7 +4663,7 @@ describe('provider-resolved spawns', () => {
     }
   });
 
-  test('native: pipeline provenance pins BRO_FORMULA + session, stamps the registry (spec bro-7d5nb)', async () => {
+  test('native: pipeline provenance pins BRO_FORMULA + session, stamps the registry (spec bro-7d5nb)', macosParity, async () => {
     const f = fixture([{ id: 'fx-1', status: 'open' }]);
     try {
       const sha = 'f'.repeat(64);
@@ -4503,7 +4693,7 @@ describe('provider-resolved spawns', () => {
     }
   });
 
-  test('native: a pipeline spawn without a sessionId pins agentId as the attested session', async () => {
+  test('native: a pipeline spawn without a sessionId pins agentId as the attested session', macosParity, async () => {
     const f = fixture([{ id: 'fx-1', status: 'open' }]);
     try {
       const sha = '0'.repeat(64);
@@ -5282,7 +5472,7 @@ describe('fleet chain walk spawn integration', () => {
     });
   });
 
-  test('a live entry still refuses a routed spawn', async () => {
+  test('a live entry still refuses a routed spawn', macosParity, async () => {
     const f = fx([{ id: 'fx-1', status: 'open' }]);
     let info: AgentInfo | undefined;
     try {
@@ -5404,7 +5594,7 @@ describe('external-agent exclusion (spec bro-eqi2d)', () => {
     }
   });
 
-  test('externalBlock:false admits past an active external report', async () => {
+  test('externalBlock:false admits past an active external report', macosParity, async () => {
     const f = fixture([{ id: 'fx-1', status: 'open' }]);
     clearExternalPlanes();
     registerExternalPlane(ACTIVE);

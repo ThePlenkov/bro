@@ -183,6 +183,11 @@
                 "minItems": 1
               }
             ]
+          },
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
           }
         },
         "routes": {
@@ -611,6 +616,13 @@
             "workTtlMinutes": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "store": {
+              "type": "string",
+              "enum": [
+                "local",
+                "git"
+              ]
             }
           },
           "additionalProperties": false
@@ -863,6 +875,42 @@
       },
       "additionalProperties": false
     },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "connectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "timeoutMs": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "failOpen": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "command"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "judge": {
       "type": "object",
       "properties": {
@@ -1107,14 +1155,85 @@
                 "type": "string",
                 "minLength": 1,
                 "pattern": "\\S"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "credentials": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "credentialsRef": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
               }
             },
             "additionalProperties": false,
             "required": [
-              "rig",
-              "remote"
+              "rig"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "remote"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
             ]
           }
+        },
+        "nats": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "allowSpawn": {
+              "type": "boolean"
+            },
+            "serverCommand": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "credentialsEnv": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "credentialsRef": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "account": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "accountRef": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -1769,6 +1888,9 @@
           "type": "string",
           "minLength": 1,
           "pattern": "\\S"
+        },
+        "lint": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -1901,6 +2023,61 @@
       },
       "additionalProperties": false
     },
+    "ship": {
+      "type": "object",
+      "properties": {
+        "prePush": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "delegate": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "provider"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "evidence": {
+          "type": "object",
+          "properties": {
+            "timeoutMin": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1440
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "skills": {
       "type": "object",
       "properties": {
@@ -1910,7 +2087,8 @@
             "type": "string",
             "minLength": 1,
             "pattern": "\\S"
-          }
+          },
+          "description": "Source strings. A local path may be a collection; recursively, directories directly containing SKILL.md expand to one install entry each. Expansion is sorted and an empty collection is invalid."
         },
         "agents": {
           "type": "array",

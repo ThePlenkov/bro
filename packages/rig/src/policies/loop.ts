@@ -120,9 +120,14 @@ import {
   projectBeads,
   type ReconcileBead,
 } from '@broject/loop';
+import {
+  releaseRemoteCeiling,
+  reserveRemoteCeiling,
+  stampRemoteCeiling,
+} from '../ceiling-remote.ts';
 import { rigNext } from '../next.ts';
 import type { Policy } from '../policy.ts';
-import { processesRootedIn } from '../proc-owner.ts';
+import { processesRootedIn, worktreeHasLiveSession } from '../proc-owner.ts';
 import type { ReadyBead } from '../ready.ts';
 
 // --- the split context ---------------------------------------------------------
@@ -236,6 +241,8 @@ export interface LoopDeps {
   bootstrap: (worktreeDir: string) => { status: number | null; signal: NodeJS.Signals | null };
   /** `act merge` on the member's PR. */
   mergePr: (pr: number) => Promise<unknown>;
+  /** Remove GitHub auto-merge when an approval-gated member is reattached. */
+  disableAutoMerge: (pr: number) => void;
   /** Settle a merged member's ACP sessions in its worktree. */
   settleSessions: (worktreeDir: string) => void;
   /** Flow a terminal non-merge verdict back to the router. */
@@ -415,6 +422,8 @@ export interface LoopMember {
    *  still running (spec bro-zpa93): the member is pushed the moment
    *  the spawn registers and joins the gate when the .exit lands. */
   pr?: number;
+  /** The auto-merge decision made when this PR was discovered/armed. */
+  autoMergeArmed?: boolean;
   /** The in-flight registry worker — set at push and again on every
    *  fix/rebase respawn; cleared when its exit record lands. */
   worker?: WorkerRef;
@@ -992,9 +1001,7 @@ function laneWall(ctx: LoopCtx, provider: string | undefined): ProviderWall | un
 
 function settleSpawnRefusal(ctx: LoopCtx, m: LoopMember, err: unknown): PushOutcome {
   const msg = err instanceof Error ? err.message : String(err);
-  // every refusal path releases this run's claims — the claim-time
-  // custody record dies with them (bro-ho09d)
-  ctx.deps.endRun(loopSlug(m.beads[0]!.id));
+  const endRun = () => ctx.deps.endRun(loopSlug(m.beads[0]!.id));
   if (err instanceof SpawnError && err.kind === 'cap') {
     const wall = laneWall(ctx, m.lane.provider);
     if (wall !== undefined) {
@@ -1015,34 +1022,58 @@ function settleSpawnRefusal(ctx: LoopCtx, m: LoopMember, err: unknown): PushOutc
         for (const b of openBeads(ctx, m.beads)) {
           reopenBead(ctx, b.id);
         }
+        endRun();
         ctx.deps.say(`loop: ${wallText(wall)} — pushes hold until the reset`);
         return { kind: 'hold', why: msg, untilMs: capped };
       }
       // a wall with no advertised end is reported, not waited into —
       // park once, never churn (the convoy 'parked' verdict)
-      parkBeads(
+      const undeferred = parkBeads(
         ctx,
         m.beads,
         `loop: ${wallText(wall)} — no advertised end; worktree ${m.item.worktreeDir}`
       );
+      if (undeferred.length === 0) {
+        endRun();
+      } else {
+        ctx.deps.say(
+          `loop: ${undeferred.map(b => b.id).join(', ')} could not defer — ` +
+            `custody retained until exit`
+        );
+      }
       ctx.deps.say(`loop: ${m.beads[0]!.id} parked — ${wallText(wall)}`);
       return { kind: 'done', result: 'parked' };
     }
     for (const b of openBeads(ctx, m.beads)) {
       reopenBead(ctx, b.id);
     }
+    endRun();
     ctx.deps.say(`loop: fleet full — ${msg}; pushes hold for the next pass`);
     return { kind: 'hold', why: msg };
   }
   if (err instanceof SpawnError && err.kind === 'unavailable') {
+    endRun();
     return settleUnavailableSpawn(ctx, m, msg);
   }
   if (err instanceof SpawnError && err.kind === 'conflict') {
     for (const b of openBeads(ctx, m.beads.slice(1))) {
       reopenBead(ctx, b.id);
     }
+    endRun();
   } else {
-    parkBeads(ctx, m.beads, `loop: agent spawn refused — ${msg} — worktree ${m.item.worktreeDir}`);
+    const undeferred = parkBeads(
+      ctx,
+      m.beads,
+      `loop: agent spawn refused — ${msg} — worktree ${m.item.worktreeDir}`
+    );
+    if (undeferred.length === 0) {
+      endRun();
+    } else {
+      ctx.deps.say(
+        `loop: ${undeferred.map(b => b.id).join(', ')} could not defer — ` +
+          `custody retained until exit`
+      );
+    }
   }
   ctx.deps.say(`loop: ${m.beads[0]!.id} spawn refused — ${msg}`);
   return { kind: 'done', result: 'parked' };
@@ -1113,11 +1144,50 @@ function settleUnavailableSpawn(ctx: LoopCtx, m: LoopMember, msg: string): PushO
  *  'lookup-error' when gh itself failed (not the same thing: a failed
  *  lookup must not reopen a bead whose PR may still exist). */
 
-function findPr(ctx: LoopCtx, branch: string): number | null | 'lookup-error' {
+export function findPrForReattach(
+  rev: ReviewFacade,
+  branch: string
+): number | null | 'lookup-error' {
   try {
-    return ctx.deps.rev.prsForBranch(branch)[0] ?? null;
+    const open = rev.prsForBranch(branch);
+    // A parked member may have landed after its open-PR-only lookup. Keep
+    // the member record attached to the settled PR so the next pass closes
+    // the bead instead of re-running the work order.
+    return open[0] ?? rev.prsForBranch(branch, 'all')[0] ?? null;
   } catch {
     return 'lookup-error';
+  }
+}
+
+function findPr(ctx: LoopCtx, branch: string): number | null | 'lookup-error' {
+  return findPrForReattach(ctx.deps.rev, branch);
+}
+
+export function autoMergeArmedForMember(
+  recorded: boolean | undefined,
+  autoMerge: boolean,
+  requireApproval: boolean | undefined
+): boolean {
+  return recorded ?? (autoMerge && !requireApproval);
+}
+
+function recordAutoMergeDecision(ctx: LoopCtx, m: LoopMember): boolean {
+  const decision = autoMergeArmedForMember(
+    m.autoMergeArmed,
+    ctx.cfg.autoMerge,
+    ctx.act.requireApproval
+  );
+  m.autoMergeArmed = decision;
+  return decision;
+}
+
+function persistedAutoMergeArmed(ctx: LoopCtx, pr: number): boolean | undefined {
+  try {
+    const body = ctx.deps.rev.prBody?.({ repo: ctx.repo, pr });
+    const value = bodyMeta(body).autoMergeArmed;
+    return typeof value === 'boolean' ? value : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -1155,7 +1225,13 @@ function stampProjection(ctx: LoopCtx, beads: ReadyBead[], pr: number): void {
  *  skips the label half, a failed write warns, and the gate stack arms
  *  either way. */
 
-function stampLoopPr(ctx: LoopCtx, beads: ReadyBead[], item: LoopItem, pr: number): void {
+function stampLoopPr(
+  ctx: LoopCtx,
+  beads: ReadyBead[],
+  item: LoopItem,
+  pr: number,
+  autoMergeArmed: boolean
+): void {
   let draft = false;
   try {
     draft = ctx.deps.rev.prMeta({ repo: ctx.repo, pr }).isDraft;
@@ -1173,6 +1249,7 @@ function stampLoopPr(ctx: LoopCtx, beads: ReadyBead[], item: LoopItem, pr: numbe
         bead: beads.map(b => b.id).join(','),
         mode: 'loop',
         run: item.branch,
+        autoMergeArmed,
       },
     },
     msg => ctx.deps.error(`loop: ${msg}`)
@@ -1263,11 +1340,13 @@ async function finalizeMerge(
   alreadyMerged = false
 ): Promise<'landed' | 'parked'> {
   ctx.stage = `merge pr=${pr}`;
+  let mergedHead: string | undefined;
   try {
     if (!alreadyMerged) {
       await ctx.deps.mergePr(pr);
     }
     const meta = ctx.deps.rev.prMeta({ repo: ctx.repo, pr });
+    mergedHead = meta.headSha;
     if (meta.state !== 'MERGED') {
       // a CLOSED PR settled without merging — its sessions are done; an
       // OPEN park keeps the session alive for the next round
@@ -1315,13 +1394,14 @@ async function finalizeMerge(
   // a process rooted in the tree (a serve, a watcher, a leftover agent)
   // keeps it — removal would strand a zombie on deleted files (bro-1usa8)
   const rooted = processesRootedIn(item.worktreeDir);
-  if (rooted.length > 0) {
+  const sessionLive = worktreeHasLiveSession(item.worktreeDir);
+  if (rooted.length > 0 || sessionLive) {
     ctx.tails.push(
-      `worktree ${item.worktreeDir} kept — hosts live process(es): ${rooted.map(h => h.pid).join(', ')}; branch ${item.branch} kept with it`
+      `worktree ${item.worktreeDir} kept — ${sessionLive ? 'a live session owns it' : `hosts live process(es): ${rooted.map(h => h.pid).join(', ')}`}; branch ${item.branch} kept with it`
     );
     ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
   }
-  if (rooted.length === 0) {
+  if (rooted.length === 0 && !sessionLive) {
     // an agent-initialized submodule inside the worktree blocks removal —
     // deinit first; either way a failed cleanup is loud, never silent
     gitTry(['-C', item.worktreeDir, 'submodule', 'deinit', '-f', '--all']);
@@ -1340,6 +1420,7 @@ async function finalizeMerge(
               continue;
             }
             const r = processesRootedIn(t.path);
+            const liveSession = worktreeHasLiveSession(t.path);
             // same contract as the primary removal: a live process or
             // uncommitted work keeps the checkout — --force would burn
             // files nothing else holds (and strand the process on them)
@@ -1347,16 +1428,16 @@ async function finalizeMerge(
               r.length === 0
                 ? gitTry(['-C', t.path, 'status', '--porcelain'])
                 : { code: 1, out: '', err: '' };
-            if (r.length === 0 && st.code === 0 && st.out.trim() === '') {
+            if (r.length === 0 && !liveSession && st.code === 0 && st.out.trim() === '') {
               gitTry(['-C', t.path, 'submodule', 'deinit', '-f', '--all']);
               gitTry(['-C', ctx.root, 'worktree', 'remove', '--force', t.path]);
-            } else if (r.length === 0) {
+            } else if (r.length === 0 && !liveSession) {
               ctx.tails.push(
                 `worktree ${t.path} kept — has uncommitted changes or status unreadable; branch ${item.branch} kept with it`
               );
             } else {
               ctx.tails.push(
-                `worktree ${t.path} kept — hosts live process(es): ${r.map(h => h.pid).join(', ')}; branch ${item.branch} kept with it`
+                `worktree ${t.path} kept — ${liveSession ? 'a live session owns it' : `hosts live process(es): ${r.map(h => h.pid).join(', ')}`}; branch ${item.branch} kept with it`
               );
             }
           }
@@ -1371,28 +1452,16 @@ async function finalizeMerge(
       if (trees2 !== null) {
         const stillCheckedOut = trees2.some(t => t.branch === item.branch);
         if (!stillCheckedOut) {
-          const br = gitTry(['-C', ctx.root, 'branch', '-D', item.branch]);
-          if (br.code !== 0) {
-            ctx.tails.push(`branch ${item.branch} not deleted — ${br.err.trim()}`);
-            ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
-          }
+          deleteLocalBranch(ctx, item.branch, mergedHead);
         } else {
           ctx.tails.push(`branch ${item.branch} not deleted — checked out in a worktree`);
           ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
         }
       } else {
-        const br = gitTry(['-C', ctx.root, 'branch', '-D', item.branch]);
-        if (br.code !== 0) {
-          ctx.tails.push(`branch ${item.branch} not deleted — ${br.err.trim()}`);
-          ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
-        }
+        deleteLocalBranch(ctx, item.branch, mergedHead);
       }
     } catch {
-      const br = gitTry(['-C', ctx.root, 'branch', '-D', item.branch]);
-      if (br.code !== 0) {
-        ctx.tails.push(`branch ${item.branch} not deleted — ${br.err.trim()}`);
-        ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
-      }
+      deleteLocalBranch(ctx, item.branch, mergedHead);
     }
     // delete remote branch on merge/close (spec bro-jis0c)
     deleteRemoteBranch(ctx, item.branch, '');
@@ -1416,6 +1485,42 @@ function deleteRemoteBranch(ctx: LoopCtx, branch: string, why: string): void {
     `remote branch ${branch} not deleted${why === '' ? '' : ` ${why}`} — ${del.err.trim()}`
   );
   ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
+}
+
+/** Local branch deletion is destructive even when the worktree is gone.
+ *  Merged cleanup may prove the tip is contained by the merged PR head;
+ *  every other reap path must prove the branch has no tree diff from the
+ *  current origin/main. Missing evidence keeps the branch. */
+function branchDeletionAllowed(root: string, branch: string, mergedHead?: string): boolean {
+  const tip = gitTry(['-C', root, 'rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (tip.code !== 0) {
+    return false;
+  }
+  const tipSha = tip.out.trim();
+  if (mergedHead !== undefined) {
+    const contained = gitTry(['-C', root, 'merge-base', '--is-ancestor', tipSha, mergedHead]);
+    if (contained.code === 0) {
+      return true;
+    }
+  }
+  const base = gitTry(['-C', root, 'rev-parse', '--verify', 'origin/main']);
+  if (base.code !== 0) {
+    return false;
+  }
+  return gitTry(['-C', root, 'diff', '--quiet', base.out.trim(), tipSha]).code === 0;
+}
+
+function deleteLocalBranch(ctx: LoopCtx, branch: string, mergedHead?: string): void {
+  if (!branchDeletionAllowed(ctx.root, branch, mergedHead)) {
+    ctx.tails.push(`branch ${branch} not deleted — unpublished commits`);
+    ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
+    return;
+  }
+  const br = gitTry(['-C', ctx.root, 'branch', '-D', branch]);
+  if (br.code !== 0) {
+    ctx.tails.push(`branch ${branch} not deleted — ${br.err.trim()}`);
+    ctx.deps.error(`loop: ${ctx.tails.at(-1)}`);
+  }
 }
 
 /** The member ids a `loop/` PR's provenance trailer stamps — `bead:
@@ -1862,7 +1967,7 @@ function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
   // ownership marking (spec bro-c650l) — the registry-spawn path's
   // discovery is HERE, not pushItem: a detached worker's PR only
   // exists once this settle pass finds it
-  stampLoopPr(ctx, m.beads, m.item, pr);
+  stampLoopPr(ctx, m.beads, m.item, pr, recordAutoMergeDecision(ctx, m));
   m.since = ctx.deps.now();
   ctx.deps.say(`loop: ${m.beads.map(b => b.id).join(', ')} → PR ${prRef(ctx, pr)}`);
   return 'active';
@@ -2037,7 +2142,11 @@ async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict>
   // act.requireApproval is set — mirror that predicate here so the
   // gate keeps supervisor semantics (merge stays approval-gated)
   // instead of waiting on an auto-merge that was never armed.
-  const autoMergeArmed = ctx.cfg.autoMerge && !ctx.act.requireApproval;
+  const autoMergeArmed = autoMergeArmedForMember(
+    m.autoMergeArmed,
+    ctx.cfg.autoMerge,
+    ctx.act.requireApproval
+  );
   const autoMergeTimedOut = ctx.deps.now() - m.since >= ctx.cfg.mergeTimeoutMin * 60_000;
   const kind =
     autoMergeArmed && act.kind !== 'land' && act.kind !== 'closed' && act.kind !== 'park'
@@ -2085,18 +2194,19 @@ async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict>
       deleteRemoteBranch(ctx, m.item.branch, 'on PR close');
       try {
         const rooted = processesRootedIn(m.item.worktreeDir);
+        const sessionLive = worktreeHasLiveSession(m.item.worktreeDir);
         // a live process or uncommitted work keeps the checkout —
         // --force removes dirty trees, and those files have no other
         // copy (the base behavior kept the worktree on close)
         const st =
-          rooted.length === 0
+          rooted.length === 0 && !sessionLive
             ? gitTry(['-C', m.item.worktreeDir, 'status', '--porcelain'])
             : { code: 1, out: '', err: '' };
-        if (rooted.length === 0 && st.code === 0 && st.out.trim() === '') {
+        if (rooted.length === 0 && !sessionLive && st.code === 0 && st.out.trim() === '') {
           gitTry(['-C', m.item.worktreeDir, 'submodule', 'deinit', '-f', '--all']);
           gitTry(['-C', ctx.root, 'worktree', 'remove', '--force', m.item.worktreeDir]);
-          gitTry(['-C', ctx.root, 'branch', '-D', m.item.branch]);
-        } else if (rooted.length === 0) {
+          deleteLocalBranch(ctx, m.item.branch);
+        } else if (rooted.length === 0 && !sessionLive) {
           ctx.tails.push(
             `worktree ${m.item.worktreeDir} kept on PR close — has uncommitted changes or status unreadable; branch ${m.item.branch} kept with it`
           );
@@ -2349,6 +2459,14 @@ function armMember(
   pr: number,
   lane: LoopLane
 ): LoopMember {
+  const autoMergeArmed = autoMergeArmedForMember(
+    persistedAutoMergeArmed(ctx, pr),
+    ctx.cfg.autoMerge,
+    ctx.act.requireApproval
+  );
+  if (ctx.act.requireApproval && autoMergeArmed) {
+    ctx.deps.disableAutoMerge(pr);
+  }
   emitLifecycle(ctx.root, {
     kind: 'pr-open',
     bead: beads[0]?.id,
@@ -2361,11 +2479,12 @@ function armMember(
     bead: beads.map(b => b.id).join(','),
   });
   stampProjection(ctx, beads, pr);
-  stampLoopPr(ctx, beads, item, pr);
+  stampLoopPr(ctx, beads, item, pr, autoMergeArmed);
   return {
     beads,
     item,
     pr,
+    autoMergeArmed,
     lane,
     marker,
     since: ctx.deps.now(),
@@ -3013,14 +3132,20 @@ async function reconcileFleet(ctx: LoopCtx): Promise<void> {
               for (const t of trees) {
                 if (t.branch === row.headRef && t.path) {
                   const rooted = processesRootedIn(t.path);
+                  const sessionLive = worktreeHasLiveSession(t.path);
                   // a live process or uncommitted work keeps the
                   // checkout — --force removes dirty trees, and those
                   // files have no other copy
                   const st =
-                    rooted.length === 0
+                    rooted.length === 0 && !sessionLive
                       ? gitTry(['-C', t.path, 'status', '--porcelain'])
                       : { code: 1, out: '', err: '' };
-                  if (rooted.length === 0 && st.code === 0 && st.out.trim() === '') {
+                  if (
+                    rooted.length === 0 &&
+                    !sessionLive &&
+                    st.code === 0 &&
+                    st.out.trim() === ''
+                  ) {
                     gitTry(['-C', t.path, 'submodule', 'deinit', '-f', '--all']);
                     const rm = gitTry(['-C', ctx.root, 'worktree', 'remove', '--force', t.path]);
                     if (rm.code !== 0) {
@@ -3030,8 +3155,8 @@ async function reconcileFleet(ctx: LoopCtx): Promise<void> {
                     }
                   } else {
                     ctx.tails?.push(
-                      rooted.length > 0
-                        ? `worktree ${t.path} kept (orphan reconcile) — hosts live process(es): ${rooted.map(h => h.pid).join(', ')}; branch ${row.headRef} kept with it`
+                      rooted.length > 0 || sessionLive
+                        ? `worktree ${t.path} kept (orphan reconcile) — ${sessionLive ? 'a live session owns it' : `hosts live process(es): ${rooted.map(h => h.pid).join(', ')}`}; branch ${row.headRef} kept with it`
                         : `worktree ${t.path} kept (orphan reconcile) — has uncommitted changes or status unreadable; branch ${row.headRef} kept with it`
                     );
                   }
@@ -3048,24 +3173,15 @@ async function reconcileFleet(ctx: LoopCtx): Promise<void> {
             if (trees2 !== null) {
               const stillCheckedOut = trees2.some(t => t.branch === row.headRef);
               if (!stillCheckedOut) {
-                const br = gitTry(['-C', ctx.root, 'branch', '-D', row.headRef]);
-                if (br.code !== 0) {
-                  ctx.tails?.push(`branch ${row.headRef} not deleted — ${br.err.trim()}`);
-                }
+                deleteLocalBranch(ctx, row.headRef);
               } else {
                 ctx.tails?.push(`branch ${row.headRef} not deleted — checked out in a worktree`);
               }
             } else {
-              const br = gitTry(['-C', ctx.root, 'branch', '-D', row.headRef]);
-              if (br.code !== 0) {
-                ctx.tails?.push(`branch ${row.headRef} not deleted — ${br.err.trim()}`);
-              }
+              deleteLocalBranch(ctx, row.headRef);
             }
           } catch {
-            const br = gitTry(['-C', ctx.root, 'branch', '-D', row.headRef]);
-            if (br.code !== 0) {
-              ctx.tails?.push(`branch ${row.headRef} not deleted — ${br.err.trim()}`);
-            }
+            deleteLocalBranch(ctx, row.headRef);
           }
         } catch {
           /* best effort */
@@ -3399,7 +3515,25 @@ function sweepCeilingReservations(dir: string, fleet: FleetPrRow[]): number {
 /** Write one reservation under the caller's lock — null when the file
  *  can't be proven to exist (the slot then counts as held, not free). */
 
-function reserveCeilingSlot(ctx: LoopCtx, dir: string): string | null {
+function reserveCeilingSlot(
+  ctx: LoopCtx,
+  dir: string,
+  open: number,
+  activeBranches: ReadonlySet<string>
+): string | null {
+  const now = ctx.deps.now();
+  const remote = reserveRemoteCeiling(
+    {
+      root: ctx.root,
+      max: ctx.cfg.maxOpenTotal,
+      open: Number.isInteger(open) ? open : 0,
+      now: Number.isInteger(now) ? now : Date.now(),
+      pid: Number.isInteger(process.pid) ? process.pid : 0,
+      activeBranches,
+    }
+  );
+  if (remote === 'remote-held') return null;
+  if (remote !== null) return remote;
   try {
     mkdirSync(dir, { recursive: true });
     const p = join(dir, `${CEILING_RES_PREFIX}${process.pid}-${ctx.deps.now()}.json`);
@@ -3420,6 +3554,10 @@ function reserveCeilingSlot(ctx: LoopCtx, dir: string): string | null {
  *  'worker still spawning' from 'listing already counts this slot'. */
 
 function stampCeilingReservation(file: string, branch: string): void {
+  if (file.startsWith('remote:')) {
+    stampRemoteCeiling({ handle: file, branch });
+    return;
+  }
   try {
     const res = JSON.parse(readFileSync(file, 'utf8')) as CeilingRes;
     res.branch = branch;
@@ -3429,8 +3567,18 @@ function stampCeilingReservation(file: string, branch: string): void {
   }
 }
 
-function releaseCeilingFile(file: string | null): void {
+function releaseCeilingFile(file: string | null, say: (message: string) => void): void {
   if (file === null) {
+    return;
+  }
+  if (file.startsWith('remote:')) {
+    try {
+      releaseRemoteCeiling({ handle: file });
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : String(error);
+      /* The lease expires during the next sweep, but keep the operational failure visible. */
+      say(`loop: remote ceiling release failed for ${file}: ${detail}`);
+    }
     return;
   }
   try {
@@ -3449,7 +3597,7 @@ function releaseMemberReservation(ctx: LoopCtx, member: LoopMember): void {
     return;
   }
   ctx.q.ceilingRes.delete(member.item.branch);
-  releaseCeilingFile(file);
+  releaseCeilingFile(file, ctx.deps.say);
 }
 
 /** The push half of a tick — true when a bead was claimed (drained or
@@ -3543,7 +3691,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
         // stack admits nothing this pass, so it reserves nothing —
         // the listing above still served the hold line
         if (!stackFull && resDir !== null) {
-          ceilingRes = reserveCeilingSlot(ctx, resDir);
+          ceilingRes = reserveCeilingSlot(ctx, resDir, open, new Set(fleet.map(row => row.headRef)));
           if (ceilingRes === null) {
             if (!ctx.claimsHeld) {
               ctx.claimsHeld = { open: -1, max: ctx.cfg.maxOpenTotal };
@@ -3569,8 +3717,11 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
       }
       if (held) {
         // drain beats the hold — an empty queue behind the ceiling has
-        // nothing to wait for (same rule as the disk floor)
-        if (queueDrained(ctx, ctx.q.seen)) {
+        // nothing to wait for (same rule as the disk floor). While a gate
+        // is still settling, readiness can change when it lands; defer the
+        // verdict until the stack is empty so an unblocked bead is not
+        // stranded until the next supervised pass.
+        if (ctx.q.stack.length === 0 && queueDrained(ctx, ctx.q.seen)) {
           ctx.q.drained = true;
         }
         return false;
@@ -3596,7 +3747,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
   // claimClump's store reads so a held push costs one statfs per tick.
   const breach = diskFloorBreach(diskProbes(ctx, ctx.q.diskProbeWarned), ctx.cfg);
   if (breach !== undefined) {
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
     return holdForDisk(ctx, breach);
   }
   if (ctx.q.diskHeld) {
@@ -3613,11 +3764,11 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     // a wedged task store surfaces HERE — `bd ready`/`bd update --claim`
     // rethrow by design ("a bd outage must surface", next.ts) — as a
     // held push, never a dead supervisor (bro-cu3q8)
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
     return holdForInfra(ctx, 'claim', err);
   }
   if (clump === undefined) {
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
     ctx.q.drained = true;
     return false;
   }
@@ -3634,7 +3785,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     // a throw past pushItem's own settle arms still owes the claims a
     // release — the same settle its worktree/prompt arms run — then the
     // clump un-sees so the held retry re-picks it (bro-cu3q8)
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
     const msg = err instanceof Error ? err.message : String(err);
     const ours = ctx.deps.agents === undefined ? clump : clump.slice(1);
     for (const b of openBeads(ctx, ours)) {
@@ -3651,7 +3802,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     // clump is un-seen, and pushes hold (the wall's reset when one was
     // reported) so the next pick doesn't burn the tick re-probing the
     // same wall; the claims pushItem released are re-pickable
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
     unseeClump(ctx, clump, out.untilMs);
     return false;
   }
@@ -3659,7 +3810,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     // the spawn's own backend wedged — claimStep's store refused on an
     // outage, not a race. The same hold the claim boundary runs:
     // un-see, hold an interval, retry (spec bro-cu3q8)
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
     unseeClump(ctx, clump);
     return holdForInfra(ctx, 'claim', out.why);
   }
@@ -3673,7 +3824,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     }
   } else {
     // parked/failed — no PR will ever list for this admission
-    releaseCeilingFile(ceilingRes);
+    releaseCeilingFile(ceilingRes, ctx.deps.say);
   }
   await recordClaimOutcome(ctx, ids, out);
   return true;

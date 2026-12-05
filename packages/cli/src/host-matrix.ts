@@ -119,6 +119,20 @@ export interface HostEntry {
   upstream: { doc: string; checked: string };
 }
 
+/** Provider adapters may add or replace a host at startup. Keeping this
+ * registration seam here lets the matrix remain a projection of loaded
+ * provider capabilities instead of a dispatch table in command code. */
+export function registerHostCapability(host: string, entry: HostEntry): void {
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(host)) {
+    throw new Error(`invalid host capability id: ${host}`);
+  }
+  HOOK_MATRIX.hosts[host] = entry;
+}
+
+export function registeredHostCapabilities(): Readonly<Record<string, HostEntry>> {
+  return { ...HOOK_MATRIX.hosts };
+}
+
 /** The three separations the matrix encodes, stated once so docs and
  *  tests cite this source instead of paraphrasing it. Advisory
  *  surfaces are never enforcement; bro's repo-state policy is not the
@@ -147,8 +161,8 @@ export const HOOK_MATRIX: {
   hosts: {
     claude: {
       surface: 'manifest',
-      plugin: 'plugins/claude/bro',
-      manifest: 'plugins/claude/bro/hooks/hooks.json',
+      plugin: 'integrations/claude',
+      manifest: 'integrations/claude/hooks/hooks.json',
       events: {
         'session-start': { native: ['SessionStart'], effects: ['context'] },
         'pre-compact': { native: ['PreCompact'], effects: ['context'] },
@@ -211,8 +225,8 @@ export const HOOK_MATRIX: {
 
     devin: {
       surface: 'manifest',
-      plugin: 'plugins/devin/bro',
-      manifest: 'plugins/devin/bro/hooks.json',
+      plugin: 'integrations/devin',
+      manifest: 'integrations/devin/hooks.json',
       events: {
         'session-start': { native: ['SessionStart'], effects: ['context'] },
         'post-compaction': { native: ['PostCompaction'], effects: ['context'] },
@@ -232,13 +246,13 @@ export const HOOK_MATRIX: {
       },
       stopRefusal: 'block',
       background: 'sync',
-      upstream: { doc: 'plugins/devin/bro/README.md', checked: '2026-10-24' },
+      upstream: { doc: 'integrations/devin/README.md', checked: '2026-10-24' },
     },
 
     cursor: {
       surface: 'generated',
-      plugin: 'plugins/cursor/bro',
-      manifest: 'plugins/cursor/bro/hooks/hooks.json',
+      plugin: 'integrations/cursor',
+      manifest: 'integrations/cursor/hooks/hooks.json',
       events: {
         'session-start': { native: ['sessionStart'], effects: ['context'] },
         'pre-compact': { native: ['preCompact'], effects: ['context'] },
@@ -264,7 +278,7 @@ export const HOOK_MATRIX: {
 
     opencode: {
       surface: 'plugin',
-      plugin: 'plugins/opencode/bro',
+      plugin: 'integrations/opencode',
       events: {
         // opencode v2 only — the v1 surfaces (chat.system.transform,
         // chat.message, session.compacting, permission.ask) are gone
@@ -303,7 +317,7 @@ export const HOOK_MATRIX: {
 
     kilo: {
       surface: 'plugin',
-      plugin: 'plugins/kilo/bro',
+      plugin: 'integrations/kilo',
       events: {
         'session-start': {
           native: ['experimental.chat.system.transform'],
@@ -327,7 +341,7 @@ export const HOOK_MATRIX: {
 
     pi: {
       surface: 'extension',
-      plugin: 'plugins/pi/bro',
+      plugin: 'integrations/pi',
       events: {
         'session-start': { native: ['session_start'], effects: ['context', 'notify'] },
         'pre-compact': { native: ['session_before_compact'], effects: ['context'] },
@@ -344,7 +358,9 @@ export const HOOK_MATRIX: {
         // tool_call is deliberately unwired: it can only block, and bro's
         // pre-tool lane is input-override — a block-only slot would lie
       },
-      nativeOnly: ['turn_end', 'session_shutdown', 'agent_settled', 'input'],
+      // no 'input' — the driver probes prompt-submit at before_agent_start
+      // (which carries the prompt) instead of caching it at input time
+      nativeOnly: ['turn_end', 'session_shutdown', 'agent_settled'],
       stopRefusal: 'reprompt',
       background: 'async',
       upstream: {
@@ -355,7 +371,7 @@ export const HOOK_MATRIX: {
 
     omp: {
       surface: 'extension',
-      plugin: 'plugins/omp/bro',
+      plugin: 'integrations/omp',
       events: {
         'session-start': { native: ['session_start'], effects: ['context', 'notify'] },
         'pre-compact': { native: ['session_before_compact'], effects: ['context'] },
@@ -371,7 +387,7 @@ export const HOOK_MATRIX: {
         'pre-tool': {
           native: ['tool_call'],
           effects: ['block'],
-          via: 'plugins/omp/bro/hooks/pre/permission.ts',
+          via: 'integrations/omp/hooks/pre/permission.ts',
         },
         // permission is intentionally unimplemented — the guard hook
         // covers force-push only, never the host's approval plane

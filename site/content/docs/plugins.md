@@ -14,7 +14,7 @@ into clients. The portable Agent Plugin is one root `plugin.json` plus
 `skills/`; client-specific manifests and hooks package it for each client.
 See [agent plugins](/plugins) and the [connector marketplace](/marketplace).
 The separate “Claude Code on other agents” plugin lets Claude Code act as
-a CLI client over configured agents such as OpenCode and Devin.
+a CLI client over configured agents such as OpenCode and provider-a.
 
 ## Client adapters
 
@@ -47,13 +47,13 @@ them. The matrix still answers "is it installed" for them via a read-only
 probe (marketplace registration + cached plugin copy, version-compared
 against this bro — `stale` when an update is pending), and
 `bro clients install <client>` refuses with the client's own install
-command. Devin installs from the repo's plugin manifests too; see
+command. provider-a installs from the repo's plugin manifests too; see
 [Getting started](/docs).
 
-The `omp` client has a second, richer form: `plugins/omp/bro` is a
+The `omp` client has a second, richer form: `integrations/omp` is a
 full omp plugin package — the adapter plus bro's skills, a pre-tool
 guard hook, and `WATCHDOG.md` (the advisor's review priorities).
-Install it with `omp plugin install ./plugins/omp/bro`. Its mode
+Install it with `omp plugin install ./integrations/omp`. Its mode
 bridges hand omp's native Plan, Goal, Vibe, Prewalk and Advisor the
 durable state they lack — claims, specs, the judge, the review-debt
 ledger — without reimplementing any of them. See

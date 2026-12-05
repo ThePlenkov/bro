@@ -101,14 +101,14 @@ test('the health facts read the wall and the sessions', () => {
     },
     ['devin-acp/swe-2-max', 'kilo-cli']
   );
-  assert.equal(label(facts, 'devin-acp/swe-2-max'), 'walled — rate-limited');
-  assert.equal(label(facts, 'kilo-cli'), 'available');
+  assert.equal(label(facts, 'devin-acp/swe-2-max'), 'down — rate-limited');
+  assert.equal(label(facts, 'kilo-cli'), 'healthy');
   assert.equal(label(facts, 'sessions: kilo-cli'), '2');
 });
 
-test('a model the ledger never heard of is available', () => {
+test('a model the ledger never heard of is unknown but fail-open', () => {
   const facts = healthFacts({}, ['devin-acp/swe-2-max']);
-  assert.equal(label(facts, 'devin-acp/swe-2-max'), 'available');
+  assert.equal(label(facts, 'devin-acp/swe-2-max'), 'unknown (fail-open)');
 });
 
 test('the reported tokens win over the estimate', () => {

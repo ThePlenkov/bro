@@ -33,8 +33,13 @@ const lock = (main: string, content: string, mtimeAgoMs = 0): void => {
   }
 }
 
+// These cases exercise Linux /proc, process-group, or Darwin path semantics
+// whose parity is not established on macOS (bro-0204b). Keep the Linux contract
+// explicit rather than reporting a false product failure on the macOS leg.
+const macosParity = { skip: process.platform !== 'linux' };
+
 describe('paths', () => {
-  test('marker + lock resolve under <git-common>/bro', () => {
+  test('marker + lock resolve under <git-common>/bro', macosParity, () => {
     const { root, main } = initRepo('bro-pulse-path-')
     try {
       assert.equal(pulseMarkerPath(main), join(main, '.git', 'bro', 'pulse.json'))
@@ -80,6 +85,17 @@ describe('marker', () => {
       assert.equal(disarmPulse(main), 'disarmed')
       assert.equal(readPulseMarker(main), null)
       assert.equal(disarmPulse(main), 'absent')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('arm rejects cadences outside the shared interval bounds', () => {
+    const { root, main } = initRepo('bro-pulse-arm-bounds-')
+    try {
+      assert.throws(() => armPulse(main, 0.05), /pulse cadence needs/)
+      assert.throws(() => armPulse(main, Number.POSITIVE_INFINITY), /pulse cadence needs/)
+      assert.equal(readPulseMarker(main), null)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

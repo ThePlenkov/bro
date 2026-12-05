@@ -42,8 +42,9 @@ case "$1 $2" in
       *",$3,"*) echo 'gh: authentication required' >&2; exit 1 ;; esac; fi
       if [ "$FAKE_GH_NO_MERGED_AT" = "1" ]; then echo '{"state":"MERGED"}';
       else echo '{"state":"MERGED","title":"did the thing","url":"https://github.com/acme/widgets/pull/7","mergedAt":"2026-01-02T00:00:00Z","mergeCommit":{"oid":"abc123"}}'; fi ;;
-  "pr list") echo '[{"number":9,"mergedAt":"2026-01-02T00:00:00Z","updatedAt":null,"author":{"login":"dev"},"labels":[],"headRefName":"x","headRefOid":"s1"}]' ;;
-  "pr merge") if [ -n "$FAKE_GH_PR_MERGE_ERR" ]; then echo "$FAKE_GH_PR_MERGE_ERR" >&2; exit 1; fi
+  "pr list") if [ -n "$FAKE_GH_PR_LIST" ]; then echo "$FAKE_GH_PR_LIST"; else echo '[{"number":9,"mergedAt":"2026-01-02T00:00:00Z","updatedAt":null,"author":{"login":"dev"},"labels":[],"headRefName":"x","headRefOid":"s1"}]'; fi ;;
+  "pr create") echo "\${FAKE_GH_PR_CREATE_URL:-https://github.com/acme/widgets/pull/42}" ;;
+  "pr merge") case "$*" in *--auto*) ;; *) if [ -n "$FAKE_GH_PR_MERGE_ERR" ]; then echo "$FAKE_GH_PR_MERGE_ERR" >&2; exit 1; fi ;; esac
       echo 'Merging pull request' ;;
   "api graphql") case "$@" in
       *"mergeQueue(branch:"*) if [ "$FAKE_GH_QUEUE" = "1" ]; then echo '{"data":{"repository":{"mergeQueue":{"id":7}}}}';
@@ -75,6 +76,7 @@ case "$1 $2" in
       *pulls\\?*) echo '[{"number":9,"head":"work/x"},{"number":11,"head":"loop/y"}]' ;;
       *check-runs\\?*) if [ -n "$FAKE_GH_RUNS" ]; then echo "$FAKE_GH_RUNS";
           else echo '{"check_runs":[{"id":1,"name":"build"},{"id":2,"name":"kilo"},{"id":3,"name":"build"},{"id":4,"name":"lint"}]}'; fi ;;
+      *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
           echo "$FAKE_GH_ASYNC_POLL" ;;
       */pulls/*) if [ -z "$3" ]; then
@@ -202,6 +204,38 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
+  test('createPr creates once for a missing head with the connector-neutral input', () => {
+    withFakeGh({ FAKE_GH_PR_LIST: '[]' }, log => {
+      const created = githubReview().createPr?.({
+        repo: 'acme/widgets',
+        head: 'ship/bro-99-spec',
+        title: 'spec(BRO-99): x',
+        body: 'body',
+      });
+      assert.deepEqual(created, { pr: 42, url: 'https://github.com/acme/widgets/pull/42' });
+      const args = readFileSync(log, 'utf8');
+      assert.match(args, /pr create --repo acme\/widgets --head ship\/bro-99-spec/);
+    });
+  });
+
+  test('createPr finds the externally created PR by head instead of duplicating it', () => {
+    withFakeGh(
+      { FAKE_GH_PR_LIST: '[{"number":17,"url":"https://github.com/acme/widgets/pull/17"}]' },
+      log => {
+        const created = githubReview().createPr?.({
+          repo: 'acme/widgets',
+          head: 'ship/bro-99-spec',
+          title: 'spec(BRO-99): x',
+          body: 'body',
+        });
+        assert.deepEqual(created, { pr: 17, url: 'https://github.com/acme/widgets/pull/17' });
+        const args = readFileSync(log, 'utf8');
+        assert.match(args, /pr list --repo acme\/widgets --head ship\/bro-99-spec --state open/);
+        assert.equal(args.includes('pr create'), false);
+      }
+    );
+  });
+
   test('openPrs reads the NARROW listing gh projects', () => {
     withFakeGh({}, log => {
       const rows = githubReview().openPrs?.('acme/widgets');
@@ -250,6 +284,52 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.equal(got.get('lint'), null);
       assert.equal(got.size, 3);
     });
+  });
+
+  test("commitChecks maps a commit's check-runs to rollup buckets", () => {
+    const runs = {
+      check_runs: [
+        { name: 'build', status: 'completed', conclusion: 'success' },
+        { name: 'lint', status: 'completed', conclusion: 'failure' },
+        { name: 'e2e', status: 'in_progress', conclusion: null },
+        { name: 'docs', status: 'completed', conclusion: 'skipped' },
+        { name: 'flaky', status: 'completed', conclusion: 'cancelled' },
+        { name: 'odd', status: 'completed', conclusion: 'stale' },
+      ],
+    };
+    const status = {
+      statuses: [
+        { context: 'legacy/ci', state: 'success' },
+        { context: 'legacy/deploy', state: 'pending' },
+        { context: 'legacy/scan', state: 'error' },
+      ],
+    };
+    withFakeGh(
+      { FAKE_GH_RUNS: JSON.stringify(runs), FAKE_GH_STATUS: JSON.stringify(status) },
+      log => {
+        const got = githubReview().commitChecks!('acme/widgets', 'abc123');
+        assert.deepEqual(
+          got.map(c => [c.name, c.bucket]),
+          [
+            ['build', 'pass'],
+            ['lint', 'fail'],
+            ['e2e', 'pending'],
+            ['docs', 'skipping'],
+            ['flaky', 'cancel'],
+            ['odd', 'fail'],
+            ['legacy/ci', 'pass'],
+            ['legacy/deploy', 'pending'],
+            ['legacy/scan', 'fail'],
+          ]
+        );
+        const lines = readFileSync(log, 'utf8');
+        assert.match(
+          lines,
+          /repos\/acme\/widgets\/commits\/abc123\/check-runs\?per_page=100&page=1/
+        );
+        assert.match(lines, /repos\/acme\/widgets\/commits\/abc123\/status\?per_page=100&page=1/);
+      }
+    );
   });
 
   test('checkAnnotations fetches only the check names the caller reads', () => {
@@ -705,6 +785,24 @@ describe('githubReview', { skip: WIN32 }, () => {
       );
       assert.doesNotMatch(readFileSync(log, 'utf8'), /merge-async/);
     });
+  });
+
+  test('a branch-policy refusal retries through host auto-merge', () => {
+    withFakeGh(
+      { FAKE_GH_PR_MERGE_ERR: 'base branch policy prohibits the merge — add --auto' },
+      log => {
+        assert.equal(
+          githubReview().mergePr(target, { method: 'squash', expectedHeadSha: 'abc123' }),
+          'MERGED'
+        );
+        const calls = readFileSync(log, 'utf8');
+        assert.match(calls, /pr merge 42 --squash --repo acme\/widgets --match-head-commit abc123/);
+        assert.match(
+          calls,
+          /pr merge 42 --squash --repo acme\/widgets --match-head-commit abc123 --auto/
+        );
+      }
+    );
   });
 
   test('mergeAsync resolves a 409 by polling the uuid the rejection carries', () => {

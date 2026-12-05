@@ -1,4 +1,3 @@
-import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   lstatSync,
@@ -10,18 +9,22 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { describe, test } from 'node:test';
 import { skillFolderHash } from '@broject/core';
 import {
   collectRows,
   ensureLocalLink,
+  expandSkillSources,
   localSkillName,
   parseSkillSource,
   resolveSkillsBin,
+  runSkillMutation,
   runSync,
   type SkillsConfig,
   type SpawnRunner,
 } from './skills.ts';
 import { skillsSection } from './skills-config.ts';
+import { resolveMarketplace } from './skills-spawn.ts';
 
 const tmp = (): string => mkdtempSync(join(tmpdir(), 'bro-skills-'));
 
@@ -105,6 +108,15 @@ describe('parseSkillSource', () => {
     const s = parseSkillSource('github:o/r');
     assert.deepEqual(s, { kind: 'github', repo: 'o/r', raw: 'github:o/r' });
   });
+  test('marketplace selects an entry explicitly', () => {
+    assert.deepEqual(parseSkillSource('marketplace:ThePlenkov/skills#foundation'), {
+      kind: 'marketplace',
+      repo: 'ThePlenkov/skills',
+      entry: 'foundation',
+      raw: 'marketplace:ThePlenkov/skills#foundation',
+    });
+    assert.equal(parseSkillSource('marketplace:ThePlenkov/skills').kind, 'invalid');
+  });
   test('bare owner/repo is the github shorthand', () => {
     assert.deepEqual(parseSkillSource('o/r'), { kind: 'github', repo: 'o/r', raw: 'o/r' });
   });
@@ -143,6 +155,70 @@ describe('parseSkillSource', () => {
     const s = parseSkillSource(42);
     assert.equal(s.kind, 'invalid');
     assert.equal(parseSkillSource({ repo: 'o/r' }).kind, 'invalid');
+  });
+});
+
+describe('expandSkillSources', () => {
+  test('expands nested categories, ignores mixed files, and sorts deterministically', () => {
+    const root = tmp();
+    mkdirSync(join(root, 'skills', 'z'), { recursive: true });
+    mkdirSync(join(root, 'skills', 'nested', 'a'), { recursive: true });
+    mkdirSync(join(root, 'skills', 'nested', 'b'), { recursive: true });
+    writeFileSync(join(root, 'skills', 'README.md'), 'not a skill');
+    makeSkill(join(root, 'skills', 'z'), 'z');
+    makeSkill(join(root, 'skills', 'nested', 'b'), 'b');
+    makeSkill(join(root, 'skills', 'nested', 'a'), 'a');
+    const first = expandSkillSources(root, ['local:skills']);
+    const second = expandSkillSources(root, ['local:skills']);
+    assert.deepEqual(first, second);
+    assert.deepEqual(
+      first.map(source => {
+        if (source.kind === 'local') return source.path;
+        if (source.kind === 'invalid') return source.reason;
+        return source.raw;
+      }),
+      ['skills/nested/a', 'skills/nested/b', 'skills/z']
+    );
+  });
+
+  test('reports an empty or missing collection as an invalid source', () => {
+    const root = tmp();
+    mkdirSync(join(root, 'empty'));
+    const empty = expandSkillSources(root, ['local:empty'])[0];
+    assert.equal(empty.kind, 'invalid');
+    assert.match(empty.reason, /no directory/);
+    const missing = expandSkillSources(root, ['local:missing'])[0];
+    assert.equal(missing.kind, 'invalid');
+  });
+
+  test('keeps a direct skill directory as one local entry', () => {
+    const root = tmp();
+    makeSkill(join(root, 'skills', 'one'), 'one');
+    assert.deepEqual(expandSkillSources(root, ['local:skills/one']), [
+      { kind: 'local', path: 'skills/one', raw: 'local:skills/one' },
+    ]);
+  });
+});
+
+describe('marketplace resolution', () => {
+  test('reads either marketplace shape at the pinned repository SHA', () => {
+    const calls: string[] = [];
+    const source = parseSkillSource('marketplace:o/r#foundation');
+    assert.equal(source.kind, 'marketplace');
+    const resolved = resolveMarketplace(source, 'a'.repeat(40), (repo, ref, path) => {
+      calls.push(`${repo}@${ref}:${path}`);
+      return path.startsWith('.claude')
+        ? { plugins: [{ name: 'foundation', source: './skills/foundation' }] }
+        : null;
+    });
+    assert.deepEqual(resolved, {
+      kind: 'github',
+      repo: 'o/r',
+      path: 'skills/foundation',
+      skill: 'foundation',
+      raw: 'marketplace:o/r#foundation',
+    });
+    assert.deepEqual(calls, [`o/r@${'a'.repeat(40)}:.claude-plugin/marketplace.json`]);
   });
 });
 
@@ -201,6 +277,67 @@ describe('resolveSkillsBin', () => {
   });
   test('a configured relative path resolves against root', () => {
     assert.equal(resolveSkillsBin('/x', 'bin/skills').file, join('/x', 'bin/skills'));
+  });
+});
+
+describe('skill mutations', () => {
+  test('add delegates the source to the project-scoped skills CLI', () => {
+    const root = tmp();
+    const { spawn, calls } = fakeSpawn();
+    const result = runSkillMutation({
+      command: 'add',
+      source: parseSkillSource('o/r'),
+      root,
+      cfg: cfg([]),
+      spawn,
+      bin: { file: 'skills', args: [] },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, [['add', 'o/r@test', '-a', 'universal', '-y']]);
+  });
+
+  test('update and remove resolve a repository source through the lock', () => {
+    const root = tmp();
+    writeLock(root, {
+      first: { source: 'o/r', computedHash: 'hash' },
+      second: { source: 'o/r', computedHash: 'hash' },
+    });
+    const { spawn, calls } = fakeSpawn();
+    const update = runSkillMutation({
+      command: 'update',
+      source: parseSkillSource('o/r'),
+      root,
+      cfg: cfg([]),
+      spawn,
+      bin: { file: 'skills', args: [] },
+    });
+    const remove = runSkillMutation({
+      command: 'remove',
+      source: parseSkillSource('o/r'),
+      root,
+      cfg: cfg([]),
+      spawn,
+      bin: { file: 'skills', args: [] },
+    });
+    assert.equal(update.ok, true);
+    assert.equal(remove.ok, true);
+    assert.deepEqual(calls, [
+      ['update', 'first', 'second', '-y'],
+      ['remove', 'first', 'second', '-y'],
+    ]);
+  });
+
+  test('update refuses a source absent from the lock', () => {
+    const result = runSkillMutation({
+      command: 'update',
+      source: parseSkillSource('o/r'),
+      root: tmp(),
+      cfg: cfg([]),
+      spawn: fakeSpawn().spawn,
+      bin: { file: 'skills', args: [] },
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.detail ?? '', /no locked skills/);
   });
 });
 
@@ -308,7 +445,9 @@ describe('collectRows', () => {
   test('a local row reports linked vs missing vs present', () => {
     const root = tmp();
     makeSkill(join(root, 'skills', 'lx'), 'lx');
-    assert.equal(collectRows(root, cfg(['local:skills/lx'])).rows[0]!.state, 'missing');
+    const missing = collectRows(root, cfg(['local:skills/lx'])).rows[0]!;
+    assert.equal(missing.state, 'missing');
+    assert.equal(missing.source?.kind, 'local');
     ensureLocalLink(root, 'skills/lx');
     assert.equal(collectRows(root, cfg(['local:skills/lx'])).rows[0]!.state, 'linked');
     const root2 = tmp();
@@ -330,7 +469,7 @@ describe('runSync', () => {
     const { spawn, calls } = fakeSpawn({ materialize: true });
     const out = runSync(root, cfg(['github:o/r/skills/s1', 'local:skills/lx']), spawn);
     assert.equal(out.failed, false);
-    assert.deepEqual(calls, [['add', 'o/r', '-s', 's1', '-a', 'universal', '-y']]);
+    assert.deepEqual(calls, [['add', 'o/r@test', '-s', 's1', '-a', 'universal', '-y']]);
     const steps = new Map(out.steps.map(s => [s.state, s.label]));
     assert.equal(steps.get('ok') !== undefined, true);
     assert.equal(lstatSync(join(root, '.agents', 'skills', 'lx')).isSymbolicLink(), true);
@@ -353,7 +492,7 @@ describe('runSync', () => {
     const { spawn, calls } = fakeSpawn();
     runSync(root, cfg(['github:o/r']), spawn);
     assert.deepEqual(calls, [
-      ['add', 'o/r', '-a', 'universal', '-y'],
+      ['add', 'o/r@test', '-a', 'universal', '-y'],
       ['experimental_install', '-y'],
     ]);
   });
@@ -380,6 +519,6 @@ describe('runSync', () => {
     const root = tmp();
     const { spawn, calls } = fakeSpawn();
     runSync(root, cfg(['o/r'], { agents: ['devin', 'claude-code'] }), spawn);
-    assert.deepEqual(calls[0], ['add', 'o/r', '-a', 'devin', '-a', 'claude-code', '-y']);
+    assert.deepEqual(calls[0], ['add', 'o/r@test', '-a', 'devin', '-a', 'claude-code', '-y']);
   });
 });

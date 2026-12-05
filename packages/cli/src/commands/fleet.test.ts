@@ -1,32 +1,88 @@
-import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { describe, test } from 'node:test';
 import type { ConvoyStep, Molecule } from '@broject/convoy';
 import type { AgentConnector, AgentInfo, ListResult, ReviewFacade } from '@broject/core';
 import {
+  CommandError,
   localLeaseStore,
   projectId,
   readLedgerWalls,
   recordWall,
   writeAgentRegistry,
 } from '@broject/core';
+import { registerAgentConnector } from '../agent-connectors.ts';
 import {
   agentCell,
+  canSpawnFor,
   collectAgents,
+  type FleetPayload,
+  type FleetRow,
   fleetArgs,
   fleetRows,
   liveFrame,
-  runFleetWallsCommand,
+  runFleetCommand,
   runFleetLeasesCommand,
+  runFleetWallsCommand,
   worktreeOf,
-  type FleetPayload,
-  type FleetRow,
 } from './fleet.ts';
-import { registerAgentConnector } from '../agent-connectors.ts';
 import { initRepo } from './testrepo.ts';
 import type { WorktreeInfo } from './work.ts';
+
+describe('fleet can-spawn pre-flight', () => {
+  test('reports an active wall and its reset horizon', () => {
+    const result = canSpawnFor(
+      'kilo',
+      [{ provider: 'kilo', cause: 'rate_limited', until: '2026-01-01T01:00:00Z' }],
+      Date.parse('2026-01-01T00:30:00Z')
+    );
+    assert.deepEqual(result, {
+      provider: 'kilo',
+      canSpawn: false,
+      wall: 'rate_limited',
+      resetAt: '2026-01-01T01:00:00Z',
+    });
+  });
+
+  test('allows a lane after its reset and ignores other providers', () => {
+    assert.deepEqual(
+      canSpawnFor(
+        'kilo',
+        [
+          { provider: 'kilo', cause: 'rate_limited', until: '2026-01-01T01:00:00Z' },
+          { provider: 'other', cause: 'quota' },
+        ],
+        Date.parse('2026-01-01T02:00:00Z')
+      ),
+      {
+        provider: 'kilo',
+        canSpawn: true,
+        wall: 'rate_limited',
+        resetAt: '2026-01-01T01:00:00Z',
+      }
+    );
+  });
+
+  test('blocks when any matching wall has no reset horizon', () => {
+    assert.deepEqual(
+      canSpawnFor(
+        'kilo',
+        [
+          { provider: 'kilo', cause: 'rate_limited', until: '2026-01-01T01:00:00Z' },
+          { provider: 'kilo', cause: 'quota' },
+        ],
+        Date.parse('2026-01-01T02:00:00Z')
+      ),
+      {
+        provider: 'kilo',
+        canSpawn: false,
+        wall: 'quota',
+      }
+    );
+  });
+});
 
 const step = (state: ConvoyStep['state']): ConvoyStep => ({
   id: 'bro-x',
@@ -162,6 +218,16 @@ describe('fleetArgs', () => {
     assert.throws(() => fleetArgs(['--live', '--json']), /does not combine with --json/);
     assert.throws(() => fleetArgs(['--json', '--every', '2']), /does not combine with --json/);
   });
+});
+
+test('fleet live rejects non-TTY output with the typed usage error', async () => {
+  await assert.rejects(
+    runFleetCommand(['--live']),
+    (error: unknown) =>
+      error instanceof CommandError &&
+      error.message.includes('error: --live needs a TTY') &&
+      error.kind === 'usage'
+  );
 });
 
 const payloadRow = (agent: string): FleetRow => ({

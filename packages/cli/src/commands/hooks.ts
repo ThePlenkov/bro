@@ -78,7 +78,6 @@ import {
   GIT_SYNC_PROBE_TIMEOUT_MS,
   gitCommonDir,
   gitTry,
-  hookHostOf,
   isMode,
   ledgerFacade,
   loadConfig,
@@ -92,6 +91,7 @@ import {
   repoOptedIn,
   sessionMode,
   sessionProject,
+  sessionSnapshotProject,
   sessionStartProbe,
   snapshotModeDir,
   stopGateContributions,
@@ -112,6 +112,7 @@ import {
   type ProbeResult,
   type ProbeTiming,
 } from '@broject/core';
+import { hookHostOf } from '../hook-host.ts';
 import {
   agentOwner,
   CHECKOUT_DETAIL_PREFIX,
@@ -126,25 +127,27 @@ import {
 } from './orchestrator-role.ts';
 import { emitHook } from '@broject/otel';
 import type { GuardConfig, GuardJudgeInput, GuardRun } from '@broject/guard';
-import { GUARD_PROBES } from '../guard-probes.ts';
 // .guard config resolves through core's loadConfig with the guard
 // package's own section schema — NOT loadBroConfig from ../plugins.ts,
 // whose import evaluates the whole PLUGINS registry on every hook event
 // (review #9, specs/bro-36sx7.7.md)
-import { sessionCapRefusalForHook } from './session-cap.ts';
-import { wasteGuardBlock, wasteGuardRecord } from './waste-guard.ts';
 import type { InstallResult } from './githooks.ts';
-import { emitPostMerge, runPostMergeRefresh } from './postmerge.ts';
-import { maybeSpawnTraceFlush } from './trace.ts';
-import { maybeSpawnTraceStamp } from './trace-resolve.ts';
-import { maybeSpawnStackPublish } from './stack-publish.ts';
-import { emitRefGuard } from './refguard.ts';
+import { sessionCapRefusalForHook } from './session-cap.ts';
+import {
+  classifyArmCommands,
+  classifyExecCommand,
+  type GateAspect,
+} from './hook-command-classifiers.ts';
+export {
+  classifyArmCommand,
+  classifyArmCommands,
+  classifyExecCommand,
+  type GateAspect,
+} from './hook-command-classifiers.ts';
 import type { MatchContext } from '@broject/learn';
 import { HOOK_DISPATCH_ERR } from './hook-signal.ts';
 import { adapterEmitBegin } from './hook-emit.ts';
-import { renderHookSpoolStatus, rotateHookSpool, spoolRotationPending } from './hook-spool.ts';
 import { drainHookSpool } from '@broject/core';
-import { renderModeSnapshots } from './mode-snapshots.ts';
 import {
   CURSOR_HYDRATED_SKILL,
   cursorStopIgnored,
@@ -166,6 +169,16 @@ const lazyLearn = async () => import('@broject/learn');
 const lazyGithooks = async () => import('./githooks.ts');
 const lazyGoal = async () => import('./goal.ts');
 const lazyHeartbeat = async () => import('./watch-heartbeat.ts');
+const lazyGuardProbes = async () => import('../guard-probes.ts');
+const lazyWasteGuard = async () => import('./waste-guard.ts');
+const lazyPostMerge = async () => import('./postmerge.ts');
+const lazyTrace = async () => import('./trace.ts');
+const lazyTraceResolve = async () => import('./trace-resolve.ts');
+const lazyStackPublish = async () => import('./stack-publish.ts');
+const lazyRefguard = async () => import('./refguard.ts');
+const lazyDeadloop = async () => import('./deadloop.ts');
+const lazyHookSpool = async () => import('./hook-spool.ts');
+const lazyModeSnapshots = async () => import('./mode-snapshots.ts');
 
 interface HookInput {
   tool_name?: unknown;
@@ -235,7 +248,6 @@ let hookHost: string | undefined;
 /** The session repo's project id, resolved lazily on first snapshot
  *  need — sessionProject runs git probes, so it must not pay on events
  *  that never touch snapshots. `null` caches "unresolvable". */
-let hookProjectId: string | null | undefined;
 
 function emit(out: unknown): void {
   const payload = cursorClient ? toCursorHookOutput(out) : out;
@@ -299,20 +311,8 @@ export function readCodexInstructions(pluginRoot: string | undefined): string | 
 
 // --- pure probes (testable without gh/bd) -----------------------------------
 
-/** Which gh lifecycle a shell command belongs to, if any. `gh` must sit at
- * a command position — `echo "gh pr merge"` is text, not a merge. */
-export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | null {
-  // the global flags gh takes BEFORE the subcommand (`gh -R owner/repo pr
-  // create`) are part of the same command — a PR opened that way is a PR
-  const flags = '(?:\\s+-{1,2}[\\w-]+(?:[= ]\\S+)?)*';
-  if (new RegExp(`(^|[;&|]\\s*)gh${flags}\\s+pr\\s+merge\\b`).test(cmd)) {
-    return 'pr-merge';
-  }
-  if (new RegExp(`(^|[;&|]\\s*)gh${flags}\\s+pr\\s+create\\b`).test(cmd)) {
-    return 'pr-create';
-  }
-  return null;
-}
+// Command classification lives in the dependency-free hook-command-classifiers
+// module so this entrypoint keeps its orchestration seams small.
 
 /** Strip single/double-quoted spans so separators inside arguments cannot
  * fake a command position (`echo "x; gh pr merge"` is one echo, not two
@@ -322,94 +322,10 @@ function unquoted(cmd: string): string {
   return cmd.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, ' ');
 }
 
-/** Which gate aspect a shell command arms for this session. The stop gate
- * only hard-blocks sessions that recorded interaction — `bro act`/`gh pr`/
- * `git push` arm the PR gate, `bro drill`/`bro wtf` arm the drill gate,
- * worktree creation arms the work gate (`bro work`, `git worktree add`,
- * `bd worktree create`), bead claims arm the task gate (`bd … --claim`,
- * `bro work enter` — it claims the bead it enters).
- * Global flags between binary and subcommand are allowed (`gh -R o/r pr`,
- * `git -C path push`); the binary must sit at a command position — string
- * start or after `;`, `&`, `|`, or a newline (leading whitespace is fine).
- * The set is open — connectors may contribute gates under their own
- * aspect names; arming patterns for those live where they're owned. */
-export type GateAspect = 'act' | 'drill' | 'work' | 'task';
+// GateAspect is defined by the pure classifier module.
 
-/** `bro` at a command position — the installed bin (`bro …`) or npx
- *  against the package (`npx [--flags] [@broject/]bro[@ver] …`). The
- *  negative lookahead keeps `npx bro-fu`/`npx brother` out. */
+/** Shared with the skill-mutation classifier below. */
 const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))`;
-
-export function classifyArmCommand(cmd: string): GateAspect | null {
-  const c = unquoted(cmd);
-  const at = '(^|[;&|\\n])\\s*';
-  const bro = BRO_CMD;
-  // the registered spellings carry their group word — `bro review act`,
-  // `bro work drill` (specs/bro-npx); the bare forms stay matched, the
-  // group hosts swallow unmatched argv so `bro act` still dispatches
-  if (new RegExp(`${at}${bro}\\s+(?:review\\s+)?act\\b`).test(c)) {
-    return 'act';
-  }
-  // the bro command alternation is inlined: a regex literal keeps the
-  // static-analysis contract (a RegExp constructor with a non-literal
-  // value is a codacy finding). Flag tokens are single `-\S+` blobs —
-  // deterministic tokenization, so the loop stays unbounded without
-  // the ReDoS the `--?[\w-]+(?:=\S+)?` nesting carried (codeql), and
-  // npm's repeated-flag forms (--noproxy=a --noproxy=b ...) still arm.
-  if (
-    /(^|[;&|\n])\s*(?:bro|npx(?:\s+-\S+)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))\s+(?:(?:work\s+)?drill|(?:self\s+)?wtf)\b/.test(
-      c
-    )
-  ) {
-    return 'drill';
-  }
-  if (new RegExp(String.raw`${at}${bro}\s+work\b`).test(c)) {
-    return 'work';
-  }
-  // Flag tokens may carry a separate value (`-C path`, `--repo o/r`), so
-  // allow `-\S+` optionally followed by one non-flag token.
-  const flags = '(?:\\s+-\\S+(?:\\s+[^-\\s]\\S*)?)*';
-  if (new RegExp(`${at}gh${flags}\\s+pr\\b`).test(c)) {
-    return 'act';
-  }
-  if (new RegExp(`${at}git${flags}\\s+push\\b`).test(c)) {
-    return 'act';
-  }
-  if (new RegExp(String.raw`${at}git${flags}\s+worktree\s+(?:add|remove)\b`).test(c)) {
-    return 'work';
-  }
-  if (new RegExp(String.raw`${at}bd${flags}\s+worktree\s+(?:create|remove)\b`).test(c)) {
-    return 'work';
-  }
-  // claiming a bead arms 'task' — the session owes the claim a
-  // close/release, and the gate binds the claimer, not every work user
-  if (new RegExp(`${at}bd\\b[^;&|\\n]*--claim\\b`).test(c)) {
-    return 'task';
-  }
-  return null;
-}
-
-/** All aspects a command arms — classifyArmCommand's primary plus
- *  side-effects: `bro work enter <bead>` claims that bead, so it arms
- *  'task' on top of 'work'. */
-export function classifyArmCommands(cmd: string): GateAspect[] {
-  const out = new Set<GateAspect>();
-  const primary = classifyArmCommand(cmd);
-  if (primary) {
-    out.add(primary);
-  }
-  const c = unquoted(cmd);
-  const bro = BRO_CMD;
-  if (new RegExp(`(^|[;&|\\n])\\s*${bro}\\s+work\\s+enter\\b`).test(c)) {
-    // enter claims the bead — work+task ride along even when a later
-    // segment in the same compound command classifies as the primary
-    // (bro work enter X && bro work drill down: the session armed
-    // work-enter AND drill, never just the drill tail — review #1168)
-    out.add('work');
-    out.add('task');
-  }
-  return [...out];
-}
 
 // --- governing-skill citation ---------------------------------------------------
 //
@@ -786,7 +702,8 @@ async function bindModeCommand(cmd: string, sessionId: string, dir: string): Pro
   // a re-bind of orchestrate renews a role the session may already hold —
   // snapshot that so a failed write undoes only a FRESH acquire (the
   // pre-existing claim belongs to the mode file still on disk)
-  const preHeld = mode === 'orchestrate' ? await orchestratorRoleHeldBy(dir, sessionKey) : false;
+  const preHeld =
+    mode === 'orchestrate' ? await orchestratorRoleHeldBy({ dir, session: sessionKey }) : false;
   const refusal = await bindOrchestrateRole(mode, dir, sessionKey);
   if (refusal !== null) {
     return [refusal];
@@ -813,12 +730,12 @@ async function finishModeBind(
     // orchestrate; a FAILED write on a non-orchestrate bind keeps it
     // for the same reason.
     if ((mode === 'orchestrate' && !preHeld) || (mode !== 'orchestrate' && file === null)) {
-      await releaseOrchestratorRole(dir, sessionKey).catch(() => {});
+      await releaseOrchestratorRole({ dir, session: sessionKey }).catch(() => {});
     }
     return [];
   }
   if (mode !== 'orchestrate') {
-    await releaseOrchestratorRole(dir, sessionKey).catch(() => {});
+    await releaseOrchestratorRole({ dir, session: sessionKey }).catch(() => {});
   }
   void ledgerFacade()
     .setMode({ host: sessionKey.host, sid: sessionKey.sid }, mode)
@@ -843,7 +760,11 @@ async function bindOrchestrateRole(
   }
   // the hook fires inside the target session — its agent pid is the
   // right liveness proof for the claim
-  const role = await acquireOrchestratorRole(dir, sessionKey, { ownSession: true }).catch(() => ({
+  const role = await acquireOrchestratorRole({
+    dir,
+    session: sessionKey,
+    opts: { ownSession: true },
+  }).catch(() => ({
     ok: false as const,
     conflict: null,
   }));
@@ -874,17 +795,13 @@ function writeBoundModeFile(file: string | null, mode: Mode, dir: string): boole
   }
 }
 
-/** The session repo's project id for snapshot paths — resolved lazily
- *  (git probes) and cached per process; null = unresolvable. */
+/** The session repo's project id for snapshot paths. */
 function hookProjectIdFor(dir: string): string | null {
-  if (hookProjectId === undefined) {
-    try {
-      hookProjectId = sessionProject(dir) ?? null;
-    } catch {
-      hookProjectId = null;
-    }
+  try {
+    return sessionSnapshotProject(dir) ?? null;
+  } catch {
+    return null;
   }
-  return hookProjectId;
 }
 
 /** cliEvent → snapshot event file — prompt-submit's cursor-hydrate leg
@@ -1028,10 +945,7 @@ export async function otherLiveClaims(
 ): Promise<ClaimRow[]> {
   try {
     const host = deps?.host ?? hookHost;
-    if (sessionId === '' || host === undefined) {
-      return [];
-    }
-    if (host === '' || host === 'unknown') {
+    if (sessionId === '' || !identifiedHost(host)) {
       return [];
     }
     const claims = deps?.claims ?? (hookClaims ??= claimsFacade());
@@ -1043,6 +957,12 @@ export async function otherLiveClaims(
   } catch {
     return [];
   }
+}
+
+/** Only a concrete host identity can safely self-exclude this session's
+ * claims. Empty and sentinel host values are machine-wide, not identities. */
+function identifiedHost(host: string | undefined): host is string {
+  return host !== undefined && host !== '' && host !== 'unknown';
 }
 
 /** Parallel-session nudge at session start: another live session armed
@@ -1982,7 +1902,7 @@ async function guardLines(
       cfg,
       record: true,
       armed: () => readArmed(sessionId, dir),
-      probes: GUARD_PROBES,
+      probes: (await lazyGuardProbes()).GUARD_PROBES,
       // the veto seam — resolved lazily and only when a judge-clause
       // guard's deterministic clauses pass. mode:'off' abstains here;
       // mode:'shadow' decides + journals kind:'guard' verdicts
@@ -2503,12 +2423,12 @@ function execNudges(cmd: string): string[] {
   }
 }
 
-function armingLinesForOutcome(
+async function armingLinesForOutcome(
   outcome: unknown,
   cmd: string,
   sessionId: string,
   dir: string = process.cwd()
-): string[] {
+): Promise<string[]> {
   const lines: string[] = [];
   if (outcome !== false) {
     lines.push(...armPostTool(cmd, sessionId, dir));
@@ -2520,10 +2440,14 @@ function armingLinesForOutcome(
     // worker-env pins, so like every stamp it is a hint the resolver
     // verifies against the registry, not proof
     if (classifyExecCommand(cmd) === 'pr-create') {
-      maybeSpawnTraceStamp(process.cwd());
+      void lazyTraceResolve()
+        .then(m => m.maybeSpawnTraceStamp(process.cwd()))
+        .catch(() => {});
       // the PR IS a chain member — the chain registers itself with the
       // host, so nobody adds the PRs to the stack by hand (bro-awbgd)
-      maybeSpawnStackPublish(process.cwd());
+      void lazyStackPublish()
+        .then(m => m.maybeSpawnStackPublish(process.cwd()))
+        .catch(() => {});
     }
   }
   if (outcome === true) {
@@ -2558,7 +2482,12 @@ async function emitPostToolObserve(
 /** The waste-guard's post-tool marker commit, boxed so the payload
  *  field reads (`??`/ternary decision points) live here instead of
  *  growing emitPostTool's branch count. */
-function wasteRecordFor(input: HookInput, sessionId: string, outcome: unknown): void {
+async function wasteRecordFor(
+  input: HookInput,
+  sessionId: string,
+  outcome: unknown
+): Promise<void> {
+  const { wasteGuardRecord } = await lazyWasteGuard();
   wasteGuardRecord(process.cwd(), sessionId, {
     tool: typeof input.tool_name === 'string' ? input.tool_name : '',
     input: (input.tool_input ?? {}) as Record<string, unknown>,
@@ -2572,10 +2501,14 @@ async function emitPostTool(input: HookInput): Promise<void> {
   // journal before the probes run — a lesson triggered on this exact
   // tool landing must see its own trace line in the same event
   journalTrace(input, sessionId);
+  const deadloop = await lazyDeadloop();
+  lines.push(...deadloop.deadLoopPostTool({ dir: process.cwd(), sessionId }, input));
   // OTLP auto-flush — opt-in only, throttled, detached; a dead
   // collector can lose spans, never stall the hook (spec:
   // specs/telemetry/bro-huy5o.11.md)
-  maybeSpawnTraceFlush(process.cwd());
+  void lazyTrace()
+    .then(m => m.maybeSpawnTraceFlush(process.cwd()))
+    .catch(() => {});
   const outcome = input.tool_response?.success;
   const cmd = typeof input.tool_input?.command === 'string' ? input.tool_input.command : '';
   // waste-guard markers commit at post-tool, not pre-tool — a call
@@ -2583,7 +2516,7 @@ async function emitPostTool(input: HookInput): Promise<void> {
   // reaches this event, so a marker only stands for a call that
   // actually ran (spec bro-rw8z3). Passive state like the trace
   // journal, so it records in observe mode too.
-  wasteRecordFor(input, sessionId, outcome);
+  await wasteRecordFor(input, sessionId, outcome);
   // `bro mode <name>` binds to this session here — runs in EVERY mode,
   // observe included: it is the way OUT of observe (specs/bro-izpyk.2.md).
   // A proven-failed call binds nothing (the mode was never applied);
@@ -2606,7 +2539,7 @@ async function emitPostTool(input: HookInput): Promise<void> {
   // failure. A host that cannot observe outcomes (Codex PostToolUse
   // fires on non-zero exits) over-approximates: a false arm costs one
   // probe that finds nothing, a missed arm loses the gate entirely.
-  lines.push(...armingLinesForOutcome(outcome, cmd, sessionId));
+  lines.push(...(await armingLinesForOutcome(outcome, cmd, sessionId)));
   // connector postTool probes run on every event — a failed exec is
   // still a delivery tick for a drained mailbox (notify). Guards read
   // the same journaled tail — one parallel flight with the probes
@@ -2621,14 +2554,18 @@ async function emitPostTool(input: HookInput): Promise<void> {
     }),
   ]);
   lines.push(...postLines, ...guards);
-  if (lines.length > 0) {
-    // Claude validates hookEventName against the triggering event — a
-    // PostToolUseFailure trigger needs its own name back, not
-    // 'PostToolUse'. Hosts without the field get the default.
-    const eventName =
-      typeof input.hook_event_name === 'string' ? input.hook_event_name : 'PostToolUse';
-    context(eventName, lines.join('\n'));
-  }
+  emitPostToolLines(input, lines);
+}
+
+/** The gathered post-tool lines land as one context emission — Claude
+ *  validates hookEventName against the triggering event, so a
+ *  PostToolUseFailure trigger needs its own name back, not
+ *  'PostToolUse'. Hosts without the field get the default. */
+function emitPostToolLines(input: HookInput, lines: string[]): void {
+  if (lines.length === 0) return;
+  const eventName =
+    typeof input.hook_event_name === 'string' ? input.hook_event_name : 'PostToolUse';
+  context(eventName, lines.join('\n'));
 }
 
 /** The exit gate as a hook: every connector contributes GateContributions;
@@ -2648,7 +2585,9 @@ async function emitStopGate(input: HookInput): Promise<void> {
   const eventName = typeof input.hook_event_name === 'string' ? input.hook_event_name : 'Stop';
   // session tail — the last post-tool lines only ship if a flush fires
   // here; a stop's spawn is the same detached, throttled respawn
-  maybeSpawnTraceFlush(process.cwd());
+  void lazyTrace()
+    .then(m => m.maybeSpawnTraceFlush(process.cwd()))
+    .catch(() => {});
   // observe is fully passive (specs/bro-izpyk.2.md): no goal reminder,
   // no stop gates, no guard sweep — the trace flush above still runs.
   if (hookMode === 'observe') {
@@ -2821,17 +2760,15 @@ function emitPreToolDeny(reason: string): void {
  *  applies them over the original tool_input. No verdicts → silence →
  *  the call runs untouched (fail-open, like every hook). */
 async function emitPreTool(input: HookInput): Promise<void> {
+  if (hookMode === 'observe') {
+    return;
+  }
   const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
-  // the waste-guard runs before connector verdicts — a deterministic
-  // duplicate/unchanged-verify veto costs no model call (spec
-  // bro-rw8z3); fail-open inside, so a state-dir failure never stalls.
-  // pre-tool only checks — the marker commit lands at post-tool, so a
-  // call vetoed here or below can never shadow its own retry
-  const wasteBlock = wasteGuardBlock(process.cwd(), sessionId, { tool, input: toolInput });
-  if (wasteBlock !== undefined) {
-    emitPreToolDeny(wasteBlock);
+  const earlyBlock = await preToolEarlyBlock(sessionId, input, tool, toolInput);
+  if (earlyBlock !== null) {
+    emitPreToolDeny(earlyBlock);
     return;
   }
   const verdicts = await preToolVerdicts(
@@ -2844,6 +2781,25 @@ async function emitPreTool(input: HookInput): Promise<void> {
     emitPreToolDeny(block);
     return;
   }
+  emitPreToolAdvisories(input, verdicts);
+}
+
+async function preToolEarlyBlock(
+  sessionId: string,
+  input: HookInput,
+  tool: string,
+  toolInput: Record<string, unknown>
+): Promise<string | null> {
+  const deadloop = await lazyDeadloop();
+  const deadLoopBlock = deadloop.deadLoopPreTool({ dir: process.cwd(), sessionId }, input);
+  if (deadLoopBlock !== null) return deadLoopBlock;
+  // The waste guard runs before connector verdicts: a deterministic
+  // duplicate veto costs no model call and fails open on state errors.
+  const { wasteGuardBlock } = await lazyWasteGuard();
+  return wasteGuardBlock(process.cwd(), sessionId, { tool, input: toolInput }) ?? null;
+}
+
+function emitPreToolAdvisories(input: HookInput, verdicts: PreToolVerdict[]): void {
   const merged: Record<string, unknown> = {};
   for (const v of verdicts) {
     if (v.input !== undefined) {
@@ -2981,30 +2937,28 @@ function runCommitHookCommand(event: 'install' | 'uninstall'): void {
     });
 }
 
-function runPrepareCommitMsg(argv: string[]): void {
-  void lazyGithooks()
-    .then(m => {
-      try {
-        m.emitCommitTrailers(argv.slice(1));
-      } catch {
-        // fail-open
-      }
-    })
-    .catch(() => {});
-  emitHook('prepare-commit-msg', {}, { dir: process.cwd() });
+async function runPrepareCommitMsg(argv: string[]): Promise<void> {
+  try {
+    const { emitCommitTrailers } = await lazyGithooks();
+    emitCommitTrailers(argv.slice(1));
+  } catch {
+    // fail-open
+  }
+  emitHook({ name: 'prepare-commit-msg', payload: {}, meta: { dir: process.cwd() } });
 }
 
 /** The ref guard reads its update list from stdin — but only when a
  *  pipe actually fed it. A bare `bro hooks reference-transaction` on a
  *  terminal must not block on readFileSync(0). */
-function runRefGuard(argv: string[]): void {
+async function runRefGuard(argv: string[]): Promise<void> {
   try {
     const stdinText = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
+    const { emitRefGuard } = await lazyRefguard();
     emitRefGuard(argv.slice(1), stdinText);
   } catch {
     // fail-open — the guard must never wedge git
   }
-  emitHook('reference-transaction', {}, { dir: process.cwd() });
+  emitHook({ name: 'reference-transaction', payload: {}, meta: { dir: process.cwd() } });
 }
 
 /** bd/gh probes inherit cwd — run them in the project the hook fired for. */
@@ -3020,14 +2974,23 @@ function enterHookProject(root: string): boolean {
   }
 }
 
-async function dispatchHook(event: string, raw: unknown, input: HookInput): Promise<void> {
+async function dispatchHook(
+  event: string,
+  raw: unknown,
+  input: HookInput,
+  root: string
+): Promise<void> {
   const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
+  const afterBuiltins = async (): Promise<void> => {
+    await runExternalHookConnectors(event, raw, root);
+  };
   switch (event) {
     case 'session-start': {
       const settled = await emitSessionContext('SessionStart', sessionId, 'session-start');
       if (cursorClient && settled) {
         markSkillHinted(sessionId, CURSOR_HYDRATED_SKILL);
       }
+      await afterBuiltins();
       return;
     }
     case 'post-compaction':
@@ -3036,6 +2999,7 @@ async function dispatchHook(event: string, raw: unknown, input: HookInput): Prom
         sessionId,
         'post-compaction'
       );
+      await afterBuiltins();
       return;
     case 'pre-compact':
       // Claude Code requires hookEventName to match the firing event.
@@ -3045,31 +3009,191 @@ async function dispatchHook(event: string, raw: unknown, input: HookInput): Prom
         clearCursorHydrated(sessionId);
       }
       await emitSessionContext('PreCompact', sessionId, 'pre-compact');
+      await afterBuiltins();
       return;
     case 'prompt-submit':
       await emitPromptContext(input);
+      await afterBuiltins();
       return;
     case 'pre-tool':
       await emitPreTool(input);
+      await afterBuiltins();
       return;
     case 'post-tool':
       await emitPostTool(input);
+      await afterBuiltins();
       return;
     case 'stop':
       if (cursorClient && cursorStopIgnored(raw)) {
         return;
       }
       await emitStopGate(input);
+      await afterBuiltins();
       return;
     case 'permission':
       if (!emitPermission(input) && cursorClient) {
         emit({ permission: 'ask' });
         permissionAnswerEmitted = true;
       }
+      await afterBuiltins();
       return;
     default:
       // forward-compat: hooks.json may name events this bro doesn't know
+      await afterBuiltins();
       return;
+  }
+}
+
+type ExternalRun = { stdout: string; code: number | null; timedOut: boolean };
+
+interface ExternalCommandOptions {
+  command: string;
+  input: string;
+  timeoutMs: number;
+  cwd: string;
+}
+
+function runExternalCommand({
+  command,
+  input,
+  timeoutMs,
+  cwd,
+}: ExternalCommandOptions): Promise<ExternalRun> {
+  const shell =
+    process.platform === 'win32'
+      ? (process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe')
+      : '/bin/sh';
+  return new Promise(resolve => {
+    const child = spawn(
+      shell,
+      process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command],
+      {
+        cwd,
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'ignore'],
+      }
+    );
+    const chunks: Buffer[] = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) {
+        try {
+          process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL');
+        } catch {
+          child.kill('SIGKILL');
+        }
+      }
+    }, timeoutMs);
+    child.stdout.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code: null, timedOut });
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code, timedOut });
+    });
+    child.stdin.end(input);
+  });
+}
+
+interface ExternalConnectorRun {
+  event: string;
+  payload: unknown;
+  root: string;
+  connector: {
+    command: string;
+    timeoutMs: number;
+    failOpen: boolean;
+  };
+}
+
+function validateExternalConnectorTimeout(connector: ExternalConnectorRun['connector']): void {
+  if (!Number.isInteger(connector.timeoutMs) || connector.timeoutMs <= 0) {
+    throw new Error(`invalid timeoutMs for hook connector: ${connector.command}`);
+  }
+}
+
+function reportExternalConnectorRun(
+  event: string,
+  connector: ExternalConnectorRun['connector'],
+  startedAt: number,
+  result: ExternalRun
+): void {
+  const failed = result.timedOut || result.code !== 0;
+  probeReporter(
+    event,
+    connector.command
+  )([
+    {
+      connector: connector.command,
+      ms: Date.now() - startedAt,
+      ...(result.timedOut ? { timedOut: true as const } : {}),
+      ...(failed && !result.timedOut ? { failed: true as const } : {}),
+    },
+  ]);
+}
+
+function shouldSkipExternalConnectorOutput(
+  result: ExternalRun,
+  connector: ExternalConnectorRun['connector']
+): boolean {
+  const failed = result.timedOut || result.code !== 0;
+  if (!failed) {
+    return false;
+  }
+  if (connector.failOpen) {
+    return true;
+  }
+  throw new Error(
+    `${result.timedOut ? 'timed out' : 'failed'} hook connector: ${connector.command}`
+  );
+}
+
+async function runExternalConnector({
+  event,
+  payload,
+  root,
+  connector,
+}: ExternalConnectorRun): Promise<void> {
+  validateExternalConnectorTimeout(connector);
+  const startedAt = Date.now();
+  const result = await runExternalCommand({
+    command: connector.command,
+    input: `${JSON.stringify(payload)}\n`,
+    timeoutMs: connector.timeoutMs,
+    cwd: root,
+  });
+  reportExternalConnectorRun(event, connector, startedAt, result);
+  if (shouldSkipExternalConnectorOutput(result, connector)) {
+    return;
+  }
+  emitExternalConnectorOutput(result.stdout);
+}
+
+function emitExternalConnectorOutput(stdout: string): void {
+  for (const line of stdout.split(/\r?\n/).filter(Boolean)) {
+    try {
+      emit(JSON.parse(line) as unknown);
+    } catch {
+      emit({ hookSpecificOutput: { additionalContext: line } });
+    }
+  }
+}
+
+/** Run user connectors serially: declaration order is the output order and
+ * each connector has an independent budget/failure policy. */
+export async function runExternalHookConnectors(
+  event: string,
+  payload: unknown,
+  root: string
+): Promise<void> {
+  const configured = loadConfig(root).hooks.connectors.filter(
+    connector => connector.event === event
+  );
+  for (const connector of configured) {
+    await runExternalConnector({ event, payload, root, connector });
   }
 }
 
@@ -3194,18 +3318,20 @@ function runPerf(argv: string[]): void {
  *  pre-gate, no-stdin placement as the shim events: the dispatcher only
  *  schedules the refresh, the worker does it; both fail open and never
  *  block a merge (the catch covers a throw before the worker's own). */
-function runPostMergeEvent(event: string | undefined): boolean {
+async function runPostMergeEvent(event: string | undefined): Promise<boolean> {
   if (event === 'post-merge') {
     try {
+      const { emitPostMerge } = await lazyPostMerge();
       emitPostMerge(process.cwd());
     } catch {
       // fail-open
     }
-    emitHook('post-merge', {}, { dir: process.cwd() });
+    emitHook({ name: 'post-merge', payload: {}, meta: { dir: process.cwd() } });
     return true;
   }
   if (event === 'post-merge-run') {
     try {
+      const { runPostMergeRefresh } = await lazyPostMerge();
       runPostMergeRefresh(process.cwd());
     } catch {
       // fail-open
@@ -3250,16 +3376,16 @@ async function runPreGateCommand(event: string | undefined, argv: string[]): Pro
   // same no-stdin rule as the operator commands, and same pre-gate
   // placement
   if (event === 'prepare-commit-msg') {
-    runPrepareCommitMsg(argv);
+    await runPrepareCommitMsg(argv);
     return true;
   }
   // reference-transaction is a git-hook event too — argv for the phase
   // and ppid, stdin for the update list; same pre-gate placement
   if (event === 'reference-transaction') {
-    runRefGuard(argv);
+    await runRefGuard(argv);
     return true;
   }
-  if (runPostMergeEvent(event)) {
+  if (await runPostMergeEvent(event)) {
     return true;
   }
   // `bro hooks perf` is a report over the perf journal — same no-stdin
@@ -3278,7 +3404,8 @@ async function runPreGateCommand(event: string | undefined, argv: string[]): Pro
   // unwritable state dir degrades to ok:false, never a failed status.
   if (event === 'status') {
     await drainHookSpool().catch(() => {});
-    console.log(renderHookSpoolStatus(argv));
+    const spool = await lazyHookSpool();
+    console.log(spool.renderHookSpoolStatus(argv));
     return true;
   }
   // `snapshot-render` is the detached Tier-1 renderer hooks.js spawns
@@ -3304,6 +3431,7 @@ async function runSnapshotRender(argv: string[]): Promise<void> {
     return; // malformed spawn args — fail open, render nothing
   }
   try {
+    const { renderModeSnapshots } = await lazyModeSnapshots();
     await renderModeSnapshots(dir, modeRaw);
   } catch {
     // render is best-effort — a failed sweep just leaves the miss
@@ -3332,14 +3460,45 @@ function prepareHookInput(
   return { root, input };
 }
 
-async function dispatchWithSpan(
-  event: string,
-  raw: unknown,
-  input: HookInput,
-  spanState: { evSpan: any; evSpanEnded: boolean; evSpanError: any }
-): Promise<boolean> {
+/** Load configured hook connectors after the payload identifies the project.
+ * The full CLI prepare hook runs before stdin is parsed, so it must defer this
+ * to the same point as the slim entry. */
+async function loadHookExternalPlugins(root: string): Promise<void> {
   try {
-    await dispatchHook(event, raw, input);
+    const externalSpecs = loadConfig(root).plugins;
+    if (externalSpecs.length === 0) {
+      return;
+    }
+    const plugins = await import('../plugins.ts');
+    const { reservedWords } = await import('../docs.ts');
+    await plugins.loadExternalPlugins(
+      root,
+      externalSpecs,
+      new Set([...reservedWords(), ...plugins.pluginGroups().keys()])
+    );
+  } catch {
+    // Hook loading is fail-open: a broken config or plugin must not stall
+    // the host, and built-ins remain available.
+  }
+}
+
+interface DispatchWithSpanOptions {
+  event: string;
+  raw: unknown;
+  input: HookInput;
+  root: string;
+  spanState: { evSpan: any; evSpanEnded: boolean; evSpanError: any };
+}
+
+async function dispatchWithSpan({
+  event,
+  raw,
+  input,
+  root,
+  spanState,
+}: DispatchWithSpanOptions): Promise<boolean> {
+  try {
+    await dispatchHook(event, raw, input, root);
     try {
       spanState.evSpan?.end();
     } catch {
@@ -3369,10 +3528,125 @@ async function dispatchWithSpan(
  *  drain into ledger.db before the drop (best-effort; only on the rare
  *  >1MB path so the hot path still pays nothing). */
 async function rotateSpoolBounded(): Promise<void> {
-  if (spoolRotationPending()) {
+  const spool = await lazyHookSpool();
+  if (spool.spoolRotationPending()) {
     await drainHookSpool().catch(() => {});
   }
-  rotateHookSpool();
+  spool.rotateHookSpool();
+}
+
+type HookEventContext = {
+  event: string;
+  raw: unknown;
+  input: HookInput;
+  root: string;
+  emit: ReturnType<typeof adapterEmitBegin>;
+};
+
+type SpanState = {
+  evSpan: any;
+  evSpanEnded: boolean;
+  evSpanError: { attrs?: Record<string, unknown>; status?: 'error' | 'ok' } | undefined;
+};
+
+function armHookDeadline(
+  event: string,
+  input: HookInput,
+  t0: number,
+  emit: ReturnType<typeof adapterEmitBegin>
+): ReturnType<typeof nodeSetTimeout> {
+  return nodeSetTimeout(() => {
+    const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
+    if (!permissionAnswerEmitted) {
+      answerCursorPermission(event, input);
+    }
+    flushPerf(sessionId, event, t0, true);
+    emit.end('watchdog');
+    process.stdout.write('', () => process.exit(0));
+  }, hookDeadlineMs());
+}
+
+function startHookSpan(event: string, input: HookInput, spanState: SpanState): void {
+  void lazyOtelSpan()
+    .then((otelSpan: any) => {
+      try {
+        const span = otelSpan('hook.event', {
+          'hook.event': event,
+          'hook.session': typeof input.session_id === 'string' ? input.session_id : '',
+        });
+        if (spanState.evSpanEnded) {
+          try {
+            span.end(spanState.evSpanError?.attrs, spanState.evSpanError?.status);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        spanState.evSpan = span;
+      } catch {
+        spanState.evSpan = undefined;
+      }
+    })
+    .catch(() => {});
+}
+
+async function dispatchHookEvent(context: HookEventContext): Promise<void> {
+  const { event, raw, input, root, emit } = context;
+  // BRO_HOOKS=0 marks a machine-backend tree — the acp provider pins it
+  // on the agent it spawns (spec bro-ddksm): session hooks rehydrate and
+  // gate for a human session that isn't there, so every event is pure
+  // deadline cost. Only session-lifecycle events skip; the git-hook and
+  // operator paths above stay live — installed shims (provenance, the
+  // shared-ref guard) are a different contract the flag must not weaken.
+  if (process.env.BRO_HOOKS === '0') {
+    answerCursorPermission(event, input);
+    emit.mark('fastpath');
+    return;
+  }
+  if (!broEnabled(root) || !enterHookProject(root)) {
+    answerCursorPermission(event, input);
+    emit.mark('fastpath');
+    return;
+  }
+  // session mode — file > `modes.default` > `observe`, resolved once
+  // per event before any probe runs (specs/bro-izpyk.2.md). Every
+  // collector below reads it through hookCtx/ctx.mode; `observe`
+  // sessions get the passive path, mode-active sessions the gated
+  // pipeline + Tier-1 snapshots.
+  resolveHookSessionMode(root, typeof input.session_id === 'string' ? input.session_id : '', raw);
+  perfBuf = [];
+  const t0 = Date.now();
+  const deadlineTimer = armHookDeadline(event, input, t0, emit);
+  deadlineTimer.unref();
+  const spanState: SpanState = {
+    evSpan: undefined as any,
+    evSpanEnded: false,
+    evSpanError: undefined,
+  };
+  startHookSpan(event, input, spanState);
+  const ok = await dispatchWithSpan({ event, raw, input, root, spanState });
+  clearTimeout(deadlineTimer);
+  if (!ok) {
+    emit.mark('error');
+  }
+  const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
+  flushPerf(sessionId, event, t0);
+  emitHook({
+    name: event,
+    payload: input,
+    meta: {
+      sessionId,
+      client: cursorClient ? 'cursor' : codexClient ? 'codex' : 'default',
+      durationMs: Date.now() - t0,
+      ok,
+      error: ok ? undefined : 'dispatch threw',
+      dir: root,
+    },
+  });
+  // A probe that raced past its budget leaves its bd/gh child running —
+  // unref the stragglers so the hook exits with the answer it sent,
+  // not when the last subprocess closes.
+  unrefPendingChildren();
 }
 
 export async function runHooksCommand(argv: string[]): Promise<void> {
@@ -3382,7 +3656,6 @@ export async function runHooksCommand(argv: string[]): Promise<void> {
   emitBytesTotal = 0;
   hookMode = undefined;
   hookHost = undefined;
-  hookProjectId = undefined;
   // run.sh spools a start/end pair on every launch — including the
   // early-return paths below (operator commands, the capability probe,
   // BRO_HOOKS=0, a repo that never opted in). Rotating here, before any
@@ -3410,6 +3683,7 @@ export async function runHooksCommand(argv: string[]): Promise<void> {
   // success differently (a boolean field, split event names, or not at
   // all), and policy below must not know which host sent the payload
   const { root, input } = prepareHookInput(event, raw, cursorClient);
+  await loadHookExternalPlugins(root);
   // the in-process adapters (opencode/kilo/pi/omp) spawn this command
   // directly — no run.sh means no shell-side spool pair, so the Node
   // side journals the same v2 start/end when a session plane claims
@@ -3421,95 +3695,7 @@ export async function runHooksCommand(argv: string[]): Promise<void> {
     typeof input.session_id === 'string' ? input.session_id : ''
   );
   try {
-    // BRO_HOOKS=0 marks a machine-backend tree — the acp provider pins it
-    // on the agent it spawns (spec bro-ddksm): session hooks rehydrate and
-    // gate for a human session that isn't there, so every event is pure
-    // deadline cost. Only session-lifecycle events skip; the git-hook and
-    // operator paths above stay live — installed shims (provenance, the
-    // shared-ref guard) are a different contract the flag must not weaken.
-    if (process.env.BRO_HOOKS === '0') {
-      answerCursorPermission(event, input);
-      emit.mark('fastpath');
-      return;
-    }
-    if (!broEnabled(root) || !enterHookProject(root)) {
-      answerCursorPermission(event, input);
-      emit.mark('fastpath');
-      return;
-    }
-    // session mode — file > `modes.default` > `observe`, resolved once
-    // per event before any probe runs (specs/bro-izpyk.2.md). Every
-    // collector below reads it through hookCtx/ctx.mode; `observe`
-    // sessions get the passive path, mode-active sessions the gated
-    // pipeline + Tier-1 snapshots.
-    resolveHookSessionMode(root, typeof input.session_id === 'string' ? input.session_id : '', raw);
-    perfBuf = [];
-    const t0 = Date.now();
-    const deadlineTimer = nodeSetTimeout(() => {
-      const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
-      // the answer goes out before the journal flush — silence on a
-      // permission event is a deny, and a stalled flushPerf must not take
-      // the answer down with it (emit is already synchronous)
-      if (!permissionAnswerEmitted) {
-        answerCursorPermission(event, input);
-      }
-      flushPerf(sessionId, event, t0, true);
-      // the deadline is the adapter path's watchdog — journal the kill
-      // like run.sh's expired run before the exit
-      emit.end('watchdog');
-      // drain barrier — a bare exit can cut a still-queued write; the
-      // run.sh watchdog backstops a pipe that never drains
-      process.stdout.write('', () => process.exit(0));
-    }, hookDeadlineMs());
-    deadlineTimer.unref();
-    const spanState = {
-      evSpan: undefined as any,
-      evSpanEnded: false,
-      evSpanError: undefined as
-        | { attrs?: Record<string, unknown>; status?: 'error' | 'ok' }
-        | undefined,
-    };
-    void lazyOtelSpan()
-      .then((otelSpan: any) => {
-        try {
-          const span = otelSpan('hook.event', {
-            'hook.event': event,
-            'hook.session': typeof input.session_id === 'string' ? input.session_id : '',
-          });
-          if (spanState.evSpanEnded) {
-            try {
-              span.end(spanState.evSpanError?.attrs, spanState.evSpanError?.status);
-            } catch {
-              // ignore
-            }
-            return;
-          }
-          spanState.evSpan = span;
-        } catch {
-          spanState.evSpan = undefined;
-        }
-      })
-      // a failed dynamic import is fail-open — no span, no unhandled rejection
-      .catch(() => {});
-    const ok = await dispatchWithSpan(event, raw, input, spanState);
-    clearTimeout(deadlineTimer);
-    if (!ok) {
-      emit.mark('error');
-    }
-    const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
-    flushPerf(sessionId, event, t0);
-    emitHook(event, input, {
-      sessionId,
-      client: cursorClient ? 'cursor' : codexClient ? 'codex' : 'default',
-      durationMs: Date.now() - t0,
-      ok,
-      error: ok ? undefined : 'dispatch threw',
-      dir: root,
-    });
-    // A probe that raced past its budget leaves its bd/gh child running —
-    // unref the stragglers so the hook exits with the answer it sent,
-    // not when the last subprocess closes.
-    unrefPendingChildren();
+    await dispatchHookEvent({ event, raw, input, root, emit });
   } finally {
     // every exit pairs its start — first-write-wins keeps the early
     // outcomes (fastpath/error/watchdog) over this default

@@ -1,29 +1,29 @@
-export type LineKind = 'user' | 'agent' | 'tool' | 'out' | 'hook'
+export type LineKind = 'user' | 'agent' | 'tool' | 'out' | 'hook';
 
 export interface Line {
-  kind: LineKind
-  text: string
+  kind: LineKind;
+  text: string;
 }
 
 export interface Scenario {
-  id: string
-  tab: string
-  lines: Line[]
+  id: string;
+  tab: string;
+  lines: Line[];
 }
 
 export interface Group {
-  id: string
-  label: string
-  gist: string
-  scenarios: Scenario[]
+  id: string;
+  label: string;
+  gist: string;
+  scenarios: Scenario[];
 }
 
-const user = (text: string): Line => ({ kind: 'user', text })
-const agent = (text: string): Line => ({ kind: 'agent', text })
-const bash = (cmd: string): Line => ({ kind: 'tool', text: `Bash(${cmd})` })
-const out = (text: string): Line => ({ kind: 'out', text })
-const hook = (text: string): Line => ({ kind: 'hook', text })
-const bg = (cmd: string): Line => ({ kind: 'tool', text: `Bash(${cmd}) · background` })
+const user = (text: string): Line => ({ kind: 'user', text });
+const agent = (text: string): Line => ({ kind: 'agent', text });
+const bash = (cmd: string): Line => ({ kind: 'tool', text: `Bash(${cmd})` });
+const out = (text: string): Line => ({ kind: 'out', text });
+const hook = (text: string): Line => ({ kind: 'hook', text });
+const bg = (cmd: string): Line => ({ kind: 'tool', text: `Bash(${cmd}) · background` });
 
 export const groups: Group[] = [
   {
@@ -85,8 +85,10 @@ export const groups: Group[] = [
         tab: 'house rules',
         lines: [
           user('quick fix in core, ship it'),
-          agent('Patched packages/core/src — special-cased devin right there.'),
-          hook('Stop hook · bro self guard core-vendor-boundary: vendor name in packages/core — move it to a connector'),
+          agent('Patched packages/core/src — special-cased provider-a right there.'),
+          hook(
+            'Stop hook · bro self guard core-vendor-boundary: vendor name in packages/core — move it to a connector'
+          ),
           agent('House rule. Moving it to a connector.'),
           bash('bro self guard test core-vendor-boundary'),
           out('SKIP · diff ✓ · probe core-vendor ✗ · budget ok'),
@@ -217,12 +219,21 @@ export const groups: Group[] = [
         tab: 'handoff',
         lines: [
           agent('auth.2 is mid-migration. I am mid-something-else.'),
-          hook('PostToolUse · bro comms notify: ask from native-7f3a9b2c — "users table needs a column. additive ok?"'),
-          bash('bro comms notify --to native-7f3a9b2c --kind result --in-reply-to auth.2 "yes, additive only"'),
+          agent(
+            'The step name is auth.2; its mailbox address is the minted worker ID native-7f3a9b2c.'
+          ),
+          hook(
+            'PostToolUse · bro comms notify: ask from native-7f3a9b2c — "users table needs a column. additive ok?"'
+          ),
+          bash(
+            'bro comms notify --to native-7f3a9b2c --kind result --in-reply-to auth.2 "yes, additive only"'
+          ),
           out('addressed drop → native-7f3a9b2c · single consumer'),
-          hook('PostToolUse · bro comms notify: result from native-7f3a9b2c — migration additive, PR #72 open'),
+          hook(
+            'PostToolUse · bro comms notify: result from native-7f3a9b2c — migration additive, PR #72 open'
+          ),
           user('nice. did anyone wait in a loop?'),
-          agent('No. Write, don\'t wait. The mailbox carries it to the next tool call.'),
+          agent("No. Write, don't wait. The mailbox carries it to the next tool call."),
         ],
       },
       {
@@ -289,7 +300,9 @@ export const groups: Group[] = [
           bash('bro work drill down "why does the lockfile differ"'),
           agent('Found it: the CI image ships a different npm.'),
           agent('While I am here, let me rewrite the build system in Rust—'),
-          hook('Stop hook · bro: open drill frame "why does the lockfile differ" — come back with a --result'),
+          hook(
+            'Stop hook · bro: open drill frame "why does the lockfile differ" — come back with a --result'
+          ),
           agent('…fair.'),
           bash('bro work drill up --result "npm mismatch in CI" --prevent "pin npm"'),
           out('frame closed · follow-up task created'),
@@ -301,7 +314,9 @@ export const groups: Group[] = [
         tab: 'déjà vu',
         lines: [
           user('tests pass locally, ship it?'),
-          hook('UserPromptSubmit · bro self learn: "run the exact CI command, not a hand-picked runner"'),
+          hook(
+            'UserPromptSubmit · bro self learn: "run the exact CI command, not a hand-picked runner"'
+          ),
           agent('Fool me once. Running what CI runs, not my favourite runner.'),
           bash('npm test'),
           out('1 failing — the same one CI saw last time'),
@@ -316,7 +331,9 @@ export const groups: Group[] = [
         tab: 'retro',
         lines: [
           agent('All done. PR merged, tree clean.'),
-          hook('Stop hook · bro self guard retro-on-stop: session ending — run the retro checklist'),
+          hook(
+            'Stop hook · bro self guard retro-on-stop: session ending — run the retro checklist'
+          ),
           agent('Retro. I hand-rolled a script to prune agents.json. Again.'),
           bash('bro task new "gap: bro fleet agents prune"'),
           out('bro-k7a1 created'),
@@ -330,4 +347,4 @@ export const groups: Group[] = [
       },
     ],
   },
-]
+];

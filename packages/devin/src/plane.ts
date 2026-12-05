@@ -16,7 +16,7 @@ import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
 import {
   ownedEnviron,
-  pidAlive,
+  pidAlive as processPidAlive,
   psRegroupPaths,
   psTokenize,
   registerExternalPlane,
@@ -104,6 +104,9 @@ function devinSessionDirs(
  *  convention procDir carries: a caller with a scripted ps is never
  *  counted against the real one. spec bro-74y7n. */
 export type PsPidProbe = (pid: number) => string | undefined;
+
+/** Injectable process-liveness probe for filesystem fixtures. */
+export type PidAliveProbe = (pid: number) => boolean;
 
 /** The identity row a ps answer splits into — `present:false` means a
  *  clean run named no such pid (gone); `argv0` is the argv[0] basename
@@ -226,31 +229,6 @@ function isDevinProcess(pid: number, procDir = '/proc'): boolean {
   return argv0.slice(argv0.lastIndexOf('/') + 1) === 'devin';
 }
 
-/** A pid's controlling terminal (`tty_nr`, field 7 past the comm in
- *  /proc/<pid>/stat) — 0 when the process answers to no terminal.
- *  Undefined when the entry is absent or unparsable: the caller falls
- *  back to its other probes, same undercount contract as the rest. */
-function controllingTty(pid: number, procDir: string): number | undefined {
-  let raw: string;
-  try {
-    raw = readFileSync(join(procDir, String(pid), 'stat'), 'utf8');
-  } catch {
-    return undefined;
-  }
-  // the comm is parenthesised and may contain spaces — parse after the
-  // LAST ')': state ppid pgrp session tty_nr ...
-  const close = raw.lastIndexOf(')');
-  const fields =
-    close === -1
-      ? []
-      : raw
-          .slice(close + 1)
-          .trim()
-          .split(/\s+/);
-  const tty = Number(fields[4]);
-  return Number.isInteger(tty) ? tty : undefined;
-}
-
 /** One jiffie of /proc starttime in ms — USER_HZ is 100 on every
  *  mainstream kernel, and the lock bound's slew tolerance absorbs any
  *  odd clock-tick rate anyway. */
@@ -324,7 +302,11 @@ function isProcessLeader(pid: number, procDir: string): boolean {
     }
     return Number.parseInt(m[1]!, 10) === pid;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && existsSync(procDir) && !existsSync(dir)) {
+    if (
+      (err as NodeJS.ErrnoException).code === 'ENOENT' &&
+      existsSync(procDir) &&
+      !existsSync(dir)
+    ) {
       return false;
     }
     return true;
@@ -346,9 +328,10 @@ function lockIsLiveSession(
   pid: number | undefined,
   lockPath: string,
   procDir: string,
-  ps: PsPidProbe
+  ps: PsPidProbe,
+  isAlive: PidAliveProbe
 ): pid is number {
-  if (pid === undefined || !pidAlive(pid)) {
+  if (pid === undefined || !isAlive(pid)) {
     return false;
   }
   if (!existsSync(procDir)) {
@@ -401,13 +384,14 @@ function lockIsLiveSession(
 function liveDevinLocks(
   dirs: string[],
   procDir = '/proc',
-  ps: PsPidProbe = psPidRow
+  ps: PsPidProbe = psPidRow,
+  isAlive: PidAliveProbe = processPidAlive
 ): Map<number, string[]> {
   const live = new Map<number, string[]>();
   for (const dir of dirs) {
     for (const name of lockNames(dir)) {
       const pid = lockPid(dir, name);
-      if (!lockIsLiveSession(pid, join(dir, name), procDir, ps)) {
+      if (!lockIsLiveSession(pid, join(dir, name), procDir, ps, isAlive)) {
         continue;
       }
       const session = name.slice(0, -'.lock'.length);
@@ -428,9 +412,10 @@ function liveDevinLocks(
 function liveDevinLockPids(
   dirs: string[],
   procDir = '/proc',
-  ps: PsPidProbe = psPidRow
+  ps: PsPidProbe = psPidRow,
+  isAlive: PidAliveProbe = processPidAlive
 ): Set<number> {
-  return new Set(liveDevinLocks(dirs, procDir, ps).keys());
+  return new Set(liveDevinLocks(dirs, procDir, ps, isAlive).keys());
 }
 
 /** A reservation file is `<key>-<8hex>.slot`; for bro spawns the key
@@ -516,12 +501,10 @@ const TTY_STDIN = /^\/dev\/(?:pts\/|tty|console)/;
  *  BRO_HOOKS=0 marks a machine backend (acp provider/conductor service
  *  child) as not a worker (never counted against
  *  agents.devin.maxWorkers) when no BRO_AGENT_ID is present (BRO_AGENT_ID
- *  wins); a controlling terminal (tty_nr) marks the interactive REPL's
- *  own process tree — its spawned `devin acp` child holds the session
- *  lock with a piped fd/0 but shares the REPL's pts — and takes
- *  precedence over the stdin probe; and a non-terminal stdin (`fd/0`
- *  outside the tty devices — headless pipes, null, sockets;
- *  interactive devin reads a terminal) classifies a worker.
+ *  wins); a non-terminal stdin (`fd/0` outside the tty devices — headless
+ *  pipes, null, sockets; interactive devin reads a terminal) classifies
+ *  a worker. `tty_nr` is deliberately not used: it only proves that a
+ *  process has a controlling terminal, not that it belongs to the REPL.
  *
  *  A pid neither probe verifies is NOT a worker: unreadable state only
  *  undercounts the worker lane — while phantom workers would refuse
@@ -550,21 +533,9 @@ export function devinPidIsWorker(pid: number, procDir = '/proc'): boolean {
   } catch {
     // unreadable environ — the stdin probe still applies
   }
-  // An interactive session's own process tree is never a worker — and
-  // the controlling terminal proves it in a way the fd/0 probe cannot.
-  // The current devin CLI spawns a per-session `devin acp` child
-  // (chisel_acp_client::child) and records the CHILD's pid in the
-  // session lock: the child's fd/0 is a pipe (the REPL drives it over
-  // stdio) while it still answers to the REPL's controlling terminal
-  // (tty_nr != 0). Counting it as a spawned worker made every
-  // interactive session eat agents.devin.maxWorkers within seconds of
-  // opening — observed 2026-11-04: two operator REPLs read as
-  // 'devin workers: 2/1 live'. A badge-less pid with no terminal falls
-  // through to the stdin probe below.
-  const tty = controllingTty(pid, procDir);
-  if (tty !== undefined && tty !== 0) {
-    return false;
-  }
+  // A badge-less pid is classified from its stdin. `tty_nr` is not a
+  // reliable REPL identity signal: piped workers can share a controlling
+  // terminal with their launcher.
   try {
     return !TTY_STDIN.test(readlinkSync(join(dir, 'fd', '0')));
   } catch {
@@ -930,10 +901,11 @@ export function devinPidLog(pid: number, logsDir: string): string | undefined {
 export function listDevinSessions(
   dirs: string[],
   procDir = '/proc',
-  psProbe: PsPidProbe = psPidRow
+  psProbe: PsPidProbe = psPidRow,
+  isAlive: PidAliveProbe = processPidAlive
 ): DiscoveredSession[] {
   const out: DiscoveredSession[] = [];
-  for (const [pid, names] of liveDevinLocks(dirs, procDir, psProbe)) {
+  for (const [pid, names] of liveDevinLocks(dirs, procDir, psProbe, isAlive)) {
     out.push(sessionRow(pid, names[0] ?? '', procDir));
   }
   return out;

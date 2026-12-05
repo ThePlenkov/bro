@@ -21,6 +21,9 @@
       "inputs": [
         "default",
         {
+          "runtime": "node -p process.platform"
+        },
+        {
           "dependentTasksOutputFiles": "**/*"
         }
       ]
@@ -32,17 +35,15 @@
         "default",
         "envGates",
         {
+          "runtime": "node -p process.platform"
+        },
+        {
           "dependentTasksOutputFiles": "**/*"
         }
       ]
     },
     "build": {
-      "dependsOn": [
-        {
-          "target": "^build",
-          "transitive": true
-        }
-      ]
+      "dependsOn": ["^build"]
     }
   },
   "namedInputs": {
@@ -113,7 +114,7 @@
       "options": {}
     }
   ],
-  "nxCloudId": "6ac40919e891443e6ed11ebf",
+  "nxCloudId": "6b0d58b72c1f526bf84b2791",
   "affected": {
     "legacy": true
   }

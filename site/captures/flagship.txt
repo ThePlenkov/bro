@@ -1,0 +1,139 @@
+# captured 2026-12-02T11:53:37Z · bro 0.3.0 · bd bd version 1.3.1 (c1c4b642a) · cwd /tmp/brodemo (scratch repo, origin=ThePlenkov/bro, stealth bd store)
+
+$ bd ready
+○ bro-dts P1 add sweep open staleness leg
+○ bro-uxj P2 [bug] deflake notify.test.ts
+○ bro-894 P3 doctor diagnostics for nats bridge
+
+--------------------------------------------------------------------------------
+Ready: 3 issues with no active blockers
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+[exit=0]
+
+$ bro next
+→ bro-dts (claimed) P1 feature
+  add sweep open staleness leg
+  loop: implement → PR → bro act merge → bd close → bro next
+[exit=0]
+
+$ git switch -c feat/sweep-open-staleness
+Switched to a new branch 'feat/sweep-open-staleness'
+[exit=0]
+
+$ bro act status 1558
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+pr=[#1558](https://github.com/ThePlenkov/bro/pull/1558) feat/sweep-open-staleness
+mergeable=CONFLICTING merge_state=DIRTY draft=false
+open_threads=14 ci_pending=0 ci_failing=1 reviewers_pending=0 reviewers_failing=0 sast_pending=0 sast_unknown=0 fix_rounds=0 docs_only=false reopened_threads=0
+exit_gate=BLOCKED
+watch=none — `bro act wait 1558` arms one
+  blocker: 14 unresolved review thread(s)
+  blocker: 1 failing check(s)
+  blocker: merge conflicts
+[exit=1]
+
+$ bro act threads 1558
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+PRRT_kwDOUamqtM69uBUx	sourcery-ai	packages/cli/src/commands/sweep.ts:267	**🟠 High · Claimed beads still close**  When a worker claims or assigns a candidate after the sweep reads its status an
+PRRT_kwDOUamqtM69uBU8	sourcery-ai	packages/cli/src/commands/sweep.ts:122	**🟠 High · Foreign project beads close**  When the store’s `issue_prefix` is unset and the shared store contains stale 
+PRRT_kwDOUamqtM69uBVF	sourcery-ai	packages/cli/src/commands/sweep.ts:180	**🟡 Medium · Escaping paths get probed**  When a debt bead’s `metadata.path` traverses an in-repository symlink pointin
+PRRT_kwDOUamqtM69uBVL	sourcery-ai	packages/cli/src/commands/sweep.ts:179	**🟡 Medium · Windows paths close beads**  When sweep runs on POSIX with Windows-style absolute or escaping paths in sha
+PRRT_kwDOUamqtM69uBVR	sourcery-ai	packages/cli/src/commands/sweep.ts:214	**🟡 Medium · Restored debt files still get closed**  When another process recreates a debt file after the missing-file 
+PRRT_kwDOUamqtM69uBVa	sourcery-ai	packages/cli/src/commands/sweep.ts:210	**🟡 Medium · Bead metadata controls terminal output**  When a bead contains terminal control characters in `metadata.pa
+PRRT_kwDOUamqtM69uBVh	sourcery-ai	packages/cli/src/commands/sweep.ts:248	**🟡 Medium · Oversized close reason exceeds argv budget**  When a debt bead has a sufficiently long `metadata.path` to 
+PRRT_kwDOUamqtM69uBVm	sourcery-ai	packages/cli/src/commands/sweep.ts:266	**🟡 Medium · Close reasons lose their mapping**  When a bulk chunk contains candidates with different staleness facts, 
+PRRT_kwDOUamqtM69uBVt	sourcery-ai	packages/cli/src/commands/sweep.ts:213	**🟡 Medium · Filesystem guard is bypassed**  When a debt bead has a nonempty repo-relative `metadata.path` and static a
+PRRT_kwDOUamqtM69uBV0	sourcery-ai	packages/cli/src/commands/sweep.ts:667	**⚪ Low · Subcommand dispatch remains a switch**  The new `open` subcommand is added as another switch case rather than 
+PRRT_kwDOUamqtM69uBV8	sourcery-ai	packages/cli/src/commands/sweep.ts:157	**⚪ Low · Sweep uses conditional loops**  The new candidate-filtering and chunking loops branch inside iteration instead
+PRRT_kwDOUamqtM69uFgG	coderabbitai	packages/cli/src/commands/sweep.ts:122	<!-- coderabbit-ai-generated:v1 -->  **<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review
+PRRT_kwDOUamqtM69uFgO	coderabbitai	packages/cli/src/commands/sweep.ts:213	<!-- coderabbit-ai-generated:v1 -->  **<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review
+PRRT_kwDOUamqtM69uFgZ	coderabbitai	site/content/docs/commands/sweep.md:32	<!-- coderabbit-ai-generated:v1 -->  **<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review
+act threads: 14 unresolved
+[exit=0]
+
+$ bro act status 1587
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+pr=[#1587](https://github.com/ThePlenkov/bro/pull/1587) devin/site-s5-scenario-ux
+mergeable=UNKNOWN merge_state=UNKNOWN draft=false
+open_threads=0 ci_pending=0 ci_failing=0 reviewers_pending=0 reviewers_failing=0 sast_pending=0 sast_unknown=0 fix_rounds=0 docs_only=false reopened_threads=0
+exit_gate=OK
+watch=none — `bro act wait 1587` arms one
+[exit=0]
+
+$ git fetch -q origin main
+[exit=0]
+
+$ git log --oneline -1 origin/main
+e384d588 feat(site): structure scenario walkthrough steps (#1587)
+[exit=0]
+
+$ bro debt collect --pr-ids 1573 --no-label
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+debt collect: 1 PR(s) matched (merged/closed), 0 already processed (debt:* label), scanning 1
+debt collect: probed 1/1 merged PR(s)
+debt: [1/1] PR [#1573](https://github.com/ThePlenkov/bro/pull/1573) — 2 thread(s)
+debt collect: wrote 2 row(s), labels disabled
+debt sync: 2 created, 0 closed, 0 reopened, 0 linked
+[exit=0]
+
+$ bro debt status
+rows: 2 total
+  open: 2
+
+open by area:
+  specs/sdd: 2
+open by author:
+  sourcery-ai: 2
+oldest open: 2026-12-02T11:53:54.699Z
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+
+unprocessed merged PRs: 100 (of last 100)
+[exit=0]
+
+$ bro debt next
+PRRT_kwDOUamqtM6-BlS-	#1573	nit	specs/sdd	sourcery-ai
+specs/sdd/spec.md:2
+**🟡 Medium · SDD index stays outside tree**
+
+When the specs tree is scanned, `graph()` cannot resolve `parent: project` to a scanned document, so it emits `parent-not-found`, omits the parent edge, and renders `sdd` as a root; `lint()` surfaces the warning.
+
+Set `parent` to the ID of a document in the scanned specs tree that should contain this index.
+
+<details>
+<summary>Prompt for AI agents</summary>
+
+~~~markdown
+In `specs/sdd/spec.md` at line 2:
+
+**SDD index stays outside tree**
+
+When the specs tree is scanned, `graph()` cannot resolve `parent: project` to a scanned document, so it emits `parent-not-found`, omits the parent edge, and renders `sdd` as a root; `lint()` surfaces the warning.
+
+Set `parent` to the ID of a document in the scanned specs tree that should contain this index.
+~~~
+
+</details>
+https://github.com/ThePlenkov/bro/pull/1573#PRRT_kwDOUamqtM6-BlS-
+[exit=0]
+
+$ bd ready
+○ bro-uxj P2 [bug] deflake notify.test.ts
+○ bro-894 P3 doctor diagnostics for nats bridge
+○ bro-eeg P3 specs/sdd: **🟡 Medium · SDD index stays outside tree** When the specs tree is scanned, `graph()` cannot resolve `parent: project`…
+○ bro-7yu P3 specs/sdd: **🟡 Medium · Index reports missing metadata** When `lintSpec` runs on the repository's specs tree, `scan` derives the …
+
+--------------------------------------------------------------------------------
+Ready: 4 issues with no active blockers
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+[exit=0]
+
+$ bro next --list
+→ bro-uxj P2 bug
+  deflake notify.test.ts
+  loop: implement → PR → bro act merge → bd close → bro next
+[exit=0]
+

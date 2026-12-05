@@ -43,9 +43,12 @@ import {
   awaitingCustomerRuns,
   contentDigest,
   customerChannelPath,
+  type DelegationSpec,
+  delegationRecord,
   type EngineMap,
   loadPipelineFormula,
   type PipelineRunView,
+  parseDelegateSpec,
   pipelineDir,
   pipelineKey,
   type ResolvedRun,
@@ -73,6 +76,11 @@ commands:
                             on rejected — it is the fix scope)
   answer <item>             record the customer's answers for an intake
                             questions park
+  delegate <item> <spec>    record a standing judge delegation —
+                            judge (every question), judge=<stage>,…
+                            (listed stages only) or none (revoke); the
+                            judge then signs accept only at/above
+                            judge.confidence, else hands it back
   wake                      one run-waker pass — resume journaled runs
                             whose awaited input may have settled
                             (customer records, walls, capacity, PR
@@ -169,9 +177,12 @@ const flagsOf = (argv: string[]): Flags => ({
 /** The signer identity — explicit --by wins, else the env badge a
  *  spawned agent-customer carries, else the store's actor chain. An
  *  unresolvable identity is a hard fail: a verdict with no signer
- *  can never pass the gate, so recording it is worse than refusing. */
+ *  can never pass the gate, so recording it is worse than refusing.
+ *  An explicit but blank `--by` is that same unresolvable identity —
+ *  it never falls through to the env badge, and never reaches the
+ *  record builder's throw. */
 function signer(ctx: CmdCtx, f: Flags): string {
-  const by = f.by ?? envSigner() ?? bdActor(ctx.dir);
+  const by = (f.by ?? envSigner() ?? bdActor(ctx.dir)).trim();
   if (by === '') {
     fail('cannot resolve the signer — pass --by or set BRO_AGENT_ID');
   }
@@ -413,6 +424,42 @@ function cmdAnswer(argv: string[]): void {
   console.log(
     `recorded answers for ${item} on run ${run.runId} — resume the run to continue intake`
   );
+}
+
+/** `bro pipeline delegate <item> judge[=<stage>,…]|none` — the
+ *  customer-signed standing delegation record (specs/BRO-21-ship.spec.md
+ *  §Interview contract). Same trust as accept: the record binds only
+ *  when `by` is the run's recorded customer, MAC'd when a channel key
+ *  resolves — keyed, a worker cannot delegate on the customer's behalf;
+ *  unkeyed, the record is a label only and the output says so. */
+function cmdDelegate(argv: string[]): void {
+  const pos = positionals(argv, new Set(['--by', '--run']), { strict: true });
+  if (pos.length !== 2) {
+    console.error('usage: bro pipeline delegate <item> <judge|judge=<stage>,…|none> [--by …]');
+    process.exit(2);
+  }
+  const [item, raw] = pos as [string, string];
+  let spec: DelegationSpec;
+  try {
+    spec = parseDelegateSpec(raw);
+  } catch (e) {
+    fail((e as Error).message, 2);
+  }
+  const f = flagsOf(argv);
+  const ctx: CmdCtx = { argv, dir: process.cwd() };
+  const by = signer(ctx, f);
+  const run = targetRun(ctx, { item, stage: 'accept' }, f);
+  const key = pipelineKey();
+  appendToRun(
+    ctx,
+    run,
+    delegationRecord({ runId: run.runId, item, spec, by, ...(key !== undefined ? { key } : {}) })
+  );
+  const trust =
+    key === undefined
+      ? `UNSIGNED (no channel key — labeled by ${by}, label-checked only)`
+      : `signed by ${by}`;
+  console.log(`recorded delegation ${raw} for ${item} on run ${run.runId} — ${trust}`);
 }
 
 // --- run — the queue→runPipeline starter (specs/bro-qjji2.10.md) -----------
@@ -790,6 +837,7 @@ async function wakeDeps(dir: string, b: WakeBindings): Promise<WakeDeps> {
           engines: enginesFor(hit.file, hit.loaded.sha),
           dir,
           formulaSha: hit.loaded.sha,
+          ...(view.maxInFlight !== undefined ? { maxInFlight: view.maxInFlight } : {}),
         },
       };
     },
@@ -865,6 +913,16 @@ export async function pipelineWakePass(dir: string): Promise<WakeReport> {
   return wakePipeline(await wakeDeps(dir, {}));
 }
 
+/** Verb → handler — `run`/`wake` return their Promise for the
+ *  dispatcher to await; the channel writers stay synchronous. */
+const VERBS = new Map<string, (rest: string[]) => void | Promise<void>>([
+  ['run', cmdRun],
+  ['accept', cmdAccept],
+  ['answer', cmdAnswer],
+  ['delegate', cmdDelegate],
+  ['wake', cmdWake],
+]);
+
 /** `bro pipeline <command>` — the customer channel's write surface, the
  *  queue→run starter, and the run-waker pass. `run`/`wake` are the async
  *  verbs (they await runPipeline/resumePipeline work) — their Promises
@@ -875,19 +933,10 @@ export function runPipelineCommand(argv: string[]): void | Promise<void> {
   if (hasHelpFlag(argv) || verb === undefined) {
     printUsage(USAGE, hasHelpFlag(argv) ? 0 : 2);
   }
-  switch (verb) {
-    case 'run':
-      return cmdRun(rest);
-    case 'accept':
-      cmdAccept(rest);
-      return;
-    case 'answer':
-      cmdAnswer(rest);
-      return;
-    case 'wake':
-      return cmdWake(rest);
-    default:
-      console.error(`pipeline: unknown command ${JSON.stringify(verb)}`);
-      printUsage(USAGE, 2);
+  const run = VERBS.get(verb);
+  if (run === undefined) {
+    console.error(`pipeline: unknown command ${JSON.stringify(verb)}`);
+    printUsage(USAGE, 2);
   }
+  return run(rest);
 }

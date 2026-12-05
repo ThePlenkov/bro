@@ -4,9 +4,11 @@ export type {
   AnswerFeed,
   CustomerAnswer,
   CustomerConsumed,
+  CustomerDelegation,
   CustomerRecord,
   CustomerVerdict,
   SignatureInput,
+  SignedKind,
   VerifyTarget,
 } from './customer.ts';
 export {
@@ -14,7 +16,9 @@ export {
   CUSTOMER_SUFFIX,
   contentDigest,
   customerChannelPath,
+  delegationDigest,
   fileAnswerFeed,
+  fileChannelRows,
   fileVerdictStore,
   latestVerdict,
   pendingAnswers,
@@ -25,6 +29,22 @@ export {
   verdictDigest,
   writeCustomerRecord,
 } from './customer.ts';
+export type {
+  DelegationQuery,
+  DelegationRecordInput,
+  DelegationSpec,
+  DelegationStatus,
+} from './delegation.ts';
+export {
+  DelegationError,
+  delegationFingerprint,
+  delegationRecord,
+  delegationStamp,
+  hasDelegation,
+  latestDelegationConsumed,
+  parseDelegateSpec,
+  resolveDelegation,
+} from './delegation.ts';
 export type {
   GateOn,
   PipelineFormula,
@@ -58,8 +78,36 @@ export {
   pendingRecord,
   pipelineDir,
   pipelineJournalPath,
+  pipelineStarterLockPath,
   readJournalFile,
 } from './journal.ts';
+export type {
+  StageLearning,
+  StageProbe,
+  StageProbeHit,
+  StageProbeResult,
+} from './learning.ts';
+export type {
+  DelegateOpts,
+  JudgeDecision,
+  Question,
+  QuestionDraft,
+  QuestionOption,
+  QuestionResolution,
+  QuestionReturn,
+} from './questions.ts';
+export {
+  answerQuestion,
+  askQuestion,
+  delegateQuestion,
+  JUDGE_OPTION,
+  JUDGE_OPTION_LABEL,
+  judgeQuestionFor,
+  QuestionSchemaError,
+  questionIssues,
+  reaskQuestion,
+  validateQuestion,
+} from './questions.ts';
 export type {
   AdmitFn,
   EngineAlert,
@@ -92,15 +140,17 @@ export {
   STAGE_INTENTS,
 } from './runner.ts';
 export type {
-  StartAction,
-  StartItemReport,
-  StartReport,
-  StartRunDeps,
-  StartRunOptions,
-} from './starter.ts';
-export { liveRunItems, startRuns, writeFormulaSidecar } from './starter.ts';
-export type { AcceptDeps, AcceptPayload, EvidenceBundle } from './stages/accept.ts';
-export { acceptStage, evidenceBundle, REJECTED_VERDICT } from './stages/accept.ts';
+  AcceptDelegate,
+  AcceptDeps,
+  AcceptJudge,
+  AcceptPayload,
+  EvidenceBundle,
+} from './stages/accept.ts';
+export {
+  acceptStage,
+  evidenceBundle,
+  REJECTED_VERDICT,
+} from './stages/accept.ts';
 export type {
   ActGateDeps,
   ActGateObservation,
@@ -110,6 +160,19 @@ export type {
   ActGateVerdict,
 } from './stages/act-gate.ts';
 export { ACT_GATE_VERDICTS, actGateStage } from './stages/act-gate.ts';
+export type {
+  AskedAnswer,
+  AskedDeps,
+  QuestionDelegate,
+  QuestionRound,
+} from './stages/asked.ts';
+export {
+  priorAnswers,
+  priorQuestions,
+  settleQuestions,
+} from './stages/asked.ts';
+export type { BoundE2eDeps, BoundE2ePayload } from './stages/bound-e2e.ts';
+export { BoundE2eError, boundE2eStage, testCommandOf, worktreeOf } from './stages/bound-e2e.ts';
 export type {
   CaptureDeps,
   CaptureMode,
@@ -126,6 +189,7 @@ export {
   LANDED_VERDICT,
 } from './stages/capture.ts';
 export type {
+  BacklogPeerOptions,
   ClassifyBacklog,
   ClassifyComplexity,
   ClassifyDeps,
@@ -134,15 +198,107 @@ export type {
   DeferReason,
 } from './stages/classify.ts';
 export {
+  backlogPeers,
   CLUMP_LABEL_PREFIX,
   classifyStage,
   DEFAULT_MAX_PEERS,
   DEFAULT_PEER_LIMIT,
   DEFER_REASONS,
   DUP_LABEL_PREFIX,
+  judgeDuplicate,
   stageDispatch,
   taskBacklog,
 } from './stages/classify.ts';
+export type {
+  EvaluateOptions,
+  EvidenceCheck,
+  EvidenceCheckRow,
+  EvidenceCheckStatus,
+  EvidenceDeps,
+  EvidenceObservation,
+  EvidenceReport,
+  EvidenceVerdict,
+} from './stages/evidence.ts';
+export {
+  EVIDENCE_VERDICTS,
+  evaluateEvidence,
+  evidenceStage,
+} from './stages/evidence.ts';
+export type {
+  ChildOutcome,
+  FanoutChild,
+  FanoutDeps,
+  FanoutPayload,
+  FanoutVerdict,
+  SliceRun,
+  SliceState,
+} from './stages/fanout.ts';
+export {
+  ABANDON_SLICE,
+  childRunId,
+  depOrder,
+  FANOUT_VERDICTS,
+  FanoutError,
+  fanoutStage,
+  RESCOPE,
+  sliceQuestionId,
+  WAIT,
+} from './stages/fanout.ts';
+export type {
+  AbandonDeps,
+  AbandonedPr,
+  AbandonedSlice,
+  AbandonInput,
+  AbandonPrAction,
+  AbandonPrs,
+  AbandonReport,
+  AbandonSliceInput,
+  PrLifecycle,
+  PrRef,
+  RunRefs,
+  SliceTasks,
+} from './stages/compensation.ts';
+export {
+  abandonShipRun,
+  abandonSlice,
+  CompensationError,
+  deferredLabel,
+  runPrRefs,
+  SHIP_ABANDONED_ALERT,
+} from './stages/compensation.ts';
+export type {
+  RegressionPayload,
+  RegressionTasks,
+  ShipEvidenceDeps,
+  ShipEvidenceVerdict,
+} from './stages/regression.ts';
+export {
+  FIX_FORWARD,
+  REGRESSION_QUESTION,
+  RegressionError,
+  REVERT,
+  regressionLabel,
+  revertLabel,
+  SHIP_EVIDENCE_VERDICTS,
+  shipEvidenceStage,
+} from './stages/regression.ts';
+export type {
+  InceptDeps,
+  InceptPayload,
+  InceptSlice,
+  InceptSpecRef,
+  InceptTasks,
+  InceptVerdict,
+} from './stages/incept.ts';
+export {
+  BUDGET_QUESTION,
+  INCEPT_VERDICTS,
+  InceptError,
+  inceptStage,
+  shipRunLabel,
+  sliceContentLabel,
+  specVersionLabel,
+} from './stages/incept.ts';
 export type {
   IntakeDeps,
   IntakeOutcome,
@@ -157,6 +313,42 @@ export {
   intakeStage,
   QUESTIONS_HEADING,
 } from './stages/intake.ts';
+export type {
+  DorElement,
+  DorRead,
+  DorSource,
+  DorValue,
+  InterviewAssessment,
+  InterviewDeps,
+  InterviewInput,
+  InterviewPayload,
+  InterviewVerdict,
+} from './stages/interview.ts';
+export {
+  DOR_ELEMENTS,
+  DOR_SOURCES,
+  dorQuestionId,
+  INTERVIEW_VERDICTS,
+  InterviewError,
+  interviewStage,
+} from './stages/interview.ts';
+export type {
+  CommandResult,
+  GuardOutcome,
+  GuardRed,
+  PushGuardRun,
+  RunCommand,
+} from './stages/push-guard.ts';
+export {
+  BYPASS_FLAGS,
+  bypasses,
+  checkGuardCommands,
+  GUARD_TAIL_CHARS,
+  guardFixNotes,
+  outputTail,
+  PushGuardError,
+  runPushGuards,
+} from './stages/push-guard.ts';
 export type {
   FindingKind,
   ReviewBacklog,
@@ -192,6 +384,58 @@ export {
   routeStage,
 } from './stages/route.ts';
 export type {
+  OpenPoint,
+  OpenPointDisposition,
+  SpecAuthorDeps,
+  SpecAuthorPayload,
+  SpecAuthorVerdict,
+  SpecDraft,
+  SpecDraftInput,
+  SpecLintFinding,
+  SpecPullRequest,
+} from './stages/spec-author.ts';
+export {
+  OPEN_POINT_DISPOSITIONS,
+  openPointQuestionId,
+  renderSpec,
+  SPEC_AUTHOR_VERDICTS,
+  SpecAuthorError,
+  specAuthorStage,
+  specBranch,
+  specPath,
+  specSlug,
+} from './stages/spec-author.ts';
+export type { SliceDraft } from './stages/spec-slices.ts';
+export {
+  REQUIREMENT_ANCHOR,
+  specRequirements,
+  specRequirementTexts,
+  specSlices,
+} from './stages/spec-slices.ts';
+export type {
+  ClosedSlice,
+  ConflictHit,
+  LiveClaim,
+  OpenPr,
+  ProposedEdge,
+  TriageConflict,
+  TriageDeps,
+  TriageDuplicate,
+  TriagePayload,
+  TriageTasks,
+  TriageVerdict,
+} from './stages/triage.ts';
+export {
+  conflictQuestionId,
+  duplicateQuestionId,
+  judgeDuplicates,
+  pathsOverlap,
+  TRIAGE_SETTLE_FAILED,
+  TRIAGE_VERDICTS,
+  TriageError,
+  triageStage,
+} from './stages/triage.ts';
+export type {
   EvidenceRow,
   ProofKind,
   ProofRef,
@@ -203,6 +447,7 @@ export type {
   VerifyVerdict,
 } from './stages/verify.ts';
 export {
+  acListOf,
   formatProof,
   PROOF_KINDS,
   ROW_VERDICTS,
@@ -217,6 +462,16 @@ export type {
   WorkVerdict,
 } from './stages/work.ts';
 export { WORK_VERDICTS, workStage } from './stages/work.ts';
+export type { ReviewPolicy, WorkOrderInput } from './stages/work-order.ts';
+export { reviewPolicyOf, sddBlocks, WorkOrderError, workOrder } from './stages/work-order.ts';
+export type {
+  StartAction,
+  StartItemReport,
+  StartReport,
+  StartRunDeps,
+  StartRunOptions,
+} from './starter.ts';
+export { liveRunItems, startRuns, writeFormulaSidecar } from './starter.ts';
 export type {
   ArtifactTrace,
   TraceDeps,

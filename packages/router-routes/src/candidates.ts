@@ -6,7 +6,7 @@
  * standing. What survives is a candidate, ordered by how much of the
  * task the route actually pins.
  */
-import { healthKey, type ChainEntry, type HealthSnapshot } from '@broject/core';
+import { healthKey, healthStatus, type ChainEntry, type HealthSnapshot } from '@broject/core';
 import { matchGlob } from './glob.ts';
 import type { FeatureMatch, FeatureValue, Route, RouteTable } from './types.ts';
 
@@ -40,6 +40,13 @@ export interface RouteCandidate {
   score: number;
   /** why it fits, in words */
   reasons: string[];
+}
+
+/** The live catalog snapshot used to validate route chains. `undefined`
+ * means no catalog information was available and deliberately fails open;
+ * an empty models list is a real, present catalog and rejects all entries. */
+export interface ServedCatalog {
+  models: ReadonlyArray<{ id: string; source?: string }>;
 }
 
 /** One route that may not — and why. */
@@ -295,14 +302,32 @@ function fit(route: Route, task: RouteTask): { score: number; reasons: string[] 
  *  reason rides with them. */
 export function survivingChain(
   route: Route,
-  health: HealthSnapshot
+  health: HealthSnapshot,
+  catalog?: ServedCatalog
 ): { chain: ChainEntry[]; dropped: { entry: ChainEntry; reason: string }[] } {
   const chain: ChainEntry[] = [];
   const dropped: { entry: ChainEntry; reason: string }[] = [];
   for (const entry of route.chain) {
     const verdict = health[healthKey(entry.provider, entry.model)];
-    if (verdict !== undefined && !verdict.available) {
+    // Unknown is deliberately fail-open for cold start; only a proven wall
+    // is removed. Healthy and unknown remain distinct for later scoring.
+    if (healthStatus(verdict) === 'down' || healthStatus(verdict) === 'degraded') {
       dropped.push({ entry, reason: verdict.reason ?? 'unavailable' });
+      continue;
+    }
+    if (
+      catalog !== undefined &&
+      !catalog.models.some(model => {
+        if (model.source === entry.provider) {
+          return entry.model === undefined || model.id === `${entry.provider}/${entry.model}`;
+        }
+        return model.id === `${entry.provider}/${entry.model}`;
+      })
+    ) {
+      dropped.push({
+        entry,
+        reason: `served catalog does not include ${entry.provider}/${entry.model ?? '(provider default)'}`,
+      });
       continue;
     }
     chain.push(entry);
@@ -343,7 +368,7 @@ export function candidates(
   table: RouteTable,
   task: RouteTask,
   health: HealthSnapshot,
-  opts?: { inferable?: ReadonlySet<string> }
+  opts?: { inferable?: ReadonlySet<string>; catalog?: ServedCatalog }
 ): CandidateSet {
   const inferable = opts?.inferable ?? EMPTY_SET;
   const found: RouteCandidate[] = [];
@@ -360,7 +385,7 @@ export function candidates(
       rejected.push({ route, reason: features.reject });
       continue;
     }
-    const live = survivingChain(route, health);
+    const live = survivingChain(route, health, opts?.catalog);
     if (live.chain.length === 0) {
       const why = live.dropped.map(d => d.reason).join(', ');
       rejected.push({ route, reason: `every model is walled — ${why}` });

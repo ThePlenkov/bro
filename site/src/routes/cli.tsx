@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { Install } from '../components/Install';
+import { ScenarioSteps } from '../components/ScenarioSteps';
 import { Terminal } from '../components/Terminal';
 import css from '../styles.css?url';
 
@@ -24,7 +25,7 @@ const pieces = [
   {
     name: 'plugins',
     what: 'every agent',
-    gloss: 'Claude, Codex, Cursor, Devin, OpenCode, Kilo, pi — same bro inside.',
+    gloss: 'Claude, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP, pi — same bro inside.',
   },
   {
     name: 'hooks',
@@ -40,7 +41,7 @@ const pieces = [
     name: 'connectors',
     what: 'your systems',
     gloss:
-      'tasks, reviews, agents, models, events — beads, GitHub, GitLab, Jira, tmux, Gas City, ACP.',
+      'tasks (Jira, Linear), reviews (GitHub, GitLab), agents (Devin), judge, tools (MCP), telemetry (OTel), providers.',
   },
 ];
 
@@ -91,6 +92,12 @@ function CliHero() {
       <pre className="code-block">
         {'npm i -g @broject/bro\n# Or run without installing\nnpx @broject/bro --help'}
       </pre>
+      <p>
+        Continue with the <a href={`${DOCS}/commands/spec`}>spec verbs</a>,{' '}
+        <a href={`${DOCS}/commands/mesh`}>mesh transport and inbox</a>,{' '}
+        <a href={`${DOCS}/commands/clients`}>delegate and daemon clients</a>, and{' '}
+        <a href={`${DOCS}/commands/supervision`}>drive/watch pulses</a>.
+      </p>
     </section>
   );
 }
@@ -114,32 +121,7 @@ function Scenario() {
   return (
     <section className="self">
       <h2>End-to-end scenario (no fleet/model gateway required)</h2>
-      <pre className="code-block">
-        {`# 1) Claim work from your task store
-npx @broject/bro next
-BEAD="<bead-id>"  # replace <bead-id> with the ID from the claimed work order
-git switch -c "work/$BEAD"  # bro next does not cut a branch — create one first
-
-# 2) Implement and open a PR for the claimed work
-git add -A
-git diff --cached  # skim what's staged — intended changes only, no secrets
-git commit -m "$BEAD: <summary>"
-git push -u origin HEAD
-gh pr create --fill  # GitHub; GitLab remotes: glab mr create — the gate inspects either
-
-# 3) Drive the PR through the review gate
-npx @broject/bro act status   # verdict: threads/ci/reviewers/sast/mergeable
-npx @broject/bro act threads  # work unresolved threads
-#    resolve every listed thread (e.g. bro act resolve / replies),
-#    then re-check bro act status until green — the gate blocks until clean
-npx @broject/bro act merge --bead "$BEAD"  # merge only when green; closes the bead
-
-# 4) Sweep leftovers from earlier merged PRs into debt
-npx @broject/bro debt prs
-npx @broject/bro debt collect
-npx @broject/bro debt status
-npx @broject/bro debt next`}
-      </pre>
+      <ScenarioSteps />
     </section>
   );
 }

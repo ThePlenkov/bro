@@ -51,7 +51,13 @@ import { AcpTerminals } from './acp-terminal.ts';
 import { AcpDeadLoopError, type AcpGuardCtx } from './acp-guard.ts';
 import { AcpCooldownError } from './acp-cooldown.ts';
 import { objOr, remaining, splitShellWords } from './http.ts';
-import type { ProviderCall, ProviderChat, ProviderChatResult, ProviderClient } from './registry.ts';
+import type {
+  AcpSeam,
+  ProviderCall,
+  ProviderChat,
+  ProviderChatResult,
+  ProviderClient,
+} from './registry.ts';
 import type { ProviderWireOpts } from './systemone.ts';
 import { mapTypedAnswers } from './typed.ts';
 
@@ -63,6 +69,11 @@ type AcpEntry = Extract<ProviderEntry, { type: 'acp' }>;
  *  startup error, not a backend outage. */
 export class AcpConfigError extends Error {
   override name = 'AcpConfigError';
+}
+
+/** A requested model was not advertised by the live ACP session catalog. */
+export class AcpUnknownModelError extends AcpConfigError {
+  override name = 'AcpUnknownModelError';
 }
 
 // the family test lives in core (the api kind's parse-time wire
@@ -126,8 +137,14 @@ export function shellWords(command: string): string[] {
  *  session/new serving a disposable conductor/judge turn never pays
  *  session-start rehydrate probes written for a human session. A
  *  default, not a lock — an explicit ambient `BRO_HOOKS` wins. */
-export function acpChildEnv(): NodeJS.ProcessEnv {
-  return { BRO_HOOKS: '0', ...process.env };
+export function acpChildEnv(seam?: AcpSeam): NodeJS.ProcessEnv {
+  return {
+    BRO_HOOKS: '0',
+    ...(seam?.parentToken === undefined ? {} : { BRO_ACP_PARENT_TOKEN: seam.parentToken }),
+    ...(seam?.idleTtlMs === undefined ? {} : { BRO_ACP_IDLE_TTL_MS: String(seam.idleTtlMs) }),
+    BRO_ACP_PARENT_PID: String(process.pid),
+    ...process.env,
+  };
 }
 
 /** The last bytes of peer stderr — the diagnostic that survives the
@@ -420,15 +437,11 @@ async function acpInit(
   const authHint = (): string =>
     authMethods.length > 0 ? ` (${authMethods.map(m => m.id).join(', ')})` : '';
   const asAuthError = (err: unknown): never => {
-    // availability vocabulary beats auth vocabulary: an 'auth-gateway
-    // timeout' is an outage (fallbackable), not a config bug — only a
-    // message that reads as auth REQUIRED names an interactive login
-    const avail =
-      err instanceof Error &&
-      /timeout|timed out|unavailable|network|econn|socket|502|503|504|deadline/i.test(err.message);
-    const isAuth =
-      (err instanceof RequestError && err.code === -32000) ||
-      (!avail && err instanceof Error && /auth|login|credential/i.test(err.message));
+    // Error text is backend-controlled and often mentions auth for an
+    // outage (for example, an auth gateway timeout). Only ACP's explicit
+    // auth_required code is strong enough to identify an operator config
+    // problem; all other failures stay availability failures for fallback.
+    const isAuth = err instanceof RequestError && err.code === -32000;
     throw isAuth
       ? new AcpConfigError(
           `${by}: agent requires interactive auth${authHint()} — a judge call can't log in; authenticate the agent CLI itself`,
@@ -520,7 +533,11 @@ async function acpOp(
       undefined,
       by,
       undefined,
-      opts.acp?.cwd
+      opts.acp?.cwd,
+      undefined,
+      undefined,
+      opts.provider,
+      model
     );
     if (r.stopReason !== 'end_turn') {
       throw new JudgeUnavailable(`${by} (acp) turn stopped — ${r.stopReason}`);
@@ -529,7 +546,13 @@ async function acpOp(
     return {
       text: r.text,
       model,
-      usage: usage?.inputTokens === undefined ? undefined : { inputTokens: usage.inputTokens },
+      usage:
+        usage?.inputTokens === undefined && usage?.outputTokens === undefined
+          ? undefined
+          : {
+              ...(usage?.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+              ...(usage?.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+            },
     };
   } finally {
     session.dispose();
@@ -700,7 +723,10 @@ export async function acpConverse(
         by,
         sessSpan.ctx,
         opts.acp?.cwd,
-        3_000
+        3_000,
+        undefined,
+        opts.provider,
+        model
       );
       sessSpan.end({ 'acp.session_id': session.sessionId });
       span.end({
@@ -891,7 +917,9 @@ export async function pumpTurn(
   // the silence bound — a direct caller that omits it gets the default
   // five minutes, so a turn that never reports cannot hang forever. An
   // explicit 0 still disables the watchdog.
-  stallMs = 300_000
+  stallMs = 300_000,
+  provider?: string,
+  model?: string
 ): Promise<{ stopReason: StopReason; text: string; response: PromptResponse }> {
   // an already-cancelled caller never gets a turn — the prompt send
   // below would start billable agent work the later abort race can only
@@ -900,7 +928,7 @@ export async function pumpTurn(
     throw new JudgeUnavailable(`${by}: caller aborted the turn`);
   }
   const traced = tracedUpdates(onUpdate, parent);
-  const plane = agentTurnPlane({ cwd, by, sessionId: session.sessionId });
+  const plane = agentTurnPlane({ cwd, by, sessionId: session.sessionId, provider, model });
   plane.start(promptText(prompt));
   // prompt() enqueues `stop` into the SAME updates stream in order —
   // updates drain first, `stop` arrives last, so trailing chunks can't
@@ -1070,7 +1098,8 @@ function spawnAcpChild(
   app: ReturnType<typeof pooledClientApp>,
   entry: AcpEntry,
   by: string,
-  fail: (err: unknown) => never
+  fail: (err: unknown) => never,
+  seam?: AcpSeam
 ): {
   conn: ReturnType<typeof app.connect>;
   child: ChildProcess;
@@ -1088,7 +1117,11 @@ function spawnAcpChild(
   // detached: the child leads its own process group — the pool's close
   // must take the whole group: a backend that forked children holding
   // an account lane frees it only when every descendant dies
-  const proc = spawn(bin, argv.slice(1), { stdio: 'pipe', env: acpChildEnv(), detached: true });
+  const proc = spawn(bin, argv.slice(1), {
+    stdio: 'pipe',
+    env: acpChildEnv(seam),
+    detached: true,
+  });
   proc.unref();
   for (const s of proc.stdio) {
     (s as unknown as { unref?: () => void } | null)?.unref?.();
@@ -1162,7 +1195,7 @@ export async function acpOpen(
   if (peer !== undefined) {
     conn = app.connect(peer);
   } else {
-    const spawned = spawnAcpChild(app, entry, by, fail);
+    const spawned = spawnAcpChild(app, entry, by, fail, opts.acp);
     conn = spawned.conn;
     child = spawned.child;
     tail = spawned.tail;
@@ -1350,7 +1383,7 @@ async function resolveTurnModel(
   const cur = modelOpt?.currentValue;
   const served = typeof cur === 'string' ? modelBase(cur) : cur;
   if (served !== bare) {
-    throw new AcpConfigError(
+    throw new AcpUnknownModelError(
       `${by}: model '${want}' is not in the agent's catalog and the session serves ` +
         `'${typeof cur === 'string' ? cur : 'unknown'}' — pick a catalog id or pin ` +
         `the model in the provider command`
@@ -1446,7 +1479,9 @@ export async function acpPooledTurn(
         sessSpan.ctx,
         opts.acp?.cwd,
         3_000,
-        turn.stallMs
+        turn.stallMs,
+        opts.provider,
+        model
       );
       // the turn answered — the session's own charge settles (spec
       // bro-b961a); a failed turn leaves it counted as abandoned
@@ -1663,7 +1698,9 @@ export async function acpSessionRetain(
             t.parent,
             undefined,
             undefined,
-            t.stallMs ?? turn.stallMs
+            t.stallMs ?? turn.stallMs,
+            opts.provider,
+            effective
           );
           // the session opened once — its own charge settles on the
           // first turn that answers. resolve() is idempotent: a later

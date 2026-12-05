@@ -23,6 +23,7 @@
  *      compare-and-delete, no restore. */
 import { randomBytes } from 'node:crypto';
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -40,8 +41,8 @@ import { pidAlive } from './proc.ts';
 
 /** Lock paths → the holds this process owns — makes acquireFileLock
  *  re-entrant (a locked section can call a helper that locks the same
- *  file without deadlocking on itself) and gives release/heartbeat/
- *  the exit hook the ownership proof they need. */
+ *  file without deadlocking on itself) and gives release, lock-hold
+ *  renewal, and the exit hook the ownership proof they need. */
 interface Hold {
   /** `h-<pid>` — the entry name inside the lock dir. */
   entry: string;
@@ -49,7 +50,7 @@ interface Hold {
    *  instance: a dir at the same path with a different id is a
    *  foreign instance, never to be touched. */
   dirId: string;
-  /** `pid:hex` — the entry's content, for heartbeat re-publish. */
+  /** `pid:hex` — the entry's content, for lock-hold renewal. */
   token: string;
 }
 const heldLocks = new Map<string, Hold>();
@@ -175,7 +176,7 @@ const lockEntries = (lock: string): Entries | null => {
     if (owner === null) {
       out.junk.push(e);
     } else {
-      (pidAlive(owner) ? out.live : out.dead).push(e);
+      (owner === process.pid || pidAlive(owner) ? out.live : out.dead).push(e);
     }
   }
   return out;
@@ -248,7 +249,7 @@ const dropPinnedEntries = (
  *  `lock` still naming that instance, so a successor that lands
  *  mid-steal (a different instance at the same path) is never touched,
  *  and each entry is dropped only while its inode still matches the
- *  scan — a heartbeat re-publish is a new inode under the same name
+ *  scan — a lock-hold renewal is a new inode under the same name
  *  and gets a pass instead of being stripped under its live owner.
  *
  *  The EMPTY and non-empty cases end in the same conditional rmdir —
@@ -407,6 +408,10 @@ const dropOwnInstance = (lock: string, entry: string, id: string): void => {
   }
   try {
     if (lockDirId(lock) === id) {
+      const entries = lockEntries(lock);
+      for (const name of entries?.dead ?? []) {
+        rmSync(join(lock, name), { force: true });
+      }
       rmdirSync(lock);
     }
   } catch {
@@ -458,7 +463,8 @@ const tryAcquireLockDir = (lock: string, entry: string, token: string): string |
     return null; // our dir vanished mid-publish — the retry rebuilds
   }
   try {
-    if (dirId(lstatSync(lock)) !== id) {
+    const published = readFileSync(join(lock, entry), 'utf8') === token;
+    if (dirId(lstatSync(lock)) !== id || !published) {
       rmSync(join(lock, entry), { force: true }); // our stray in a foreign dir
       return null;
     }
@@ -536,6 +542,9 @@ const releaseLock = (lock: string, hold: Hold): void => {
   if (removed) {
     try {
       if (ours()) {
+        for (const name of lockEntries(lock)?.dead ?? []) {
+          rmSync(join(lock, name), { force: true });
+        }
         rmdirSync(lock);
       }
     } catch {
@@ -649,7 +658,7 @@ export function withFileLock<T>(lock: string, fn: () => T, opts: FileLockOptions
  *  lifetime. */
 const LOCK_HEARTBEAT_MS = Math.floor(LOCK_ABANDONED_MS / 5);
 
-/** The holder pid inside a lock DIR — first hold entry in sorted
+/** The holder pid inside a lock DIR — first lock hold entry in sorted
  *  order, or null when it's empty or raced away. */
 const dirHolderPid = (lock: string): number | null => {
   try {
@@ -690,13 +699,13 @@ export function lockHolderPid(lock: string): number | null {
 }
 
 export interface HeldLockOptions extends FileLockOptions {
-  /** Heartbeat period — tests inject a small value; the default sits
+  /** Lock-hold renewal period — tests inject a small value; the default sits
    *  far under the abandoned bound. */
   heartbeatMs?: number;
 }
 
-/** Acquire `lock` and keep it heartbeated for the hold's whole
- *  lifetime — a supervisor's singleton hold (spec bro-2duu9). A plain
+/** Acquire `lock` and keep its lock hold renewed for the hold's whole
+ *  lifetime — a supervisor's singleton lock hold (spec bro-2duu9). A plain
  *  acquireFileLock held past the abandoned bound is robbed even while
  *  its holder lives (mtime age is the steal signal), so the beat
  *  rewrites the dir's mtime on an unref'd interval: a live hold never
@@ -711,9 +720,18 @@ export function holdFileLock(lock: string, opts: HeldLockOptions = {}): () => vo
   // acquireFileLock guarantees our hold is registered — re-entrant
   // holds share the outer hold's entry and dir, which is the same claim
   const hold = heldLocks.get(lock)!;
+  const entryMatches = (): boolean => {
+    try {
+      const entryPath = join(lock, hold.entry);
+      return !existsSync(entryPath) || readFileSync(entryPath, 'utf8') === hold.token;
+    } catch {
+      return false;
+    }
+  };
   const beat = (): void => {
     const cur = lstatOrNull(lock);
-    if (cur !== null && cur.isDirectory() && dirId(cur) === hold.dirId) {
+    const ours = cur?.isDirectory() && dirId(cur) === hold.dirId && entryMatches();
+    if (ours) {
       // our instance still stands — re-assert the entry (an abandoned-
       // bound steal may have unlinked it) and freshen the dir mtime
       try {

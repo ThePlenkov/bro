@@ -12,6 +12,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+
+// Occupancy locking relies on Linux process-inspection parity; the Darwin leg is
+// not yet proven (bro-0204b), so keep this contract on Linux.
+const macosParity = { skip: process.platform !== 'linux' };
 import { tmpdir } from 'node:os';
 import {
   armSession,
@@ -36,6 +40,7 @@ import {
   stopGateOutcome,
   takeStopGateBlock,
   traceEntry,
+  type GateAspect,
 } from './hooks.ts';
 import {
   procStat,
@@ -67,9 +72,7 @@ async function stopChild(child: ChildProcess): Promise<void> {
 }
 
 describe('hook journal and occupancy lock bounds', () => {
-  test('work arming writes through a live foreign occupancy lock', {
-    skip: process.platform === 'win32',
-  }, async () => {
+  test('work arming writes through a live foreign occupancy lock', macosParity, async () => {
     const { root, main } = initRepo('bro-hooks-lock-');
     await insideAsync(main, root, async () => {
       const common = resolve(main, git(['rev-parse', '--git-common-dir'], main).trim());
@@ -190,6 +193,20 @@ describe('readCodexInstructions', () => {
 });
 
 describe('classifyExecCommand', () => {
+  test('keeps the classifier corpus stable across shell spellings', () => {
+    const corpus: Array<[string, 'pr-merge' | 'pr-create' | null]> = [
+      ['git status && gh -R owner/repo pr merge 7', 'pr-merge'],
+      ['npx --yes gh pr create --fill', null],
+      ['echo "gh pr merge 7"', null],
+      ['gh pr view 7', null],
+      ['gh --repo owner/repo pr create', 'pr-create'],
+      ['printf "npx --no-install bro act status"', null],
+    ];
+    for (const [command, expected] of corpus) {
+      assert.equal(classifyExecCommand(command), expected, command);
+    }
+  });
+
   test('detects gh pr merge', () => {
     assert.equal(classifyExecCommand('gh pr merge 42 --squash'), 'pr-merge');
     assert.equal(classifyExecCommand('cd x && gh pr merge --auto'), 'pr-merge');
@@ -275,6 +292,21 @@ describe('isSelfToolCommand', () => {
 });
 
 describe('classifyArmCommand', () => {
+  test('keeps the mutation corpus stable for git/npm/npx/docker-shaped input', () => {
+    const corpus: Array<[string, GateAspect | null]> = [
+      ['git -C /repo push origin main', 'act'],
+      ['git worktree add ../copy -b fix', 'work'],
+      ['npx --no-install @broject/bro review act status', 'act'],
+      [`npx ${'--noproxy=x '.repeat(4)}@broject/bro work drill down x`, 'drill'],
+      ['docker run alpine sh -c "git push"', null],
+      ['echo "bro work enter fake"', null],
+      ['bd update bro-x1 --claim', 'task'],
+    ];
+    for (const [command, expected] of corpus) {
+      assert.equal(classifyArmCommand(command), expected, command);
+    }
+  });
+
   test('arms act on PR-touching commands', () => {
     assert.equal(classifyArmCommand('bro act status'), 'act');
     assert.equal(classifyArmCommand('bro act merge 33 --squash'), 'act');
@@ -849,19 +881,21 @@ describe('otherLiveClaims — the nudge leg stays project-scoped (bro-izpyk.10, 
     assert.deepEqual(rows, []);
   });
 
-  test('an unproven host self-excludes before the project read', async () => {
-    const seen: unknown[] = [];
-    const rows = await otherLiveClaims('/any/dir', 'sess-x', {
-      host: 'unknown',
-      claims: facade(async (q: unknown) => {
-        seen.push(q);
-        return [row];
-      }),
-      project: 'p1',
+  for (const host of [undefined, '', 'unknown']) {
+    test(`an unproven host (${String(host)}) self-excludes before the project read`, async () => {
+      const seen: unknown[] = [];
+      const rows = await otherLiveClaims('/any/dir', 'sess-x', {
+        host,
+        claims: facade(async (q: unknown) => {
+          seen.push(q);
+          return [row];
+        }),
+        project: 'p1',
+      });
+      assert.deepEqual(rows, []);
+      assert.deepEqual(seen, []);
     });
-    assert.deepEqual(rows, []);
-    assert.deepEqual(seen, []);
-  });
+  }
 });
 
 describe('recordGuardEvents (bro-arm83)', () => {

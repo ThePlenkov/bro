@@ -19,6 +19,7 @@ import {
   parseFleetState,
   pruneFleetStatus,
   readFleetState,
+  STATUS_IDENTITY,
   writeFleetState,
 } from '@broject/herdr-kit';
 import {
@@ -28,9 +29,9 @@ import {
   labelFor,
   paneLed,
   prFor,
-  prToken,
   projectFleet,
   projectTree,
+  prToken,
   silentBucketMin,
   statusPaneLive,
   statusString,
@@ -39,7 +40,6 @@ import {
   workerState,
   workerToken,
 } from './herdr-projector.ts';
-import { STATUS_IDENTITY } from '@broject/herdr-kit';
 
 const H = 3_600_000;
 const M = 60_000;
@@ -68,6 +68,7 @@ const agent = (
     log: string;
     acp: boolean;
     events: string;
+    session: { id: string; events?: string };
   }>
 ) => ({
   key: o.key ?? 'mol-1',
@@ -81,6 +82,7 @@ const agent = (
   ...(o.log !== undefined ? { log: o.log } : {}),
   ...(o.acp === true ? { acp: true } : {}),
   ...(o.events !== undefined ? { events: o.events } : {}),
+  ...(o.session !== undefined ? { session: o.session } : {}),
   at: o.at ?? NOW,
 });
 
@@ -95,6 +97,11 @@ const tree = (over: Partial<TreeInput> = {}): TreeInput => ({
   stallMin: 30,
   ...over,
 });
+
+// These cases exercise Linux /proc, process-group, or Darwin path semantics
+// whose parity is not established on macOS (bro-0204b). Keep the Linux contract
+// explicit rather than reporting a false product failure on the macOS leg.
+const macosParity = { skip: process.platform !== 'linux' };
 
 describe('workerState — the classifier matrix', () => {
   const runCand = (o: { live: boolean; silentMs?: number | null; at?: number }): WorkerCand => ({
@@ -401,6 +408,34 @@ describe('the session owner — who the `bro: session` pane attaches (bro-nwl5g)
     assert.equal(projection.provider, 'kilo');
   });
 
+  test('a live non-carrier never inherits session fields from a dead carrier', () => {
+    const { projection } = projectTree(
+      tree({
+        agents: [
+          agent({
+            key: 'dead-carrier',
+            terminal: 'exited',
+            acpSessionId: 'old-session',
+            provider: 'old-provider',
+            log: '/old.log',
+            at: NOW - H,
+          }),
+          agent({
+            key: 'live-agent',
+            live: true,
+            silentMs: M,
+            agent: 'new-agent',
+            at: NOW,
+          }),
+        ],
+      })
+    );
+    assert.equal(projection.agent, 'new-agent');
+    assert.equal(projection.acpSessionId, undefined);
+    assert.equal(projection.provider, undefined);
+    assert.equal(projection.log, undefined);
+  });
+
   test('inside one liveness class the newest carrier wins', () => {
     const { projection } = projectTree(
       tree({
@@ -440,6 +475,23 @@ describe('the session owner — who the `bro: session` pane attaches (bro-nwl5g)
     assert.equal(projection.acpSessionId, undefined);
     assert.equal(projection.provider, undefined);
     assert.equal(projection.log, undefined);
+  });
+
+  test('a foreign session bind projects without a registry agent', () => {
+    const { projection } = projectTree(
+      tree({
+        agents: [
+          agent({
+            key: 'session:42',
+            live: true,
+            silentMs: M,
+            session: { id: 'foreign-session-42' },
+          }),
+        ],
+      })
+    );
+    assert.deepEqual(projection.session, { id: 'foreign-session-42' });
+    assert.equal(projection.state, 'working');
   });
 
   test('an acp carrier lends the lane verdict + the events archive (spec bro-l8wqu)', () => {
@@ -718,6 +770,33 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     assert.equal(st?.title, 'Old Title');
   });
 
+  test('a managed workspace with a missing worktree is closed and removed from the ledger', () => {
+    const root = plainRoot();
+    const missing = join(root, 'gone');
+    const stateDir = stateDirOf();
+    const { calls } = fleetPass(root, stateDir, {
+      scenario: {
+        worktrees: [{ path: missing, open_workspace_id: 'w-gone' }],
+        workspaces: [{ workspace_id: 'w-gone', label: 'Old', tokens: {} }],
+      },
+      state: {
+        workspaces: {
+          [missing]: { ws: 'w-gone', label: 'Old', managed: true },
+        },
+      },
+    });
+    assert.ok(
+      calls.some(c => c.join(' ') === 'workspace close w-gone'),
+      'the orphaned workspace is closed'
+    );
+    const scope = createHash('sha1').update(root).digest('hex').slice(0, 12);
+    const state = JSON.parse(readFileSync(join(stateDir, `state-${scope}.json`), 'utf8')) as {
+      workspaces: Record<string, unknown>;
+    };
+    assert.equal(state.workspaces[missing], undefined);
+    assert.ok(!calls.some(c => c[0] === 'workspace' && c[1] === 'rename'));
+  });
+
   test('a failed rename vetoes the metadata write (bro-7tdbs)', () => {
     const root = plainRoot();
     process.env.FAKE_HERDR_FAIL_RENAME = '1';
@@ -852,7 +931,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     assert.ok(!calls.some(c => c.includes('p-dead')));
   });
 
-  test('an acp session owner lands lane + events + the 🤖 label (spec bro-l8wqu)', () => {
+  test('an acp session owner lands lane + events + the 🤖 label (spec bro-l8wqu)', macosParity, () => {
     const root = mkdtempSync(join(tmpdir(), 'proj-acp-'));
     // the registry read needs a real git common dir — agentsHome and
     // agents.json both resolve through `git rev-parse --git-common-dir`
@@ -990,7 +1069,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     return { root, stateDir };
   };
 
-  test('an acp worker whose provider left the config keeps its lane (bro-iik6m)', () => {
+  test('an acp worker whose provider left the config keeps its lane (bro-iik6m)', macosParity, () => {
     // no providers section in the config — the entry's acpSessionId is
     // the only evidence the worker is an acp lane
     const { root, stateDir } = projectorFixture('proj-acp-gone-', root => ({
@@ -1148,6 +1227,32 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     });
     assert.equal(gone.r.workspaces, 0);
     assert.equal(readFleetState(path), undefined);
+  });
+
+  test('pruning one session keeps another session armed worktree and drops an orphan', macosParity, () => {
+    const root = mkdtempSync(join(tmpdir(), 'proj-fleet-shared-'));
+    execFileSync('git', ['init', '-q', root]);
+    const foreign = join(root, 'preview-tree');
+    const orphan = join(root, 'orphan-tree');
+    mkdirSync(foreign);
+    mkdirSync(orphan);
+    const hooks = join(root, '.git', 'bro', 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, 'preview.work'), `session preview\ncheckout:${foreign}\n`);
+    const dir = stateDirOf();
+    const statusBase = join(root, '.git');
+    const f = statusFixture(root, 'w-prod');
+    const scope = createHash('sha1').update(statusBase).digest('hex').slice(0, 12);
+    writeFileSync(join(dir, `state-${scope}.json`), JSON.stringify(f.state));
+    assert.equal(fleetPass(root, dir, f).r.files, 1);
+    const current = readFileSync(fleetStatusPath(statusBase, root), 'utf8');
+    writeFileSync(fleetStatusPath(statusBase, foreign), current);
+    writeFileSync(fleetStatusPath(statusBase, orphan), current);
+
+    fleetPass(root, dir, f);
+
+    assert.ok(readFleetState(fleetStatusPath(statusBase, foreign)) !== undefined);
+    assert.equal(readFleetState(fleetStatusPath(statusBase, orphan)), undefined);
   });
 
   test('the seq is monotonic per source — a clock regress cannot emit a stale one', () => {

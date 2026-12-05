@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter bench replay` — the classifier bench (spec bro-0ykhg.5).
  *
@@ -42,7 +43,7 @@ export function parseSince(raw: string | undefined): number | undefined {
       console.error(
         `brouter bench: --since epoch must be a safe integer inside Date range — got ${raw}`
       );
-      process.exit(2);
+      commandFailure(2);
     }
     return ms;
   }
@@ -51,7 +52,7 @@ export function parseSince(raw: string | undefined): number | undefined {
     console.error(
       `brouter bench: --since must be an ISO timestamp or epoch ms — got ${JSON.stringify(raw)}`
     );
-    process.exit(2);
+    commandFailure(2);
   }
   return ms;
 }
@@ -69,7 +70,7 @@ function validateJudges(judges: string[], dir: string): void {
         `brouter bench: unknown contender "${id}" — built-ins: ${BUILTIN_CONTENDERS.join(', ')}; ` +
           `providers: ${Object.keys(registry).join(', ') || '(none configured)'}`
       );
-      process.exit(2);
+      commandFailure(2);
     }
   }
 }
@@ -80,7 +81,7 @@ export async function runBenchReplayCommand(argv: string[]): Promise<void> {
   const [sub, ...rest] = argv;
   if (sub !== 'replay') {
     console.error(`brouter bench: unknown subject "${sub ?? ''}" — replay`);
-    process.exit(2);
+    commandFailure(2);
   }
   const dir = process.cwd();
   const since = parseSince(flag(rest, '--since'));
@@ -94,7 +95,7 @@ export async function runBenchReplayCommand(argv: string[]): Promise<void> {
           .filter(j => j !== '');
   if (judges !== undefined && judges.length === 0) {
     console.error('brouter bench: --judges needs at least one contender id');
-    process.exit(2);
+    commandFailure(2);
   }
   if (judges !== undefined) {
     validateJudges(judges, dir);
@@ -104,7 +105,7 @@ export async function runBenchReplayCommand(argv: string[]): Promise<void> {
   if (invokeRaw !== undefined) {
     if (!(INVOKE_MODES as readonly string[]).includes(invokeRaw)) {
       console.error(`brouter bench: --invoke must be one of ${INVOKE_MODES.join('|')}`);
-      process.exit(2);
+      commandFailure(2);
     }
     invoke = invokeRaw as InvokeMode;
   }
@@ -128,7 +129,7 @@ export async function runBenchReplayCommand(argv: string[]): Promise<void> {
     // a contender id that validated but cannot bind is a run failure;
     // anything the engine rejects up front is usage
     console.error(`brouter bench: ${message}`);
-    process.exit(message.startsWith('unknown contender') ? 2 : 1);
+    commandFailure(message.startsWith('unknown contender') ? 2 : 1);
   }
 
   // the evidence artifacts — JSON + the markdown table, always, even

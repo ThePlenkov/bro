@@ -1,3 +1,4 @@
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro setup` — wire bro into the current repo.
  *
@@ -24,7 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   type BroConfig,
@@ -40,6 +41,7 @@ import {
   type SkillDrift,
   withFileLock,
 } from '@broject/core';
+import { materializeDevinSubagents } from '@broject/devin';
 import { loadBroConfig } from '../plugins.ts';
 import { FORMULA_FILES, SKILL_FILES } from '../skills-data.ts';
 import {
@@ -99,18 +101,18 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
     console.error(`error: ${basename(path)} is not valid JSON — ${(err as Error).message}`);
-    process.exit(1);
+    runtimeFailure();
   }
   // Valid JSON can still be an invalid config — a non-object or a mistyped
   // `stores` would silently normalize to defaults and get overwritten by
   // setup. Fail before anything mutates.
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     console.error(`error: ${basename(path)} must be a JSON object`);
-    process.exit(1);
+    runtimeFailure();
   }
   if ('stores' in parsed && !Array.isArray(parsed.stores)) {
     console.error(`error: ${basename(path)} "stores" must be an array, e.g. ["jsonl", "beads"]`);
-    process.exit(1);
+    runtimeFailure();
   }
   return parsed as Partial<BroConfig>;
 }
@@ -291,22 +293,75 @@ export function writeConfig(opts: {
 }
 
 /** Install files under root; returns installed count. Warns on drift. */
-function installFiles(root: string, files: Record<string, string>, what: string): number {
-  let n = 0;
-  for (const [rel, content] of Object.entries(files)) {
-    const path = join(process.cwd(), root, rel);
-    if (existsSync(path)) {
-      if (readFileSync(path, 'utf8') === content) {
-        continue;
-      }
-      console.error(`  warning: overwriting modified ${what} ${rel}`);
-    }
-    mkdirSync(join(path, '..'), { recursive: true });
-    writeFileSync(path, content, 'utf8');
-    n += 1;
-    console.error(`  installed ${root}/${rel}`);
+export function installFiles(root: string, files: Record<string, string>, what: string): number {
+  if (refuseSymlinkedSkills(root, what)) {
+    return -1;
   }
-  return n;
+  return Object.entries(files).reduce(
+    (installed, [rel, content]) => installed + installFile(root, rel, content, what),
+    0
+  );
+}
+
+function refuseSymlinkedSkills(root: string, what: string): boolean {
+  // `.agents/skills/` is also the generated link plane used by
+  // `bro skills sync`. Writing through one of its entries would follow the
+  // link into the repo-owned source tree (and can overwrite SKILL.md).
+  // Refuse the whole materialisation rather than trying to unlink or
+  // repoint a link that another command owns.
+  const skillsRoot = join('.agents', 'skills');
+  if (resolve(process.cwd(), root) === resolve(process.cwd(), skillsRoot)) {
+    const absoluteSkillsRoot = join(process.cwd(), skillsRoot);
+    const linked = linkedSkillEntries(absoluteSkillsRoot);
+    if (linked.length > 0) {
+      console.error(
+        `  refusing to materialise ${what}s through symlinked .agents/skills ` +
+          `(${linked.join(', ')}); run \`bro skills sync\` instead`
+      );
+      return true;
+    }
+  }
+  return false;
+}
+
+function linkedSkillEntries(skillsRoot: string): string[] {
+  try {
+    if (lstatSync(skillsRoot).isSymbolicLink()) {
+      return ['.agents/skills'];
+    }
+    if (!statSync(skillsRoot).isDirectory()) {
+      return [];
+    }
+    return findSymlinks(skillsRoot);
+  } catch {
+    // An absent skills root is safe: mkdirSync below will create it.
+    return [];
+  }
+}
+
+function findSymlinks(root: string, relative = ''): string[] {
+  return readdirSync(join(root, relative), { withFileTypes: true }).flatMap(entry => {
+    const entryRelative = join(relative, entry.name);
+    const entryPath = join(root, entryRelative);
+    if (lstatSync(entryPath).isSymbolicLink()) {
+      return [entryRelative];
+    }
+    return entry.isDirectory() ? findSymlinks(root, entryRelative) : [];
+  });
+}
+
+function installFile(root: string, rel: string, content: string, what: string): number {
+  const path = join(process.cwd(), root, rel);
+  if (existsSync(path) && readFileSync(path, 'utf8') === content) {
+    return 0;
+  }
+  if (existsSync(path)) {
+    console.error(`  warning: overwriting modified ${what} ${rel}`);
+  }
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, content, 'utf8');
+  console.error(`  installed ${root}/${rel}`);
+  return 1;
 }
 
 const DEFAULT_PACK = '@broject/bro-pack';
@@ -365,7 +420,7 @@ export function checkedPackDir(spec: string): string {
   const dir = resolvePackDir(spec);
   if (dir === null) {
     console.error(`error: pack ${spec} not resolvable — install it or check the "pack" config key`);
-    process.exit(1);
+    runtimeFailure();
   }
   // The skills root itself must be a real directory — the tree walk
   // skips symlinked FILES but a symlinked root would silently resolve
@@ -373,7 +428,7 @@ export function checkedPackDir(spec: string): string {
   const skillsPath = join(dir, 'skills');
   const notAPack = (): never => {
     console.error(`error: ${spec} resolved to ${dir} but has no skills/ tree — not a bro pack`);
-    process.exit(1);
+    runtimeFailure();
   };
   try {
     if (lstatSync(skillsPath).isSymbolicLink() || !statSync(skillsPath).isDirectory()) {
@@ -422,11 +477,11 @@ function parseSetupArgs(argv: string[]): SetupArgs {
   const pVal = pIdx >= 0 ? argv[pIdx + 1] : undefined;
   if (pIdx >= 0 && (!pVal || pVal.startsWith('--'))) {
     console.error('error: --personality requires a value');
-    process.exit(2);
+    usageFailure();
   }
   if (pVal && !(PERSONALITIES as readonly string[]).includes(pVal)) {
     console.error(`error: --personality must be one of: ${PERSONALITIES.join(', ')}`);
-    process.exit(2);
+    usageFailure();
   }
   const kIdx = argv.indexOf('--pack');
   let pack: SetupArgs['pack'] = false;
@@ -458,11 +513,11 @@ function checkPrereqs(needBeads: boolean, allowFallback = false): void {
 
   if (!gh) {
     console.error('error: gh CLI is required — https://cli.github.com');
-    process.exit(1);
+    runtimeFailure();
   }
   if (!ghOk) {
     console.error('error: gh not authenticated — run `gh auth login` first');
-    process.exit(1);
+    runtimeFailure();
   }
   // Validate prerequisites before writing anything — a config pointing at a
   // store we can't run would strand the repo. A selected GitHub Issues
@@ -472,7 +527,7 @@ function checkPrereqs(needBeads: boolean, allowFallback = false): void {
       'error: bd not found — install beads (https://github.com/gastownhall/beads) ' +
         'or opt out with "stores": ["jsonl"] in bro.config.local.json'
     );
-    process.exit(1);
+    runtimeFailure();
   }
 }
 
@@ -693,6 +748,38 @@ interface SetupMutations {
   fallbackToGithub: boolean;
 }
 
+interface TasksBackendResolution {
+  wantsBeads: boolean;
+  fallbackToGithub: boolean;
+  bdFailure: string | null;
+}
+
+function resolveTasksBackend(wantsBeads: boolean): TasksBackendResolution {
+  if (!wantsBeads) {
+    return { wantsBeads, fallbackToGithub: false, bdFailure: null };
+  }
+
+  const compat = probeBdCompat(process.cwd());
+  const bdUnusable = compat.missing || compat.broken || !compat.ok || compat.store === 'error';
+  if (!bdUnusable) {
+    return { wantsBeads, fallbackToGithub: false, bdFailure: null };
+  }
+
+  // A pinned non-github tasks connector is the operator's own answer —
+  // never clobber it with the fallback.
+  const pinnedTasks = loadBroConfig().connectors?.tasks;
+  const mayPin = pinnedTasks === undefined || pinnedTasks === 'github';
+  if (mayPin && githubTasksUsable()) {
+    return { wantsBeads: false, fallbackToGithub: true, bdFailure: null };
+  }
+
+  return {
+    wantsBeads,
+    fallbackToGithub: false,
+    bdFailure: compat.problems.join('; ') || compat.storeErr || 'bd present but unusable',
+  };
+}
+
 function runSetupMutations(m: SetupMutations): void {
   // bd init + formulas land BEFORE the config write — if beads setup fails,
   // no config claiming store=both is left behind.
@@ -735,6 +822,7 @@ function runSetupMutations(m: SetupMutations): void {
   }
 
   installGitHooks();
+  materializeConfiguredDevinSubagents();
 }
 
 export async function runSetupCommand(argv: string[]): Promise<void> {
@@ -759,58 +847,81 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   }
   // beads is a default store — setup needs bd whenever the effective config
   // keeps it on, not only when --beads was passed explicitly.
-  let wantsBeads = beads || loadBroConfig().stores.includes('beads');
-  let fallbackToGithub = false;
-  let bdFailure: string | null = null;
-  // When bd can't serve this repo — absent binary, a `bd --version` that
-  // itself fails, drift off the contract, or a store that errors on read
-  // (compat.ok stays true on an unclassifiable store failure — check the
-  // store state too) — and GitHub Issues can, pick the zero-install path
-  // instead of failing the first run.
-  if (wantsBeads) {
-    const compat = probeBdCompat(process.cwd());
-    if (compat.missing || compat.broken || !compat.ok || compat.store === 'error') {
-      // A pinned non-github tasks connector is the operator's own
-      // answer — never clobber it with the fallback.
-      const pinnedTasks = loadBroConfig().connectors?.tasks;
-      const mayPin = pinnedTasks === undefined || pinnedTasks === 'github';
-      if (mayPin && githubTasksUsable()) {
-        fallbackToGithub = true;
-        wantsBeads = false;
-      } else {
-        bdFailure = compat.problems.join('; ') || compat.storeErr || 'bd present but unusable';
-      }
-    }
-  }
+  // When bd can't serve this repo, pick the zero-install GitHub Issues path
+  // when it is available instead of failing the first run.
+  const wantsBeads = beads || loadBroConfig().stores.includes('beads');
+  const tasksBackend = resolveTasksBackend(wantsBeads);
   // Validate the pack BEFORE beads init/config/skills mutate anything —
   // a bad spec must fail setup on a clean tree, not a half-written one.
   const packDir =
     pack === false ? null : checkedPackDir(pack || loadBroConfig().pack || DEFAULT_PACK);
-  checkPrereqs(wantsBeads, fallbackToGithub);
+  checkPrereqs(tasksBackend.wantsBeads, tasksBackend.fallbackToGithub);
   // bd unusable and GitHub couldn't take over — fail BEFORE mutations
   // (a `bd init` into a store that already errors only obscures the cause).
-  if (bdFailure !== null) {
+  if (tasksBackend.bdFailure !== null) {
     console.error(
-      `error: bd unusable — ${bdFailure}.\n` +
+      `error: bd unusable — ${tasksBackend.bdFailure}.\n` +
         '  fix: install/repair beads (https://github.com/gastownhall/beads), ' +
         'auth `gh` in a repo with Issues enabled for the zero-install fallback, ' +
         'or set "stores": ["jsonl"] with a working tasks connector in bro.config.local.json'
     );
-    process.exit(1);
+    runtimeFailure();
   }
 
   // In --check / --dry-run mode we verify without mutating: no beads
   // init, no config write, no skill/pack installs, no hook installs.
   // Only the locked-skill drift check (setupLockedSkills) runs.
   if (!checkOnly && !dryRun) {
-    runSetupMutations({ beads, skills, pack, personality, packDir, wantsBeads, fallbackToGithub });
+    runSetupMutations({
+      beads,
+      skills,
+      pack,
+      personality,
+      packDir,
+      wantsBeads: tasksBackend.wantsBeads,
+      fallbackToGithub: tasksBackend.fallbackToGithub,
+    });
   }
 
   if (lock) {
     setupLockedSkills(process.cwd(), dryRun, checkOnly);
   }
 
+  if (!checkOnly && !dryRun) {
+    materializeConfiguredDevinSubagents();
+  }
+
   console.error(
     'bro setup: done. Next: `bro debt prs` to see the queue, `bro debt collect` to sweep.'
   );
+}
+
+function materializeConfiguredDevinSubagents(): void {
+  const configuredAgents = loadBroConfig().agents as Record<string, unknown> | undefined;
+  const devin = configuredAgents?.devin;
+  if (!isRecord(devin)) return;
+
+  const config = devin as { subagent_model?: unknown; profiles?: unknown; subagents?: unknown };
+  const configuredProfiles = config.profiles ?? config.subagents;
+  const profiles =
+    typeof configuredProfiles === 'object' &&
+    configuredProfiles !== null &&
+    !Array.isArray(configuredProfiles)
+      ? configuredProfiles
+      : {};
+  const written = materializeDevinSubagents({
+    config: {
+      ...(typeof config.subagent_model === 'string'
+        ? { subagent_model: config.subagent_model }
+        : {}),
+      profiles: profiles as Record<string, { model: string; tools?: string[]; prompt?: string }>,
+    },
+  });
+  if (written.length > 0) {
+    console.error(`bro setup: materialized ${written.length} Devin subagent file(s)`);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Object.prototype.toString.call(value) === '[object Object]';
 }

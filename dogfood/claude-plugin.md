@@ -2,7 +2,7 @@
 
 A `claude` session lands in a fresh bro repo where the bro plugin is
 enabled and the model plane is bro's own conductor — `bro serve`
-translates `/v1/messages` into `devin acp` sessions, so every turn
+translates `/v1/messages` into `provider-a acp` sessions, so every turn
 this session takes is already proof that claude runs ON bro without a
 claude subscription. The steps below exercise the plugin's native
 surface from inside that session — and every runnable command in this

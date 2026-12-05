@@ -514,8 +514,6 @@ const {
   copilotSessionQuota,
   copilotRefreshCount,
   primeCopilotForExternalGuard,
-  devinSessionInfo,
-  makeDevinConnector,
 } = harness;
 type AgentConnectorEnv = harness.AgentConnectorEnv;
 type AgentConnectorFactory = harness.AgentConnectorFactory;
@@ -568,7 +566,7 @@ function spawnNativeWorker({
 } {
   const spawnWorker = (wrap: boolean) => {
     if (wrap && spawnTestSeam.scopeRefused === true) {
-      return spawn('sh', ['-c', 'exit 1'], spawnOpts);
+      return spawn('sh', ['-c', 'exit 1'], spawnOpts); // NOSONAR — PATH lookup is the contract
     }
     return spawn(wrap ? 'systemd-run' : 'sh', wrap ? scopeArgv : args, spawnOpts);
   };

@@ -1,3 +1,4 @@
+import { CommandError, compareCodeUnits } from '@broject/core';
 /** `bro debt`'s read-only reports — status/stats/trend over the ledger
  *  plus the prs/list/next views. Split out of debt.ts — the module was
  *  past the CodeScene file-size bar. */
@@ -31,7 +32,9 @@ export function cmdStatus(): void {
   }
 
   console.log(`rows: ${records.length} total`);
-  for (const [status, count] of Object.entries(byStatus).sort()) {
+  for (const [status, count] of Object.entries(byStatus).sort(([a], [b]) =>
+    compareCodeUnits(a, b)
+  )) {
     console.log(`  ${status}: ${count}`);
   }
   if (summary.open_count > 0) {
@@ -310,8 +313,11 @@ function claimNextRow(row: DebtRecord): DebtRecord | null {
     `debt next: ${row.thread_id.slice(0, 12)} no longer open ` +
       `(status=${current?.status ?? 'gone'}) — rerun`
   );
-  process.exitCode = 1;
-  return null;
+  throw new CommandError(
+    `debt next: ${row.thread_id.slice(0, 12)} no longer open ` +
+      `(status=${current?.status ?? 'gone'}) — rerun`,
+    { kind: 'runtime' }
+  );
 }
 
 function printNextRow(row: DebtRecord): void {
@@ -326,9 +332,7 @@ export function cmdNext(argv: string[]): void {
 
   let row = nextOpenRow(filters);
   if (!row) {
-    console.error('debt next: no open findings');
-    process.exitCode = 1;
-    return;
+    throw new CommandError('debt next: no open findings', { kind: 'runtime' });
   }
   if (claim) {
     const claimed = claimNextRow(row);

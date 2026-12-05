@@ -15,7 +15,7 @@
  *  - a help request never RUNS the command it names — the help token
  *    leads the argv a plugin or a member receives.
  */
-import { EXIT, printUsage, warnDeprecated, type ExitCode } from './exits.ts';
+import { CommandError, EXIT, printUsage, warnDeprecated, type ExitCode } from './exits.ts';
 import type { CommandPlugin } from './plugin.ts';
 
 /** A command's members — a list, or a RESOLVER that returns the list
@@ -318,8 +318,11 @@ function printUnknown(command: Command, inv: Invocation, opts: { mounted?: boole
   if (opts.mounted !== true && members.length > 0) {
     printUsage(groupTable(command, members), EXIT.usage);
   }
-  console.error(`unknown command: ${inv.head}`);
-  printUsage(usageText(command), EXIT.usage);
+  throw new CommandError(`unknown command: ${inv.head}`, {
+    kind: 'usage',
+    code: EXIT.usage,
+    usage: usageText(command),
+  });
 }
 
 /** Run one command over argv. `mounted` marks the CLI's root: its

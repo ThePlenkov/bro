@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AcpRenderer } from '../../../packages/acp/session/src/index.ts';
-import { parseArgs, run, runFixture, Wire } from '../src/acp-watch.ts';
+import {
+  acpWatchLanePath,
+  occupyAcpWatchLane,
+  parseArgs,
+  releaseAcpWatchLane,
+  run,
+  runFixture,
+  Wire,
+} from '../src/acp-watch.ts';
 import { shellWords } from '../src/lib.ts';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -32,6 +42,8 @@ describe('parseArgs', () => {
   test('unknown arg and missing value fail loud', () => {
     assert.throws(() => parseArgs(['--bogus']));
     assert.throws(() => parseArgs(['--cmd']));
+    assert.throws(() => parseArgs(['--cmd', '']));
+    assert.throws(() => parseArgs(['--prompt', '']));
   });
 
   test('--permit validates against auto|reads|none, env overrides', () => {
@@ -39,6 +51,16 @@ describe('parseArgs', () => {
     assert.equal(parseArgs([], { ACP_WATCH_PERMIT: 'none' } as NodeJS.ProcessEnv).permit, 'none');
     assert.throws(() => parseArgs(['--permit', 'yolo']));
     assert.throws(() => parseArgs([], { ACP_WATCH_PERMIT: 'yolo' } as NodeJS.ProcessEnv));
+  });
+
+  test('stall watchdog timeout is configurable and must be positive', () => {
+    assert.equal(parseArgs(['--stall-timeout-ms', '250']).stallTimeoutMs, 250);
+    assert.equal(
+      parseArgs([], { ACP_WATCH_STALL_TIMEOUT_MS: '375' } as NodeJS.ProcessEnv).stallTimeoutMs,
+      375
+    );
+    assert.throws(() => parseArgs(['--stall-timeout-ms', '0']));
+    assert.throws(() => parseArgs([], { ACP_WATCH_STALL_TIMEOUT_MS: 'nope' } as NodeJS.ProcessEnv));
   });
 
   test('--cmd splits into argv words — never one shell string', () => {
@@ -70,6 +92,45 @@ describe('shellWords', () => {
     assert.throws(() => shellWords("a'b"), /unclosed/);
     assert.throws(() => shellWords('"x'), /unclosed/);
     assert.throws(() => shellWords('x\\'), /trailing backslash/);
+  });
+});
+
+describe('acp-watch cwd lanes', () => {
+  test('conflicts name a live owner and release removes only our marker', () => {
+    const state = mkdtempSync(join(tmpdir(), 'acp-watch-state-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'acp-watch-cwd-'));
+    try {
+      const first = occupyAcpWatchLane(cwd, state);
+      assert.throws(
+        () => occupyAcpWatchLane(cwd, state),
+        new RegExp(`pid ${process.pid}.*${first.marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+      );
+      releaseAcpWatchLane(first);
+      assert.throws(() => readFileSync(first.marker));
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test('reclaims a dead marker and does not conflict across cwds', () => {
+    const state = mkdtempSync(join(tmpdir(), 'acp-watch-state-'));
+    const one = mkdtempSync(join(tmpdir(), 'acp-watch-cwd-'));
+    const two = mkdtempSync(join(tmpdir(), 'acp-watch-cwd-'));
+    try {
+      const dead = acpWatchLanePath(one, state);
+      writeFileSync(dead, JSON.stringify({ pid: 999_999_999, startTime: 'old', worktree: one }));
+      const reclaimed = occupyAcpWatchLane(one, state);
+      const distinct = occupyAcpWatchLane(two, state);
+      assert.equal(JSON.parse(readFileSync(reclaimed.marker, 'utf8')).pid, process.pid);
+      assert.notEqual(reclaimed.marker, distinct.marker);
+      releaseAcpWatchLane(reclaimed);
+      releaseAcpWatchLane(distinct);
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+      rmSync(one, { recursive: true, force: true });
+      rmSync(two, { recursive: true, force: true });
+    }
   });
 });
 
@@ -128,6 +189,41 @@ describe('Wire — inbound requests', () => {
     const res = (sent[0] as { result: { content: string } }).result;
     assert.ok(res.content.includes('sessionId'));
   });
+
+  test('fs/read_text_file is confined to the session cwd it was given', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'acp-watch-fs-root-'));
+    const cwd = join(parent, 'session');
+    mkdirSync(cwd);
+    try {
+      writeFileSync(join(cwd, 'inside.txt'), 'inside');
+      writeFileSync(join(parent, 'outside.txt'), 'outside');
+      const sent: unknown[] = [];
+      const { r } = plain();
+      const w = new Wire(m => sent.push(m), r, cwd);
+      w.onLine(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'fs/read_text_file',
+          params: { path: 'inside.txt' },
+        })
+      );
+      assert.deepEqual(sent[0], { jsonrpc: '2.0', id: 5, result: { content: 'inside' } });
+      w.onLine(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'fs/read_text_file',
+          params: { path: '../outside.txt' },
+        })
+      );
+      const err = (sent[1] as { error: { code: number; message: string } }).error;
+      assert.equal(err.code, -32000);
+      assert.match(err.message, /escapes the session cwd/);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Wire — turn boundary', () => {
@@ -172,6 +268,24 @@ describe('runFixture — recorded wire replay', () => {
 });
 
 describe('run — end-to-end against a fake ACP agent', () => {
+  test('a silent child is killed and reports a stall rather than succeeding', async () => {
+    const { lines, r } = plain();
+    const code = await run(
+      {
+        cmd: process.execPath,
+        cmdArgv: [process.execPath, '-e', 'setInterval(() => {}, 1000)'],
+        cwd: process.cwd(),
+        color: false,
+        permit: 'auto',
+        stallTimeoutMs: 25,
+      },
+      r,
+      () => {}
+    );
+    assert.equal(code, 1);
+    assert.ok(lines.some(l => l.includes('child stalled (no output for 25ms)')));
+  });
+
   test('handshake → prompt → updates → permission → end_turn → exit 0', async () => {
     const { lines, r } = plain();
     const code = await run(
@@ -182,6 +296,7 @@ describe('run — end-to-end against a fake ACP agent', () => {
         prompt: 'do it',
         color: false,
         permit: 'auto',
+        stallTimeoutMs: 1000,
       },
       r,
       () => {}

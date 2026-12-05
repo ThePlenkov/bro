@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { healthSnapshot } from './health.ts';
+import { healthStatus } from '@broject/core';
 import { migrateStore } from './migrations.ts';
-import { openSession, openStore, recordLimit } from './store.ts';
+import { openSession, openStore, recordLimit, recordUsage } from './store.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'router-health-test-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -32,6 +33,7 @@ test('a wall makes the model unavailable, with the reason and the reset', async 
   const snapshot = await healthSnapshot(s.db, 500);
   const verdict = snapshot['devin-acp/swe-2-max'];
   assert.equal(verdict?.available, false);
+  assert.equal(verdict?.status, 'down');
   assert.equal(verdict?.reason, 'rate-limited');
   assert.equal(verdict?.until, 900);
   s.close();
@@ -41,6 +43,7 @@ test('a wall the ledger never heard of is not a wall', async () => {
   const s = await store('silent');
   const snapshot = await healthSnapshot(s.db, 500);
   assert.deepEqual(Object.keys(snapshot), []);
+  assert.equal(healthStatus(snapshot['new/provider']), 'unknown');
   s.close();
 });
 
@@ -72,6 +75,7 @@ test('the open sessions ride along as a fact, not a verdict', async () => {
   const snapshot = await healthSnapshot(s.db, 500);
   const verdict = snapshot['p/m'];
   assert.equal(verdict?.available, true);
+  assert.equal(verdict?.status, 'healthy');
   assert.equal(verdict?.openSessions, 2);
   s.close();
 });
@@ -89,5 +93,36 @@ test('a reason the ledger does not know still means a wall', async () => {
   const verdict = (await healthSnapshot(s.db, 2))['p/m'];
   assert.equal(verdict?.available, false);
   assert.equal(verdict?.reason, 'rate-limited');
+  s.close();
+});
+
+test('the snapshot includes usage in the current hour window', async () => {
+  const s = await store('usage');
+  await recordUsage(s.db, {
+    provider: 'p',
+    model: 'm',
+    windowStart: 400,
+    requests: 3,
+    tokens: 30,
+  });
+  await recordUsage(s.db, {
+    provider: 'p',
+    model: 'm',
+    windowStart: 700,
+    requests: 2,
+    tokens: 20,
+  });
+  await recordUsage(s.db, {
+    provider: 'p',
+    model: 'm',
+    windowStart: 5_000_000,
+    requests: 99,
+    tokens: 99,
+  });
+  const verdict = (await healthSnapshot(s.db, 1_000))['p/m'];
+  assert.deepEqual(
+    { requests: verdict?.requests, tokens: verdict?.tokens, available: verdict?.available },
+    { requests: 5, tokens: 50, available: true }
+  );
   s.close();
 });

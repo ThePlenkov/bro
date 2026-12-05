@@ -75,6 +75,29 @@ describe('the pane impl seam', () => {
     assert.match(v?.mode ?? '', /^since /);
   });
 
+  test('a failed turn carries its stop timestamp in the terminal label', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.feed({
+      kind: 'turn',
+      phase: 'stop',
+      error: 'provider crashed',
+      ts: '2026-01-01T00:01:00Z',
+    });
+    impl.beginLive();
+    const verdict = impl.verdict;
+    assert.equal(verdict?.led.state, 'blocked');
+    assert.match(verdict?.mode ?? '', /^turn error · since /);
+  });
+
+  test('an invalid stop timestamp does not leave a dangling since label', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.feed({ kind: 'turn', phase: 'stop', ts: 'not-a-timestamp' });
+    impl.beginLive();
+    assert.equal(impl.verdict?.mode, 'idle');
+  });
+
   test('an interactive permission: the ask opens, the answer closes it', async () => {
     const impl = await pickImpl('acp', {});
     impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
@@ -106,6 +129,29 @@ describe('the pane impl seam', () => {
     const answered = impl.dump().join('\n');
     assert.match(answered, /allow once/);
     // the ask is closed — the pane is not blocked any more
+    assert.notEqual(impl.verdict?.led.state, 'blocked');
+  });
+
+  test('an id-less answer closes its matching id-less ask', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.feed({
+      kind: 'permission',
+      phase: 'ask',
+      title: 'write /x',
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      ts: '2026-01-01T00:00:30Z',
+    });
+    impl.beginLive();
+    assert.equal(impl.verdict?.led.state, 'blocked');
+    impl.feed({
+      kind: 'permission',
+      phase: 'answer',
+      title: 'write /x',
+      verdict: 'approved',
+      optionId: 'allow',
+      optionKind: 'allow_once',
+      ts: '2026-01-01T00:00:40Z',
+    });
     assert.notEqual(impl.verdict?.led.state, 'blocked');
   });
 
@@ -245,7 +291,6 @@ describe('the pane impl seam', () => {
     assert.doesNotMatch(text, /▸ 3 tool calls/);
     assert.match(text, /▸ 1 internal call/);
   });
-
   test('the dump only classifies structured replies from judge-labelled turns', async () => {
     const reply = JSON.stringify({ answers: { route: { type: 'choice', choice: 'a' } } });
     const normal = await pickImpl('acp', {});
@@ -276,5 +321,128 @@ describe('the pane impl seam', () => {
       } as never,
     });
     assert.match(judge.dump().join('\n'), /⛨ .*route choice: a/);
+  });
+  test('concurrent archived permission asks keep separate records', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.feed({
+      kind: 'permission',
+      title: 'write /first',
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      ts: '2026-01-01T00:00:01Z',
+    });
+    impl.feed({
+      kind: 'permission',
+      title: 'write /second',
+      options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      ts: '2026-01-01T00:00:02Z',
+    });
+    impl.beginLive();
+
+    const dump = impl.dump().join('\n');
+    assert.match(dump, /write \/first/);
+    assert.match(dump, /write \/second/);
+  });
+
+  test('a singleton tool receives the turn duration and context usage', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.beginLive();
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.feed({
+      kind: 'update',
+      ts: '2026-01-01T00:00:01Z',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 't1',
+        title: 'ls',
+        status: 'completed',
+      } as never,
+    });
+    impl.drain();
+    impl.feed({
+      kind: 'update',
+      ts: '2026-01-01T00:00:02Z',
+      update: {
+        sessionUpdate: 'usage_update',
+        used: 38000,
+        size: 200000,
+      } as never,
+    });
+    impl.feed({ kind: 'turn', phase: 'stop', ts: '2026-01-01T00:00:06Z' });
+    const tool = impl.drain().find(o => o.op === 'tool');
+    assert.equal(tool?.op, 'tool');
+    if (tool?.op === 'tool') {
+      assert.match(tool.item.arg ?? '', /6\.0s/);
+      assert.match(tool.item.arg ?? '', /ctx 38k\/200k/);
+    }
+    assert.match(impl.dump().join('\n'), /6\.0s/);
+  });
+
+  test('sessionMeta surfaces the agent-reported usage and cost', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.beginLive();
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.feed({
+      kind: 'update',
+      ts: '2026-01-01T00:00:02Z',
+      update: {
+        sessionUpdate: 'usage_update',
+        used: 38000,
+        size: 200000,
+        cost: { amount: 0.42, currency: 'USD' },
+      } as never,
+    });
+    impl.drain();
+    const meta = impl.sessionMeta?.();
+    assert.equal(meta?.used, 38000);
+    assert.equal(meta?.size, 200000);
+    assert.equal(meta?.costAmount, 0.42);
+    assert.equal(meta?.costCurrency, 'USD');
+  });
+
+  test('sessionMeta stays silent for an agent that never reports', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.beginLive();
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.drain();
+    const meta = impl.sessionMeta?.();
+    assert.equal(meta?.used, undefined);
+    assert.equal(meta?.costAmount, undefined);
+  });
+
+  test('folds each turn onto its own tool when turns share a drain', async () => {
+    const impl = await pickImpl('acp', {});
+    impl.beginLive();
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:00Z' });
+    impl.feed({
+      kind: 'update',
+      ts: '2026-01-01T00:00:01Z',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 't1',
+        title: 'first',
+        status: 'completed',
+      } as never,
+    });
+    impl.feed({ kind: 'turn', phase: 'stop', ts: '2026-01-01T00:00:06Z' });
+    impl.feed({ kind: 'turn', phase: 'start', ts: '2026-01-01T00:00:10Z' });
+    impl.feed({
+      kind: 'update',
+      ts: '2026-01-01T00:00:11Z',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 't2',
+        title: 'second',
+        status: 'completed',
+      } as never,
+    });
+    impl.feed({ kind: 'turn', phase: 'stop', ts: '2026-01-01T00:00:14Z' });
+
+    const tools = impl
+      .drain()
+      .filter((op): op is Extract<typeof op, { op: 'tool' }> => op.op === 'tool');
+    assert.equal(tools.length, 2);
+    assert.match(tools[0]?.item.arg ?? '', /6\.0s/);
+    assert.doesNotMatch(tools[0]?.item.arg ?? '', /4\.0s/);
+    assert.match(tools[1]?.item.arg ?? '', /4\.0s/);
   });
 });

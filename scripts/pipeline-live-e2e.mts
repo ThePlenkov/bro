@@ -91,9 +91,9 @@ const engines: EngineMap = {
     if (call.stage.name === 'classify') return verdict('solo', { complexity: 'complex' });
     if (call.stage.name === 'route') {
       return verdict('spawn', {
-        provider: 'devin',
+        provider: 'provider-a',
         model: 'swe-2-max',
-        kind: 'devin',
+        kind: 'provider-a',
         orch: 'interactive',
       });
     }

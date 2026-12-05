@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { connectors } from '@broject/core';
@@ -88,6 +88,13 @@ describe('plugin registry', () => {
         assert.ok(p.skill.length > 0 && !p.skill.includes('..'), `${p.name} skill`);
       }
     }
+  });
+
+  test('ship links its agent skill (BRO-21 S8)', () => {
+    const ship = PLUGINS.find(p => p.name === 'ship');
+    assert.equal(ship?.skill, 'ship');
+    // packages/cli/src → the workspace skills/ tree
+    assert.ok(existsSync(join(import.meta.dirname, '../../../skills/ship/SKILL.md')));
   });
 
   test('plugins lists itself', () => {

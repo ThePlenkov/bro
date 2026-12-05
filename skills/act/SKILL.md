@@ -1,7 +1,7 @@
 ---
 
 name: act
-description: "Use when the user invokes /act on an open PR or a 'bro: PR #N ...' status ping arrives — the review-fix loop. Thin wrapper over the bro CLI: `bro review act status` is the exit gate as code; resolve/reply are mutations. Requires `bro` (npx -y @broject/bro@0) and gh."
+description: "Use when the user invokes /act on an open PR or a 'bro: PR #N ...' status ping arrives — the review-fix loop. Thin wrapper over the bro CLI: `bro review act status` is the exit gate as code and the only source for user-facing PR-state claims; resolve/reply are mutations. Requires `bro` (npx -y @broject/bro@0) and gh."
 ---
 
 # /act (bro)
@@ -12,6 +12,31 @@ reimplement what `bro review act` already does.
 Prereq: `bro` on PATH or `npx -y @broject/bro@0` (major-pinned). Requires
 `gh` auth; the defer verdict additionally needs `bd` on PATH (beads is a
 default store, so standard installs already have it).
+
+## Claim gate for PR-state reports
+
+`bro review act status` is the authoritative snapshot for every user-facing
+statement about a PR's state, including whether it is mergeable, whether
+threads or checks remain, and whether the exit gate is green. Never report
+that state from memory, an earlier command, `threads`, `wait`, GitHub UI
+context, or a paraphrase of a stale snapshot.
+
+After **every push**, run `bro review act status [PR]` again. Before reporting
+any PR state, run it once more and capture the command's completion timestamp.
+The report must quote the freshest `exit_gate=` and `mergeable=` lines
+**verbatim**, with that timestamp recorded after the latest push. If either
+line is absent, truncated, or older than the latest push, do not make a
+state claim; rerun the status command and capture complete output. A status
+exit code alone is not a substitute for the lines.
+
+Use the PR link printed by `status` (for example,
+`[#123](https://github.com/OWNER/REPO/pull/123)`) and a report shape like:
+
+```text
+Status captured at 2025-01-01T12:34:56Z, after the latest push:
+exit_gate=<paste the exact line from `bro review act status`>
+mergeable=<paste the exact line from `bro review act status`>
+```
 
 ## Commands
 
@@ -102,13 +127,40 @@ default store, so standard installs already have it).
   next code is born clean — the "Green on first write" lists in
   AGENTS.md (shape + semantics) are the catalog; a finding class they
   don't name yet gets a new entry there, not just a fix here.
+- **A finding names an invariant, not a line.** Before pushing a fix round,
+  state the violated behavior and define the operation it governs (for
+  example, one request, serialization pipeline, command, or state
+  transition). Then enumerate every other producer, consumer, branch, and
+  representation of that invariant inside the same operation — not only the
+  line the reviewer annotated. The common classes are:
+  - **round-trip:** every encode/decode or write/read path preserves the
+    contract;
+  - **identity stability:** every path that carries the same entity keeps its
+    identity, including aliases and retries;
+  - **edge resolvability:** every emitted reference has a corresponding
+    target, including optional and error paths; and
+  - **containment:** every path keeps data within its declared scope/root,
+    including symlink, fallback, and cleanup paths.
+
+  Write that inventory down in the fix notes, inspect each site against the
+  same invariant, and fix the complete set in one commit. A round that fixes
+  only the flagged line is incomplete: do not push it as a fix round. Re-run
+  the relevant tests and the local finding sweep over the whole diff after
+  the set is complete; a newly discovered sibling site belongs to the same
+  round rather than a follow-up push.
 - **Exhaust findings locally before pushing.** A push that flies blind on
+- **Run SAST locally before polling remote checks.** Before the first remote
+  status poll, and before every fix-round push, run `npm run check:sast
+  -- origin/main` (or pass the merge-base ref). This diff-scoped sweep runs
+  type-aware ESLint security rules, non-null assertions, markdownlint, and
+  jscpd over changed files. Fix findings and verify the sweep is clean before
+  asking `bro review act status` or `bro review act wait` to poll GitHub;
+  remote annotations are a trailing signal, not the verifier.
   what remote engines will say is the wave generator — each push
   re-triggers reviewers whose next annotations were already computable.
   Before any fix-round push, run the local engine parity sweep over every
-  file in the diff (the transient eslint-plugin-security +
-  no-non-null-assertion setup, plus tsc; see the check-sast bead for the
-  repo command), not just the flagged files. Zero local findings is the
+  file in the diff (see `npm run check:sast`), not just the flagged files.
+  Zero local findings is the
   bar for "this round is done"; remote annotations landing afterward are
   either genuinely new or stale-DB reposts, and the sweep is how you tell
   which.
@@ -269,7 +321,7 @@ default store, so standard installs already have it).
   The stop gate enforces this: an armed session ending with an open,
   unwatched current-branch PR is blocked once and pointed at the detached
   `act wait` form — a running `bro review drive --every` counts as coverage via
-  its per-PR heartbeat markers. `bro review act status` prints `watch=` so the
+  its per-PR coverage markers. `bro review act status` prints `watch=` so the
   coverage is visible before you stop.
 - **Report with links, not text.** Every status reply or thread verdict
   that names the PR cites it as `[#N](https://github.com/<owner>/<repo>/pull/N)`

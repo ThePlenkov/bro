@@ -21,7 +21,7 @@ bro work goal --json          # machine form on every verb
 ```
 
 Options: `--session <id>` pins the goal (default: `BRO_SESSION_ID`/
-`DEVIN_SESSION_ID`/… env); `--turns N` sets the evaluation budget
+`PROVIDER_SESSION_ID`/… env); `--turns N` sets the evaluation budget
 (default `goal.maxTurns`, 25). `bro work goal <condition>` run on a bare
 shell — no session env — writes the **repo seed**: the next session in
 this repo materializes it as its own. That is how

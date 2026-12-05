@@ -14,6 +14,7 @@ import {
   type CandidateSet,
   type RouteCandidate,
   type RouteTask,
+  type ServedCatalog,
 } from './candidates.ts';
 import type { FormulaTrace } from './formula.ts';
 import type { CascadeTrace } from './stages.ts';
@@ -67,6 +68,8 @@ export interface RouteDecision {
 export interface ResolveExtras {
   /** candidates already computed and filtered — the formula path's set */
   set?: CandidateSet;
+  /** live served catalog used for the winner's surviving chain; absent fails open */
+  catalog?: ServedCatalog;
   /** who the pick speaks for — 'model' (default), 'formula', or
    *  'recall' when outcome history named the winner */
   picked?: 'model' | 'formula' | 'recall';
@@ -111,7 +114,7 @@ export function resolveRoute(
   pick?: (candidates: RouteCandidate[]) => string | undefined,
   extras?: ResolveExtras
 ): RouteDecision {
-  const set = extras?.set ?? candidates(table, task, health);
+  const set = extras?.set ?? candidates(table, task, health, { catalog: extras?.catalog });
   const first = set.candidates.at(0);
   if (first === undefined) {
     const why = set.rejected.map(r => `${r.route.name}: ${r.reason}`).join('; ');
@@ -132,7 +135,7 @@ export function resolveRoute(
   const named = pick === undefined ? undefined : pick(set.candidates);
   const chosen = named === undefined ? undefined : set.candidates.find(c => c.route.name === named);
   const winner = chosen ?? first;
-  const live = survivingChain(winner.route, health);
+  const live = survivingChain(winner.route, health, extras?.catalog);
   const picked: RouteDecision['picked'] =
     chosen === undefined ? 'static' : (extras?.picked ?? 'model');
   return {

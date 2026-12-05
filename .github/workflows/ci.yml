@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   pull_request:
 
 permissions:
@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -20,16 +22,26 @@ jobs:
           check-latest: true
           cache: npm
 
-      - run: npm ci --no-audit --no-fund
+      # Dependencies are built by the jobs below; do not execute arbitrary
+      # lifecycle scripts while installing untrusted package contents.
+      - run: npm ci --no-audit --no-fund --ignore-scripts
 
       - name: Check generated files are fresh
         run: npm run check:plugins
+
+      - name: Check command boundaries
+        run: npm run check:command-boundaries
 
       - name: Check AGENTS.md config claims
         run: npm run check:docs
 
       - name: Build
-        run: npm run build
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
+        run: |
+          source scripts/nx-ci-env.sh
+          npm run build
 
       - name: Check embedded snapshot is fresh
         run: npm run check:embedded
@@ -43,19 +55,39 @@ jobs:
       - name: Check config schema is fresh
         run: npm run check:config-schema
 
+      # Projects opt in by setting `sdd.lint: true` in bro.config.json.
+      # Keep this gate separate from the generic build so legacy projects
+      # can adopt native ownership metadata incrementally.
+      - name: Lint native specs
+        if: ${{ hashFiles('bro.config.json') != '' }}
+        run: |
+          if node -e "const c=require('./bro.config.json'); process.exit(c.sdd?.lint === true ? 0 : 1)"; then
+            node packages/cli/dist/index.js spec lint --base "$(git merge-base origin/main HEAD)" --head HEAD
+          else
+            echo "spec lint: not opted in"
+          fi
+
       # one task graph — typecheck tasks interleave with test tasks
       # across projects instead of serializing per target
       - name: Typecheck + Test
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
-          npx nx run-many -t typecheck test --exclude='skills-*,plugins-*-skills-*,.devin-*'
+          source scripts/nx-ci-env.sh
+          node scripts/nx-parallel.ts run-many -t typecheck test --exclude='skills-*,plugins-*-skills-*,.devin-*'
           npm run test:scripts
 
-  # the 4.8m e2e suite is the tail of the critical path — it needs only
-  # cli's dep-tree builds (dependsOn pulls them; Nx Cloud serves the rest)
-  test-e2e:
-    runs-on: ubuntu-latest
+  # Process probes have a separate Darwin implementation (ps/lsof). Keep
+  # this leg deliberately narrow: the Linux-only e2e fleet and the rest of
+  # the workspace do not need to run twice just to exercise core + CLI.
+  macos-unit:
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')) }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -63,7 +95,32 @@ jobs:
           check-latest: true
           cache: npm
 
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Core + CLI typecheck and unit tests
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
+        run: |
+          source scripts/nx-ci-env.sh
+          node scripts/nx-parallel.ts run-many -t typecheck test --projects=@broject/core,@broject/bro
+
+  # the 4.8m e2e suite is the tail of the critical path — it needs only
+  # cli's dep-tree builds (dependsOn pulls them; Nx Cloud serves the rest)
+  test-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "lts/*"
+          check-latest: true
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund --ignore-scripts
 
       # build prerequisite of the npm run build script — generates the
       # plugin manifests the cli dep-tree build consumes
@@ -71,7 +128,12 @@ jobs:
         run: node scripts/gen-plugins.ts
 
       - name: Test E2E
-        run: npx nx run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
+        run: |
+          source scripts/nx-ci-env.sh
+          node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
 
       - name: Hook latency baseline
         # earlier steps may fail after the build — run anyway when the

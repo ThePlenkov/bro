@@ -63,6 +63,50 @@ export function readTailPart(
   };
 }
 
+/** The arm-time meta scan — the rows a tail-windowed replay never
+ *  carries, in file order: every `config_option_update` (the model
+ *  lands once at the session's START, megabytes before the window)
+ *  plus the archive's LAST `usage_update` (the bar's current ctx/cost
+ *  when no usage row survives inside the window). Both are replacement
+ *  state in the reducer — never deltas, never item annotations — so
+ *  feeding them after the replay is idempotent and ordering-safe.
+ *  `config_options_replaced` is deliberately absent: the session-update
+ *  dispatch never reduces it, so the row would be inert weight. Rows
+ *  whose configOptions payload is not an array are malformed and drop
+ *  here — the reducer would throw the whole feed over them. Lines
+ *  pre-filter by substring: a megabyte archive costs a scan, not a
+ *  full parse. */
+export function metaScanRows(text: string): ArchiveRow[] {
+  const rows: ArchiveRow[] = [];
+  let lastUsage: ArchiveRow | undefined;
+  for (const line of text.split('\n')) {
+    const isConfig = line.includes('config_option_update');
+    const isUsage = !isConfig && line.includes('usage_update');
+    if (!isConfig && !isUsage) continue;
+    let row: unknown;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue; // partial line — the live tail picks it up once complete
+    }
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+    const r = row as ArchiveRow;
+    if (r.kind !== 'update') continue;
+    const upd = r.update as { sessionUpdate?: string; configOptions?: unknown } | undefined;
+    if (
+      isConfig &&
+      upd?.sessionUpdate === 'config_option_update' &&
+      Array.isArray(upd.configOptions)
+    ) {
+      rows.push(r);
+    } else if (isUsage && upd?.sessionUpdate === 'usage_update') {
+      lastUsage = r;
+    }
+  }
+  if (lastUsage !== undefined) rows.push(lastUsage);
+  return rows;
+}
+
 /** Every complete JSONL row in a slice — blank lines skip, a torn
  *  tail row (still being written) drops and the next complete read
  *  picks it up. Non-record values (a stray `null` or `[...]` line)

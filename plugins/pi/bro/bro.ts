@@ -12,6 +12,76 @@ const HOOK_TIMEOUT_MS = 15e3;
 const REHYDRATION_TIMEOUT_MS = 45e3;
 /** Cap on a hook's stdout — a runaway child must not eat the heap. */
 const MAX_OUTPUT = 1 << 20;
+/** A hung CLI must not wedge an adapter: `/bro`, `bro_status` and the
+*  bro tool are interactive reads, and a wedged dolt lock can stall
+*  them forever. The kill takes the detached process group down. */
+const RUN_TIMEOUT_MS = 6e4;
+/** How long a failed CLI resolution stays cached before a retry —
+*  PATH, a local install or npx can appear mid-session, but
+*  re-probing the npx rung on every keystroke would be worse than
+*  the outage. */
+const RESOLVE_RETRY_MS = 6e4;
+const HOOKS_COMMAND = "hooks";
+const STATUS_COMMAND = "status";
+const JSON_FLAG = "--json";
+const NPX_COMMAND = "npx";
+const NPX_YES_FLAG = "-y";
+const NPX_OFFLINE_FLAG = "--prefer-offline";
+const BRO_MARKERS = [
+	"bro.config.ts",
+	"bro.config.json",
+	"bro.config.local.ts",
+	"bro.config.local.json",
+	".beads"
+];
+/** The curated command family — first-class slash aliases for bro's
+*  workflow verbs. `verb` is the CLI argv head; `name` is the slash
+*  name, renamed to `bro:<name>` when the host owns it natively
+*  (AGT-1 §command family — a host-native command always wins).
+*  `/wtf` passes any args through untouched — the wtf routine owns
+*  multilingual frustration input itself. */
+const BRO_COMMANDS = [
+	{
+		name: "act",
+		verb: "act",
+		description: "bro act — PR review gate, threads, resolve"
+	},
+	{
+		name: "wtf",
+		verb: "wtf",
+		description: "bro wtf — frustration → retrospect capture, any language"
+	},
+	{
+		name: "retro",
+		verb: "retrospect",
+		description: "bro retrospect — learn + backlog review"
+	},
+	{
+		name: "learn",
+		verb: "learn",
+		description: "bro learn — lessons and backlog"
+	},
+	{
+		name: "drill",
+		verb: "drill",
+		description: "bro drill — deep research routine, scoped investigation"
+	},
+	{
+		name: "judge",
+		verb: "judge",
+		description: "bro judge — typed decision on session state"
+	},
+	{
+		name: "loop",
+		verb: "loop",
+		description: "bro loop — iterations with exit condition or formula"
+	},
+	{
+		name: "goal",
+		verb: "goal",
+		description: "bro goal — goal tracking, hooks remind every turn"
+	}
+];
 /**
 * `node` on PATH, not process.execPath — a host may ship as a compiled
 * binary whose execPath IS that binary, so running it with our own
@@ -100,38 +170,58 @@ async function exitsZero(cmd, args) {
 * bro is skipped rather than failing every hook.
 */
 async function resolveCommand(opts = {}) {
-	return await resolvePinnedCommand(opts.command) ?? await resolveLocalCommand() ?? await resolvePathCommand() ?? await resolveNpxCommand(opts.npxPin);
+	return await pinnedCommand(opts.command) ?? await checkoutResolved() ?? await pathResolved() ?? await npxResolved(opts);
 }
-async function resolvePinnedCommand(command) {
-	if (command === void 0 || command === "") return null;
-	const [cmd, ...args] = command.split(/\s+/).filter((part) => part !== "");
+async function pinnedCommand(pinned) {
+	if (typeof pinned === "string") return pinnedStringCommand(pinned);
+	if (typeof pinned !== "object" || pinned === null) return null;
+	const cmd = typeof pinned.cmd === "string" ? pinned.cmd : "";
+	const args = Array.isArray(pinned.args) ? pinned.args.filter((a) => typeof a === "string") : [];
+	return cmd !== "" && await exitsZero(cmd, [...args, "hooks"]) ? {
+		cmd,
+		args
+	} : null;
+}
+async function pinnedStringCommand(pinned) {
+	const [cmd, ...args] = splitCommand(pinned);
 	return cmd !== void 0 && await exitsZero(cmd, [...args, "hooks"]) ? {
 		cmd,
 		args
 	} : null;
 }
-async function resolveLocalCommand() {
+function splitCommand(command) {
+	return command.trim().split(/\s+/).filter(Boolean);
+}
+async function checkoutResolved() {
 	for (const entry of [siblingCli(), checkoutCli()]) if (entry !== null && await exitsZero(jsRuntime(), [entry, "hooks"])) return {
 		cmd: jsRuntime(),
 		args: [entry]
 	};
 	return null;
 }
-async function resolvePathCommand() {
+async function pathResolved() {
 	return await exitsZero("bro", ["hooks"]) ? {
 		cmd: "bro",
 		args: []
 	} : null;
 }
-async function resolveNpxCommand(npxPin) {
-	return npxPin !== void 0 && await exitsZero("npx", ["--version"]) ? {
-		cmd: "npx",
+async function npxResolved(opts) {
+	const specs = opts.npxSpecs ?? (opts.npxPin !== void 0 ? [opts.npxPin] : []);
+	if (specs.length === 0 || !await exitsZero(NPX_COMMAND, ["--version"])) return null;
+	for (const spec of specs) if (await exitsZero(NPX_COMMAND, [
+		NPX_YES_FLAG,
+		NPX_OFFLINE_FLAG,
+		spec,
+		HOOKS_COMMAND
+	])) return {
+		cmd: NPX_COMMAND,
 		args: [
-			"-y",
-			"--prefer-offline",
-			npxPin
+			NPX_YES_FLAG,
+			NPX_OFFLINE_FLAG,
+			spec
 		]
-	} : null;
+	};
+	return null;
 }
 /**
 * The env an in-process adapter stamps on its `bro hooks` spawn so the
@@ -152,16 +242,8 @@ function hookEmitEnv(kind, opts = {}) {
 	if (opts.npxPin !== void 0 && at > 0) env.BRO_HOOK_ADAPTER = opts.npxPin.slice(at + 1);
 	return env;
 }
-/** The one-line cause a diagnostic surfaces for a failed hook call. */
-function hookFailureText(failure) {
-	switch (failure.kind) {
-		case "no-cli": return "no bro CLI resolved";
-		case "input": return "the hook payload could not be serialized";
-		case "spawn": return "the hook process failed to spawn";
-		case "timeout": return `the hook timed out after ${failure.timeoutMs}ms`;
-		case "exit": return `the hook exited ${failure.code ?? "with no exit code"}`;
-		case "output": return "the hook answered with no control object";
-	}
+async function callHook(command, call) {
+	return (await callHookDetailed(command, call)).control;
 }
 /**
 * callHook with the failure class attached. The stop gate needs to tell
@@ -169,10 +251,11 @@ function hookFailureText(failure) {
 * fail-open, but the second must not pass invisibly. A clean exit with
 * empty stdout is silence (failure null) — only real outage kinds set it.
 */
-async function callHookDetailed(options) {
+async function callHookDetailed(command, call) {
+	const { event, payload, cwd, timeoutMs, extraEnv } = call;
 	let input;
 	try {
-		input = JSON.stringify(options.payload);
+		input = JSON.stringify(payload);
 	} catch {
 		return {
 			control: null,
@@ -186,15 +269,15 @@ async function callHookDetailed(options) {
 	const { promise, resolve } = Promise.withResolvers();
 	let child;
 	try {
-		child = spawn(options.command.cmd, [
-			...options.command.args,
-			"hooks",
-			options.event
+		child = spawn(command.cmd, [
+			...command.args,
+			HOOKS_COMMAND,
+			event
 		], {
-			cwd: options.cwd,
-			env: options.extraEnv === void 0 ? void 0 : {
+			cwd,
+			env: extraEnv === void 0 ? void 0 : {
 				...process.env,
-				...options.extraEnv
+				...extraEnv
 			},
 			stdio: [
 				"pipe",
@@ -217,13 +300,15 @@ async function callHookDetailed(options) {
 			resolve(result);
 		}
 	};
-	const timer = killAfter(child, options.timeoutMs, () => settle({
-		control: null,
-		failure: {
-			kind: "timeout",
-			timeoutMs: options.timeoutMs
-		}
-	}));
+	const timer = killAfter(child, timeoutMs, () => {
+		settle({
+			control: null,
+			failure: {
+				kind: "timeout",
+				timeoutMs
+			}
+		});
+	});
 	let out = "";
 	child.stdout?.setEncoding("utf8");
 	child.stdout?.on("data", (chunk) => {
@@ -270,13 +355,17 @@ async function callHookDetailed(options) {
 * Scan for the first parseable control line — unrelated chatter on
 * stdout must not swallow the answer.
 */
+/** Non-null plain object — the control-line shape. */
+function isRecord(v) {
+	return typeof v === "object" && v !== null && !Array.isArray(v);
+}
 function parseControl(out) {
 	for (const line of out.split("\n")) {
 		const text = line.trim();
 		if (text === "") continue;
 		try {
 			const parsed = JSON.parse(text);
-			if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+			if (isRecord(parsed)) return parsed;
 		} catch {}
 	}
 	return null;
@@ -296,16 +385,9 @@ function contextOf(control) {
 * keep the list in sync with CONFIG_LAYER_FILES.
 */
 function broEnabled(startDir) {
-	const markers = [
-		"bro.config.ts",
-		"bro.config.json",
-		"bro.config.local.ts",
-		"bro.config.local.json",
-		".beads"
-	];
 	let dir = startDir;
 	for (;;) {
-		if (markers.some((m) => existsSync(join(dir, m)))) return true;
+		if (BRO_MARKERS.some((marker) => existsSync(join(dir, marker)))) return true;
 		const parent = dirname(dir);
 		if (parent === dir) return false;
 		dir = parent;
@@ -319,8 +401,8 @@ async function statusJson(command, cwd) {
 	try {
 		child = spawn(command.cmd, [
 			...command.args,
-			"status",
-			"--json"
+			STATUS_COMMAND,
+			JSON_FLAG
 		], {
 			cwd,
 			stdio: [
@@ -361,23 +443,20 @@ async function statusJson(command, cwd) {
 	return promise;
 }
 const ELLIPSIS = "…";
-/** Terminal column width of one code point — wcwidth-lite. Ranges are
-*  table-driven: ZERO for combining marks/joiners, WIDE for wide,
-*  fullwidth and emoji blocks (two columns), one otherwise. */
-const ZERO_WIDTH = [
+const COMBINING_MARKS = [
 	[768, 879],
-	[8203, 8205],
-	[65024, 65039]
+	[6832, 6911],
+	[7616, 7679],
+	[8400, 8447],
+	[65056, 65071]
 ];
-const WIDE = [
+const WIDE_CHARACTERS = [
 	[4352, 4447],
-	[11904, 12350],
-	[12353, 13311],
-	[13312, 19903],
-	[19968, 40959],
-	[40960, 42191],
+	[9001, 9002],
+	[11904, 42191],
 	[44032, 55203],
 	[63744, 64255],
+	[65040, 65049],
 	[65072, 65135],
 	[65280, 65376],
 	[65504, 65510],
@@ -385,31 +464,43 @@ const WIDE = [
 	[131072, 196605],
 	[196608, 262141]
 ];
-const inRanges = (cp, ranges) => ranges.some(([lo, hi]) => cp >= lo && cp <= hi);
-function charWidth(cp) {
-	if (inRanges(cp, ZERO_WIDTH)) return 0;
-	return inRanges(cp, WIDE) ? 2 : 1;
+function inRange(code, [start, end]) {
+	return code >= start && code <= end;
 }
-/** Display width in terminal columns — not string length. */
+function isCombiningMark(code) {
+	return COMBINING_MARKS.some((range) => inRange(code, range));
+}
+function isZeroWidth(code) {
+	return code >= 8203 && code <= 8205 || code >= 65024 && code <= 65039;
+}
+function isWide(code) {
+	return WIDE_CHARACTERS.some((range) => inRange(code, range));
+}
+/** Return the terminal column width of a string without splitting Unicode
+* code points. Combining marks occupy no columns; wide CJK and emoji occupy
+* two. This small implementation keeps the bundled adapters dependency-free. */
 function displayWidth(text) {
-	let w = 0;
-	for (const ch of text) w += charWidth(ch.codePointAt(0) ?? 0);
-	return w;
+	let width = 0;
+	for (const char of text) {
+		const code = char.codePointAt(0) ?? 0;
+		if (isCombiningMark(code) || isZeroWidth(code)) continue;
+		width += isWide(code) ? 2 : 1;
+	}
+	return width;
 }
-/** Clip to a display width in terminal columns, marking the cut. The
-*  iteration is by code point — a surrogate pair never splits. */
+/** Clip to a width, marking the cut. */
 function clip(text, width) {
 	if (displayWidth(text) <= width) return text;
-	const budget = Math.max(0, width - 1);
-	let w = 0;
-	let out = "";
-	for (const ch of text) {
-		const cw = charWidth(ch.codePointAt(0) ?? 0);
-		if (w + cw > budget) break;
-		w += cw;
-		out += ch;
+	const target = Math.max(0, width - displayWidth(ELLIPSIS));
+	let used = 0;
+	let prefix = "";
+	for (const char of text) {
+		const charWidth = displayWidth(char);
+		if (used + charWidth > target) break;
+		prefix += char;
+		used += charWidth;
 	}
-	return `${out}${ELLIPSIS}`;
+	return `${prefix}${ELLIPSIS}`;
 }
 /**
 * The widget board — one compact summary line, then the top in-progress
@@ -417,49 +508,75 @@ function clip(text, width) {
 * any host can render.
 */
 function boardLines(s) {
+	const running = runningAgents(s);
+	return [
+		`bro · ${boardParts(s, running).join(" · ")}`,
+		...beadLines(s),
+		...agentLines(running)
+	];
+}
+function runningAgents(s) {
+	return (s.fleet?.agents ?? []).filter((a) => a.state === "running");
+}
+function boardParts(s, running) {
 	const beads = s.beads?.inProgress ?? [];
-	const running = (s.fleet?.agents ?? []).filter((a) => a.state === "running");
 	const cap = (s.fleet?.maxConcurrent ?? 0) > 0 ? `/${s.fleet?.maxConcurrent}` : "";
-	const optional = [[s.drill?.frame, `drill ${s.drill?.frame?.id ?? ""}`], [(s.dirty ?? 0) > 0, `dirty ${s.dirty ?? 0}`]];
 	const parts = [
 		`◐ ${beads.length} bead${beads.length === 1 ? "" : "s"}`,
 		`fleet ${running.length}${cap}`,
-		`ready ${s.beads?.readyTotal ?? 0}`,
-		...optional.filter(([present]) => present).map(([, text]) => text)
+		`ready ${s.beads?.readyTotal ?? 0}`
 	];
-	const beadLine = (b) => `  ◐ ${b.id ?? "?"}  ${clip(b.title ?? "", 64)}${b.link ? `  ${b.link}` : ""}`;
-	const agentLine = (a) => `  ▶ ${a.id ?? "?"}  ${a.backend ?? ""}${a.step ? `  ${a.step}` : ""}`;
-	return [
-		`bro · ${parts.join(" · ")}`,
-		...beads.slice(0, 3).map(beadLine),
-		...running.slice(0, 2).map(agentLine)
-	];
+	if (s.drill?.frame) parts.push(`drill ${s.drill.frame.id}`);
+	if ((s.dirty ?? 0) > 0) parts.push(`dirty ${s.dirty}`);
+	return parts;
+}
+function beadLines(s) {
+	return (s.beads?.inProgress ?? []).slice(0, 3).map((b) => `  ◐ ${b.id ?? "?"}  ${clip(b.title ?? "", 64)}${b.link ? `  ${b.link}` : ""}`);
+}
+function agentLines(running) {
+	return running.slice(0, 2).map((a) => `  ▶ ${a.id ?? "?"}  ${a.backend ?? ""}${a.step ? `  ${a.step}` : ""}`);
 }
 /** The footer crumb — the one-glance form of the same board. */
 function statusCrumb(s) {
 	return `bro ◐${s.beads?.inProgress?.length ?? 0} ⬢${(s.fleet?.agents ?? []).filter((a) => a.state === "running").length}`;
+}
+/**
+* The lazy, retrying CLI resolver every adapter shares: resolution
+* costs spawn probes, so it runs on first use and a *failed* answer
+* expires after RESOLVE_RETRY_MS instead of poisoning the instance —
+* PATH, a local install or npx can appear mid-session.
+*/
+function createCommandResolver(opts = {}) {
+	let resolved;
+	let failedAt;
+	const cacheFresh = () => {
+		if (resolved === void 0) return false;
+		return failedAt === void 0 || Date.now() - failedAt < RESOLVE_RETRY_MS;
+	};
+	return () => {
+		if (cacheFresh() && resolved !== void 0) return resolved;
+		failedAt = void 0;
+		resolved = resolveCommand(opts).then((cmd) => {
+			if (cmd === null) failedAt = Date.now();
+			return cmd;
+		});
+		return resolved;
+	};
 }
 
 //#endregion
 //#region packages/agent-plugins/adapter-core/src/host.ts
 /** The board's widget key — one slot, owned by bro. */
 const BOARD_KEY = "bro";
-/** A hung CLI must not wedge the driver: `/bro`, `bro_status` and the
-*  board refresh are interactive reads, and a wedged dolt lock can
-*  stall them forever. The kill takes the detached process group
-*  down, so a dolt child dies with its parent. */
-const RUN_TIMEOUT_MS = 6e4;
-/** How long a failed CLI resolution stays cached before a retry —
-*  PATH, a local install or npx can appear mid-session, but
-*  re-probing the npx rung on every keystroke would be worse than
-*  the outage. */
-const RESOLVE_RETRY_MS = 6e4;
-/** How often a dead stop probe may warn. The gate is fail-open by
-*  contract — a missing CLI or a broken hook must be LOUD once (the
-*  operator cannot otherwise tell "nothing armed" from "the gate never
-*  ran"), then quiet: a persistently-broken install cannot spam a
-*  notification at every stop event. */
-const GATE_DIAG_INTERVAL_MS = 15 * 6e4;
+const CONTEXT_MESSAGE_TYPE = "bro-context";
+const TEXT_CONTENT_TYPE = "text";
+const TUI_MODE = "tui";
+const SESSION_START_EVENT = "session-start";
+const POST_COMPACTION_EVENT = "post-compaction";
+const PRE_COMPACT_EVENT = "pre-compact";
+const PROMPT_SUBMIT_EVENT = "prompt-submit";
+const POST_TOOL_EVENT = "post-tool";
+const STOP_EVENT = "stop";
 /** The event names this lineage shares. A host that spells one
 *  differently overrides it — pi's settle gate is not omp's stop. */
 const LINEAGE_EVENTS = {
@@ -484,8 +601,7 @@ function sharedBinding(host) {
 	return {
 		events: {
 			...LINEAGE_EVENTS,
-			stop: host.stop,
-			userInput: host.userInput
+			stop: host.stop
 		},
 		on: host.on,
 		sessionId(ctx) {
@@ -495,7 +611,7 @@ function sharedBinding(host) {
 			return ctx.cwd;
 		},
 		canPaint(ctx) {
-			return ctx.mode === "tui";
+			return ctx.mode === TUI_MODE;
 		},
 		paint: host.paint,
 		clear(ctx) {
@@ -514,7 +630,7 @@ function sharedBinding(host) {
 		},
 		inject(text) {
 			return { message: {
-				customType: "bro-context",
+				customType: CONTEXT_MESSAGE_TYPE,
 				content: text,
 				display: false
 			} };
@@ -523,21 +639,37 @@ function sharedBinding(host) {
 			const result = event;
 			const content = Array.isArray(result.content) ? [...result.content] : [];
 			content.push({
-				type: "text",
+				type: TEXT_CONTENT_TYPE,
 				text
 			});
 			return { content };
 		},
 		npxPin: host.npxPin,
+		nativeCommands: host.nativeCommands,
 		hookEnv: hookEmitEnv(host.kind, { npxPin: host.npxPin })
 	};
+}
+function carryForSession(carry, sessionId) {
+	return carry?.sessionId === sessionId ? carry.text : "";
+}
+function mergeHydration(carry, text) {
+	if (carry === "") return text;
+	return text === "" ? carry : `${carry}\n\n${text}`;
+}
+function trackHydration(raw, started, isCurrent, handlers) {
+	raw.then((control) => {
+		if (control === null && isCurrent()) handlers.failed();
+	}).catch(() => {});
+	started.then((text) => {
+		if (isCurrent() && text === "") handlers.empty();
+	}).catch(() => {});
 }
 /**
 * Wire bro into a host. `api` is the host's own extension API — the
 * driver passes it through so the client can register commands and
 * tools without a second channel.
 */
-function createBroDriver(host, api, deps = {}) {
+function createBroDriver(host, api) {
 	let board = null;
 	/** Monotonic token — a refresh that finishes after a newer one
 	*  started must not overwrite the newer snapshot. */
@@ -566,40 +698,15 @@ function createBroDriver(host, api, deps = {}) {
 	*  let through, and a NEW session starts with a fresh gate (the
 	*  flag dies with its session instead of leaking into the next). */
 	let gatedSession;
-	/** Prompt-submit probes run when the host receives input, not when the
-	* agent starts. Keep their answers until that input's turn begins. */
-	const promptNudges = /* @__PURE__ */ new Map();
-	/** Resolve the CLI once. Probing costs a spawn even where bro is
-	*  inert, so it stays lazy. A *failed* resolution is not permanent:
-	*  PATH, a local install or npx can appear mid-session, so a null
-	*  answer expires after RESOLVE_RETRY_MS instead of poisoning the
-	*  whole extension instance. */
-	let resolved;
-	let resolvedFailedAt;
-	const resolve = deps.resolve ?? resolveCommand;
-	const command = () => {
-		if (resolved !== void 0 && (resolvedFailedAt === void 0 || Date.now() - resolvedFailedAt < RESOLVE_RETRY_MS)) return resolved;
-		resolvedFailedAt = void 0;
-		resolved = resolve({ npxPin: host.npxPin }).then((cmd) => {
-			if (cmd === null) resolvedFailedAt = Date.now();
-			return cmd;
-		});
-		return resolved;
-	};
-	/** Probe one bro hook — the verdict plus the failure class when the
-	*  probe could not run. A bro-disabled dir is healthy silence (both
-	*  fields null), never a failure: the repo simply didn't opt in. */
-	const probeResult = async (event, payload, cwd, timeoutMs = HOOK_TIMEOUT_MS) => {
-		if (!broEnabled(cwd)) return {
-			control: null,
-			failure: null
-		};
+	/** Resolve the CLI once — the shared lazy+retrying resolver. Probing
+	*  costs a spawn even where bro is inert, so it stays lazy; a failed
+	*  resolution expires instead of poisoning the extension instance. */
+	const command = createCommandResolver({ npxPin: host.npxPin });
+	/** Probe one bro hook. Fail-open: every failure is "no opinion". */
+	const probe = async (event, payload, cwd, timeoutMs = HOOK_TIMEOUT_MS) => {
+		if (!broEnabled(cwd)) return null;
 		const cmd = await command();
-		return cmd === null ? {
-			control: null,
-			failure: { kind: "no-cli" }
-		} : callHookDetailed({
-			command: cmd,
+		return cmd === null ? null : callHook(cmd, {
 			event,
 			payload,
 			cwd,
@@ -607,8 +714,6 @@ function createBroDriver(host, api, deps = {}) {
 			extraEnv: host.hookEnv
 		});
 	};
-	/** Probe one bro hook. Fail-open: every failure is "no opinion". */
-	const probe = async (event, payload, cwd, timeoutMs = HOOK_TIMEOUT_MS) => (await probeResult(event, payload, cwd, timeoutMs)).control;
 	const paint = (ctx) => {
 		if (!host.canPaint(ctx)) return;
 		if (board === null) {
@@ -645,22 +750,24 @@ function createBroDriver(host, api, deps = {}) {
 	const hydrate = (ctx, event) => {
 		const cwd = host.cwd(ctx);
 		const sessionId = host.sessionId(ctx);
-		const priorCarry = carry?.sessionId === sessionId ? carry.text : "";
+		const priorCarry = carryForSession(carry, sessionId);
 		carry = void 0;
 		const raw = probe(event, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS);
-		const started = raw.then(contextOf).then((text) => priorCarry === "" ? text : text === "" ? priorCarry : `${priorCarry}\n\n${text}`);
+		const started = raw.then(contextOf).then((text) => mergeHydration(priorCarry, text));
 		hydration = {
 			sessionId,
 			promise: started
 		};
 		if (hydrated === sessionId) hydrated = void 0;
 		hydrationFailed = void 0;
-		raw.then((control) => {
-			if (control === null && hydration?.promise === started) hydrationFailed = sessionId;
-		}).catch(() => {});
-		started.then((text) => {
-			if (hydration?.promise === started && text === "") hydration = void 0;
-		}).catch(() => {});
+		trackHydration(raw, started, () => hydration?.promise === started, {
+			failed: () => {
+				hydrationFailed = sessionId;
+			},
+			empty: () => {
+				hydration = void 0;
+			}
+		});
 	};
 	/** The session's context text, consumed from the cached probe. An
 	*  empty answer is not the session's verdict: the claim is released
@@ -668,19 +775,22 @@ function createBroDriver(host, api, deps = {}) {
 	*  picks the answer up, this turn never waits on it). */
 	const consumeHydration = async (sessionId, cwd) => {
 		const pending = hydration;
-		if (pending === void 0 || pending.sessionId !== sessionId || hydrated === sessionId) return "";
+		if (pending === void 0) return "";
+		if (pending.sessionId !== sessionId || hydrated === sessionId) return "";
 		hydrated = sessionId;
 		const text = (await pending.promise).trim();
 		if (text !== "") return text;
 		hydrated = void 0;
-		if (hydrationFailed === sessionId && hydrationRetried !== sessionId) {
-			hydrationRetried = sessionId;
-			hydration = {
-				sessionId,
-				promise: probe("session-start", { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS).then(contextOf)
-			};
-		}
+		retryHydration(sessionId, cwd);
 		return "";
+	};
+	const retryHydration = (sessionId, cwd) => {
+		if (hydrationFailed !== sessionId || hydrationRetried === sessionId) return;
+		hydrationRetried = sessionId;
+		hydration = {
+			sessionId,
+			promise: probe(SESSION_START_EVENT, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS).then(contextOf)
+		};
 	};
 	/** Register one handler if the host has that event. */
 	const bind = (name, handler) => {
@@ -689,17 +799,17 @@ function createBroDriver(host, api, deps = {}) {
 	};
 	bind(host.events.sessionStart, (_event, ctx) => {
 		gatedSession = void 0;
-		hydrate(ctx, "session-start");
+		hydrate(ctx, SESSION_START_EVENT);
 		refreshBoard(ctx).catch(() => {});
 	});
 	bind(host.events.sessionCompact, (_event, ctx) => {
-		hydrate(ctx, "post-compaction");
+		hydrate(ctx, POST_COMPACTION_EVENT);
 		refreshBoard(ctx).catch(() => {});
 	});
 	bind(host.events.sessionBeforeCompact, async (_event, ctx) => {
 		const cwd = host.cwd(ctx);
 		const sessionId = host.sessionId(ctx);
-		const text = contextOf(await probe("pre-compact", { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS));
+		const text = contextOf(await probe(PRE_COMPACT_EVENT, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS));
 		if (text === "") return;
 		carry = {
 			sessionId,
@@ -717,34 +827,22 @@ function createBroDriver(host, api, deps = {}) {
 	bind(host.events.beforeAgentStart, async (event, ctx) => {
 		const cwd = host.cwd(ctx);
 		const sessionId = host.sessionId(ctx);
-		let nudge = promptNudges.get(sessionId);
-		promptNudges.delete(sessionId);
-		if (nudge === void 0 && host.events.userInput === void 0) nudge = probe("prompt-submit", {
+		const nudge = probe(PROMPT_SUBMIT_EVENT, {
 			session_id: sessionId,
 			prompt: host.promptOf(event)
 		}, cwd).then(contextOf);
 		const parts = [];
 		const hydrationText = await consumeHydration(sessionId, cwd);
 		if (hydrationText !== "") parts.push(hydrationText);
-		const nudgeText = nudge === void 0 ? "" : (await nudge).trim();
+		const nudgeText = (await nudge).trim();
 		if (nudgeText !== "") parts.push(nudgeText);
 		if (parts.length === 0) return;
 		return host.inject(parts.join("\n\n"));
 	});
-	bind(host.events.userInput, (event, ctx) => {
-		const prompt = host.promptOf(event);
-		if (prompt === "") return;
-		const sessionId = host.sessionId(ctx);
-		const cwd = host.cwd(ctx);
-		promptNudges.set(sessionId, probe("prompt-submit", {
-			session_id: sessionId,
-			prompt
-		}, cwd).then(contextOf));
-	});
 	bind(host.events.toolResult, async (event, ctx) => {
 		const cwd = host.cwd(ctx);
 		const tool = event;
-		const text = contextOf(await probe("post-tool", {
+		const text = contextOf(await probe(POST_TOOL_EVENT, {
 			session_id: host.sessionId(ctx),
 			tool_name: tool.toolName ?? "",
 			tool_input: tool.input ?? {},
@@ -753,44 +851,28 @@ function createBroDriver(host, api, deps = {}) {
 		if (text === "") return;
 		return host.appendToolResult(event, text);
 	});
-	/** The last gate diagnostic stamp — one warn per interval per driver
-	*  instance. In-process on purpose: the diagnostic's own contract is
-	*  "never break the gate", and in-memory state is the only store that
-	*  cannot itself fail (a marker file could). A driver reload simply
-	*  re-arms the window. */
-	let gateDiagAt = 0;
-	const gateDiag = (ctx, failure) => {
-		const now = Date.now();
-		if (now - gateDiagAt < GATE_DIAG_INTERVAL_MS) return;
-		gateDiagAt = now;
-		try {
-			host.notify(ctx, `bro stop gate did not run — ${hookFailureText(failure)}; the stop is unguarded`, "warning");
-		} catch {}
+	const alreadyGated = (event, sessionId) => gatedSession === sessionId || host.stopAlreadyRefused(event) === true;
+	const notifyHint = (ctx, control) => {
+		const hint = contextOf(control);
+		if (hint !== "") host.notify(ctx, hint, "info");
 	};
-	/** The healthy probe's verdict: a block refuses the stop; anything
-	*  else lets it land — surfacing bro's hint when it left one. */
-	const stopVerdict = (ctx, sessionId, control) => {
-		if (control?.decision !== "block") {
-			const hint = contextOf(control);
-			if (hint !== "") host.notify(ctx, hint, "info");
-			return;
-		}
-		gatedSession = sessionId;
+	const stopReason = (control) => {
 		const reason = typeof control.reason === "string" ? control.reason.trim() : "";
-		refreshBoard(ctx).catch(() => {});
-		return host.refuseStop(reason === "" ? "unfinished bro work" : reason);
+		return reason === "" ? "unfinished bro work" : reason;
 	};
 	const stopGate = async (event, ctx, sessionId) => {
 		if (host.stopAborted?.(event) === true) return;
-		const { control, failure } = await probeResult("stop", {
+		const control = await probe(STOP_EVENT, {
 			session_id: sessionId,
-			stop_hook_active: gatedSession === sessionId || host.stopAlreadyRefused(event)
+			stop_hook_active: alreadyGated(event, sessionId)
 		}, host.cwd(ctx));
-		if (failure !== null) {
-			gateDiag(ctx, failure);
+		if (control?.decision !== "block") {
+			notifyHint(ctx, control);
 			return;
 		}
-		return stopVerdict(ctx, sessionId, control);
+		gatedSession = sessionId;
+		refreshBoard(ctx).catch(() => {});
+		return host.refuseStop(stopReason(control));
 	};
 	/** In-flight stop probes by session id — two concurrent stops must
 	*  not both run the probe and both block: the second awaits the
@@ -815,6 +897,22 @@ function createBroDriver(host, api, deps = {}) {
 	});
 	/** Run a bro subcommand — resolve the CLI first, then hand off. */
 	const run = async (args, cwd) => runBro(await command(), args, cwd);
+	/** `/bro <args>` and every family alias share one dispatch: split,
+	*  run, surface. Bare family names never reach here — they always
+	*  carry their verb. */
+	const dispatchArgs = async (argv, ctx) => {
+		const result = await run(argv, host.cwd(ctx));
+		const text = (result.stdout || result.stderr).trim();
+		if (result.code !== 0) {
+			host.notify(ctx, `bro ${argv.join(" ")}: exit ${result.code}`, "error");
+			return;
+		}
+		api.sendMessage({
+			customType: "bro-output",
+			content: `$ bro ${argv.join(" ")}\n${text}`,
+			display: true
+		}, { triggerTurn: false });
+	};
 	/** The shared surfaces. `/bro` is a thin passthrough — `bro
 	*  act|next|fleet|drill` reachable without leaving the editor — and
 	*  `bro_status` hands the model the same board JSON the widget
@@ -829,19 +927,20 @@ function createBroDriver(host, api, deps = {}) {
 				host.notify(ctx, "bro: board refreshed", "info");
 				return;
 			}
-			const result = await run(trimmed.split(/\s+/), host.cwd(ctx));
-			const text = (result.stdout || result.stderr).trim();
-			if (result.code !== 0) {
-				host.notify(ctx, `bro ${trimmed}: exit ${result.code}`, "error");
-				return;
-			}
-			api.sendMessage({
-				customType: "bro-output",
-				content: `$ bro ${trimmed}\n${text}`,
-				display: true
-			}, { triggerTurn: false });
+			await dispatchArgs(splitArgs(trimmed), ctx);
 		}
 	});
+	const natives = new Set(host.nativeCommands ?? []);
+	for (const c of BRO_COMMANDS) {
+		const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
+		api.registerCommand(name, {
+			description: c.description,
+			getArgumentCompletions: host.argumentCompletions,
+			async handler(args, ctx) {
+				await dispatchArgs([c.verb, ...splitArgs(args)], ctx);
+			}
+		});
+	}
 	api.registerTool({
 		name: "bro_status",
 		label: "bro status",
@@ -851,7 +950,10 @@ function createBroDriver(host, api, deps = {}) {
 			properties: {},
 			additionalProperties: false
 		},
-		async execute(_id, _params, _signal, _onUpdate, ctx) {
+		loadMode: "essential",
+		approval: "read",
+		async execute(...args) {
+			const ctx = args[4];
 			const result = await run(["status", "--json"], host.cwd(ctx));
 			return {
 				content: [{
@@ -871,6 +973,9 @@ function createBroDriver(host, api, deps = {}) {
 		api
 	};
 }
+function splitArgs(args) {
+	return args.trim() === "" ? [] : args.trim().split(/\s+/);
+}
 /** Run a bro subcommand and capture its output — the read side of the
 *  CLI, used by the client's own command and tools. A hung CLI must
 *  not wedge the driver: the child gets RUN_TIMEOUT_MS and then the
@@ -882,10 +987,17 @@ async function runBro(command, args, cwd, timeoutMs = RUN_TIMEOUT_MS) {
 		stdout: "",
 		stderr: "bro CLI not found"
 	};
-	const { promise, resolve } = Promise.withResolvers();
-	let child;
+	const child = spawnBro(command, args, cwd);
+	if (child === null) return {
+		code: 127,
+		stdout: "",
+		stderr: "spawn failed"
+	};
+	return collectBro(child, timeoutMs);
+}
+function spawnBro(command, args, cwd) {
 	try {
-		child = spawn(command.cmd, [...command.args, ...args], {
+		return spawn(command.cmd, [...command.args, ...args], {
 			cwd,
 			stdio: [
 				"ignore",
@@ -896,13 +1008,11 @@ async function runBro(command, args, cwd, timeoutMs = RUN_TIMEOUT_MS) {
 			detached: process.platform !== "win32"
 		});
 	} catch {
-		resolve({
-			code: 127,
-			stdout: "",
-			stderr: "spawn failed"
-		});
-		return promise;
+		return null;
 	}
+}
+function collectBro(child, timeoutMs) {
+	const { promise, resolve } = Promise.withResolvers();
 	let out = "";
 	let err = "";
 	let settled = false;
@@ -913,10 +1023,7 @@ async function runBro(command, args, cwd, timeoutMs = RUN_TIMEOUT_MS) {
 		resolve(result);
 	};
 	const timer = setTimeout(() => {
-		try {
-			if (child.pid !== void 0 && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
-			else child.kill("SIGKILL");
-		} catch {}
+		killTree(child);
 		settle({
 			code: 1,
 			stdout: out,
@@ -943,6 +1050,12 @@ async function runBro(command, args, cwd, timeoutMs = RUN_TIMEOUT_MS) {
 	}));
 	return promise;
 }
+function killTree(child) {
+	try {
+		if (child.pid !== void 0 && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+		else child.kill("SIGKILL");
+	} catch {}
+}
 
 //#endregion
 //#region packages/agent-plugins/pi/src/pi.ts
@@ -959,8 +1072,35 @@ function binding(pi) {
 		...sharedBinding({
 			kind: "pi",
 			npxPin: NPX_PIN,
+			nativeCommands: [
+				"settings",
+				"model",
+				"thinking",
+				"scoped-models",
+				"login",
+				"logout",
+				"llama",
+				"new",
+				"resume",
+				"name",
+				"session",
+				"tree",
+				"fork",
+				"clone",
+				"compact",
+				"import",
+				"copy",
+				"export",
+				"share",
+				"bug",
+				"trust",
+				"mcp",
+				"reload",
+				"hotkeys",
+				"changelog",
+				"quit"
+			],
 			stop: "agent_before_settle",
-			userInput: "input",
 			on(event, handler) {
 				pi.on(event, handler);
 			},
@@ -1043,7 +1183,7 @@ function broExtension(pi) {
 /**
 * Adapter ownership sentinel — `bro plugins install|uninstall` refuses a
 * foreign file holding this slot; the marker survives generation into
-* plugins/pi/bro/bro.ts.
+* integrations/pi/bro.ts.
 */
 const adapter = {
 	id: "bro",

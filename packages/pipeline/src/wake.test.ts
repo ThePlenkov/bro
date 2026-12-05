@@ -6,15 +6,26 @@
  * Hermetic: fake journal dirs, scripted engines, injected probes.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { testRepoInit } from '@broject/core';
+import { holdFileLock, type JudgeFacade, testRepoInit } from '@broject/core';
 import { parse } from 'smol-toml';
-import { appendCustomerRecord, customerChannelPath, fileVerdictStore } from './customer.ts';
+import {
+  appendCustomerRecord,
+  customerChannelPath,
+  fileChannelRows,
+  fileVerdictStore,
+} from './customer.ts';
+import { delegationRecord } from './delegation.ts';
 import { parsePipelineFormula } from './formula.ts';
-import { appendJournalRow, type JournalRow, pipelineDir } from './journal.ts';
+import {
+  appendJournalRow,
+  type JournalRow,
+  pipelineDir,
+  pipelineStarterLockPath,
+} from './journal.ts';
 import {
   type EngineFn,
   type EngineMap,
@@ -93,6 +104,24 @@ const acceptPending = (d: string, runId = 'R1', item = ITEM): void =>
     { stage: 'accept', intent: 'emit' }, // verdict-less — the pending anchor
   ]);
 
+/** A contract-formula candidate parked at work by the in-flight
+ *  semaphore — the capacity-anchor fixture the occupancy tests share. */
+const writeSaturatedAtWork = (d: string): void =>
+  writeRun(d, 'CAND', 'bro-cand', [
+    { stage: 'classify', intent: 'judge', verdict: 'solo' },
+    { stage: 'route', intent: 'judge', verdict: 'spawn' },
+    { stage: 'intake', intent: 'spec', verdict: 'accepted' },
+    {
+      stage: 'work',
+      intent: 'alert',
+      extra: {
+        alert: 'stage-saturated',
+        resume: 'work',
+        detail: 'in_flight 1 reached',
+      },
+    },
+  ]);
+
 /** Engines that carry a resume from accept's settle to `end`:
  *  merge→landed, capture→captured. Everything before the anchor is
  *  already journaled — only post-anchor stages run. */
@@ -119,6 +148,38 @@ const verdictRecord = (item: string, verdict: string) => ({
   accepted_by: CUSTOMER,
   ts: TS,
 });
+
+/** A judge that always leans `accepted` at the given confidence. */
+const acceptingJudge = (confidence: () => number): JudgeFacade => ({
+  decide: async (_s, qs) => ({
+    answers: {
+      [Object.keys(qs)[0] ?? '']: {
+        type: 'choice',
+        choice: 'accepted',
+        probabilities: {},
+        confidence: confidence(),
+        decidedBy: 'systemone',
+      },
+    },
+    model: 'jev-1',
+    latencyMs: 1,
+    lowConfidence: [],
+  }),
+});
+
+/** Append an unscoped customer-signed `judge` delegation for run R1. */
+const delegateAll = (channel: string, ts: string): void => {
+  appendCustomerRecord(
+    channel,
+    delegationRecord({ runId: 'R1', item: ITEM, spec: { delegate: 'judge' }, by: CUSTOMER, ts })
+  );
+};
+
+const journalRows = (path: string): JournalRow[] =>
+  readFileSync(path, 'utf8')
+    .split('\n')
+    .filter(l => l.trim() !== '')
+    .map(l => JSON.parse(l) as JournalRow);
 
 describe('scanPipelineRuns', () => {
   test('discovers one view per (run,item) with the collapsed tail', () => {
@@ -263,6 +324,110 @@ describe('wakePipeline — customer channel', () => {
     const r3 = await wakePipeline(deps);
     const row = r3.runs.find(r => r.item === ITEM);
     assert.ok(row === undefined || row.action === 'skipped');
+  });
+
+  test('a standing delegation wakes a pending emit; a judge hand-back re-wakes on the customer', async () => {
+    const { dir, d } = repo();
+    acceptPending(d);
+    let confidence = 0.3;
+    const judge = acceptingJudge(() => confidence);
+    const engines = tailEngines();
+    engines.accept = acceptStage({
+      emit: async () => {},
+      verdictStore: fileVerdictStore(dir),
+      keyFor: noKey,
+      delegate: { resolve: () => ({ judge, confidence: 0.6 }), channel: fileChannelRows(dir) },
+    });
+    const deps: WakeDeps = {
+      dir,
+      resolve: resolver(dir, engines),
+      now: () => Date.parse(TS) + 100,
+    };
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    // the delegation wakes the gate; the judge is unsure → handed back
+    const r1 = await wakePipeline(deps);
+    assert.equal(r1.runs[0].action, 'woken');
+    const journalOf = () => journalRows(join(d, 'R1.journal.jsonl'));
+    assert.equal(journalOf().at(-1)?.alert, 'judge-abstained');
+    // nothing new on the channel → the hand-back waits on the customer
+    const r2 = await wakePipeline(deps);
+    assert.equal(r2.runs[0].action, 'waiting');
+    // a fresh delegation (newer than the hand-back) re-asks the judge
+    confidence = 0.9;
+    delegateAll(channel, new Date(Date.now() + 60_000).toISOString());
+    const r3 = await wakePipeline(deps);
+    assert.equal(r3.runs[0].action, 'woken');
+    const settled = journalOf().find(r => r.stage === 'accept' && r.verdict === 'accepted');
+    assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');
+  });
+
+  test('a BACKDATED delegation after a hand-back still wakes the gate — identity, not ts', async () => {
+    const { dir, d } = repo();
+    acceptPending(d);
+    let confidence = 0.3;
+    const judge = acceptingJudge(() => confidence);
+    const engines = tailEngines();
+    engines.accept = acceptStage({
+      emit: async () => {},
+      verdictStore: fileVerdictStore(dir),
+      keyFor: noKey,
+      delegate: { resolve: () => ({ judge, confidence: 0.6 }), channel: fileChannelRows(dir) },
+    });
+    const deps: WakeDeps = {
+      dir,
+      resolve: resolver(dir, engines),
+      now: () => Date.parse(TS) + 100,
+    };
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    // every ts below is derived from this instant — the hand-back row
+    // is stamped at/after it, so `skewed` always predates the hand-back
+    const beforeHandback = Date.now();
+    assert.equal((await wakePipeline(deps)).runs[0].action, 'woken');
+    const journalOf = () => journalRows(join(d, 'R1.journal.jsonl'));
+    assert.equal(journalOf().at(-1)?.alert, 'judge-abstained');
+    assert.ok(Date.parse(journalOf().at(-1)?.ts ?? '') >= beforeHandback);
+    assert.equal((await wakePipeline(deps)).runs[0].action, 'waiting');
+    // a NEW row whose ts predates the hand-back (clock skew) — it was
+    // never consumed, so the gate wakes and evaluates it
+    confidence = 0.9;
+    const skewed = new Date(beforeHandback - 1000).toISOString();
+    delegateAll(channel, skewed);
+    assert.equal((await wakePipeline(deps)).runs[0].action, 'woken');
+    const settled = journalOf().find(r => r.stage === 'accept' && r.verdict === 'accepted');
+    assert.equal((settled?.payload as { decided_by?: string } | undefined)?.decided_by, 'judge');
+  });
+
+  test("the delegation channel read is item-scoped — a sibling item's row never overrides", () => {
+    const { dir } = repo();
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    delegateAll(channel, '2026-01-01T00:00:01.000Z');
+    // a later row for a sibling item on the same run's channel
+    appendCustomerRecord(
+      channel,
+      delegationRecord({
+        runId: 'R1',
+        item: 'bro-sibling',
+        spec: { delegate: 'none' },
+        by: CUSTOMER,
+        ts: '2026-01-01T00:00:02.000Z',
+      })
+    );
+    const itemless = { kind: 'delegation', delegate: 'judge' };
+    appendCustomerRecord(
+      channel,
+      itemless as unknown as Parameters<typeof appendCustomerRecord>[1]
+    );
+    const rows = fileChannelRows(dir)({ runId: 'R1', item: ITEM } as StageCall);
+    assert.deepEqual(
+      rows.map(r => (r as { item?: string }).item),
+      [ITEM, undefined],
+      'own item + item-less rows (rejected loud by the reader), never the sibling'
+    );
   });
 
   test('a stale pending emit re-fires on the re-emit cadence (crash-window emit)', async () => {
@@ -456,20 +621,7 @@ describe('wakePipeline — provider walls + capacity', () => {
   test('stage-saturated alert waits for journaled capacity, wakes when a seat frees', async () => {
     const { dir, d } = repo();
     // the candidate: parked at the work door by in_flight=1 saturation
-    writeRun(d, 'CAND', 'bro-cand', [
-      { stage: 'classify', intent: 'judge', verdict: 'solo' },
-      { stage: 'route', intent: 'judge', verdict: 'spawn' },
-      { stage: 'intake', intent: 'spec', verdict: 'accepted' },
-      {
-        stage: 'work',
-        intent: 'alert',
-        extra: {
-          alert: 'stage-saturated',
-          resume: 'work',
-          detail: 'in_flight 1 reached',
-        },
-      },
-    ]);
+    writeSaturatedAtWork(d);
     // the occupant: a pending spawn intent at work — moving + holding
     // the stage seat (flowTail's crash-window rule)
     writeRun(d, 'SIB', 'bro-sib', [
@@ -514,9 +666,111 @@ describe('wakePipeline — provider walls + capacity', () => {
     const cand2 = r2.runs.find(r => r.runId === 'CAND');
     assert.equal(cand2?.action, 'woken');
   });
+
+  test('stage-saturated occupancy ignores a ship parent moving under another formula', async () => {
+    const { dir, d } = repo();
+    // The round-8 deadlock shape: the parent ship run pends mid-develop
+    // while its contract child waits at classify for an in_flight seat.
+    writeRun(d, '5de0b5f5', 'bro-zkkgq', [
+      {
+        stage: 'develop',
+        intent: 'develop',
+        extra: { formula_sha: 'ship-formula-sha' },
+      },
+    ]);
+    writeRun(d, '5de0b5f5.S1.94427939cc77', 'bro-irfwp', [
+      {
+        stage: 'classify',
+        intent: 'alert',
+        extra: {
+          alert: 'stage-saturated',
+          resume: 'classify',
+          detail: 'in_flight 1 reached — 1 item(s) already moving',
+        },
+      },
+    ]);
+    const resumed: number[] = [];
+    const report = await wakePipeline({
+      dir,
+      resolve: resolver(dir, {}),
+      resume: async () => {
+        resumed.push(1);
+        return {} as RunResult;
+      },
+    });
+    const child = report.runs.find(r => r.runId === '5de0b5f5.S1.94427939cc77');
+    assert.equal(child?.action, 'woken');
+    assert.equal(resumed.length, 1); // the cross-formula parent never spent the child's seat
+  });
+
+  test('stage-saturated occupancy counts a legacy unstamped mover conservatively', async () => {
+    const { dir, d } = repo();
+    // the candidate: parked at the work door by in_flight saturation
+    writeSaturatedAtWork(d);
+    // the occupant: a PRE-STAMPING legacy journal — formula_sha ''
+    // proves nothing about its formula. A pending spawn is a live
+    // mover; an unplaceable one must spend a seat in every formula's
+    // count, never admit the candidate past cap invisibly.
+    writeRun(d, 'SIB', 'bro-sib', [{ stage: 'work', intent: 'spawn', extra: { formula_sha: '' } }]);
+    const report = await wakePipeline({
+      dir,
+      resolve: resolver(dir, {}),
+      resume: async () => ({}) as RunResult,
+    });
+    const cand = report.runs.find(r => r.runId === 'CAND');
+    assert.equal(cand?.action, 'waiting');
+    assert.match(cand?.detail ?? '', /capacity/); // the legacy mover's seat holds
+  });
 });
 
 describe('wakePipeline — durability', () => {
+  test('a live starter lease suppresses wake, but a dead lease remains recoverable', async () => {
+    const { dir, d } = repo();
+    acceptPending(d);
+    const lock = pipelineStarterLockPath({ dir, runId: 'R1' });
+    assert.ok(lock);
+    const release = holdFileLock(lock, { waitMs: 0, label: 'test starter' });
+    try {
+      const live = await wakePipeline({ dir, resolve: resolver(dir, tailEngines()) });
+      assert.equal(live.runs[0]?.action, 'waiting');
+      assert.match(live.runs[0]?.detail ?? '', /starter invocation still live/);
+    } finally {
+      release();
+    }
+    const resumed: number[] = [];
+    const recovered = await wakePipeline({
+      dir,
+      resolve: resolver(dir, tailEngines()),
+      resume: async () => {
+        resumed.push(1);
+        return {} as RunResult;
+      },
+    });
+    assert.equal(recovered.runs[0]?.action, 'woken');
+    assert.equal(resumed.length, 1);
+  });
+
+  test('the journaled machine cap is restored before a wake resume', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [
+      { stage: 'verify', intent: 'verify', verdict: 'verified', extra: { max_in_flight: 2 } },
+    ]);
+    let seen: number | undefined;
+    const report = await wakePipeline({
+      dir,
+      resolve: async () => ({
+        formula: FORMULA,
+        opts: { engines: tailEngines(), dir, formulaSha: SHA },
+      }),
+      resume: async (_formula, _item, _journal, opts) => {
+        seen = opts.maxInFlight;
+        return {} as RunResult;
+      },
+    });
+    assert.equal(report.runs[0]?.action, 'woken');
+    assert.equal(seen, 2);
+  });
+
   test('a failed resume retries next pass (the failed mark bypasses the sig gate)', async () => {
     const { dir, d } = repo();
     // the firing anchor: intake questions parked, answer already given
@@ -652,6 +906,27 @@ describe('wakePipeline — pass robustness', () => {
     assert.equal(r1.scanned, 1);
   });
 
+  test('the dedup mark survives the valid item name __proto__', async () => {
+    const { dir, d } = repo();
+    // verify settled toward review and the spy changes nothing — the
+    // same crash-mid-drive anchor must wake once, then hit the sig gate.
+    writeRun(d, 'R1', '__proto__', [{ stage: 'verify', intent: 'verify', verdict: 'verified' }]);
+    let calls = 0;
+    const deps: WakeDeps = {
+      dir,
+      resolve: resolver(dir, tailEngines()),
+      resume: async () => {
+        calls += 1;
+        return { item: '__proto__', outcome: 'park', stage: 'review', ctx: {} } as RunResult;
+      },
+    };
+    const first = await wakePipeline(deps);
+    const second = await wakePipeline(deps);
+    assert.equal(first.runs[0]?.action, 'woken');
+    assert.equal(second.runs[0]?.action, 'waiting');
+    assert.equal(calls, 1);
+  });
+
   test('a static pending tail re-asks once per reemitMs, never per tick', async () => {
     const { dir, d } = repo();
     // crash-mid-invoke residue on a synchronous engine — the fallthrough
@@ -699,5 +974,64 @@ describe('wakePipeline — pass robustness', () => {
     // unreadable file must not fail it
     assert.equal(report.runs[0]?.action, 'woken');
     assert.equal(resume.calls(), 1);
+  });
+});
+
+/** A ship tail — evidence parks on red until the customer answers. */
+const SHIP_TAIL = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "evidence"
+engine = "evidence"
+verdicts = ["proven", "red", "unverifiable", "fix-forward", "revert"]
+[transitions]
+evidence = { proven = "end", red = "park", unverifiable = "park", fix-forward = "end", revert = "end" }
+`)
+);
+
+describe('wakePipeline — ship runs (BRO-21 S7)', () => {
+  test('evidence red parks on the regression ask; an answer wakes it', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [{ stage: 'evidence', intent: 'verify', verdict: 'red' }]);
+    const calls: string[] = [];
+    const engines: EngineMap = {
+      evidence: (async call => {
+        calls.push(call.stage.name);
+        return { verdict: 'fix-forward' };
+      }) as EngineFn,
+    };
+    const deps: WakeDeps = {
+      dir,
+      resolve: async () => ({
+        formula: SHIP_TAIL,
+        opts: { engines, dir, formulaSha: SHA, admit: () => true },
+      }),
+    };
+    const r1 = await wakePipeline(deps);
+    assert.equal(r1.runs[0]?.action, 'waiting');
+    assert.match(r1.runs[0]?.detail ?? '', /answers/);
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    appendCustomerRecord(channel, {
+      kind: 'answer',
+      item: ITEM,
+      answers: { 'evidence-red': 'fix-forward' },
+      ts: TS,
+    });
+    const r2 = await wakePipeline(deps);
+    assert.equal(r2.runs[0]?.action, 'woken');
+    assert.deepEqual(calls, ['evidence']);
+  });
+
+  test('a `bro ship abandon` alert is terminal — never woken', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [
+      { stage: 'evidence', intent: 'verify', verdict: 'red' },
+      { stage: 'evidence', intent: 'alert', extra: { alert: 'ship-abandoned', detail: 'stop' } },
+    ]);
+    const report = await wakePipeline({ dir, resolve: resolver(dir, {}) });
+    assert.equal(report.runs[0]?.action, 'skipped');
+    assert.match(report.runs[0]?.detail ?? '', /terminal/);
   });
 });

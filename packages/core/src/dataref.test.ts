@@ -1,6 +1,13 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpDir } from './testtmp.ts';
 import { DATA_REF, dataRefCommit, dataRefPull, dataRefPush, dataRefRoot } from './dataref.ts';
@@ -35,6 +42,15 @@ function makeBare(): string {
   const dir = tmpDir('bro-dataref-remote-');
   git(dir, ['init', '--bare', '-b', 'main']);
   return dir;
+}
+
+function makeClone(remote: string, prefix: string): string {
+  const clone = tmpDir(prefix);
+  git(clone, ['init', '-b', 'main']);
+  git(clone, ['config', 'user.email', 't@t']);
+  git(clone, ['config', 'user.name', 't']);
+  git(clone, ['remote', 'add', 'origin', remote]);
+  return clone;
 }
 
 function refPaths(root: string): string[] {
@@ -128,6 +144,64 @@ describe('dataRefPush / dataRefPull', () => {
     assert.equal(readFileSync(join(clone, '.gitignore'), 'utf8'), 'mine\n');
   });
 
+  test('materialize never writes git metadata from a polluted ref', () => {
+    const root = makeRepo();
+    const remote = makeBare();
+    git(root, ['remote', 'add', 'origin', remote]);
+    const blob = git(root, ['hash-object', '-w', '--stdin'], { input: '#!/bin/sh\nexit 1\n' });
+    const hooks = git(root, ['mktree'], { input: `100755 blob ${blob}\tpwn\n` });
+    const dotGit = git(root, ['mktree'], { input: `040000 tree ${hooks}\thooks\n` });
+    const tree = git(root, ['mktree'], { input: `040000 tree ${dotGit}\t.git\n` });
+    const commit = git(root, ['commit-tree', tree, '-m', 'poison git metadata']);
+    git(root, ['update-ref', DATA_REF, commit]);
+    git(root, ['push', 'origin', `${DATA_REF}:${DATA_REF}`]);
+
+    const clone = makeClone(remote, 'bro-dataref-clone-gitmeta-');
+
+    assert.equal(dataRefPull(clone), 0);
+    assert.equal(existsSync(join(clone, '.git/hooks/pwn')), false);
+  });
+
+  test('materialize replaces a hostile leaf symlink instead of writing its target', {
+    skip: process.platform === 'win32',
+  }, () => {
+    const root = makeRepo();
+    const remote = makeBare();
+    git(root, ['remote', 'add', 'origin', remote]);
+    dataRefCommit(root, '.agents', 'sync');
+    assert.ok(dataRefPush(root));
+
+    const clone = makeClone(remote, 'bro-dataref-clone-leaf-');
+    mkdirSync(join(clone, '.agents/review-debt'), { recursive: true });
+    const outside = join(tmpDir('bro-dataref-outside-'), 'ledger.jsonl');
+    writeFileSync(outside, 'outside\n');
+    symlinkSync(outside, join(clone, '.agents/review-debt/ledger.jsonl'));
+
+    assert.equal(dataRefPull(clone), 1);
+    assert.equal(readFileSync(outside, 'utf8'), 'outside\n');
+    assert.equal(
+      readFileSync(join(clone, '.agents/review-debt/ledger.jsonl'), 'utf8'),
+      '{"a":1}\n'
+    );
+  });
+
+  test('materialize rejects a symlinked parent before creating directories', {
+    skip: process.platform === 'win32',
+  }, () => {
+    const root = makeRepo();
+    const remote = makeBare();
+    git(root, ['remote', 'add', 'origin', remote]);
+    dataRefCommit(root, '.agents', 'sync');
+    assert.ok(dataRefPush(root));
+
+    const clone = makeClone(remote, 'bro-dataref-clone-parent-');
+    const outside = tmpDir('bro-dataref-parent-outside-');
+    symlinkSync(outside, join(clone, '.agents'));
+
+    assert.equal(dataRefPull(clone), 0);
+    assert.equal(existsSync(join(outside, 'review-debt/ledger.jsonl')), false);
+  });
+
   test('pull with no remote ref reports -1', () => {
     const root = makeRepo();
     const remote = makeBare();
@@ -177,6 +251,8 @@ describe('dataRefRoot', () => {
 
   test('root inside a worktree', () => {
     const root = makeRepo();
-    assert.equal(dataRefRoot(root), root);
+    // mkdtempSync may return /tmp/... while git reports macOS's resolved
+    // /private/tmp/... spelling.
+    assert.equal(realpathSync(dataRefRoot(root)!), realpathSync(root));
   });
 });

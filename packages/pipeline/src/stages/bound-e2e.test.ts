@@ -1,0 +1,174 @@
+/**
+ * the minimal bound e2e engine (specs/BRO-21-ship.spec.md slice S6
+ * AC: a red guard produces a fix round, never a push — R7, R10; AC
+ * rows with test commands, anything else is `unverifiable`).
+ */
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import type { TaskSpec } from '@broject/core';
+import { parse } from 'smol-toml';
+import { parsePipelineFormula } from '../formula.ts';
+import { memoryJournal } from '../journal.ts';
+import { runPipeline, type StageCall } from '../runner.ts';
+import { settled } from '../testkit.ts';
+import {
+  type BoundE2eDeps,
+  type BoundE2ePayload,
+  boundE2eStage,
+  testCommandOf,
+} from './bound-e2e.ts';
+import type { RunCommand } from './push-guard.ts';
+
+const ITEM = 'bro-1';
+const WT = '/wt/bro-1';
+
+const MOLECULE = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "work"
+engine = "fleet"
+verdicts = ["done"]
+[[stages]]
+name = "verify"
+engine = "e2e"
+verdicts = ["verified", "failed", "unverifiable"]
+[transitions]
+work = { done = "verify" }
+verify = { verified = "end", failed = "work", unverifiable = "park" }
+`)
+);
+
+const specOf = (acceptance?: string[]): TaskSpec => ({
+  id: ITEM,
+  title: 't',
+  ...(acceptance === undefined ? {} : { acceptance }),
+});
+
+const AC = [
+  'guards hold — test: `npm test -- push-guard`',
+  'orders carry policy — test: `npm test -- work-order`',
+];
+
+const harness = (acceptance: string[] | undefined, codes: Record<string, number> = {}) => {
+  const ran: Array<[string, string]> = [];
+  const pushes: string[] = [];
+  const run: RunCommand = (cmd, cwd) => {
+    ran.push([cmd, cwd]);
+    return { code: codes[cmd] ?? 0, output: `ran ${cmd}` };
+  };
+  const deps: BoundE2eDeps = {
+    taskSpec: { spec: id => (id === ITEM ? specOf(acceptance) : undefined) },
+    run,
+    prePush: ['npm run check:sast', 'npm run lint'],
+    push: (_call, wt) => {
+      pushes.push(wt);
+    },
+  };
+  return { deps, ran, pushes, stage: boundE2eStage(deps) };
+};
+
+const callOf = (ctx: Record<string, unknown> = { work: { worktree: WT } }): StageCall => ({
+  runId: 'r1',
+  item: ITEM,
+  stage: MOLECULE.stages[1] as StageCall['stage'],
+  attempt: 1,
+  ctx,
+  journal: memoryJournal('r1'),
+});
+
+const invoke = async (h: ReturnType<typeof harness>, call = callOf()) =>
+  settled(await h.stage.invoke(call));
+
+describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, never a push)', () => {
+  test('green guards + passing AC commands → verified, then pushed from the worktree', async () => {
+    const h = harness(AC);
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'verified');
+    assert.deepEqual(h.ran, [
+      ['npm run check:sast', WT],
+      ['npm run lint', WT],
+      ['npm test -- push-guard', WT],
+      ['npm test -- work-order', WT],
+    ]);
+    assert.deepEqual(h.pushes, [WT]);
+    const p = r.payload as BoundE2ePayload;
+    assert.equal(p.pushed, true);
+    assert.deepEqual(p.rows[0]?.proof, {
+      kind: 'test-run',
+      ref: 'npm test -- push-guard (exit 0)',
+    });
+  });
+
+  test('a red guard → failed with the guard as the fix scope; no AC runs, no push', async () => {
+    const h = harness(AC, { 'npm run check:sast': 1 });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'failed');
+    assert.deepEqual(h.ran, [['npm run check:sast', WT]]);
+    assert.deepEqual(h.pushes, []);
+    const p = r.payload as BoundE2ePayload;
+    assert.equal(p.guard?.command, 'npm run check:sast');
+    assert.match(p.notes ?? '', /push guard `npm run check:sast` failed/);
+  });
+
+  test('in the run: the red guard re-enters work with its notes as the fix round', async () => {
+    const h = harness(AC, { 'npm run check:sast': 1 });
+    const works: Array<string | undefined> = [];
+    const r = await runPipeline(MOLECULE, ITEM, {
+      engines: {
+        fleet: call => {
+          works.push(call.notes);
+          return { verdict: 'done', payload: { worktree: WT } };
+        },
+        e2e: h.stage,
+      },
+      journal: memoryJournal('r1'),
+      runId: 'r1',
+      formulaSha: 'f00d',
+      admit: () => true,
+      maxSteps: 7,
+    });
+    assert.notEqual(r.outcome, 'end');
+    assert.equal(works[0], undefined);
+    assert.match(works[1] ?? '', /push guard `npm run check:sast` failed/);
+    assert.deepEqual(h.pushes, []);
+  });
+
+  test('a failing AC command → failed; no push', async () => {
+    const h = harness(AC, { 'npm test -- work-order': 1 });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'failed');
+    assert.deepEqual(h.pushes, []);
+    assert.match((r.payload as BoundE2ePayload).notes ?? '', /work-order \(exit 1\)/);
+  });
+
+  test('no recorded worktree fails loud — guards that cannot run are not green', async () => {
+    const h = harness(AC);
+    await assert.rejects(invoke(h, callOf({})), /no recorded worktree/);
+  });
+});
+
+describe('bound e2e — AC rows (anything without a test command is unverifiable)', () => {
+  test('no AC → unverifiable; nothing runs', async () => {
+    const h = harness(undefined);
+    assert.equal((await invoke(h)).verdict, 'unverifiable');
+    assert.deepEqual(h.ran, []);
+  });
+
+  test('an AC without a test command → unverifiable, naming it; nothing runs', async () => {
+    const h = harness([AC[0] as string, 'the UI feels fast']);
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'unverifiable');
+    assert.deepEqual((r.payload as BoundE2ePayload).untestable, ['the UI feels fast']);
+    assert.deepEqual(h.ran, []);
+  });
+
+  test('test commands are the backticked span after `test:`', () => {
+    assert.equal(testCommandOf('x — test: `npm test`'), 'npm test');
+    assert.equal(testCommandOf('x — Test:`a b`'), 'a b');
+    assert.equal(testCommandOf('x — test: npm test'), undefined);
+    assert.equal(testCommandOf('x — test: `npm test'), undefined);
+    assert.equal(testCommandOf('x — test: ``'), undefined);
+    assert.equal(testCommandOf('plain'), undefined);
+  });
+});

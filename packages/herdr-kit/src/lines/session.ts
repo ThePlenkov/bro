@@ -20,7 +20,7 @@ import {
   tailWindow,
   utf8End,
 } from '@broject/acp-session';
-import { gitCommonDir, stateCommonDir, type ProviderEntry } from '@broject/core';
+import { gitCommonDir, type ProviderEntry, stateCommonDir } from '@broject/core';
 import type {
   AcpRenderer as AcpRendererT,
   AcpSessionViewResult,
@@ -34,9 +34,9 @@ import {
   logStem,
   type PaneLed,
   release as paneRelease,
-  registryHomeOf,
   report as paneReport,
   plain,
+  registryHomeOf,
   SESSION_IDENTITY,
   workerLedState,
 } from '../client/index.ts';
@@ -165,6 +165,17 @@ export async function runSessionPane(ctx: SessionPaneCtx, deps: SessionPaneDeps)
    *  last read. Shared by the fs.watch handler and the refresh poll. */
   const pumpLog = (a: Attach, complete = false): void => {
     if (a.logPath === undefined) return;
+    // An unreadable log must not later be treated as a fresh stream: doing
+    // so would replay its entire head when permissions or the file return.
+    // Resume at the current EOF instead, while the degraded note remains
+    // visible to the operator.
+    if (a.logOffset === -1) {
+      try {
+        a.logOffset = statSync(a.logPath).size;
+      } catch {
+        return;
+      }
+    }
     const more = readTailPart(a.logPath, a.logOffset ?? 0, utf8End);
     if (more === undefined) return;
     if (more.end === 0) {
@@ -195,6 +206,7 @@ export async function runSessionPane(ctx: SessionPaneCtx, deps: SessionPaneDeps)
     a.logPath = path;
     const window = tailWindow(path);
     if (window === undefined) {
+      a.logOffset = -1;
       dim(`── log tail ${path} — unreadable ──`);
       return;
     }
@@ -214,10 +226,17 @@ export async function runSessionPane(ctx: SessionPaneCtx, deps: SessionPaneDeps)
   /** The archive's own LED — last row wins; the worker verdict is the
    *  floor only for 'blocked'. A verdict move re-reports, so a stop
    *  mid-poll doesn't wait on the next refresh. */
-  const setRowLed = (a: Attach, led: PaneLed, mode: string, t: SessionTarget): void => {
+  const setRowLed = (
+    a: Attach,
+    led: PaneLed,
+    mode: string,
+    since: string | undefined,
+    t: SessionTarget
+  ): void => {
     const before = viewVerdict(t, a);
     a.rowLed = led;
     a.rowMode = mode;
+    a.rowSince = since;
     const after = viewVerdict(t, a);
     if (`${before.led.state}|${before.mode}` !== `${after.led.state}|${after.mode}`) {
       lastReport = '';
@@ -261,7 +280,9 @@ export async function runSessionPane(ctx: SessionPaneCtx, deps: SessionPaneDeps)
         return;
     }
     const v = rowVerdict(row);
-    if (v !== undefined) setRowLed(a, v.led, v.mode, t);
+    if (v !== undefined) {
+      setRowLed(a, v.led, v.mode, v.since, t);
+    }
   };
 
   /** One pump of the events archive — parse whatever appended since
@@ -598,13 +619,15 @@ export async function runSessionPane(ctx: SessionPaneCtx, deps: SessionPaneDeps)
         dim('── waiting for the daemon projector ──');
       }
     }
-    report(t, viewVerdict(t, cur ?? { mode: 'none', acp: 'none' }));
     // tailed streams can grow without a state-file move — pump every poll
     if (cur !== undefined && t !== undefined) {
       pumpLog(cur);
       if (cur.mode === 'log' && t.workerLed.state === 'blocked') pumpLog(cur, true);
       pumpEvents(cur, t);
     }
+    // Report after consuming the archive so a refresh cannot publish the
+    // worker floor over a terminal row that was already on disk.
+    report(t, viewVerdict(t, cur ?? { mode: 'none', acp: 'none' }));
   };
 
   refresh();
@@ -618,6 +641,9 @@ export async function runSessionPane(ctx: SessionPaneCtx, deps: SessionPaneDeps)
       await Promise.race([cur.handshake, sleep(20_000)]);
       await sleep(300);
       if (cur.mode === 'log') pumpLog(cur, true);
+      // Re-evaluate after the bounded drain so the final report reflects
+      // the archive's terminal row rather than the initial worker floor.
+      refresh();
     }
     detach();
     renderer?.end();

@@ -9,7 +9,7 @@
  * owns protocol knowledge only: endpoint, auth env, model, retry
  * contract.
  */
-import { isEnvName, JudgeUnavailable } from '@broject/core';
+import { isEnvName, JudgeUnavailable, recordSpend } from '@broject/core';
 import {
   apiVersionedBase,
   mapUsage,
@@ -17,6 +17,7 @@ import {
   postJson,
   runKeyCommand,
   type HttpResult,
+  rateLimitSignal,
 } from './http.ts';
 import type { ProviderChat, ProviderChatResult } from './registry.ts';
 import type { ApiTarget, ProviderWireOpts } from './systemone.ts';
@@ -77,18 +78,41 @@ function throwForStatus(res: HttpResult): never {
   throw new JudgeUnavailable(`openai-compat provider unavailable — ${msg}`);
 }
 
-/** choices[0].message.content — a missing/typed-wrong reply is "no
- *  verdict", not a gate input. */
-function replyContent(body: unknown): string {
+/** choices[0] — content plus the wire's finish reason when it carries
+ *  one. A missing/typed-wrong content is "no verdict", not a gate input. */
+function replyChoice(body: unknown): { content: string; finishReason?: string } {
   const choices = objOr(body).choices;
-  const content =
-    Array.isArray(choices) && choices.length > 0
-      ? (choices[0] as { message?: { content?: unknown } }).message?.content
-      : undefined;
+  const first = Array.isArray(choices) && choices.length > 0 ? choices[0] : undefined;
+  const choice = objOr(first);
+  const content = objOr(choice.message).content;
   if (typeof content !== 'string') {
     throw new JudgeUnavailable('openai-compat provider returned no message content');
   }
-  return content;
+  const finish = choice.finish_reason;
+  return {
+    content,
+    ...(typeof finish === 'string' && finish !== '' ? { finishReason: finish } : {}),
+  };
+}
+
+function recordUsage(usage: ProviderChatResult['usage'], model: string, provider: string): void {
+  const bead = process.env.BRO_BEAD_ID;
+  if (usage === undefined || bead === undefined || bead === '') return;
+  // telemetry never fails the call — a ledger write/validation error
+  // must not kill a valid provider response
+  try {
+    recordSpend({
+      ts: new Date().toISOString(),
+      bead,
+      provider,
+      model,
+      ...(usage.costUsd === undefined ? {} : { costUsd: usage.costUsd }),
+      ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+      ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+    });
+  } catch {
+    // ledger unavailable or row rejected — spend recording is advisory
+  }
 }
 
 /** The raw prose call surface for an `openai-compat` entry — prompt
@@ -108,7 +132,7 @@ export function openaiCompatChat(
       {
         model,
         messages: [{ role: 'user', content: prompt }],
-        response_format: { type: 'json_object' },
+        ...(opts.responseFormat === 'text' ? {} : { response_format: { type: 'json_object' } }),
         temperature: 0,
       },
       authHeaders(entry, keyField, deadline),
@@ -117,13 +141,27 @@ export function openaiCompatChat(
       opts.fetch
     );
     if (res.status !== 200) {
+      await recordRateLimit(res, opts, model);
       throwForStatus(res);
     }
     const body = objOr(res.body);
+    const usage = mapUsage(body, 'prompt_tokens');
+    const responseModel = typeof body.model === 'string' ? body.model : model;
+    recordUsage(usage, responseModel, opts.provider ?? 'openai-compat');
     return {
-      content: replyContent(body),
-      model: typeof body.model === 'string' ? body.model : model,
-      usage: mapUsage(body, 'prompt_tokens'),
+      ...replyChoice(body),
+      model: responseModel,
+      usage,
     };
   };
+}
+
+async function recordRateLimit(
+  res: HttpResult,
+  opts: ProviderWireOpts,
+  model: string
+): Promise<void> {
+  const provider = opts.provider ?? 'openai-compat';
+  const signal = rateLimitSignal(res, provider, model);
+  if (signal !== undefined) await opts.onRateLimit?.(signal);
 }

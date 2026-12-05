@@ -141,6 +141,15 @@ export interface ReviewThread {
   comments?: ReviewComment[];
 }
 
+export type ReactionKind = '+1' | '-1' | 'thumbs_up' | 'thumbs_down' | 'eyes';
+
+export interface ReactionResult {
+  artifact: string;
+  reaction: ReactionKind;
+  removed: boolean;
+  counts: Record<string, number>;
+}
+
 export interface MergedPr {
   number: number;
   mergedAt: string | null;
@@ -217,6 +226,22 @@ export interface MergedPrQuery {
   state?: 'merged' | 'closed' | 'all';
 }
 
+/** A pull/merge request creation request — connector-neutral; `head`
+ *  is the already-pushed branch on the target repo. */
+export interface CreatePrInput {
+  repo: string;
+  head: string;
+  title: string;
+  body: string;
+  base?: string;
+  draft?: boolean;
+}
+
+export interface CreatedPr {
+  pr: number;
+  url: string;
+}
+
 export interface MergeOpts {
   method: 'squash' | 'merge' | 'rebase';
   /** Pin the merge to the sha the gate evaluated — a head that moved
@@ -251,6 +276,13 @@ export interface MergeQueueFacade {
 }
 
 export interface ReviewFacade {
+  /** Identity rules for references parsed from free text. Hosts may have
+   *  case-insensitive URLs (GitHub) or case-sensitive project paths. */
+  refIdentity?: {
+    host: string;
+    sameHost(left: string, right: string): boolean;
+    sameRepo(left: string, right: string): boolean;
+  };
   /** 'owner/repo' — from positional args or the bound dir's remote. */
   resolveRepo(positional?: string[]): string;
   /** Async twin — probe paths must not serialize behind a sync `gh`. */
@@ -273,6 +305,11 @@ export interface ReviewFacade {
    *  leaves callers on the prsForBranch scan. Connector-bounded (one
    *  listing page); a repo past the cap under-counts, never errors. */
   openPrs?(repo: string): { pr: number; headRef: string }[];
+  /** Create a PR/MR for an already-pushed head branch. Implementations
+   *  must be idempotent on `head`: an open request for the same branch
+   *  is found and returned, never duplicated or mutated. Optional — a
+   *  host without PR creation leaves callers fail closed. */
+  createPr?(input: CreatePrInput): CreatedPr;
   /** Close a PR/MR without merging it (orphan/reconcile cleanup).
    *  Optional — hosts without it report once and skip the action. */
   closePr?(t: PrTarget): void;
@@ -341,6 +378,15 @@ export interface ReviewFacade {
 
   checks(t: PrTarget, requiredOnly?: boolean): CheckInfo[];
   checksAsync?(t: PrTarget, requiredOnly?: boolean): Promise<CheckInfo[]>;
+  /** Status-check contexts required by repository rulesets, including
+   * contexts whose check-run never appeared on the head. */
+  requiredStatusChecks?(t: PrTarget): string[];
+  requiredStatusChecksAsync?(t: PrTarget): Promise<string[]>;
+  /** Every check reported on one commit — check-runs plus legacy
+   *  commit statuses — as CheckInfo rows (BRO-21 post-merge evidence).
+   *  Optional — a host without it leaves the evidence engine
+   *  `unverifiable`, never green. Throws when the host cannot be read. */
+  commitChecks?(repo: string, sha: string): CheckInfo[];
   /** Check name → failure-annotation count at a head sha. `null` means
    *  the run exists but its annotations could not be fetched — a caller
    *  that gates on findings must count it as unknown, not zero. An
@@ -365,6 +411,9 @@ export interface ReviewFacade {
   prFilesAsync?(t: PrTarget): Promise<string[]>;
 
   reviewThreads(t: PrTarget): Promise<ReviewThread[]>;
+  /** Apply or remove a host reaction. A PR target reacts to the PR itself;
+   * a host-native node id reacts to that review artifact. */
+  react?(target: PrTarget | string, reaction: ReactionKind, remove?: boolean): ReactionResult;
   resolveThread(id: string, unresolve?: boolean): void;
   replyThread(id: string, body: string): void;
   /** Dismiss a review — clears its standing verdict on the host so

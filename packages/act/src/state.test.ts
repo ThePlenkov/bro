@@ -43,6 +43,13 @@ function fakeRev(checks: CheckInfo[], threads: ReviewThread[]): ReviewFacade {
   } as unknown as ReviewFacade;
 }
 
+function fakeRevWithRuleset(checks: CheckInfo[], requiredStatusChecks: string[]): ReviewFacade {
+  return {
+    ...fakeRev(checks, []),
+    requiredStatusChecks: () => requiredStatusChecks,
+  };
+}
+
 /** In-memory history with a preset streak — state.ts reads only the
  *  interface, so tests pin the streak directly. */
 function memHistory(streak: number): CheckHistory & { recorded: string[] } {
@@ -84,6 +91,19 @@ describe('fetchPrActState — conditional ignoreChecks', () => {
     const s = await fetchPrActState(fakeRev([check('Devin Review', 'pending')], []), target);
     assert.equal(s.reviewersPending, 1);
     assert.equal(s.ciPending, 0);
+  });
+
+  test('Kody is an AI reviewer — provider failure is not CI failure', async () => {
+    const pending = await fetchPrActState(
+      fakeRev([check('Kody Code Review', 'pending')], []),
+      target
+    );
+    assert.equal(pending.reviewersPending, 1);
+    assert.equal(pending.ciPending, 0);
+
+    const failed = await fetchPrActState(fakeRev([check('Kody Code Review', 'fail')], []), target);
+    assert.equal(failed.reviewersFailing, 1);
+    assert.equal(failed.ciFailing, 0);
   });
 
   test('failing with no thread activity alerts — silent reviewer', async () => {
@@ -238,6 +258,24 @@ describe('fetchPrActState — conditional ignoreChecks', () => {
       ]);
     const s = await fetchPrActState(rev, target, {});
     assert.equal(s.sastPending, 3);
+  });
+});
+
+describe('fetchPrActState — ruleset-required contexts', () => {
+  test('finds a required context missing from the check rollup', async () => {
+    const state = await fetchPrActState(
+      fakeRevWithRuleset([check('build', 'pass')], ['SonarCloud Code Analysis']),
+      target
+    );
+    assert.deepEqual(state.requiredChecksMissing, ['SonarCloud Code Analysis']);
+  });
+
+  test('does not report a required context that is present', async () => {
+    const state = await fetchPrActState(
+      fakeRevWithRuleset([check('SonarCloud Code Analysis', 'pass')], ['SonarCloud Code Analysis']),
+      target
+    );
+    assert.deepEqual(state.requiredChecksMissing, []);
   });
 });
 

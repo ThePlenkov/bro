@@ -1,10 +1,10 @@
 ---
 
-title: bro fleet provider
+title: bro provider
 description: Opt-in model transport — a loopback Messages-API plane Claude Code can run on. Separate from the workflow it serves.
 ---
 
-`bro fleet provider` (alias `bro provider`) hosts a Messages-API listener
+`bro provider` hosts a Messages-API listener
 so Claude Code can run on bro. Use `provider serve` to start the host,
 and the wiring helpers to point clients at it. The listener binds to
 127.0.0.1 only.
@@ -36,21 +36,21 @@ and a missing provider name is a startup error, never a silent fallback.
 
 ## Commands
 
-| Command                               | What it does                                     |
-| ------------------------------------- | ------------------------------------------------ |
-| `bro fleet provider serve [--port N]` | Start the Messages-API host listener             |
-| `bro fleet provider url`              | Print the base URL to configure clients          |
-| `bro fleet provider token`            | Print/configure the auth token                   |
-| `bro fleet provider env`              | Emit shell env to wire `ANTHROPIC_BASE_URL`/auth |
-| `bro fleet provider ensure`           | Ensure the host is running                       |
+| Command                         | What it does                                               |
+| ------------------------------- | ---------------------------------------------------------- |
+| `bro provider serve [--port N]` | Start the Messages-API host listener                       |
+| `bro provider url`              | Print the base URL to configure clients                    |
+| `bro provider token`            | Print/configure the auth token                             |
+| `bro provider env [--json]`     | Emit shell env, or JSON, to wire `ANTHROPIC_BASE_URL`/auth |
+| `bro provider ensure`           | Ensure the host is running                                 |
 
 ## Mechanics — two planes, one endpoint
 
 Two planes produce an endpoint a client can authenticate to:
 
-- **host listener** — `bro fleet provider serve`: user-scoped, repo-free,
+- **host listener** — `bro provider serve`: user-scoped, repo-free,
   bound to the well-known port **4545** by default (one per provider
-  state directory). The permanent wiring — `bro fleet provider ensure`
+  state directory). The permanent wiring — `bro provider ensure`
   resolve-or-spawns it, so there is no dedicated start step.
 - **repo serve** — [`bro fleet serve`](/docs/commands/status): the facade
   host; wires `/v1/*` too when the server env carries an upstream key.
@@ -130,7 +130,7 @@ live under [`bro fleet serve`](/docs/commands/status#provider-plane--proxy-and-c
   agent sessions; their history lands in the hosted agent CLI's own
   session storage and their disposal is governed by the lane's TTLs and
   dead-loop budgets. For fleet `acp` spawn entries, `sessionRm` names
-  the cleanup template (e.g. `devin rm {sessionId} --force`).
+  the cleanup template (e.g. `provider-a rm {sessionId} --force`).
 
 ## Approval boundary
 

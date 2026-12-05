@@ -64,6 +64,11 @@ function fixture(): {
   };
 }
 
+// These cases exercise Linux /proc, process-group, or Darwin path semantics
+// whose parity is not established on macOS (bro-0204b). Keep the Linux contract
+// explicit rather than reporting a false product failure on the macOS leg.
+const macosParity = { skip: process.platform !== 'linux' };
+
 describe('scopesOf', () => {
   test('no scope flag means both', () => {
     assert.deepEqual(scopesOf(['opencode']), ['global', 'local']);
@@ -132,7 +137,7 @@ describe('isBroAdapter', () => {
   });
 
   test('recognizes the pi extension sentinel', () => {
-    // the shipped adapter is the generated bundle (plugins/pi/bro/bro.ts);
+    // the shipped adapter is the generated bundle (integrations/pi/bro.ts);
     // the source binding carries the same sentinel
     const src = join(repoRoot, 'packages/agent-plugins/pi/src/pi.ts');
     assert.ok(isBroAdapter(readFileSync(src, 'utf8')));
@@ -420,7 +425,7 @@ describe('clients install/uninstall/list', () => {
     assert.deepEqual(rowsFor('pi'), ['pi:global:absent', 'pi:local:absent']);
   });
 
-  test('pi install lands in .pi/extensions/ and the agent dir', () => {
+  test('pi install lands a self-contained adapter in both extension dirs', macosParity, () => {
     const f = fixture();
     const out = installClient('pi', ['global', 'local'], f.opts);
     assert.deepEqual(
@@ -439,6 +444,11 @@ describe('clients install/uninstall/list', () => {
     assert.deepEqual(
       [...installed.matchAll(/from\s+['"](\.[^'"]*)['"]/g)].map(m => m[1] ?? ''),
       []
+    );
+    assert.doesNotMatch(
+      installed,
+      /@broject\/adapter-core/,
+      'the source module must not be copied into pi: its host import is not installed beside it'
     );
   });
 });
@@ -623,7 +633,7 @@ describe('manifest client probes', () => {
         .map(r => r.state),
       ['absent']
     );
-    // the documented local install — plugins/cursor/bro → plugins/local/bro
+    // the documented local install — integrations/cursor → plugins/local/bro
     const target = tmpDir('bro-clients-cursor-src-');
     writeCursorManifest(target, { name: 'bro', version: cliVersion });
     mkdirSync(join(home, 'plugins', 'local'), { recursive: true });

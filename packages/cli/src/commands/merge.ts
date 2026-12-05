@@ -12,13 +12,16 @@
 import {
   type GateWaitResult,
   type PrActState,
+  acquireMergeSlot,
   prStateCache,
+  releaseMergeSlot,
   resolveLedger,
   waitForGate,
   watchBegin,
   watchEnd,
 } from '@broject/act';
 import {
+  type ExitCode,
   emitLifecycle,
   ensureAuth,
   facadeName,
@@ -27,10 +30,10 @@ import {
   mergeQueueHost,
   osc8Link,
   printUsage,
+  type ReviewFacade,
   reviewHost,
   supportsOsc8,
-  type ExitCode,
-  type ReviewFacade,
+  taskStore,
 } from '@broject/core';
 import { recordRetro } from '@broject/retro';
 import { loadBroConfig } from '../plugins.ts';
@@ -45,7 +48,9 @@ import {
   waitOpts,
   warnHumanOwned,
 } from './act.ts';
+import { sweepMergedPrLabels } from './act-land.ts';
 import { flag } from './args.ts';
+import { hasOpenClassifyBeadForPr, mergeCycleActions } from './merge-cycle.ts';
 import { reconcileOutcomes } from './outcome-report.ts';
 
 function usage(exitCode: ExitCode = 2): never {
@@ -99,6 +104,10 @@ interface MergeCtx {
   /** Settle disarmed auto-merge on post-arm threads — the outer loop
    *  re-enters the gate instead of ending the run. */
   reenterGate?: boolean;
+  /** A finding class was observed on more than one reviewed head. */
+  repeatedFindingClass: { value: boolean };
+  /** Programmatic watchers (runMergeCycle) — absent for the CLI entry. */
+  observer?: MergeObserver;
 }
 
 /** Status chatter: stderr under --json so stdout stays one verdict line. */
@@ -188,6 +197,26 @@ function setupCycle(argv: string[]): MergeCtx {
   // every status print (own + shared act helpers) is chatter — under
   // --json only the verdict line belongs on stdout
   if (json) console.log = console.error;
+  const baseFetcher = gateStateFetcher(rev, t, cfg.act, cache, resolveLedger(process.cwd()));
+  const findingsByClass = new Map<string, Set<string>>();
+  const repeatedFindingClass = { value: false };
+  const fetcher = async () => {
+    const result = await baseFetcher();
+    for (const thread of result.state.threads) {
+      const comment = thread.comment;
+      if (comment === null) continue;
+      const key = [
+        comment.author,
+        comment.path,
+        comment.body.replace(/\s+/g, ' ').trim().toLowerCase(),
+      ].join('\0');
+      const heads = findingsByClass.get(key) ?? new Set<string>();
+      heads.add(result.state.headSha);
+      findingsByClass.set(key, heads);
+      if (heads.size > 1) repeatedFindingClass.value = true;
+    }
+    return result;
+  };
   return {
     rev,
     host: facadeName('reviews', { dir: process.cwd() }, { prefer: cfg.connectors }),
@@ -196,11 +225,12 @@ function setupCycle(argv: string[]): MergeCtx {
     argv,
     json,
     method,
-    fetcher: gateStateFetcher(rev, t, cfg.act, cache, resolveLedger(process.cwd())),
+    fetcher,
     opts: waitOpts(rev, t, argv, parseTiming(argv), cache, 'merge wait') ?? {},
     started: Date.now(),
     cache,
     threadsAtStart: [],
+    repeatedFindingClass,
   };
 }
 
@@ -494,9 +524,35 @@ async function firstFetch(ctx: MergeCtx): Promise<Awaited<ReturnType<MergeCtx['f
   return fetchBounded(ctx, 2);
 }
 
+/** One act-gate snapshot the cycle acted on — the green gate it landed
+ *  through, or the record a re-entry found already MERGED. */
+export interface MergeGateSnapshot {
+  state: PrActState;
+  gate: GateWaitResult['gate'];
+}
+
+/** Programmatic watchers on one merge cycle (BRO-21 `bro ship`): the
+ *  composer reads what the cycle saw instead of re-deriving it. Every
+ *  hook is optional; a hook never steers the cycle. */
+export interface MergeObserver {
+  /** the gate snapshot the landing went through — fires again when a
+   *  settle re-enters the gate, so the last call is the final one */
+  onGate?(snap: MergeGateSnapshot): void;
+  /** the PR landed (this cycle or before it) — the landed state */
+  onLanded?(state: PrActState): void;
+}
+
 export async function runMergeCommand(argv: string[]): Promise<void> {
+  await runMergeCycle(argv);
+}
+
+/** `bro merge` as a callable cycle — the CLI entry and `bro ship`'s
+ *  merge stage share it, so ship composes the pinned-merge semantics
+ *  (R8) rather than reimplementing them. */
+export async function runMergeCycle(argv: string[], observer: MergeObserver = {}): Promise<void> {
   if (hasHelpFlag(argv)) usage();
   const ctx = setupCycle(argv);
+  ctx.observer = observer;
   try {
     await reconcileOutcomes(process.cwd());
   } catch {
@@ -518,6 +574,7 @@ async function landCycle(ctx: MergeCtx): Promise<void> {
   for (;;) {
     const res = await gatePhase(ctx);
     if (res === undefined) return;
+    ctx.observer?.onGate?.({ state: res.state, gate: res.gate });
     ctx.reenterGate = false;
     const landed = res.state.state === 'MERGED' ? res.state : await landPhase(ctx, res);
     if (landed !== undefined) {
@@ -535,6 +592,9 @@ async function alreadyLanded(
   first: Awaited<ReturnType<MergeCtx['fetcher']>>
 ): Promise<boolean> {
   if (first.state.state !== 'MERGED') return false;
+  ctx.observer?.onGate?.({ state: first.state, gate: first.gate });
+  ctx.observer?.onLanded?.(first.state);
+  sweepMergedPrLabels(ctx.rev, ctx.t);
   note(ctx, `merge: ${termPr(ctx, ctx.t.repo, ctx.t.pr)} already MERGED`);
   emitVerdict(
     gateVerdict(ctx, { ...first, polls: 0, timedOut: false }),
@@ -549,6 +609,7 @@ async function alreadyLanded(
 /** --bead close + outcome record — one shape for the early and the
  *  full-cycle success paths. */
 async function discharge(ctx: MergeCtx, state: PrActState): Promise<void> {
+  sweepMergedPrLabels(ctx.rev, ctx.t);
   const bead = flag(ctx.argv, '--bead');
   if (bead !== undefined) {
     closeLandedBead(ctx.rev, ctx.t, bead);
@@ -560,6 +621,7 @@ async function discharge(ctx: MergeCtx, state: PrActState): Promise<void> {
  *  verdict on the LANDED state, bead close, outcome, cycle retro. */
 async function finishCycle(ctx: MergeCtx, res: GateWaitResult, landed: PrActState): Promise<void> {
   note(ctx, `merge: ${termPr(ctx, ctx.t.repo, ctx.t.pr)} MERGED`);
+  ctx.observer?.onLanded?.(landed);
   if (!ctx.mergedEventEmitted) {
     emitLifecycle(process.cwd(), {
       kind: 'merge',
@@ -615,7 +677,12 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
   // structured record — markdown form, never terminal escapes (review #1254)
   const link = ctx.rev.prLink(ctx.t.repo, ctx.t.pr);
   const minutes = Math.round((Date.now() - started) / 60_000);
+  const slot = acquireRetroSlot();
   try {
+    const classifyAlreadyFiled = hasOpenClassifyBeadForPr(
+      taskStore().list({ all: true, limit: 0 }),
+      ctx.t.pr
+    );
     const retro = recordRetro({
       what: `merge cycle for ${link}: ${threadsAtStart.length} thread(s) at start, ${state.fixRounds} fix round(s), ${minutes}m wall`,
       why: 'full MR cycle retro — `bro merge` records what the gate and reviewers surfaced so prevention lands where the finding lives',
@@ -634,21 +701,31 @@ function recordCycleRetro(ctx: MergeCtx, res: GateWaitResult, landed: PrActState
         `fix rounds: ${state.fixRounds}`,
         `wall time: ${minutes}m`,
       ],
-      actions: [
-        {
-          title: `classify merge-cycle findings for ${link} into prevention actions`,
-          sink: 'backlog',
-          detail:
-            `The bro merge cycle recorded ${threadsAtStart.length} thread(s) and ` +
-            `${state.fixRounds} fix round(s). Review the retro's evidence and turn ` +
-            'recurring finding classes into AGENTS.md / skill / spec preventions.',
-        },
-      ],
+      actions: mergeCycleActions(
+        link,
+        threadsAtStart.length,
+        state.fixRounds,
+        classifyAlreadyFiled,
+        ctx.repeatedFindingClass.value
+      ),
     });
     console.log(`merge: retro recorded as ${retro.retroId}`);
   } catch (err) {
     console.error(
       `merge: retro record failed — ${err instanceof Error ? err.message : String(err)}`
     );
+  } finally {
+    if (slot.kind === 'acquired') releaseMergeSlot();
   }
+}
+
+/** Wait for the rig-global slot rather than treating unrelated contention as
+ *  evidence that this PR already has a classify bead. */
+function acquireRetroSlot(): ReturnType<typeof acquireMergeSlot> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const slot = acquireMergeSlot();
+    if (slot.kind !== 'held') return slot;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
+  return acquireMergeSlot();
 }

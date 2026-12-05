@@ -7,16 +7,29 @@
  * counts requests. bro's core stays vendor-blind (REVIEW.md) and asks
  * this package through the plane registry.
  *
- * NOT to be confused with the bro **devin plugin** (`plugins/devin/bro`)
+ * NOT to be confused with the bro **devin plugin** (`integrations/devin`)
  * — the client adapter that carries bro's skills and hooks into the
  * devin CLI. That one inherits this facade; it does not contain it.
  */
+
+export type {
+  DevinAccountDiagnostic,
+  DevinConsumer,
+  DevinDiagnosticOptions,
+  DevinRateLimitDiagnostic,
+  DevinRateLimitHit,
+  DevinServeTurnSummary,
+} from './diagnostics.ts';
+export {
+  diagnoseDevinRateLimit,
+  inspectDevinAccount,
+} from './diagnostics.ts';
 export {
   countDevinBatchWorkers,
   countDevinSessions,
   countDevinWorkers,
-  devinLogsDir,
   devinLocksDir,
+  devinLogsDir,
   devinPidAgentId,
   devinPidBead,
   devinPidCwd,
@@ -30,8 +43,28 @@ export {
   listDevinSessions,
   renderDevinTranscript,
 } from './plane.ts';
-export { countDevinSessionStarts } from './starts.ts';
+export type { PidAliveProbe } from './plane.ts';
 export { commandCliNames, commandWorkerClis } from './shell.ts';
+export {
+  devinProvider,
+  devinSessionInfo,
+  makeDevinConnector,
+  registerDevinProvider,
+  type DevinConnectorEnv,
+} from './provider.ts';
+export { countDevinSessionStarts } from './starts.ts';
+export {
+  type DevinMaterializeOptions,
+  type DevinSubagentConfig,
+  type DevinSubagentProfile,
+  materializeDevinSubagents,
+} from './subagents.ts';
+export type {
+  DevinLaneCounts,
+  DevinModelUsage,
+  DevinUsageSample,
+  DevinUsageState,
+} from './usage.ts';
 export {
   devinStorePath,
   devinUsageStatePath,
@@ -39,10 +72,4 @@ export {
   readDevinUsageState,
   sampleDevinUsage,
   writeDevinUsageState,
-} from './usage.ts';
-export type {
-  DevinLaneCounts,
-  DevinModelUsage,
-  DevinUsageSample,
-  DevinUsageState,
 } from './usage.ts';

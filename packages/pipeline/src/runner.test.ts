@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { parse } from 'smol-toml';
-import { parsePipelineFormula, SKIP_VERDICT } from './formula.ts';
+import {
+  type PipelineFormula,
+  parsePipelineFormula,
+  SKIP_VERDICT,
+  type StageEngine,
+} from './formula.ts';
 import { type JournalRow, journalRecords, memoryJournal, type PipelineJournal } from './journal.ts';
 import {
   type EngineFn,
   type EngineMap,
-  type EngineResult,
   JOURNAL_EVENTS,
   PARK_ALERTS,
   type RecheckFn,
@@ -16,6 +20,7 @@ import {
   type StageCall,
 } from './runner.ts';
 import { SPEC_FORMULA } from './spec-formula.fixture.ts';
+import { type EngineSpy as Spy, engineSpy as spy } from './testkit.ts';
 
 /** The spec's own 6-stage formula (specs/bro-7d5nb.md) — derived from
  *  the SAME TOML fixture the parser conformance test parses, so the
@@ -23,25 +28,6 @@ import { SPEC_FORMULA } from './spec-formula.fixture.ts';
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
 
 const SHA = 'deadbeef';
-
-interface Spy {
-  calls: StageCall[];
-  fn: EngineFn;
-}
-
-/** A scripted engine — answers each call with the next queued result;
- *  `calls` records every invocation for assertions. 'pending' is a
- *  valid EngineOutcome — the run parks leaving a verdict-less intent. */
-const spy = (results: (EngineResult | Error | 'pending')[], calls: StageCall[] = []): Spy => ({
-  calls,
-  fn: async call => {
-    calls.push(call);
-    const next = results.shift();
-    if (next === undefined) throw new Error(`scripted engine exhausted at ${call.stage.name}`);
-    if (next instanceof Error) throw next;
-    return next;
-  },
-});
 
 const happyScript = (complexity = 'complex') => ({
   judge: spy([
@@ -133,6 +119,104 @@ describe('runPipeline — happy path', () => {
     assert.equal(reviewCall.ctx.complexity, 'complex'); // flat merge
     assert.equal((reviewCall.ctx.classify as { rank: number }).rank, 1); // stage-scoped
     assert.equal((res.ctx.work as { pr: number }).pr, 42);
+  });
+
+  test('an embedder-supplied engine outside STAGE_INTENTS keeps its engine name as intent', async () => {
+    // TOML parsing pins engines to STAGE_ENGINES, but embedders can
+    // construct a formula object directly; the journal must still carry
+    // a truthful intent word rather than undefined.
+    const customEngine = 'embedder-custom' as StageEngine;
+    const formula: PipelineFormula = {
+      kind: 'pipeline',
+      version: 1,
+      limits: { in_flight: 1 },
+      stages: [{ name: 'custom', engine: customEngine, verdicts: ['done'] }],
+      transitions: { custom: { done: 'end' } },
+    };
+    const j = memoryJournal();
+    const res = await runPipeline(formula, 'item-custom', {
+      engines: { [customEngine]: async () => ({ verdict: 'done' }) },
+      journal: j,
+      formulaSha: SHA,
+    });
+    assert.equal(res.outcome, 'end');
+    assert.equal(records(j)[0]?.intent, customEngine);
+  });
+});
+
+describe('seeded context durability', () => {
+  test('the seed rides the first journal row — a wake replay carries it without opts.ctx', async () => {
+    const formula = parsePipelineFormula(
+      parse(`
+version = 1
+[[stages]]
+name = "interview"
+engine = "interview"
+verdicts = ["ready", "questions"]
+[transitions]
+interview = { ready = "end", questions = "park" }
+`)
+    );
+    const j = memoryJournal('seeded-run');
+    const first = await runPipeline(formula, 'ship-1', {
+      engines: { interview: () => 'pending' },
+      journal: j,
+      formulaSha: SHA,
+      ctx: { intent: 'ship the fix', mode: 'orchestrated' },
+    });
+    assert.equal(first.outcome, 'park');
+    assert.deepEqual(j.rows()[0]?.seed_ctx, { intent: 'ship the fix', mode: 'orchestrated' });
+
+    const seen: StageCall[] = [];
+    const resumed = await resumePipeline(formula, 'ship-1', j, {
+      engines: {
+        interview: call => {
+          seen.push(call);
+          return { verdict: 'ready' };
+        },
+      },
+      formulaSha: SHA,
+      // no ctx — the journal is the resume state
+    });
+    assert.equal(resumed.outcome, 'end');
+    assert.equal(seen[0]?.ctx.intent, 'ship the fix');
+    assert.equal(seen[0]?.ctx.mode, 'orchestrated');
+  });
+
+  test('a non-JSON seed fails loud before the first journal append', async () => {
+    const formula = parsePipelineFormula(
+      parse(`
+version = 1
+[[stages]]
+name = "interview"
+engine = "interview"
+verdicts = ["ready"]
+[transitions]
+interview = { ready = "end" }
+`)
+    );
+    const badSeeds: Record<string, unknown>[] = [
+      { value: BigInt(1) },
+      { value: new Map([['k', 'v']]) },
+      { value: new Set(['v']) },
+      { value: /re/ },
+      { value: undefined },
+      { value: Number.NaN },
+      { nested: { value: new Date(0) } },
+    ];
+    for (const ctx of badSeeds) {
+      const j = memoryJournal(`bad-seed-${badSeeds.indexOf(ctx)}`);
+      await assert.rejects(
+        runPipeline(formula, 'ship-1', {
+          engines: { interview: () => ({ verdict: 'ready' }) },
+          journal: j,
+          formulaSha: SHA,
+          ctx,
+        }),
+        /pipeline seed ctx .*JSON/
+      );
+      assert.equal(j.rows().length, 0);
+    }
   });
 });
 

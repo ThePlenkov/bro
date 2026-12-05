@@ -1287,17 +1287,22 @@
     {
       "quality_gates": "bare_minimum",
       "quality_gates_doc": "Rung 2 — advisory findings only (no critical rule fires): the critical-rule safety net.",
-      "matching_content_path": "plugins/opencode/bro/bro.ts"
+      "matching_content_path": "integrations/opencode/bro.ts"
     },
     {
       "quality_gates": "bare_minimum",
       "quality_gates_doc": "Rung 2 — advisory findings only (no critical rule fires): the critical-rule safety net.",
-      "matching_content_path": "plugins/opencode/bro/cli.ts"
+      "matching_content_path": "integrations/opencode/cli.ts"
     },
     {
       "quality_gates": "bare_minimum",
       "quality_gates_doc": "Rung 2 — advisory findings only (no critical rule fires): the critical-rule safety net.",
       "matching_content_path": "scripts/beads-dolt-server.ts"
+    },
+    {
+      "quality_gates": "bare_minimum",
+      "quality_gates_doc": "Maintenance utility whose domain is paths — advisory ratio metrics (Primitive Obsession/String Heavy) are categorical and non-actionable here; the critical-rule safety net (Bumpy Road/Deep Nested/Low Cohesion/Brain) keeps bro's bar.",
+      "matching_content_path": "scripts/archive-specs.ts"
     },
     {
       "quality_gates": "bare_minimum",
@@ -1553,6 +1558,16 @@
       "quality_gates": "bare_minimum",
       "quality_gates_doc": "Rung 2 — advisory findings only (no critical rule fires). ACP pump state-machine redesign removed the targeted complex method; remaining findings are pre-existing advisory debt.",
       "matching_content_path": "packages/providers/src/acp-proxy.ts"
+    },
+    {
+      "quality_gates": "bare_minimum",
+      "quality_gates_doc": "Rung 2 — advisory findings only. NATS bridge lifecycle state transitions are decomposed below the Complex Method threshold; its protocol-boundary primitive/string residue is calibrated in code-health-rules.json because those values are necessarily primitive at the adapter edge.",
+      "matching_content_path": "packages/mesh/src/nats-bridge.ts"
+    },
+    {
+      "quality_gates": "bare_minimum",
+      "quality_gates_doc": "Rung 2 — advisory findings only. The hook classifier's typed declarative dispatch is at the fixed point for shell-string logic; its calibrated scanner biomarkers are non-critical.",
+      "matching_content_path": "packages/cli/src/commands/hook-command-classifiers.ts"
     },
     {
       "quality_gates": {

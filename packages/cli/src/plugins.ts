@@ -63,6 +63,7 @@ import { runCheckCommand } from './commands/check.ts';
 import { checkSection } from './commands/check-config.ts';
 import { runClaimCommand } from './commands/claim.ts';
 import { runCleanupCommand } from './commands/cleanup.ts';
+import { runClientsCommand } from './commands/clients.ts';
 import { runContractCommand } from './commands/contract.ts';
 import { applyConvoyPlan, runConvoyCommand } from './commands/convoy.ts';
 import { runDaemonCommand } from './commands/daemon.ts';
@@ -85,7 +86,6 @@ import { runLearnCommand } from './commands/learn.ts';
 import { runLoopCommand } from './commands/loop.ts';
 import { runMcpCommand } from './commands/mcp.ts';
 import { runMergeCommand } from './commands/merge.ts';
-import { runTestCommand } from './commands/test.ts';
 import { runMeshCommand } from './commands/mesh.ts';
 import { runModeCommand } from './commands/mode.ts';
 import { runMsgCommand } from './commands/msg.ts';
@@ -100,13 +100,13 @@ import { runOtelCommand } from './commands/otel.ts';
 import { runPipelineCommand } from './commands/pipeline.ts';
 import { resolvePlanDoc, runPlanCommand } from './commands/plan.ts';
 import { runPluginsCommand } from './commands/plugins.ts';
-import { runClientsCommand } from './commands/clients.ts';
 import { freshnessSection } from './commands/postmerge.ts';
 import { runProviderCommand } from './commands/provider.ts';
 import { runProvidersCommand } from './commands/providers.ts';
 import { runPulseCommand } from './commands/pulse.ts';
 import { runQueryCommand } from './commands/query.ts';
 import { runQueueCommand } from './commands/queue.ts';
+import { runReactCommand } from './commands/react.ts';
 import { runRequestCommand } from './commands/request.ts';
 import { runResumeCommand } from './commands/resume.ts';
 import { cmdRecord, runRetrospectCommand } from './commands/retrospect.ts';
@@ -116,6 +116,8 @@ import { runRouterCommand } from './commands/router.ts';
 import { runServeCommand } from './commands/serve.ts';
 import { runSessionsCommand } from './commands/sessions.ts';
 import { runSetupCommand } from './commands/setup.ts';
+import { runShipCommand } from './commands/ship.ts';
+import { shipSection } from './commands/ship-config.ts';
 import { runSinksCommand } from './commands/sinks.ts';
 import { runSkillsCommand } from './commands/skills.ts';
 import { skillsSection } from './commands/skills-config.ts';
@@ -124,6 +126,7 @@ import { runStackCommand } from './commands/stack.ts';
 import { runStatusCommand } from './commands/status.ts';
 import { runSweepCommand } from './commands/sweep.ts';
 import { runSyncCommand } from './commands/sync.ts';
+import { runTestCommand } from './commands/test.ts';
 import { runTraceCommand } from './commands/trace.ts';
 import { telemetrySection } from './commands/trace-config.ts';
 import { runWaitCommand } from './commands/wait.ts';
@@ -141,6 +144,21 @@ import './connectors.ts';
 const TELEMETRY_USAGE = 'bro telemetry [--session <id>] [--json]   Hook + command latency report';
 
 export const PLUGINS: BroPlugin[] = [
+  definePlugin({
+    name: 'react',
+    group: 'review',
+    summary: 'React to a PR or review finding: <target> <+1|-1|emoji>',
+    run: runReactCommand,
+    skill: 'act',
+    contract: {
+      flags: {
+        '--remove': 'remove the reaction',
+        '--json': 'emit the reaction result as JSON',
+        '--tsv': 'emit a tab-separated result',
+      },
+      exits: { 0: 'reaction applied', 1: 'host rejected the reaction', 2: 'usage' },
+    },
+  }),
   // Contract `json` refs are enforced two ways: contract.test.ts proves
   // every ref resolves on disk; contract-schema.test.ts validates each
   // schema against the emitter's real --json output (and fails on field
@@ -223,7 +241,8 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'act',
     group: 'review',
-    summary: 'Open-PR loop: status|threads|resolve|reply|merge|dismiss',
+    summary:
+      'Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss',
     run: runActCommand,
     skill: 'act',
     configKey: 'act',
@@ -240,6 +259,18 @@ export const PLUGINS: BroPlugin[] = [
             2: 'no open PR for the current branch',
           },
           json: 'schemas/cli/act-status.schema.json',
+        },
+        annotations: {
+          flags: {
+            '--json': 'emit check-run annotations as one JSON document',
+            '--pr <n>': 'the PR to inspect — default: the current branch',
+          },
+          exits: {
+            0: 'annotations listed (or none found)',
+            1: 'GitHub API failure',
+            2: 'no open PR for the current branch',
+          },
+          json: 'schemas/cli/act-annotations.schema.json',
         },
         dismiss: {
           flags: {
@@ -277,6 +308,37 @@ export const PLUGINS: BroPlugin[] = [
         2: 'usage',
       },
     },
+  }),
+  definePlugin({
+    name: 'ship',
+    group: 'pipeline',
+    summary:
+      'Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle',
+    run: runShipCommand,
+    contract: {
+      flags: {
+        '--dry-run': 'print the resolved entry stage and stage plan — writes nothing',
+        '--json': 'one verdict line on stdout: run, pr, verdict, stage, bundle, reasons',
+      },
+      exits: {
+        0: 'proven — every required check green on the landed commit',
+        1: 'parked (merge did not land), red, or unverifiable',
+        2: 'usage — no/unsupported target, unknown flag (--admin is refused)',
+      },
+      subs: {
+        status: {
+          flags: { '--json': 'machine-readable run list, or one run with its proof bundle' },
+          exits: {
+            0: 'runs listed, or the named run shown',
+            1: 'the named run is absent or unreadable',
+            2: 'usage',
+          },
+        },
+      },
+    },
+    skill: 'ship',
+    configKey: 'ship',
+    configSchema: shipSection,
   }),
   definePlugin({
     name: 'test',
@@ -380,7 +442,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'pipeline',
     group: 'pipeline',
     summary:
-      'Pipeline surface — run|accept|answer|wake: queue→run starter, verdict store, settled-run waker',
+      'Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker',
     run: runPipelineCommand,
     contract: {
       subs: {
@@ -430,6 +492,19 @@ export const PLUGINS: BroPlugin[] = [
             2: 'usage',
           },
         },
+        delegate: {
+          flags: {
+            '<item>': 'the pipeline item whose run is parked at accept',
+            '<spec>': 'judge (every stage), judge=<stage>,… (listed stages) or none (revoke)',
+            '--by <id>': 'signer identity — must be the run customer for the record to bind',
+            '--run <id>': 'the run to write to — default: the sole run parked at accept',
+          },
+          exits: {
+            0: 'delegation recorded on the run channel',
+            1: 'no run awaiting, an ambiguous target, or an unresolvable signer',
+            2: 'usage or an invalid delegation spec (judge, judge=<stage>,… or none)',
+          },
+        },
         wake: {
           flags: {
             '--engines <module>':
@@ -465,6 +540,13 @@ export const PLUGINS: BroPlugin[] = [
         '--every N': 'repaint cadence seconds — implies --live',
       },
       subs: {
+        'can-spawn': {
+          flags: {
+            '<provider>': 'provider lane to probe without dispatching',
+            '--json': '{provider,canSpawn,wall?,resetAt?}',
+          },
+          exits: { 0: 'admission probe printed', 2: 'usage' },
+        },
         hosts: {
           flags: {
             '--json':
@@ -557,6 +639,7 @@ export const PLUGINS: BroPlugin[] = [
     summary:
       'Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]',
     run: argv => runModeCommand(argv),
+    skill: 'mode',
     contract: {
       flags: {
         '--json': 'mode payload as JSON — get: {session, warnings}; list: {modes, warnings}',
@@ -612,26 +695,27 @@ export const PLUGINS: BroPlugin[] = [
     name: 'delegate',
     group: 'fleet',
     summary:
-      'Activate another agent — sync ask (--wait, pooled ACP turn) or detached registry spawn (--detach)',
+      'Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)',
     run: runDelegateCommand,
     skill: 'delegate',
     contract: {
       flags: {
-        '--wait': 'sync short ask — one pooled ACP turn; reply text on stdout (default)',
+        '--wait':
+          'sync short ask — one pooled ACP or api chat turn; reply text on stdout (default)',
         '--detach': 'real work — the registry spawn `bro agents run` takes; returns the agentId',
         '--prompt <text>': 'literal prompt (positional text is the same channel)',
         '--prompt-file <file>': 'prompt from a file',
-        '--provider <name>': 'providers.<name> pin — --wait needs an acp entry',
+        '--provider <name>': 'providers.<name> pin — --wait needs an acp entry or api chat model',
         '--class <name>':
           'fleet.routing lane — chain[0] supplies the provider (exclusive with --provider)',
-        '--model <m>': 'model override — --wait pins it on the ACP session',
+        '--model <m>': 'model override — --wait pins it on the ACP session or chat request',
         '--timeout <sec>': '--wait deadline (default 120)',
         '--connector <name>': '--detach backend pin',
         '--worktree <path>': '--detach worktree (default: minted <repo>--adhoc-*)',
         '--auto-approve': '--detach ACP permission policy',
         '--beads-dir <dir>': 'shared store override',
         '--json':
-          '{mode,provider,model,class?,stopReason,text,delegatedBy?} for wait; {mode,delegatedBy?,agent} for detach',
+          '{mode,provider,model,class?,stopReason,text,delegatedBy?} for wait (stopReason is null when chat reports none); {mode,delegatedBy?,agent} for detach',
       },
       exits: {
         0: 'delegation served — reply printed (--wait) or agent spawned (--detach)',
@@ -1006,7 +1090,8 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'spec',
     group: 'spec',
-    summary: 'Spec-driven development policy: check|new (sdd.mode gates hooks)',
+    summary:
+      'Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init',
     run: runSpecCommand,
     skill: 'sdd',
     configKey: 'sdd',
@@ -1217,7 +1302,7 @@ export const PLUGINS: BroPlugin[] = [
     name: 'mesh',
     group: 'mesh',
     summary:
-      'Inter-rig work federation: me|peers|pull|inbox|request|claim|done|accept|reject|wait (specs/mesh)',
+      'Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings',
     run: runMeshCommand,
     skill: 'mesh',
     configKey: 'mesh',
@@ -1297,6 +1382,7 @@ export const PLUGINS: BroPlugin[] = [
     summary:
       'Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)',
     run: runExecCommand,
+    skill: 'exec',
     contract: {
       exits: { 2: 'usage', 130: 'child killed by SIGINT' },
     },

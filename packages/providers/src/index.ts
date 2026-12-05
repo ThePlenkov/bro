@@ -31,7 +31,7 @@ export {
   armWallFromError,
 } from './acp-cooldown.ts';
 export { AcpCooldownError } from './acp-cooldown.ts';
-export { AcpConfigError } from './acp.ts';
+export { AcpConfigError, AcpUnknownModelError } from './acp.ts';
 export type {
   AcpArmedWall,
   AcpCooldownOptions,
@@ -104,7 +104,8 @@ export {
   mapUsage,
   objOr,
   postJson,
+  rateLimitSignal,
   remaining,
   stripTrailingSlashes,
 } from './http.ts';
-export type { FetchFn, HttpResult, RetryWhen } from './http.ts';
+export type { FetchFn, HttpResult, RateLimitSignal, RetryWhen } from './http.ts';

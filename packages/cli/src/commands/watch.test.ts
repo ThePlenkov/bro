@@ -9,15 +9,61 @@ import type { LoopRunView } from './loop-state.ts';
 import { initRepo, inside } from './testrepo.ts';
 import {
   attentionOf,
+  closedPrSweepNote,
   emitMailbox,
   openPrTargets,
   renderSnapshot,
+  runWatchPulse,
   snapshotKey,
-  watchArgs,
+  unprocessedClosedPrs,
   type WatchMol,
   type WatchPrGate,
   type WatchSnapshot,
+  watchArgs,
 } from './watch.ts';
+
+test('closed-PR sweep reuses debt labels as an idempotency marker', () => {
+  assert.deepEqual(
+    unprocessedClosedPrs([
+      {
+        number: 7,
+        mergedAt: null,
+        updatedAt: null,
+        author: 'a',
+        labels: [],
+        headRef: 'x',
+        headSha: 'x',
+      },
+      {
+        number: 8,
+        mergedAt: null,
+        updatedAt: null,
+        author: 'a',
+        labels: ['debt:clean'],
+        headRef: 'y',
+        headSha: 'y',
+      },
+      {
+        number: 9,
+        mergedAt: null,
+        updatedAt: null,
+        author: 'a',
+        labels: ['debt:collected'],
+        headRef: 'z',
+        headSha: 'z',
+      },
+    ]),
+    [7]
+  );
+});
+
+test('closed-PR sweep does not claim success when collection is incomplete', () => {
+  assert.equal(
+    closedPrSweepNote([7, 8], { failed: 0 }),
+    'closed-PR debt sweep: harvested 2 unprocessed PR(s)'
+  );
+  assert.throws(() => closedPrSweepNote([7, 8], { failed: 1 }), /1 PR\(s\) failed collection/);
+});
 
 const mol = (over: Partial<WatchMol> = {}): WatchMol => ({
   mol: 'm-1',
@@ -89,6 +135,31 @@ describe('watchArgs', () => {
     // over 2^31-1 ms setTimeout clamps to ~1ms — a busy tick, not a cadence
     assert.throws(() => watchArgs(['--every', '3000000000']), /--every/);
     assert.equal(watchArgs(['--every', '2147483']).everySec, 2147483);
+  });
+});
+
+describe('watch pulse deadline', () => {
+  test('--for ends the pulse at its deadline and invokes the window-end hook', async () => {
+    const { root, main } = initRepo('bro-watch-deadline-');
+    let ticks = 0;
+    let ends = 0;
+    try {
+      await runWatchPulse(
+        main,
+        0.1,
+        0.2,
+        async () => {
+          ticks += 1;
+        },
+        () => {
+          ends += 1;
+        }
+      );
+      assert.ok(ticks >= 1);
+      assert.equal(ends, 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

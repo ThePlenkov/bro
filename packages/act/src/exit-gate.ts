@@ -23,7 +23,8 @@ function threadsBlocker(state: PrActState): string {
 /** The reopened threads on a state — tolerant of a record written
  *  by an older bro, which has no such field. */
 function reopenedThreadsOf(state: PrActState): ReopenedThread[] {
-  return state.reopenedThreads ?? [];
+  const threads: unknown = state.reopenedThreads;
+  return Array.isArray(threads) ? threads : [];
 }
 
 /** The reopened-thread cycle-guard report lines — extracted so the
@@ -115,6 +116,9 @@ export function evaluateExitGate(
   }
   if (state.ciFailing > 0) {
     blockers.push(`${state.ciFailing} failing check(s)`);
+  }
+  for (const context of state.requiredChecksMissing ?? []) {
+    blockers.push(`required status check "${context}" is missing from the head`);
   }
   if (state.reviewersPending > 0) {
     blockers.push(`${state.reviewersPending} AI reviewer(s) still running — recheck`);

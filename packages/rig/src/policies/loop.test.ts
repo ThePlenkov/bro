@@ -8,11 +8,13 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import type { ReviewFacade, TaskStore } from '@broject/core';
+import { SpawnError, type ReviewFacade, type TaskStore } from '@broject/core';
 import { DEFAULT_LOOP_CONFIG, type LoopConfig, type LoopItem } from '@broject/loop';
 import type { ReadyBead } from '../ready.ts';
 import {
   freshLoopQueue,
+  autoMergeArmedForMember,
+  findPrForReattach,
   loopPolicy,
   loopWatch,
   topFillers,
@@ -22,6 +24,25 @@ import {
   type LoopLane,
   type LoopMember,
 } from './loop.ts';
+
+describe('auto-merge lifecycle decisions', () => {
+  test('keeps the decision recorded when requireApproval changes', () => {
+    assert.equal(autoMergeArmedForMember(true, true, true), true);
+    assert.equal(autoMergeArmedForMember(false, true, false), false);
+  });
+
+  test('legacy members use the current config only when no decision was recorded', () => {
+    assert.equal(autoMergeArmedForMember(undefined, true, false), true);
+    assert.equal(autoMergeArmedForMember(undefined, true, true), false);
+  });
+
+  test('reattach lookup falls back to landed PRs after open-only lookup is empty', () => {
+    const rev = {
+      prsForBranch: (_branch: string, state?: 'open' | 'all') => (state === 'all' ? [42] : []),
+    } as unknown as ReviewFacade;
+    assert.equal(findPrForReattach(rev, 'loop/bro-x'), 42);
+  });
+});
 
 // --- wallWaitUntil — the wall settle's wait clock (spec bro-36bhc) -------------
 
@@ -109,17 +130,50 @@ interface World {
   said: string[];
   errored: string[];
   updates: { id: string; patch: Record<string, unknown> }[];
+  endRuns: string[];
+  failDefer: { value: boolean };
   statuses: Map<string, string>;
   /** scripted claimCandidates answers — shifted per call, last repeats */
   candidates: { candidates: ReadyBead[]; foreign: number }[];
   root: string;
 }
 
+const inertLoopDeps: Pick<
+  LoopDeps,
+  | 'mergePr'
+  | 'disableAutoMerge'
+  | 'settleSessions'
+  | 'reportOutcome'
+  | 'syncStackLines'
+  | 'stackSlotFor'
+  | 'stackLockPath'
+  | 'recordStackEdge'
+  | 'defaultBranch'
+  | 'worktrees'
+  | 'openFleetPrs'
+  | 'finishAudit'
+> = {
+  mergePr: async () => {},
+  disableAutoMerge: () => {},
+  settleSessions: () => {},
+  reportOutcome: async () => {},
+  syncStackLines: () => [],
+  stackSlotFor: () => undefined,
+  stackLockPath: () => null,
+  recordStackEdge: () => {},
+  defaultBranch: () => 'main',
+  worktrees: () => null,
+  openFleetPrs: () => [],
+  finishAudit: () => {},
+};
+
 function world(over: Partial<LoopCtx> = {}, cfgOver: Partial<LoopConfig> = {}): World {
   const root = mkdtempSync(join(tmpdir(), 'bro-loop-policy-'));
   const said: string[] = [];
   const errored: string[] = [];
   const updates: World['updates'] = [];
+  const endRuns: string[] = [];
+  const failDefer = { value: false };
   const statuses = new Map<string, string>();
   const candidates: World['candidates'] = [];
   const tasks = {
@@ -131,6 +185,9 @@ function world(over: Partial<LoopCtx> = {}, cfgOver: Partial<LoopConfig> = {}): 
       ids.filter(id => statuses.has(id)).map(id => ({ id, status: statuses.get(id) })),
     update: (id: string, patch: Record<string, unknown>) => {
       updates.push({ id, patch });
+      if (failDefer.value && ('defer' in patch || patch.status === 'deferred')) {
+        throw new Error('defer failed');
+      }
     },
   } as unknown as TaskStore;
   const deps: LoopDeps = {
@@ -146,7 +203,7 @@ function world(over: Partial<LoopCtx> = {}, cfgOver: Partial<LoopConfig> = {}): 
     sleepMs: async () => {},
     reapRuns: () => {},
     beginRun: () => {},
-    endRun: () => {},
+    endRun: slug => endRuns.push(slug),
     runLog: () => null,
     projectScope: () => ({ kind: 'test' }),
     claimCandidates: () => {
@@ -161,17 +218,7 @@ function world(over: Partial<LoopCtx> = {}, cfgOver: Partial<LoopConfig> = {}): 
     admitTemplate: () => ({ reservation: undefined, crossKind: [] }),
     providerWall: () => undefined,
     bootstrap: () => ({ status: 0, signal: null }),
-    mergePr: async () => {},
-    settleSessions: () => {},
-    reportOutcome: async () => {},
-    syncStackLines: () => [],
-    stackSlotFor: () => undefined,
-    stackLockPath: () => null,
-    recordStackEdge: () => {},
-    defaultBranch: () => 'main',
-    worktrees: () => null,
-    openFleetPrs: () => [],
-    finishAudit: () => {},
+    ...inertLoopDeps,
   };
   const ctx: LoopCtx = {
     deps,
@@ -188,7 +235,7 @@ function world(over: Partial<LoopCtx> = {}, cfgOver: Partial<LoopConfig> = {}): 
     q: freshLoopQueue(),
     ...over,
   };
-  return { ctx, said, errored, updates, statuses, candidates, root };
+  return { ctx, said, errored, updates, endRuns, failDefer, statuses, candidates, root };
 }
 
 describe('loopPolicy.select — the claim pick', () => {
@@ -196,6 +243,26 @@ describe('loopPolicy.select — the claim pick', () => {
     const w = world();
     w.candidates.push({ candidates: [], foreign: 0 });
     assert.equal(loopPolicy.select(w.ctx), undefined);
+  });
+
+  test('ceiling hold does not drain a queue while the gate stack is settling', async () => {
+    const w = world({}, { maxOpenTotal: 1 });
+    let open = true;
+    w.ctx.deps.openFleetPrs = () =>
+      (open ? [{ pr: 1, headRef: 'loop/held', state: 'OPEN' }] : []);
+    w.ctx.q.stack.push(member([], w.root));
+    w.candidates.push({ candidates: [], foreign: 0 });
+
+    assert.equal(await loopPolicy.tryClaim(w.ctx), false);
+    assert.equal(w.ctx.q.drained, false);
+
+    // The gate landing frees the stack and the ceiling; the next tick must
+    // get a fresh readiness verdict instead of inheriting the held tick's
+    // premature drain marker.
+    w.ctx.q.stack.length = 0;
+    open = false;
+    assert.equal(await loopPolicy.tryClaim(w.ctx), false);
+    assert.equal(w.ctx.q.drained, true);
   });
 
   test('a foreign-only remainder reports and selects nothing', () => {
@@ -234,6 +301,20 @@ describe('loopPolicy.onPark — the park transition', () => {
 });
 
 describe('loopPolicy.serviceMember — cadence and wall waits', () => {
+  test('retains custody when a spawn refusal cannot defer the bead', async () => {
+    const w = world();
+    w.failDefer.value = true;
+    w.statuses.set('b1', 'in_progress');
+    w.ctx.deps.spawnWorker = async () => {
+      throw new SpawnError('spawn refused', 'input');
+    };
+    const m = member([bead('b1')], w.root, { wallWaitUntil: NOW - 1 });
+
+    assert.equal(await loopPolicy.serviceMember(w.ctx, m), 'parked');
+    assert.deepEqual(w.endRuns, []);
+    assert.ok(w.said.some(message => message.includes('custody retained')));
+  });
+
   test('a member inside its wall wait is kept and re-polls at expiry', async () => {
     const w = world();
     const until = NOW + 120_000;

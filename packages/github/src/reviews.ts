@@ -7,6 +7,7 @@ import {
   bodyMeta,
   gh,
   ghAsync,
+  ghHost,
   ghJson,
   ghJsonAsync,
   ghTry,
@@ -17,10 +18,13 @@ import {
   stripMeta,
   withMeta,
 } from '@broject/core';
+import { githubRefIdentity } from '@broject/core';
 import type {
   ApprovalProbeOpts,
   ApprovalVerdict,
   CheckInfo,
+  CreatePrInput,
+  CreatedPr,
   MergeOpts,
   MergedPr,
   MergedPrInfo,
@@ -31,6 +35,8 @@ import type {
   PrTarget,
   ReviewComment,
   ReviewFacade,
+  ReactionKind,
+  ReactionResult,
   ReviewThread,
   ScanOpts,
   StackMembership,
@@ -115,6 +121,151 @@ function checks(t: PrTarget, requiredOnly = false): CheckInfo[] {
     throw new Error(`gh pr checks failed: ${res.err}`);
   }
   return [];
+}
+
+/** Check-run conclusion → rollup bucket, the mapping `gh pr checks`
+ *  applies. Unlisted conclusions fall to `fail`: an unreadable outcome
+ *  is never a pass. */
+const RUN_CONCLUSION_BUCKET = new Map<string, string>([
+  ['success', 'pass'],
+  ['neutral', 'pass'],
+  ['skipped', 'skipping'],
+  ['cancelled', 'cancel'],
+]);
+
+/** Commit-status state → rollup bucket; unlisted states read fail. */
+const STATUS_STATE_BUCKET = new Map<string, string>([
+  ['success', 'pass'],
+  ['pending', 'pending'],
+]);
+
+interface CommitCheckRun {
+  name?: string;
+  status?: string;
+  conclusion?: string | null;
+}
+
+interface CommitStatus {
+  context?: string;
+  state?: string;
+}
+
+const runInfo = (r: CommitCheckRun): CheckInfo => {
+  const done = r.status === 'completed';
+  const conclusion = r.conclusion ?? '';
+  return {
+    name: r.name ?? '',
+    state: done ? conclusion.toUpperCase() : (r.status ?? 'queued').toUpperCase(),
+    bucket: done ? (RUN_CONCLUSION_BUCKET.get(conclusion) ?? 'fail') : 'pending',
+  };
+};
+
+const statusInfo = (st: CommitStatus): CheckInfo => ({
+  name: st.context ?? '',
+  state: (st.state ?? '').toUpperCase(),
+  bucket: STATUS_STATE_BUCKET.get(st.state ?? '') ?? 'fail',
+});
+
+/** Every check reported on one commit (BRO-21 evidence) — the commit's
+ *  latest check-runs plus its legacy commit statuses, as CheckInfo rows.
+ *  A failed host read throws: the evidence engine reads that as
+ *  unverifiable, never as "no checks". */
+function commitChecks(repo: string, sha: string): CheckInfo[] {
+  const base = `repos/${repo}/commits/${sha}`;
+  const runs = ghPaged<{ check_runs?: CommitCheckRun[] }, CommitCheckRun>(
+    `${base}/check-runs`,
+    res => res.check_runs
+  );
+  const statuses = ghPaged<{ statuses?: CommitStatus[] }, CommitStatus>(
+    `${base}/status`,
+    res => res.statuses
+  );
+  return [...runs.map(runInfo), ...statuses.map(statusInfo)].filter(c => c.name !== '');
+}
+
+/** Every page of a 100-per-page endpoint, read until a short page. */
+function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
+  const out: T[] = [];
+  for (let page = 1; ; page += 1) {
+    const batch = items(ghJson<R>(['api', `${path}?per_page=100&page=${page}`])) ?? [];
+    out.push(...batch);
+    if (batch.length < 100) return out;
+  }
+}
+
+type Ruleset = {
+  enforcement?: string;
+  conditions?: { ref_name?: { include?: string[] } };
+  rules?: Array<{
+    type?: string;
+    parameters?: { required_status_checks?: Array<{ context?: string }> };
+  }>;
+};
+
+/** Match the limited glob syntax used by ruleset ref conditions without
+ * compiling operator-provided text as a regular expression. */
+const refMatches = (pattern: string, ref: string): boolean => {
+  let patternIndex = 0;
+  let refIndex = 0;
+  let starIndex = -1;
+  let starRefIndex = -1;
+  while (refIndex < ref.length) {
+    const token = pattern[patternIndex];
+    if (token === '?' || token === ref[refIndex]) {
+      patternIndex += 1;
+      refIndex += 1;
+      continue;
+    }
+    if (['*'].includes(token)) {
+      starIndex = patternIndex++;
+      starRefIndex = refIndex;
+      continue;
+    }
+    if (starIndex < 0) {
+      return false;
+    }
+    patternIndex = starIndex + 1;
+    refIndex = ++starRefIndex;
+  }
+  while (pattern[patternIndex] === '*') {
+    patternIndex += 1;
+  }
+  return patternIndex === pattern.length;
+};
+
+const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
+  ...new Set(
+    rulesets
+      .filter(r => r.enforcement !== 'disabled')
+      .filter(r => {
+        const refs = r.conditions?.ref_name?.include;
+        return refs === undefined || refs.some(ref => refMatches(ref, baseRef));
+      })
+      .flatMap(r =>
+        (r.rules ?? [])
+          .filter(rule => rule.type === 'required_status_checks')
+          .flatMap(rule =>
+            (rule.parameters?.required_status_checks ?? []).flatMap(check =>
+              check.context === undefined ? [] : [check.context]
+            )
+          )
+      )
+  ),
+];
+
+function requiredStatusChecks(t: PrTarget): string[] {
+  const { baseRef } = prMeta(t);
+  const raw = ghJson<unknown>([
+    'api',
+    '--paginate',
+    '--slurp',
+    `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
+  ]);
+  const pages = Array.isArray(raw) ? raw : [];
+  const rulesets = pages
+    .flatMap(page => (Array.isArray(page) ? page : [page]))
+    .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+  return requiredContexts(rulesets, baseRef);
 }
 
 function checkAnnotations(
@@ -1194,6 +1345,21 @@ async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo
   return [];
 }
 
+async function requiredStatusChecksAsync(t: PrTarget): Promise<string[]> {
+  const { baseRef } = await prMetaAsync(t);
+  const raw = await ghJsonAsync<unknown>([
+    'api',
+    '--paginate',
+    '--slurp',
+    `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
+  ]);
+  const pages = Array.isArray(raw) ? raw : [];
+  const rulesets = pages
+    .flatMap(page => (Array.isArray(page) ? page : [page]))
+    .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+  return requiredContexts(rulesets, baseRef);
+}
+
 async function checkAnnotationsAsync(
   repo: string,
   headSha: string,
@@ -1661,15 +1827,8 @@ async function scanPrNode(t: PrTarget, node: ScanNode | null): Promise<MergedPrS
   if (!mergedAt && !(state === 'CLOSED' && closedAt)) {
     return null;
   }
-  let threads = toReviewThreads(node.reviewThreads?.nodes ?? []);
-  // >100 threads on one PR is rare — full paginated fetch per-PR.
-  if (node.reviewThreads?.pageInfo?.hasNextPage) {
-    try {
-      threads = await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
-    } catch {
-      return null;
-    }
-  }
+  const threads = await scanThreads(t, node);
+  if (threads === null) return null;
   return {
     info: {
       title: node.title ?? '',
@@ -1683,6 +1842,17 @@ async function scanPrNode(t: PrTarget, node: ScanNode | null): Promise<MergedPrS
     labels: (node.labels?.nodes ?? []).map(l => l.name ?? ''),
     updatedAt: node.updatedAt ?? null,
   };
+}
+
+async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] | null> {
+  if (!node.reviewThreads?.pageInfo?.hasNextPage) {
+    return toReviewThreads(node.reviewThreads?.nodes ?? []);
+  }
+  try {
+    return await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
+  } catch {
+    return null;
+  }
 }
 
 /** Aliased-GraphQL probe: one `gh api graphql` call per ~15 PRs covers
@@ -1893,10 +2063,180 @@ function graphql(query: string, vars: Record<string, string>): void {
   }
 }
 
+const REACTION_ALIASES: Record<ReactionKind, string> = {
+  '+1': 'THUMBS_UP',
+  thumbs_up: 'THUMBS_UP',
+  '-1': 'THUMBS_DOWN',
+  thumbs_down: 'THUMBS_DOWN',
+  eyes: 'EYES',
+};
+
+function viewerReactionId(content: string, kind: string): string | undefined {
+  const found = ghJson<{
+    data?: {
+      node?: {
+        reactionGroups?: Array<{
+          content: string;
+          viewerHasReacted: boolean;
+          reactions?: { nodes?: Array<{ id: string }> };
+        }>;
+      };
+    };
+  }>([
+    'api',
+    'graphql',
+    '-f',
+    'query=query($id:ID!){node(id:$id){... on Reactable{reactionGroups{content viewerHasReacted reactions(first:1){nodes{id}}}}}}',
+    '-f',
+    `id=${content}`,
+  ]);
+  const group = found.data?.node?.reactionGroups
+    ?.filter(item => item.content === kind)
+    .find(item => item.viewerHasReacted);
+  return group?.reactions?.nodes?.[0]?.id;
+}
+
+function removeGithubReaction(
+  content: string,
+  reaction: ReactionKind,
+  kind: string
+): ReactionResult {
+  if (!viewerReactionId(content, kind)) {
+    return { artifact: content, reaction, removed: true, counts: {} };
+  }
+  graphql(
+    'mutation($id:ID!,$content:ReactionContent!){removeReaction(input:{subjectId:$id,content:$content}){reaction{id}}}',
+    { id: content, content: kind }
+  );
+  return { artifact: content, reaction, removed: true, counts: {} };
+}
+
+function addGithubReaction(content: string, reaction: ReactionKind, kind: string): ReactionResult {
+  const result = ghJson<{
+    data?: { addReaction?: { reaction?: { content?: string } } };
+    errors?: unknown;
+  }>([
+    'api',
+    'graphql',
+    '-f',
+    'query=mutation($id:ID!,$content:ReactionContent!){addReaction(input:{subjectId:$id,content:$content}){reaction{content}}}',
+    '-f',
+    `id=${content}`,
+    '-f',
+    `content=${kind}`,
+  ]);
+  if (result.errors || !result.data?.addReaction?.reaction) {
+    throw new Error(`GitHub reaction failed: ${JSON.stringify(result.errors ?? result)}`);
+  }
+  return { artifact: content, reaction, removed: false, counts: {} };
+}
+
+function githubReaction(
+  target: PrTarget | string,
+  reaction: ReactionKind,
+  remove = false
+): ReactionResult {
+  const content =
+    typeof target === 'string'
+      ? target
+      : (() => {
+          const { owner, name } = parts(target.repo);
+          const result = ghJson<{ data?: { repository?: { pullRequest?: { id?: string } } } }>([
+            'api',
+            'graphql',
+            '-f',
+            'query=query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){id}}}',
+            '-f',
+            `o=${owner}`,
+            '-f',
+            `r=${name}`,
+            '-F',
+            `n=${target.pr}`,
+          ]);
+          const id = result.data?.repository?.pullRequest?.id;
+          if (!id) throw new Error(`pull request #${target.pr} not found`);
+          return id;
+        })();
+  const kind = REACTION_ALIASES[reaction];
+  return remove
+    ? removeGithubReaction(content, reaction, kind)
+    : addGithubReaction(content, reaction, kind);
+}
+
+/** `gh pr create`, idempotent on the head branch — a crash or a racing
+ *  creator is resolved by re-listing the branch, never by editing or
+ *  duplicating the existing PR. */
+type CreatedPrRow = { number: number; url: string };
+
+function firstRow(rows: CreatedPrRow[]): CreatedPrRow | null {
+  return rows.at(0) ?? null;
+}
+
+function listOpenPrs(dir: string, input: CreatePrInput): CreatedPrRow[] {
+  return ghJson(
+    [
+      'pr',
+      'list',
+      '--repo',
+      input.repo,
+      '--head',
+      input.head,
+      '--state',
+      'open',
+      '--json',
+      'number,url',
+    ],
+    dir
+  );
+}
+
+function createArgs(input: CreatePrInput): string[] {
+  const args = [
+    'pr',
+    'create',
+    '--repo',
+    input.repo,
+    '--head',
+    input.head,
+    '--title',
+    input.title,
+    '--body',
+    input.body,
+  ];
+  if (input.base !== undefined) args.push('--base', input.base);
+  if (input.draft === true) args.push('--draft');
+  return args;
+}
+
+function createdFromOutput(out: string): CreatedPr | null {
+  const found = /\/pull\/(\d+)/.exec(out.trim());
+  return found === null ? null : { pr: Number(found[1]), url: out.trim() };
+}
+
+function createdOrThrow(dir: string, input: CreatePrInput): CreatedPr {
+  const created = firstRow(listOpenPrs(dir, input));
+  if (created === null) throw new Error(`gh pr create for ${input.head} returned no usable PR`);
+  return { pr: created.number, url: created.url };
+}
+
+function createPr(dir: string, input: CreatePrInput): CreatedPr {
+  const existing = firstRow(listOpenPrs(dir, input));
+  if (existing !== null) return { pr: existing.number, url: existing.url };
+  try {
+    const created = createdFromOutput(gh(createArgs(input), dir));
+    return created ?? createdOrThrow(dir, input);
+  } catch (err) {
+    const raced = firstRow(listOpenPrs(dir, input));
+    if (raced === null) throw err;
+    return { pr: raced.number, url: raced.url };
+  }
+}
+
 /** The ReviewFacade bound to a dir — `gh repo view`/`gh pr view` run
  *  there so repo/PR detection follows the facade's repo, not cwd. */
 export function githubReview(dir: string = process.cwd()): ReviewFacade {
   return {
+    refIdentity: { ...githubRefIdentity, host: ghHost() },
     resolveRepo: (positional: string[] = []) => resolveRepo(positional, dir),
     resolveRepoAsync: (positional: string[] = []) => resolveRepoAsync(positional, dir),
     prLink,
@@ -1938,6 +2278,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         ],
         dir
       ).map(p => p.number);
+    },
+    createPr(input) {
+      return createPr(dir, input);
     },
     openPrs(repo) {
       // the facade's most-recently-updated-first order comes from the
@@ -1996,6 +2339,8 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     scanMergedPrs,
     labelPrs,
     checks,
+    commitChecks,
+    requiredStatusChecks,
     checkAnnotations,
     reviewedShas,
 
@@ -2004,12 +2349,14 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     humanApprovedAsync,
     vetoReviews,
     checksAsync,
+    requiredStatusChecksAsync,
     checkAnnotationsAsync,
     reviewedShasAsync,
     prFilesAsync,
 
     prFiles,
     reviewThreads,
+    react: githubReaction,
     labels,
     prUpdatedAt,
     prBody(t) {
@@ -2114,6 +2461,11 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         console.log(gh(args));
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (/base branch policy prohibits the merge|add --auto/i.test(msg)) {
+          console.error(`merge: sync merge refused — ${msg.trim()} — retrying with --auto`);
+          console.log(gh([...args, '--auto']));
+          return postMergeState(t);
+        }
         if (!/asynchronous merge|merge queue/i.test(msg)) {
           throw err;
         }

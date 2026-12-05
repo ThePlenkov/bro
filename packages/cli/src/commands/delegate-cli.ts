@@ -22,9 +22,10 @@ function usage(exitCode: ExitCode = 2): never {
                [--worktree <path>] [--auto-approve]] [--beads-dir <dir>]
               [--json]
               --wait (default) asks another agent synchronously: one
-              pooled ACP turn against the resolved providers.<name> acp
-              entry — the reply text lands on stdout, --json adds
-              provider/model/stopReason provenance. --detach does real
+              pooled ACP turn, or one chat-completions turn for an api
+              provider with a chat surface — the reply text lands on
+              stdout, --json adds provider/model/stopReason provenance.
+              --detach does real
               work: the registry spawn 'bro agents run' takes (routing,
               walls, fleet cap, quotas), returning the new agentId. The
               caller's BRO_AGENT_ID rides as delegatedBy provenance on
@@ -118,7 +119,8 @@ function printWait(result: DelegateWaitResult): void {
   // the reply IS the output — provenance rides stderr so a pipeline
   // consumer never parses badge text out of the answer
   const cls = result.class === undefined ? '' : ` · class ${result.class}`;
-  console.error(`provider ${result.provider} · model ${result.model}${cls} · ${result.stopReason}`);
+  const stop = result.stopReason ?? 'no stop reason';
+  console.error(`provider ${result.provider} · model ${result.model}${cls} · ${stop}`);
   console.log(result.text);
 }
 

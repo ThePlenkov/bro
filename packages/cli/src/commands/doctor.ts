@@ -1,3 +1,4 @@
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro doctor` — environment diagnostics. bro orchestrates gh + bd + git +
  * worktrees + spawned agents — external tools with independent failure
@@ -12,6 +13,8 @@
  */
 import { spawnSync, execFileSync } from 'node:child_process';
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
   readdirSync,
   readFileSync,
@@ -38,6 +41,7 @@ import {
   bdTry,
   CONFIG_SECTION_LAYERS,
   CORE_CONFIG_SECTIONS,
+  compareCodeUnits,
   connectors,
   displayUrl,
   doltDirHealth,
@@ -2672,18 +2676,179 @@ function meshChecks(
   mesh: {
     rig?: string;
     peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
-  }
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      credentialsRef?: string;
+      account?: string;
+      accountRef?: string;
+      required: boolean;
+    };
+  },
+  network = false
 ): DoctorCheck[] {
   const aliases = Object.keys(mesh.peers);
-  if (mesh.rig === undefined && aliases.length === 0) {
+  if (mesh.rig === undefined && aliases.length === 0 && mesh.nats === undefined) {
     return [];
   }
-  const { row, remotes } = meshPeerChecks(aliases, mesh.peers);
-  const out = [meshRigCheck(dir, mesh.rig), row];
-  if (remotes > 0) {
-    out.push(meshDoltCheck());
+  const out: DoctorCheck[] = [];
+  if (mesh.rig !== undefined || aliases.length > 0) {
+    const { row, remotes } = meshPeerChecks(aliases, mesh.peers);
+    out.push(meshRigCheck(dir, mesh.rig), row);
+    if (remotes > 0) {
+      out.push(meshDoltCheck());
+    }
+  }
+  if (mesh.nats !== undefined) {
+    out.push(natsCheck(mesh.nats, mesh.rig, network));
+  } else if (mesh.rig !== undefined || aliases.length > 0) {
+    out.push(
+      natsCheck({
+        url: 'nats://127.0.0.1:4222',
+        enabled: false,
+        allowSpawn: false,
+        required: false,
+      })
+    );
   }
   return out;
+}
+
+interface NatsDoctorConfig {
+  url: string;
+  enabled: boolean;
+  allowSpawn: boolean;
+  serverCommand?: string;
+  credentialsEnv?: string;
+  credentialsRef?: string;
+  account?: string;
+  accountRef?: string;
+  required: boolean;
+}
+
+function redactedNatsUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'nats:' && parsed.protocol !== 'tls:') return null;
+    const port = parsed.port === '' ? '4222' : parsed.port;
+    return `${parsed.protocol}//${parsed.hostname}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+function executableOnPath(command: string): boolean {
+  const path = process.env.PATH ?? '';
+  const names = process.platform === 'win32' ? [command, `${command}.exe`] : [command];
+  return path.split(delimiter).some(dir => {
+    if (dir === '') return false;
+    return names.some(name => {
+      try {
+        accessSync(join(dir, name), fsConstants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  });
+}
+
+/** A read-only readiness probe. It deliberately runs a tiny helper rather
+ * than the configured server command: doctor may inspect NATS, never start it. */
+function natsReady(rawUrl: string): 'ready' | 'offline' {
+  const safeUrl = redactedNatsUrl(rawUrl);
+  if (safeUrl === null) return 'offline';
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+    if (parsed.protocol === 'nats:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname))
+      return 'offline';
+    const port = Number(parsed.port || 4222);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return 'offline';
+  } catch {
+    return 'offline';
+  }
+  const probe = [
+    "import { createConnection } from 'node:net';",
+    'const socket = createConnection({ host: process.env.BRO_NATS_HOST, port: Number(process.env.BRO_NATS_PORT) });',
+    'const done = value => { socket.destroy(); process.exit(value ? 0 : 1); };',
+    'socket.setTimeout(300);',
+    "socket.once('data', chunk => done(chunk.toString('utf8').startsWith('INFO ')));",
+    "socket.once('timeout', () => done(false));",
+    "socket.once('error', () => done(false));",
+  ].join(' ');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+    env: {
+      ...process.env,
+      BRO_NATS_HOST: parsed.hostname,
+      BRO_NATS_PORT: parsed.port,
+    },
+    stdio: 'ignore',
+    timeout: 1_000,
+  });
+  return result.status === 0 ? 'ready' : 'offline';
+}
+
+function natsCheck(nats: NatsDoctorConfig, rig?: string, network = false): DoctorCheck {
+  const credentialRef = nats.credentialsRef ?? nats.credentialsEnv;
+  const credentials =
+    credentialRef !== undefined && isEnvName(credentialRef) ? credentialRef : 'invalid';
+  const pathCommand = nats.serverCommand ?? 'nats-server';
+  if (!nats.enabled) {
+    return check(
+      'mesh-nats',
+      'warn',
+      `url=unconfigured credentials=${credentials} probe=skipped owner=unconfigured path=skipped error=none`,
+      'set mesh.nats.enabled to true to enable the NATS facade'
+    );
+  }
+  if (rig === undefined) {
+    return check(
+      'mesh-nats',
+      nats.required ? 'fail' : 'warn',
+      `url=${redactedNatsUrl(nats.url) ?? 'malformed'} credentials=${credentials} probe=skipped owner=unconfigured path=skipped error=missing-rig`,
+      'set mesh.rig to enable the NATS bridge'
+    );
+  }
+  const safeUrl = redactedNatsUrl(nats.url);
+  if (safeUrl === null) {
+    return check(
+      'mesh-nats',
+      'fail',
+      `url=malformed credentials=${credentials} probe=invalid owner=offline path=${nats.allowSpawn ? 'unknown' : 'skipped'} error=malformed-url`,
+      'set mesh.nats.url to a nats:// loopback or tls:// remote URL'
+    );
+  }
+  if (!network) {
+    return check(
+      'mesh-nats',
+      'warn',
+      `url=${safeUrl} credentials=${credentials} probe=skipped owner=unknown path=${nats.allowSpawn ? 'unknown' : 'skipped'} error=network-opt-in`,
+      'rerun with --network to probe the NATS endpoint'
+    );
+  }
+  const readiness = natsReady(nats.url);
+  const path = nats.allowSpawn
+    ? executableOnPath(pathCommand)
+      ? 'available'
+      : 'missing'
+    : 'skipped';
+  const owner = readiness === 'ready' ? 'unknown' : 'offline';
+  const status: DoctorStatus = readiness === 'ready' ? 'ok' : nats.required ? 'fail' : 'warn';
+  const error = readiness === 'ready' ? 'none' : 'endpoint-unavailable';
+  return check(
+    'mesh-nats',
+    status,
+    `url=${safeUrl} credentials=${credentials} probe=${readiness} owner=${owner} path=${path} error=${error}`,
+    readiness === 'ready'
+      ? undefined
+      : nats.required
+        ? 'start nats-server or set mesh.nats.required to false'
+        : 'start nats-server or keep the optional facade offline'
+  );
 }
 
 function credentialScopeChecks(dir: string, cfg: any): DoctorCheck[] {
@@ -2739,6 +2904,41 @@ function credentialScopeChecks(dir: string, cfg: any): DoctorCheck[] {
   } catch {
     return [];
   }
+}
+
+function hookConnectorChecks(
+  dir: string,
+  cfg: { hooks: { connectors: Array<{ event: string; command: string }> } }
+): DoctorCheck[] {
+  const connectors = cfg.hooks?.connectors ?? [];
+  if (connectors.length === 0) return [];
+  const root = repoRoot(dir);
+  const perfDir =
+    root === null ? null : join(gitCommonDir(root) ?? join(root, '.git'), 'bro', 'hooks', 'perf');
+  const timings = new Map<string, number[]>();
+  if (perfDir !== null && isDir(perfDir)) {
+    for (const file of readdirSync(perfDir).filter(name => name.endsWith('.jsonl'))) {
+      try {
+        for (const line of readFileSync(join(perfDir, file), 'utf8').split('\n')) {
+          const row = JSON.parse(line) as Record<string, unknown>;
+          const ms = row.ms;
+          if (typeof row.connector === 'string' && typeof ms === 'number' && Number.isInteger(ms)) {
+            const values = timings.get(row.connector) ?? [];
+            values.push(ms);
+            timings.set(row.connector, values);
+          }
+        }
+      } catch {
+        // A torn telemetry row is already handled by the perf reader.
+      }
+    }
+  }
+  return connectors.map(connector => {
+    const values = [...(timings.get(connector.command) ?? [])].sort((a, b) => a - b);
+    const p50 =
+      values.length === 0 ? 'no telemetry' : `${values[Math.floor((values.length - 1) / 2)]}ms p50`;
+    return check('hook-connector', 'ok', `${connector.event} ${connector.command} · ${p50}`);
+  });
 }
 
 // --- session-ledger health (bro-izpyk.1.3) ---------------------------------
@@ -2858,7 +3058,8 @@ function pluginDirEvidence(pluginsDir: string): string | null {
   } catch {
     // unreadable plugins dir — the fixed candidates still apply
   }
-  return candidates.some(existsSync) ? 'plugin dir' : null;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- candidates are fixed bro plugin paths plus directory entries returned by this same scan; existence is the only probe
+  return candidates.some(path => existsSync(path)) ? 'plugin dir' : null;
 }
 
 interface WiredHosts {
@@ -3232,10 +3433,10 @@ function ledgerAdaptersCheck(dir: string, env: NodeJS.ProcessEnv): DoctorCheck {
   // artifact bytes, so coverage dedupes by name
   const uncovered = [
     ...new Set(installed.filter(r => !adapterEmitProbe(r.path)).map(r => r.client)),
-  ].sort();
+  ].sort(compareCodeUnits);
   const covered = [
     ...new Set(installed.map(r => r.client).filter(c => !uncovered.includes(c))),
-  ].sort();
+  ].sort(compareCodeUnits);
   if (uncovered.length > 0) {
     return check(
       'ledger-adapters',
@@ -3312,6 +3513,16 @@ export function runDoctorChecks(
   opts: { strict?: boolean; network?: boolean } = {}
 ): DoctorCheck[] {
   const checks: DoctorCheck[] = [checkNode()];
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    checks.push(
+      check(
+        'process-probes',
+        'warn',
+        `unsupported on ${process.platform}`,
+        'process attribution and liveness checks are unavailable'
+      )
+    );
+  }
 
   const git = probeBin('git');
   checks.push(
@@ -3359,13 +3570,14 @@ export function runDoctorChecks(
     // properties files live at the checkout root — doctor must resolve
     // them there even when run from a subdirectory (collect does the same)
     ...debtSourceChecks(root ?? dir, cfg.debt),
-    ...meshChecks(dir, cfg.mesh),
+    ...meshChecks(dir, cfg.mesh, opts.network === true),
     checkClientPlugins(dir),
     ...buildStampChecks(dir, root),
     ...(janitor === null ? [] : [janitor]),
     occupancyCheck(root),
     ...remoteChecks(dir, root, cfg.sync.remote, beadsDir, bd.found, opts.network ?? false),
-    ...credentialScopeChecks(dir, cfg)
+    ...credentialScopeChecks(dir, cfg),
+    ...hookConnectorChecks(dir, cfg)
   );
 
   return checks;
@@ -3442,5 +3654,8 @@ export async function runDoctorCommand(argv: string[]): Promise<void> {
   } else {
     printDoctor(checks, budget);
   }
-  process.exit(doctorExitCode(checks));
+  const exitCode = doctorExitCode(checks);
+  if (exitCode !== 0) {
+    exitFailure(exitCode);
+  }
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { DecideResult, JudgeFacade, ProviderEntry } from '@broject/core';
+import { CommandError } from '@broject/command';
 import {
   migrateStore,
   newDecisionId,
@@ -90,23 +91,24 @@ async function store(name: string): Promise<{ s: Store; close: () => void; path:
 }
 
 let seq = 0;
-/** Journal one decision — `at` pins created_at for the recall freeze. */
-async function journal(
-  s: Store,
-  over: {
-    contextId?: string;
-    at?: number;
-    taskText?: string | null;
-    candidates?: unknown;
-    table?: unknown;
-    stages?: unknown;
-    route?: string | null;
-    persistText?: boolean;
-    successPredicate?: string;
-  } = {}
-): Promise<string> {
-  const decisionId = newDecisionId();
-  const ok = await recordDecision(s, {
+type JournalOverrides = {
+  contextId?: string;
+  at?: number;
+  taskText?: string | null;
+  candidates?: unknown;
+  table?: unknown;
+  stages?: unknown;
+  route?: string | null;
+  persistText?: boolean;
+  successPredicate?: string;
+};
+
+/** Build the journal row — `at` pins created_at for the recall freeze. */
+function journalRow(
+  decisionId: string,
+  over: JournalOverrides
+): Parameters<typeof recordDecision>[1] {
+  return {
     kind: 'route',
     contextId: over.contextId ?? 'ctx:bench',
     decisionId,
@@ -126,7 +128,13 @@ async function journal(
     picked: 'static',
     successPredicate: over.successPredicate,
     persistText: over.persistText,
-  });
+  };
+}
+
+/** Journal one decision — `at` pins created_at for the recall freeze. */
+async function journal(s: Store, over: JournalOverrides = {}): Promise<string> {
+  const decisionId = newDecisionId();
+  const ok = await recordDecision(s, journalRow(decisionId, over));
   assert.equal(ok, true);
   return decisionId;
 }
@@ -480,7 +488,66 @@ describe('brouter bench replay', () => {
       assert.equal(m.failed, 5);
       assert.equal(m.skipped, 1);
       const singleton = report.detail.find(d => d.decisionId === singletonId)!;
-      assert.equal(singleton.picks['fake-provider'], 'skipped');
+      assert.deepEqual(singleton.picks['fake-provider'], { status: 'skipped', pick: null });
+    } finally {
+      close();
+    }
+  });
+
+  test('detail tags a route named skipped separately from an invoke-gate skip', async () => {
+    const { s, close, path } = await store('tagged-picks');
+    try {
+      const ctx = 'ctx:tagged-picks';
+      const taggedCandidates = [
+        {
+          reasons: ['label=skipped'],
+          route: { name: 'skipped', match: { labels: ['skipped'] }, chain: [{ provider: 'kilo' }] },
+          score: 2,
+        },
+        {
+          reasons: [],
+          route: { name: 'fallback', match: {}, chain: [{ provider: 'omp' }] },
+          score: 0,
+        },
+      ];
+      const taggedTable = {
+        kind: 'route',
+        version: 1,
+        routes: [
+          { name: 'skipped', match: { labels: ['skipped'] }, chain: [{ provider: 'kilo' }] },
+          { name: 'fallback', match: {}, chain: [{ provider: 'omp' }] },
+        ],
+      };
+      const picked = await journal(s, {
+        contextId: ctx,
+        candidates: taggedCandidates,
+        table: taggedTable,
+        route: 'skipped',
+      });
+      const gated = await journal(s, {
+        contextId: ctx,
+        candidates: [CANDIDATES[0]],
+        route: 'ui',
+      });
+      const report = await runBenchReplay({
+        dir: scratch,
+        db: s.db,
+        storePath: path,
+        contextId: ctx,
+        judges: ['fake-provider'],
+        providers: FAKE_PROVIDERS,
+        judge: JUDGE_CFG,
+        makeJudge: async () => fakeJudge([choice('skipped')], []),
+        invoke: 'ambiguous',
+        now: T0 + 120_000,
+      });
+      const pickedRow = report.detail.find(d => d.decisionId === picked)!;
+      const gatedRow = report.detail.find(d => d.decisionId === gated)!;
+      assert.deepEqual(pickedRow.picks['fake-provider'], {
+        status: 'answered',
+        pick: 'skipped',
+      });
+      assert.deepEqual(gatedRow.picks['fake-provider'], { status: 'skipped', pick: null });
     } finally {
       close();
     }
@@ -558,7 +625,7 @@ describe('brouter bench replay', () => {
       const row = report.detail.find(d => d.decisionId === target)!;
       // first-accepted < cutoff → both rows still vote 'fallback';
       // last-write-at would have evicted them and abstained
-      assert.equal(row.picks['t1-recall'], 'fallback');
+      assert.deepEqual(row.picks['t1-recall'], { status: 'answered', pick: 'fallback' });
     } finally {
       close();
     }
@@ -679,8 +746,8 @@ describe('brouter bench replay', () => {
       // frozen: only the two pre-T1 fallback successes vote → recall
       // decides 'fallback'; without the freeze the three post-T1 ui
       // successes would have decided 'ui'
-      assert.equal(row.picks['t1-recall'], 'fallback');
-      assert.equal(row.picks['static-table'], 'ui');
+      assert.deepEqual(row.picks['t1-recall'], { status: 'answered', pick: 'fallback' });
+      assert.deepEqual(row.picks['static-table'], { status: 'answered', pick: 'ui' });
     } finally {
       close();
     }
@@ -882,23 +949,22 @@ describe('brouter bench cmd', () => {
     assert.equal(parseSince('1700000000000'), 1_700_000_000_000);
     assert.equal(parseSince('2026-11-13T00:00:00Z'), Date.parse('2026-11-13T00:00:00Z'));
 
-    const origExit = process.exit;
-    const origErr = console.error;
-    const errs: string[] = [];
-    process.exit = ((code?: number) => {
-      throw new Error(`exit:${code}`);
-    }) as never;
-    console.error = ((m: string) => errs.push(m)) as never;
-    try {
-      // a safe integer past Date's ±8.64e15 — old check let it through
-      // and formatBenchReport() RangeError'd on toISOString()
-      assert.throws(() => parseSince('8640000000000001'), /exit:2/);
-      assert.throws(() => parseSince('99999999999999999999'), /exit:2/);
-      assert.throws(() => parseSince('not-a-date'), /exit:2/);
-      assert.match(errs[0] ?? '', /safe integer inside Date range/);
-    } finally {
-      process.exit = origExit;
-      console.error = origErr;
-    }
+    const errorFrom = (raw: string): CommandError => {
+      try {
+        parseSince(raw);
+        assert.fail('parseSince should reject invalid input');
+      } catch (error) {
+        if (!(error instanceof CommandError)) throw error;
+        assert.equal(error.kind, 'usage');
+        assert.equal(error.code, 2);
+        return error;
+      }
+    };
+
+    // A safe integer past Date's ±8.64e15 used to pass through and make
+    // formatBenchReport() throw RangeError on toISOString().
+    assert.match(errorFrom('8640000000000001').message, /brouter command failed/);
+    assert.match(errorFrom('99999999999999999999').message, /brouter command failed/);
+    assert.match(errorFrom('not-a-date').message, /brouter command failed/);
   });
 });

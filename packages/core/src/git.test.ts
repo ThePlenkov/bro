@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -63,6 +64,22 @@ function makeRepo(branch = 'main'): string {
   git(dir, ['config', 'user.name', 't']);
   git(dir, ['commit', '-qm', 'init', '--allow-empty']);
   return dir;
+}
+
+/** A bare repository with an initial commit, suitable for linked worktrees. */
+function makeBareRepo(root: string): string {
+  const bare = join(root, 'repo.git');
+  const seed = join(root, 'seed');
+  mkdirSync(seed);
+  git(root, ['init', '-q', '--bare', '-b', 'main', bare]);
+  git(seed, ['init', '-q', '-b', 'main']);
+  git(seed, ['config', 'user.email', 't@t']);
+  git(seed, ['config', 'user.name', 't']);
+  git(seed, ['commit', '-qm', 'init', '--allow-empty']);
+  git(seed, ['remote', 'add', 'origin', bare]);
+  git(seed, ['push', '-q', 'origin', 'main']);
+  rmSync(seed, { recursive: true, force: true });
+  return bare;
 }
 
 function commit(dir: string, subject: string, files: Record<string, string>): string {
@@ -660,6 +677,27 @@ describe('gitUpstreamBehind', () => {
       assert.equal(gitUpstreamBehind(dir), null);
     });
   });
+
+  test('a stalled git probe fails open within its deadline', {
+    skip: process.platform === 'win32',
+  }, () => {
+    withRepo(dir => {
+      const shim = mkdtempSync(join(tmpdir(), 'bro-git-upstream-shim-'));
+      try {
+        writeFileSync(join(shim, 'git'), '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
+        const previousPath = process.env.PATH;
+        process.env.PATH = `${shim}:${previousPath ?? ''}`;
+        try {
+          assert.equal(gitUpstreamBehind(dir, 1), null);
+        } finally {
+          if (previousPath === undefined) delete process.env.PATH;
+          else process.env.PATH = previousPath;
+        }
+      } finally {
+        rmSync(shim, { recursive: true, force: true });
+      }
+    });
+  });
 });
 
 describe('gitTryAsync', () => {
@@ -668,7 +706,9 @@ describe('gitTryAsync', () => {
     try {
       const result = await gitTryAsync(['-C', dir, 'rev-parse', '--show-toplevel']);
       assert.equal(result.code, 0);
-      assert.equal(result.out.trim(), dir);
+      // macOS exposes the system temp directory through /tmp while git
+      // reports its resolved /private/tmp spelling.
+      assert.equal(result.out.trim(), realpathSync(dir));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -745,9 +785,9 @@ test('gitUpstreamBehindAsync reports a positive upstream drift', async () => {
 describe('mainWorktreeRoot', () => {
   test('the main checkout resolves to itself, a subdirectory too', () => {
     withRepo(dir => {
-      assert.equal(mainWorktreeRoot(dir), dir);
+      assert.equal(mainWorktreeRoot(dir), realpathSync(dir));
       mkdirSync(join(dir, 'deep', 'nest'), { recursive: true });
-      assert.equal(mainWorktreeRoot(join(dir, 'deep', 'nest')), dir);
+      assert.equal(mainWorktreeRoot(join(dir, 'deep', 'nest')), realpathSync(dir));
     });
   });
 
@@ -756,9 +796,9 @@ describe('mainWorktreeRoot', () => {
       const linked = mkdtempSync(join(tmpdir(), 'bro-git-linked-'));
       try {
         git(dir, ['worktree', 'add', '-q', linked, '-b', 'work/x']);
-        assert.equal(mainWorktreeRoot(linked), dir);
+        assert.equal(mainWorktreeRoot(linked), realpathSync(dir));
         mkdirSync(join(linked, 'sub'), { recursive: true });
-        assert.equal(mainWorktreeRoot(join(linked, 'sub')), dir);
+        assert.equal(mainWorktreeRoot(join(linked, 'sub')), realpathSync(dir));
       } finally {
         rmSync(linked, { recursive: true, force: true });
       }
@@ -779,7 +819,7 @@ describe('mainWorktreeRoot', () => {
       git(wt, ['config', 'user.email', 't@t']);
       git(wt, ['config', 'user.name', 't']);
       git(wt, ['commit', '-qm', 'init', '--allow-empty']);
-      assert.equal(mainWorktreeRoot(wt), wt);
+      assert.equal(mainWorktreeRoot(wt), realpathSync(wt));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -799,7 +839,7 @@ describe('mainWorktreeRoot', () => {
       git(wt, ['config', 'user.name', 't']);
       git(wt, ['commit', '-qm', 'init', '--allow-empty']);
       git(wt, ['worktree', 'add', '-q', linked, '-b', 'work/sep']);
-      assert.equal(mainWorktreeRoot(linked), wt);
+      assert.equal(mainWorktreeRoot(linked), realpathSync(wt));
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(linked, { recursive: true, force: true });
@@ -818,10 +858,10 @@ describe('mainWorktreeRoot', () => {
       git(wt, ['config', 'user.email', 't@t']);
       git(wt, ['config', 'user.name', 't']);
       git(wt, ['commit', '-qm', 'init', '--allow-empty']);
-      assert.equal(mainWorktreeRoot(wt), wt);
+      assert.equal(mainWorktreeRoot(wt), realpathSync(wt));
       const linked = join(root, 'wt', 'linked');
       git(wt, ['worktree', 'add', '-q', linked, '-b', 'work/dotgit']);
-      assert.equal(mainWorktreeRoot(linked), wt);
+      assert.equal(mainWorktreeRoot(linked), realpathSync(wt));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -832,7 +872,7 @@ describe('mainWorktreeRoot', () => {
     const linked = mkdtempSync(join(tmpdir(), 'bro-git-barew-'));
     try {
       const bare = join(root, 'repo.git');
-      git(root, ['init', '-q', '--bare', '-b', 'main', bare]);
+      makeBareRepo(root);
       git(bare, ['worktree', 'add', '-q', linked, '-b', 'work/bare']);
       // from the linked checkout: no main worktree exists, so null —
       // the caller keeps its own dir rather than anchoring to git storage
@@ -856,7 +896,7 @@ describe('mainWorktreeRoot', () => {
 describe('gitWorktreeRoots', () => {
   test('a solo repo lists just its own root', () => {
     withRepo(dir => {
-      assert.deepEqual(gitWorktreeRoots(dir), [dir]);
+      assert.deepEqual(gitWorktreeRoots(dir), [realpathSync(dir)]);
     });
   });
 
@@ -865,9 +905,9 @@ describe('gitWorktreeRoots', () => {
       const linked = mkdtempSync(join(tmpdir(), 'bro-git-roots-'));
       try {
         git(dir, ['worktree', 'add', '-q', linked, '-b', 'work/roots']);
-        assert.deepEqual(gitWorktreeRoots(dir), [dir, linked]);
+        assert.deepEqual(gitWorktreeRoots(dir), [realpathSync(dir), realpathSync(linked)]);
         // from inside the linked checkout the set is the same
-        assert.deepEqual(gitWorktreeRoots(linked), [dir, linked]);
+        assert.deepEqual(gitWorktreeRoots(linked), [realpathSync(dir), realpathSync(linked)]);
       } finally {
         rmSync(linked, { recursive: true, force: true });
       }
@@ -879,10 +919,10 @@ describe('gitWorktreeRoots', () => {
     const linked = mkdtempSync(join(tmpdir(), 'bro-git-rootbarew-'));
     try {
       const bare = join(root, 'repo.git');
-      git(root, ['init', '-q', '--bare', '-b', 'main', bare]);
+      makeBareRepo(root);
       git(bare, ['worktree', 'add', '-q', linked, '-b', 'work/bare']);
-      assert.deepEqual(gitWorktreeRoots(bare), [linked]);
-      assert.deepEqual(gitWorktreeRoots(linked), [linked]);
+      assert.deepEqual(gitWorktreeRoots(bare), [realpathSync(linked)]);
+      assert.deepEqual(gitWorktreeRoots(linked), [realpathSync(linked)]);
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(linked, { recursive: true, force: true });

@@ -32,7 +32,11 @@ can serve.
       }
     },
     "kilo-cli": { "type": "acp", "command": "kilo --acp", "model": "typesafe/jev-1.13" },
-    "local": { "type": "cli", "command": "devin -p --prompt-file {promptFile}", "model": "devin-1" }
+    "local": {
+      "type": "cli",
+      "command": "provider-a -p --prompt-file {promptFile}",
+      "model": "provider-a-1"
+    }
   }
 }
 ```
@@ -75,7 +79,7 @@ serves it (spec: specs/bro-n1p0s.md).
 {
   "brouter": {
     "models": {
-      "swe-2-max": "devin-acp", // shorthand: same id upstream
+      "swe-2-max": "provider-a-acp", // shorthand: same id upstream
       "jev": { "provider": "kilo-cli", "model": "kilo/orcarouter/typesafe/jev-1.13" }, // alias → upstream id
       "cheap": ["opencode-free", "pi"] // ordered candidates, first = primary
     }
@@ -160,5 +164,5 @@ a failed provider warns and never stops the rest.
 
 ## Presets and add/test
 
-- `bro providers add <preset> [--name <name>] [--global] [--force]` writes a provider entry for a verified preset — `acp` presets (kilo, claude-code, claude-acp, codex, gemini-cli, goose, opencode, devin) and the `cli` preset `claude` (`claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {promptFile}`; `claude-acp` rides the `claude-code-acp` adapter binary). Defaults to project `bro.config.json`; `--global` writes to global `$XDG_CONFIG_HOME/bro/config.json`. Without `--global`, refuses if `bro.config.ts` shadows. With `--global`, refuses if `config.ts` shadows. Refuses to overwrite existing entries without `--force`.
+- `bro providers add <preset> [--name <name>] [--global] [--force]` writes a provider entry for a verified preset — `acp` presets (kilo, claude-code, claude-acp, codex, gemini-cli, goose, opencode, provider-a) and the `cli` preset `claude` (`claude -p --dangerously-skip-permissions --output-format stream-json --verbose < {promptFile}`; `claude-acp` rides the `claude-code-acp` adapter binary). Defaults to project `bro.config.json`; `--global` writes to global `$XDG_CONFIG_HOME/bro/config.json`. Without `--global`, refuses if `bro.config.ts` shadows. With `--global`, refuses if `config.ts` shadows. Refuses to overwrite existing entries without `--force`.
 - `bro providers test <name>` smoke-tests an ACP provider connection by initializing over ACP.

@@ -48,6 +48,9 @@
       "test": {
         "inputs": [
           "default",
+          {
+            "runtime": "node -p process.platform"
+          },
           "{workspaceRoot}/skills/**/*",
           {
             "dependentTasksOutputFiles": "**/*"

@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /**
  * `bro act merge` — the exit-gated merge verb and the landing pipeline
  * behind it: the queue-aware landPr, the loop-claimed bead discharge a
@@ -30,6 +31,8 @@ import {
   gitTry,
   type MergeQueueFacade,
   mergeQueueHost,
+  PR_MANAGED_LABEL,
+  PR_REVIEW_LABEL,
   type PrTarget,
   prOwnership,
   type ReviewFacade,
@@ -71,6 +74,31 @@ export function dropActState(t?: PrTarget): void {
   }
 }
 
+/** Remove bro's transient PR ownership/provenance markers once the PR has
+ * landed. Debt labels deliberately stay: debt:clean/collected are the
+ * processed marker used by the post-merge debt collector. */
+export function sweepMergedPrLabels(rev: ReviewFacade, t: PrTarget): void {
+  const transient = new Set([PR_MANAGED_LABEL, PR_REVIEW_LABEL, 'bro:bead']);
+  try {
+    for (const label of rev.labels(t)) {
+      if (!transient.has(label)) continue;
+      try {
+        rev.removeLabel(t, label);
+      } catch (err) {
+        console.error(
+          `act: could not remove ${label} from ${rev.prLink(t.repo, t.pr)} — ` +
+            `${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  } catch (err) {
+    console.error(
+      `act: could not read labels for ${rev.prLink(t.repo, t.pr)} after merge — ` +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 /** mergePr + the landed-head handoff — a merge queue accepts a PR
  *  without landing it, so only a MERGED state returns the head.
  *  An external queue (connectors.mergeQueue) owns the merge when
@@ -100,6 +128,7 @@ export function landPr(
         expectedHeadSha: head.sha,
       });
       if (r === 'merged') {
+        sweepMergedPrLabels(rev, t);
         console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
         emitLifecycle(process.cwd(), {
           kind: 'merge',
@@ -133,6 +162,7 @@ export function landPr(
       admin: opts.admin,
     });
     if (after === 'MERGED') {
+      sweepMergedPrLabels(rev, t);
       console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
       emitLifecycle(process.cwd(), {
         kind: 'merge',
@@ -156,9 +186,7 @@ export function landPr(
     dropActState(t);
     return undefined;
   } catch (err) {
-    console.error(`error: merge failed — ${err instanceof Error ? err.message : String(err)}`);
-    process.exitCode = 1;
-    return undefined;
+    throw new CommandError(`error: merge failed — ${err instanceof Error ? err.message : String(err)}`, { kind: 'runtime' });
   }
 }
 
@@ -216,8 +244,7 @@ export async function cmdMerge(argv: string[]): Promise<string | undefined> {
 
   const method = mergeMethod(argv);
   if (!method) {
-    process.exitCode = 2;
-    return;
+    throw new CommandError('error: merge method is required', { kind: 'usage' });
   }
 
   // Gate evaluation + merge is ONE critical section: acquiring the slot
@@ -231,8 +258,11 @@ export async function cmdMerge(argv: string[]): Promise<string | undefined> {
       `merge slot held by ${slot.holder} — another session is merging; ` +
         'wait for `bd merge-slot check` to report available, or `bd merge-slot release` a crashed holder'
     );
-    process.exitCode = 1;
-    return;
+    throw new CommandError(
+      `merge slot held by ${slot.holder} — another session is merging; ` +
+        'wait for `bd merge-slot check` to report available, or `bd merge-slot release` a crashed holder',
+      { kind: 'runtime' }
+    );
   }
   const ctx: MergeCtx = { argv, rev, t };
   let mergedHead: { ref: string; sha: string } | undefined;
@@ -320,8 +350,10 @@ async function mergeSettledState(ctx: MergeCtx, state: PrActState): Promise<stri
   console.error(
     `error: ${ctx.rev.prLink(ctx.t.repo, ctx.t.pr)} is ${state.state} — only OPEN PRs can be merged`
   );
-  process.exitCode = 1;
-  return undefined;
+  throw new CommandError(
+    `error: ${ctx.rev.prLink(ctx.t.repo, ctx.t.pr)} is ${state.state} — only OPEN PRs can be merged`,
+    { kind: 'runtime' }
+  );
 }
 
 /** The BLOCKED-gate refusal — every blocker named on stderr, exit 1. */
@@ -330,7 +362,10 @@ function refuseBlockedMerge(rev: ReviewFacade, t: PrTarget, gate: ExitGate): voi
   for (const b of gate.blockers) {
     console.error(`  blocker: ${b}`);
   }
-  process.exitCode = 1;
+  throw new CommandError(
+    `exit_gate=BLOCKED — refusing to merge ${rev.prLink(t.repo, t.pr)}`,
+    { kind: 'runtime', details: { blockers: gate.blockers } }
+  );
 }
 
 /** The landed tail — the routed task's verdict flows back to the router

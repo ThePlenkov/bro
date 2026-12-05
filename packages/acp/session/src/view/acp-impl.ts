@@ -32,7 +32,7 @@ import {
   type Item as TheirItem,
   type ToolCallItem,
 } from '@broject/acp-model';
-import type { ArchiveRow, PaneLed } from '../archive/index.ts';
+import type { ArchiveRow, PaneLed, PaneVerdict } from '../archive/index.ts';
 import {
   dumpContent,
   dumpItems,
@@ -77,7 +77,7 @@ const at = (row: ArchiveRow): number => {
 /** One archive row → the ModelEvents it means (usually one; `turn
  *  start` maps to `turn_started` — `prompt_sent` would fabricate a
  *  user message the archive does not carry). */
-function eventsOf(row: ArchiveRow): ModelEvent[] {
+function eventsOf(row: ArchiveRow, position: number, fallbackId?: string): ModelEvent[] {
   const t = at(row);
   switch (row.kind) {
     case 'update':
@@ -87,7 +87,7 @@ function eventsOf(row: ArchiveRow): ModelEvent[] {
     case 'turn':
       return turnEvents(row, t);
     case 'permission':
-      return permissionEvents(row, t);
+      return permissionEvents(row, t, position, fallbackId);
     default:
       return [];
   }
@@ -127,8 +127,15 @@ const turnEvents = (row: ArchiveRow, t: number): ModelEvent[] => {
  *  ONE row that carries the verdict and no phase — for that shape
  *  the row opens AND closes, which is what keeps the archive's
  *  single-row permission working. */
-const permissionEvents = (row: ArchiveRow, t: number): ModelEvent[] => {
-  const toolCallId = (row.toolCallId ?? 'unknown') as never;
+const permissionEvents = (
+  row: ArchiveRow,
+  t: number,
+  position: number,
+  fallbackId?: string
+): ModelEvent[] => {
+  // Headless archives omit the tool call id. Use a stable per-row fallback
+  // so concurrent asks do not overwrite one another in the ACP model.
+  const toolCallId = (row.toolCallId ?? fallbackId ?? `archive-permission-${position}`) as never;
   const events: ModelEvent[] = [];
   if (row.phase !== 'answer') {
     events.push({
@@ -768,6 +775,10 @@ export class AcpImpl implements PaneImpl {
    *  posture — the permission clock's start. Rows that keep the
    *  ask open (tool updates, chunks) must not move it. */
   private actionTs: string | undefined;
+  /** Order positions at which a turn begins. Turn starts do not create
+   *  items, so drain applies these boundaries before folding the next
+   *  turn's items. */
+  private readonly turnBoundaries: number[] = [];
   private lastStopError = false;
   /** leader sid → the `origin|error` keys its storm already rowed —
    *  N identical failures print ONE `── turn failed ──` and stay
@@ -776,6 +787,10 @@ export class AcpImpl implements PaneImpl {
   /** Their sid → the turn origin at item birth (update rows carry no
    *  `by`; the turn's `by` is on the start row). */
   private readonly sidBy = new Map<string, string>();
+  /** Archive row position, used to identify permission asks without ids. */
+  private feedPosition = 0;
+  /** Missing-id permission answers reuse the matching ask's fallback id. */
+  private readonly pendingPermissionIds = new Map<string, string[]>();
   private ops: Op[] = [];
 
   /** The shell's context — agent/worktree for the feed header. */
@@ -783,7 +798,37 @@ export class AcpImpl implements PaneImpl {
     this.ctx = { ...this.ctx, ...ctx };
   }
 
+  /** The session's self-reported accounting for the header bar —
+   *  model off the config/legacy state, context fill and cumulative
+   *  cost off the agent's own usage_update. Silent agents simply
+   *  yield undefined fields; the bar prints nothing for them. */
+  sessionMeta(): {
+    model?: string;
+    used?: number;
+    size?: number;
+    costAmount?: number;
+    costCurrency?: string;
+  } {
+    const u = (
+      this.session as {
+        usage?: {
+          used?: number;
+          size?: number;
+          cost?: { amount?: number; currency?: string } | null;
+        } | null;
+      }
+    ).usage;
+    return {
+      ...(this.sessionModel() !== undefined ? { model: this.sessionModel() } : {}),
+      ...(typeof u?.used === 'number' ? { used: u.used } : {}),
+      ...(typeof u?.size === 'number' ? { size: u.size } : {}),
+      ...(typeof u?.cost?.amount === 'number' ? { costAmount: u.cost.amount } : {}),
+      ...(typeof u?.cost?.currency === 'string' ? { costCurrency: u.cost.currency } : {}),
+    };
+  }
+
   feed(row: ArchiveRow): void /* NOSONAR typescript:S3776 */ {
+    const position = this.feedPosition++;
     this.launchTs ??= row.ts;
     if (row.ts !== undefined) this.lastActivityTs = row.ts;
     // the provider label is any `acp provider 'X'`/`provider:X` by —
@@ -821,6 +866,10 @@ export class AcpImpl implements PaneImpl {
     }
     if (row.kind === 'turn') {
       if (row.phase === 'start') {
+        // turn_started is lifecycle-only in the model and creates no item.
+        // Keep its order boundary so drain can reset before the next turn's
+        // items, even when several turns arrive before one drain.
+        this.turnBoundaries.push(this.session.order.length);
         this.judgeNow = isJudgeTurn(undefined, row.by);
         this.curBy = headBy(row.by);
         this.curShortBy = shortBy(row.by);
@@ -851,7 +900,8 @@ export class AcpImpl implements PaneImpl {
     }
     const wasAction = this.session.state === 'requires_action';
     const orderLen = this.session.order.length;
-    for (const ev of eventsOf(row)) {
+    const fallbackId = this.permissionFallbackId(row, position);
+    for (const ev of eventsOf(row, position, fallbackId)) {
       this.session = reduce(this.session, ev);
     }
     // the blocked clock starts when the ask lands — a stamp-less
@@ -881,6 +931,23 @@ export class AcpImpl implements PaneImpl {
     if (row.kind === 'turn' && row.phase === 'stop') this.curInternal = false;
   }
 
+  private permissionFallbackId(row: ArchiveRow, position: number): string | undefined {
+    if (row.kind !== 'permission' || row.toolCallId !== undefined) return undefined;
+    const key = JSON.stringify([row.title ?? 'permission']);
+    const ids = this.pendingPermissionIds.get(key) ?? [];
+    if (row.phase === 'answer') {
+      const id = ids.shift();
+      if (ids.length === 0) this.pendingPermissionIds.delete(key);
+      return id;
+    }
+    const id = `archive-permission-${position}`;
+    if (row.verdict === undefined || row.verdict === '') {
+      ids.push(id);
+      this.pendingPermissionIds.set(key, ids);
+    }
+    return id;
+  }
+
   beginLive(): void {
     if (!this.session.replaying) return;
     this.session = reduce(this.session, {
@@ -893,25 +960,30 @@ export class AcpImpl implements PaneImpl {
   /** Session states → the rowVerdict-shaped verdict the shell
    *  reports: replay pumps read working, a closed connection is
    *  blocked, requires_action is the permission posture. */
-  get verdict(): { led: PaneLed; mode: string } | undefined {
+  get verdict(): PaneVerdict | undefined {
     const s = this.session;
     if (s.replaying) return { led: { state: 'working' }, mode: 'replaying' };
     if (s.connection === 'disconnected') {
       return {
         led: { state: 'blocked' },
         mode: this.since('agent exited', this.lastActivityTs ?? this.lastStopTs),
+        since: this.lastActivityTs ?? this.lastStopTs,
       };
     }
     if (s.state === 'requires_action') {
-      return { led: { state: 'blocked' }, mode: this.since('permission', this.actionTs) };
+      return {
+        led: { state: 'blocked' },
+        mode: this.since('permission', this.actionTs),
+        since: this.actionTs,
+      };
     }
     if (s.state === 'running') return { led: { state: 'working' }, mode: runMode(s) };
     return this.idleVerdict(s);
   }
 
   /** `base · since <when>` — terminal postures carry the status-entry
-   *  stamp; "since" is the question a finished/blocked row must answer
-   *  (a live turn's clock is its own startedAt, already painted). */
+   *  stamp; the final display is refreshed by the pane consumer.
+   */
   private since(base: string, ts: string | undefined): string {
     const when = ts === undefined ? '' : fmtWhen(ts);
     return when === '' ? base : `${base} · since ${when}`;
@@ -920,14 +992,20 @@ export class AcpImpl implements PaneImpl {
   /** The settled-state verdict — a failed stop is blocked, a stamped
    *  stop reports its completion time, a stamp-less one has no honest
    *  clock (last activity is a mid-turn row, not the completion). */
-  private idleVerdict(s: Session): { led: PaneLed; mode: string } {
+  private idleVerdict(s: Session): PaneVerdict {
     if (this.lastStopError) {
-      return { led: { state: 'blocked' }, mode: this.since('turn error', this.lastStopTs) };
+      return {
+        led: { state: 'blocked' },
+        mode: this.since('turn error', this.lastStopTs),
+        since: this.lastStopTs,
+      };
     }
     let mode = 'idle';
-    if (this.lastStopTs !== undefined) mode = `since ${fmtWhen(this.lastStopTs)}`;
-    else if (s.stopReason !== null) mode = 'turn complete';
-    return { led: { state: 'idle' }, mode };
+    if (this.lastStopTs !== undefined) {
+      const when = fmtWhen(this.lastStopTs);
+      mode = when === '' ? 'idle' : `since ${when}`;
+    } else if (s.stopReason !== null) mode = 'turn complete';
+    return { led: { state: 'idle' }, mode, since: this.lastStopTs };
   }
 
   /** Diff the session against the last drain — every changed item
@@ -963,11 +1041,11 @@ export class AcpImpl implements PaneImpl {
     return project(item, ctx);
   }
 
-  /** The session model id — the legacy model state first, then a
-   *  `model` config option (the vendored UI's own preference). */
+  /** The session model id — the `model` config option first (it is
+   *  the user's effective selection and tracks mid-session switches),
+   *  the legacy model state as the fallback for agents that never
+   *  expose config options. */
   private sessionModel(): string | undefined {
-    const s = this.session as { models?: { currentModelId?: string } | null };
-    if (typeof s.models?.currentModelId === 'string') return s.models.currentModelId;
     const opts = (
       this.session as {
         configOptions?: readonly { id?: string; name?: string; currentValue?: unknown }[];
@@ -975,7 +1053,9 @@ export class AcpImpl implements PaneImpl {
     ).configOptions;
     const m = opts?.find(o => /model/i.test(String(o.id ?? o.name ?? '')));
     const v = m?.currentValue;
-    return typeof v === 'string' && v !== '' ? v : undefined;
+    if (typeof v === 'string' && v !== '') return v;
+    const s = this.session as { models?: { currentModelId?: string } | null };
+    return typeof s.models?.currentModelId === 'string' ? s.models.currentModelId : undefined;
   }
 
   /** The feed header — `▸ agent · provider · model · cwd · launched`.
@@ -1075,7 +1155,12 @@ export class AcpImpl implements PaneImpl {
         dirty.add(leader);
       }
     }
-    for (const sid of this.session.order) {
+    for (let i = 0; i < this.session.order.length; i++) {
+      while ((this.turnBoundaries[0] ?? Number.MAX_SAFE_INTEGER) <= i) {
+        this.turnBoundaries.shift();
+        this.lastActivity = undefined;
+      }
+      const sid = this.session.order[i];
       const item = items.get(sid);
       if (item === undefined) continue;
       // an error marker inside a storm keeps its own row — the tally
@@ -1183,7 +1268,7 @@ export class AcpImpl implements PaneImpl {
             }
           }
         }
-        if (members !== undefined && next.kind === 'tool') {
+        if (next.kind === 'tool') {
           this.lastActivity = { id, arg: next.arg ?? '' };
         }
         continue;
@@ -1191,7 +1276,7 @@ export class AcpImpl implements PaneImpl {
       if (id === undefined) continue;
       const next = this.projectNext(sid, item, id, { members, stormSids });
       if (next === undefined) continue;
-      if (members !== undefined && next.kind === 'tool') {
+      if (next.kind === 'tool') {
         this.lastActivity = { id, arg: next.arg ?? '' };
       }
       if (next.kind === 'tool') {
@@ -1382,6 +1467,7 @@ export class AcpImpl implements PaneImpl {
   private dumpRow(d: DumpRun, sid: string, item: TheirItem, id: number): void {
     const line = this.dumpRowLine(d, sid, item);
     if (line !== '') {
+      if (ACTIVITY.has(item.kind)) d.lastRun = d.out.length;
       d.out.push(line);
       this.dumpToolBody(d, sid, item, id);
       return;

@@ -21,6 +21,7 @@ import {
   candidateBranches,
   detailMatches,
   driveArgs,
+  ensureBusBroker,
   ensureFixerWorktree,
   fixerAttemptSpent,
   fixerBeadFor,
@@ -81,6 +82,40 @@ describe('driveArgs', () => {
     }
     // the floor fleet already enforces — below it is a busy loop
     assert.equal(driveArgs(['--every', '0.1']).everySec, 0.1);
+  });
+});
+
+describe('ensureBusBroker', () => {
+  test('does not spawn when the broker is healthy', async () => {
+    const { main } = initRepo('bro-drive-bus-healthy-');
+    let spawned = false;
+    const recovered = await ensureBusBroker(main, {
+      status: async socket => ({ running: true, socketPath: socket }),
+      spawn: () => {
+        spawned = true;
+        return { unref: () => {} };
+      },
+      entry: '/cli/index.js',
+    });
+    assert.equal(recovered, false);
+    assert.equal(spawned, false);
+  });
+
+  test('respawns the broker when its runtime socket is gone', async () => {
+    const { main } = initRepo('bro-drive-bus-recover-');
+    let args: string[] | undefined;
+    let unref = false;
+    const recovered = await ensureBusBroker(main, {
+      status: async socket => ({ running: false, socketPath: socket, reason: 'missing' }),
+      spawn: (_command, childArgs) => {
+        args = childArgs;
+        return { unref: () => (unref = true) };
+      },
+      entry: '/cli/index.js',
+    });
+    assert.equal(recovered, true);
+    assert.deepEqual(args, ['/cli/index.js', 'bus', 'serve']);
+    assert.equal(unref, true);
   });
 });
 
@@ -1294,13 +1329,13 @@ describe('fixerAttemptSpent — same-head dedup (bro-atb2g)', () => {
       // (an agentId-less write reads back as torn and drops)
       patchAgentRegistry(main, 'fx-1', { agentId: 'native-x', backend: 'native' });
       // ci exited ok → the sast spawn promotes 'ci' into spent
-      recordFixerAttempt(
-        main,
-        'fx-1',
-        entry({ cause: 'ok', fixerAttempt: { head: 'h', spent: [], current: 'ci' } }),
-        'h',
-        'sast'
-      );
+      recordFixerAttempt({
+        dir: main,
+        molStep: 'fx-1',
+        prevEntry: entry({ cause: 'ok', fixerAttempt: { head: 'h', spent: [], current: 'ci' } }),
+        head: 'h',
+        cls: 'sast',
+      });
       let att = readAgentRegistry(main)['fx-1']?.fixerAttempt as {
         head: string;
         spent: string[];
@@ -1308,17 +1343,26 @@ describe('fixerAttemptSpent — same-head dedup (bro-atb2g)', () => {
       };
       assert.deepEqual(att, { head: 'h', spent: ['ci'], current: 'sast' });
       // sast crashed → the ci replay must NOT promote sast
-      recordFixerAttempt(
-        main,
-        'fx-1',
-        entry({ cause: 'crash', fixerAttempt: { head: 'h', spent: ['ci'], current: 'sast' } }),
-        'h',
-        'ci'
-      );
+      recordFixerAttempt({
+        dir: main,
+        molStep: 'fx-1',
+        prevEntry: entry({
+          cause: 'crash',
+          fixerAttempt: { head: 'h', spent: ['ci'], current: 'sast' },
+        }),
+        head: 'h',
+        cls: 'ci',
+      });
       att = readAgentRegistry(main)['fx-1']?.fixerAttempt as typeof att;
       assert.deepEqual(att, { head: 'h', spent: ['ci'], current: 'ci' });
       // a moved head resets the record
-      recordFixerAttempt(main, 'fx-1', entry({ cause: 'ok', fixerAttempt: att }), 'h2', 'sast');
+      recordFixerAttempt({
+        dir: main,
+        molStep: 'fx-1',
+        prevEntry: entry({ cause: 'ok', fixerAttempt: att }),
+        head: 'h2',
+        cls: 'sast',
+      });
       att = readAgentRegistry(main)['fx-1']?.fixerAttempt as typeof att;
       assert.deepEqual(att, { head: 'h2', spent: [], current: 'sast' });
     });

@@ -10,6 +10,64 @@ upgrading actually asks of you. The canonical ledger stays in
 [CHANGELOG.md](https://github.com/ThePlenkov/bro/blob/main/CHANGELOG.md);
 this page is its narrative twin.
 
+## Since 0.3.0 — the rig grows a nervous system
+
+The recent work is less about another top-level command than about making
+the workflow legible across repositories, agents, and evidence:
+
+### Rigs can talk without surrendering ownership
+
+Mesh is now a transport facade, not a second source of truth. Rigs keep
+their beads and git state sovereign while requests travel as `mesh/1`
+envelopes. The NATS bridge uses the structured subjects
+`mesh.<rig>.inbox` and `mesh.<rig>.reply`; the daemon owns the connection,
+adopts an already-listening endpoint first, and reports the binding through
+`bro doctor`. JetStream streams and explicit acknowledgements keep inbox
+messages available while a rig is offline, with hub/leaf accounts narrowing
+who may publish and consume. The existing `bro mesh` verbs stay the
+operator surface: [mesh commands](/docs/commands/mesh) and the
+[mesh design](/docs/design/mesh). (PRs
+[#1570](https://github.com/ThePlenkov/bro/pull/1570)–[#1576](https://github.com/ThePlenkov/bro/pull/1576);
+[spec](https://github.com/ThePlenkov/bro/blob/main/specs/mesh/BRO-10-mesh.spec.md).)
+
+### Specs became a working subsystem
+
+Product specs now have stable `KEY-N` identities and a lifecycle of their
+own: `bro spec init`, `status`, `list`, `show`, `lint`, `migrate`, `check`,
+`drift`, `new`, and `tree`. `check` audits bidirectional evidence and
+reports `conformant`, `spec-ahead`, or `code-ahead`, with missing evidence
+explicit. Start at the [spec command reference](/docs/commands/spec).
+(PRs [#1556](https://github.com/ThePlenkov/bro/pull/1556)–[#1566](https://github.com/ThePlenkov/bro/pull/1566).)
+
+### Benchmarks can compare the work, not the demo
+
+BRO-20 adds the honest measurement boundary: an arena creates equivalent
+checkouts, a run ledger records each trial, and a collector joins provider
+usage with journal/OTEL evidence without turning unknown into zero. Paired
+bare-vs-bro trials share task, revision, model, CI, and repeat; the report
+keeps failed and partial rows visible. See the [benchmark command
+docs](/docs/reference/benchmark) and [BRO-20
+spec](https://github.com/ThePlenkov/bro/blob/main/specs/BRO-20-benchmark.spec.md).
+(PRs [#1579](https://github.com/ThePlenkov/bro/pull/1579)–[#1581](https://github.com/ThePlenkov/bro/pull/1581).)
+
+### The CLI contracts its edges
+
+Commands now return a typed `CommandError`; the dispatcher owns exit
+translation, and an AST boundary check keeps command modules from bypassing
+that contract. `bro next` also orders work by unblocking leverage, so the
+next item is the one that releases the most downstream work first. (PRs
+[#1542](https://github.com/ThePlenkov/bro/pull/1542)–[#1545](https://github.com/ThePlenkov/bro/pull/1545)
+and [#1553](https://github.com/ThePlenkov/bro/pull/1553).)
+
+### Skills install what they say they install
+
+The locked skills installer is pinned, names every locked skill in
+`--dry-run`, refuses to replace a drifted copy, restores the committed
+lockfile after install, and surfaces the actual reason when installation
+fails. (PRs [#1209](https://github.com/ThePlenkov/bro/pull/1209),
+[#1215](https://github.com/ThePlenkov/bro/pull/1215), and
+[#1218](https://github.com/ThePlenkov/bro/pull/1218)–[#1220](https://github.com/ThePlenkov/bro/pull/1220).)
+
 ## 0.3.0 — the rig wakes up
 
 ### Watch a worker think

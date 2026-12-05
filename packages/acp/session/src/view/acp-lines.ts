@@ -77,6 +77,73 @@ export const segStyle = (seg: Segment): SegStyle => {
 /** Segments → plain text — the `--dump` readout's row. */
 export const lineText = (segs: readonly Segment[]): string => segs.map(s => s.text).join('');
 
+/** A plain string wrapped to width — the `wrapSegs` shape without
+ *  the segment ceremony, for the TUI's plain-text rows (tool card
+ *  heads, fold summaries). */
+export const wrapPlain = (text: string, width: number): string[] =>
+  wrapSegs([{ text, token: 'arg' }], width).map(row => row.map(seg => seg.text).join(''));
+
+/** Width-aware soft wrap — one row of segments → as many rows as the
+ *  width needs, segment text split mid-cell with the token carried
+ *  onto the continuation row. This is the answer to the one-line
+ *  overflow clip: a wrapped row never hides its tail behind `…`.
+ *  Width accounting is the plain cell count (the row language has no
+ *  wide-glyph alphabet in practice); a row narrower than 8 cells is
+ *  clamped so a pathological width cannot loop forever. */
+export const wrapSegs = (segs: readonly Segment[], width: number): Segment[][] => {
+  const w = Math.max(8, width);
+  const rows: Segment[][] = [];
+  let row: Segment[] = [];
+  let col = 0;
+  for (const seg of segs) {
+    let rest = seg.text;
+    while (rest !== '') {
+      const room = w - col;
+      if (room <= 0) {
+        rows.push(row);
+        row = [];
+        col = 0;
+        continue;
+      }
+      // greedy word wrap: an overflowing slice breaks at its last
+      // space (the space itself is consumed, not painted); a slice
+      // without one — a long path, a URL — hard-breaks mid-token.
+      // Position-0 spaces never count: a break there would paint an
+      // empty row
+      let take = rest.length <= room ? rest : rest.slice(0, room);
+      let advance = take.length;
+      if (rest.length > room) {
+        const sp = take.lastIndexOf(' ');
+        if (sp > 0) {
+          take = rest.slice(0, sp);
+          advance = sp + 1;
+        }
+      }
+      if (take !== '') {
+        const last = row[row.length - 1];
+        if (last !== undefined && last.token === seg.token && last.fill === seg.fill) {
+          row[row.length - 1] = { ...last, text: last.text + take };
+        } else {
+          row.push({
+            text: take,
+            token: seg.token,
+            ...(seg.fill !== undefined ? { fill: seg.fill } : {}),
+          });
+        }
+        col += take.length;
+      }
+      rest = rest.slice(advance);
+      if (rest !== '') {
+        rows.push(row);
+        row = [];
+        col = 0;
+      }
+    }
+  }
+  if (row.length > 0 || rows.length === 0) rows.push(row);
+  return rows;
+};
+
 /** The live spinner — their braille cadence, our frame set. */
 const LIVE = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -88,6 +155,15 @@ const TOOL_GLYPH: Record<string, { text: string; token: string }> = {
 
 const clipTo = (s: string, w: number): string =>
   s.length <= w ? s : `${s.slice(0, Math.max(0, w - 1))}…`;
+
+/** Split file content into lines without treating an intentional blank line as
+ *  absent. A final newline terminates the last line; it does not add another
+ *  line to the diff card. */
+const diffLines = (text: string): string[] => {
+  if (text === '') return [];
+  const lines = text.split('\n');
+  return lines.at(-1) === '' ? lines.slice(0, -1) : lines;
+};
 
 const firstLine = (s: string): string => {
   const i = s.indexOf('\n');
@@ -107,12 +183,6 @@ const toolGlyph = (status: string, frame: number): Segment => {
   return { text: `${g.text} `, token: g.token };
 };
 
-/** An overflow row — the head clips to what the tail leaves. */
-const clippedHead = (head: string, tail: string, width: number): Segment[] => [
-  { text: clipTo(head, Math.max(0, width - tail.length)), token: 'title' },
-  { text: tail, token: 'tail' },
-];
-
 /** `✓ Bash arg …           #1` — the mass row: the status glyph
  *  inline, title + clipped arg dim, right-aligned tail. One compact
  *  row per call; output lives under it only when the card is open —
@@ -120,7 +190,10 @@ const clippedHead = (head: string, tail: string, width: number): Segment[] => [
 const toolLine = (item: ToolCallItem, width: number, frame: number, arg?: string): Segment[] => {
   const segs: Segment[] = [
     toolGlyph(item.toolStatus, frame),
-    { text: item.title === '' ? (item.toolName ?? 'tool') : item.title, token: 'arg' },
+    {
+      text: firstLine(item.title === '' ? (item.toolName ?? 'tool') : item.title),
+      token: 'arg',
+    },
   ];
   if (item.toolKind !== undefined && item.toolKind !== null) {
     segs.push({ text: ` [${item.toolKind}]`, token: 'arg' });
@@ -129,8 +202,12 @@ const toolLine = (item: ToolCallItem, width: number, frame: number, arg?: string
   if (head1 !== '') segs.push({ text: `  ${head1}`, token: 'arg' });
   const tail = ` #${item.index}`;
   const head = lineText(segs);
-  if (head.length + tail.length > width) return clippedHead(head, tail, width);
-  segs.push({ text: ' '.repeat(width - head.length - tail.length), token: 'marker' });
+  // overflow no longer clips — the row wraps (wrapSegs at the paint
+  // layer); the right-aligned pad only exists in the one-line case,
+  // a wrapped tail lands at the content's end
+  if (head.length + tail.length <= width) {
+    segs.push({ text: ' '.repeat(width - head.length - tail.length), token: 'marker' });
+  }
   segs.push({ text: tail, token: 'tail' });
   return segs;
 };
@@ -138,12 +215,12 @@ const toolLine = (item: ToolCallItem, width: number, frame: number, arg?: string
 /** `+ Thought · <gist>` — their amber collapsed-thought row: the
  *  `+` and `Thought` in their dark amber, the thought's first line
  *  dim after `·` (opencode chrome, addendum 13). */
-const thoughtLine = (item: ThoughtItem, width: number): Segment[] => {
+const thoughtLine = (item: ThoughtItem, _width: number): Segment[] => {
   const gist = firstLine(item.text).trim();
   return [
     { text: '+ ', token: 'thought' },
     { text: 'Thought', token: 'thought' },
-    { text: clipTo(gist === '' ? '…' : ` · ${gist}`, width - 10), token: 'thought.body' },
+    { text: gist === '' ? '…' : ` · ${gist}`, token: 'thought.body' },
   ];
 };
 
@@ -288,8 +365,8 @@ export const acpCardRows = /* NOSONAR typescript:S3776 */ (
     if (c.type === 'diff') {
       blank();
       rows.push({ segments: [{ text: c.path, token: 'diff.path' }] });
-      const oldLines = (c.oldText ?? '').split('\n').filter(l => l !== '');
-      const newLines = c.newText.split('\n').filter(l => l !== '');
+      const oldLines = diffLines(c.oldText ?? '');
+      const newLines = diffLines(c.newText);
       oldLines.forEach((l, i) => {
         rows.push({
           fill: 'diff.del.bg',

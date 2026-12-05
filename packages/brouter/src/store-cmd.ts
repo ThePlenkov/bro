@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter store` — the router's own ledger: where it lives, what it
  * holds, and how to bring it up to date.
@@ -22,7 +23,7 @@ function openOrFail(path: string): Extract<StoreHandle, { ok: true }> {
   const handle = openStore(path);
   if (!handle.ok) {
     console.error(`brouter store: the ledger is unavailable — ${handle.reason}`);
-    process.exit(1);
+    commandFailure(1);
   }
   return handle;
 }
@@ -48,6 +49,11 @@ async function migrate(path: string, json: boolean): Promise<void> {
 async function stats(path: string, json: boolean): Promise<void> {
   const handle = openOrFail(path);
   try {
+    // Stats is a read surface, but a brand-new router has no tables yet.
+    // Bring the ledger to the current schema just as `health` does so an
+    // empty store is reported accurately rather than as a swallowed query
+    // failure from each missing table.
+    migrateStore(handle.db);
     const counts = await storeStats(handle.db);
     if (json) {
       console.log(JSON.stringify({ path, ...counts }, null, 2));
@@ -72,7 +78,7 @@ export async function runStoreCommand(argv: string[]): Promise<void> {
   }
   if (!VERBS.includes(verb)) {
     console.error(`brouter store: unknown verb "${verb}" — ${VERBS.join(' | ')}`);
-    process.exit(2);
+    commandFailure(2);
   }
   if (verb === 'migrate') {
     await migrate(path, json);

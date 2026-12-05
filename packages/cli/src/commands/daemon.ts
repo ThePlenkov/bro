@@ -51,8 +51,11 @@ import {
   printUsage,
   procStat,
   staleLock,
+  busSocketPath,
+  busSubscribe,
 } from '@broject/core';
 import type { ExitCode } from '@broject/core';
+import { NatsBridge, type LocalBus } from '@broject/mesh';
 import { flag } from './args.ts';
 import { driveLockPath, runDriveCommand } from './drive.ts';
 import { runLoopCommand } from './loop.ts';
@@ -337,6 +340,10 @@ export function spawnDaemon(
  *  is spared: the sweep errs toward missing a standby, never toward
  *  killing a stranger. */
 function supervisionProcs(dir: string, kind?: 'drive' | 'loop'): number[] {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    process.emitWarning(`unsupported on ${process.platform}: daemon process sweep`);
+    return [];
+  }
   const common = gitCommonDir(dir);
   if (common === null) {
     return [];
@@ -973,11 +980,7 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
     case 'run':
       // the supervised loop — drive's own guard, lock and cadence apply;
       // reached directly only via `up`'s detached spawn
-      if (isLoop) {
-        await runLoopCommand(['--every', String(interval)]);
-        return;
-      }
-      await runDriveCommand(['--every', String(interval)]);
+      await runDaemonWork(main, broCfg, interval, isLoop);
       return;
     case 'status':
       daemonStatus(main);
@@ -987,5 +990,63 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
       return;
     default:
       usage();
+  }
+}
+
+/** The daemon is the sole owner of the bridge.  Acquiring the same
+ * supervisor lock before connecting closes the otherwise-visible window in
+ * which two `daemon run` processes could each create a NATS connection. */
+async function runDaemonWork(
+  main: string,
+  config: Record<string, unknown>,
+  interval: number,
+  loop: boolean
+): Promise<void> {
+  const lock = loop ? loopLockPath(main) : driveLockPath(main);
+  const release = lock === null ? () => {} : acquireFileLock(lock, { label: 'daemon bridge lock' });
+  let bridge: NatsBridge | undefined;
+  try {
+    const mesh = config.mesh;
+    const meshConfig =
+      typeof mesh === 'object' && mesh !== null ? (mesh as Record<string, unknown>) : undefined;
+    const nats =
+      meshConfig?.nats !== undefined &&
+      typeof meshConfig.nats === 'object' &&
+      meshConfig.nats !== null
+        ? (meshConfig.nats as Record<string, unknown>)
+        : undefined;
+    if (nats?.enabled !== false && nats !== undefined) {
+      const socket = busSocketPath(main);
+      const rig = typeof meshConfig?.rig === 'string' ? meshConfig.rig : undefined;
+      if (socket !== null && rig !== undefined) {
+        const bus: LocalBus = {
+          subscribe: (_filter, handlers) =>
+            busSubscribe(socket, {}, { onEvent: handlers.onEvent, onClose: handlers.onClose }),
+        };
+        let credentialsEnv: string | undefined;
+        if (typeof nats.credentialsRef === 'string') credentialsEnv = nats.credentialsRef;
+        else if (typeof nats.credentialsEnv === 'string') credentialsEnv = nats.credentialsEnv;
+        const credential = credentialsEnv === undefined ? undefined : process.env[credentialsEnv];
+        bridge = new NatsBridge({
+          url: typeof nats.url === 'string' ? nats.url : 'nats://127.0.0.1:4222',
+          rig,
+          bus,
+          ...(credential === undefined ? {} : { credentials: credential }),
+          required: nats.required === true,
+          allowSpawn: nats.allowSpawn === true,
+          ...(typeof nats.serverCommand === 'string' ? { serverCommand: nats.serverCommand } : {}),
+        });
+        const mode = await bridge.start();
+        logWithTs(`mesh bridge ${mode}`);
+      }
+    }
+    if (loop) {
+      await runLoopCommand(['--every', String(interval)], { daemon: true });
+    } else {
+      await runDriveCommand(['--every', String(interval)], { daemon: true });
+    }
+  } finally {
+    await bridge?.close();
+    release();
   }
 }

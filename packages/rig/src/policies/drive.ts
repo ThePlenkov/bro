@@ -186,7 +186,7 @@ export interface DriveDeps {
   claims?: () => Promise<ClaimRow[]>;
   /** The shadow judge's per-run decide() budget — fresh each pass. */
   judgeBudget: () => { remaining: number };
-  /** The devin lane's telemetry emit — advisory, never stalls. */
+  /** The provider lane's telemetry emit — advisory, never stalls. */
   laneUsage: () => Promise<void>;
   /** The wall pause reconcile — freeze/thaw walled providers. */
   lanePause: () => void;
@@ -207,6 +207,9 @@ export interface DriveDeps {
   /** The pipeline run-waker pass — journaled runs resume when their
    *  awaited input may have settled. */
   pipelineWake: () => Promise<DriveWakeReport>;
+  /** Probe and revive the local event broker after a reboot removes its
+   * runtime socket. */
+  busTick: () => Promise<void>;
 }
 
 /** The policy's own state — config plus the per-pass `DrivePass` the
@@ -779,7 +782,13 @@ async function spawnFixerAgent(ctx: DriveCtx, pr: number, s: FixerSpawn): Promis
         env: { BRO_PR: String(pr), BRO_PR_URL: link },
       });
       if (s.attempt !== undefined) {
-        recordFixerAttempt(ctx.mainRoot, bead.id, prevEntry, s.attempt.head, s.attempt.cls);
+        recordFixerAttempt({
+          dir: ctx.mainRoot,
+          molStep: bead.id,
+          prevEntry,
+          head: s.attempt.head,
+          cls: s.attempt.cls,
+        });
       }
       const pid = info.pid === undefined ? '' : ` pid ${info.pid}`;
       const tag = s.tag ?? '';
@@ -866,15 +875,15 @@ async function spawnFixer(
       // outside those locks, so the claims leg re-reads here — a claim
       // written during the refetch await is otherwise invisible to the
       // pass snapshot (bro-izpyk.10)
-      const retire = retireOrphanedWorktree(
-        ctx.mainRoot,
+      const retire = retireOrphanedWorktree({
+        dir: ctx.mainRoot,
         pr,
         wt,
-        state.headRef,
-        fixer?.id,
+        branch: state.headRef,
+        fixerBeadId: fixer?.id,
         known,
-        await claimsRefresh(ctx)
-      );
+        claims: await claimsRefresh(ctx),
+      });
       if (retire !== undefined) {
         return { pr, link, verdict: 'occupied', detail: retire };
       }
@@ -912,6 +921,46 @@ async function spawnFixer(
   });
 }
 
+interface RebaseTarget {
+  base: string;
+  baseTip: BaseTip;
+}
+
+async function resolveRetargetedBase(
+  ctx: DriveCtx,
+  pr: number,
+  link: string,
+  wt: string,
+  after: PrMeta,
+  retireCreated: () => Promise<void>
+): Promise<RebaseTarget | PrVerdict> {
+  const moved = fetchBaseTip(wt, after.baseRef);
+  if (moved.tip === undefined) {
+    await retireCreated();
+    return { pr, link, verdict: 'rebase-base-unavailable', detail: moved.err };
+  }
+  // The second fetch is another await-free window in which GitHub can
+  // retarget the PR again. Do not pair this newly fetched tip with a
+  // third base name: the next drive pass will resolve that target.
+  let latest: PrMeta;
+  try {
+    latest = await metaOf(ctx, pr);
+  } catch (err) {
+    await retireCreated();
+    return { pr, link, verdict: 'probe-failed', detail: errText(err) };
+  }
+  if (latest.baseRef !== after.baseRef) {
+    await retireCreated();
+    return {
+      pr,
+      link,
+      verdict: 'retargeted',
+      detail: `base moved again from ${after.baseRef} to ${latest.baseRef}`,
+    };
+  }
+  return { base: after.baseRef, baseTip: moved.tip };
+}
+
 /** The conflict fixer — mergeable=CONFLICTING on an orphaned PR gets
  *  the same fixer spawn with a rebase work order (bro-glkes). The
  *  prMeta probe doubles as the still-conflicted re-check: a conflict
@@ -942,7 +991,16 @@ async function spawnRebaseFixer(
     ctx.deps.stateCache?.invalidate({ repo: ctx.repo, pr });
     return { pr, link, verdict: 'conflict-resolved' };
   }
-  const lane = fixerLane(ctx, pr, link, state.headRef, worktree, fixer, meta.headSha, 'rebase');
+  const lane = await fixerLane(
+    ctx,
+    pr,
+    link,
+    state.headRef,
+    worktree,
+    fixer,
+    meta.headSha,
+    'rebase'
+  );
   if ('verdict' in lane) {
     return lane;
   }
@@ -954,17 +1012,17 @@ async function spawnRebaseFixer(
     if (lane.created !== true) {
       return;
     }
-    retireOrphanedWorktree(
-      ctx.mainRoot,
+    retireOrphanedWorktree({
+      dir: ctx.mainRoot,
       pr,
       wt,
-      state.headRef,
-      fixer?.id,
-      ctx.work.agents,
+      branch: state.headRef,
+      fixerBeadId: fixer?.id,
+      known: ctx.work.agents,
       // the same post-await re-read spawnFixer runs — a ledger claim
       // landing during the fetch/probe window above vetoes the removal
-      await claimsRefresh(ctx)
-    );
+      claims: await claimsRefresh(ctx),
+    });
   };
   // the base tip, fetched NOW (bro-by8d3) — the remote-tracking refs are
   // as old as the last fetch anybody in the repo ran, and the drive lane
@@ -1006,13 +1064,12 @@ async function spawnRebaseFixer(
   // the base the PR wants — resolve the new one instead of pairing the
   // old tip with the new name
   if (after.baseRef !== meta.baseRef) {
-    const moved = fetchBaseTip(wt, after.baseRef);
-    if (moved.tip === undefined) {
-      await retireCreated();
-      return { pr, link, verdict: 'rebase-base-unavailable', detail: moved.err };
+    const retargeted = await resolveRetargetedBase(ctx, pr, link, wt, after, retireCreated);
+    if ('verdict' in retargeted) {
+      return retargeted;
     }
-    base = after.baseRef;
-    baseTip = moved.tip;
+    base = retargeted.base;
+    baseTip = retargeted.baseTip;
   }
   return spawnFixerAgent(ctx, pr, {
     branch: state.headRef,
@@ -1077,7 +1134,7 @@ async function freshOpen(
  *  a live session owns is never refreshed. The verdict is 'occupied',
  *  never 'no-worktree' — the worktree exists, it belongs to someone
  *  else. */
-function fixerLane(
+async function fixerLane(
   ctx: DriveCtx,
   pr: number,
   link: string,
@@ -1086,7 +1143,7 @@ function fixerLane(
   fixer: TaskRow | undefined,
   headSha: string,
   cls: string
-): { wt: string; created?: boolean } | PrVerdict {
+): Promise<{ wt: string; created?: boolean } | PrVerdict> {
   const spent = fixerSpent(ctx, pr, headSha, fixer, cls);
   if (spent !== undefined) {
     return spent;
@@ -1094,11 +1151,15 @@ function fixerLane(
   if (worktree !== undefined) {
     return { wt: worktree };
   }
+  // The pass snapshot predates the awaited probes in this lane. Refresh the
+  // ledger before ensureFixerWorktree so a claim that arrived during those
+  // probes vetoes branch checkout/creation.
+  const claims = await claimsRefresh(ctx);
   const ensured = ensureFixerWorktree(ctx.mainRoot, branch, {
     // same in-lock snapshot rule as spawnFixer — the guard runs under the
     // occupancy locks, so freshOccupancy must be sampled there, not before
     guard: dir => {
-      const fresh = freshOccupancy(ctx.mainRoot, ctx.work.agents, ctx.work.claims);
+      const fresh = freshOccupancy(ctx.mainRoot, ctx.work.agents, claims);
       return occupied({
         agents: fresh.agents,
         fixerBead: fixer?.id,
@@ -1331,7 +1392,7 @@ async function spawnCiFixer(
     ctx.deps.stateCache?.invalidate({ repo: ctx.repo, pr });
     return { pr, link, verdict: 'ci-resolved' };
   }
-  const lane = fixerLane(ctx, pr, link, state.headRef, worktree, fixer, meta.headSha, 'ci');
+  const lane = await fixerLane(ctx, pr, link, state.headRef, worktree, fixer, meta.headSha, 'ci');
   if ('verdict' in lane) {
     return lane;
   }
@@ -1394,7 +1455,7 @@ async function spawnSastFixer(
     ctx.deps.stateCache?.invalidate({ repo: ctx.repo, pr });
     return { pr, link, verdict: 'sast-resolved' };
   }
-  const lane = fixerLane(ctx, pr, link, state.headRef, worktree, fixer, meta.headSha, 'sast');
+  const lane = await fixerLane(ctx, pr, link, state.headRef, worktree, fixer, meta.headSha, 'sast');
   if ('verdict' in lane) {
     return lane;
   }
@@ -1476,7 +1537,14 @@ async function mergeAndRetire(
     };
   }
   try {
-    ctx.deps.settleSessions(worktree ? { worktree } : {});
+    // A merged PR may already have lost its checkout by the time the
+    // settlement runs. The fixer registry entry still records the tree that
+    // owned the coder session, so use it before closing the fixer bead.
+    const fixerEntry = fixer === undefined ? undefined : readAgentRegistry(ctx.mainRoot)[fixer.id];
+    const fixerWorktree =
+      typeof fixerEntry?.worktree === 'string' ? fixerEntry.worktree : undefined;
+    const settleWorktree = worktree ?? fixerWorktree;
+    ctx.deps.settleSessions(settleWorktree ? { worktree: settleWorktree } : {});
   } catch {
     // advisory
   }
@@ -1535,6 +1603,11 @@ async function classSpawn(
  *  cognitive-complexity cap. */
 async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict> {
   const { pr, link, state, gate, occ, worktree, fixer } = b;
+  // The act gate owns the reviewed-head counter. Once it has crossed the
+  // effective cap, an unresolved thread is debt work, not another inline
+  // fixer round. Check this before occupancy or spawn handling so a stale
+  // fixer bead cannot bypass the policy.
+  const capHit = state.maxRounds > 0 && state.fixRounds > state.maxRounds;
   if (gate.reopened_threads > 0) {
     // A reopened thread was resolved and then commented on again — the
     // earlier resolution was wrong. A fixer would re-resolve it and
@@ -1547,6 +1620,9 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
     };
   }
   if (gate.open_threads > 0) {
+    if (capHit) {
+      return { pr, link, verdict: 'blocked', detail: gate.blockers.join('; ') };
+    }
     if (occ !== undefined) {
       return { pr, link, verdict: 'occupied', detail: occ };
     }
@@ -1559,7 +1635,6 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
   // 'blocked', not another rebase round. The same cap bounds the
   // ci/sast rounds below: every fixer push that gets reviewed spends
   // from it.
-  const capHit = state.maxRounds > 0 && state.fixRounds > state.maxRounds;
   if (state.mergeable === 'CONFLICTING') {
     if (occ !== undefined) {
       return { pr, link, verdict: 'occupied', detail: occ };
@@ -1760,6 +1835,30 @@ async function serviceGate(
   );
 }
 
+function settleClosedPr(
+  ctx: DriveCtx,
+  pr: number,
+  link: string,
+  state: PrActState,
+  fixer: TaskRow | undefined
+): PrVerdict {
+  try {
+    const fixerEntry = fixer === undefined ? undefined : readAgentRegistry(ctx.mainRoot)[fixer.id];
+    const fixerWorktree =
+      typeof fixerEntry?.worktree === 'string' ? fixerEntry.worktree : undefined;
+    ctx.deps.settleSessions({
+      worktree: ctx.work.worktreeByBranch.get(state.headRef) ?? fixerWorktree,
+      molSteps: fixer ? [fixer.id] : undefined,
+    });
+  } catch {
+    // advisory
+  }
+  if (fixer) {
+    closeFixer(ctx, fixer.id, `${link} ${state.state.toLowerCase()} — fixer done`);
+  }
+  return { pr, link, verdict: 'settled', detail: state.state.toLowerCase() };
+}
+
 async function drivePr(ctx: DriveCtx, pr: number): Promise<PrVerdict> {
   const link = ctx.deps.rev.prLink(ctx.repo, pr);
   let state: PrActState;
@@ -1789,18 +1888,7 @@ async function drivePr(ctx: DriveCtx, pr: number): Promise<PrVerdict> {
   ctx.work.heads.set(pr, state.headSha);
   const fixer = fixerBeadFor(ctx.deps.store, pr);
   if (state.state !== 'OPEN') {
-    try {
-      ctx.deps.settleSessions({
-        worktree: ctx.work.worktreeByBranch.get(state.headRef),
-        molSteps: fixer ? [fixer.id] : undefined,
-      });
-    } catch {
-      // advisory
-    }
-    if (fixer) {
-      closeFixer(ctx, fixer.id, `${link} ${state.state.toLowerCase()} — fixer done`);
-    }
-    return { pr, link, verdict: 'settled', detail: state.state.toLowerCase() };
+    return settleClosedPr(ctx, pr, link, state, fixer);
   }
   const gate = evaluateExitGate(state, { requireApproval: ctx.act.requireApproval });
   const humanThreads = humanThreadSweep(ctx, pr, state, link);
@@ -1977,6 +2065,11 @@ async function parkAlert(
 
 /** One pass: enumerate, probe every open PR, act per verdict. */
 async function pass(ctx: DriveCtx): Promise<void> {
+  try {
+    await ctx.deps.busTick();
+  } catch (err) {
+    ctx.deps.say(`warning: bus recovery failed — ${errText(err)}`);
+  }
   await ctx.deps.laneUsage();
   ctx.deps.lanePause();
   // the litter sweep (bro-7dgu3) — provably-done trees ride the

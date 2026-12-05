@@ -20,25 +20,26 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { evaluateExitGate, fetchPrActState, prStateCache, resolveLedger } from '@broject/act';
+import type { AgentRegistryEntry, TaskRow, TaskStore } from '@broject/core';
 import {
   facade,
   gitTry,
   gitUpstreamBehind,
+  issueLink,
   pidAlive,
+  prLink,
   prOwnership,
   prOwnershipMark,
-  prLink,
-  issueLink,
   readAgentRegistry,
   reviewHost,
 } from '@broject/core';
-import type { AgentRegistryEntry, TaskRow, TaskStore } from '@broject/core';
 import { currentFrame } from '@broject/drill';
 import { loopSection } from '@broject/loop';
 import { loadBroConfig } from '../plugins.ts';
+import { type FleetUsageBudget, readFleetUsageBudget } from '../status-budget.ts';
 import { readStamp, stampAgo, stampSession } from './buildstamp.ts';
 import { collectLoopRuns, type LoopRunView } from './loop-state.ts';
-import { heartbeatAge, readHeartbeat, type HeartbeatSummary } from './watch-heartbeat.ts';
+import { type HeartbeatSummary, heartbeatAge, readHeartbeat } from './watch-heartbeat.ts';
 import { parseWorktreePorcelain, stateOfWorktree, worktreeClaim } from './work.ts';
 
 export interface BeadRow {
@@ -47,6 +48,7 @@ export interface BeadRow {
   priority?: number;
   issue_type?: string;
   assignee?: string;
+  created_at?: string;
   /** Clickable PR/issue reference when the bead is linked to one. */
   link?: string;
 }
@@ -108,14 +110,14 @@ interface BroStatus {
     /** Total ready count — usually larger than ready.length (capped). */
     readyTotal: number;
   };
-  fleet: { maxConcurrent: number; agents: StatusAgent[] };
+  fleet: { maxConcurrent: number; agents: StatusAgent[]; budget: FleetUsageBudget };
   /** In-flight `bro loop` workers — records under <git-common>/bro/loop/.
    *  stallMin is the advisory silence threshold, never a kill budget
    *  (bro-9lpn3). */
   loop: { stallMin: number; runs: LoopRunView[] };
   drill: { frame: { id: string; title: string; depth: number } | null };
-  /** The durable heartbeat file's summary (bro-dxoa5) — last tick's
-   *  age + open-attention count. null = never had a heartbeat (or the
+  /** The durable last-state file's summary (bro-dxoa5) — last tick's
+   *  age + open-attention count. null = never had a last-state file (or the
    *  file is unreadable) — an ordinary state, not an error. */
   watch: HeartbeatSummary | null;
   /** Last stamped write to this worktree's shared outputs (bro-fatja)
@@ -187,6 +189,37 @@ export interface StatusBeads {
   readyTotal: number;
 }
 
+function normalizeGithubSlug(path: string): string | null {
+  let slug = path;
+  if (slug.endsWith('/')) slug = slug.slice(0, -1);
+  if (slug.endsWith('.git')) slug = slug.slice(0, -'.git'.length);
+  if (slug === '' || [...slug].some(char => char.trim() === '')) return null;
+  return slug;
+}
+
+/** The `owner/repo` slug for the remote shapes git users actually write.
+ *  String/URL parsing keeps this off the safe-regex scanner's expansion
+ *  heuristic and rejects lookalike hosts by an exact hostname compare. */
+function githubSlugFromRemote(url: string): string | null {
+  if (url.startsWith('git@')) {
+    const rest = url.slice('git@'.length);
+    const separator = rest.indexOf(':');
+    if (separator <= 0 || rest.slice(0, separator) !== 'github.com') return null;
+    return normalizeGithubSlug(rest.slice(separator + 1));
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const ssh = parsed.protocol === 'ssh:' && parsed.username === 'git';
+  const web = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  if (!ssh && !web) return null;
+  if (parsed.hostname !== 'github.com') return null;
+  return normalizeGithubSlug(parsed.pathname.slice(1));
+}
+
 export function readBeads(dir: string): StatusBeads {
   const empty = { inProgress: [], ready: [], readyTotal: 0 };
   let store: TaskStore;
@@ -212,18 +245,11 @@ export function readBeads(dir: string): StatusBeads {
         return null;
       }
       const url = remote.out.trim();
-      // Only derive a slug for GitHub remotes — a host like
-      // notgithub.com must not be mistaken for github.com.
-      const hostMatch = url.match(/^(?:https?:\/\/|git@|ssh:\/\/git@)?([^\/:]+)[\/:]/);
-      const host = hostMatch !== null && hostMatch[1] !== undefined ? hostMatch[1] : '';
-      if (host !== 'github.com') {
+      const slug = githubSlugFromRemote(url);
+      if (slug === null) {
         return null;
       }
-      const m = url.match(/github\.com[:/]([^\s]+?)(?:\.git)?$/);
-      if (m === null || m[1] === undefined) {
-        return null;
-      }
-      repo = m[1];
+      repo = slug;
       return repo;
     } catch {
       // no remote — no link; never spawn gh on the fast path
@@ -259,6 +285,9 @@ export function readBeads(dir: string): StatusBeads {
     }
     if (typeof r.assignee === 'string') {
       row.assignee = r.assignee;
+    }
+    if (typeof r.created_at === 'string') {
+      row.created_at = r.created_at;
     }
     // Surface a clickable PR/issue reference when the bead carries one —
     // drive fixer beads use external_ref `drive:pr:<N>`; metadata may
@@ -311,6 +340,7 @@ function readWorktrees(dir: string, dirty: number): StatusWorktree[] {
   // symlinked tmpdir/cwd still matches its own row
   const real = (p: string): string => {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is a git-registered worktree path canonicalized for comparison only; nothing is read or written through it
       return realpathSync(p);
     } catch {
       return resolve(p);
@@ -339,7 +369,10 @@ function readWorktrees(dir: string, dirty: number): StatusWorktree[] {
       row.state = 'LOCKED';
     } else if (w.prunable) {
       row.state = 'PRUNABLE';
-    } else if (!existsSync(w.path)) {
+    } else if (
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- w.path comes from git worktree list and this probe checks existence only; no content crosses the seam
+      !existsSync(w.path)
+    ) {
       row.state = 'gone';
     } else if (row.here === true) {
       row.state = dirty === 0 ? 'clean' : `dirty(${dirty})`;
@@ -353,7 +386,7 @@ function readWorktrees(dir: string, dirty: number): StatusWorktree[] {
 
 function readFleet(dir: string): BroStatus['fleet'] {
   const cfg = loadBroConfig(dir);
-  const max = cfg.fleet?.maxConcurrent;
+  const max = cfg.fleet.maxConcurrent;
   const agents = Object.entries(readAgentRegistry(dir)).map(([id, e]) => {
     const a: StatusAgent = {
       id,
@@ -389,6 +422,7 @@ function readFleet(dir: string): BroStatus['fleet'] {
   return {
     maxConcurrent: typeof max === 'number' ? max : 0,
     agents,
+    budget: readFleetUsageBudget(dir),
   };
 }
 
@@ -420,6 +454,14 @@ function readBuild(dir: string): BroStatus['build'] {
     behind: stamp.head !== '' && head.code === 0 && stamp.head !== head.out.trim(),
     mine: me === undefined ? null : me === stamp.session,
   };
+}
+
+/** `reopenedThreads` is required on a fresh PrActState, but the shared
+ *  state cache can briefly serve a record written by an older bro. The
+ *  board degrades that legacy omission to zero rather than crashing the
+ *  whole deep status read. */
+function reopenedThreadCount(state: { reopenedThreads?: unknown }): number {
+  return Array.isArray(state.reopenedThreads) ? state.reopenedThreads.length : 0;
 }
 
 /** The act gate for the current branch's PR — null when no open PR
@@ -462,7 +504,7 @@ async function readAct(dir: string): Promise<BroStatus['act']> {
       url: state.url,
       gate: gate.ok ? 'GREEN' : 'BLOCKED',
       openThreads: state.openThreads,
-      reopenedThreads: state.reopenedThreads?.length ?? 0,
+      reopenedThreads: reopenedThreadCount(state),
       ciPending: state.ciPending,
       ciFailing: state.ciFailing,
       reviewersPending: state.reviewersPending,
@@ -581,16 +623,16 @@ function buildLine(build: NonNullable<BroStatus['build']>): string {
   );
 }
 
-/** The heartbeat one-liner — freshness plus the rig's open-decision
+/** The last-state one-liner — freshness plus the rig's open-decision
  *  count; a skewed writer (future stamp or its own persisted verdict)
  *  is flagged, never passed off as "just now". */
 function watchLine(watch: HeartbeatSummary): string {
   const tail = watch.attention === 0 ? 'quiet' : `${watch.attention} attention`;
   if (watch.futureMs !== undefined) {
-    return `watch: heartbeat stamped ${heartbeatAge(watch.futureMs)} in the future — writer or reader clock skew — ${tail}`;
+    return `watch: last-state stamped ${heartbeatAge(watch.futureMs)} in the future — writer or reader clock skew — ${tail}`;
   }
   const skew = watch.writerSkewed === true ? ' — writer clock skew' : '';
-  return `watch: heartbeat ${heartbeatAge(watch.ageMs)} ago${skew} — ${tail}`;
+  return `watch: last-state ${heartbeatAge(watch.ageMs)} ago${skew} — ${tail}`;
 }
 
 function render(s: BroStatus): string[] {

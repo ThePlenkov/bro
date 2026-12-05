@@ -80,3 +80,46 @@ export {
 } from './request.ts';
 export type { MeshConfigFile, ResolvedTarget, ResolveResult } from './request.ts';
 export { deliverGithub, deliverWasteland } from './deliver.ts';
+export {
+  commsSubject,
+  eventSubject,
+  meshInboxSubject,
+  meshReplySubject,
+  parseRigSubjectToken,
+  parseSubject,
+  rigFromSubjectToken,
+  rigSubjectToken,
+} from './subject.ts';
+export type {
+  CommsSubject,
+  CommsSubjectParts,
+  EventSubjectParts,
+  MeshSubject,
+  MeshSubjectParts,
+  Subject,
+} from './subject.ts';
+export { FakeTransport } from './facade.ts';
+export type {
+  FakeTransportOptions,
+  FakeTransportRecord,
+  PublishResult,
+  PublishStatus,
+  TransportFacade,
+} from './facade.ts';
+export { NatsBridge, establishNats } from './nats-bridge.ts';
+export type {
+  LocalBus,
+  LocalBusSubscription,
+  NatsBridgeOptions,
+  NatsLifecycle,
+  NatsLifecycleOptions,
+  NatsOwnerMode,
+} from './nats-bridge.ts';
+export { NatsMeshBinding } from './nats-binding.ts';
+export type {
+  NatsMeshBindingOptions,
+  NatsMeshConnection,
+  ReceivedMesh,
+} from './nats-binding.ts';
+export { onboardingPlan, permissionsForRig, validateAccountConfig } from './accounts.ts';
+export type { MeshAccountConfig, MeshPermissions, OnboardingPlan } from './accounts.ts';

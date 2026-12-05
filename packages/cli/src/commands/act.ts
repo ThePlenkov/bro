@@ -2,6 +2,7 @@
  * `bro act <sub>` — the open-PR review loop as mechanics, not prompts.
  *
  *   status [PR] [--json]   PR state + exit gate (open threads, CI, SAST)
+ *   annotations [PR] [--json] check-run annotations for the PR head
  *   merge [PR]             merge only when the exit gate is green
  *   threads [PR]           unresolved review threads, TSV
  *   resolve --thread ID [--comment TEXT] [--unresolve]
@@ -20,8 +21,11 @@ import {
   fetchPrActState,
   prStateCache,
   resolveLedger,
+  staleStatus,
 } from '@broject/act';
 import {
+  CommandError,
+  EXIT,
   emitLifecycle,
   ensureAuth,
   hasHelpFlag,
@@ -29,14 +33,24 @@ import {
   type ReviewFacade,
   type ReviewThread,
   reviewHost,
+  type TaskStore,
 } from '@broject/core';
 import { annotateThreads, judgeConfig, judgeFacade, recordDisposition } from '@broject/judge';
 import { loadBroConfig } from '../plugins.ts';
-import { commentArg, resolvePr, resolvePrLenient, threadArg, usage } from './act-args.ts';
+import { cmdAnnotations } from './act-annotations.ts';
+import {
+  commentArg,
+  resolvePr,
+  resolvePrLenient,
+  threadArg,
+  usage,
+  VALUE_FLAGS,
+} from './act-args.ts';
 import { cmdDismiss } from './act-dismiss.ts';
 import { claimStore, cmdMerge, dropActState } from './act-land.ts';
 import { printStatus } from './act-report.ts';
 import { cmdRearm, cmdWait } from './act-wait.ts';
+import { flag } from './args.ts';
 
 export type { ResolvedTarget, ResolveMode } from './act-args.ts';
 export { mergeMethod, resolvePr } from './act-args.ts';
@@ -74,15 +88,28 @@ async function cmdStatus(argv: string[]): Promise<void> {
     resolveLedger: resolveLedger(process.cwd()),
   });
   const gate = evaluateExitGate(state, { requireApproval: act.requireApproval });
+  const cache = prStateCache(process.cwd());
+  const stale = staleStatus(process.cwd(), t, state, cache);
 
-  if (!gate.ok) {
-    process.exitCode = 1;
-  }
   if (json) {
-    console.log(JSON.stringify({ pr: state, exit_gate: gate }, null, 2));
+    console.log(JSON.stringify({ pr: state, exit_gate: gate, stale }, null, 2));
+    // JSON status is a contract document even when the gate is blocked.  The
+    // dispatcher still reports the non-zero verdict, but emission must not
+    // depend on command success: callers need the structured blockers to
+    // decide what to do next.
+    if (!gate.ok) {
+      throw new CommandError('command failed', { kind: 'runtime' });
+    }
     return;
   }
-  printStatus(state, gate);
+  printStatus(state, gate, stale);
+  // Human status is a contract document too: emit the complete gate and
+  // veto detail before the dispatcher reports the blocked exit. The typed
+  // error only replaces the old process.exitCode assignment; it must not
+  // move the failure before the observable status output.
+  if (!gate.ok) {
+    throw new CommandError('command failed', { kind: 'runtime' });
+  }
 }
 
 async function cmdThreads(argv: string[]): Promise<void> {
@@ -272,7 +299,7 @@ function parseBatchRows(file: string): {
     console.error(
       `error: cannot read --file ${file} — ${err instanceof Error ? err.message : String(err)}`
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   // trimEnd only: the leading tab of a blank-id row is STRUCTURAL —
   // trimming it away would turn the row into a bare "tabless" id and
@@ -353,11 +380,170 @@ function resolveOne(
     // reason (skills/act/SKILL.md) — the documented defer reply names
     // its bead ("deferred to <id>"), which is the one defer signal a
     // bare resolve can see
-    disposition(
-      id,
-      comment ? (/deferred to \S+/i.test(comment) ? 'deferred' : 'rejected') : 'fixed'
-    );
+    disposition(id, verdictOfComment(comment));
   }
+}
+
+/** The verdict a resolve-with-comment records: a silent resolve is the
+ *  fix verdict; a present comment is a defer or a reject. Pure helper —
+ *  extraction keeps the resolve branch flat (no mutable verdict bump). */
+function verdictOfComment(comment: string | undefined): 'fixed' | 'deferred' | 'rejected' {
+  if (!comment) {
+    return 'fixed';
+  }
+  return isDeferComment(comment) ? 'deferred' : 'rejected';
+}
+
+/** Both reply and resolve record the same defer marker. Keep the accepted
+ * spellings in one place so `act reply` cannot mis-score a defer as a reply. */
+export function isDeferComment(comment: string): boolean {
+  return /deferred (?:to|->) \S+/i.test(comment);
+}
+
+/** Persist the debt bead before resolving any selected host thread. */
+type DeferOptions = { bead?: string; newBead?: string; pr?: number };
+
+function validateDeferRequest(ids: string[], opts: DeferOptions): void {
+  if ((opts.bead === undefined) === (opts.newBead === undefined)) {
+    throw new CommandError('error: exactly one of --bead or --new-bead is required', EXIT.usage);
+  }
+  if (ids.length === 0) {
+    throw new CommandError('error: at least one thread id is required', EXIT.usage);
+  }
+}
+
+async function selectDeferThreads(
+  rev: ReviewFacade,
+  ids: string[],
+  pr: number | undefined
+): Promise<ReviewThread[]> {
+  const target =
+    pr === undefined ? resolvePr(rev, [], 'strict') : { repo: rev.resolveRepo([]), pr };
+  const threads = await rev.reviewThreads(target);
+  const byId = new Map(threads.map(thread => [thread.id, thread]));
+  return ids.map(id => {
+    const thread = byId.get(id);
+    if (thread === undefined) throw new CommandError(`error: thread not found: ${id}`, EXIT.usage);
+    if (thread.resolved) {
+      throw new CommandError(`error: thread already resolved: ${id}`, EXIT.usage);
+    }
+    return thread;
+  });
+}
+
+function deferDetail(thread: ReviewThread): string {
+  return `PRRT ${thread.id}: ${thread.comment?.body?.trim() || '(no comment body)'}`;
+}
+
+function ensureDeferBead(store: TaskStore, first: ReviewThread, opts: DeferOptions): string {
+  if (opts.bead !== undefined) {
+    if (store.get(opts.bead) === undefined) {
+      throw new CommandError(`error: bead not found: ${opts.bead}`, EXIT.usage);
+    }
+    return opts.bead;
+  }
+  const title = opts.newBead;
+  if (title === undefined) {
+    throw new CommandError('error: --new-bead requires a title', EXIT.usage);
+  }
+  return store.create({
+    title,
+    labels: ['debt'],
+    description: deferDetail(first),
+    externalRef: JSON.stringify([first.id]),
+  }).id;
+}
+
+export function deferExternalRef(threadIds: string[]): string {
+  return JSON.stringify(threadIds);
+}
+
+function recordDeferNotes(
+  store: TaskStore,
+  bead: string,
+  threads: ReviewThread[],
+  existing: boolean
+): void {
+  for (const [index, thread] of threads.entries()) {
+    if (existing || index > 0) store.note(bead, deferDetail(thread));
+  }
+}
+
+function resolveDeferredThreads(
+  rev: ReviewFacade,
+  bead: string,
+  threads: ReviewThread[],
+  pr: number | undefined
+): void {
+  const resolveArgv = pr === undefined ? [] : ['--pr', String(pr)];
+  for (const thread of threads) {
+    resolveOne(rev, resolveArgv, {
+      id: thread.id,
+      comment: `deferred -> ${bead}`,
+      unresolve: false,
+    });
+    console.error(`act: deferred ${thread.id} -> ${bead}`);
+  }
+}
+
+export async function deferThreads(
+  rev: ReviewFacade,
+  store: TaskStore,
+  ids: string[],
+  opts: DeferOptions
+): Promise<void> {
+  validateDeferRequest(ids, opts);
+  const selected = await selectDeferThreads(rev, ids, opts.pr);
+  const first = selected[0];
+  if (first === undefined)
+    throw new CommandError('error: at least one thread id is required', EXIT.usage);
+  const bead = ensureDeferBead(store, first, opts);
+  // Notes are useful to humans, but replay's durable join is the bead's
+  // external_ref. Update existing beads too: --bead must not strand the
+  // later thread ids in notes that replay never reads.
+  store.update(bead, { 'external-ref': deferExternalRef(selected.map(thread => thread.id)) });
+  recordDeferNotes(store, bead, selected, opts.bead !== undefined);
+  resolveDeferredThreads(rev, bead, selected, opts.pr);
+  dropActState();
+}
+
+function deferArgIds(argv: string[]): string[] {
+  const ids: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (VALUE_FLAGS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (!arg.startsWith('-')) {
+      ids.push(
+        ...arg
+          .split(',')
+          .map(id => id.trim())
+          .filter(Boolean)
+      );
+    }
+  }
+  return ids;
+}
+
+async function cmdDefer(argv: string[]): Promise<void> {
+  ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
+  const rev = reviewHost(undefined, loadBroConfig().connectors);
+  const bead = flag(argv, '--bead');
+  const newBead = flag(argv, '--new-bead');
+  const prRaw = flag(argv, '--pr');
+  const parsedPr = prRaw === undefined ? undefined : Number(prRaw);
+  const invalidPr = typeof parsedPr !== 'number' || !Number.isInteger(parsedPr) || parsedPr <= 0;
+  if (prRaw !== undefined && invalidPr) {
+    throw new CommandError(`error: invalid PR number "${prRaw}"`, EXIT.usage);
+  }
+  await deferThreads(rev, claimStore(process.cwd()), deferArgIds(argv), {
+    bead,
+    newBead,
+    pr: parsedPr,
+  });
 }
 
 /** Batch shape mirrors reply --file: one <thread_id> or
@@ -373,7 +559,7 @@ function cmdResolve(argv: string[]): void {
     const file = argv[fileIdx + 1];
     if (!file) {
       console.error('error: --file requires a path');
-      process.exit(2);
+      throw new CommandError('', EXIT.usage);
     }
     const { rows, tabless } = parseBatchRows(file);
     let resolved = 0;
@@ -399,44 +585,50 @@ function cmdReply(argv: string[]): void {
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
   const rev = reviewHost(undefined, loadBroConfig().connectors);
   const fileIdx = argv.indexOf('--file');
-  if (fileIdx >= 0) {
-    const file = argv[fileIdx + 1];
-    if (!file) {
-      console.error('error: --file requires a path');
-      process.exit(2);
-    }
-    const { rows, tabless, blankId } = parseBatchRows(file);
-    const skipped = tabless.length;
-    for (const row of rows) {
-      rev.replyThread(row.id, row.body);
-      console.error(`act: replied on ${row.id}`);
-      disposition(row.id, /deferred to \S+/i.test(row.body) ? 'deferred' : 'replied');
-    }
-    console.error(`act reply: ${rows.length} repl(ies)`);
-    if (skipped > 0) {
-      console.error(`warning: ${skipped} line(s) had no <thread_id><TAB><body> shape — skipped`);
-      process.exitCode = 1;
-    }
-    // a batch of ONLY malformed rows replied nothing at all — exiting 0
-    // would report success for a no-op (macroscope on #1203)
-    if (rows.length === 0 && blankId > 0) {
-      process.exitCode = 1;
-    }
-    dropActState();
-    return;
+  const reply = fileIdx >= 0 ? () => replyBatch(rev, argv, fileIdx) : () => replyOne(rev, argv);
+  reply();
+}
+
+function replyBatch(rev: ReviewFacade, argv: string[], fileIdx: number): void {
+  const file = argv[fileIdx + 1];
+  if (!file) {
+    console.error('error: --file requires a path');
+    throw new CommandError('', EXIT.usage);
   }
+  const { rows, tabless, blankId } = parseBatchRows(file);
+  for (const row of rows) {
+    rev.replyThread(row.id, row.body);
+    console.error(`act: replied on ${row.id}`);
+    disposition(row.id, isDeferComment(row.body) ? 'deferred' : 'replied');
+  }
+  console.error(`act reply: ${rows.length} repl(ies)`);
+  if (tabless.length > 0) {
+    throw new CommandError(
+      `warning: ${tabless.length} line(s) had no <thread_id><TAB><body> shape — skipped`,
+      { kind: 'runtime' }
+    );
+  }
+  // A batch of only malformed rows replied nothing at all — exiting 0
+  // would report success for a no-op (macroscope on #1203).
+  if (rows.length === 0 && blankId > 0) {
+    throw new CommandError('command failed', { kind: 'runtime' });
+  }
+  dropActState();
+}
+
+function replyOne(rev: ReviewFacade, argv: string[]): void {
   const id = threadArg(argv);
   const comment = commentArg(argv);
   if (!comment) {
     console.error('error: --comment required (or --file TSV)');
     usage();
   }
-  rev.replyThread(id, comment!);
+  rev.replyThread(id, comment);
   console.error(`act: replied on ${id}`);
-  // the documented defer flow replies "deferred to <bead>" then
-  // resolves silently — journaled as deferred here (stats join
-  // first-hit wins) so the silent resolve's 'fixed' can't mask it
-  disposition(id, /deferred to \S+/i.test(comment!) ? 'deferred' : 'replied');
+  // The documented defer flow replies "deferred to <bead>" then
+  // resolves silently — journaled as deferred here so the silent
+  // resolve's "fixed" cannot mask it.
+  disposition(id, isDeferComment(comment) ? 'deferred' : 'replied');
   dropActState();
 }
 
@@ -445,11 +637,13 @@ function cmdReply(argv: string[]): void {
 // object-injection scanners
 const COMMANDS = new Map<string, (argv: string[]) => void | Promise<void>>([
   ['status', cmdStatus],
+  ['annotations', cmdAnnotations],
   ['wait', cmdWait],
   ['merge', cmdMerge],
   ['rearm', cmdRearm],
   ['threads', cmdThreads],
   ['resolve', cmdResolve],
+  ['defer', cmdDefer],
   ['reply', cmdReply],
   ['dismiss', cmdDismiss],
 ]);
@@ -534,29 +728,40 @@ export function applyActPlan(plan: ActPlan): void {
     // a failed resolve isn't cached — one transient outage must not
     // degrade every later defer in the same plan
     try {
-      return (ownerRepo = rev.resolveRepo([]));
+      ownerRepo = rev.resolveRepo([]);
+      return ownerRepo;
     } catch {
       return null;
     }
   };
-  for (const v of plan.threads) {
-    try {
-      if (v.action === 'reply') {
-        replyVerdict(rev, v, plan.pr);
-      } else if (v.action === 'defer') {
+  const actions = new Map<ActThreadVerdict['action'], (v: ActThreadVerdict) => void>([
+    ['reply', v => replyVerdict(rev, v, plan.pr)],
+    [
+      'defer',
+      v => {
         console.error(
           `act: deferred ${v.thread_id} → ${deferThread(rev, v, repoForDefers(), plan.pr)}`
         );
-        // a defer RESOLVES the thread on the host — and a plain resolve
-        // the same. Both rows feed the reopened-thread guard exactly
-        // like a CLI resolve does (bro-ux7cv): without them a plan batch
-        // is invisible to the guard, and a bot re-answering an old
-        // thread never trips the cycle detection.
+        // A defer resolves the thread on the host, so it feeds the reopened
+        // thread guard just like a plain resolve.
         ledgerRowFor(plan, v, repoForDefers());
-      } else {
+      },
+    ],
+    [
+      'resolve',
+      v => {
         resolveVerdict(rev, v, plan.pr);
         ledgerRowFor(plan, v, repoForDefers());
+      },
+    ],
+  ]);
+  for (const v of plan.threads) {
+    try {
+      const action = actions.get(v.action);
+      if (action === undefined) {
+        throw new Error(`unknown act action: ${v.action}`);
       }
+      action(v);
     } catch (err) {
       failed.push(v.thread_id);
       console.error(
@@ -568,8 +773,9 @@ export function applyActPlan(plan: ActPlan): void {
     dropActState();
   }
   if (failed.length > 0) {
-    console.error(`act plan: ${failed.length} verdict(s) failed: ${failed.join(', ')}`);
-    process.exitCode = 1;
+    throw new CommandError(`act plan: ${failed.length} verdict(s) failed: ${failed.join(', ')}`, {
+      kind: 'runtime',
+    });
   }
 }
 

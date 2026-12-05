@@ -6,20 +6,27 @@
  *
  *  Lives in @broject/rig (bro-jamp7): the CLI's `bro rig next` is the
  *  thin adapter over this — argv/stdout/exit stay in commands/. */
+
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { deadWatchPlan } from '@broject/act';
 import {
+  type AgentRegistryEntry,
   bdActor,
   facadeName,
+  gitCommonDir,
   gitTry,
+  loadConfig,
+  lockHolderPid,
   mainWorktreeRoot,
   pidAlive,
+  type ReviewFacade,
   readAgentRegistry,
   reviewHost,
-  loadConfig,
-  worktreePathFor,
-  type AgentRegistryEntry,
-  type ReviewFacade,
+  staleLock,
   type TaskRow,
   type TaskStore,
+  worktreePathFor,
 } from '@broject/core';
 import { currentFrame, queueItems, queueScope, WAITING_LABEL } from '@broject/drill';
 import { readyBeads, storeFor } from './ready.ts';
@@ -55,6 +62,73 @@ interface VerdictCtx extends NextScope {
 function wakePredicate(row: TaskRow): string | undefined {
   const wakes = (row.notes?.split('\n') ?? []).filter(l => l.startsWith('WAKE: '));
   return wakes.at(-1)?.slice(6);
+}
+
+/** The re-entry planes that do not belong to a bead.  A dead wait is a
+ * promise to resurrect the bounded observer; an armed marker is a promise
+ * to resurrect its supervisor.  Keep these as verdict inputs rather than
+ * letting each session checkpoint invent its own re-entry ladder. */
+function supervisionVerdict(dir: string): RigNext | undefined {
+  const watches = deadWatchPlan(dir);
+  if (watches.length > 0) {
+    return {
+      verdict: 'step',
+      detail: `dead act-wait marker for PR #${watches[0]?.pr} — act rearm`,
+    };
+  }
+  const common = gitCommonDir(dir);
+  if (common === null) {
+    return undefined;
+  }
+  const bro = join(common, 'bro');
+  const dead = ['pulse', 'drive', 'loop']
+    .map(kind => ({ kind, file: join(bro, `${kind}.json`), lock: join(bro, `${kind}.lock`) }))
+    .find(({ file, lock }) => markerArmed(file) && !lockLive(lock));
+  return dead === undefined
+    ? undefined
+    : {
+        verdict: 'step',
+        detail: `armed ${dead.kind} marker is dead — rearm`,
+      };
+}
+
+function lockLive(file: string): boolean {
+  if (!existsSync(file) || staleLock(file)) {
+    return false;
+  }
+  const pid = lockHolderPid(file);
+  return pid !== null && pidAlive(pid);
+}
+
+function markerArmed(file: string): boolean {
+  if (!existsSync(file)) {
+    return false;
+  }
+  try {
+    // The marker name is fixed, but the git common directory comes from the
+    // checkout being probed. Open it without following a final symlink and
+    // read through the descriptor so a replaced path cannot turn this probe
+    // into an arbitrary file read.
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      if (!fstatSync(fd).isFile()) {
+        return false;
+      }
+      const buffer = Buffer.alloc(64 * 1024);
+      const bytes = readSync(fd, buffer, 0, buffer.byteLength, 0);
+      const raw = JSON.parse(buffer.toString('utf8', 0, bytes)) as Record<string, unknown>;
+      return (
+        typeof raw.armedAt === 'string' &&
+        typeof raw.everySec === 'number' &&
+        Number.isFinite(raw.everySec) &&
+        raw.everySec > 0
+      );
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
 }
 
 /** No-arg focus: the current frame's queue top (intake order), else
@@ -266,6 +340,49 @@ function statusVerdict(row: TaskRow, ctx: VerdictCtx, deferAt: number): RigNext 
   return { verdict: 'blocked', id: ctx.id, detail: `status ${row.status ?? 'unproven'}` };
 }
 
+function deferVerdict(row: TaskRow, ctx: VerdictCtx): RigNext | undefined {
+  const deferUntil = (row as { defer_until?: unknown }).defer_until;
+  const deferAt = typeof deferUntil === 'string' ? Date.parse(deferUntil) : NaN;
+  if (row.status === 'deferred' && deferAt > Date.now()) {
+    return { verdict: 'blocked', id: ctx.id, detail: `deferred until ${deferUntil}` };
+  }
+  return statusVerdict(row, ctx, deferAt);
+}
+
+function dependencyVerdict(ctx: VerdictCtx): RigNext | undefined {
+  let blockers: TaskRow[];
+  try {
+    // 'down' follows id → its deps ('up' would answer dependents);
+    // with rel 'blocked' the down side IS the blocking set
+    blockers = ctx.store
+      .neighbors<TaskRow>(ctx.id, { direction: 'down', rel: 'blocked' })
+      .filter(r => r.status !== 'closed' && r.status !== 'done');
+  } catch {
+    // fail closed — an unreadable dep read must not read as actionable
+    return { verdict: 'blocked', id: ctx.id, detail: 'deps unreadable' };
+  }
+  if (blockers.length === 0) {
+    return undefined;
+  }
+  return {
+    verdict: 'blocked',
+    id: ctx.id,
+    detail: `dep-gated by ${blockers.map(r => r.id ?? '?').join(', ')}`,
+  };
+}
+
+function queueRank(ctx: VerdictCtx): number | undefined {
+  try {
+    return queueItems(queueScope(undefined, ctx.dir, { store: ctx.store }), ctx.dir, {
+      store: ctx.store,
+    }).find(q => q.id === ctx.id)?.rank;
+  } catch {
+    // display-only — a queue read failure must not turn an
+    // actionable bead unreadable
+    return undefined;
+  }
+}
+
 /** The work legs — reached only when no settled leg fired: an
  *  in-progress row steps for its owner alone, and an open row is
  *  judged directly — a non-open status parks it, open 'blocked' deps
@@ -282,45 +399,18 @@ function workVerdict(
   if (row.status === 'in_progress') {
     return claimVerdict(ctx, row, entry);
   }
-  const deferUntil = (row as { defer_until?: unknown }).defer_until;
-  const deferAt = typeof deferUntil === 'string' ? Date.parse(deferUntil) : NaN;
-  if (deferAt > Date.now()) {
-    return { verdict: 'blocked', id: ctx.id, detail: `deferred until ${deferUntil}` };
+  const dependency = dependencyVerdict(ctx);
+  if (dependency !== undefined) {
+    return dependency;
   }
-  const parked = statusVerdict(row, ctx, deferAt);
+  const parked = deferVerdict(row, ctx);
   if (parked !== undefined) {
     return parked;
-  }
-  let blockers: TaskRow[];
-  try {
-    // 'down' follows id → its deps ('up' would answer dependents);
-    // with rel 'blocked' the down side IS the blocking set
-    blockers = ctx.store
-      .neighbors<TaskRow>(ctx.id, { direction: 'down', rel: 'blocked' })
-      .filter(r => r.status !== 'closed' && r.status !== 'done');
-  } catch {
-    // fail closed — an unreadable dep read must not read as actionable
-    return { verdict: 'blocked', id: ctx.id, detail: 'deps unreadable' };
-  }
-  if (blockers.length > 0) {
-    return {
-      verdict: 'blocked',
-      id: ctx.id,
-      detail: `dep-gated by ${blockers.map(r => r.id ?? '?').join(', ')}`,
-    };
   }
   if (row.labels?.includes('gt:slot')) {
     return { verdict: 'blocked', id: ctx.id, detail: 'coordination slot' };
   }
-  let rank: number | undefined;
-  try {
-    rank = queueItems(queueScope(undefined, ctx.dir, { store: ctx.store }), ctx.dir, {
-      store: ctx.store,
-    }).find(q => q.id === ctx.id)?.rank;
-  } catch {
-    // display-only — a queue read failure must not turn an
-    // actionable bead unreadable
-  }
+  const rank = queueRank(ctx);
   return {
     verdict: 'step',
     id: ctx.id,
@@ -342,6 +432,12 @@ export function rigNext(
   opts?: { gate?: boolean; store?: TaskStore }
 ): RigNext {
   const store = opts?.store ?? storeFor(dir);
+  if (item === undefined) {
+    const supervision = supervisionVerdict(dir);
+    if (supervision !== undefined) {
+      return supervision;
+    }
+  }
   const id = item ?? rigFocus(dir, { store });
   if (id === undefined) {
     return { verdict: 'done' };

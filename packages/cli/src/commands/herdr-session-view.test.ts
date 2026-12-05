@@ -3,13 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
-import { fleetStatusPath, type FleetPaneState, writeFleetState } from '@broject/herdr-kit';
 import {
+  type FleetPaneState,
+  fleetStatusPath,
   SESSION_PANE_AGENT,
   sessionAgentOf,
   sessionMetaArgs,
   sessionReleaseArgs,
   sessionReportArgs,
+  writeFleetState,
 } from '@broject/herdr-kit';
 import { resolveTarget, runSessionView, targetKey, viewVerdict } from './herdr-session-view.ts';
 
@@ -324,6 +326,57 @@ const callsOf = (log: string): string[][] =>
     .split('\n')
     .map(l => JSON.parse(l) as string[]);
 
+const latestReport = (calls: string[][]): string[] | undefined =>
+  calls
+    .filter(c => c[1] === 'report-agent' && c.includes('--state'))
+    .toSorted((a, b) => Number(b[b.indexOf('--seq') + 1]) - Number(a[a.indexOf('--seq') + 1]))[0];
+
+const waitForCall = async (
+  log: string,
+  predicate: (call: string[]) => boolean
+): Promise<string[]> => {
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      const call = callsOf(log).find(predicate);
+      if (call) return call;
+    } catch {
+      // The detached advisory child has not created or finished the log yet.
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return callsOf(log).find(predicate) ?? [];
+};
+
+/** Poll until the observed call log satisfies a condition. The detached
+ * advisory children can append out of order, so waiting for one matching
+ * row is not enough when the assertion depends on the terminal report. */
+const waitForCalls = async (
+  log: string,
+  predicate: (calls: string[][]) => boolean
+): Promise<string[][]> => {
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      const calls = callsOf(log);
+      if (predicate(calls)) return calls;
+    } catch {
+      // The detached advisory child has not created or finished the log yet.
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  // A log that never appeared is the same unmet condition, not a bare
+  // ENOENT crash — report it through the assertion like any other miss.
+  let calls: string[][] = [];
+  try {
+    calls = callsOf(log);
+  } catch {
+    // fall through to the assertion with no rows
+  }
+  assert.ok(predicate(calls), 'condition did not hold within budget');
+  return calls;
+};
+
 /** A fixture: temp worktree + fake herdr + a captured render stream
  *  (the `out` seam — patching process.stdout would eat the TAP
  *  reporter's own output mid-run). */
@@ -389,6 +442,26 @@ describe('runSessionView --once', () => {
     assert.equal(report?.[report.indexOf('--agent') + 1], 'bro-session');
     // the worker's verdict is live — a live log tail reports working
     assert.equal(report?.[report.indexOf('--state') + 1], 'working');
+  });
+
+  test('an unreadable log reports degradation and resumes at EOF', async () => {
+    const f = fixture();
+    const logPath = join(f.worktree, 'late-agent.log');
+    const statePath = fleetStatusPath(f.worktree, f.worktree);
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFleetState(statePath, doc({ worktree: f.worktree, log: logPath }));
+    const run = withEnv(f.env, () => runSessionView([f.worktree, '--once'], f.opts));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    writeFileSync(logPath, 'old head\n');
+    // Wake the pane after the file becomes readable. The first readable
+    // probe must establish EOF, rather than replaying the old head.
+    writeFleetState(statePath, doc({ worktree: f.worktree, log: logPath }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    writeFileSync(logPath, 'old head\nnew tail\n');
+    writeFleetState(statePath, doc({ worktree: f.worktree, log: logPath }));
+    await run;
+    assert.match(f.stdout(), /unreadable/);
+    assert.doesNotMatch(f.stdout(), /old head/);
   });
 
   test('an acp provider state spawns the command and replays the load', async () => {
@@ -498,12 +571,25 @@ describe('runSessionView --once', () => {
     assert.match(text, /⚠ permission ‹rm -rf \/› — denied/, 'the ask surfaces with its verdict');
     // `bro: status` folds in — the projector's status string prints once
     assert.match(text, /── working·#7 ──/);
-    const calls = callsOf(f.log);
+    // Reports are advisory child processes; wait until the terminal report
+    // is the latest observed report before inspecting the fire-and-forget
+    // log. Waiting for any blocked row still permits a later idle child to
+    // win the race under CI load.
+    const calls = await waitForCalls(f.log, observed => {
+      const terminal = latestReport(observed);
+      return terminal?.[terminal.indexOf('--state') + 1] === 'blocked';
+    });
     const reports = calls.filter(c => c[1] === 'report-agent');
-    // the archive verdict moved through the stream: working while the
-    // turn ran, idle at the stop, blocked at the permission row
+    const terminal = latestReport(calls);
+    assert.equal(terminal?.[terminal.indexOf('--state') + 1], 'blocked');
+    // The archive verdict moved through the stream: working while the
+    // turn ran, idle at the stop, blocked at the permission row.
+    // Detached advisory calls can finish out of order, so terminal
+    // permission is established by presence, not log position.
     const states = reports.map(c => c[c.indexOf('--state') + 1]);
-    assert.deepEqual(states[states.length - 1], 'blocked');
+    const report = latestReport(calls);
+    assert.equal(report?.[report.indexOf('--state') + 1], 'blocked');
+    assert.ok(states.includes('blocked'));
     assert.ok(states.includes('working'));
   });
 
@@ -535,14 +621,17 @@ describe('runSessionView --once', () => {
     );
     const text = f.stdout();
     assert.match(text, /DIRECT-CHUNK/, 'the bound archive renders verbatim');
+    await waitForCall(
+      f.log,
+      c => c[1] === 'report-agent' && c[c.indexOf('--state') + 1] === 'idle'
+    );
+    // Detached advisory reports can append out of order; the highest-sequence
+    // report, not the first matching row, is the pane's terminal verdict.
     const calls = callsOf(f.log);
-    const reports = calls.filter(c => c[1] === 'report-agent' && c.includes('--state'));
-    // the FINAL report is the verdict — the first fires before the
-    // archive drains and would read 'idle' even on an empty journal;
-    // the floor is 'unknown' (no registry entry), so the archive's
-    // own verdict (turn stopped → idle) is what rides on top
-    const report = reports.at(-1);
+    const reports = calls.filter(c => c[1] === 'report-agent');
+    const report = latestReport(calls);
     assert.equal(report?.[report.indexOf('--state') + 1], 'idle');
+    assert.ok(reports.some(c => c[c.indexOf('--state') + 1] === 'idle'));
     const meta = calls.find(c => c.includes('--display-agent'));
     assert.equal(meta?.[meta.indexOf('--display-agent') + 1], 'native-x');
   });
@@ -573,7 +662,7 @@ describe('runSessionView --once', () => {
     const f = fixture();
     await withEnv(f.env, () => runSessionView([f.worktree, '--once'], f.opts));
     f.stdout();
-    const report = callsOf(f.log).find(c => c[1] === 'report-agent');
+    const report = await waitForCall(f.log, c => c[1] === 'report-agent');
     assert.equal(report?.[report.indexOf('--state') + 1], 'unknown');
   });
 

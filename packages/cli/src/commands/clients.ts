@@ -289,11 +289,16 @@ function piArtifact(cwd: string): string | null {
   const ap = agentPluginPackageRoot('pi');
   const pkg = packageRoot();
   const root = gitRoot(cwd);
+  // Never fall back to src/pi.ts: pi loads the installed file directly
+  // with jiti, so the source module's adapter-core import (and any
+  // relative sibling it gains) is not guaranteed to exist beside it.
+  // The generated checkout artifact and package dist entry are bundled
+  // specifically for this no-node_modules host.
   return firstExisting([
+    root === null ? null : join(root, 'integrations', 'pi', 'bro.ts'),
     root === null ? null : join(root, 'plugins', 'pi', 'bro', 'bro.ts'),
-    ap === null ? null : join(ap, 'dist', 'pi.js'),
-    ap === null ? null : join(ap, 'src', 'pi.ts'),
     pkg === null ? null : join(pkg, 'dist', 'pi.js'),
+    ap === null ? null : join(ap, 'dist', 'pi.js'),
   ]);
 }
 
@@ -367,7 +372,7 @@ const CLIENTS: Record<string, ClientSpec> = {
     // omp discovers <cwd>/.omp/extensions/ locally and
     // <agentDir>/extensions/ globally — the same loose-extension shape
     // pi uses. The full plugin (skills, hooks, commands, WATCHDOG) is
-    // omp's own package surface: `omp plugin install ./plugins/omp/bro`.
+    // omp's own package surface: `omp plugin install ./integrations/omp`.
     surfaces: (cwd, env) => [
       {
         kind: 'file',
@@ -555,7 +560,7 @@ function cursorProbes(cwd: string, env: NodeJS.ProcessEnv): Array<Omit<PluginRow
   // use it as their seam
   const home = env.CURSOR_CONFIG_DIR || join(homedir(), '.cursor');
   // the documented local install — the symlink Cursor's plugin README
-  // prescribes (plugins/cursor/bro → plugins/local/bro)
+  // prescribes (integrations/cursor → plugins/local/bro)
   const local = cursorPluginStateAt(join(home, 'plugins', 'local', 'bro'));
   if (local.state !== 'absent') {
     return [{ scope: 'global', ...local }];
@@ -597,7 +602,7 @@ const MANIFEST_CLIENTS: Record<string, ManifestClientSpec> = {
   },
   cursor: {
     installHint:
-      '/add-plugin https://github.com/ThePlenkov/bro in Cursor (Customize → bro), or symlink plugins/cursor/bro to ~/.cursor/plugins/local/bro',
+      '/add-plugin https://github.com/ThePlenkov/bro in Cursor (Customize → bro), or symlink integrations/cursor to ~/.cursor/plugins/local/bro',
     probes: cursorProbes,
   },
 };

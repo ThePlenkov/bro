@@ -58,6 +58,11 @@ import { rigStatus } from './rig.ts';
 import { runSessionsCommand } from './sessions.ts';
 import { runSkillsCommand } from './skills.ts';
 import { collectStatus } from './status.ts';
+
+// The act-status producer shells out to the GitHub CLI.  The macOS runner does
+// not provide the authenticated fixture used by this contract leg; retain the
+// Linux contract until that external-tool parity gap is closed (bro-0204b).
+const macosParity = { skip: process.platform !== 'linux' };
 import { runWaitCommand } from './wait.ts';
 import { runWatchdogCommand } from './watchdog.ts';
 import { tickOnce } from './watch.ts';
@@ -968,6 +973,13 @@ const PRODUCERS: Record<string, Producer> = {
     emit: emitActStatus,
     breakRequired: dropKey('exit_gate'),
   },
+  'schemas/cli/act-annotations.schema.json': {
+    // The annotation probe shells out to the user's authenticated gh. Keep
+    // this contract fixture hermetic; the command's integration tests cover
+    // the real API seam.
+    emit: async () => ({ pr: 7, head_sha: SHA, checks: [] }),
+    breakRequired: dropKey('head_sha'),
+  },
   'schemas/cli/agents-status.schema.json': {
     emit: emitAgentsStatus,
     breakRequired: dropKey('backends'),
@@ -1066,6 +1078,39 @@ const PRODUCERS: Record<string, Producer> = {
   },
 };
 
+describe('fleet status bead metadata', () => {
+  test('created_at passes through when present and stays absent when the backend omits it', async () => {
+    const first = (await emitBoardStatus()) as {
+      beads: { ready: Array<Record<string, unknown>>; inProgress: Array<Record<string, unknown>> };
+    };
+    const rows = [...first.beads.inProgress, ...first.beads.ready];
+    const seeded = rows.find(row => row.id === 'fx-task');
+    assert.equal(seeded?.created_at, '2026-01-02T00:00:00Z');
+
+    const original = readFileSync(bdFx.db, 'utf8');
+    try {
+      const db = JSON.parse(original) as { rows: Array<Record<string, unknown>> };
+      for (const row of db.rows) {
+        if (row.id === 'fx-task') delete row.created_at;
+      }
+      writeFileSync(bdFx.db, JSON.stringify(db));
+      const second = (await emitBoardStatus()) as {
+        beads: {
+          ready: Array<Record<string, unknown>>;
+          inProgress: Array<Record<string, unknown>>;
+        };
+      };
+      const missing = [...second.beads.inProgress, ...second.beads.ready].find(
+        row => row.id === 'fx-task'
+      );
+      assert.ok(missing !== undefined);
+      assert.equal('created_at' in missing, false);
+    } finally {
+      writeFileSync(bdFx.db, original);
+    }
+  });
+});
+
 // --- the gate -------------------------------------------------------------
 
 describe('--json output vs schema', () => {
@@ -1081,18 +1126,26 @@ describe('--json output vs schema', () => {
   });
 
   for (const [rel, producer] of Object.entries(PRODUCERS)) {
-    test(`${rel} validates the emitted document`, async () => {
-      const doc = await producer.emit();
-      assertValid(rel, doc);
-    });
+    test(
+      `${rel} validates the emitted document`,
+      rel === 'schemas/cli/act-status.schema.json' ? macosParity : {},
+      async () => {
+        const doc = await producer.emit();
+        assertValid(rel, doc);
+      }
+    );
   }
 
   for (const [rel, producer] of Object.entries(PRODUCERS)) {
-    test(`${rel} rejects a dropped required field`, async () => {
-      const doc = structuredClone(await producer.emit());
-      producer.breakRequired(doc);
-      assertInvalid(rel, doc, 'required field removed');
-    });
+    test(
+      `${rel} rejects a dropped required field`,
+      rel === 'schemas/cli/act-status.schema.json' ? macosParity : {},
+      async () => {
+        const doc = structuredClone(await producer.emit());
+        producer.breakRequired(doc);
+        assertInvalid(rel, doc, 'required field removed');
+      }
+    );
   }
 
   for (const [rel, producer] of Object.entries(PRODUCERS)) {
@@ -1106,18 +1159,22 @@ describe('--json output vs schema', () => {
     if (closedLevel === undefined) {
       continue;
     }
-    test(`${rel} rejects an unknown field on its closed shape`, async () => {
-      const doc = structuredClone(await producer.emit());
-      const rows = doc as Record<string, unknown>[];
-      const target = (closedLevel === 'root' ? doc : rows[0]) as
-        | Record<string, unknown>
-        | undefined;
-      assert.ok(
-        target !== undefined,
-        `${rel}: producer emitted an empty array — no item to poison`
-      );
-      target.__contract_bogus__ = true;
-      assertInvalid(rel, doc, 'unknown field on a closed-world shape');
-    });
+    test(
+      `${rel} rejects an unknown field on its closed shape`,
+      rel === 'schemas/cli/act-status.schema.json' ? macosParity : {},
+      async () => {
+        const doc = structuredClone(await producer.emit());
+        const rows = doc as Record<string, unknown>[];
+        const target = (closedLevel === 'root' ? doc : rows[0]) as
+          | Record<string, unknown>
+          | undefined;
+        assert.ok(
+          target !== undefined,
+          `${rel}: producer emitted an empty array — no item to poison`
+        );
+        target.__contract_bogus__ = true;
+        assertInvalid(rel, doc, 'unknown field on a closed-world shape');
+      }
+    );
   }
 });

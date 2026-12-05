@@ -29,6 +29,8 @@
  * durable want-marker that carries the session's cadence across
  * restarts. Orchestrator-only: refuses under BRO_AGENT_ID, the same
  * guard `bro watch --every` carries — workers never arm the cadence.
+ * `bro review watch install` remains the canonical explicit command for
+ * this marker; `bro pulse --arm` is intentionally not a parallel spelling.
  * Usable anywhere: outside a repo there is no marker/lock/mailbox, the
  * warnings say so once, and the metronome still beats.
  */
@@ -258,7 +260,8 @@ export async function runPulseCommand(argv: string[]): Promise<void> {
     watchSection(undefined)
   const sec = args.sec ?? cfg.intervalSec
 
-  // the durable want-marker — the checkpoint respawns the unattended
+  // Shared install contract: arm the want-marker and bring this owner
+  // up in the same operation; the checkpoint respawns the unattended
   // leg from it when every holder dies. Outside a repo armPulse throws
   // 'not a git repository' — no marker to write, still beats.
   try {

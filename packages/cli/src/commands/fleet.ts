@@ -1,3 +1,4 @@
+import { CommandError } from '@broject/core';
 /**
  * `bro fleet` — the read-only fleet view: open molecules × steps ×
  * agents × worktrees × PRs. Spec: specs/sessions/bro-f4ot/spec.md,
@@ -29,8 +30,7 @@ import {
   hasHelpFlag,
   printUsage,
   clearLedgerWalls,
-  localLeaseStore,
-  projectId,
+  leaseStoreFor,
   reviewHost,
   wallText,
   type AgentInfo,
@@ -48,6 +48,7 @@ import {
   type AgentConnectorEnv,
   type BudgetSnapshot,
 } from '../agent-connectors.ts';
+import { spendSummary, type SpendSummary } from '@broject/core';
 import { occupancyLine, type FleetOccupancy } from './agents.ts';
 import { flag } from './args.ts';
 import { runFleetHostsCommand } from './fleet-hosts.ts';
@@ -76,6 +77,40 @@ export interface FleetRow {
   /** Every open PR on the branch — `prNum` is `[0]` for display, but a
    *  branch with several open PRs still needs each one gated. */
   prNums?: number[];
+}
+
+export interface FleetSpawnCheck {
+  provider: string;
+  canSpawn: boolean;
+  wall?: ProviderWall['cause'];
+  resetAt?: string;
+}
+
+/** Read-only admission probe used before dispatch. */
+export function canSpawnFor(
+  provider: string,
+  walls: readonly ProviderWall[],
+  now = Date.now()
+): FleetSpawnCheck {
+  const wall = walls
+    .filter(candidate => candidate.provider === provider)
+    .sort((a, b) => {
+      if (a.until === undefined) {
+        return b.until === undefined ? 0 : -1;
+      }
+      return b.until === undefined ? 1 : Date.parse(b.until) - Date.parse(a.until);
+    })[0];
+  if (wall === undefined) {
+    return { provider, canSpawn: true };
+  }
+  const resetAt = wall.until;
+  const lifted = resetAt !== undefined && Date.parse(resetAt) <= now;
+  return {
+    provider,
+    canSpawn: lifted,
+    wall: wall.cause,
+    ...(resetAt === undefined ? {} : { resetAt }),
+  };
 }
 
 /** The fleet's agent plane — merged across every registered backend.
@@ -315,6 +350,7 @@ export interface FleetPayload {
   /** The local-estimate budget picture (specs/bro-7xgk.3.md) — one
    *  registry walk, the same walk occupancy derives from. */
   budget: BudgetSnapshot;
+  spend?: SpendSummary;
   /** Provider walls derived from the registry's classified deaths
    *  (spec bro-1x7p) — a walled provider renders here, never silently. */
   walls: ProviderWall[];
@@ -371,6 +407,7 @@ export async function collectFleet(
     prErrors,
     occupancy: { occupied: budget.live, maxConcurrent: budget.maxConcurrent },
     budget,
+    spend: spendSummary(),
     walls,
     wallsError,
   };
@@ -468,7 +505,10 @@ async function runFleetLive(
     console.error(
       'error: --live needs a TTY — for a non-interactive ticker use `bro watch --every N`'
     );
-    process.exit(2);
+    throw new CommandError(
+      'error: --live needs a TTY — for a non-interactive ticker use `bro watch --every N`',
+      { kind: 'usage' }
+    );
   }
 
   let timer: NodeJS.Timeout | undefined;
@@ -595,8 +635,7 @@ export async function runFleetCommand(argv: string[]): Promise<void> {
   try {
     args = fleetArgs(argv);
   } catch (err) {
-    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(2);
+    throw new CommandError(`error: ${err instanceof Error ? err.message : String(err)}`, { kind: 'usage' });
   }
   const prefer = loadBroConfig(dir).connectors;
 
@@ -605,13 +644,23 @@ export async function runFleetCommand(argv: string[]): Promise<void> {
     return;
   }
 
-  const { rows, degraded, conflicts, prErrors, occupancy, budget, walls, wallsError } =
+  const { rows, degraded, conflicts, prErrors, occupancy, budget, spend, walls, wallsError } =
     await collectFleet(dir, prefer);
 
   if (args.json) {
     console.log(
       JSON.stringify(
-        { rows, degraded, conflicts, prErrors, occupancy, budget, walls, wallsError },
+        {
+          rows,
+          degraded,
+          conflicts,
+          prErrors,
+          occupancy,
+          budget,
+          spend: spend ?? spendSummary(),
+          walls,
+          wallsError,
+        },
         null,
         2
       )
@@ -627,12 +676,19 @@ export async function runFleetCommand(argv: string[]): Promise<void> {
 }
 
 async function dispatchFleetSubcommand(dir: string, argv: string[]): Promise<boolean> {
+  if (argv[0] === 'can-spawn') {
+    try {
+      runFleetCanSpawnCommand(dir, argv.slice(1));
+    } catch (err) {
+      throw new CommandError(`error: ${err instanceof Error ? err.message : String(err)}`, { kind: 'usage' });
+    }
+    return true;
+  }
   if (argv[0] === 'leases') {
     try {
       runFleetLeasesCommand(dir, argv.slice(1));
     } catch (err) {
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exitCode = 2;
+      throw new CommandError(err instanceof Error ? err.message : String(err), { kind: 'usage' });
     }
     return true;
   }
@@ -640,8 +696,7 @@ async function dispatchFleetSubcommand(dir: string, argv: string[]): Promise<boo
     try {
       runFleetWallsCommand(dir, argv.slice(1));
     } catch (err) {
-      console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(2);
+      throw new CommandError(`error: ${err instanceof Error ? err.message : String(err)}`, { kind: 'usage' });
     }
     return true;
   }
@@ -652,6 +707,23 @@ async function dispatchFleetSubcommand(dir: string, argv: string[]): Promise<boo
     return true;
   }
   return false;
+}
+
+function runFleetCanSpawnCommand(dir: string, argv: string[]): void {
+  const json = argv.at(-1) === '--json';
+  const values = json ? argv.slice(0, -1) : argv;
+  const provider = values[0];
+  if (provider === undefined || provider.trim() === '' || values.length !== 1) {
+    throw new Error('usage: bro fleet can-spawn <provider> [--json]');
+  }
+  const env = loadAgentEnv(dir);
+  const result = canSpawnFor(provider, providerWallsFor(dir, env));
+  if (json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  const reset = result.resetAt === undefined ? '' : ` resetAt=${result.resetAt}`;
+  console.log(`${provider} ${result.canSpawn ? 'can-spawn' : `blocked${reset}`}`);
 }
 
 type FleetLeasesAction = { kind: 'list'; json: boolean } | { kind: 'release'; key: string };
@@ -674,7 +746,7 @@ function fleetLeasesAction(argv: string[]): FleetLeasesAction {
 
 export function runFleetLeasesCommand(dir: string, argv: string[], stateHome?: string): void {
   const action = fleetLeasesAction(argv);
-  const store = localLeaseStore(projectId(dir), stateHome === undefined ? {} : { stateHome });
+  const store = leaseStoreFor(dir, stateHome === undefined ? {} : { stateHome });
   if (action.kind === 'release') {
     console.log(
       store.forceRelease(action.key) ? `released lease ${action.key}` : `no lease ${action.key}`

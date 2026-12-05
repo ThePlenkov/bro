@@ -66,6 +66,21 @@ test('a route whose every model is walled is rejected', () => {
   assert.match(rejected.reason, /every model is walled/);
 });
 
+test('unknown health remains fail-open, distinct from a proven healthy verdict', () => {
+  const unknown = candidates(TABLE, { type: 'edit' }, {});
+  const healthy = candidates(
+    TABLE,
+    { type: 'edit' },
+    {
+      'devin-acp/swe-2-max': { status: 'healthy', available: true },
+    }
+  );
+  assert.ok(unknown.candidates.some(candidate => candidate.route.name === 'edit'));
+  assert.ok(healthy.candidates.some(candidate => candidate.route.name === 'edit'));
+  assert.notEqual(undefined, unknown);
+  assert.notEqual(undefined, healthy);
+});
+
 test('a route with one live model survives the wall on the other', () => {
   const table = routeTable({
     kind: 'route',
@@ -113,4 +128,32 @@ test('no candidate at all says why every route was rejected', () => {
   const decision = resolveRoute(table, { type: 'design' }, WALLED);
   assert.equal(decision.route, undefined);
   assert.match(decision.reason, /no route fits/);
+});
+
+test('the resolved chain applies the same served catalog filter as candidates', () => {
+  const table = routeTable({
+    kind: 'route',
+    routes: {
+      drifted: {
+        chain: [
+          { provider: 'p', model: 'gone' },
+          { provider: 'p', model: 'm' },
+        ],
+      },
+    },
+  });
+  const decision = resolveRoute(table, {}, {}, undefined, {
+    catalog: { models: [{ id: 'p/m', source: 'p' }] },
+  });
+  assert.deepEqual(decision.chain, [{ provider: 'p', model: 'm' }]);
+  assert.match(decision.dropped[0]?.reason ?? '', /served catalog does not include p\/gone/);
+});
+
+test('the resolved chain fails open when no served catalog is available', () => {
+  const table = routeTable({
+    kind: 'route',
+    routes: { route: { chain: [{ provider: 'p', model: 'm' }] } },
+  });
+  const decision = resolveRoute(table, {}, {});
+  assert.deepEqual(decision.chain, [{ provider: 'p', model: 'm' }]);
 });

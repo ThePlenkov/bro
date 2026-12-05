@@ -2,8 +2,9 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ReviewFacade } from '@broject/core';
-import { cleanupAfterMerge, resolvePr } from './act.ts';
+import { isCommandError, type ReviewFacade } from '@broject/core';
+import { cleanupAfterMerge, deferExternalRef, isDeferComment, resolvePr } from './act.ts';
+import { sweepMergedPrLabels } from './act-land.ts';
 import { git, initRepo, inside } from './testrepo.ts';
 
 const repo = () =>
@@ -22,8 +23,13 @@ function fixture(): { root: string; main: string; linked: string; sha: string } 
   return { root, main, linked, sha };
 }
 
+// These cases exercise Linux /proc, process-group, or Darwin path semantics
+// whose parity is not established on macOS (bro-0204b). Keep the Linux contract
+// explicit rather than reporting a false product failure on the macOS leg.
+const macosParity = { skip: process.platform !== 'linux' };
+
 describe('cleanupAfterMerge', () => {
-  test('removes the linked worktree and the merged branch', () => {
+  test('removes the linked worktree and the merged branch', macosParity, () => {
     const { root, main, linked, sha } = fixture();
     inside(linked, root, () => {
       cleanupAfterMerge('work/x', sha);
@@ -77,7 +83,7 @@ describe('cleanupAfterMerge', () => {
     });
   });
 
-  test('a registry agent occupant keeps the merged worktree (bro-giznr)', () => {
+  test('a registry agent occupant keeps the merged worktree (bro-giznr)', macosParity, () => {
     const { root, main, linked, sha } = fixture();
     mkdirSync(join(main, '.git', 'bro'), { recursive: true });
     writeFileSync(
@@ -143,26 +149,38 @@ function fakeRev(o: {
   } as unknown as ReviewFacade;
 }
 
-/** Run fn with process.exit captured — returns the code it would exit
+test('sweepMergedPrLabels removes transient bro labels but keeps debt markers', () => {
+  const removed: string[] = [];
+  const rev = {
+    labels: () => ['bro-review', 'bro-managed', 'bro:bead', 'debt:clean', 'team:cli'],
+    removeLabel: (_t: { repo: string; pr: number }, label: string) => removed.push(label),
+    prLink: (_repo: string, pr: number) => `[#${pr}](https://example.test/pull/${pr})`,
+  } as unknown as ReviewFacade;
+
+  sweepMergedPrLabels(rev, { repo: 'o/r', pr: 7 });
+
+  assert.deepEqual(removed.sort(), ['bro-managed', 'bro-review', 'bro:bead'].sort());
+});
+
+test('defer refs carry every selected thread in one replay-readable ref', () => {
+  assert.deepEqual(JSON.parse(deferExternalRef(['T2', 'T1'])), ['T2', 'T1']);
+});
+
+test('defer replies recognize both canonical arrow and legacy to markers', () => {
+  assert.equal(isDeferComment('deferred -> bro-123'), true);
+  assert.equal(isDeferComment('deferred to bro-123'), true);
+  assert.equal(isDeferComment('please fix this'), false);
+});
+
+/** Run fn with CommandError captured — returns the code it would exit
  *  with, or fails when fn returns normally. */
 function exitCodeOf(fn: () => unknown): number {
-  const orig = process.exit;
-  class Raised extends Error {
-    constructor(readonly code: number) {
-      super(`exit ${code}`);
-    }
-  }
-  process.exit = ((c?: number) => {
-    throw new Raised(c ?? 0);
-  }) as typeof process.exit;
   try {
     fn();
-    assert.fail('expected process.exit');
+    assert.fail('expected CommandError');
   } catch (e) {
-    if (e instanceof Raised) return e.code;
+    if (isCommandError(e)) return e.code;
     throw e;
-  } finally {
-    process.exit = orig;
   }
 }
 

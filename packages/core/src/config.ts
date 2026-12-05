@@ -76,6 +76,7 @@ export interface JsonSchema {
   required?: readonly string[];
   properties?: Record<string, JsonSchema>;
   patternProperties?: Record<string, JsonSchema>;
+  propertyNames?: JsonSchema | boolean;
   additionalProperties?: boolean | JsonSchema;
   items?: JsonSchema | readonly JsonSchema[];
   anyOf?: readonly JsonSchema[];
@@ -119,9 +120,13 @@ export const js: {
   num: (minimum?: number) => JsonSchema;
   obj: (
     properties: Record<string, JsonSchema>,
-    opts?: { additional?: boolean | JsonSchema; required?: readonly string[] }
+    opts?: {
+      additional?: boolean | JsonSchema;
+      required?: readonly string[];
+      anyOf?: readonly JsonSchema[];
+    }
   ) => JsonSchema;
-  map: (values: JsonSchema) => JsonSchema;
+  map: (values: JsonSchema, opts?: { keys?: JsonSchema }) => JsonSchema;
   oneOf: (...variants: JsonSchema[]) => JsonSchema;
   anyOf: (...variants: JsonSchema[]) => JsonSchema;
 } = {
@@ -140,8 +145,13 @@ export const js: {
     properties,
     additionalProperties: opts?.additional ?? false,
     ...(opts?.required === undefined ? {} : { required: [...opts.required] }),
+    ...(opts?.anyOf === undefined ? {} : { anyOf: opts.anyOf }),
   }),
-  map: values => ({ type: 'object', additionalProperties: values }),
+  map: (values, opts) => ({
+    type: 'object',
+    additionalProperties: values,
+    ...(opts?.keys === undefined ? {} : { propertyNames: opts.keys }),
+  }),
   oneOf: (...variants) => ({ oneOf: variants }),
   anyOf: (...variants) => ({ anyOf: variants }),
 };
@@ -543,7 +553,8 @@ const brouterRouteSchema = js.oneOf(
 
 brouterSection.jsonSchema = js.obj({
   models: js.map(
-    js.oneOf(brouterRouteSchema, { type: 'array', items: brouterRouteSchema, minItems: 1 })
+    js.oneOf(brouterRouteSchema, { type: 'array', items: brouterRouteSchema, minItems: 1 }),
+    { keys: js.str }
   ),
   routes: js.str,
   // the routing formula — the md file whose frontmatter is the machine
@@ -597,6 +608,62 @@ export const connectorsSection: ConfigSection<Record<string, string>> = raw => {
 };
 
 connectorsSection.jsonSchema = js.map(js.str);
+
+export interface HookConnectorConfig {
+  event: string;
+  command: string;
+  timeoutMs: number;
+  failOpen: boolean;
+}
+
+export const hooksSection: ConfigSection<{ connectors: HookConnectorConfig[] }> = raw => {
+  const obj = isPlainObject(raw) ? raw : {};
+  const connectors = Array.isArray(obj.connectors)
+    ? obj.connectors.flatMap(item => {
+        if (
+          !isPlainObject(item) ||
+          typeof item.event !== 'string' ||
+          typeof item.command !== 'string'
+        ) {
+          return [];
+        }
+        const event = item.event.trim();
+        const command = item.command.trim();
+        if (event === '' || command === '') return [];
+        const timeoutMs =
+          typeof item.timeoutMs === 'number' &&
+          Number.isInteger(item.timeoutMs) &&
+          Number.isFinite(item.timeoutMs) &&
+          item.timeoutMs > 0
+            ? item.timeoutMs
+            : 10_000;
+        return [
+          {
+            event,
+            command,
+            timeoutMs,
+            failOpen: item.failOpen === true,
+          },
+        ];
+      })
+    : [];
+  return { connectors };
+};
+
+hooksSection.jsonSchema = js.obj({
+  connectors: {
+    type: 'array',
+    items: js.obj(
+      {
+        event: js.str,
+        command: js.str,
+        timeoutMs: { type: 'number', exclusiveMinimum: 0 },
+        failOpen: js.bool,
+      },
+      { required: ['event', 'command'] }
+    ),
+  },
+});
 
 /** Default global-beads store — XDG data dir, not a repo path. */
 export const DEFAULT_GLOBAL_BEADS_DIR = join(homedir(), '.local', 'share', 'bro', 'beads');
@@ -836,10 +903,11 @@ export type SddMode = (typeof SDD_MODES)[number];
  *  once while an own claim lacks a spec. `dir` is where
  *  `specs/<id>.spec.md` lives; a `spec:` link in the bead description
  *  counts too. */
-export const sddSection: ConfigSection<{ mode: SddMode; dir: string }> = raw => {
+export const sddSection: ConfigSection<{ mode: SddMode; dir: string; lint: boolean }> = raw => {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
     mode?: unknown;
     dir?: unknown;
+    lint?: unknown;
   };
   if (obj.mode !== undefined && !(SDD_MODES as readonly unknown[]).includes(obj.mode)) {
     console.error(
@@ -857,10 +925,11 @@ export const sddSection: ConfigSection<{ mode: SddMode; dir: string }> = raw => 
       typeof obj.dir === 'string' && obj.dir.trim() !== ''
         ? obj.dir.trim()
         : DEFAULT_CONFIG.sdd.dir,
+    lint: obj.lint === true,
   };
 };
 
-sddSection.jsonSchema = js.obj({ mode: { enum: SDD_MODES }, dir: js.str });
+sddSection.jsonSchema = js.obj({ mode: { enum: SDD_MODES }, dir: js.str, lint: js.bool });
 
 /** bro.config.json `modes` section — the project-wide session-mode
  *  default (specs/bro-izpyk.2.md). `default` names the mode a session
@@ -1571,6 +1640,7 @@ fleetSection.jsonSchema = js.obj({
   leases: js.obj({
     roleTtlSeconds: { type: 'number', exclusiveMinimum: 0 },
     workTtlMinutes: { type: 'number', exclusiveMinimum: 0 },
+    store: { type: 'string', enum: ['local', 'git'] },
   }),
 });
 
@@ -1613,24 +1683,41 @@ querySection.jsonSchema = js.obj({ concurrency: js.int(1), env: js.map({ type: '
 /** One `mesh.peers.<alias>` entry — rig must be a mesh:// URI, remote a
  *  non-empty string; transport survives verbatim (parsePeer judges it —
  *  stripping it here would silently downgrade explicit bindings). */
-function meshPeerEntry(
-  entry: unknown
-): { rig: string; remote: string; transport?: string; login?: string } | null {
+function meshPeerEntry(entry: unknown): {
+  rig: string;
+  remote: string;
+  transport?: string;
+  login?: string;
+  url?: string;
+  credentialsRef?: string;
+} | null {
   if (typeof entry !== 'object' || entry === null) {
     return null;
   }
-  const e = entry as { rig?: unknown; remote?: unknown; transport?: unknown; login?: unknown };
-  if (
-    typeof e.rig !== 'string' ||
-    !e.rig.startsWith('mesh://') ||
-    typeof e.remote !== 'string' ||
-    e.remote === ''
-  ) {
+  const e = entry as {
+    rig?: unknown;
+    remote?: unknown;
+    transport?: unknown;
+    login?: unknown;
+    url?: unknown;
+    credentials?: unknown;
+    credentialsRef?: unknown;
+  };
+  if (typeof e.rig !== 'string' || !e.rig.startsWith('mesh://')) {
     return null;
   }
-  const p: { rig: string; remote: string; transport?: string; login?: string } = {
+  const remote = typeof e.remote === 'string' && e.remote !== '' ? e.remote : e.url;
+  if (typeof remote !== 'string' || remote === '') return null;
+  const p: {
+    rig: string;
+    remote: string;
+    transport?: string;
+    login?: string;
+    url?: string;
+    credentialsRef?: string;
+  } = {
     rig: e.rig,
-    remote: e.remote,
+    remote,
   };
   if (typeof e.transport === 'string' && e.transport !== '') {
     p.transport = e.transport;
@@ -1638,6 +1725,12 @@ function meshPeerEntry(
   if (typeof e.login === 'string' && e.login !== '') {
     p.login = e.login;
   }
+  if (typeof e.url === 'string' && e.url !== '') p.url = e.url;
+  const credentials =
+    typeof e.credentialsRef === 'string' && e.credentialsRef !== ''
+      ? e.credentialsRef
+      : e.credentials;
+  if (typeof credentials === 'string' && credentials !== '') p.credentialsRef = credentials;
   return p;
 }
 
@@ -1648,14 +1741,45 @@ function meshPeerEntry(
  *  over (beads-remote binding). */
 export const meshSection: ConfigSection<{
   rig?: string;
-  peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+  peers: Record<
+    string,
+    {
+      rig: string;
+      remote: string;
+      transport?: string;
+      login?: string;
+      url?: string;
+      credentialsRef?: string;
+    }
+  >;
+  nats?: {
+    url: string;
+    enabled: boolean;
+    allowSpawn: boolean;
+    serverCommand?: string;
+    credentialsEnv?: string;
+    credentialsRef?: string;
+    account?: string;
+    accountRef?: string;
+    required: boolean;
+  };
 }> = raw => {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
     rig?: unknown;
     peers?: unknown;
+    nats?: unknown;
   };
-  const peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }> =
-    {};
+  const peers: Record<
+    string,
+    {
+      rig: string;
+      remote: string;
+      transport?: string;
+      login?: string;
+      url?: string;
+      credentialsRef?: string;
+    }
+  > = {};
   if (Array.isArray(obj.peers)) {
     // ignore arrays to avoid treating numeric indices as peer aliases
   } else if (typeof obj.peers === 'object' && obj.peers !== null) {
@@ -1678,10 +1802,60 @@ export const meshSection: ConfigSection<{
   }
   const out: {
     rig?: string;
-    peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+    peers: Record<
+      string,
+      {
+        rig: string;
+        remote: string;
+        transport?: string;
+        login?: string;
+        url?: string;
+        credentialsRef?: string;
+      }
+    >;
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      credentialsRef?: string;
+      account?: string;
+      accountRef?: string;
+      required: boolean;
+    };
   } = { peers };
   if (typeof obj.rig === 'string' && obj.rig.startsWith('mesh://')) {
     out.rig = obj.rig;
+  }
+  if (typeof obj.nats === 'object' && obj.nats !== null) {
+    const n = obj.nats as Record<string, unknown>;
+    const url = typeof n.url === 'string' && n.url !== '' ? n.url : 'nats://127.0.0.1:4222';
+    const nats: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      credentialsRef?: string;
+      account?: string;
+      accountRef?: string;
+      required: boolean;
+    } = {
+      url,
+      enabled: n.enabled !== false,
+      allowSpawn: n.allowSpawn === true,
+      required: n.required === true,
+    };
+    if (typeof n.serverCommand === 'string' && n.serverCommand !== '')
+      nats.serverCommand = n.serverCommand;
+    if (typeof n.credentialsEnv === 'string' && n.credentialsEnv !== '')
+      nats.credentialsEnv = n.credentialsEnv;
+    if (typeof n.credentialsRef === 'string' && n.credentialsRef !== '')
+      nats.credentialsRef = n.credentialsRef;
+    if (typeof n.account === 'string' && n.account !== '') nats.account = n.account;
+    if (typeof n.accountRef === 'string' && n.accountRef !== '') nats.accountRef = n.accountRef;
+    out.nats = nats;
   }
   return out;
 };
@@ -1692,10 +1866,32 @@ meshSection.jsonSchema = js.obj({
   rig: meshUri,
   peers: js.map(
     js.obj(
-      { rig: meshUri, remote: js.str, transport: js.str, login: js.str },
-      { required: ['rig', 'remote'] }
+      {
+        rig: meshUri,
+        remote: js.str,
+        transport: js.str,
+        login: js.str,
+        url: js.str,
+        credentials: js.str,
+        credentialsRef: js.str,
+      },
+      {
+        required: ['rig'],
+        anyOf: [{ required: ['remote'] }, { required: ['url'] }],
+      }
     )
   ),
+  nats: js.obj({
+    url: js.str,
+    enabled: js.bool,
+    allowSpawn: js.bool,
+    serverCommand: js.str,
+    credentialsEnv: js.str,
+    credentialsRef: js.str,
+    account: js.str,
+    accountRef: js.str,
+    required: js.bool,
+  }),
 });
 
 /** bro.config.json `mcp` section — the `bro mcp` stdio server's plane
@@ -1761,6 +1957,7 @@ export const CORE_SECTIONS: Record<string, ConfigSection<unknown>> = {
   sweep: sweepSection as ConfigSection<unknown>,
   act: actSection as ConfigSection<unknown>,
   connectors: connectorsSection as ConfigSection<unknown>,
+  hooks: hooksSection as ConfigSection<unknown>,
   providers: providersSection as ConfigSection<unknown>,
   brouter: brouterSection as ConfigSection<unknown>,
   sdd: sddSection as ConfigSection<unknown>,
@@ -1884,7 +2081,7 @@ export interface BroConfig {
    *  context; `gate` also lets the stop gate block once. `dir` holds
    *  `specs/<id>.spec.md` files; a `spec:` link in the description
    *  counts. */
-  sdd: { mode: SddMode; dir: string };
+  sdd: { mode: SddMode; dir: string; lint: boolean };
   /** Session-mode project policy (specs/bro-izpyk.2.md) — `default`
    *  names the mode sessions without a mode file resolve to; absent
    *  means `observe` and no mode file is ever materialized. */
@@ -1932,6 +2129,14 @@ export interface BroConfig {
   mesh: {
     rig?: string;
     peers: Record<string, { rig: string; remote: string; transport?: string; login?: string }>;
+    nats?: {
+      url: string;
+      enabled: boolean;
+      allowSpawn: boolean;
+      serverCommand?: string;
+      credentialsEnv?: string;
+      required: boolean;
+    };
   };
   /** `bro mcp` plane exposure. `planes` undefined = every read plane
    *  (the default — spawning the server IS the consent), `[]` = none,
@@ -1983,6 +2188,7 @@ export interface BroConfig {
    *  events published through the `events` facade are POSTed to
    *  operator-configured webhooks (slack/telegram/generic). */
   notify: { sinks: SinkDef[] };
+  hooks: { connectors: HookConnectorConfig[] };
   /** External plugin specifiers — relative paths or package names the CLI
    *  resolves from the repo and imports at startup. Each module's default
    *  export must be a BroPlugin (or an array of them). */
@@ -2017,9 +2223,10 @@ export const DEFAULT_CONFIG: BroConfig = {
     mergeQueue: {},
   },
   connectors: {},
+  hooks: { connectors: [] },
   providers: {},
   brouter: { models: {} },
-  sdd: { mode: 'off', dir: 'specs' },
+  sdd: { mode: 'off', dir: 'specs', lint: false },
   modes: {},
   claims: { conflicts: 'warn' },
   fleet: {

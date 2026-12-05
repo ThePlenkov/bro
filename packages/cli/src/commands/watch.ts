@@ -1,11 +1,11 @@
 /**
- * `bro watch` — the deterministic orchestrator heartbeat: one snapshot of
+ * `bro watch` — the deterministic observer: one last-state snapshot of
  * every read plane a supervisor glues together by hand today — open
  * molecules (nextStep), act exit gates for fleet PRs, the fleet itself,
  * and in-flight loop agents (spec bro-9lpn3 — silence is advisory, never
  * a kill). Spec: specs/sessions/bro-f4ot/bro-vf1j.md.
  *
- *   bro watch [--once]      one snapshot (default — the heartbeat call)
+ *   bro watch [--once]      one snapshot (default — the last-state read)
  *   bro watch --every N --for S   tick the snapshot every N seconds;
  *         --for bounds the loop — required for the session pulse, the
  *         exit is the event a session waits on (omitted = unbounded,
@@ -24,7 +24,7 @@
  * `--every` is the pulse — the orchestrator session's bounded watcher
  * window; on its end the session runs one `bro drive` pass, digests,
  * and re-arms. Never claims, never mutates beads; the three writes are
- * `--notify`'s mailbox drop, the heartbeat file (`<git-common>/bro/
+ * `--notify`'s mailbox drop, the last-state file (`<git-common>/bro/
  * heartbeat.json` — the durable last-known-state read by `bro status`
  * and session-start context; bro-dxoa5), and the janitor — `runJanitor`
  * (bro-f6zp) reaps dead session/agent state under `<git-common>/bro/`
@@ -33,10 +33,12 @@
  * Mailbox — `<git-common-dir>/bro/notify/`, the contract the notify
  * connector (bro-d8zo) drains. One atomic file per emission
  * (`watch-<epoch_ms>-<rand>.txt`, tmp+rename). In `--every` mode an
- * unchanged snapshot is not re-emitted — a heartbeat reports
+ * unchanged snapshot is not re-emitted — an observer reports
  * transitions, not noise.
  */
 import {
+  CommandError,
+  EXIT,
   awaitFileLock,
   busProbe,
   busSocketPath,
@@ -59,10 +61,12 @@ import {
   wallText,
   type BroConfig,
   type JanitorReport,
+  type MergedPr,
   type PrOwnership,
   type ProviderWall,
   type ReviewFacade,
 } from '@broject/core';
+import { prDebtState } from '@broject/debt';
 import {
   checkHistory,
   evaluateExitGate,
@@ -89,6 +93,8 @@ import { writeHeartbeat } from './watch-heartbeat.ts';
 import { clockPlane, clockSkewText, type WatchClock } from './watch-clock.ts';
 import { watchSection, type WatchConfig } from './watch-config.ts';
 import { agentEventLine } from '../planes/events.ts';
+import { collectReviewThreads } from './debt-scan.ts';
+import { refreshDebtLedger } from './debt-sources.ts';
 
 export interface WatchMol {
   mol: string;
@@ -110,7 +116,7 @@ export interface WatchPrGate {
   alerts?: string[];
   error?: string;
   /** Structured gate detail for board renders (the /fleet PR board
-   *  shows mergeable/threads/CI columns); the text heartbeat stays on
+ *  shows mergeable/threads/CI columns); the text observer stays on
    *  the blockers prose. Populated only on a successful probe. */
   mergeable?: string;
   mergeState?: string;
@@ -223,7 +229,7 @@ export interface WatchDaemon {
   error?: string;
 }
 
-/** The heartbeat's answer: ready human gates, lost agents, walled
+/** The observer's answer: ready human gates, lost agents, walled
  *  providers, blocked and unprobeable PR exit gates. Empty = the fleet
  *  is quiet. */
 export function attentionOf(
@@ -399,7 +405,7 @@ function emitRunSilent(
 }
 
 /** The notify dedup key — the snapshot minus its timestamp. --every
- *  re-emits only on transitions; a heartbeat reports change, not noise.
+ *  re-emits only on transitions; an observer reports change, not noise.
  *  The clock's readings (local/remote/skewMs) move every tick — the key
  *  keeps the verdict fields so only a skew/unverified transition mails,
  *  never the routine re-read. */
@@ -413,6 +419,21 @@ export function snapshotKey(s: WatchSnapshot): string {
     l => !l.startsWith('clock skew ') && !l.startsWith('clock unverified — ')
   );
   return JSON.stringify({ ...s, ts: '', clock, attention });
+}
+
+/** The debt label is the collector's durable "already swept" marker. */
+export function unprocessedClosedPrs(closed: MergedPr[]): number[] {
+  return closed.filter(pr => prDebtState(pr.labels) === null).map(pr => pr.number);
+}
+
+export function closedPrSweepNote(
+  pending: number[],
+  result: { failed: number }
+): string {
+  if (result.failed > 0) {
+    throw new Error(`${result.failed} PR(s) failed collection`);
+  }
+  return `closed-PR debt sweep: harvested ${pending.length} unprocessed PR(s)`;
 }
 
 /** One atomic mailbox file — tmp+rename (dropMailbox in core) so a
@@ -744,7 +765,7 @@ async function gatesPlane(dir: string, host: ResolvedHost, rows: FleetRow[]): Pr
 
 /** daemon — `drive.lock` holder + `daemon.json` armer record. Pure fs +
  *  pid reads; a throwing plane degrades its section, never the
- *  heartbeat. */
+ *  observer. */
 function daemonPlane(dir: string): WatchDaemon {
   try {
     const probe = daemonProbe(dir);
@@ -760,7 +781,7 @@ function daemonPlane(dir: string): WatchDaemon {
 }
 
 /** loop — run records under <git-common>/bro/loop/. Pure fs + pid
- *  reads; a throwing plane degrades its section, never the heartbeat. */
+ *  reads; a throwing plane degrades its section, never the observer. */
 function loopPlane(dir: string): WatchLoop {
   try {
     const cfg = loadBroConfig(dir) as Record<string, unknown>;
@@ -772,7 +793,7 @@ function loopPlane(dir: string): WatchLoop {
 
 /** The snapshot — pure reads across all planes. Every plane is
  *  best-effort on its own: a throwing plane degrades its section, never
- *  kills the heartbeat. */
+ *  kills the observer. */
 export async function collectSnapshot(dir: string): Promise<WatchSnapshot> {
   const molsPlane_ = molsPlane();
   const host = hostPlane(dir);
@@ -1105,25 +1126,35 @@ export function watchArgs(argv: string[]): {
 }
 
 /** One reap for one tick — the report when it did work plus the
- *  attention line. Housekeeping must never kill the heartbeat: a
+ *  attention line. Housekeeping must never kill the observer: a
  *  throwing janitor surfaces as an attention line, not a dead watch
  *  (bro-f6zp — a silent janitor is indistinguishable from a broken one). */
+/** The orphan-sweep half of the tick as one note string — extraction
+ *  keeps tickJanitor under the complexity bar; every failure mode is a
+ *  loud note, never a silent skip. */
+function orphanSweepNote(repoRoot: string): string {
+  try {
+    const o = sweepOrphanProcs('bd', repoRoot);
+    if (o.degraded !== undefined) {
+      return `bd-orphan sweep degraded — ${o.degraded}`;
+    }
+    if (o.signaled.length === 0 && o.failed.length === 0) {
+      return '';
+    }
+    const failed = o.failed.length > 0 ? ` (${o.failed.length} resisted SIGTERM)` : '';
+    return `bd-orphans: signaled ${o.signaled.length}${failed}`;
+  } catch (err) {
+    return `bd-orphan sweep failed — ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 function tickJanitor(dir: string): { janitor?: JanitorReport; note: string } {
   // Orphaned bd procs ride the same tick: a supervisor dying mid-call
   // leaves them holding the embedded noms LOCK forever (bro-8845g).
   // Scope by repo root — a watch launched from a subdirectory would
   // never see the root's orphans otherwise.
   const repoRoot = gitTry(['-C', dir, 'rev-parse', '--show-toplevel']).out.trim() || dir;
-  let orphanNote = '';
-  try {
-    const o = sweepOrphanProcs('bd', repoRoot);
-    if (o.signaled.length > 0 || o.failed.length > 0) {
-      const failed = o.failed.length > 0 ? ` (${o.failed.length} resisted SIGTERM)` : '';
-      orphanNote = `bd-orphans: signaled ${o.signaled.length}${failed}`;
-    }
-  } catch (err) {
-    orphanNote = `bd-orphan sweep failed — ${err instanceof Error ? err.message : String(err)}`;
-  }
+  const orphanNote = orphanSweepNote(repoRoot);
   try {
     const j = runJanitor(dir);
     const note = j !== null && janitorDidWork(j) ? janitorLine(j) : '';
@@ -1149,7 +1180,7 @@ function runWatchSched(argv: string[]): void {
     const r = uninstallWatch(dir);
     console.log(r.detail);
     if (r.state === 'error') {
-      process.exit(1);
+      throw new CommandError('', EXIT.error);
     }
     return;
   }
@@ -1161,7 +1192,7 @@ function runWatchSched(argv: string[]): void {
     console.error(
       `error: --every needs a seconds value ≥${MIN_INTERVAL_SEC} up to ${MAX_INTERVAL_SEC}s, got "${everyRaw ?? everySec}"`
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   const r = installWatch(dir, {
     everySec,
@@ -1170,24 +1201,85 @@ function runWatchSched(argv: string[]): void {
   });
   console.log(r.detail);
   if (r.state === 'error') {
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   }
 }
 
-/** One heartbeat tick, collected: the janitor's reap (the cadence a
+/** One observer tick, collected: the janitor's reap (the cadence a
  *  reaper survives on — one reap per tick, before the snapshot so the
  *  planes read post-reap state, bro-f6zp), the snapshot, the rendered
- *  text. Printing, the heartbeat file, and the notify drop stay with
+ *  text. Printing, the last-state file, and the notify drop stay with
  *  the caller — `watch --notify` dedups transitions in-process, `bro
  *  pulse` mails every beat (silence must mean dead, not unchanged). */
 export async function tickOnce(dir: string): Promise<{ snap: WatchSnapshot; text: string }> {
   const { janitor, note } = tickJanitor(dir);
+  const sweepNote = await sweepClosedPrs(dir);
   const snap = await collectSnapshot(dir);
   snap.janitor = janitor;
   if (note !== '') {
     snap.attention.push(note);
   }
+  if (sweepNote !== undefined) {
+    snap.attention.push(sweepNote);
+  }
   return { snap, text: renderSnapshot(snap) };
+}
+
+/**
+ * Closed PRs do not appear in the gates plane, so a PR closed outside
+ * `act wait` could otherwise bypass review-debt harvesting forever. The
+ * observer is already the repository's periodic poll; use the debt
+ * label (the collector's durable idempotency marker) rather than adding
+ * another state file or daemon.
+ */
+async function sweepClosedPrs(dir: string): Promise<string | undefined> {
+  const host = hostPlane(dir);
+  if (host.rev === undefined) {
+    return undefined;
+  }
+  try {
+    const closed = host.rev.mergedPrs(host.repo, { state: 'closed', limit: 100 });
+    const pending = unprocessedClosedPrs(closed);
+    if (pending.length === 0) {
+      return undefined;
+    }
+    // The foreground collect path reports scan failures through
+    // process.exitCode; the observer handles them as attention notes
+    // instead, so the sweep must not leak a nonzero exit into one-shot
+    // watch/pulse runs — snapshot and restore around the collect.
+    const priorExitCode = process.exitCode;
+    let result: { failed: number };
+    try {
+      result = await collectReviewThreads(host.rev, {
+        repo: host.repo,
+        filters: {
+          prIds: pending,
+          mergedSince: null,
+          mergedUntil: null,
+          lastN: null,
+          prAuthor: null,
+          labels: [],
+        },
+        threadAuthor: null,
+        runId: 'watch',
+        dryRun: false,
+        listOnly: false,
+        reharvest: false,
+        noLabel: false,
+        sources: ['review-threads'],
+        includeClosed: true,
+      });
+    } finally {
+      process.exitCode = priorExitCode;
+    }
+    // Rows committed by successful scans belong in the ledger even when
+    // sibling scans failed — refresh before the fail-closed note check,
+    // or labeled PRs are never re-swept and the ledger stays stale.
+    refreshDebtLedger();
+    return closedPrSweepNote(pending, result);
+  } catch (err) {
+    return `closed-PR debt sweep failed — ${err instanceof Error ? err.message : String(err)}`;
+  }
 }
 
 /** The help/install prelude — routed before the ticker path so
@@ -1210,13 +1302,7 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
   if (dispatchWatchPrelude(argv)) {
     return;
   }
-  let args: ReturnType<typeof watchArgs>;
-  try {
-    args = watchArgs(argv);
-  } catch (err) {
-    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(2);
-  }
+  const args = parseWatchArgs(argv);
   const { json, notify, everySec, forSec } = args;
   const dir = process.cwd();
 
@@ -1225,7 +1311,7 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
   }
 
   // The dedup key is the snapshot minus its timestamp — --notify re-emits
-  // only on transitions, a heartbeat reports change not noise.
+  // only on transitions, an observer reports change not noise.
   let lastNotified = '';
   // beadIds already reported silent this process — the transition edge
   // for worker.silent (cleared when a run goes loud or settles)
@@ -1235,12 +1321,12 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
     publishSilentTransitions(dir, snap, silentSeen);
     console.log(json ? JSON.stringify(snap, null, 2) : text);
     try {
-      // the durable heartbeat file — mailbox drops expire in an hour,
+      // the durable last-state file — mailbox drops expire in an hour,
       // this is what overnight state reads from (bro-dxoa5)
       writeHeartbeat(dir, snap);
     } catch (err) {
       console.error(
-        `warning: heartbeat file write failed — ${err instanceof Error ? err.message : String(err)}`
+        `warning: last-state file write failed — ${err instanceof Error ? err.message : String(err)}`
       );
     }
     if (notify) {
@@ -1248,24 +1334,48 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
     }
   };
 
-  const expired = () => {
+  const windowEnd = () => {
+    const event = {
+      ts: new Date().toISOString(),
+      event: 'window-end' as const,
+    };
     console.log(
       json
-        ? JSON.stringify({ ts: new Date().toISOString(), event: 'expired' })
-        : 'watch: --for expired'
+        ? JSON.stringify(event)
+        : 'watch: window-end'
     );
+    if (notify) {
+      try {
+        emitMailbox(dir, `watch: window-end (${event.ts})`);
+      } catch (err) {
+        console.error(
+          `warning: window-end mailbox drop failed — ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+    }
   };
   if (everySec === undefined) {
     await tick();
     return;
   }
-  await runWatchPulse(dir, everySec, forSec, tick, expired);
+  await runWatchPulse(dir, everySec, forSec, tick, windowEnd);
+}
+
+function parseWatchArgs(argv: string[]): ReturnType<typeof watchArgs> {
+  try {
+    return watchArgs(argv);
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    throw new CommandError('', EXIT.usage);
+  }
 }
 
 /** The session pulse (bro-killn): orchestrator-only, one per repo via
  *  `bro/pulse.lock`, bounded by --for measured from entry so a standby
  *  behind the incumbent spends the same budget as ticking. */
-async function runWatchPulse(
+export async function runWatchPulse(
   dir: string,
   everySec: number,
   forSec: number | undefined,
@@ -1280,7 +1390,7 @@ async function runWatchPulse(
       'error: BRO_AGENT_ID is set — spawned workers never arm the watch pulse; ' +
         'the orchestrator session owns the cadence'
     );
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   // The bound starts here, before the lock wait: a standby behind the
   // incumbent spends the same --for budget as ticking — a wait that eats
@@ -1289,7 +1399,7 @@ async function runWatchPulse(
   // bound past its elapsed budget.
   const deadline =
     forSec === undefined ? Number.POSITIVE_INFINITY : performance.now() + forSec * 1000;
-  // One pulse per repo: `bro/pulse.lock` is held heartbeated for the
+  // One pulse per repo: `bro/pulse.lock` is held as a renewed lock hold for the
   // process lifetime — a duplicate stands by behind the incumbent and
   // takes over when it exits, never ticks concurrently (spec bro-2duu9).
   // The lock's holder pid is also the session-start liveness read.

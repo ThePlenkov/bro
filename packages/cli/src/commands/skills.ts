@@ -28,37 +28,41 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
-  unlinkSync,
   type Stats,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import {
   checkSkillLock,
+  type ExitCode,
   hasHelpFlag,
+  type LockedSkill,
   printUsage,
   readSkillLock,
-  type ExitCode,
-  type LockedSkill,
   type SkillDrift,
 } from '@broject/core';
+import { loadBroConfig } from '../plugins.ts';
 import { flag } from './args.ts';
-import { skillsSection, type SkillsConfig } from './skills-config.ts';
+import { type SkillsConfig, skillsSection } from './skills-config.ts';
+import { ensureLocalLink, localSkillName, skillsDirOf } from './skills-links.ts';
 import { lockNamesFor, parseSkillSource, type SkillSource } from './skills-sources.ts';
 import {
-  addArgs,
+  type BinProbe,
   commandOnPath,
+  pinnedAddArgs,
+  resolveGithubRef,
+  resolveMarketplace,
   resolveSkillsBin,
+  type SkillsBin,
+  type SpawnRunner,
   spawnDetail,
   spawnFailed,
   spawnSkills,
-  type BinProbe,
-  type SkillsBin,
-  type SpawnRunner,
 } from './skills-spawn.ts';
-import { ensureLocalLink, localSkillName, skillsDirOf } from './skills-links.ts';
-import { loadBroConfig } from '../plugins.ts';
 
-export { skillsSection, type SkillsConfig } from './skills-config.ts';
+export { type SkillsConfig, skillsSection } from './skills-config.ts';
+export { ensureLocalLink, type LocalLink, localSkillName } from './skills-links.ts';
 export { parseSkillSource, type SkillSource } from './skills-sources.ts';
 export {
   commandOnPath,
@@ -66,13 +70,61 @@ export {
   type SkillsBin,
   type SpawnRunner,
 } from './skills-spawn.ts';
-export { ensureLocalLink, localSkillName, type LocalLink } from './skills-links.ts';
 
 // --- reconcile -----------------------------------------------------------------
 
+/** Expand a local source that names a skill collection. A skill is a directory
+ * directly containing SKILL.md; directories below a skill are never searched.
+ * Collection traversal is recursive so category directories can be nested.
+ * Sorted traversal makes the resulting install/link order reproducible. */
+export function expandSkillSources(root: string, entries: unknown[]): SkillSource[] {
+  return entries.flatMap(entry => {
+    const source = parseSkillSource(entry);
+    if (source.kind !== 'local') {
+      return [source];
+    }
+    return expandLocalSource(root, source);
+  });
+}
+
+function expandLocalSource(root: string, source: SkillSource & { kind: 'local' }): SkillSource[] {
+  const base = resolve(root, source.path);
+  const found: string[] = [];
+  const visit = (dir: string): void => {
+    if (existsSync(join(dir, 'SKILL.md'))) {
+      found.push(dir);
+      return;
+    }
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' });
+    } catch {
+      return;
+    }
+    for (const entry of entries
+      .filter(e => e.isDirectory())
+      .sort((a, b) => a.name.localeCompare(b.name))) {
+      visit(join(dir, entry.name));
+    }
+  };
+  visit(base);
+  if (found.length === 0) {
+    return [
+      {
+        kind: 'invalid',
+        raw: source.raw,
+        reason: `local source ${source.path} contains no directory with a direct SKILL.md`,
+      },
+    ];
+  }
+  return found
+    .sort((a, b) => a.localeCompare(b))
+    .map(path => ({ kind: 'local', path: relative(root, path), raw: source.raw }));
+}
+
 export interface SkillRow {
   name: string;
-  source: string;
+  source?: SkillSource;
   state: 'ok' | 'linked' | 'present' | 'missing' | 'drifted' | 'extra' | 'pending' | 'error';
   detail?: string;
 }
@@ -154,20 +206,20 @@ function localRow(root: string, src: SkillSource & { kind: 'local' }): SkillRow 
     lst = null;
   }
   if (lst === null) {
-    return { name, source: src.raw, state: 'missing' };
+    return { name, source: src, state: 'missing' };
   }
   if (!lst.isSymbolicLink()) {
     return {
       name,
-      source: src.raw,
+      source: src,
       state: 'present',
       detail: 'a real dir, not the expected symlink',
     };
   }
   if (resolve(skillsDirOf(root), readlinkSync(link)) !== want) {
-    return { name, source: src.raw, state: 'error', detail: 'link points elsewhere' };
+    return { name, source: src, state: 'error', detail: 'link points elsewhere' };
   }
-  return { name, source: src.raw, state: 'linked' };
+  return { name, source: src, state: 'linked' };
 }
 
 /** Rows for one github/URL source — pending while the lock records
@@ -179,19 +231,19 @@ function remoteRows(src: SkillSource, ctx: ReconcileCtx): SkillRow[] {
     return [
       {
         name,
-        source: src.raw,
+        source: src,
         state: 'pending',
         detail: 'declared — nothing locked yet (bro skills sync installs)',
       },
     ];
   }
-  return names.map(name => ({ name, source: src.raw, state: lockedState(ctx, name) }));
+  return names.map(name => ({ name, source: src, state: lockedState(ctx, name) }));
 }
 
 /** One declared source → its rows. */
 function rowsForSource(src: SkillSource, ctx: ReconcileCtx): SkillRow[] {
   if (src.kind === 'invalid') {
-    return [{ name: src.raw, source: '', state: 'error', detail: src.reason }];
+    return [{ name: src.raw, source: src, state: 'error', detail: src.reason }];
   }
   if (src.kind === 'local') {
     return [localRow(ctx.root, src)];
@@ -213,13 +265,13 @@ export function collectRows(
     locked,
     driftByName: new Map(drift.map(d => [d.name, d])),
   };
-  const declared = cfg.install.map(parseSkillSource);
+  const declared = expandSkillSources(root, cfg.install);
   const rows = declared.flatMap(src => rowsForSource(src, ctx));
   for (const name of extraNames(root, declared, locked)) {
     const d = ctx.driftByName.get(name);
     rows.push({
       name,
-      source: locked.get(name)?.source ?? '',
+      source: parseSkillSource(locked.get(name)?.source ?? ''),
       state: 'extra',
       ...(d !== undefined ? { detail: d.kind } : {}),
     });
@@ -240,6 +292,7 @@ interface SyncCtx {
   cfg: SkillsConfig;
   bin: SkillsBin;
   spawn: SpawnRunner;
+  resolveRef: (repo: string) => string | null;
 }
 
 /** A path-pinned github source whose skill the lock already records
@@ -263,10 +316,41 @@ function syncRemote(src: SkillSource & { kind: 'github' | 'url' }, ctx: SyncCtx)
   if (src.kind === 'github' && alreadyLocked(src, readSkillLock(ctx.root))) {
     return { label, state: 'skipped', detail: `${src.skill} already locked` };
   }
-  const proc = ctx.spawn(ctx.bin, ctx.root, addArgs(src, ctx.cfg.agents));
-  return spawnFailed(proc)
-    ? { label, state: 'error', detail: `skills add failed — ${spawnDetail(proc)}` }
-    : { label, state: 'ok' };
+  const ref = src.kind === 'github' ? ctx.resolveRef(src.repo) : undefined;
+  if (src.kind === 'github' && ref === null) {
+    return { label, state: 'error', detail: `could not resolve ${src.repo} default branch HEAD` };
+  }
+  const proc = ctx.spawn(ctx.bin, ctx.root, pinnedAddArgs(src, ctx.cfg.agents, ref ?? undefined));
+  if (spawnFailed(proc)) {
+    return { label, state: 'error', detail: `skills add failed — ${spawnDetail(proc)}` };
+  }
+  if (src.kind === 'github' && ref !== undefined && ref !== null) {
+    recordLockRef(ctx.root, src.repo, ref);
+  }
+  return { label, state: 'ok' };
+}
+
+/** The skills CLI records the source and content hash, but older releases do
+ * not retain the revision supplied in the source spec. Preserve the resolver
+ * result in bro's lock contract without changing any other lock fields. */
+function recordLockRef(root: string, repo: string, ref: string): void {
+  const lockPath = join(root, 'skills-lock.json');
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(lockPath, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null) return;
+    const skills = (parsed as { skills?: unknown }).skills;
+    if (typeof skills !== 'object' || skills === null) return;
+    for (const value of Object.values(skills)) {
+      if (typeof value === 'object' && value !== null) {
+        const entry = value as { source?: unknown; ref?: unknown };
+        if (entry.source === repo) entry.ref = ref;
+      }
+    }
+    writeFileSync(lockPath, `${JSON.stringify(parsed, null, 2)}\n`);
+  } catch {
+    // The CLI's successful install remains useful; verification reports a
+    // missing/unpinned lock rather than claiming a pin we could not record.
+  }
 }
 
 /** `.agents/skills/` gaps vs the lock → one experimental_install. */
@@ -299,6 +383,25 @@ function syncDeclared(src: SkillSource, ctx: SyncCtx): SyncStep {
         ? { detail: `${link.name} — ${link.detail}` }
         : { detail: link.name }),
     };
+  }
+  if (src.kind === 'marketplace') {
+    const ref = ctx.resolveRef(src.repo);
+    if (ref === null) {
+      return {
+        label: src.raw,
+        state: 'error',
+        detail: `could not resolve ${src.repo} default branch HEAD`,
+      };
+    }
+    const resolved = resolveMarketplace(src, ref);
+    if (resolved === null) {
+      return {
+        label: src.raw,
+        state: 'error',
+        detail: `no marketplace entry ${src.entry} at ${ref}`,
+      };
+    }
+    return syncRemote(resolved, ctx);
   }
   return syncRemote(src, ctx);
 }
@@ -351,11 +454,20 @@ export function runSync(
   root: string,
   cfg: SkillsConfig,
   spawn: SpawnRunner = spawnSkills,
-  probe: BinProbe = commandOnPath
+  probe: BinProbe = commandOnPath,
+  resolveRef: (repo: string) => string | null = spawn === spawnSkills
+    ? resolveGithubRef
+    : () => 'test'
 ): { steps: SyncStep[]; rows: SkillRow[]; drift: SkillDrift[]; failed: boolean } {
-  const ctx: SyncCtx = { root, cfg, bin: resolveSkillsBin(root, cfg.bin, probe), spawn };
+  const ctx: SyncCtx = {
+    root,
+    cfg,
+    bin: resolveSkillsBin(root, cfg.bin, probe),
+    spawn,
+    resolveRef,
+  };
   const out = withSyncLock(root, () => {
-    const steps = cfg.install.map(parseSkillSource).map(src => syncDeclared(src, ctx));
+    const steps = expandSkillSources(root, cfg.install).map(src => syncDeclared(src, ctx));
     // the lock is CLI-maintained — re-read after the adds (setup --lock's
     // stale-lock lesson), then fill any .agents/skills gap it carries
     const restore = syncRestore(ctx);
@@ -394,7 +506,7 @@ const ROW_ICON: Record<SkillRow['state'], string> = {
 
 function renderRows(rows: SkillRow[]): string[] {
   return rows.map(r => {
-    const src = r.source !== '' ? `  ${r.source}` : '';
+    const src = r.source !== undefined ? `  ${r.source.raw}` : '';
     const detail = r.detail !== undefined ? ` — ${r.detail}` : '';
     const state = r.state === 'extra' ? 'extra (undeclared)' : r.state;
     return `${ROW_ICON[r.state]} ${r.name}${src}  ${state}${detail}`;
@@ -409,6 +521,10 @@ function renderSteps(steps: SyncStep[]): string[] {
   });
 }
 
+function jsonRows(rows: SkillRow[]): Array<Omit<SkillRow, 'source'> & { source: string }> {
+  return rows.map(row => ({ ...row, source: row.source?.raw ?? '' }));
+}
+
 // --- command ------------------------------------------------------------------------
 
 function usage(exitCode: ExitCode = 2): never {
@@ -418,8 +534,12 @@ function usage(exitCode: ExitCode = 2): never {
 Materialise config-declared agent-skill deps into .agents/skills/.
 
 Commands:
+  add <source>    add an external source to the project vendor tree
+  update <source> update locked skills from an external source
+  remove <source> remove all locked skills from an external source
   sync    install the skills.install sources — npx skills add per
-          github/URL source, a bro-managed symlink per local: dir,
+          github/URL source, a bro-managed symlink per local: dir or
+          per skill under a local collection,
           experimental_install for lock gaps, then verify the lock
   list    the declared ↔ locked ↔ installed reconcile, read-only
 
@@ -429,8 +549,12 @@ Options:
   --help         this text
 
 Config (bro.config.json "skills"):
-  install  source strings — github:<owner>/<repo>[/<path>],
-           <owner>/<repo>, https://…, or local:<relpath>
+  install  source strings — marketplace:<owner>/<repo>#<entry>,
+           github:<owner>/<repo>[/<path>],
+           <owner>/<repo>, https://…, or local:<relpath>. A local path
+           may be a collection: recursively, each directory directly
+           containing SKILL.md becomes one install entry (sorted); a
+           collection with no such directories is an error.
   agents   'skills add -a' link targets (default: universal —
            the .agents/skills plane only)
   bin      explicit skills CLI (path or command)`,
@@ -439,6 +563,28 @@ Config (bro.config.json "skills"):
 }
 
 const BOOL_FLAGS = new Set(['--json', '--help', '-h']);
+type SkillSub = 'sync' | 'list' | 'add' | 'update' | 'remove';
+const SKILL_SUBS = new Set<SkillSub>(['sync', 'list', 'add', 'update', 'remove']);
+
+function isSkillSub(value: string | undefined): value is SkillSub {
+  return value !== undefined && SKILL_SUBS.has(value as SkillSub);
+}
+
+function isMutationSub(sub: SkillSub): sub is 'add' | 'update' | 'remove' {
+  return sub === 'add' || sub === 'update' || sub === 'remove';
+}
+
+function mutationSource(sub: SkillSub, rest: string[]): string | undefined {
+  if (!isMutationSub(sub)) {
+    return undefined;
+  }
+  const source = rest.shift();
+  if (source === undefined || source.startsWith('-')) {
+    console.error(`error: ${sub} needs one <source> — see \`bro skills --help\``);
+    process.exit(2);
+  }
+  return source;
+}
 
 /** A flag spelled the way the command accepts it — `--root=<dir>` or a
  *  registered bool; `--root <dir>` consumes its value separately. */
@@ -473,18 +619,144 @@ function rejectStrays(rest: string[]): void {
   }
 }
 
-function parseSkillsArgs(argv: string[]): { sub: string; root: string; json: boolean } {
+function parseSkillsArgs(argv: string[]): {
+  sub: SkillSub;
+  source?: string;
+  root: string;
+  json: boolean;
+} {
   const sub = argv[0];
-  if (sub !== 'sync' && sub !== 'list') {
+  if (!isSkillSub(sub)) {
     usage(2);
   }
   const rest = argv.slice(1);
+  const source = mutationSource(sub, rest);
   rejectStrays(rest);
   return {
     sub,
+    source,
     root: resolve(flag(rest, '--root') ?? process.cwd()),
     json: rest.includes('--json'),
   };
+}
+
+interface SkillMutation {
+  command: 'add' | 'update' | 'remove';
+  source: SkillSource;
+  root: string;
+  cfg: SkillsConfig;
+  bin?: SkillsBin;
+  spawn?: SpawnRunner;
+  probe?: BinProbe;
+  resolveRef?: (repo: string) => string | null;
+}
+
+const PIN_TARGET_KINDS = new Set<SkillSource['kind']>(['github', 'marketplace']);
+
+function pinRepo(source: SkillSource): string | null {
+  if (PIN_TARGET_KINDS.has(source.kind) && 'repo' in source) {
+    return source.repo;
+  }
+  return null;
+}
+
+function resolveMutationSource(
+  source: SkillSource,
+  ref: string | null | undefined
+): (SkillSource & { kind: 'github' | 'url' }) | null {
+  if (source.kind === 'marketplace') {
+    if (ref === undefined || ref === null) return null;
+    return resolveMarketplace(source, ref);
+  }
+  if (source.kind === 'github' || source.kind === 'url') {
+    return source;
+  }
+  return null;
+}
+
+/** Resolve the names covered by a source.  The lock is authoritative for
+ * update/remove because the upstream CLI's update/remove commands take skill
+ * names, while bro's public API takes the original source. */
+function mutationNames(source: SkillSource, root: string): string[] {
+  const locked = readSkillLock(root);
+  if (source.kind === 'github' || source.kind === 'url') {
+    return lockNamesFor(source, locked);
+  }
+  if (source.kind === 'marketplace') {
+    return [];
+  }
+  return source.kind === 'invalid' ? [] : [localSkillName(root, source.path)];
+}
+
+export function runSkillMutation(input: SkillMutation): {
+  ok: boolean;
+  args: string[];
+  detail?: string;
+} {
+  const source = input.source;
+  if (source.kind === 'invalid' || source.kind === 'local') {
+    return {
+      ok: false,
+      args: [],
+      detail:
+        source.kind === 'invalid'
+          ? source.reason
+          : 'mutating external skills requires a github or https source',
+    };
+  }
+  const bin = input.bin ?? resolveSkillsBin(input.root, input.cfg.bin, input.probe);
+  const spawn = input.spawn ?? spawnSkills;
+  const names = mutationNames(source, input.root);
+  const resolveRef =
+    input.resolveRef ?? (input.spawn === undefined ? resolveGithubRef : () => 'test');
+  const repo = pinRepo(source);
+  const wantsPin = input.command === 'add' && repo !== null;
+  const ref = wantsPin && repo !== null ? resolveRef(repo) : undefined;
+  if (wantsPin && ref === null) {
+    return { ok: false, args: [], detail: `could not resolve ${repo} default branch HEAD` };
+  }
+  const resolved = resolveMutationSource(source, ref);
+  if (resolved === null) {
+    const entry = source.kind === 'marketplace' ? ` entry ${source.entry}` : '';
+    return { ok: false, args: [], detail: `no marketplace${entry} at ${ref}` };
+  }
+  const args =
+    input.command === 'add'
+      ? pinnedAddArgs(resolved, input.cfg.agents, ref ?? undefined)
+      : [input.command, ...names, '-y'];
+  if (input.command !== 'add' && names.length === 0) {
+    return {
+      ok: false,
+      args,
+      detail: `no locked skills match ${source.raw}`,
+    };
+  }
+  const proc = spawn(bin, input.root, args);
+  if (spawnFailed(proc)) {
+    return { ok: false, args, detail: spawnDetail(proc) };
+  }
+  if (repo !== null && ref !== undefined && ref !== null) {
+    recordLockRef(input.root, repo, ref);
+  }
+  return { ok: true, args };
+}
+
+function cmdMutation(
+  command: 'add' | 'update' | 'remove',
+  source: string,
+  root: string,
+  cfg: SkillsConfig,
+  json: boolean
+): void {
+  const result = runSkillMutation({ command, source: parseSkillSource(source), root, cfg });
+  if (json) {
+    console.log(JSON.stringify({ command: `skills ${command}`, data: result }));
+  } else if (result.ok) {
+    console.log(`✓ ${command} ${source}`);
+  } else {
+    console.error(`✗ ${command} ${source} — ${result.detail ?? 'failed'}`);
+  }
+  process.exitCode = result.ok ? 0 : 1;
 }
 
 function cmdSync(root: string, cfg: SkillsConfig, json: boolean): void {
@@ -493,7 +765,11 @@ function cmdSync(root: string, cfg: SkillsConfig, json: boolean): void {
     console.log(
       JSON.stringify({
         command: 'skills sync',
-        data: { steps, rows, drift: drift.map(d => ({ name: d.name, kind: d.kind })) },
+        data: {
+          steps,
+          rows: jsonRows(rows),
+          drift: drift.map(d => ({ name: d.name, kind: d.kind })),
+        },
       })
     );
   } else {
@@ -511,7 +787,7 @@ function cmdSync(root: string, cfg: SkillsConfig, json: boolean): void {
 function cmdList(root: string, cfg: SkillsConfig, json: boolean): void {
   const { rows } = collectRows(root, cfg);
   if (json) {
-    console.log(JSON.stringify({ command: 'skills list', data: { rows } }));
+    console.log(JSON.stringify({ command: 'skills list', data: { rows: jsonRows(rows) } }));
   } else {
     for (const line of renderRows(rows)) {
       console.log(line);
@@ -524,11 +800,20 @@ export function runSkillsCommand(argv: string[]): void {
   if (hasHelpFlag(argv)) {
     usage(0);
   }
-  const { sub, root, json } = parseSkillsArgs(argv);
+  const parsed = parseSkillsArgs(argv);
+  const { sub, source, root, json } = parsed;
   const cfg = (loadBroConfig(root).skills ?? skillsSection(undefined)) as SkillsConfig;
-  if (sub === 'sync') {
-    cmdSync(root, cfg, json);
-  } else {
-    cmdList(root, cfg, json);
+  switch (sub) {
+    case 'add':
+    case 'update':
+    case 'remove':
+      cmdMutation(sub, source!, root, cfg, json);
+      return;
+    case 'sync':
+      cmdSync(root, cfg, json);
+      return;
+    case 'list':
+      cmdList(root, cfg, json);
+      return;
   }
 }

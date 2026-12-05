@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * `brouter routes` — the route table: what is declared, and whether it
  * holds together.
@@ -62,7 +63,7 @@ function readTable(path: string): RouteTable {
     return readRouteTable(path);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    commandFailure(1);
   }
 }
 
@@ -80,7 +81,7 @@ function readDeclaredFormula(path: string | undefined, table: RouteTable): Formu
     return formula;
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    commandFailure(1);
   }
 }
 
@@ -102,7 +103,7 @@ export function reportUnserved(unserved: UnservedChain[]): void {
   for (const entry of unserved) {
     console.error(`  routes.${entry.route}: ${entry.reason}`);
   }
-  process.exit(1);
+  commandFailure(1);
 }
 
 /** `routes validate` — the table's problems, or the green light.
@@ -132,7 +133,7 @@ export function runRoutesCommand(argv: string[]): void {
   const verb = argv[0] ?? 'list';
   if (verb !== 'list' && verb !== 'validate') {
     console.error(`brouter routes: unknown verb "${verb}" — list | validate`);
-    process.exit(2);
+    commandFailure(2);
   }
   const dir = process.cwd();
   const path = routeTablePath(dir, argv);
@@ -140,7 +141,7 @@ export function runRoutesCommand(argv: string[]): void {
     console.error(
       'brouter routes: no route table — pass --routes <file> or set brouter.routes in bro.config.json'
     );
-    process.exit(1);
+    commandFailure(1);
   }
   const table = readTable(path);
   if (verb === 'validate') {

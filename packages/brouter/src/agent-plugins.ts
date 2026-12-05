@@ -1,3 +1,4 @@
+import { commandFailure } from './context.ts';
 /**
  * The agent surface — ask an agent, speak ACP.
  *
@@ -48,7 +49,7 @@ function laneFlags(argv: string[]): LaneFlags {
     const ms = Number(timeout);
     if (!isTimeoutMs(ms)) {
       console.error('error: --timeout must be a whole number of milliseconds ≤ 2147483647');
-      process.exit(2);
+      commandFailure(2);
     }
     flags.timeoutMs = ms;
   }
@@ -65,7 +66,7 @@ function askPlugin(): CommandPlugin {
       const question = pos.join(' ').trim();
       if (question === '') {
         console.error('error: brouter ask needs a question');
-        process.exit(2);
+        commandFailure(2);
       }
       // flags live before `--` — a question asking about --json or
       // --no-cache must not also trip the switch (`ask -- --json`)

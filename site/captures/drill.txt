@@ -1,0 +1,66 @@
+# captured 2026-12-03T14:37:13Z · bro 0.3.0 (built from ThePlenkov/bro main @ 2c98d767) · bd version 1.3.1 (c1c4b642a: HEAD@c1c4b642ac1c) · cwd /tmp/s13drill (scratch repo, no git remote, stealth bd store, modes.default=code; payloads are the JSON an agent host pipes on stdin — demo-4 is the one session doing the drill, no subagent is spawned; stderr is captured too)
+
+$ bro work drill down 'CI: webhook relay test times out'
+drill ↓ bro-bkb CI: webhook relay test times out
+[exit=0]
+
+$ bro work drill down 'retry test hangs on the fake clock'
+drill ↓ bro-bkb.1 retry test hangs on the fake clock
+[exit=0]
+
+$ cat prompt.json
+{"session_id":"demo-4","prompt":"what about the flaky notify test?"}
+[exit=0]
+
+$ bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+drill frame open: bro-bkb.1 "retry test hangs on the fake clock" [depth=1] — close with `bro drill up --result "…"`
+[exit=0]
+
+$ cat compact.json
+{"session_id":"demo-4","source":"compact"}
+[exit=0]
+
+$ bro hooks session-start < compact.json | jq -r .hookSpecificOutput.additionalContext
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+bro state — resume from here:
+beads ready:
+  bro-bkb CI: webhook relay test times out
+  bro-bkb.1 retry test hangs on the fake clock
+drill frame open: bro-bkb.1 "retry test hangs on the fake clock" [depth=1] — close with `bro drill up --result "…"`
+parallel-friendly: run work in a linked worktree — `bro work enter <slug>`; finish with `bro work leave`; `bro work list` shows siblings
+[exit=0]
+
+$ bro work drill current
+bro-bkb.1 retry test hangs on the fake clock [depth=1 parent=bro-bkb]
+[exit=0]
+
+$ bro work drill up
+error: drill up requires --result — a frame must return a curated finding
+[exit=2]
+
+$ bro work drill up --result 'backoff uses a real timer; the fake clock never fires it' --prevent 'inject the clock into relay backoff'
+drill ↑ bro-bkb.1 closed
+  prevention → bro-2ed
+[exit=0]
+
+$ bro work drill tree
+● bro-bkb CI: webhook relay test times out [open]
+  ○ bro-bkb.1 retry test hangs on the fake clock [closed]
+[exit=0]
+
+$ bd list --label prevention
+○ bro-2ed P2 inject the clock into relay backoff
+
+--------------------------------------------------------------------------------
+Total: 1 issues (1 open, 0 in progress)
+
+Status: ○ open  ◐ in_progress  ● blocked  ✓ closed  ❄ deferred
+Priority: P0–P4 (label only; not a status icon)
+[exit=0]
+
+$ bro hooks prompt-submit < prompt.json | jq -r .hookSpecificOutput.additionalContext
+warning: github, gitlab all provide "reviews" — using github; set connectors.reviews in bro.config.json
+drill frame open: bro-bkb "CI: webhook relay test times out" [depth=0] — close with `bro drill up --result "…"`
+[exit=0]
+

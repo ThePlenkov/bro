@@ -83,22 +83,26 @@ function storeSizeBytes(storeDir: string): number {
   if (hit !== undefined && Date.now() - hit.at < STORE_SIZE_TTL_MS) {
     return hit.bytes;
   }
-  let bytes = 0;
-  let clean = true;
-  const walk = (dir: string): void => {
+  const walk = (dir: string): { bytes: number; clean: boolean } => {
     let entries: Dirent[];
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir starts at the resolved store root and descends through Dirent names returned by that same walk
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
-      clean = false;
-      return; // an unreadable dir contributes nothing, the walk survives
+      // an unreadable dir contributes nothing, the walk survives
+      return { bytes: 0, clean: false };
     }
+    let bytes = 0;
+    let clean = true;
     for (const e of entries) {
       const p = join(dir, e.name);
       try {
         if (e.isDirectory()) {
-          walk(p);
+          const child = walk(p);
+          bytes += child.bytes;
+          clean = clean && child.clean;
         } else if (e.isFile()) {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is a file entry inside the resolved store root, composed only from readdir results
           bytes += statSync(p).size;
         }
       } catch {
@@ -106,14 +110,15 @@ function storeSizeBytes(storeDir: string): number {
         clean = false;
       }
     }
+    return { bytes, clean };
   };
-  walk(storeDir);
+  const result = walk(storeDir);
   // a partial measurement is never cached — next probe re-walks rather
   // than pinning a low budget on a transient error
-  if (clean) {
-    storeSizeCache.set(storeDir, { bytes, at: Date.now() });
+  if (result.clean) {
+    storeSizeCache.set(storeDir, { bytes: result.bytes, at: Date.now() });
   }
-  return bytes;
+  return result.bytes;
 }
 
 /** Resolved probe results per dir — hook surfaces ask for the actor
@@ -136,6 +141,20 @@ export function bdActor(dir: string): string {
   if (actor === undefined) {
     actor = probeActor(dir);
     actorCache.set(dir, actor);
+  }
+  return actor;
+}
+
+/** A git/user actor is shared by every checkout on a machine. Claims that
+ * cross the sync edge need the addressed local replica in their identity when
+ * a session identity is available. Keep the normal bd actor unchanged when
+ * it is not: existing local stores and older bd installations publish that
+ * actor in the merged row, and changing it would make their claims appear
+ * raced. */
+function replicaActor(actor: string): string {
+  const session = process.env.BRO_AGENT_ID?.trim() || process.env.BRO_SESSION_ID?.trim() || '';
+  if (session !== '') {
+    return session;
   }
   return actor;
 }
@@ -236,6 +255,8 @@ export interface TaskRow {
   parent?: string;
   external_ref?: string | null;
   close_reason?: string;
+  /** creation timestamp — `bd list`/`ready` emit it on live rows */
+  created_at?: string;
   /** close timestamp — `bd list` emits it on closed rows */
   closed_at?: string;
   /** backend-level ephemeral/wisp flag — sweep's harvest set skips it */
@@ -297,34 +318,38 @@ export interface DepOpts {
 /** generic rel → backend-native name. Native names pass through on
  *  input — mid-flight callers don't break — but nothing new should
  *  emit them. 'blocked-by' is a same-meaning alias some callers use. */
-const REL_TO_NATIVE: Record<string, string> = {
-  parent: 'parent-child',
-  blocked: 'blocks',
-  'blocked-by': 'blocks',
-  related: 'related',
-  discovered: 'discovered-from',
-  tracks: 'tracks',
-};
-const REL_FROM_NATIVE: Record<string, string> = {
-  'parent-child': 'parent',
-  blocks: 'blocked',
-  'blocked-by': 'blocked',
-  related: 'related',
-  'discovered-from': 'discovered',
-  tracks: 'tracks',
-};
+const REL_TO_NATIVE = new Map<string, string>(
+  Object.entries({
+    parent: 'parent-child',
+    blocked: 'blocks',
+    'blocked-by': 'blocks',
+    related: 'related',
+    discovered: 'discovered-from',
+    tracks: 'tracks',
+  })
+);
+const REL_FROM_NATIVE = new Map<string, string>(
+  Object.entries({
+    'parent-child': 'parent',
+    blocks: 'blocked',
+    'blocked-by': 'blocked',
+    related: 'related',
+    'discovered-from': 'discovered',
+    tracks: 'tracks',
+  })
+);
 
 /** The backend-native dep-type name for a generic rel — beads and the
  *  remote connectors share this table; unknown names pass through. */
 export function nativeTaskRel(rel: string): string {
-  return REL_TO_NATIVE[rel] ?? rel;
+  return REL_TO_NATIVE.get(rel) ?? rel;
 }
 
 /** The generic rel for a backend-native dep type — emitted edges and
  *  filter values normalize through it, so a caller never sees
  *  'parent-child'. Unknown names pass through. */
 export function canonicalTaskRel(type: string): string {
-  return REL_FROM_NATIVE[type] ?? type;
+  return REL_FROM_NATIVE.get(type) ?? type;
 }
 
 /** A cross-session coordination slot on the store — 'merge' is the
@@ -543,25 +568,32 @@ function foldDepRows<T>(v: unknown, ids: string[], opts: DepOpts): T[] {
   return edges as T[];
 }
 
-function depRowToEdge(r: unknown, ids: string[], opts: DepOpts): TaskDepEdge | undefined {
-  if (typeof r !== 'object' || r === null) {
-    return undefined;
-  }
-  const e = r as Record<string, unknown>;
-  if (typeof e.issue_id === 'string' && typeof e.depends_on_id === 'string') {
-    return {
-      issue_id: e.issue_id,
-      depends_on_id: e.depends_on_id,
-      type: canonicalTaskRel(typeof e.type === 'string' ? e.type : ''),
-    };
-  }
-  if (ids.length !== 1 || typeof e.id !== 'string') {
-    return undefined;
-  }
+function directDepEdge(e: Record<string, unknown>): TaskDepEdge | undefined {
+  if (typeof e.issue_id !== 'string' || typeof e.depends_on_id !== 'string') return undefined;
+  return {
+    issue_id: e.issue_id,
+    depends_on_id: e.depends_on_id,
+    type: canonicalTaskRel(typeof e.type === 'string' ? e.type : ''),
+  };
+}
+
+function neighborDepEdge(
+  e: Record<string, unknown>,
+  ids: string[],
+  opts: DepOpts
+): TaskDepEdge | undefined {
+  const id = ids.length === 1 ? ids.at(0) : undefined;
+  if (id === undefined || typeof e.id !== 'string') return undefined;
   const rel = typeof e.dependency_type === 'string' ? canonicalTaskRel(e.dependency_type) : '';
   return opts.direction === 'up'
-    ? { issue_id: e.id, depends_on_id: ids[0]!, type: rel }
-    : { issue_id: ids[0]!, depends_on_id: e.id, type: rel };
+    ? { issue_id: e.id, depends_on_id: id, type: rel }
+    : { issue_id: id, depends_on_id: e.id, type: rel };
+}
+
+function depRowToEdge(r: unknown, ids: string[], opts: DepOpts): TaskDepEdge | undefined {
+  if (typeof r !== 'object' || r === null) return undefined;
+  const e = r as Record<string, unknown>;
+  return directDepEdge(e) ?? neighborDepEdge(e, ids, opts);
 }
 
 /** `bd dep list <id>` rows are hydrated neighbors — `dependency_type`
@@ -673,6 +705,14 @@ interface StoreExec {
 /** `defer_until` rows whose snooze already ended — `bd list --deferred`
  *  output parsed down to due ids. Malformed/missing fields just don't
  *  wake; a non-array payload answers none. */
+function dueSnoozeId(row: unknown, now: number): string | undefined {
+  if (typeof row !== 'object' || row === null) return undefined;
+  const r = row as { id?: unknown; defer_until?: unknown };
+  if (typeof r.id !== 'string') return undefined;
+  const t = typeof r.defer_until === 'string' ? Date.parse(r.defer_until) : Number.NaN;
+  return Number.isFinite(t) && t <= now ? r.id : undefined;
+}
+
 function dueSnoozes(out: string): string[] {
   let rows: unknown;
   try {
@@ -680,21 +720,12 @@ function dueSnoozes(out: string): string[] {
   } catch {
     return [];
   }
-  if (!Array.isArray(rows)) {
-    return [];
-  }
+  if (!Array.isArray(rows)) return [];
   const now = Date.now();
-  const due: string[] = [];
-  for (const r of rows as Array<{ id?: unknown; defer_until?: unknown }>) {
-    if (typeof r?.id !== 'string') {
-      continue;
-    }
-    const t = typeof r.defer_until === 'string' ? Date.parse(r.defer_until) : Number.NaN;
-    if (Number.isFinite(t) && t <= now) {
-      due.push(r.id);
-    }
-  }
-  return due;
+  return rows.flatMap(row => {
+    const id = dueSnoozeId(row, now);
+    return id === undefined ? [] : [id];
+  });
 }
 
 /** The snooze's wake half. bd documents defer-with-date as "once
@@ -847,6 +878,10 @@ function makeStore(x: StoreExec): TaskStore {
     },
     claim: id => {
       x.run(['update', id, '--claim']);
+      // `--claim` uses bd's ambient actor. Rebind immediately to the
+      // replica-qualified identity used by wonRow; otherwise two stores
+      // sharing git user.name both verify the same merged assignee.
+      x.run(['update', id, '--assignee', x.actor()]);
     },
     // `bd update --claim` is a single-winner write against the
     // ADDRESSED store — two workers pinned to one store get a real
@@ -1048,12 +1083,13 @@ function wonRow(ts: TaskStore, row: TaskRow | undefined): boolean {
  *  callers that need the global store resolve it themselves
  *  (`resolveGlobalDir` lives in the cli layer). */
 export function taskStore(dir?: string): TaskStore {
+  const storeDir = join(dir ?? process.cwd(), '.beads');
   return makeStore({
     run: args => bd(args, dir),
     json: args => bdJson(args, dir),
     probe: (args, ms) => bdTry(args, ms, dir),
-    actor: () => bdActor(dir ?? process.cwd()),
-    storeDir: join(dir ?? process.cwd(), '.beads'),
+    actor: () => replicaActor(bdActor(dir ?? process.cwd())),
+    storeDir,
   });
 }
 
@@ -1095,7 +1131,7 @@ export function taskStoreAt(beadsDir: string): TaskStore {
       }
     },
     probe: (args, ms) => bdAt(beadsDir, args, ms),
-    actor: () => bdActorAt(beadsDir),
+    actor: () => replicaActor(bdActorAt(beadsDir)),
     storeDir: beadsDir,
   });
 }
@@ -1118,6 +1154,14 @@ export interface TaskStoreAsync {
   /** Probe-path half of `slot` — the merge slot's session-start read.
    *  Absent when the backend has no slot primitive. */
   slotHolder?(name: string): Promise<string | null>;
+}
+
+type BatchingTaskStoreAsync = TaskStoreAsync & {
+  getMany: NonNullable<TaskStoreAsync['getMany']>;
+};
+
+function hasBatchReads(store: TaskStoreAsync): store is BatchingTaskStoreAsync {
+  return store.getMany !== undefined;
 }
 
 /** Async twin of taskStore — reads only. Every call lands on
@@ -1226,8 +1270,8 @@ export async function getTasksAsync<T extends TaskRow = TaskRow>(
   store: TaskStoreAsync,
   ids: string[]
 ): Promise<T[]> {
-  if (store.getMany !== undefined) {
-    const parts = await Promise.all(chunks(ids, GET_MANY_CHUNK).map(c => store.getMany!<T>(c)));
+  if (hasBatchReads(store)) {
+    const parts = await Promise.all(chunks(ids, GET_MANY_CHUNK).map(c => store.getMany<T>(c)));
     return parts.flat();
   }
   const rows = await Promise.all(ids.map(id => store.get<T>(id)));

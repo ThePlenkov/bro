@@ -20,9 +20,11 @@ import {
   openSession,
   openStore,
   recordUsage,
+  recordLimit,
   routerStorePath,
   usageInWindow,
 } from '@broject/router-store';
+import type { RateLimitSignal } from '@broject/providers';
 
 /** The window's width — the hour. */
 export const WINDOW_MS = 3_600_000;
@@ -97,6 +99,21 @@ export async function recordTurn(turn: {
     return true;
   } catch {
     return false;
+  } finally {
+    handle.close();
+  }
+}
+
+/** Record the provider's HTTP rate-limit verdict in the same ledger as
+ * usage. The provider binding calls this at its 429 boundary. */
+export async function recordProviderLimit(signal: RateLimitSignal): Promise<void> {
+  const handle = openStore(routerStorePath());
+  if (!handle.ok) return;
+  try {
+    migrateStore(handle.db);
+    await recordLimit(handle.db, signal);
+  } catch {
+    // The ledger is advisory; a provider refusal must still reach the caller.
   } finally {
     handle.close();
   }

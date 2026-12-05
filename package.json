@@ -6,10 +6,11 @@
   "workspaces": [
     "packages/*",
     "packages/acp/*",
-    "packages/agent-plugins/*"
+    "packages/agent-plugins/*",
+    "vendor/raw-body-cjs"
   ],
   "scripts": {
-    "build": "node scripts/gen-plugins.ts && nx run-many -t build --exclude=skills-*,plugins-*-skills-*,.devin-*",
+    "build": "node scripts/gen-plugins.ts && node scripts/nx-parallel.ts run-many -t build --exclude=skills-*,plugins-*-skills-*,.devin-*",
     "check:docs": "node scripts/check-docs.ts",
     "check:command-docs": "node scripts/gen-command-docs.ts --check",
     "gen:command-docs": "node scripts/gen-command-docs.ts",
@@ -22,29 +23,38 @@
     "gen:published": "node scripts/gen-published.ts",
     "check:published": "node scripts/gen-published.ts --check",
     "check:codescene": "node scripts/codescene-check.ts",
+    "check:sast": "node scripts/check-sast.ts",
     "gen:plugins": "node scripts/gen-plugins.ts",
     "check:plugins": "node scripts/gen-plugins.ts --check",
     "check:pack": "node scripts/check-pack.ts",
-    "test": "nx run-many -t test --exclude=skills-*,plugins-*-skills-*,.devin-* && npm run test:scripts",
+    "test": "node scripts/nx-parallel.ts run-many -t test --exclude=skills-*,plugins-*-skills-*,.devin-* && npm run test:scripts",
     "test:scripts": "tsx --test \"scripts/**/*.test.ts\"",
-    "test:e2e": "nx run-many -t test:e2e --exclude=skills-*,plugins-*-skills-*,.devin-*",
+    "test:e2e": "node scripts/nx-parallel.ts run-many -t test:e2e --exclude=skills-*,plugins-*-skills-*,.devin-*",
     "lint": "biome lint",
-    "affected": "nx affected -t build test lint --exclude=skills-*,plugins-*-skills-*,.devin-*",
-    "typecheck": "nx run-many -t typecheck --exclude=skills-*,plugins-*-skills-*,.devin-*",
+    "affected": "node scripts/nx-parallel.ts affected -t build test lint --exclude=skills-*,plugins-*-skills-*,.devin-*",
+    "typecheck": "node scripts/nx-parallel.ts run-many -t typecheck --exclude=skills-*,plugins-*-skills-*,.devin-*",
     "prepare": "husky",
     "format": "biome format --write",
-    "format:check": "biome format"
+    "format:check": "biome format",
+    "check:provider-neutral": "tsx scripts/check-provider-neutral.ts",
+    "check:command-boundaries": "tsx scripts/check-command-boundaries.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.3",
-    "@nx-devkit/prepare-for-release": "^0.1.26",
-    "@nx-devkit/skill": "^0.1.23",
-    "@nx-devkit/skillspector": "^0.1.23",
-    "@nx-devkit/tsdown": "^0.1.21",
-    "@nx/js": "24.0.6",
+    "@nx-devkit/prepare-for-release": "^0.1.27",
+    "@nx-devkit/skill": "^0.1.24",
+    "@nx-devkit/skillspector": "^0.1.24",
+    "@nx-devkit/tsdown": "^0.1.22",
+    "@nx/js": "^24.1.0",
     "@types/node": "^26.0.0",
+    "@typescript-eslint/eslint-plugin": "8.74.0",
+    "@typescript-eslint/parser": "8.74.0",
+    "eslint": "10.16.0",
+    "eslint-plugin-security": "4.2.1",
     "husky": "^9.1.7",
-    "nx": "24.0.6",
+    "jscpd": "5.4.3",
+    "markdownlint-cli2": "0.24.2",
+    "nx": "^24.1.0",
     "rolldown": "1.0.0-beta.45",
     "tsdown": "^0.23.7",
     "tsx": "^4.20.0",
@@ -56,31 +66,58 @@
   "overrides": {
     "axios": "^1.20.0",
     "babel-plugin-module-resolver": {
-      "glob": "^14.0.2",
-      "minimatch": "^11.0.0"
+      "glob": "^14.0.6",
+      "minimatch": "11.0.10"
     },
-    "body-parser": "^2.4.0",
+    "body-parser": {
+      ".": "^2.4.0",
+      "raw-body": "4.0.0"
+    },
     "brace-expansion": "^5.0.12",
     "fast-uri": "3.1.9",
     "follow-redirects": "1.16.1",
     "katex": "^0.19.0",
-    "minimatch": "^10.2.6",
-    "@modelcontextprotocol/sdk": "^1.31.0",
+    "@modelcontextprotocol/sdk": {
+      ".": "^1.31.0",
+      "raw-body": "4.0.0"
+    },
     "qs": "^6.16.1",
     "smol-toml": "^1.9.0",
     "toml": "^5.0.1",
-    "undici": "8.12.3",
+    "undici": "^8.14.0",
     "zod": "^4.6.6",
     "ip-address": "^10.7.4",
     "hono": "^4.13.21",
     "@hono/node-server": "^2.1.11",
     "effect": "^4.1.5",
-    "seroval": "^1.8.2",
-    "seroval-plugins": "1.7.8"
+    "seroval": "^1.8.4",
+    "seroval-plugins": "^1.8.1",
+    "glob": "^14.0.6",
+    "@opencode/util": {
+      "minimatch": "11.0.10",
+      "glob": "^14.0.6"
+    },
+    "cross-spawn": "^7.1.2",
+    "@opentelemetry/resources": "^2.12.1",
+    "bundle-name": "^4.1.1",
+    "yargs": "^18.2.0",
+    "nx": {
+      "yargs": "file:../../vendor/yargs-compat"
+    },
+    "minimatch": "11.0.10",
+    "ws": "8.23.1",
+    "yaml": "2.9.1",
+    "highlight.js": "11.12.0",
+    "@opentui/core": {
+      "marked": "17.0.5"
+    },
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.10",
+      "yaml": "2.9.1"
+    }
   },
   "allowScripts": {
-    "nx@23.2.1": true,
+    "nx@24.1.0": true,
     "esbuild@0.28.2": true
-  },
-  "dependencies": {}
+  }
 }

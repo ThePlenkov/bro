@@ -454,12 +454,25 @@ async function routeTableLaneFor(
   matrix?: MatrixLanePick
 ): Promise<{ lane: LoopLane; routed: RouteTableLane } | undefined> {
   const tablePath = ctx.env.brouter?.routes;
-  if (tablePath === undefined) {
+  const legacyRouting =
+    tablePath === undefined &&
+    ctx.env.fleet?.routing !== undefined &&
+    Object.keys(ctx.env.fleet.routing).length > 0
+      ? ctx.env.fleet.routing
+      : undefined;
+  if (tablePath === undefined && legacyRouting === undefined) {
     return undefined;
   }
   const label = beadClassInfo(ctx, bead, false);
   const routed = await routeTableLane({
-    ...routeTableTask(ctx, tablePath, label),
+    ...(tablePath === undefined
+      ? {
+          legacyRouting,
+          class: ctx.sel.class,
+          label: label.label,
+          priority: label.priority,
+        }
+      : routeTableTask(ctx, tablePath, label)),
     dir: ctx.root,
     beadId: bead.id,
     text: `${bead.id}: ${bead.title}`,
@@ -467,6 +480,18 @@ async function routeTableLaneFor(
     // the repo's canonical id; absent fields satisfy no match pins
     ...(bead.labels === undefined || bead.labels.length === 0 ? {} : { labels: bead.labels }),
     repo: projectId(ctx.root),
+    // Explicit operator pins are resolved below the table and must bypass
+    // the decision model; static table resolution remains the source of
+    // the lane used by resolveLoopLane.
+    ...(ctx.sel.provider === undefined &&
+    ctx.sel.model === undefined &&
+    ctx.sel.profile === undefined &&
+    ctx.sel.agent === undefined &&
+    ctx.sel.class === undefined &&
+    ctx.env.brouter?.router?.mode !== 'off' &&
+    ctx.env.brouter?.router !== undefined
+      ? { router: ctx.env.brouter.router }
+      : {}),
   });
   if (routed === undefined) {
     return undefined;

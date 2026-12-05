@@ -65,7 +65,7 @@
  *                               the read happens at start, this is the
  *                               operator's refresh. A client reading
  *                               /v1/models never triggers one.
- *   GET    /api/v1/ticks        supervision — the watch heartbeat file,
+ *   GET    /api/v1/ticks        supervision — the watch last-state file,
  *                               the drive singleton lock, pending watch
  *                               markers (armed waits: live pid or stale)
  *   GET    /api/v1/mailbox      {drops} — the notify tail: pending drops,
@@ -142,6 +142,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Readable } from 'node:stream';
 import {
+  CommandError,
+  EXIT,
   busPublish,
   busSocketPath,
   busSubscribe,
@@ -181,9 +183,11 @@ import {
 } from '../agent-connectors.ts';
 import {
   collectAgentBackends,
+  devinTranscriptForAgent,
   discoverSessions,
   findAgent,
   followLog,
+  followTranscript,
   occupancyOf,
   sessionQuotaViewsOf,
   SpawnInputError,
@@ -197,7 +201,8 @@ import {
   type StepSpawnRequest,
   type StopOutcome,
 } from './agents.ts';
-import { flag, positionals } from './args.ts';
+import { renderDevinTranscript } from '@broject/devin';
+import { flag, flagZone, positionals } from './args.ts';
 import { loadBroConfig } from '../plugins.ts';
 import '../planes/index.ts';
 import { routePlanes } from '../planes/rest.ts';
@@ -341,13 +346,15 @@ export interface ServeDeps {
   agents(): Promise<AgentsBoard>;
   /** The beads queue — claimed (in-progress) + ready depth. */
   queue(): Promise<unknown>;
-  /** Supervision — heartbeat, drive lock, pending watches. */
+  /** Supervision — last-state file, drive lock hold, coverage markers. */
   ticks(): Promise<unknown>;
   /** The notify tail — pending drops, newest first. */
   mailbox(): Promise<unknown>;
   find(
     ref: string
   ): Promise<{ hit?: { conn: AgentConnector; agent: AgentInfo }; degraded: string[] }>;
+  /** ATIF transcript path for devin agents; absent keeps the raw log plane. */
+  devinTranscript?(agent: AgentInfo): string | undefined;
   spawn(req: StepSpawnRequest): Promise<AgentInfo>;
   stop(ref: string): Promise<StopOutcome>;
   connectors(): string[];
@@ -1206,16 +1213,78 @@ async function routeAgentLog(
     return true;
   }
   const log = logTarget(agent.hit.agent);
+  const transcript = deps.devinTranscript?.(agent.hit.agent);
+  if (transcript !== undefined) {
+    await routeTranscriptLog(res, url, transcript);
+    return true;
+  }
+  routeRawLog(res, url, log);
+  return true;
+}
+
+// The transcript writer swaps the file atomically, so a read can land
+// between unlink and rename — a missing or unreadable file is the same
+// mid-rewrite condition the retry loop already handles, not a crash.
+function readTranscript(transcript: string): string | undefined {
+  try {
+    return readFileSync(transcript, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function renderTranscript(transcript: string): ReturnType<typeof renderDevinTranscript> {
+  const text = readTranscript(transcript);
+  return text === undefined ? undefined : renderDevinTranscript(text);
+}
+
+async function routeTranscriptLog(
+  res: ServerResponse,
+  url: URL,
+  transcript: string
+): Promise<void> {
+  let rendered = renderTranscript(transcript);
+  if (rendered === undefined) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    rendered = renderTranscript(transcript);
+  }
+  if (rendered === undefined) {
+    send(res, 503, { error: `transcript unreadable mid-rewrite: ${transcript} — retry` });
+    return;
+  }
+  const text = rendered.lines.join('\n') + (rendered.lines.length > 0 ? '\n' : '');
+  if (!url.searchParams.has('follow')) {
+    send(res, 200, tailLines(text, logLineCount(url)), {
+      contentType: 'text/plain; charset=utf-8',
+    });
+    return;
+  }
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  });
+  const sse = (chunk: string) => {
+    if (res.writableEnded || res.destroyed) return;
+    const trimmed = chunk.replace(/\n$/, '');
+    res.write(`data: ${trimmed.replace(/\n/g, '\ndata: ')}\n\n`);
+  };
+  sse(tailLines(text, logLineCount(url)));
+  const handle = followTranscript(transcript, rendered.watermark, sse);
+  res.on('close', () => handle.stop());
+}
+
+function routeRawLog(res: ServerResponse, url: URL, log: ReturnType<typeof logTarget>): void {
   if ('status' in log) {
     send(res, log.status, { error: log.error });
-    return true;
+    return;
   }
   const replay = readLogTail(log.path);
   if (!url.searchParams.has('follow')) {
     send(res, 200, tailLines(replay.text, logLineCount(url)), {
       contentType: 'text/plain; charset=utf-8',
     });
-    return true;
+    return;
   }
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -1249,7 +1318,6 @@ async function routeAgentLog(
     { startOffset: replay.byteLength }
   );
   res.on('close', () => handle.stop());
-  return true;
 }
 
 async function authorizeAgentRoute(
@@ -1732,7 +1800,7 @@ export interface TickWatch {
   link: string;
   pid: number;
   /** 'wait' for an `act wait` marker, the supervisor's kind word
-   *  ('drive') for a heartbeat marker. */
+   *  ('drive') for a coverage marker. */
   kind: string;
   merge?: boolean;
   cleanup?: boolean;
@@ -1752,10 +1820,10 @@ export interface TickWatch {
 }
 
 /** The supervision board the /fleet ticks section renders:
- *  - `heartbeat` — heartbeat.json's last-tick summary; null = no watch
+ *  - `heartbeat` — heartbeat.json's last-state summary; null = no watch
  *    has ever ticked here (ordinary state, not an error)
  *  - `drive` — the drive supervisor's singleton lock: pid + liveness +
- *    lock age (the hold is heartbeated, so a stale mtime IS a stale
+ *    lock age (the hold is renewed, so a stale mtime IS a stale
  *    supervisor); no lock = no supervisor running
  *  - `watches` — pending watch markers, each with pid liveness and the
  *    kind the filename records — an unreported dead marker is the
@@ -1783,7 +1851,7 @@ export function collectTicks(dir: string, now = Date.now()): TickBoard {
     drive: {
       pid: drivePid,
       // the contender's steal rule bounds liveness — a recycled pid on
-      // an un-heartbeated lock is a dead supervisor, not a live one
+      // an unrenewed lock hold is a dead supervisor, not a live one
       alive: drivePid !== null && pidAlive(drivePid) && lock !== null && !staleLock(lock),
       ...(driveAgeMs === undefined ? {} : { ageMs: driveAgeMs }),
     },
@@ -1855,7 +1923,7 @@ function realDeps(
   // the catalog is read ONCE — at start, in the background, so the first
   // client read finds the rows already there instead of waiting on a
   // cold provider enumeration (a client's discovery must not race one)
-  conductor?.warmCatalog();
+  void conductor?.warmCatalog();
   // /api/v1/acp — the native transport rides the same conductor
   // config: one acp backend, two surfaces (bro-ymbq1)
   const acp = conductorCfg !== undefined ? acpTransport(conductorCfg) : undefined;
@@ -1878,6 +1946,7 @@ function realDeps(
     ticks: async () => collectTicks(dir),
     mailbox: async () => ({ drops: peekMailbox(dir, MAILBOX_TAIL) }),
     find: ref => findAgent(dir, env, ref),
+    devinTranscript: agent => devinTranscriptForAgent(agent, env),
     spawn: req => spawnStepAgent(dir, env, req),
     stop: ref => stopAgent(dir, env, ref),
     connectors: () => agentConnectorNames(),
@@ -2130,31 +2199,35 @@ export async function ensureServe(
 }
 
 async function cmdEnsure(argv: string[]): Promise<void> {
+  const port = parseEnsurePort(argv);
+  try {
+    console.log(await ensureServe(process.cwd(), port));
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    throw new CommandError('', EXIT.error);
+  }
+}
+
+function parseEnsurePort(argv: string[]): number {
   if (hasHelpFlag(argv)) usage(0);
-  const pos = positionals(argv, new Set(['--port']));
-  if (pos.length > 0) usage();
-  for (const a of argv) {
+  if (positionals(argv, new Set(['--port'])).length > 0) usage();
+  for (const a of flagZone(argv)) {
     if (a.startsWith('--') && a.split('=')[0] !== '--port') {
       console.error(`error: unknown option ${a}`);
       usage();
     }
   }
-  const portRaw = flag(argv, '--port');
-  if (portRaw === undefined) {
+  const raw = flag(argv, '--port');
+  if (raw === undefined) {
     console.error('error: ensure needs --port <n> — the client base url is a fixed port');
     usage();
   }
-  const port = Number(portRaw);
+  const port = Number(raw);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    console.error(`error: --port needs an integer 1–65535, got "${portRaw}"`);
-    process.exit(2);
+    console.error(`error: --port needs an integer 1–65535, got "${raw}"`);
+    throw new CommandError('', EXIT.usage);
   }
-  try {
-    console.log(await ensureServe(process.cwd(), port));
-  } catch (err) {
-    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
-  }
+  return port;
 }
 
 // --- watchdog ---------------------------------------------------------------
@@ -2226,12 +2299,12 @@ async function cmdWatchdog(argv: string[]): Promise<void> {
   const pid = Number(flag(argv, '--pid'));
   if (!intInRange(port, 1, 65535) || !intInRange(pid, 1, Number.MAX_SAFE_INTEGER)) {
     console.error('error: watchdog needs --port <n> and --pid <n>');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   const dir = process.cwd();
   const statePath = serveStatePath(dir);
   if (statePath === null) {
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   }
   const logDir = dirname(statePath);
   for (;;) {
@@ -2287,7 +2360,7 @@ function parseServePort(argv: string[]): number {
   }
   // reject unknown options — `--prot 3000` must fail, not silently serve
   // on an ephemeral port nobody can see
-  for (const a of argv) {
+  for (const a of flagZone(argv)) {
     if (a.startsWith('--') && a.split('=')[0] !== '--port') {
       console.error(`error: unknown option ${a}`);
       usage();
@@ -2300,7 +2373,7 @@ function parseServePort(argv: string[]): number {
   const port = Number(portRaw);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     console.error(`error: --port needs an integer 0–65535, got "${portRaw}"`);
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   return port;
 }
@@ -2397,25 +2470,37 @@ interface ServeContext {
 
 function prepareServe(argv: string[]): ServeContext {
   const port = parseServePort(argv);
-  const anchor = mainWorktreeRoot(process.cwd());
-  if (anchor !== null && anchor !== process.cwd()) {
-    process.chdir(anchor);
+  const callerDir = process.cwd();
+  const anchor = mainWorktreeRoot(callerDir);
+  return inServeRoot(callerDir, anchor, () => prepareServeAt(port));
+}
+
+function inServeRoot<T>(callerDir: string, anchor: string | null, fn: () => T): T {
+  if (anchor !== null && anchor !== callerDir) process.chdir(anchor);
+  try {
+    return fn();
+  } catch (error) {
+    if (process.cwd() !== callerDir) process.chdir(callerDir);
+    throw error;
   }
+}
+
+function prepareServeAt(port: number): ServeContext {
   const dir = process.cwd();
   const statePath = serveStatePath(dir);
   if (statePath === null) {
     console.error('error: not inside a git repository — bro serve needs the git common dir');
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   }
   const live = liveServeState(dir);
   if (live !== undefined) {
     console.error(`error: already serving ${live.url} (pid ${live.pid}) — one host per repo`);
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   }
   const releaseLock = acquireServeLock(dir);
   if (releaseLock === undefined) {
     console.error('error: another bro serve is starting or running (serve.json.lock held)');
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   }
   const env = loadAgentEnv(dir);
   const meta: ServeMeta = { dir, startedAt: '' };
@@ -2452,7 +2537,7 @@ async function startServeListener(
     });
   }).catch((err: unknown) => {
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
+    throw new CommandError('', EXIT.error);
   });
   writeServeState(context.dir, {
     pid: process.pid,

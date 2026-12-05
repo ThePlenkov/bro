@@ -72,7 +72,7 @@ export interface OccupancyCtx {
   watches?: ListedWatch[];
 }
 
-/** A live watch marker from a non-drive watcher (a `loop` heartbeat, an
+/** A live coverage marker from a non-drive watcher (a `loop` coverage marker, an
  *  `act wait`, a convoy supervisor) means the PR's gate already has an
  *  owner — drive exists for UNSUPERVISED PRs, so these are occupants.
  *  Drive-kind markers self-exclude: a second `bro drive` shares the
@@ -479,15 +479,25 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
  *  taken, undefined when retired. `fixerBeadId` is the PR's fixer bead
  *  when one exists — its live agent reads as ours, not a foreign
  *  occupant. */
-export function retireOrphanedWorktree(
-  dir: string,
-  pr: number,
-  wt: string,
-  branch: string,
-  fixerBeadId: string | undefined,
-  known: AgentInfo[],
-  claims: ClaimRow[] = []
-): string | undefined {
+export interface RetireOrphanedWorktreeOptions {
+  dir: string;
+  pr: number;
+  wt: string;
+  branch: string;
+  fixerBeadId: string | undefined;
+  known: AgentInfo[];
+  claims?: ClaimRow[];
+}
+
+export function retireOrphanedWorktree({
+  dir,
+  pr,
+  wt,
+  branch,
+  fixerBeadId,
+  known,
+  claims = [],
+}: RetireOrphanedWorktreeOptions): string | undefined {
   let release: () => void;
   try {
     release = acquireOccupancyLocks(dir, wt);

@@ -37,6 +37,14 @@ export interface MergeTarget {
   repo?: string;
   /** the host the link named — absent for the bare form. */
   host?: string;
+  /** GitLab's merge-request URL shape, when the reference carried one. */
+  kind?: 'gitlab';
+}
+
+export interface MergeRefIdentity {
+  host: string;
+  sameHost(left: string, right: string): boolean;
+  sameRepo(left: string, right: string): boolean;
 }
 
 /** A merge step's claim: what the agent said, and what came before. */
@@ -108,36 +116,51 @@ function claimSources(claim: MergeClaim): RefSource[] {
 
 /** A target that carries only what is known — no empty repository, no
  *  empty host. */
-function targetOf(pr: number, repo: string | undefined, host: string | undefined): MergeTarget {
+function targetOf(
+  pr: number,
+  repo: string | undefined,
+  host: string | undefined,
+  kind?: 'gitlab'
+): MergeTarget {
   const target: MergeTarget = { pr };
   if (repo !== undefined) target.repo = repo;
   if (host !== undefined) target.host = host;
+  if (kind !== undefined) target.kind = kind;
   return target;
 }
 
 /** Fold a second reference into the first — the link's repository and
  *  host survive a bare reference, and two repositories (or two hosts)
  *  for one PR number are a conflict the verifier cannot settle. */
-function mergeRefs(known: MergeTarget, ref: PrRef): { target: MergeTarget; conflict: boolean } {
+function mergeRefs(
+  known: MergeTarget,
+  ref: PrRef,
+  identity: MergeRefIdentity
+): { target: MergeTarget; conflict: boolean } {
   const repo = known.repo ?? ref.repo;
   const host = known.host ?? ref.host;
+  const kind = known.kind ?? ref.kind;
   const conflict =
-    (known.repo !== undefined && ref.repo !== undefined && known.repo !== ref.repo) ||
-    (known.host !== undefined && ref.host !== undefined && known.host !== ref.host);
-  return { target: targetOf(known.pr, repo, host), conflict };
+    (known.repo !== undefined &&
+      ref.repo !== undefined &&
+      !identity.sameRepo(known.repo, ref.repo)) ||
+    (known.host !== undefined &&
+      ref.host !== undefined &&
+      !identity.sameHost(known.host, ref.host));
+  return { target: targetOf(known.pr, repo, host, kind), conflict };
 }
 
 /** The PRs a set of references names. */
-function collectTargets(refs: PrRef[]): Collected {
+function collectTargets(refs: PrRef[], identity: MergeRefIdentity): Collected {
   const byNumber = new Map<number, MergeTarget>();
   const conflicts = new Set<number>();
   for (const ref of refs) {
     const known = byNumber.get(ref.pr);
     if (known === undefined) {
-      byNumber.set(ref.pr, targetOf(ref.pr, ref.repo, ref.host));
+      byNumber.set(ref.pr, targetOf(ref.pr, ref.repo, ref.host, ref.kind));
       continue;
     }
-    const merged = mergeRefs(known, ref);
+    const merged = mergeRefs(known, ref, identity);
     byNumber.set(ref.pr, merged.target);
     if (merged.conflict) conflicts.add(ref.pr);
   }
@@ -151,8 +174,12 @@ function numbered(prs: number[]): string {
 
 /** The one PR a set of references names — and the ambiguity verdict
  *  when they name more than one. */
-function pickTarget(refs: PrRef[], source: string): { target?: MergeTarget; message?: string } {
-  const collected = collectTargets(refs);
+function pickTarget(
+  refs: PrRef[],
+  source: string,
+  identity: MergeRefIdentity
+): { target?: MergeTarget; message?: string } {
+  const collected = collectTargets(refs, identity);
   if (collected.conflicts.length > 0) {
     return {
       message: `the ${source} names ${numbered(collected.conflicts)} in two repositories — the verifier cannot pick one; name the merged PR`,
@@ -173,11 +200,14 @@ function pickTarget(refs: PrRef[], source: string): { target?: MergeTarget; mess
  *  The explicit `--pr` wins. Otherwise the result's own references, then
  *  the upstream handoff's. Two different PRs in one source is ambiguity
  *  — the verifier must not pick one for the agent. */
-export function mergeClaimTarget(claim: MergeClaim): { target?: MergeTarget; message?: string } {
+export function mergeClaimTarget(
+  claim: MergeClaim,
+  identity: MergeRefIdentity = defaultIdentity()
+): { target?: MergeTarget; message?: string } {
   const explicit = explicitTarget(claim.pr);
   if (explicit !== undefined) return explicit;
   for (const source of claimSources(claim)) {
-    const picked = pickTarget(source.refs, source.name);
+    const picked = pickTarget(source.refs, source.name, identity);
     if (picked.target !== undefined) return picked;
     if (picked.message !== undefined) return picked;
   }
@@ -193,6 +223,9 @@ export function mergeClaimTarget(claim: MergeClaim): { target?: MergeTarget; mes
  *  PR. */
 function prRefText(target: MergeTarget): string {
   if (target.repo === undefined) return `PR #${target.pr}`;
+  if (target.kind === 'gitlab') {
+    return `[#${target.pr}](https://${target.host ?? 'gitlab.com'}/${target.repo}/-/merge_requests/${target.pr})`;
+  }
   return prLink(target.repo, target.pr, target.host);
 }
 
@@ -220,10 +253,10 @@ export function mergeCloseReason(
 
 /** The host the connector reads — a claim that names another host names
  *  another PR, and this host cannot vouch for it. */
-function hostMismatch(target: MergeTarget): string | undefined {
+function hostMismatch(target: MergeTarget, identity: MergeRefIdentity): string | undefined {
   if (target.host === undefined) return undefined;
-  if (target.host === ghHost()) return undefined;
-  return `the claim names PR #${target.pr} on ${target.host}, but this connector reads ${ghHost()}`;
+  if (identity.sameHost(target.host, identity.host)) return undefined;
+  return `the claim names PR #${target.pr} on ${target.host}, but this connector reads ${identity.host}`;
 }
 
 /** The host's answer — the probe's own words when it failed. */
@@ -268,13 +301,30 @@ async function verdictFor(
  *  unverifiable is never verified. */
 export async function verifyMergeClose(
   claim: MergeClaim,
-  probe: (target: MergeTarget) => Promise<MergeProbe>
+  probe: (target: MergeTarget) => Promise<MergeProbe>,
+  identityOrHost: MergeRefIdentity | string = defaultIdentity()
 ): Promise<MergeVerdict> {
-  const { target, message } = mergeClaimTarget(claim);
+  const identity =
+    typeof identityOrHost === 'string'
+      ? {
+          host: identityOrHost,
+          sameHost: (left: string, right: string): boolean => left === right,
+          sameRepo: (left: string, right: string): boolean => left === right,
+        }
+      : identityOrHost;
+  const { target, message } = mergeClaimTarget(claim, identity);
   if (target === undefined) {
     return { ok: false, message: message ?? 'the merge claim names no PR' };
   }
-  const mismatch = hostMismatch(target);
+  const mismatch = hostMismatch(target, identity);
   if (mismatch !== undefined) return { ok: false, message: mismatch };
   return verdictFor(target, claim, probe);
+}
+
+function defaultIdentity(): MergeRefIdentity {
+  return {
+    host: ghHost(),
+    sameHost: (left, right) => left === right,
+    sameRepo: (left, right) => left === right,
+  };
 }

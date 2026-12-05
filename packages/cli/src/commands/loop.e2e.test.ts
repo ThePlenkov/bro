@@ -222,8 +222,10 @@ describe('bro loop e2e', () => {
     const f = loopFixture([{ ...FAKE_BEAD, id: 'fx-a', title: 'ship it' }]);
     inside(f.main, f.root, () => {
       // the default 0.1s test tick lands the run inside the heartbeat
-      // floor — the liveness guard staying quiet still proves a clean
-      // run (the heartbeat's floor, not its interval, is what bounds it)
+      // floor. Keep the liveness deadline out of this clean-run assertion:
+      // the test proves no heartbeat noise, not that a loaded host finishes
+      // before the production 2s wall-clock floor.
+      f.env.E2E_LOOP_HEARTBEAT_MIN_MS = '60000';
       const r = f.run();
       assert.match(r.stdout, /loop: fx-a landed/);
       assert.match(r.stdout, /1 landed, 0 closed, 0 parked, 0 failed/);
@@ -231,6 +233,7 @@ describe('bro loop e2e', () => {
       // branch are gone, and the audit reports no tails
       assert.equal(bead(f.db, 'fx-a')?.status, 'closed');
       assert.equal(existsSync(f.worktree), false);
+      assert.match(r.stdout, /captured lessons: 0/);
       assert.match(r.stdout, /clean — no loop tails/);
       assert.match(spawns(f), /work opened pr/);
       // the worker spawned through the agents registry (bro-zpa93) —
@@ -299,6 +302,9 @@ describe('bro loop e2e', () => {
   test('the run record rides the registry worker — the check-in planes see it (bro-wg896)', () => {
     const f = loopFixture([{ ...FAKE_BEAD, id: 'fx-a', title: 'ship it' }]);
     inside(f.main, f.root, () => {
+      // The fake worker's end snapshot must follow the parent loop's
+      // registry re-stamp, not merely its own "opened PR" event.
+      f.env.E2E_LOOP_RECORD_BARRIER = '1';
       const r = f.run();
       assert.match(r.stdout, /loop: fx-a landed/);
       const peeks = (readHostState(f.hostState).loopPeeks ?? []) as Array<{
@@ -377,13 +383,14 @@ describe('bro loop e2e', () => {
     inside(f.main, f.root, () => {
       const r = f.run();
       assert.match(r.stdout, /loop: fx-a landed/);
-      // the stamp lands at findPr — every loop PR crosses it, no
-      // worker pr-create flag needed
+      // The stamp lands at findPr — every loop PR crosses it, no worker
+      // pr-create flag needed. Once the PR lands, the transient marker is
+      // swept while the provenance trailer remains.
       const host = readHostState(f.hostState);
-      assert.deepEqual(host.labels, ['bro-managed']);
+      assert.deepEqual(host.labels ?? [], []);
       assert.equal(
         host.prBody,
-        '<!-- bro: {"managed":true,"bead":"fx-a","mode":"loop","run":"loop/fx-a"} -->'
+        '<!-- bro: {"managed":true,"bead":"fx-a","mode":"loop","run":"loop/fx-a","autoMergeArmed":false} -->'
       );
       // the marker IS the merge-mode contract — a stamped PR lands
       // without the act-merge human-owned warning
@@ -837,6 +844,7 @@ describe('bro loop e2e', () => {
     inside(f.main, f.root, () => {
       const r = f.run();
       assert.match(r.stdout, /0 landed, 0 closed, 0 parked, 0 failed/);
+      assert.match(r.stdout, /captured lessons: 0/);
       assert.match(r.stdout, /clean — no loop tails/);
     });
   });

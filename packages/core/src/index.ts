@@ -2,6 +2,7 @@ export {
   gh,
   ghAsync,
   ghHost,
+  githubRefIdentity,
   ghJson,
   ghJsonAsync,
   ghTry,
@@ -16,6 +17,7 @@ export {
   resolveRepoAsync,
 } from './gh.ts';
 export type { PrRef } from './gh.ts';
+export { compareCodeUnits } from './compare.ts';
 export {
   git,
   gitTry,
@@ -174,6 +176,8 @@ export {
   wallLedgerPath,
 } from './wall-ledger.ts';
 export type { WallLedgerOptions, WallObservation } from './wall-ledger.ts';
+export { recordSpend, spendLedgerPath, spendSummary } from './spend-ledger.ts';
+export type { SpendRow, SpendSummary } from './spend-ledger.ts';
 export type {
   ChainEntry,
   ChainWalk,
@@ -224,8 +228,8 @@ export type {
   RouterInvoke,
   RouterRecall,
 } from './brouter.ts';
-export { healthKey } from './router-health.ts';
-export type { HealthReason, HealthSnapshot, HealthVerdict } from './router-health.ts';
+export { healthKey, healthStatus } from './router-health.ts';
+export type { HealthReason, HealthSnapshot, HealthStatus, HealthVerdict } from './router-health.ts';
 export {
   EXPLAIN_SLICES,
   explainFlag,
@@ -360,6 +364,8 @@ export type {
   ApprovalProbeOpts,
   ApprovalVerdict,
   CheckInfo,
+  CreatePrInput,
+  CreatedPr,
   EnqueueOpts,
   MergeOpts,
   MergeQueueFacade,
@@ -370,6 +376,8 @@ export type {
   PrLabelOp,
   PrMeta,
   PrTarget,
+  ReactionKind,
+  ReactionResult,
   ReviewComment,
   ReviewFacade,
   ReviewThread,
@@ -434,6 +442,7 @@ export {
   ledgerFacade,
   openLedgerStore,
   sessionProject,
+  sessionSnapshotProject,
   spoolCursorKey,
 } from './ledger-store.ts';
 export type {
@@ -459,7 +468,6 @@ export type { SpoolOutcome, SpoolRow } from './hook-spool.ts';
 export { isMode, MODES } from './ledger.ts';
 export {
   broStateDir,
-  hookHostOf,
   inboxPath,
   listModeFiles,
   MODE_SNAPSHOT_EVENTS,
@@ -527,6 +535,9 @@ export type {
   ResourceUri,
 } from './claims.ts';
 export { holdRoleLease, localLeaseStore, RoleLeaseAbortedError } from './leases.ts';
+export { gitLeaseStore, LEASES_REF_PREFIX } from './leases-git.ts';
+export { leaseStoreFor } from './leases-select.ts';
+export type { GitLeaseStoreOptions } from './leases-git.ts';
 export type {
   HoldRoleLeaseOptions,
   Lease,
@@ -661,6 +672,7 @@ export {
   writeAgentRegistry,
 } from './agents.ts';
 export type {
+  AgentProviderModule,
   AgentCapabilities,
   AgentCause,
   AgentConnector,
@@ -674,7 +686,22 @@ export type {
   SpawnErrorKind,
   SpawnSpec,
   SpawnWorker,
+  ProviderSession,
+  ProviderSessionClient,
+  ProviderSessionCreateInput,
+  ProviderSessionErrorCategory,
+  ProviderSessionListInput,
+  ProviderSessionStatusInput,
+  ProviderSessionStopInput,
 } from './agents.ts';
+export {
+  agentProviderModule,
+  agentProviderModules,
+  clearAgentProviderModules,
+  ProviderSessionError,
+  registerAgentProviderModule,
+} from './agents.ts';
+export { registerSessionEnv, sessionEnvNames } from './session-env.ts';
 export {
   admitSessionSlot,
   BATCH_MARKER_ENV,
@@ -787,6 +814,8 @@ export {
   appendPrivateFileSync,
   mkdirPrivateSync,
   openPrivateAppendSync,
+  openPrivateReadSync,
+  readPrivateFileSync,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   type PrivateFileData,
@@ -802,7 +831,15 @@ export {
   runJanitor,
 } from './janitor.ts';
 export type { JanitorDeps, JanitorOpts, JanitorReaped, JanitorReport } from './janitor.ts';
-export type { SpecNode, SpecStore } from './specs.ts';
+export type {
+  SpecAssessment,
+  SpecLifecycle,
+  SpecListFilter,
+  SpecNode,
+  SpecResolution,
+  SpecStatus,
+  SpecStore,
+} from './specs.ts';
 export { warnDeprecated } from './deprecation.ts';
 export {
   EXIT,
@@ -814,20 +851,30 @@ export {
 } from './exits.ts';
 export { deprecatedFlag, flag, flagAll, flagValue, flagZone, positionals } from './cli-args.ts';
 export type { ExitCode, ExitCodeRow } from './exits.ts';
-export { CommandError, isCommandError } from './errors.ts';
+export { CommandError, isCommandError, normalizeCommandError } from './errors.ts';
+export type {
+  CommandErrorClassification,
+  CommandErrorKind,
+  CommandErrorOptions,
+} from './errors.ts';
 export {
   groupMemberAlive,
   handleOwner,
+  MARKER_CLOCK_SKEW_MS,
   markerLive,
   markerOwner,
   pidAlive,
   procStat,
+  procStatPlatform,
   psEwwEnvTokens,
   psRegroupPaths,
   psTokenize,
   scanProc,
+  unsupportedPlatform,
+  isUnsupportedPlatform,
 } from './proc.ts';
-export type { ProcEntry } from './proc.ts';
+export type { ProcEntry, UnsupportedPlatform } from './proc.ts';
+export { lsofCwdRows } from './proc-cwd.ts';
 export { checkPlanVersion, planKind, PLAN_ENVELOPE_KEYS, readPlanDoc } from './plan.ts';
 export type { PlanSchema } from './plan.ts';
 export { makePrinter } from './output.ts';
@@ -896,3 +943,14 @@ export {
   type SkillDrift,
   type SkillLockLocation,
 } from './skills-lock.ts';
+export {
+  registerSupervisionHost,
+  supervise,
+  supervisionHost,
+} from './supervision.ts';
+export type {
+  SupervisionHost,
+  SupervisionResult,
+  SupervisionSpec,
+  SupervisionSubstrate,
+} from './supervision.ts';

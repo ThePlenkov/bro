@@ -175,8 +175,24 @@ function applyFilters(queue: ReadyBead[], f: NextFilters): ReadyBead[] {
   return q;
 }
 
+/** External count → ordering weight. bd's JSON is untyped at the
+ *  boundary — a missing, malformed, or fractional `dependent_count`
+ *  reads as zero leverage, never NaN inside the comparator
+ *  (CONTRIBUTING: an external numeric field gets `Number.isInteger`
+ *  plus a defined fallback). */
+const leverage = (b: ReadyBead): number => {
+  const n = b.dependent_count;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : 0;
+};
+
 const ORDERERS: Record<NextOrder, (a: ReadyBead, b: ReadyBead) => number> = {
-  priority: (a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at),
+  // priority, then unblocking leverage (dependent_count — a bead whose
+  // dependents are waiting frees more work than an older bead that frees
+  // nothing; absent = 0), then age (spec bro-fgmf5)
+  priority: (a, b) =>
+    a.priority - b.priority ||
+    leverage(b) - leverage(a) ||
+    a.created_at.localeCompare(b.created_at),
   oldest: (a, b) => a.created_at.localeCompare(b.created_at),
   newest: (a, b) => b.created_at.localeCompare(a.created_at),
 };
@@ -233,22 +249,30 @@ function racedAway(b: ReadyBead, dir?: string, opts?: FacadeOpts): boolean {
     if (row === undefined) {
       return true; // the row vanished — moved on
     }
-    const actor = ts.actor?.() ?? '';
     const holders = (row.assignee ?? '')
       .split(',')
       .map(a => a.trim())
       .filter(a => a !== '');
-    if (holders.length > 0 && actor !== '' && !holders.includes(actor)) {
-      return true; // foreign pin — unwinnable at any status
-    }
     const status = (row.status ?? '').toLowerCase();
     if (status === 'open') {
-      return false;
+      // An open row with any assignee is already pinned. bd rejects a
+      // claim on that pin before actor resolution, so do not make the
+      // fall-through depend on a second `bd config get actor` succeeding.
+      return holders.length > 0;
     }
+    const actor = ts.actor?.() ?? '';
     return actor !== '' && !holders.includes(actor);
   } catch {
     return false; // show failed too — bd is down; the claim error is the diagnostic
   }
+}
+
+/** A claim backend can publish the race verdict in its refusal itself.
+ *  Prefer that evidence over a second read: under contention the read may
+ *  time out even though the claim error is authoritative. */
+function claimErrorProvesRace(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /\balready\s+(?:claimed|assigned)\b/i.test(message);
 }
 
 /** One claim attempt — claim, journal, then let the caller collect.
@@ -272,7 +296,7 @@ function claimOne(b: ReadyBead, dir: string | undefined, opts: FacadeOpts | unde
     });
     return true;
   } catch (err) {
-    if (racedAway(b, dir, opts)) {
+    if (claimErrorProvesRace(err) || racedAway(b, dir, opts)) {
       return false; // genuinely raced away — try the next candidate
     }
     throw err;
@@ -339,7 +363,11 @@ export function claimUpTo(
 }
 
 function printPick(b: ReadyBead, list: boolean, backend: string): void {
-  console.log(`→ ${b.id}${list ? '' : ' (claimed)'} P${b.priority} ${b.issue_type}`);
+  // leverage ordering is audible (spec bro-fgmf5): a pick that unblocks
+  // waiting work says so — silent when the field is absent or zero
+  const weight = leverage(b);
+  const tag = weight > 0 ? ` — unblocks ${weight}` : '';
+  console.log(`→ ${b.id}${list ? '' : ' (claimed)'} P${b.priority} ${b.issue_type}${tag}`);
   console.log(`  ${b.title}`);
   if (b.description?.trim()) {
     console.log(`  ${b.description.trim().split('\n')[0]}`);

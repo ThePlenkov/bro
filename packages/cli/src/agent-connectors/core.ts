@@ -135,20 +135,12 @@ import {
   writeAgentRegistry,
   writePrivateFileSync,
 } from '@broject/core';
+import { captureLessons } from '@broject/learn';
 // builtin session planes self-register on import — the connector layer
 // is the plugin host for agent backends, and admission planes ride the
 // same surface
-import {
-  commandCliNames,
-  commandWorkerClis,
-  devinLogsDir,
-  devinPidBead,
-  devinPidCwd,
-  devinPidLog,
-  devinProcDir,
-  devinSessionPlane,
-  listDevinSessions,
-} from '@broject/devin';
+import { commandCliNames, commandWorkerClis, makeDevinConnector } from '@broject/devin';
+export { makeDevinConnector } from '@broject/devin';
 import { expandAgentCmd, LEARN_RETRO_CLOSEOUT, type LoopConfig, loopSection } from '@broject/loop';
 import { type AcpSeam, type FetchFn, otelEvent } from '@broject/providers';
 import { enterWorktree } from '../commands/work.ts';
@@ -3402,7 +3394,7 @@ export function rollbackSpawnWrite(
 ): void {
   // the claim — a phantom step carries none, so there is nothing to unbind
   if (!run.phantom) {
-    rollbackSpawnClaim(spec.beadsDir, spec.molStep, run);
+    rollbackSpawnClaim(dir, spec.beadsDir, spec.molStep, run);
   }
   // the registry row this spawn wrote over `existing` — restore the row
   // it replaced (a respawn keeps its predecessor's facts), or drop the
@@ -3789,9 +3781,8 @@ export function readLogTail(log: unknown, from?: unknown): string {
  *  (pre-taxonomy runs, or a harvested entry whose patch failed). The
  *  registry write is advisory — the entry object is updated either way
  *  so callers decide on THIS read's verdict, not the store's health. */
-/** The provider's wall — an ACCOUNT fact, not this agent's: every lane
- *  member shares the budget, so the fleet must see it (spec bro-g0izo).
- *  Only the devin lane — another provider's wall is not this lane's. */
+/** A provider wall — an ACCOUNT fact, not this agent's: every lane
+ *  member shares the budget, so the fleet must see it (spec bro-g0izo). */
 export function emitProviderWall(
   entry: AgentRegistryEntry,
   molStep: string,
@@ -3801,12 +3792,11 @@ export function emitProviderWall(
   if (cause !== 'rate_limited' && cause !== 'quota') {
     return;
   }
-  if (entry.sessionKind !== 'devin') {
-    return;
-  }
   try {
-    otelEvent('lane.devin.wall', {
+    otelEvent('lane.wall', {
       provider: typeof entry.provider === 'string' ? entry.provider : 'unknown',
+      account: typeof entry.account === 'string' ? entry.account : 'unknown',
+      lane: typeof entry.sessionKind === 'string' ? entry.sessionKind : 'unknown',
       cause,
       until: resetAt ?? '',
       agent: entry.agentId,
@@ -3823,11 +3813,22 @@ export function isCurrentExitGeneration(
   entry: AgentRegistryEntry
 ): boolean {
   const current = readAgentRegistry(dir)[molStep];
+  return isSameExitGeneration(current, entry);
+}
+
+/** A missing row is treated as current for read-only snapshots: there is
+ *  no replacement generation that could receive the old run's facts. */
+export function isSameExitGeneration(
+  current: AgentRegistryEntry | undefined,
+  entry: AgentRegistryEntry
+): boolean {
+  if (current === undefined) {
+    return true;
+  }
   return (
-    current === undefined ||
-    (current.agentId === entry.agentId &&
-      current.spawnedAt === entry.spawnedAt &&
-      current.runId === entry.runId)
+    current.agentId === entry.agentId &&
+    current.spawnedAt === entry.spawnedAt &&
+    current.runId === entry.runId
   );
 }
 
@@ -3963,12 +3964,7 @@ export function persistClassifiedExit(
     withAgentRegistryLock(dir, () => {
       const reg = readAgentRegistry(dir);
       const current = reg[molStep];
-      if (
-        current === undefined ||
-        current.agentId !== entry.agentId ||
-        current.spawnedAt !== entry.spawnedAt ||
-        current.runId !== entry.runId
-      ) {
+      if (!isSameExitGeneration(current, entry)) {
         return;
       }
       releaseClassifiedLease(dir, current);
@@ -4018,13 +4014,15 @@ export function ensureExitCause(
    *  a config read inside the caller's registry lock. */
   wallTtls?: Partial<FleetWallTtls>
 ): void {
-  if (entry.exitStatus === undefined && home !== null) {
-    const exitStatus = readExitFile(home, entry.agentId, entryRunId(entry));
-    if (exitStatus !== undefined) {
-      entry.exitStatus = exitStatus;
-    }
+  const recordedExitStatus = readExitStatus(home, entry);
+  if (recordedExitStatus !== undefined) {
+    entry.exitStatus = recordedExitStatus;
   }
-  if (typeof entry.exitStatus !== 'number' || isAgentCause(entry.cause)) {
+  if (!needsExitClassification(entry)) {
+    return;
+  }
+  const exitStatus = entry.exitStatus;
+  if (typeof exitStatus !== 'number') {
     return;
   }
   // the .exit file's mtime is the honest death stamp — the harvest's own
@@ -4046,11 +4044,7 @@ export function ensureExitCause(
   // across the boundary ('…4' + '29…' → '429'). A remote backend records
   // no stderr capture — readLogTail maps the missing path to an empty
   // tail, the same verdict an unwritten file gets
-  const c = classifyExitCauseParts(
-    [readLogTail(entry.log, entry.logFrom), readLogTail(entry.stderrLog, entry.stderrFrom)],
-    entry.exitStatus,
-    exitAt ?? Date.now()
-  );
+  const c = classifyEntryExit(entry, exitStatus, exitAt ?? Date.now());
   // the tails were read off-lock — a respawn stamping the entry between
   // the two reads feeds the old run new-run bytes; a DIFFERENT
   // generation owning the step now suppresses classify + emit. A
@@ -4068,7 +4062,7 @@ export function ensureExitCause(
   entry.rateStreak = back.streak > 0 ? back.streak : undefined;
   emitProviderWall(entry, molStep, c.cause, back.resetAt);
   recordClassifiedWall(dir, molStep, entry, c.cause, back.resetAt, wallTtls);
-  emitClassifiedExitLifecycle(dir, home, molStep, entry, entry.exitStatus, c.cause);
+  emitClassifiedExitLifecycle(dir, home, molStep, entry, exitStatus, c.cause);
   // learn/retro artifact check (spec bro-xkv42.2) — once per run, inside
   // the same classify block the carried-cause early return dedupes.
   // The verdict persists on the entry; a proven-absent run also earns
@@ -4095,9 +4089,58 @@ export function ensureExitCause(
   entry.learnCheck = learn.verdict;
   entry.learnEvidence = learn.evidence;
   if (learn.verdict === 'miss') {
-    emitLearnMissLifecycle(dir, home, molStep, entry, entry.exitStatus, c.cause);
+    emitLearnMissLifecycle(dir, home, molStep, entry, exitStatus, c.cause);
   }
-  persistClassifiedExit(dir, molStep, entry, entry.exitStatus, c.cause, back.resetAt);
+  persistClassifiedExit(dir, molStep, entry, exitStatus, c.cause, back.resetAt);
+  if (c.cause === 'ok') deferLessonCapture(dir, molStep);
+}
+
+function deferLessonCapture(dir: string, molStep: string): void {
+  const capture = (): void => {
+    if (agentRegistryLockDepth() > 0) {
+      // A microtask would run again before the synchronous registry critical
+      // section can return and release its lock, starving the release forever.
+      // Yield to the event loop so the lock's finally block runs first.
+      setImmediate(capture);
+      return;
+    }
+    try {
+      captureLessons({ sources: ['drill', 'retro', 'act'], dir });
+    } catch (err) {
+      console.error(
+        `warning: learn capture failed after ${molStep} exit — ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  };
+  capture();
+}
+
+function readExitStatus(home: string | null, entry: AgentRegistryEntry): number | undefined {
+  if (typeof entry.exitStatus === 'number') {
+    return entry.exitStatus;
+  }
+  if (home === null) {
+    return undefined;
+  }
+  return readExitFile(home, entry.agentId, entryRunId(entry));
+}
+
+function needsExitClassification(entry: AgentRegistryEntry): boolean {
+  return typeof entry.exitStatus === 'number' && !isAgentCause(entry.cause);
+}
+
+function classifyEntryExit(
+  entry: AgentRegistryEntry,
+  exitStatus: number,
+  exitAt: number
+): { cause: AgentCause; resetAt?: string } {
+  return classifyExitCauseParts(
+    [readLogTail(entry.log, entry.logFrom), readLogTail(entry.stderrLog, entry.stderrFrom)],
+    exitStatus,
+    exitAt
+  );
 }
 
 /** The recorded-death ladder both backends walk once liveness fails —
@@ -4517,12 +4560,7 @@ function adoptNativeEntry(
     withAgentRegistryLock(dir, () => {
       const reg = readAgentRegistry(dir);
       const cur = reg[molStep];
-      if (
-        cur === undefined ||
-        cur.agentId !== entry.agentId ||
-        cur.spawnedAt !== entry.spawnedAt ||
-        cur.runId !== entry.runId
-      ) {
+      if (!isSameExitGeneration(cur, entry)) {
         return;
       }
       reg[molStep] = { ...cur, pid, pidStart: start };
@@ -4630,13 +4668,16 @@ export function tmuxRun(socket: string, args: string[]): TmuxResult {
   // BRO_HOOKS=0 pins the machine-backend turn (spec bro-ddksm) — it must
   // not inherit into fleet workers, which fire hooks of their own.
   delete env.BRO_HOOKS;
-  const proc = spawnSync('tmux', socket === '' ? args : ['-L', socket, ...args], {
-    // NOSONAR — PATH lookup is the contract (same as git/bd)
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: 10_000,
-    env,
-  });
+  const proc = spawnSync(
+    'tmux', // NOSONAR — PATH lookup is the contract
+    socket === '' ? args : ['-L', socket, ...args],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: 10_000,
+      env,
+    }
+  );
   return {
     code: proc.status ?? 1,
     out: proc.stdout ?? '',
@@ -5309,13 +5350,16 @@ export interface GhResult {
  *  spawnSync (the connector's other shell-outs are all synchronous,
  *  and admission runs inside the registry lock). */
 export function ghRun(args: string[], timeoutMs = 30_000): GhResult {
-  const proc = spawnSync('gh', args, {
-    // NOSONAR — PATH lookup is the contract (same as docker/git/bd)
-    stdio: ['ignore', 'pipe', 'pipe'],
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const proc = spawnSync(
+    'gh', // NOSONAR — PATH lookup is the contract
+    args,
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+    }
+  );
   return {
     code: proc.status ?? 1,
     out: proc.stdout ?? '',
@@ -5460,12 +5504,7 @@ export function copilotPatch(
     withAgentRegistryLock(dir, () => {
       const reg = readAgentRegistry(dir);
       const cur = reg[molStep];
-      if (
-        cur === undefined ||
-        cur.agentId !== entry.agentId ||
-        cur.spawnedAt !== entry.spawnedAt ||
-        cur.runId !== entry.runId
-      ) {
+      if (!isSameExitGeneration(cur, entry)) {
         return;
       }
       reg[molStep] = { ...cur, ...patch };
@@ -5503,16 +5542,9 @@ export function copilotTerminalPatch(
   if (state !== 'failed' && state !== 'timed_out') {
     return {};
   }
-  // terminal verdicts are idempotent — a repeated harvest of the same
-  // classified death must not stack another backoff streak, or one
-  // failure escalates 30s→60s→120s on nothing but status reads
-  if (entry.cause !== undefined && entry.cause !== 'ok') {
-    return {
-      exitStatus: typeof entry.exitStatus === 'number' ? entry.exitStatus : 1,
-      cause: entry.cause,
-      resetAt: entry.resetAt,
-      rateStreak: entry.rateStreak,
-    };
+  const idempotent = copilotIdempotentVerdict(entry);
+  if (idempotent !== undefined) {
+    return idempotent;
   }
   const stamp = Date.parse(String(copilotLatestSession(task)?.updated_at ?? ''));
   const c =
@@ -5521,23 +5553,42 @@ export function copilotTerminalPatch(
       : // a valid stamp is the death clock relative resets count from;
         // without one the poll clock is the only approximation left
         classifyExitCause(copilotSessionError(task), 1, Number.isNaN(stamp) ? undefined : stamp);
+  return copilotBackoffVerdict(entry, c.cause, c.resetAt, stamp);
+}
+
+function copilotIdempotentVerdict(entry: AgentRegistryEntry): Record<string, unknown> | undefined {
+  // Repeated harvests must not stack another backoff streak.
+  if (entry.cause === undefined || entry.cause === 'ok') {
+    return undefined;
+  }
+  return {
+    exitStatus: typeof entry.exitStatus === 'number' ? entry.exitStatus : 1,
+    cause: entry.cause,
+    resetAt: entry.resetAt,
+    rateStreak: entry.rateStreak,
+  };
+}
+
+function copilotBackoffVerdict(
+  entry: AgentRegistryEntry,
+  cause: AgentCause,
+  resetAt: string | undefined,
+  stamp: number
+): Record<string, unknown> {
   if (Number.isNaN(stamp)) {
-    // no honest death stamp — never fabricate one out of the poll clock:
-    // a Date.now() exitAt inflates the session lifetime (instant deaths
-    // read as slow, the streak clears when it should escalate) or shrinks
-    // it to zero. Where the lifetime cannot be determined the streak is
-    // simply carried — neither escalation nor amnesty (bro-j0v8e)
+    // Without an honest death stamp, carry the streak rather than inventing
+    // a lifetime that would incorrectly escalate or clear it.
     return {
       exitStatus: 1,
-      cause: c.cause,
-      resetAt: c.resetAt,
+      cause,
+      resetAt,
       rateStreak: typeof entry.rateStreak === 'number' ? entry.rateStreak : undefined,
     };
   }
-  const back = rateDeathBackoff(entry, c.cause, c.resetAt, stamp);
+  const back = rateDeathBackoff(entry, cause, resetAt, stamp);
   return {
     exitStatus: 1,
-    cause: c.cause,
+    cause,
     resetAt: back.resetAt,
     rateStreak: back.streak > 0 ? back.streak : undefined,
   };
@@ -5769,134 +5820,4 @@ export function primeCopilotForExternalGuard(dir: string, env: AgentConnectorEnv
     }
   }
   copilotRefreshCount(dir, env);
-}
-
-// --- devin (external sessions) ------------------------------------------------------
-
-/** One discovered devin session → an AgentInfo row. The lock-name is
- *  the session's own ref (`devin --resume <name>`); the id prefers the
- *  worker's BRO_AGENT_ID badge — the registry correlation the
- *  discovered-session fold already keys on. `molStep` reads the
- *  worker's BRO_BEAD_ID pin, then the badge, then the session name —
- *  an unbadged interactive session names itself, never a phantom
- *  step. */
-export function devinSessionInfo(
-  s: DiscoveredSession,
-  logsDir: string,
-  procDir: string
-): AgentInfo {
-  return {
-    // `||` not `??` — an empty name ids like a missing one, matching the
-    // board fold's `s.name || s.pid` key
-    id: s.agentId ?? `devin:${s.name || s.pid}`,
-    molStep: devinPidBead(s.pid, procDir) ?? s.agentId ?? (s.name || 'external'),
-    backend: 'devin',
-    state: 'running', // the lock scan only surfaces pid-alive sessions
-    pid: s.pid,
-    worktree: devinPidCwd(s.pid, procDir),
-    log: devinPidLog(s.pid, logsDir),
-  };
-}
-
-/** The devin connector — READ-MOSTLY. Devin sessions the registry
- *  never spawned (user `devin --resume`, MCP-created, legacy paths)
- *  project into AgentInfo rows so `bro agents status` names them with
- *  backend=devin, their session ref, and a real log reach — instead
- *  of existing only as the session plane's bare count. Sessions a
- *  registry entry already claims (by BRO_AGENT_ID badge) fold out:
- *  the owning backend's row represents that work.
- *
- *  spawn() refuses: bro-spawned devin workers ride the native backend
- *  so their claim/log/exit artifacts land in the registry — the one
- *  shape `agents up` must keep producing. */
-
-export function makeDevinConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
-  const dir = ctx.dir;
-  const bag = env.agents['devin'] ?? {};
-  const logsDir = devinLogsDir(bag);
-  const procDir = devinProcDir(bag);
-  const rows = (): AgentInfo[] => {
-    const claimed = new Set(
-      Object.values(readAgentRegistry(dir))
-        // only a live registry row folds a badged session out — a
-        // terminal entry's badge on a still-live session must surface
-        // as its own row, not disappear behind a dead claim
-        .filter(e => e.stopped !== true && e.exitStatus === undefined)
-        .map(e => e.agentId)
-        .filter((id): id is string => typeof id === 'string' && id !== '')
-    );
-    const listLive = devinSessionPlane.listLive;
-    if (listLive === undefined) {
-      // surfaces through list()'s degrade path — a misbuilt plane is a
-      // degraded backend, never a TypeError or a silent empty board
-      throw new SpawnError('devin session plane lacks listLive', 'unavailable');
-    }
-    return listLive(bag)
-      .filter(s => s.agentId === undefined || !claimed.has(s.agentId))
-      .map(s => devinSessionInfo(s, logsDir, procDir));
-  };
-  const find = (ref: string): AgentInfo | undefined =>
-    rows().find(a => a.id === ref || a.molStep === ref || `devin:${ref}` === a.id);
-
-  return {
-    name: 'devin',
-
-    spawn(): Promise<AgentInfo> {
-      // NOSONAR — connector contract is async; the refusal is sync
-      return Promise.reject(
-        new SpawnError(
-          'the devin connector lists host sessions — it does not spawn; ' +
-            '`bro agents up` runs devin workers through the native backend so the registry pins step/log/exit',
-          'config'
-        )
-      );
-    },
-
-    list(): Promise<ListResult> {
-      // NOSONAR — connector contract is async; the scan is sync
-      try {
-        return Promise.resolve({ agents: rows() });
-      } catch (err) {
-        return Promise.resolve({
-          agents: [],
-          degraded: err instanceof Error ? err.message : String(err),
-        });
-      }
-    },
-
-    status(id: string): Promise<AgentInfo> {
-      // NOSONAR — connector contract is async; the scan is sync
-      const hit = find(id);
-      if (hit === undefined) {
-        return Promise.reject(new AgentNotFound(`no devin session ${id}`));
-      }
-      return Promise.resolve(hit);
-    },
-
-    stop(id: string): Promise<void> {
-      // NOSONAR — connector contract is async; the signal is sync
-      const hit = find(id);
-      if (hit === undefined) {
-        return Promise.resolve(); // idempotent — gone is the desired end state
-      }
-      // the session process itself — devin sessions are not detached
-      // group leaders the way native spawns are, so no -pid group signal
-      try {
-        if (hit.pid !== undefined) {
-          process.kill(hit.pid, 'SIGTERM');
-        }
-      } catch (err) {
-        // ESRCH — already dead between the scan and the signal, the
-        // desired end. Anything else (EPERM: alive but not ours to
-        // signal) is a stop that did NOT happen — report it, don't
-        // claim it
-        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') {
-          return Promise.reject(err as Error);
-        }
-      }
-      return Promise.resolve();
-    },
-
-    capabilities: () => ({ workers: false, supervisor: 'none' }),
-  };
 }

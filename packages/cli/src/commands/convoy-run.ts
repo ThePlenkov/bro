@@ -1,3 +1,4 @@
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro convoy run` — the command adapter over `convoyPolicy` in
  * `@broject/rig` (bro-u6fp5): argv parsing, deps wiring, verdict
@@ -38,11 +39,12 @@ import {
   type AgentConnectorEnv,
 } from '../agent-connectors.ts';
 import { flag, positionals } from './args.ts';
-import { LEARN_RETRO_CLOSEOUT } from '@broject/loop';
+import { LEARN_RETRO_CLOSEOUT, SPAWN_QUOTA_POLICY } from '@broject/loop';
 import { spawnStepAgent, type StepSpawnRequest } from './agents.ts';
 import { registryEntryState } from './drive.ts';
 import { mainWorktree } from './work.ts';
 import { dirname, join } from 'node:path';
+import { captureLessons } from '@broject/learn';
 
 // --- args ------------------------------------------------------------------------
 
@@ -56,7 +58,7 @@ const numFlag = (argv: string[], name: string, dflt: number): number => {
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 1) {
     console.error(`error: ${name} needs a value >= 1, got "${raw}"`);
-    process.exit(2);
+    usageFailure();
   }
   return n;
 };
@@ -96,6 +98,8 @@ export function runnerPrompt(molId: string, repo: string): string {
     "a spec, read it from specs/ first. Run the molecule to 'state: complete' — do NOT",
     'stop at gates you can settle yourself; a real human gate means exit cleanly and',
     'let the runner report the mol gated.',
+    '',
+    SPAWN_QUOTA_POLICY,
     '',
     LEARN_RETRO_CLOSEOUT,
   ].join('\n');
@@ -210,7 +214,7 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
   const ids = cfg.mols.length + (cfg.open ? 1 : 0);
   if (ids === 0) {
     console.error('error: run needs molecule ids or --open');
-    process.exit(2);
+    usageFailure();
   }
   const main = mainWorktree();
   const dir = main.path;
@@ -240,6 +244,20 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
     now: () => Date.now(),
     say,
     onGated: r => publishGate(dir, r.mol, r.detail ?? ''),
+    onDone: async r => {
+      try {
+        const captured = captureLessons({ mol: r.mol, dir });
+        say(
+          `run ${r.mol}: captured ${captured.plan.write.length + captured.plan.merge.length} lessons`
+        );
+      } catch (err) {
+        say(
+          `warning: learn capture failed for ${r.mol} — ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+    },
     onParked: r => publishParked(dir, r.mol, r.detail ?? ''),
     onStopped: r => publishStopped(dir, r.mol, r.detail ?? ''),
     onFailed: r => publishFailed(dir, r.mol, r.detail ?? ''),
@@ -264,6 +282,6 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
       `${results.length - failed}/${results.length} settled`
   );
   if (failed > 0) {
-    process.exitCode = 1;
+    exitFailure(1);
   }
 }

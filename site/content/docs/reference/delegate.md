@@ -1,9 +1,9 @@
 ---
 title: "bro delegate"
-description: "Activate another agent — sync ask (--wait, pooled ACP turn) or detached registry spawn (--detach)"
+description: "Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)"
 ---
 
-**`bro delegate`** — Activate another agent — sync ask (--wait, pooled ACP turn) or detached registry spawn (--detach)
+**`bro delegate`** — Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)
 
 | | |
 | --- | --- |

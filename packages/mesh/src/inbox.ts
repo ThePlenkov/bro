@@ -12,9 +12,8 @@
 import { taskStore, gitTry } from '@broject/core';
 import { storeFor } from './post.ts';
 import { envelopeFromBead, type BeadLike, type MeshEnvelope } from './envelope.ts';
-import { existsSync } from 'node:fs';
 import { localCheckout, type MeshPeer, type MeshTransport } from './peers.ts';
-import { issueLabels, meshIssues, replicaDir, syncReplica } from './pull.ts';
+import { meshIssues, meshLabelIndex, replicaAgeMs, replicaDir, syncReplica, type IssueRow } from './pull.ts';
 import { parseGithubRemote, scanGithub, selfLogin } from './github.ts';
 import { browseWanted, projectWanted } from './wasteland.ts';
 
@@ -91,6 +90,20 @@ function admitRow(peer: MeshPeer, bead: BeadLike, out: PeerRecord[]): void {
   }
 }
 
+function admitRows(
+  peer: MeshPeer,
+  rows: IssueRow[],
+  index: Map<string, string[]>,
+  out: PeerRecord[]
+): void {
+  for (const row of rows) {
+    if (row.status === 'closed') {
+      continue;
+    }
+    admitRow(peer, rowToBead(row, index.get(row.id) ?? []), out);
+  }
+}
+
 function scanReplica(
   dir: string,
   peer: MeshPeer,
@@ -109,27 +122,19 @@ function scanReplica(
     errors.push(`${peer.alias}: replica scan budget exhausted`);
     return;
   }
-  const found = meshIssues(dir, first);
+  const found = meshIssues({ dir, timeoutMs: first });
   if (found.error !== undefined) {
     errors.push(`${peer.alias}: ${found.error}`);
     return;
   }
-  for (const row of found.rows) {
-    if (row.status === 'closed') {
-      continue;
-    }
-    const left = rem();
-    if (left !== undefined && left < 1) {
-      errors.push(`${peer.alias}: replica scan budget exhausted`);
-      return;
-    }
-    const labels = issueLabels(dir, row.id, left);
-    if (labels.error !== undefined) {
-      errors.push(`${peer.alias}: labels for ${row.id} failed — ${labels.error}`);
-      continue;
-    }
-    admitRow(peer, rowToBead(row, labels.labels), out);
+  // one label scan for the whole replica — a per-row read re-scans the
+  // constant query once per mesh row, which is quadratic on wide replicas
+  const labelScan = meshLabelIndex({ dir, timeoutMs: rem() });
+  if (labelScan.error !== undefined) {
+    errors.push(`${peer.alias}: label scan failed — ${labelScan.error}`);
+    return;
   }
+  admitRows(peer, found.rows, labelScan.index ?? new Map(), out);
 }
 
 /** beads-remote: sync the replica (clone||pull), query mesh-labelled
@@ -389,8 +394,8 @@ function scanPeer(
     return;
   }
   if (ctx.pull === false) {
-    const dir = replicaDir(ctx.gitCommon, peer.alias);
-    if (existsSync(dir)) {
+    const dir = replicaDir({ gitCommon: ctx.gitCommon, alias: peer.alias });
+    if (replicaAgeMs(dir) !== undefined) {
       scanReplica(dir, peer, out, errors, ctx.timeoutMs);
     }
     return;

@@ -22,16 +22,6 @@
  *  `pidAlive`, and `bootTimeMs` without touching /proc or the clock.
  */
 import { uptime } from 'node:os';
-import { resolveHookSpoolPath } from './hook-spool.ts';
-import {
-  drainIntoStore,
-  ledgerDbPath,
-  openLedgerStore,
-  type ClaimDbRow,
-  type LedgerStore,
-} from './ledger-store.ts';
-import { pidAlive } from './proc.ts';
-import { claimRemote, taskStore, type TaskRow, type TaskStore } from './tasks.ts';
 import {
   CLAIM_DEFAULT_TTL_MS,
   type ClaimFacade,
@@ -41,7 +31,17 @@ import {
   type ClaimResult,
   type ClaimRow,
 } from './claims.ts';
+import { resolveHookSpoolPath } from './hook-spool.ts';
 import type { SessionKey, SessionRow } from './ledger.ts';
+import {
+  type ClaimDbRow,
+  drainIntoStore,
+  type LedgerStore,
+  ledgerDbPath,
+  openLedgerStore,
+} from './ledger-store.ts';
+import { pidAlive } from './proc.ts';
+import { claimRemote, type TaskRow, type TaskStore, taskStore } from './tasks.ts';
 
 /** A pid-less claim whose TTL expired dies only when its session has
  *  been silent this long — the same freshness horizon the `.work`
@@ -64,6 +64,18 @@ interface LiveCtx {
   bootTimeMs: number;
   sessions: Map<string, SessionRow>;
   pidAliveFn: (pid: number, pidStart?: string) => boolean;
+}
+
+interface TaskClaimContext {
+  resource: string;
+  session: SessionKey;
+  options: ClaimOptions;
+}
+
+interface TaskReleaseContext {
+  resource: string;
+  session: SessionKey;
+  options: ClaimReleaseOptions;
 }
 
 function sessKey(host: string, sid: string): string {
@@ -276,34 +288,41 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
   /** Liveness context — one sessions scan per call; the claims table
    *  is small (per-session resource leases) so a full scan is honest. */
   const liveCtx = async (s: LedgerStore): Promise<LiveCtx> => {
-    const stored = await s.sessions({});
-    const sessions = new Map<string, SessionRow>();
-    for (const row of stored) {
-      sessions.set(sessKey(row.host, row.sid), row);
-    }
+    const sessions = new Map(
+      (await s.sessions({})).map(row => [sessKey(row.host, row.sid), row] as const)
+    );
     return { now: now(), bootTimeMs: bootTimeMs(), sessions, pidAliveFn };
   };
 
   const sweep = (s: LedgerStore, rows: ClaimDbRow[], ctx: LiveCtx): ClaimDbRow[] => {
     const live: ClaimDbRow[] = [];
     for (const row of rows) {
-      if (claimDead(row, ctx)) {
-        s.claims.remove(row.resource, row.host, row.sid);
+      // `rows` may have been read before the write lock was acquired.
+      // Re-read the identity under that lock before deleting: a heartbeat
+      // can renew a pid-less lease in the meantime.
+      const current = s.claims
+        .resourceRows(row.resource)
+        .find(candidate => candidate.host === row.host && candidate.sid === row.sid);
+      if (current === undefined || claimDead(current, ctx)) {
+        if (current !== undefined) {
+          s.claims.remove(current.resource, current.host, current.sid);
+        }
       } else {
-        live.push(row);
+        live.push(current);
       }
     }
     return live;
   };
 
+
   /** `task:*` delegation — the bd claim is the source of truth. The
    *  facade verifies/assigns through the tasks store; it never writes
    *  a claims-table row for these URIs. */
-  const taskClaim = async (
-    resource: string,
-    session: SessionKey,
-    o: ClaimOptions
-  ): Promise<ClaimResult> => {
+  const taskClaim = async ({
+    resource,
+    session,
+    options: o,
+  }: TaskClaimContext): Promise<ClaimResult> => {
     const id = resource.slice(TASK_PREFIX.length).trim();
     if (id === '') {
       throw new Error(`malformed task claim resource: ${JSON.stringify(resource)}`);
@@ -337,11 +356,11 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
     return remoteTaskClaim(ts, resource, id, actor);
   };
 
-  const taskRelease = async (
-    resource: string,
-    session: SessionKey,
-    o: ClaimReleaseOptions
-  ): Promise<void> => {
+  const taskRelease = async ({
+    resource,
+    session,
+    options: o,
+  }: TaskReleaseContext): Promise<void> => {
     const id = resource.slice(TASK_PREFIX.length).trim();
     if (id === '') {
       return;
@@ -372,7 +391,7 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
         throw new Error('claim needs a non-empty resource URI and session key');
       }
       if (uri.startsWith(TASK_PREFIX)) {
-        return taskClaim(uri, session, o);
+        return taskClaim({ resource: uri, session, options: o });
       }
       const s = await store();
       fresh(s);
@@ -422,7 +441,7 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
         return;
       }
       if (uri.startsWith(TASK_PREFIX)) {
-        await taskRelease(uri, session, o);
+        await taskRelease({ resource: uri, session, options: o });
         return;
       }
       const s = await store();
@@ -434,15 +453,13 @@ export function claimsFacade(opts: ClaimsFacadeOptions = {}): ClaimFacade {
       const s = await store();
       fresh(s);
       const ctx = await liveCtx(s);
-      const rows = sweep(
-        s,
-        s.claims.rows({
-          ...(q.project !== undefined ? { project: q.project } : {}),
-          ...(q.session !== undefined ? { host: q.session.host, sid: q.session.sid } : {}),
-          ...(q.resource !== undefined ? { resourcePrefix: q.resource } : {}),
-        }),
-        ctx
-      );
+      const query = {
+        ...(q.project !== undefined ? { project: q.project } : {}),
+        ...(q.session !== undefined ? { host: q.session.host, sid: q.session.sid } : {}),
+        ...(q.resource !== undefined ? { resourcePrefix: q.resource } : {}),
+      };
+      const collect = (): ClaimDbRow[] => sweep(s, s.claims.rows(query), ctx);
+      const rows = s.claims.withLock === undefined ? collect() : s.claims.withLock(collect);
       return rows.map(toClaimRow);
     },
   };

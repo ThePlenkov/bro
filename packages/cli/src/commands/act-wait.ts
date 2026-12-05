@@ -31,18 +31,22 @@ import {
   type RearmPlan,
   rearmWatches,
   resolveLedger,
+  staleStatus,
   waitForGate,
   watchVerdict,
 } from '@broject/act';
 import {
   acquireFileLock,
+  CommandError,
   emitLifecycle,
   ensureAuth,
   facade,
   gitCommonDir,
+  supervise,
   type PrTarget,
   type ReviewFacade,
   reviewHost,
+  EXIT,
 } from '@broject/core';
 import { githubPrWake } from '@broject/github';
 import { loadBroConfig } from '../plugins.ts';
@@ -53,6 +57,7 @@ import {
   cmdMerge,
   harvestClosedPr,
   reportActOutcome,
+  sweepMergedPrLabels,
 } from './act-land.ts';
 import { landedLine, landedPhrase, printStatus, settledLabel, waitVerdict } from './act-report.ts';
 import { flag } from './args.ts';
@@ -71,7 +76,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
   // the whole wait already ran
   if (argv.includes('--squash') && argv.includes('--rebase')) {
     console.error('error: conflicting merge strategies: --squash --rebase');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   if (argv.includes('--detach')) {
     return cmdWaitDetach(argv);
@@ -92,7 +97,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
   const timeout = Number(flag(argv, '--timeout') ?? '45');
   if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(timeout) || timeout <= 0) {
     console.error('error: --interval/--timeout must be positive numbers (seconds/minutes)');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   // the wait's polls ride the shared feed — loop/watch/drive passes
   // share the same entries; the settle→merge dispatch re-gates
@@ -103,6 +108,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
     gateStateFetcher(rev, t, act, cache, ledger),
     waitOpts(rev, t, argv, { interval, timeout }, cache)
   );
+  const stale = staleStatus(process.cwd(), t, res.state, cache);
   // the settled wait is one gate verdict — timeout, blocked, externally
   // settled, or green. Poll snapshots inside waitForGate are noise;
   // only the decision journals here.
@@ -127,6 +133,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
           pr: res.state,
           exit_gate: res.gate,
           timed_out: res.timedOut,
+          stale,
           ...(verdict === undefined ? {} : { verdict }),
         },
         null,
@@ -134,7 +141,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
       )
     );
   } else {
-    printStatus(res.state, res.gate);
+    printStatus(res.state, res.gate, stale);
     if (res.timedOut) {
       console.log(`wait: timed out after ${timeout}m — still pending`);
     }
@@ -180,11 +187,15 @@ function selfLoginMemo(): string | undefined {
     return selfLoginCache ?? undefined;
   }
   try {
-    const login = execFileSync('gh', ['api', 'user', '--jq', '.login'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 10000,
-    }).trim();
+    const login = execFileSync(
+      'gh', // NOSONAR — PATH lookup is the contract
+      ['api', 'user', '--jq', '.login'],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10000,
+      }
+    ).trim();
     selfLoginCache = login !== '' ? login : null;
   } catch {
     selfLoginCache = null;
@@ -251,7 +262,7 @@ export function waitOpts(
     },
     onPoll: (s, g) =>
       console.error(
-        `${bareUrl(rev.prLink(t.repo, s.pr))}\n${label}: threads=${g.open_threads} ci=${g.ci_pending}+${g.ci_failing}f reviewers=${g.reviewers_pending} sast=${g.sast_pending}`
+        `${bareUrl(rev.prLink(t.repo, s.pr))}\n${label}: ${staleStatus(process.cwd(), t, s, cache) ? 'STALE ' : ''}threads=${g.open_threads} ci=${g.ci_pending}+${g.ci_failing}f reviewers=${g.reviewers_pending} sast=${g.sast_pending}`
       ),
     onError: (err, n) =>
       console.error(
@@ -287,11 +298,9 @@ async function settleWait(ctx: WaitSettleCtx, timeout: number): Promise<void> {
     return;
   }
   const landed = await mergeIfAsked(ctx.argv, ctx.t.pr);
-  // mergeIfAsked reports merge failures on exitCode — a clean return
-  // means the wait ended at a green gate (and --merge landed or queued)
-  if (process.exitCode === undefined || process.exitCode === 0) {
-    await recordSettledVerdict(ctx.rev, ctx.t, res.state.url, landed ?? 'GREEN');
-  }
+  // mergeIfAsked throws typed failures; a clean return means the wait
+  // ended at a green gate (and --merge landed or queued).
+  await recordSettledVerdict(ctx.rev, ctx.t, res.state.url, landed ?? 'GREEN');
 }
 
 /** The externally-landed settle — the verdict is MERGED, whatever the
@@ -314,9 +323,9 @@ async function settleMergedWait(ctx: WaitSettleCtx): Promise<void> {
   // reconciliation the spec wants (bro-0ykhg.4); own merges already
   // reported inside cmdMerge and dedupe on the same event id
   if (res.state.state === 'MERGED') {
+    sweepMergedPrLabels(rev, t);
     await reportActOutcome(argv, t, res.state, 'merged');
   }
-  process.exitCode = 0;
 }
 
 /** The unlanded settle — timeout, blocked, or externally closed between
@@ -337,7 +346,12 @@ async function settleUnlandedWait(ctx: WaitSettleCtx, timeout: number): Promise<
   if (!res.timedOut) {
     await harvestClosedPr(rev, t, res.state.state, argv);
   }
-  process.exitCode = res.timedOut || !res.gate.ok ? 1 : 0;
+  if (res.timedOut || !res.gate.ok) {
+    throw new CommandError(
+      res.timedOut ? 'act wait timed out' : 'act wait blocked by the exit gate',
+      { kind: 'runtime' }
+    );
+  }
 }
 
 /** A settled blocked verdict is a finding, not just an exit code — a
@@ -541,19 +555,24 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
   const timeout = Number(flag(argv, '--timeout') ?? '45');
   if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(timeout) || timeout <= 0) {
     console.error('error: --interval/--timeout must be positive numbers (seconds/minutes)');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   // a detached child hitting this post-settle reports into a log nobody
   // reads — refuse in the parent where the error is seen
   if (argv.includes('--cleanup') && !argv.includes('--merge')) {
     console.error('error: --cleanup requires --merge — nothing to clean without it');
-    process.exit(2);
+    throw new CommandError('', EXIT.usage);
   }
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
   const rev = reviewHost(undefined, loadBroConfig().connectors);
   const t = resolvePr(rev, argv, 'strict');
   const args = detachWaitArgs(argv, t.pr, interval, timeout);
-  const r = await spawnDetachedWait({ dir: process.cwd(), pr: t.pr, args, cwd: process.cwd() });
+  const supervised = await supervise({
+    name: `act wait ${t.pr}`,
+    detachedOnly: true,
+    detached: () => spawnDetachedWait({ dir: process.cwd(), pr: t.pr, args, cwd: process.cwd() }),
+  });
+  const r = supervised.handle;
   const link = rev.prLink(t.repo, t.pr);
   const log = waitLogPath(process.cwd(), t.pr);
   const logTag = (sep: string): string => (log === null ? '' : `${sep}log: ${log}`);
@@ -562,8 +581,10 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
       `error: detached act wait on ${link} never armed — the child exited ` +
         `before its marker landed${logTag('; ')}`
     );
-    process.exitCode = 1;
-    return;
+    throw new CommandError(
+      `error: detached act wait on ${link} never armed — the child exited before its marker landed${logTag('; ')}`,
+      { kind: 'runtime' }
+    );
   }
   if (argv.includes('--json')) {
     console.log(JSON.stringify({ pr: t.pr, pid: r.pid, state: r.state, log }, null, 2));
@@ -579,8 +600,9 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
     return;
   }
   console.log(
-    `act wait ${link} detached — pid ${r.pid} polling every ${interval}s, timeout ${timeout}m`
+    `act wait ${link} ${supervised.substrate} — pid ${r.pid} polling every ${interval}s, timeout ${timeout}m`
   );
+  if (supervised.reason !== undefined) console.error(`  supervision: ${supervised.reason}`);
   console.log(`  inspect: \`bro act status --pr ${t.pr}\`${logTag(' · ')}`);
   if (r.state === 'pending') {
     console.error('warning: marker not confirmed within 10s — the child may still be arming');
@@ -779,8 +801,10 @@ async function mergeIfAsked(argv: string[], pr: number): Promise<string | undefi
     }
     return cmdMerge([String(pr), ...mergeArgs]);
   } else if (argv.includes('--cleanup')) {
-    console.error('error: --cleanup requires --merge — nothing was merged, nothing to clean');
-    process.exitCode = 2;
+    throw new CommandError(
+      'error: --cleanup requires --merge — nothing was merged, nothing to clean',
+      { kind: 'usage' }
+    );
   }
   return undefined;
 }

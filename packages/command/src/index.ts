@@ -25,7 +25,13 @@ export {
   printUsage,
   setUsageWriter,
   warnDeprecated,
+  CommandError,
+  isCommandError,
+  normalizeCommandError,
+  renderCommandError,
   type ExitCode,
+  type CommandErrorKind,
+  type CommandErrorOptions,
   type UsageWriter,
 } from './exits.ts';
 export { definePlugin, type CommandPlugin } from './plugin.ts';

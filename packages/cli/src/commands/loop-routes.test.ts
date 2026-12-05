@@ -53,6 +53,35 @@ test("no table means no route — the fleet's own routing stands", async () => {
   assert.equal(await routeTableLane({}), undefined);
 });
 
+test('fleet.routing is a compatibility alias for the same route resolver', async () => {
+  const routed = await routeTableLane({
+    legacyRouting: {
+      default: { chain: [{ provider: 'devin', model: 'swe' }] },
+      review: { chain: [{ provider: 'kilo', model: 'opus' }] },
+    },
+    label: 'review',
+  });
+  assert.equal(routed?.class, 'review');
+  assert.equal(routed?.provider, 'kilo');
+  assert.deepEqual(routed?.chain, [{ provider: 'kilo', model: 'opus' }]);
+});
+
+test('fleet.routing does not let an unknown class fall through to default', async () => {
+  await assert.rejects(
+    routeTableLane({
+      legacyRouting: {
+        default: { chain: [{ provider: 'devin', model: 'swe' }] },
+        review: { chain: [{ provider: 'kilo', model: 'opus' }] },
+      },
+      label: 'bogus',
+    }),
+    (err: unknown) =>
+      err instanceof SpawnError &&
+      err.kind === 'config' &&
+      /fleet\.routing has no class "bogus"/.test(err.message)
+  );
+});
+
 test("the bead's class lands on the route that pins it", async () => {
   const routed = await routeTableLane({ table: tableFile(TABLE), label: 'sweep' });
   assert.equal(routed?.class, 'sweep');

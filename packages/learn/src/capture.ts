@@ -985,6 +985,8 @@ export interface CaptureOptions {
   mol?: string;
   dryRun?: boolean;
   dir?: string;
+  /** Restrict the harvest to artifacts evidenced by these run beads. */
+  beads?: ReadonlySet<string>;
 }
 
 export interface CaptureReport {
@@ -1014,8 +1016,15 @@ export function captureLessons(opts: CaptureOptions = {}): CaptureReport {
     }
     harvests.push(harvestMol(opts.mol, opts.dir));
   }
-  const candidates = harvests.flatMap(h => h.candidates);
-  const skipped = harvests.flatMap(h => h.skipped);
+  const inScope = (candidate: CaptureCandidate): boolean =>
+    opts.beads === undefined ||
+    opts.beads.has(candidate.origin) ||
+    candidate.evidence.some(e => e.kind === 'bead' && opts.beads?.has(e.ref));
+  const candidates = harvests.flatMap(h => h.candidates).filter(inScope);
+  const skipped =
+    opts.beads === undefined
+      ? harvests.flatMap(h => h.skipped)
+      : harvests.flatMap(h => h.skipped).filter(s => opts.beads?.has(s.origin));
   // non-dryRun plan→apply runs under the store lock — a concurrent
   // learn writer must not read the same store state and overwrite the
   // merged evidence this section produces (bd kv has no CAS)

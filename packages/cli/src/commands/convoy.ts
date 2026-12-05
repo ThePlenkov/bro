@@ -1,3 +1,4 @@
+import { exitFailure, runtimeFailure, usageFailure } from './command-failure.ts';
 /**
  * `bro convoy <sub>` — agent-internal execution over beads molecules.
  * bd owns the DAG (formula → pour → molecule); bro owns scheduling:
@@ -62,7 +63,7 @@ import type {
   Molecule,
   StepState,
 } from '@broject/convoy';
-import { flag, flagAll, positionals } from './args.ts';
+import { flag, flagAll, flagZone, positionals } from './args.ts';
 import { loadBroConfig } from '../plugins.ts';
 import { publishGate, runConvoyRun, RUN_KNOWN_FLAGS } from './convoy-run.ts';
 import { MAX_INTERVAL_SEC, MIN_INTERVAL_SEC } from './drive-config.ts';
@@ -119,8 +120,9 @@ function isMergeStep(mol: Molecule, step: ConvoyStep): boolean {
   try {
     declared = formulaSteps(mol.root.title);
   } catch {
-    // the formula is gone — the poured type was the only signal left
-    return false;
+    // Classification is unavailable: fail closed rather than let a
+    // flattened merge step close as a plain task without a verdict.
+    return true;
   }
   return declared.some(s => s.issue_type === MERGE_STEP_TYPE && titleMatches(s.title, step.title));
 }
@@ -159,6 +161,17 @@ async function probePr(target: MergeTarget): Promise<MergeProbe> {
   return { state: meta.state, mergedBy: meta.mergedBy, mergeSha: meta.mergeSha };
 }
 
+function mergeRefIdentity(): import('@broject/core').ReviewFacade['refIdentity'] {
+  const cfg = loadBroConfig();
+  const rev = reviewHost(undefined, cfg.connectors);
+  if (rev.refIdentity !== undefined) return rev.refIdentity;
+  const host = new URL(rev.prLink('owner/repo', 1)).host;
+  return {
+    host,
+    sameHost: (left, right) => left === right,
+    sameRepo: (left, right) => left === right,
+  };
+}
 const slugify = (s: string): string =>
   s
     .toLowerCase()
@@ -288,12 +301,12 @@ export async function runConvoyCommand(
         ? [...VALUE_FLAGS, '--every', '--timeout', '--json']
         : [...VALUE_FLAGS]
   );
-  for (const a of rest) {
+  for (const a of flagZone(rest)) {
     // `--x=v` — match the flag name, not the whole arg; flag()/flagAll()
     // accept both spellings, so the unknown-option check must too
     if (a.startsWith('--') && !KNOWN_FLAGS.has(a.split('=', 1)[0]!)) {
       console.error(`error: unknown option ${a}`);
-      process.exit(2);
+      usageFailure();
     }
   }
   checkBeads();
@@ -331,7 +344,7 @@ export async function runConvoyCommand(
       const [stepId] = convoyPositionals(rest);
       if (!stepId) {
         console.error('error: done requires a step id');
-        process.exit(2);
+        usageFailure();
       }
       // membership check before mutation — a mistyped/copied id must not
       // close an unrelated issue
@@ -339,7 +352,7 @@ export async function runConvoyCommand(
       const step = stepsOf(mol).find(s => s.id === stepId);
       if (!step) {
         console.error(`error: ${stepId} is not a step of molecule ${mol.root.id}`);
-        process.exit(2);
+        usageFailure();
       }
       // dependency order is the contract — a blocked step can't be done;
       // ready or claimed (in_progress) steps can
@@ -348,14 +361,14 @@ export async function runConvoyCommand(
           `error: ${stepId} is ${step.state} — only ready or claimed steps can be done` +
             (step.blockedBy.length > 0 ? ` (waiting on ${step.blockedBy.join(', ')})` : '')
         );
-        process.exit(2);
+        usageFailure();
       }
       const result = flag(rest, '--result');
       // the handoff is the contract — close_reason is what downstream
       // steps read via inputs[]
       if (!result) {
         console.error('error: done requires --result — the next steps read it as their input');
-        process.exit(2);
+        usageFailure();
       }
       // A merge step closes on a VERDICT, not on a claim (bro-4cxnd):
       // the host says whether the PR is merged, and the verdict leads
@@ -363,12 +376,16 @@ export async function runConvoyCommand(
       // before.
       const mergeClaim = mergeClaimFor(mol, step, result, flag(rest, '--pr'));
       if (mergeClaim) {
-        const verdict = await verifyMergeClose(mergeClaim, deps?.probe ?? probePr);
+        const verdict = await verifyMergeClose(
+          mergeClaim,
+          deps?.probe ?? probePr,
+          deps?.probe === undefined ? mergeRefIdentity() : undefined
+        );
         if (!verdict.ok) {
           // exitCode + return, never process.exit: the caller reads the
           // code, and a hard exit would truncate a piped line
           console.error(`error: ${verdict.message}`);
-          process.exitCode = EXIT.actionable;
+          exitFailure(EXIT.actionable);
           return;
         }
         taskStore().close(stepId, verdict.reason);
@@ -385,17 +402,17 @@ export async function runConvoyCommand(
       const [stepId] = convoyPositionals(rest);
       if (!stepId) {
         console.error('error: claim requires a step id');
-        process.exit(2);
+        usageFailure();
       }
       const mol = resolveMolecule(flag(rest, '--mol'));
       const step = stepsOf(mol).find(s => s.id === stepId);
       if (!step) {
         console.error(`error: ${stepId} is not a step of molecule ${mol.root.id}`);
-        process.exit(2);
+        usageFailure();
       }
       if (step.state !== 'ready') {
         console.error(`error: ${stepId} is ${step.state} — only ready steps can be claimed`);
-        process.exit(2);
+        usageFailure();
       }
       claimStep(stepId);
       const fresh = resolveMolecule(mol.root.id);
@@ -406,7 +423,7 @@ export async function runConvoyCommand(
       const ids = positionals(rest, new Set([...VALUE_FLAGS, '--every', '--timeout']));
       if (ids.length === 0) {
         console.error('error: wait requires at least one mol id');
-        process.exit(2);
+        usageFailure();
       }
       const everyRaw = flag(rest, '--every') ?? '30';
       const timeoutRaw = flag(rest, '--timeout') ?? '0';
@@ -418,7 +435,7 @@ export async function runConvoyCommand(
         console.error(
           `error: --every needs ${MIN_INTERVAL_SEC}..${MAX_INTERVAL_SEC}s, got "${everyRaw}"`
         );
-        process.exit(2);
+        usageFailure();
       }
       // a --timeout whose ms conversion overflows the deadline is
       // unbounded — that is not a bound, refuse it
@@ -426,9 +443,9 @@ export async function runConvoyCommand(
         console.error(
           `error: --timeout needs a finite non-negative seconds value, got "${timeoutRaw}"`
         );
-        process.exit(2);
+        usageFailure();
       }
-      const json = rest.includes('--json');
+      const json = flagZone(rest).includes('--json');
       // monotonic clock for the bound — a wall-clock step backward must
       // not stretch a --timeout past its elapsed budget
       const deadline = timeout > 0 ? performance.now() + timeout * 1000 : Number.POSITIVE_INFINITY;
@@ -482,7 +499,9 @@ export async function runConvoyCommand(
               : `convoy wait: ${verdict}` +
                   (unsettled.length > 0 ? ` (unsettled: ${unsettled.join(' ')})` : '')
           );
-          process.exitCode = code;
+          if (code !== 0) {
+            exitFailure(code);
+          }
         };
         if (bad.length > 0) {
           emit(`error: unknown mol(s) ${bad.join(' ')}`, 2);
@@ -526,14 +545,14 @@ export async function runConvoyCommand(
       const [formula] = convoyPositionals(rest);
       if (!formula) {
         console.error('error: pour requires a formula name');
-        process.exit(2);
+        usageFailure();
       }
       const vars: Record<string, string> = {};
       for (const kv of flagAll(rest, '--var')) {
         const eq = kv.indexOf('=');
         if (eq < 1) {
           console.error(`error: --var must be K=V, got "${kv}"`);
-          process.exit(2);
+          usageFailure();
         }
         vars[kv.slice(0, eq)] = kv.slice(eq + 1);
       }

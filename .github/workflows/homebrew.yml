@@ -31,33 +31,49 @@ jobs:
   bump:
     runs-on: ubuntu-latest
     env:
-      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      # the token probes once, in a step running nothing else — every later
+      # step gates on the non-secret output, so npm/curl/sed run with an
+      # empty env and only the push step carries the secret
+      - name: Probe tap token
+        id: tap
+        if: "!contains(env.TAG, '-')"
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          [ -n "$TAP_TOKEN" ] && echo "available=true" >>"$GITHUB_OUTPUT" || echo "available=false" >>"$GITHUB_OUTPUT"
+
       - name: No tap token — formula stays manual
-        if: env.TAP_TOKEN == '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'false' && !contains(env.TAG, '-')
         run: |
           echo "::warning::HOMEBREW_TAP_TOKEN is not set — bump Formula/bro.rb in ThePlenkov/homebrew-brew by hand (url + sha256 for $TAG)"
 
       - name: Resolve npm tarball (waits out publish.yml)
-        if: env.TAP_TOKEN != '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'true' && !contains(env.TAG, '-')
         id: tar
         run: |
           # workflow_dispatch input is free text — require a full vX.Y.Z
-          # tag: shell metacharacters stay out, and a partial tag like
-          # v0.2 can't reach npm as a range resolving a different version
+          # tag so the npm spec below names one version, not a range.
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
             || { echo "::error::TAG '$TAG' is not a full vX.Y.Z tag"; exit 1; }
           pkg="@broject/bro"
+          version="${TAG#v}"
           # publish.yml runs npm ci + build + test + per-package publishes
           # first — poll until the version resolves (~30 min budget).
           url=""
           for i in $(seq 1 90); do
-            url=$(npm view "$pkg@${TAG#v}" dist.tarball 2>/dev/null || true)
+            # Check the returned version as well as the tarball URL. This
+            # makes the tag-to-formula contract explicit if this query is
+            # ever changed back to accept a less specific npm spec.
+            resolved=$(npm view "$pkg@$version" version 2>/dev/null || true)
+            if [ "$resolved" = "$version" ]; then
+              url=$(npm view "$pkg@$version" dist.tarball 2>/dev/null || true)
+            fi
             [ -n "$url" ] && break
             sleep 20
           done
-          [ -n "$url" ] || { echo "::error::$pkg@${TAG#v} not on npm after ~30min — did publish.yml fail?"; exit 1; }
+          [ -n "$url" ] || { echo "::error::$pkg@$version not on npm after ~30min — did publish.yml fail?"; exit 1; }
           [[ "$url" =~ ^https://registry\.npmjs\.org/@broject/bro/-/bro-.+\.tgz$ ]] \
             || { echo "::error::unexpected tarball url: '$url'"; exit 1; }
           # download first, hash after — a piped curl can hand sha256sum
@@ -71,18 +87,21 @@ jobs:
           echo "sha256=$sha" >>"$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.TAP_TOKEN != '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'true' && !contains(env.TAG, '-')
         with:
+          persist-credentials: false
           repository: ThePlenkov/homebrew-brew
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
       - name: Bump formula, push
-        if: env.TAP_TOKEN != '' && !contains(env.TAG, '-')
+        if: steps.tap.outputs.available == 'true' && !contains(env.TAG, '-')
         env:
           # outputs travel via env, never ${{ }} inside run — an apostrophe
           # in a dispatched tag would otherwise break out of the sed quotes
           TAR_URL: ${{ steps.tar.outputs.url }}
           TAR_SHA: ${{ steps.tar.outputs.sha256 }}
+          # the only step carrying the secret — the helper below reads it
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -e
           f=Formula/bro.rb
@@ -108,9 +127,16 @@ jobs:
             [[ $a == *-* ]] && { apre=${a#*-}; a=${a%%-*}; }
             [[ $b == *-* ]] && { bpre=${b#*-}; b=${b%%-*}; }
             if [ "$a" != "$b" ]; then
-              # cores are digits-and-dots only — sort -V is exact there
-              [ "$(printf '%s\n' "$a" "$b" | sort -V | head -1)" = "$a" ]
-              return
+              # Compare the three numeric core fields directly. sort -V
+              # puts a final release before a prerelease when the core
+              # matches, and its ordering rules are not SemVer's rules.
+              local -a ac bc
+              IFS=. read -ra ac <<<"$a"; IFS=. read -ra bc <<<"$b"
+              for ((i = 0; i < 3; i++)); do
+                x=${ac[i]} y=${bc[i]}
+                ((10#$x < 10#$y)) && return 0
+                ((10#$x > 10#$y)) && return 1
+              done
             fi
             [ -z "$apre" ] && return 1   # final sorts above any prerelease
             [ -z "$bpre" ] && return 0
@@ -154,4 +180,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "bro ${TAG#v}"
+          # tap token reaches git only at the push, via env — never in
+          # .git/config during the run (same pattern as release.yml)
+          git config credential.helper \
+            '!f() { echo "username=x-access-token"; echo "password=$TAP_TOKEN"; }; f'
           git push origin main

@@ -26,9 +26,9 @@ import {
   FAKE_BEAD,
   git,
   initRepo,
-  installFakeBd,
   inside,
   insideAsync,
+  installFakeBd,
   runCli,
 } from './testrepo.ts';
 
@@ -77,9 +77,13 @@ function hook(
   return runCli(['hooks', event], {
     cwd,
     input: JSON.stringify(payload),
-    env: { XDG_STATE_HOME: join(f.root, 'xdg-state') },
+    env: { XDG_STATE_HOME: join(f.root, 'xdg-state'), ...HOOK_EXTRA_ENV },
   });
 }
+
+/** Extra env merged into every hook() spawn — a suite opts in by
+ *  mutating this table rather than growing hook()'s signature. */
+const HOOK_EXTRA_ENV: Record<string, string> = {};
 
 /** A linked worktree, optionally dirty. */
 function linked(f: Fixture, dirty: boolean): string {
@@ -112,9 +116,8 @@ const CURSOR_PLUGIN_RUN_SH = resolve(
   '..',
   '..',
   '..',
-  'plugins',
+  'integrations',
   'cursor',
-  'bro',
   'hooks',
   'run.sh'
 );
@@ -124,9 +127,8 @@ const CURSOR_HOOKS_JSON = resolve(
   '..',
   '..',
   '..',
-  'plugins',
+  'integrations',
   'cursor',
-  'bro',
   'hooks',
   'hooks.json'
 );
@@ -136,9 +138,8 @@ const DEVIN_PLUGIN_RUN_SH = resolve(
   '..',
   '..',
   '..',
-  'plugins',
+  'integrations',
   'devin',
-  'bro',
   'hooks',
   'run.sh'
 );
@@ -350,7 +351,10 @@ describe('hooks e2e — sdd nudge scope + dedup (bro-6a3dq)', () => {
         id: 'fx-9',
         title: 'spec me',
         status: 'in_progress',
-        assignee: 'tester',
+        // The sibling claim is a real store claim too: the shared fake
+        // backend records both the orchestrator and executor identities.
+        // A marker alone is only an attempted claim and must not silence SDD.
+        assignee: 'tester,s2',
       },
       {
         ...FAKE_BEAD,
@@ -2787,6 +2791,39 @@ describe('hooks e2e — slim dist/hooks.js entry (bro-36sx7.7)', () => {
     });
   });
 
+  test('loads external plugins from the Cursor project when cwd is elsewhere', () => {
+    const f = hookFixture();
+    const outside = join(f.root, 'outside');
+    mkdirSync(outside);
+    const marker = join(f.main, 'external-hook-loaded');
+    writeFileSync(
+      join(f.main, 'external-hook.js'),
+      `import { appendFileSync } from 'node:fs';\n` +
+        `appendFileSync(${JSON.stringify(marker)}, 'loaded');\n` +
+        `export default { name: 'external-hook-marker', summary: 'test', run: () => {} };\n`
+    );
+    writeFileSync(
+      join(f.main, 'bro.config.json'),
+      JSON.stringify({ plugins: ['./external-hook.js'], modes: { default: 'code' } })
+    );
+    const payload = {
+      cursor_version: '1',
+      hook_event_name: 'sessionStart',
+      conversation_id: 'external-plugin',
+      workspace_roots: [f.main],
+    };
+    const env = { CURSOR_PROJECT_DIR: f.main, XDG_STATE_HOME: join(f.root, 'xdg-state') };
+    const slim = runSlim(outside, 'session-start', payload, env);
+    assert.equal(slim.status, 0, slim.stderr);
+    const full = runCli(['hooks', 'session-start'], {
+      cwd: outside,
+      input: JSON.stringify(payload),
+      env,
+    });
+    assert.equal(full.code, 0, full.stderr);
+    assert.equal(readFileSync(marker, 'utf8'), 'loadedloaded');
+  });
+
   test('dist/hooks.js answers operator events and fails open on unknown ones', () => {
     const f = hookFixture();
     inside(f.main, f.root, () => {
@@ -2926,6 +2963,89 @@ describe('hooks e2e — slim dist/hooks.js entry (bro-36sx7.7)', () => {
       // argv[1] is probe2.js — not hooks-shaped, SELF_ENTRY is itself
       const r2 = spawnSync(process.execPath, [probe2], { encoding: 'utf8' });
       assert.equal(r2.stdout, probe2);
+    });
+  });
+});
+
+describe('hooks e2e — dead-loop gate', () => {
+  // BRO_WASTE_GUARD=0: a verify-shaped post ('npm test') arms the
+  // waste-guard's unchanged-tree veto, and that veto lands before any
+  // assertion here reaches the dead-loop gate — the guards are
+  // independent, and this suite tests only dead-loop
+  HOOK_EXTRA_ENV.BRO_WASTE_GUARD = '0';
+  const post = (
+    f: Fixture,
+    session: string,
+    cmd: string,
+    ok = true
+  ): { code: number | null; stdout: string; stderr: string } =>
+    hook(f, 'post-tool', {
+      tool_name: 'Bash',
+      tool_input: { command: cmd },
+      tool_response: { success: ok },
+      session_id: session,
+    });
+  const pre = (
+    f: Fixture,
+    session: string,
+    cmd: string
+  ): { code: number | null; stdout: string; stderr: string } =>
+    hook(f, 'pre-tool', {
+      tool_name: 'Bash',
+      tool_input: { command: cmd },
+      session_id: session,
+    });
+
+  test('4 identical post-tools warn + arm; the next identical pre-tool is vetoed, others pass', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      for (let i = 0; i < 3; i++) {
+        const r = post(f, 'dl1', 'npm test');
+        assert.equal(r.code, 0);
+        assert.doesNotMatch(r.stdout, /dead loop/);
+      }
+      const fourth = post(f, 'dl1', 'npm test');
+      assert.equal(fourth.code, 0);
+      assert.match(fourth.stdout, /dead loop detected/);
+      assert.match(fourth.stdout, /npm test/);
+
+      const veto = pre(f, 'dl1', 'npm test');
+      assert.equal(veto.code, 0);
+      assert.match(veto.stdout, /"decision":"block"/);
+      assert.match(veto.stdout, /dead loop gate/);
+
+      // the gate is signature-scoped — a different call runs untouched
+      const other = pre(f, 'dl1', 'npm run build');
+      assert.equal(other.code, 0);
+      assert.doesNotMatch(other.stdout, /"decision":"block"/);
+      // and a different session is a different loop
+      const foreign = pre(f, 'dl2', 'npm test');
+      assert.doesNotMatch(foreign.stdout, /"decision":"block"/);
+    });
+  });
+
+  test('under the repeat threshold the gate stays silent', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      for (let i = 0; i < 3; i++) post(f, 'dl3', 'npm test');
+      const r = pre(f, 'dl3', 'npm test');
+      assert.equal(r.code, 0);
+      assert.doesNotMatch(r.stdout, /"decision":"block"/);
+      assert.equal(existsSync(join(f.markerDir, 'trace', 'dl3.deadloop.json')), false);
+    });
+  });
+
+  test('observe mode is passive — repeats journal but never arm or veto', () => {
+    // no modes.default → implicit observe (specs/bro-izpyk.2.md)
+    const { root, main } = initRepo('bro-deadloop-observe-');
+    const common = resolve(main, git(['rev-parse', '--git-common-dir'], main).trim());
+    const f: Fixture = { root, main, markerDir: join(common, 'bro', 'hooks') };
+    inside(main, root, () => {
+      for (let i = 0; i < 5; i++) post(f, 'dl4', 'npm test');
+      const r = pre(f, 'dl4', 'npm test');
+      assert.equal(r.code, 0);
+      assert.doesNotMatch(r.stdout, /"decision":"block"/);
+      assert.equal(existsSync(join(f.markerDir, 'trace', 'dl4.deadloop.json')), false);
     });
   });
 });

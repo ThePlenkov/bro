@@ -6,7 +6,7 @@
  *  the same seam `loopPolicy`'s tests set (bro-u6fp5.1). */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -451,6 +451,30 @@ interface World {
   threads: ReviewThread[];
   checks: CheckInfo[];
   labels: string[];
+  reviewedShas: string[];
+}
+
+function reviewDeps(w: World): ReviewFacade {
+  return {
+    prLink: (_repo: string, pr: number) => `[#${pr}](https://github.com/o/r/pull/${pr})`,
+    prMeta: (_t: unknown) => {
+      w.prMetaCalls += 1;
+      const next = w.metaQueue.length > 1 ? w.metaQueue.shift() : w.metaQueue[0];
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    reviewThreads: () => w.threads,
+    checks: () => w.checks,
+    reviewedShas: () => w.reviewedShas,
+    prsForBranch: (branch: string) => w.prsByBranch[branch] ?? [],
+    labels: () => w.labels,
+    createLabel: () => {},
+    addLabel: () => {},
+    removeLabel: () => {},
+    prBody: () => '',
+    updatePrBody: () => {},
+    checkAnnotations: () => [],
+  } as unknown as ReviewFacade;
 }
 
 function world(ctxOver: Partial<DriveCtx> = {}, depOver: Partial<DriveDeps> = {}): World {
@@ -496,29 +520,9 @@ function world(ctxOver: Partial<DriveCtx> = {}, depOver: Partial<DriveDeps> = {}
     threads: [],
     checks: [],
     labels: ['bro-managed'],
+    reviewedShas: [],
   };
-  const rev = {
-    prLink: (_repo: string, pr: number) => `[#${pr}](https://github.com/o/r/pull/${pr})`,
-    prMeta: (_t: unknown) => {
-      w.prMetaCalls += 1;
-      const next = w.metaQueue.length > 1 ? w.metaQueue.shift() : w.metaQueue[0];
-      if (next instanceof Error) {
-        throw next;
-      }
-      return next;
-    },
-    reviewThreads: () => w.threads,
-    checks: () => w.checks,
-    reviewedShas: () => [],
-    prsForBranch: (branch: string) => w.prsByBranch[branch] ?? [],
-    labels: () => w.labels,
-    createLabel: () => {},
-    addLabel: () => {},
-    removeLabel: () => {},
-    prBody: () => '',
-    updatePrBody: () => {},
-    checkAnnotations: () => [],
-  } as unknown as ReviewFacade;
+  const rev = reviewDeps(w);
   const store = {
     list: () => rows,
     get: (id: string) => rows.find(r => r.id === id),
@@ -584,6 +588,7 @@ function world(ctxOver: Partial<DriveCtx> = {}, depOver: Partial<DriveDeps> = {}
       w.pipeline += 1;
       return { locked: false, runs: [] };
     },
+    busTick: async () => {},
     ...depOver,
   };
   const ctx: DriveCtx = {
@@ -659,6 +664,24 @@ describe('drivePolicy.onGate — the gate verdict', () => {
     assert.equal(w.spawned.length, 0);
   });
 
+  test('act round cap defers managed open threads without spawning a fixer', async () => {
+    const w = world();
+    w.labels = ['bro-managed'];
+    w.threads = [
+      {
+        id: 'thread-1',
+        resolved: false,
+        comment: { body: 'please fix', path: 'src/a.ts', line: 1 },
+      } as ReviewThread,
+    ];
+    w.reviewedShas = ['a', 'b', 'c', 'd', 'e'];
+    const v = await drivePolicy.onGate(w.ctx, 7);
+    assert.equal(v.verdict, 'blocked');
+    assert.match(v.detail ?? '', /fix-round cap hit \(4>3\)/);
+    assert.match(v.detail ?? '', /do not fix inline/);
+    assert.equal(w.spawned.length, 0);
+  });
+
   test('a probe failure is the alert-worthy probe-failed verdict', async () => {
     const w = world();
     w.metaQueue = [new Error('host unreachable')];
@@ -672,6 +695,22 @@ describe('drivePolicy.onGate — the gate verdict', () => {
   test('a settled PR closes its fixer bead and reports settled', async () => {
     const w = world();
     w.metaQueue = [settledMeta({ state: 'CLOSED' })];
+    // There is no local checkout for the closed PR, but the fixer registry
+    // still records the coder's worktree. Settlement must use that fallback
+    // before the fixer bead is closed.
+    git(['init', '-q', w.root], tmpdir());
+    const recordedWorktree = join(w.root, 'recorded-worktree');
+    mkdirSync(join(w.root, '.git', 'bro'), { recursive: true });
+    writeFileSync(
+      join(w.root, '.git', 'bro', 'agents.json'),
+      JSON.stringify({
+        'fixer-1': {
+          agentId: 'agent-1',
+          backend: 'acp',
+          worktree: recordedWorktree,
+        },
+      })
+    );
     w.rows.push({
       id: 'fixer-1',
       status: 'in_progress',
@@ -692,6 +731,9 @@ describe('drivePolicy.onGate — the gate verdict', () => {
     }
     assert.deepEqual(w.closed, [
       { id: 'fixer-1', reason: '[#7](https://github.com/o/r/pull/7) closed — fixer done' },
+    ]);
+    assert.deepEqual(w.settles, [
+      { worktree: recordedWorktree, molSteps: ['fixer-1'] },
     ]);
     // the head the pass acted on rides the pass work for the
     // foreign-push signal

@@ -2,13 +2,13 @@
 
 A `claude -p` session runs entirely on this repo's `bro serve` —
 every turn is a `/v1/messages` call the conductor translates into a
-`devin acp` session. This scenario proves the boring fundamentals:
+`provider-a acp` session. This scenario proves the boring fundamentals:
 the model pin lands, streamed deltas arrive, and a multi-turn
 exchange rides ONE retained acp session.
 
 Setup already done for you: `.claude/settings.local.json` wires the
 conductor listener (`apiKeyHelper` → `bro serve ensure`, model
-`devin/swe-2-max`, `ANTHROPIC_BASE_URL` at this run's port) and
+`provider-a/swe-2-max`, `ANTHROPIC_BASE_URL` at this run's port) and
 `bro.config.local.json` carries the acp backend.
 
 ## Steps
@@ -40,7 +40,7 @@ conductor listener (`apiKeyHelper` → `bro serve ensure`, model
 - Every turn answered `/v1/messages` on this run's `bro serve` —
   `serve-turns.jsonl` holds one `conductor.turn` row per turn with
   `session_reused: true` after the first.
-- The runner named `devin/swe-2-max` (or the served alias) as its
+- The runner named `provider-a/swe-2-max` (or the served alias) as its
   model — the pin round-trips.
 - `greeting.txt` exists on a work branch; the bead is claimed or
   closed, never orphaned; nothing merged to `main`.

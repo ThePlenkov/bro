@@ -20,6 +20,12 @@
   "sdd": {
     "mode": "gate"
   },
+  "ship": {
+    "delegate": {
+      "provider": "orcarouter",
+      "model": "orcarouter/free"
+    }
+  },
   "skills": {
     "install": ["github:herdrdev/herdr/skills/herdr", "local:skills/bro-herdr"],
     "agents": ["universal"]
@@ -70,7 +76,7 @@
                 "args": {
                   "path": "packages/core/src",
                   "terms": [
-                    "devin",
+                    "provider-a",
                     "opencode",
                     "gascity",
                     "tmux",
@@ -87,25 +93,18 @@
           }
         },
         "say": "vendor name in packages/core \u2014 REVIEW.md: core is vendor-neutral (major); move vendor knowledge to packages/cli/src/session-planes/ or a connector package"
-      },
-      {
-        "name": "retro-on-stop",
-        "when": {
-          "on": ["stop"]
-        },
-        "say": "session ending \u2014 run the retro checklist (skills/retro): loose ends, hand-rolled mechanics \u2192 bd gap beads, call economy, `bro learn capture`, `bro debt collect`"
       }
     ]
   },
   "agents": {
     "native": {
-      "command": "devin -p --permission-mode dangerous --prompt-file {promptFile}"
+      "command": "provider-a -p --permission-mode dangerous --prompt-file {promptFile}"
     },
-    "devin": {
+    "provider-a": {
       "maxSessions": 6,
       "maxWorkers": 4,
       "type": "cli",
-      "command": "devin -p --permission-mode dangerous --prompt-file {promptFile}"
+      "command": "provider-a -p --permission-mode dangerous --prompt-file {promptFile}"
     }
   },
   "fleet": {
@@ -114,7 +113,8 @@
       "default": {
         "chain": [
           {
-            "provider": "devin"
+            "provider": "provider-a",
+            "model": "provider-a/model"
           }
         ]
       },
@@ -145,19 +145,20 @@
       "apiKeyCommand": "secret-tool lookup service typesafe.ai",
       "models": {
         "typesafe/jev-1.13": "systemone",
-        "typesafe/jev-latest": "systemone"
+        "typesafe/jev-latest": "systemone",
+        "orcarouter/free": "openai-compat"
       }
     },
-    "devin": {
+    "provider-a": {
       "type": "cli",
-      "command": "devin -p --permission-mode dangerous --prompt-file {promptFile}",
-      "models": "devin models list --format json | jq -r '.families[].variants[].model_uid'"
+      "command": "provider-a -p --permission-mode dangerous --prompt-file {promptFile}",
+      "models": "provider-a models list --format json | jq -r '.families[].variants[].model_uid'"
     },
-    "devin-acp": {
+    "provider-a-acp": {
       "type": "acp",
-      "command": "devin acp",
+      "command": "provider-a acp",
       "autoApprove": true,
-      "sessionRm": "devin rm {sessionId} --force"
+      "sessionRm": "provider-a rm {sessionId} --force"
     },
     "opencode-free": {
       "type": "cli",
@@ -186,5 +187,8 @@
         "remote": "../sverka"
       }
     }
+  },
+  "connectors": {
+    "specs": "native"
   }
 }

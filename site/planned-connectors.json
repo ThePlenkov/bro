@@ -57,6 +57,6 @@
       "facade": "clients",
       "status": "planned"
     },
-    "source": "specs/bro-0ykhg.6.md"
+    "source": "packages/cli/src/agent-connectors.ts"
   }
 ]

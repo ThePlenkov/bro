@@ -6,7 +6,7 @@
  *   pulse.json   durable want-marker — `bro watch install` writes it,
  *                session-start rearms a dead pulse from it
  *   pulse.lock   the liveness hold — a running `bro watch --every` keeps
- *                it heartbeated for its lifetime (spec bro-2duu9); live
+ *                it renews its lock hold for its lifetime (spec bro-2duu9); live
  *                pulse = lock-holder pid alive
  *
  * The orchestrator predicate is the same one the mailbox uses for its
@@ -26,10 +26,11 @@ import {
   staleLock,
   type Connector,
 } from '@broject/core';
+import { MAX_INTERVAL_SEC, MIN_INTERVAL_SEC } from './drive-config.ts';
+import { orchestratorRoleAllows, roleSessionOf } from './orchestrator-role.ts';
 import { SELF_ENTRY } from './self-entry.ts';
 import { readWantMarker } from './want-marker.ts';
-import { watchSection, type WatchConfig } from './watch-config.ts';
-import { orchestratorRoleAllows, roleSessionOf } from './orchestrator-role.ts';
+import { type WatchConfig, watchSection } from './watch-config.ts';
 
 export interface PulseMarker {
   /** tick cadence the armed pulse runs `--every` at */
@@ -59,6 +60,11 @@ export type ArmState = 'armed' | 'updated' | 'already';
  *  cadence is `already` and leaves the file alone; a changed one is
  *  `updated`. */
 export function armPulse(dir: string, everySec: number): { state: ArmState; marker: PulseMarker } {
+  if (!Number.isFinite(everySec) || everySec < MIN_INTERVAL_SEC || everySec > MAX_INTERVAL_SEC) {
+    throw new Error(
+      `pulse cadence needs a seconds value ≥${MIN_INTERVAL_SEC} up to ${MAX_INTERVAL_SEC}s, got "${everySec}"`
+    );
+  }
   const file = pulseMarkerPath(dir);
   if (file === null) {
     throw new Error('not a git repository — the pulse marker has no common dir to live in');
@@ -99,8 +105,8 @@ export function disarmPulse(dir: string): DisarmState {
  *  bounded by the contender's steal rule is the answer: `pidAlive`
  *  alone is reuse-blind (the token is `pid:hex`, no start time — a
  *  recycled pid would mask a dead pulse forever), so a hold whose
- *  heartbeat aged past the abandoned bound doesn't count even while
- *  its pid lives. A real holder heartbeats far under the bound. */
+ *  lock hold aged past the abandoned bound doesn't count even while
+ *  its pid lives. A real holder renews its lock hold far under the bound. */
 export function pulseLive(dir: string): { live: boolean; pid?: number } {
   const lock = pulseLockPath(dir);
   if (lock === null || !existsSync(lock) || staleLock(lock)) {
@@ -306,7 +312,7 @@ async function pulseCheckpoint(dir: string, where: string, sessionId?: string): 
     if (r.kind !== 'rearm') {
       return [];
     }
-    if (!(await orchestratorRoleAllows(dir, roleSessionOf(sessionId)))) {
+    if (!(await orchestratorRoleAllows({ dir, session: roleSessionOf({ sessionId }) }))) {
       return [];
     }
     const pid = spawnPulse(dir, r.everySec, r.forSec);

@@ -33,6 +33,23 @@ import type {
   JudgeQuestion,
   Verdict,
 } from '@broject/core';
+import type {
+  CascadeDecider,
+  CascadeStage,
+  CascadeTrace,
+  FeatureValue,
+  Formula,
+  FormulaAnswerTrace,
+  FormulaTrace,
+  OutcomeStatsSource,
+  PendingRoute,
+  RouteCacheInfo,
+  RouteCandidate,
+  RouteDecision,
+  RouteTable,
+  RouteTask,
+  ServedCatalog,
+} from '@broject/router-routes';
 import {
   applyFormulaFilters,
   candidates,
@@ -45,34 +62,18 @@ import {
   resolveRoute,
   scoreCandidates,
 } from '@broject/router-routes';
-import type {
-  CascadeDecider,
-  CascadeStage,
-  CascadeTrace,
-  FeatureValue,
-  Formula,
-  FormulaAnswerTrace,
-  FormulaTrace,
-  OutcomeStatsSource,
-  PendingRoute,
-  RouteCandidate,
-  RouteCacheInfo,
-  RouteDecision,
-  RouteTable,
-  RouteTask,
-} from '@broject/router-routes';
 import type { RecallOutcomeRow, SuccessPredicate } from '@broject/router-store';
+import { type InvokeMode, runT1, shouldInvokeT2, stageRecord } from './cascade.ts';
 import {
+  type CacheConfig,
+  type CachePlan,
+  type CacheValue,
   cacheInfo,
   formatCacheAge,
   planCacheConsult,
   storeCacheValue,
-  type CacheConfig,
-  type CachePlan,
-  type CacheValue,
 } from './decision-cache.ts';
 import { decisionJudge } from './decision-model.ts';
-import { runT1, shouldInvokeT2, stageRecord, type InvokeMode } from './cascade.ts';
 import { recallTuning } from './recall.ts';
 
 /** The verdict for a formula-decided task — the same shape the table's
@@ -103,6 +104,8 @@ export interface FormulaDecisionInput {
   table: RouteTable;
   /** the task's shape — caller features merge with the formula's answers */
   task: RouteTask;
+  /** Live served catalog; absent is fail-open catalog uncertainty. */
+  catalog?: ServedCatalog;
   /** the task text the decision model reads */
   text: string;
   /** the decision model — absent means no answers, unresolved inputs */
@@ -193,6 +196,7 @@ function cascadeT0(input: {
   task: RouteTask;
   snapshot: HealthSnapshot;
   formula: Formula;
+  catalog?: ServedCatalog;
 }): {
   set: {
     candidates: RouteCandidate[];
@@ -200,9 +204,12 @@ function cascadeT0(input: {
   };
   pending: PendingRoute[];
 } {
-  const { table, task, snapshot, formula } = input;
+  const { table, task, snapshot, formula, catalog } = input;
   const inferable = new Set(Object.keys(formula.questions));
-  const raw = candidates(table, task, snapshot, { inferable });
+  const raw = candidates(table, task, snapshot, {
+    inferable,
+    ...(catalog === undefined ? {} : { catalog }),
+  });
   const kept: RouteCandidate[] = [];
   const pending: PendingRoute[] = [...(raw.pending ?? [])];
   const rejected: { route: RouteCandidate['route']; reason: string }[] = [...raw.rejected];
@@ -265,6 +272,7 @@ async function cascadePrefix(input: {
   tablePath?: string;
   table: RouteTable;
   task: RouteTask;
+  catalog?: ServedCatalog;
   text: string;
   formula: Formula;
   snapshot: HealthSnapshot;
@@ -285,22 +293,28 @@ async function cascadePrefix(input: {
   askT2: boolean;
   gateReason: string;
 }> {
-  const { table, task, snapshot, formula } = input;
+  const { table, task, snapshot, formula, catalog } = input;
   const stages: CascadeStage[] = [];
   const tuning = recallTuning(input.recall);
   const predicate = input.successPredicate ?? formula.success ?? 'merged_first_round';
 
   // T0 — carried fields only; formula questions inferable
   const t0Start = Date.now();
-  const t0 = cascadeT0({ table, task, snapshot, formula });
+  const t0 = cascadeT0({ table, task, snapshot, formula, catalog });
   const contenderNames = t0.set.candidates.map(c => c.route.name);
   const allNames = [...contenderNames, ...t0.pending.map(p => p.route.name)];
   stages.push(
-    stageRecord('T0', allNames, contenderNames, Date.now() - t0Start, {
-      note:
-        t0.pending.length === 0
-          ? `${contenderNames.length} candidate(s) survived rules + health`
-          : `${contenderNames.length} candidate(s), ${t0.pending.length} pending on formula answers`,
+    stageRecord({
+      stage: 'T0',
+      before: allNames,
+      after: contenderNames,
+      latencyMs: Date.now() - t0Start,
+      ...{
+        note:
+          t0.pending.length === 0
+            ? `${contenderNames.length} candidate(s) survived rules + health`
+            : `${contenderNames.length} candidate(s), ${t0.pending.length} pending on formula answers`,
+      },
     })
   );
 
@@ -425,6 +439,7 @@ async function askOrReplayFormula(args: {
 }): Promise<{
   asked: Awaited<ReturnType<typeof askQuestions>>;
   t3Used: boolean;
+  t3Attempted: boolean;
   cache: RouteCacheInfo | undefined;
 }> {
   const { decision, judge, formula, mode, cascade, stages } = args;
@@ -455,6 +470,7 @@ async function askOrReplayFormula(args: {
       : undefined;
   let asked: Awaited<ReturnType<typeof askQuestions>> = null;
   let t3Used = false;
+  let t3Attempted = false;
   let cache: RouteCacheInfo | undefined;
   if (hit !== undefined) {
     // replay — the cached DecideResult stands in for a fresh ask;
@@ -465,17 +481,29 @@ async function askOrReplayFormula(args: {
     asked = { res: hit.res, questions: formulaQuestions(formula), features, answers };
     t3Used = hit.t3;
     cache = cacheInfo(plan, true);
+    const contenders = cascade.candidates.map(c => c.route.name);
     stages.push(
-      stageRecord(
-        t3Used ? 'T3' : 'T2',
-        cascade.candidates.map(c => c.route.name),
-        [],
-        consultMs,
-        {
+      stageRecord({
+        stage: t3Used ? 'T3' : 'T2',
+        before: cascade.candidates.map(c => c.route.name),
+        after: [],
+        latencyMs: consultMs,
+        ...{
           note: `cache hit — the judge's answers replayed (${formatCacheAge(hit.ageMs)} old)`,
-        }
-      )
+        },
+      })
     );
+    if (t3Used) {
+      stages.push(
+        stageRecord({
+          stage: 'T3',
+          before: contenders,
+          after: contenders,
+          latencyMs: 0,
+          note: 'cache hit — the escalate answer was replayed',
+        })
+      );
+    }
   } else if (mayAsk) {
     const t2Start = Date.now();
     asked = await askQuestions({ router, judge: judge!, formula, text });
@@ -484,6 +512,7 @@ async function askOrReplayFormula(args: {
     // lowConfidence; a confident T2 never reaches it, and an absent
     // escalate leaves the table order standing
     if (asked !== null && asked.res.lowConfidence.length > 0 && decision.escalate !== undefined) {
+      t3Attempted = true;
       const escalated = await escalateLowConfidence({
         dir,
         router,
@@ -494,24 +523,25 @@ async function askOrReplayFormula(args: {
         asked,
       });
       if (escalated !== null) {
-        asked = escalated;
-        t3Used = true;
+        asked = escalated.result;
+        t3Used = escalated.merged;
       }
     }
+    const contenders = cascade.candidates.map(c => c.route.name);
     stages.push(
-      stageRecord(
-        t3Used ? 'T3' : 'T2',
-        cascade.candidates.map(c => c.route.name),
-        [],
-        Date.now() - t2Start,
-        {
+      stageRecord({
+        stage: t3Used ? 'T3' : 'T2',
+        before: cascade.candidates.map(c => c.route.name),
+        after: [],
+        latencyMs: Date.now() - t2Start,
+        ...{
           note: t3Used
             ? 'T2 low-confidence — the escalate provider re-answered'
             : asked === null
               ? 'the judge did not answer — inputs stay unresolved'
               : 'the judge answered the formula questions',
-        }
-      )
+        },
+      })
     );
     // memoize the stage answers — a judge that did not answer leaves
     // nothing worth replaying (transient failures are never cached);
@@ -522,18 +552,24 @@ async function askOrReplayFormula(args: {
     }
   } else {
     stages.push(
-      stageRecord('T2', [], [], 0, {
-        note:
-          cascade.gateReason +
-          (judge === undefined
-            ? ' — no decision model configured'
-            : mode === 'off'
-              ? ' — the decision model is off'
-              : ''),
+      stageRecord({
+        stage: 'T2',
+        before: [],
+        after: [],
+        latencyMs: 0,
+        ...{
+          note:
+            cascade.gateReason +
+            (judge === undefined
+              ? ' — no decision model configured'
+              : mode === 'off'
+                ? ' — the decision model is off'
+                : ''),
+        },
       })
     );
   }
-  return { asked, t3Used, cache };
+  return { asked, t3Used, t3Attempted, cache };
 }
 
 /** Why the formula's inputs stayed unresolved — no model configured,
@@ -579,6 +615,7 @@ async function pickByFormula(input: {
   tablePath?: string;
   table: RouteTable;
   task: RouteTask;
+  catalog?: ServedCatalog;
   text: string;
   router?: FleetRouter;
   formula: Formula;
@@ -620,6 +657,7 @@ async function pickByFormula(input: {
     task,
     text,
     formula,
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     snapshot,
     invoke,
     ...(tablePath === undefined ? {} : { tablePath }),
@@ -639,9 +677,18 @@ async function pickByFormula(input: {
   const t1Settled = cascade.t1Decided !== undefined && !pendingNeeds;
   const t2CanOverride = invoke === 'always' && formulaMode(router) === 'enforce';
   if (t1Settled && !t2CanOverride) {
-    stages.push(stageRecord('T2', [], [], 0, { note: 'skipped — outcome recall already decided' }));
+    stages.push(
+      stageRecord({
+        stage: 'T2',
+        before: [],
+        after: [],
+        latencyMs: 0,
+        ...{ note: 'skipped — outcome recall already decided' },
+      })
+    );
     const decision = resolveRoute(table, task, snapshot, () => cascade.t1Decided, {
       set: { candidates: cascade.candidates, rejected: cascade.rejected },
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       picked: 'recall',
       formula: trace,
       cascade: { stages, decidedBy: 'recall' },
@@ -659,12 +706,19 @@ async function pickByFormula(input: {
   };
   if (!mayAsk) {
     stages.push(
-      stageRecord('T2', [], [], 0, {
-        note: `${cascade.gateReason}${formulaMode(router) === 'off' ? ' — the decision model is off' : ''}`,
+      stageRecord({
+        stage: 'T2',
+        before: [],
+        after: [],
+        latencyMs: 0,
+        ...{
+          note: `${cascade.gateReason}${formulaMode(router) === 'off' ? ' — the decision model is off' : ''}`,
+        },
       })
     );
     const decision = resolveRoute(table, task, snapshot, undefined, {
       set,
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       formula: trace,
       cascade: { stages, decidedBy: 'rules' },
     });
@@ -706,15 +760,15 @@ async function pickByFormula(input: {
     named = hit.pick ?? undefined;
     cache = cacheInfo(plan, true);
     stages.push(
-      stageRecord(
-        'T2',
-        cascade.candidates.map(c => c.route.name),
-        named !== undefined ? [named] : cascade.candidates.map(c => c.route.name),
-        consultMs,
-        {
+      stageRecord({
+        stage: 'T2',
+        before: cascade.candidates.map(c => c.route.name),
+        after: named !== undefined ? [named] : cascade.candidates.map(c => c.route.name),
+        latencyMs: consultMs,
+        ...{
           note: `cache hit — the judge's pick replayed (${formatCacheAge(hit.ageMs)} old)`,
-        }
-      )
+        },
+      })
     );
   } else {
     const t2Start = Date.now();
@@ -724,6 +778,7 @@ async function pickByFormula(input: {
       description:
         c.route.description ?? `chain: ${c.route.chain.map(e => e.provider).join(' → ')}`,
     }));
+    let traceEmitted = false;
     // T3 — the escalate judge rides routePick; it answers only when T2's
     // pick sits in lowConfidence (bro-0ykhg.2)
     const escalate = await escalateJudgeFor(dir, router, input.escalate);
@@ -738,6 +793,40 @@ async function pickByFormula(input: {
           resolved,
           mode: formulaMode(router),
           ...(escalate === undefined ? {} : { escalate }),
+          onTrace: pickTrace => {
+            traceEmitted = true;
+            const contenders = set.candidates.map(c => c.route.name);
+            const t2After = pickTrace.t2Pick === undefined ? contenders : [pickTrace.t2Pick];
+            stages.push(
+              stageRecord({
+                stage: 'T2',
+                before: contenders,
+                after: t2After,
+                latencyMs: pickTrace.t2LatencyMs,
+                note:
+                  pickTrace.t2Pick === undefined
+                    ? 'the judge named no confident candidate'
+                    : `the judge picked ${pickTrace.t2Pick}`,
+              })
+            );
+            if (pickTrace.t3Attempted) {
+              const t3After = pickTrace.finalPick === undefined ? t2After : [pickTrace.finalPick];
+              stages.push(
+                stageRecord({
+                  stage: 'T3',
+                  before: t2After,
+                  after: t3After,
+                  latencyMs: pickTrace.t3LatencyMs,
+                  ...(pickTrace.t3Merged && pickTrace.finalPick !== undefined
+                    ? { decided: pickTrace.finalPick }
+                    : {}),
+                  note: pickTrace.t3Merged
+                    ? `the escalate provider picked ${pickTrace.finalPick}`
+                    : 'the escalate provider changed nothing — T2 stands',
+                })
+              );
+            }
+          },
         });
       } catch (err) {
         console.error(
@@ -746,20 +835,20 @@ async function pickByFormula(input: {
         );
       }
     }
-    stages.push(
-      stageRecord(
-        'T2',
-        cascade.candidates.map(c => c.route.name),
-        set.candidates.map(c => c.route.name),
-        Date.now() - t2Start,
-        {
+    if (!traceEmitted) {
+      stages.push(
+        stageRecord({
+          stage: 'T2',
+          before: cascade.candidates.map(c => c.route.name),
+          after: named === undefined ? set.candidates.map(c => c.route.name) : [named],
+          latencyMs: Date.now() - t2Start,
           note:
             named === undefined
               ? 'the judge named no confident candidate'
               : `the judge picked ${named}`,
-        }
-      )
-    );
+        })
+      );
+    }
     // memoize the stage answer — a pick formula's T2 output IS the
     // pick name; the CAS write rejects it if an invalidation landed
     // while the judge was thinking
@@ -771,6 +860,7 @@ async function pickByFormula(input: {
   const trusted = formulaMode(router) === 'enforce' && named !== undefined;
   const decision = resolveRoute(table, task, snapshot, () => named, {
     set,
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     formula: trace,
     cascade: { stages, decidedBy: trusted ? 'judge' : 'rules' },
     ...(cache === undefined ? {} : { cache }),
@@ -847,7 +937,10 @@ async function escalateLowConfidence(input: {
   formula: Formula;
   text: string;
   asked: NonNullable<Awaited<ReturnType<typeof askQuestions>>>;
-}): Promise<NonNullable<Awaited<ReturnType<typeof askQuestions>>> | null> {
+}): Promise<{
+  result: NonNullable<Awaited<ReturnType<typeof askQuestions>>>;
+  merged: boolean;
+} | null> {
   const { dir, router, provider, formula, text, asked } = input;
   try {
     const escJudge = await decisionJudge(dir, {
@@ -878,6 +971,7 @@ async function escalateLowConfidence(input: {
     const mergedAnswers = { ...asked.res.answers };
     const mergedLow = new Set(res.lowConfidence);
     const lowKeys = new Set(asked.res.lowConfidence);
+    let merged = false;
     for (const [key, answer] of Object.entries(res.answers)) {
       if (!mergedLow.has(key) && lowKeys.has(key)) {
         Object.defineProperty(mergedAnswers, key, {
@@ -886,6 +980,7 @@ async function escalateLowConfidence(input: {
           writable: true,
           configurable: true,
         });
+        merged = true;
       }
     }
     const mergedRes: DecideResult = {
@@ -897,7 +992,7 @@ async function escalateLowConfidence(input: {
       model: res.model ?? asked.res.model,
     };
     const { features, answers } = formulaAnswersToFeatures(formula, mergedRes);
-    return { res: mergedRes, questions: asked.questions, features, answers };
+    return { result: { res: mergedRes, questions: asked.questions, features, answers }, merged };
   } catch {
     return null;
   }
@@ -923,6 +1018,7 @@ async function decideByQuestions(
     task,
     text,
     formula,
+    ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
     snapshot,
     invoke,
     ...(input.tablePath === undefined ? {} : { tablePath: input.tablePath }),
@@ -947,13 +1043,22 @@ async function decideByQuestions(
   const t2CanOverride = invoke === 'always' && judge !== undefined && mode === 'enforce';
   if (t1Settled && !t2CanOverride) {
     decidedBy = 'recall';
-    stages.push(stageRecord('T2', [], [], 0, { note: 'skipped — outcome recall already decided' }));
+    stages.push(
+      stageRecord({
+        stage: 'T2',
+        before: [],
+        after: [],
+        latencyMs: 0,
+        ...{ note: 'skipped — outcome recall already decided' },
+      })
+    );
     const set = {
       candidates: cascade.candidates,
       rejected: unresolvedRejects(cascade.pending, cascade.rejected),
     };
     const decision = resolveRoute(table, task, snapshot, () => cascade.t1Decided, {
       set,
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       picked: 'recall',
       formula: trace,
       cascade: { stages, decidedBy },
@@ -990,7 +1095,9 @@ async function decideByQuestions(
     addNote(trace, unansweredNote(router, mode, cascade));
   }
 
-  const set0 = candidates(table, effective, snapshot);
+  const set0 = candidates(table, effective, snapshot, {
+    catalog: input.catalog,
+  });
   const { set: filteredSet, fired } = applyFormulaFilters(set0, formula, effective);
   trace.filtered = fired;
   // T1's reorder rides the post-eval set ONLY on the rules fallback —
@@ -1027,6 +1134,7 @@ async function decideByQuestions(
   if (formula.shape === 'features') {
     decision = resolveRoute(table, effective, snapshot, undefined, {
       set,
+      ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
       formula: trace,
       cascade: cascadeTrace,
       ...(cache === undefined ? {} : { cache }),
@@ -1047,6 +1155,7 @@ async function decideByQuestions(
       // ranking, not the fallback the formula contract names
       decision = resolveRoute(table, effective, snapshot, undefined, {
         set: inTableOrder(set, table),
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         formula: trace,
         cascade: cascadeTrace,
         reason: `the table's own order — ${scoring.skipped}`,
@@ -1055,6 +1164,7 @@ async function decideByQuestions(
     } else if (scoring.winner === undefined) {
       decision = resolveRoute(table, effective, snapshot, undefined, {
         set,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         formula: trace,
         cascade: cascadeTrace,
         ...(cache === undefined ? {} : { cache }),
@@ -1063,6 +1173,7 @@ async function decideByQuestions(
       const winner = scoring.winner;
       decision = resolveRoute(table, effective, snapshot, () => winner, {
         set,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         picked: 'formula',
         formula: trace,
         cascade: cascadeTrace,
@@ -1144,6 +1255,7 @@ export async function decideByFormula(input: FormulaDecisionInput): Promise<Form
         task,
         text,
         formula,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         snapshot,
         invoke: input.invoke ?? 'ambiguous',
         ...(input.tablePath === undefined ? {} : { tablePath: input.tablePath }),
@@ -1156,8 +1268,14 @@ export async function decideByFormula(input: FormulaDecisionInput): Promise<Form
       });
       const stages = [...cascade.stages];
       stages.push(
-        stageRecord('T2', [], [], 0, {
-          note: 'no decision model configured — the judge is never called',
+        stageRecord({
+          stage: 'T2',
+          before: [],
+          after: [],
+          latencyMs: 0,
+          ...{
+            note: 'no decision model configured — the judge is never called',
+          },
         })
       );
       // no judge exists on this path — invoke=always has nothing to ask,
@@ -1170,6 +1288,7 @@ export async function decideByFormula(input: FormulaDecisionInput): Promise<Form
       const pick = decidedBy === 'recall' ? () => cascade.t1Decided : undefined;
       const decision = resolveRoute(table, task, snapshot, pick, {
         set,
+        ...(input.catalog === undefined ? {} : { catalog: input.catalog }),
         picked: decidedBy === 'recall' ? 'recall' : undefined,
         formula: trace,
         cascade: { stages, decidedBy },

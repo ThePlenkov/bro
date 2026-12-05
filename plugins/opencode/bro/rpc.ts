@@ -30,6 +30,9 @@ export interface BroBead {
   id: string;
   title: string;
   assignee?: string;
+  priority?: number;
+  /** Epoch ms when the bead was created, when the task backend reports one. */
+  createdAt?: number;
 }
 
 /** One fleet agent. */
@@ -89,6 +92,8 @@ const bead = {
     id: { type: 'string' },
     title: { type: 'string' },
     assignee: { type: 'string' },
+    priority: { type: 'integer' },
+    createdAt: { type: 'integer' },
   },
   required: ['id', 'title'],
   additionalProperties: false,
@@ -305,6 +310,71 @@ const asInt = (value: unknown): number | undefined =>
 const asObj = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 
+const ISO_CLOCK_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/;
+const ISO_ZONE_RE = /^(Z|[+-]\d{2}:?\d{2})$/;
+
+const DIGIT_RE = /^\d$/;
+
+const digitAt = (value: string, index: number): boolean => DIGIT_RE.test(value.charAt(index));
+
+interface IsoTimestampParts {
+  clock: string;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  zone: string;
+}
+
+function isoTimestampParts(value: string): IsoTimestampParts | undefined {
+  const match = ISO_CLOCK_RE.exec(value);
+  if (match === null) return undefined;
+  let index = 19;
+  if (value.charAt(index) === '.') {
+    index += 1;
+    const fractionStart = index;
+    while (digitAt(value, index)) index += 1;
+    if (index === fractionStart) return undefined;
+  }
+  const zone = value.slice(index);
+  if (!ISO_ZONE_RE.test(zone)) return undefined;
+  return {
+    clock: value.slice(0, 19),
+    year: Number(match[1]),
+    month: Number(match[2]),
+    day: Number(match[3]),
+    hour: Number(match[4]),
+    minute: Number(match[5]),
+    second: Number(match[6]),
+    zone,
+  };
+}
+
+function validIsoZone(zone: string): boolean {
+  if (zone === 'Z') return true;
+  if (Number(zone.slice(1, 3)) > 23) return false;
+  return Number(zone.slice(-2)) <= 59;
+}
+
+function exactCalendarClock(parts: IsoTimestampParts): boolean {
+  const probe = new Date(0);
+  probe.setUTCFullYear(parts.year, parts.month - 1, parts.day);
+  probe.setUTCHours(parts.hour, parts.minute, parts.second, 0);
+  return probe.toISOString().slice(0, 19) === parts.clock;
+}
+
+function parseCreatedAt(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parts = isoTimestampParts(value);
+  if (parts === undefined) return undefined;
+  if (!validIsoZone(parts.zone)) return undefined;
+  if (!exactCalendarClock(parts)) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isInteger(parsed) ? parsed : undefined;
+}
+
 function parseBeads(value: unknown): BroBead[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap(row => {
@@ -313,6 +383,10 @@ function parseBeads(value: unknown): BroBead[] {
     if (typeof o.id !== 'string' || typeof o.title !== 'string') return [];
     const bead: BroBead = { id: o.id, title: o.title };
     if (typeof o.assignee === 'string') bead.assignee = o.assignee;
+    const priority = asInt(o.priority);
+    if (priority !== undefined) bead.priority = priority;
+    const createdAt = parseCreatedAt(o.created_at);
+    if (createdAt !== undefined) bead.createdAt = createdAt;
     return [bead];
   });
 }
@@ -376,6 +450,19 @@ export function emptyBoard(): BroBoard {
   };
 }
 
+function addBoardMetadata(board: BroBoard, value: Record<string, unknown>): void {
+  if (typeof value.dir === 'string') board.dir = value.dir;
+  if (typeof value.branch === 'string') board.branch = value.branch;
+  const watch = asObj(value.watch);
+  if (watch !== null) {
+    board.watch = { ageMs: asInt(watch.ageMs) ?? 0, attention: asInt(watch.attention) ?? 0 };
+  }
+  const act = asObj(value.act);
+  if (act !== null && typeof act.pr === 'number' && typeof act.url === 'string') {
+    board.act = { pr: act.pr, url: act.url };
+  }
+}
+
 /** Parse `bro status --json` output into the board. Unparseable output
  *  yields the EMPTY board — never a throw, never a partial lie. */
 export function parseBoard(out: string): BroBoard {
@@ -392,8 +479,6 @@ export function parseBoard(out: string): BroBoard {
   const beads = asObj(o.beads) ?? {};
   const fleet = asObj(o.fleet) ?? {};
   const loop = asObj(o.loop) ?? {};
-  const watch = asObj(o.watch);
-  const act = asObj(o.act);
   const board: BroBoard = {
     dirty: asInt(o.dirty) ?? 0,
     inWork: parseBeads(beads.inProgress),
@@ -405,14 +490,7 @@ export function parseBoard(out: string): BroBoard {
     worktrees: parseWorktrees(o.worktrees),
     attention: asInt(o.attention) ?? 0,
   };
-  if (typeof o.dir === 'string') board.dir = o.dir;
-  if (typeof o.branch === 'string') board.branch = o.branch;
-  if (watch !== null) {
-    board.watch = { ageMs: asInt(watch.ageMs) ?? 0, attention: asInt(watch.attention) ?? 0 };
-  }
-  if (act !== null && typeof act.pr === 'number' && typeof act.url === 'string') {
-    board.act = { pr: act.pr, url: act.url };
-  }
+  addBoardMetadata(board, o);
   return board;
 }
 

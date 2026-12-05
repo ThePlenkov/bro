@@ -30,6 +30,7 @@ and why to use the command. The CLI owns how.
 | `retro`       | Session end, before the final answer, or when the retro-on-stop guard fires                            | The session-end checklist: loose ends, hand-rolled mechanics, call economy, lesson capture, debt sweep |
 | `sdd`         | The repo enables spec-driven development or asks about missing-spec nudges                             | Put a written spec before code for claimed work                                                        |
 | `serve`       | A thin client needs the bro facade over HTTP                                                           | Expose local agents and fleet snapshots over loopback JSON                                             |
+| `ship`        | `/bro:ship` (Claude Code owns the bare `/ship`), or a PR to ship with proof                            | Only exit 0 is shipped; claims quote the proof bundle; the act gate is never bypassed                  |
 | `stack`       | Work should land as a stacked bead → worktree → PR chain                                               | Push beads onto ordered stacks, then sync after merges                                                 |
 | `status`      | A thin client needs the live board in one read                                                         | `bro fleet status --json` is the contract; `--deep` adds the act gate                                  |
 | `sweep`       | `/sweep`, or prune/dispose of closed beads                                                             | The burn is gated on harvest — the refusal is the feature                                              |
@@ -45,11 +46,11 @@ The portable package is the repo root: `plugin.json`
 ([Agent Plugins](https://agent-plugins.org/)) and `skills/<name>/SKILL.md`
 ([Agent Skills](https://agentskills.io/)). Every agent reads that pair.
 Claude and Codex install that root. Their extras are a client manifest
-and a hook map (`plugins/claude/bro/hooks/hooks.json`,
-`plugins/codex/bro/hooks/hooks.json`), not a second `skills/`
-tree. Cursor and Devin still add those extras under `plugins/<client>/bro`. OpenCode, Kilo, and pi are
+and a hook map (`integrations/claude/hooks/hooks.json`,
+`integrations/codex/hooks/hooks.json`), not a second `skills/`
+tree. Cursor and provider-a still add those extras under `integrations/<client>`. OpenCode, Kilo, and pi are
 different: they're native plugins installed by `bro clients install <client>`
-— a self-contained module (`plugins/<client>/bro/bro.ts`) carrying hooks
+— a self-contained module (`integrations/<client>/bro.ts`) carrying hooks
 inline, with no skills tree beside it.
 
 `scripts/gen-plugins.ts` keeps those host extras in step. The CLI bundle
