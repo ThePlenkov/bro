@@ -38,6 +38,7 @@ import {
   priorQuestions,
   settleQuestions,
 } from './asked.ts';
+import { type ActGatePrRef, isActGatePrRef } from './act-gate.ts';
 import { type AbandonedSlice, abandonSlice, type SliceTasks } from './compensation.ts';
 import type { InceptSlice } from './incept.ts';
 
@@ -49,8 +50,23 @@ export type FanoutVerdict = (typeof FANOUT_VERDICTS)[number];
  *  final. */
 export type SliceState = 'landed' | 'moving' | 'parked' | 'dropped' | 'blocked' | 'abandoned';
 
+/** The merge identity a completed child established at its act gate —
+ *  the exact PR ref and merge commit sha journaled by the child merge
+ *  stage, plus optional provenance. This is evidence identity, never a
+ *  fanout-owned invention. */
+export interface SliceLanding {
+  pr: ActGatePrRef;
+  mergeSha: string;
+  headSha?: string;
+  url?: string;
+  mergedBy?: string;
+}
+
 /** A child run's outcome as the drive seam reports it — the shape of
- *  the runner's RunResult, minus its ctx. */
+ *  the runner's RunResult, minus its ctx except for the explicit
+ *  landing fact the merge stage established. `end` without that fact is
+ *  a drive-contract break: fanout must not journal an unidentifiable
+ *  landing as evidence-ready. */
 export interface ChildOutcome {
   runId: string;
   outcome: 'end' | 'park' | 'close' | 'abandon';
@@ -58,6 +74,9 @@ export interface ChildOutcome {
   verdict?: string;
   alert?: string;
   detail?: string;
+  /** required when `outcome` is `end` — the child merge act-gate's
+   *  validated PR identity and merge sha */
+  landing?: SliceLanding;
 }
 
 /** What the drive seam starts or resumes: the child run `run` for
@@ -78,6 +97,9 @@ export interface SliceRun {
   detail?: string;
   /** the blockers a `blocked` slice waits on */
   waiting_on?: string[];
+  /** the child merge identity — present on a `landed` slice so evidence
+   *  can name exactly what landed without rereading or guessing */
+  landing?: SliceLanding;
 }
 
 export interface FanoutPayload {
@@ -307,6 +329,79 @@ function classify(child: ChildOutcome): Pick<SliceRun, 'state' | 'at' | 'detail'
   return moving ? { state: 'moving', at, ...detail } : { state: 'parked', at, ...detail };
 }
 
+interface LandingExtra {
+  key: 'headSha' | 'url' | 'mergedBy';
+  read: (raw: { headSha?: unknown; url?: unknown; mergedBy?: unknown }) => unknown;
+  write: (landing: SliceLanding, value: string) => void;
+}
+
+const LANDING_EXTRAS: readonly LandingExtra[] = [
+  {
+    key: 'headSha',
+    read: raw => raw.headSha,
+    write: (landing, value) => {
+      landing.headSha = value;
+    },
+  },
+  {
+    key: 'url',
+    read: raw => raw.url,
+    write: (landing, value) => {
+      landing.url = value;
+    },
+  },
+  {
+    key: 'mergedBy',
+    read: raw => raw.mergedBy,
+    write: (landing, value) => {
+      landing.mergedBy = value;
+    },
+  },
+];
+
+function landingExtraIssue(raw: Record<string, unknown>, extra: LandingExtra): string | undefined {
+  const value = extra.read(raw);
+  return value !== undefined && typeof value !== 'string'
+    ? `landing ${extra.key} must be a string`
+    : undefined;
+}
+
+function landingIssue(raw: unknown): string | undefined {
+  if (!isRecord(raw)) return 'landing must be a record';
+  if (!isActGatePrRef(raw.pr)) return 'landing pr is malformed';
+  if (!nonEmpty(raw.mergeSha)) return 'landing mergeSha must be a non-empty string';
+  return LANDING_EXTRAS.map(extra => landingExtraIssue(raw, extra)).find(
+    issue => issue !== undefined
+  );
+}
+
+/** Copy only the validated optional provenance keys — never arbitrary
+ *  drive-seam extras. */
+function copyLandingExtras(raw: SliceLanding, landing: SliceLanding): void {
+  for (const extra of LANDING_EXTRAS) {
+    const value = extra.read(raw);
+    if (typeof value === 'string') extra.write(landing, value);
+  }
+}
+
+/** The validated landing fact a completed child carried, copied field
+ *  by field so no drive-seam extras launder into the parent journal. An
+ *  ended child without it is a contract break, not an unverifiable
+ *  slice: the merge happened or it did not, and fanout must never
+ *  invent the identity either way. */
+function landingOf(child: ChildOutcome): SliceLanding | undefined {
+  if (child.outcome !== 'end') return undefined;
+  const raw = child.landing;
+  if (raw === undefined) {
+    throw new FanoutError(`child ${child.runId} ended without its merge landing identity`);
+  }
+  const issue = landingIssue(raw);
+  if (issue !== undefined) throw new FanoutError(`child ${child.runId}: ${issue}`);
+  const landing: SliceLanding = { pr: raw.pr, mergeSha: raw.mergeSha };
+  copyLandingExtras(raw, landing);
+  return landing;
+}
+
 interface Pass {
   deps: FanoutDeps;
   call: StageCall;
@@ -346,7 +441,8 @@ async function sliceRun(
   }
   const workOrder = await p.deps.workOrder(p.call, slice);
   const child = await p.deps.drive(p.call, { slice, run, workOrder });
-  return { ...base, run: child.runId, ...classify(child) };
+  const landing = landingOf(child);
+  return { ...base, run: child.runId, ...classify(child), ...(landing ? { landing } : {}) };
 }
 
 /** Drive every slice in dependency order — one child at a time. */

@@ -10,10 +10,36 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { JudgeUnavailable, UnknownProviderError, writeAgentRegistry } from '@broject/core';
-import { type EngineHandler, type EngineMap, memoryJournal } from '@broject/pipeline';
+import {
+  JudgeUnavailable,
+  type PrTarget,
+  registerConnector,
+  type ReviewFacade,
+  UnknownProviderError,
+  unregisterConnector,
+  writeAgentRegistry,
+} from '@broject/core';
+import {
+  type ChildOutcome,
+  type EngineHandler,
+  type EngineMap,
+  type FanoutPayload,
+  fanoutStage,
+  type InceptSlice,
+  memoryJournal,
+  parsePipelineFormula,
+  runPipeline,
+  type StageCall,
+} from '@broject/pipeline';
+import { parse } from 'smol-toml';
 import { git, initRepo, inside, insideAsync } from './commands/testrepo.ts';
-import { delegatedJudge, engines, fleetStepRequest, observeAgent } from './pipeline-engines.ts';
+import {
+  delegatedJudge,
+  engines,
+  fleetStepRequest,
+  landedPr,
+  observeAgent,
+} from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
 
@@ -25,6 +51,125 @@ function asHandler(v: EngineMap[keyof EngineMap]): EngineHandler {
   }
   assert.ok(v !== undefined && typeof v === 'object', 'engine slot must be bound');
   return v as EngineHandler;
+}
+
+function fanoutEvidenceSlice(): InceptSlice {
+  return {
+    key: 'S1',
+    id: 'bro-o1jcd',
+    title: 'slice S1',
+    requirements: ['BRO-54#R1'],
+    blocked_by: [],
+    created: true,
+  };
+}
+
+function fanoutEvidenceFormula() {
+  return parsePipelineFormula(
+    parse(`
+version = 1
+[[stages]]
+name = "develop"
+engine = "fanout"
+verdicts = ["landed"]
+[transitions]
+develop = { landed = "end" }
+`)
+  );
+}
+
+async function runFanoutEvidenceRun(pr: string, mergeSha: string) {
+  const slice = fanoutEvidenceSlice();
+  const formula = fanoutEvidenceFormula();
+  const child = {
+    runId: '',
+    outcome: 'end',
+    stage: 'capture',
+    landing: { pr, mergeSha },
+  } as ChildOutcome;
+  const fanout = fanoutStage({
+    drive: (_call, driven) => ({ ...child, runId: driven.run }),
+    tasks: () => ({ get: () => undefined }),
+    workOrder: () => 'review-ahead work order',
+  });
+  const journal = memoryJournal('parent-l42lx27');
+  const result = await runPipeline(formula, 'bro-nl8e8', {
+    engines: { fanout },
+    journal,
+    runId: journal.runId,
+    formulaSha: 'f00d',
+    ctx: { triage: { slices: [slice] } },
+  });
+  const journaled = journal.rows().find(r => r.stage === 'develop' && r.verdict === 'landed');
+  return {
+    payload: result.ctx.develop as FanoutPayload,
+    journaled: journaled?.payload as FanoutPayload | undefined,
+    call: {
+      runId: result.runId,
+      item: result.item,
+      stage: { name: 'evidence', engine: 'evidence', verdicts: ['proven'] } as never,
+      attempt: 1,
+      ctx: result.ctx,
+      journal,
+    } satisfies StageCall,
+  };
+}
+
+function assertFanoutIdentity(
+  run: { payload: FanoutPayload; journaled: FanoutPayload | undefined; call: StageCall },
+  pr: string,
+  mergeSha: string
+): void {
+  assert.deepEqual(run.payload.slices[0]?.landing, { pr, mergeSha });
+  assert.deepEqual(run.journaled?.slices[0]?.landing, { pr, mergeSha });
+  assert.equal(landedPr(run.call), pr);
+}
+
+function evidenceHost(pr: string, mergeSha: string) {
+  const repo = 'ThePlenkov/bro';
+  const reads: PrTarget[] = [];
+  const checkShas: string[] = [];
+  const host = {
+    resolveRepo: () => repo,
+    parsePrRef: (text: string) => (text === pr ? { repo, pr: 1663 } : null),
+    prMeta: (target: PrTarget) => {
+      reads.push(target);
+      return {
+        state: 'MERGED',
+        isDraft: false,
+        url: pr,
+        headSha: '3898cef1c25fcc621d8152e2ed16eeb41b02adb1',
+        headRef: 'work/bro-o1jcd',
+        baseRef: 'main',
+        mergeable: 'MERGEABLE',
+        mergeState: 'CLEAN',
+        mergeSha,
+      };
+    },
+    requiredStatusChecks: () => ['build'],
+    commitChecks: (_repo: string, sha: string) => {
+      checkShas.push(sha);
+      return [{ name: 'build', bucket: 'pass', state: 'SUCCESS' }];
+    },
+  } as unknown as ReviewFacade;
+  return { repo, reads, checkShas, host };
+}
+
+async function invokeEvidenceInRepo(host: ReviewFacade, call: StageCall) {
+  const connector = { name: 'evidence-fixture', reviews: () => host };
+  const { root, main } = initRepo('bro-engines-l42lx27-');
+  writeFileSync(
+    join(main, 'bro.config.json'),
+    JSON.stringify({ connectors: { reviews: connector.name } })
+  );
+  registerConnector(connector);
+  try {
+    return await insideAsync(main, root, async () =>
+      asHandler(engines(main).evidence).invoke(call)
+    );
+  } finally {
+    unregisterConnector(connector.name);
+  }
 }
 
 describe('fleetStepRequest — the verify→work convergence contract (bro-l42lx.22)', () => {
@@ -109,6 +254,21 @@ describe('production engines(dir)', () => {
         'unverifiable'
       );
     });
+  });
+
+  test('bro-l42lx.27: a landed child PR+sha reaches parent evidence as the exact PR identity', async () => {
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
+    const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    assertFanoutIdentity(run, pr, mergeSha);
+
+    const fixture = evidenceHost(pr, mergeSha);
+    const out = await invokeEvidenceInRepo(fixture.host, run.call);
+    assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
+    assert.equal(out.verdict, 'proven');
+    assert.equal((out.payload as { sha?: string }).sha, mergeSha);
+    assert.deepEqual(fixture.reads, [{ repo: fixture.repo, pr: 1663 }]);
+    assert.deepEqual(fixture.checkShas, [mergeSha]);
   });
 
   test('building the map needs no judge or review connector configured', () => {

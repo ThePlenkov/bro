@@ -823,6 +823,17 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
   const stub = (c: StageCall) => ({
     verdict: BY_STAGE[c.stage.name] ?? 'nope',
     ...(c.stage.name === 'classify' ? { payload: { complexity: 'simple' } } : {}),
+    ...(c.stage.name === 'merge'
+      ? {
+          payload: {
+            verdict: 'landed',
+            state: 'MERGED',
+            pr: 'https://github.com/ThePlenkov/bro/pull/1663',
+            headSha: 'head-sha-1663',
+            mergeSha: 'merge-sha-1663',
+          },
+        }
+      : {}),
   });
   const childMap = (seen: StageCall[]): EngineMap => {
     const fn = (c: StageCall) => {
@@ -840,6 +851,11 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
     const parent = PARENT_SHIP1;
     const out = await drive(parent, { slice, run: 'ship1.s1.0', workOrder: 'WO' });
     assert.deepEqual([out.runId, out.outcome, out.stage], ['ship1.s1.0', 'end', 'capture']);
+    assert.deepEqual(out.landing, {
+      pr: 'https://github.com/ThePlenkov/bro/pull/1663',
+      headSha: 'head-sha-1663',
+      mergeSha: 'merge-sha-1663',
+    });
     assert.equal(seen[0]?.ctx.work_order, 'WO');
     assert.deepEqual(seen[0]?.ctx[SHIP_LINEAGE_CTX], { run: 'ship1', item: 'bro-epic' });
     assert.equal(seen[0]?.customer, 'alice');

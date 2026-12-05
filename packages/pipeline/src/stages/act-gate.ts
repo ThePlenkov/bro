@@ -182,7 +182,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 /** A usable PR ref — positive integer, non-empty string, or non-empty
  *  record. The stage validates presence + shape only; what the ref
  *  MEANS (number vs url vs {repo, pr}) is the probe's vocabulary. */
-function isPrRef(v: unknown): v is ActGatePrRef {
+export function isActGatePrRef(v: unknown): v is ActGatePrRef {
   if (typeof v === 'number') {
     return Number.isInteger(v) && v > 0;
   }
@@ -210,7 +210,7 @@ function prCandidate(ctx: PipelineContext): unknown {
  *  fail-closed alert. */
 function actGatePrFromContext(ctx: PipelineContext): ActGatePrRef | undefined {
   const raw = prCandidate(ctx);
-  return isPrRef(raw) ? raw : undefined;
+  return isActGatePrRef(raw) ? raw : undefined;
 }
 
 /** The PR ref a pending act-gate journal was acting on, reconstructed
@@ -235,7 +235,7 @@ function resolvePr(call: StageCall): { ref: ActGatePrRef } | { alert: EngineAler
       },
     };
   }
-  if (!isPrRef(raw)) {
+  if (!isActGatePrRef(raw)) {
     return {
       alert: {
         alert: PARK_ALERTS.prIdentityMissing,

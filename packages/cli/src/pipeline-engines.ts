@@ -83,9 +83,11 @@ import {
   fileVerdictStore,
   type IntakeOutcome,
   intakeStage,
+  isActGatePrRef,
   journaledActGatePr,
   type LandContext,
   pipelineDir,
+  type PipelineContext,
   type PipelineRunView,
   type RetroReceipt,
   type ReviewDiff,
@@ -881,13 +883,52 @@ function agentTurn(dir: string, env: ReturnType<typeof loadAgentEnv>): TextTurn 
   };
 }
 
+const asRecord = (v: unknown): Record<string, unknown> | undefined =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined;
+
+function fanoutLandingPr(landing: Record<string, unknown>): ActGatePrRef {
+  if (!isActGatePrRef(landing.pr)) {
+    throw new Error('evidence: a landed fanout slice carries malformed merge identity');
+  }
+  if (typeof landing.mergeSha !== 'string') {
+    throw new Error('evidence: a landed fanout slice carries malformed merge identity');
+  }
+  if (landing.mergeSha === '') {
+    throw new Error('evidence: a landed fanout slice carries malformed merge identity');
+  }
+  return landing.pr;
+}
+
+/** The single landed slice's PR identity in a develop payload. Several
+ *  landed slices are NOT collapsed into one proof object — the current
+ *  evidence report is single-commit shaped, so ambiguity resolves to no
+ *  ref rather than proving the wrong merge. A present but malformed
+ *  landing is journal corruption and fails loud; an absent one is the
+ *  pre-bro-l42lx.27 journal shape and stays honestly unverifiable. */
+function fanoutLandedPr(ctx: PipelineContext): ActGatePrRef | undefined {
+  const develop = asRecord(ctx.develop);
+  const rows = develop?.slices;
+  if (!Array.isArray(rows)) return undefined;
+  const landed = rows
+    .map(asRecord)
+    .filter((r): r is Record<string, unknown> => r !== undefined)
+    .filter(r => r.state === 'landed');
+  if (landed.length !== 1) return undefined;
+  const landing = asRecord(landed[0]?.landing);
+  if (landing === undefined) return undefined;
+  return fanoutLandingPr(landing);
+}
+
 /** The landed PR a ship run's evidence proves — the merge stage's `pr`
- *  (flat or under `work`), the same identity act-gate merged. */
-function landedPr(call: StageCall): ActGatePrRef | undefined {
+ *  (flat or under `work`) on the fast path, or the one landed slice's
+ *  fanout-propagated merge identity on a developed ship run. */
+export function landedPr(call: StageCall): ActGatePrRef | undefined {
   const work = call.ctx.work;
   const nested =
     typeof work === 'object' && work !== null ? (work as Record<string, unknown>).pr : undefined;
-  const raw = call.ctx.pr ?? nested;
+  const raw = call.ctx.pr ?? nested ?? fanoutLandedPr(call.ctx);
   return typeof raw === 'number' ||
     typeof raw === 'string' ||
     (typeof raw === 'object' && raw !== null)

@@ -19,9 +19,12 @@ import {
   type DelegationSpec,
   type EngineMap,
   type FanoutChild,
+  type SliceLanding,
   fileJournal,
   formulaSha,
+  isActGatePrRef,
   type JournalRow,
+  type PipelineContext,
   type PipelineFormula,
   parsePipelineFormula,
   pipelineJournalPath,
@@ -68,6 +71,114 @@ const hasJournal = (file: string | null): file is string =>
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function landingContractError(runId: string, detail: string): Error {
+  return new Error(`ship: child ${runId} ended with a malformed merge landing — ${detail}`);
+}
+
+interface MergeExtra {
+  key: 'headSha' | 'url' | 'mergedBy';
+  read: (merge: Record<string, unknown>) => unknown;
+  write: (landing: Partial<SliceLanding>, value: string) => void;
+}
+
+const MERGE_EXTRAS: readonly MergeExtra[] = [
+  {
+    key: 'headSha',
+    read: merge => merge.headSha,
+    write: (landing, value) => {
+      landing.headSha = value;
+    },
+  },
+  {
+    key: 'url',
+    read: merge => merge.url,
+    write: (landing, value) => {
+      landing.url = value;
+    },
+  },
+  {
+    key: 'mergedBy',
+    read: merge => merge.mergedBy,
+    write: (landing, value) => {
+      landing.mergedBy = value;
+    },
+  },
+];
+
+function malformedMergeExtra(merge: Record<string, unknown>): MergeExtra | undefined {
+  return MERGE_EXTRAS.find(extra => {
+    const value = extra.read(merge);
+    return value !== undefined && typeof value !== 'string';
+  });
+}
+
+function mergeExtras(merge: Record<string, unknown>, runId: string): Partial<SliceLanding> {
+  const malformed = malformedMergeExtra(merge);
+  if (malformed !== undefined) {
+    throw landingContractError(runId, `${malformed.key} is malformed`);
+  }
+  const extras: Partial<SliceLanding> = {};
+  for (const extra of MERGE_EXTRAS) {
+    const value = extra.read(merge);
+    if (typeof value === 'string') extra.write(extras, value);
+  }
+  return extras;
+}
+
+function mergeRecord(ctx: PipelineContext, runId: string): Record<string, unknown> {
+  const merge = ctx.merge;
+  if (!isRecord(merge)) {
+    throw landingContractError(runId, 'the merge stage payload is missing');
+  }
+  return merge;
+}
+
+function assertMergeSettled(merge: Record<string, unknown>, runId: string): void {
+  if (merge.verdict !== 'landed') {
+    throw landingContractError(runId, 'the merge stage did not settle landed/MERGED');
+  }
+  if (merge.state !== 'MERGED') {
+    throw landingContractError(runId, 'the merge stage did not settle landed/MERGED');
+  }
+}
+
+function mergePr(merge: Record<string, unknown>, runId: string): SliceLanding['pr'] {
+  if (!isActGatePrRef(merge.pr)) {
+    throw landingContractError(runId, 'pr identity is malformed');
+  }
+  return merge.pr;
+}
+
+function mergeShaOf(merge: Record<string, unknown>, runId: string): string {
+  if (typeof merge.mergeSha !== 'string') {
+    throw landingContractError(runId, 'mergeSha is missing');
+  }
+  if (merge.mergeSha === '') throw landingContractError(runId, 'mergeSha is missing');
+  return merge.mergeSha;
+}
+
+function mergeIdentity(
+  ctx: PipelineContext,
+  runId: string
+): { merge: Record<string, unknown>; pr: SliceLanding['pr']; mergeSha: string } {
+  const merge = mergeRecord(ctx, runId);
+  assertMergeSettled(merge, runId);
+  return { merge, pr: mergePr(merge, runId), mergeSha: mergeShaOf(merge, runId) };
+}
+
+/** The exact merge fact the child act-gate journaled under its `merge`
+ *  stage scope. Reading the scoped payload is the journal contract: flat
+ *  context keys can be overwritten by later stages, while this record is
+ *  the payload the merge stage itself settled. */
+function childLanding(ctx: PipelineContext, runId: string): SliceLanding {
+  const identity = mergeIdentity(ctx, runId);
+  return {
+    pr: identity.pr,
+    mergeSha: identity.mergeSha,
+    ...mergeExtras(identity.merge, runId),
+  };
+}
 
 /** A channel's rows scoped to the item the gate reads for — item-less
  *  rows stay in (the validation rejects them loud), sibling items drop. */
@@ -364,6 +475,7 @@ export function childDriver(
       ...(r.verdict !== undefined ? { verdict: r.verdict } : {}),
       ...(r.alert !== undefined ? { alert: r.alert } : {}),
       ...(r.detail !== undefined ? { detail: r.detail } : {}),
+      ...(r.outcome === 'end' ? { landing: childLanding(r.ctx, r.runId) } : {}),
     };
   };
 }
