@@ -290,14 +290,21 @@ function isJournalRow(v: unknown): v is JournalRow {
   return ints && strings && typeof v.formula_sha === 'string' && optionalJournalFields(v);
 }
 
+const validCap = (v: unknown): boolean =>
+  v === undefined || (Number.isInteger(v) && (v as number) >= 0);
+
+const validVerdictSet = (v: unknown): boolean =>
+  v === undefined || (Array.isArray(v) && v.every(nonEmpty));
+
+const validSeed = (v: unknown): boolean => v === undefined || isRecord(v);
+
 function optionalJournalFields(v: Record<string, unknown>): boolean {
-  const cap = v.max_in_flight;
-  const capOk = cap === undefined || (Number.isInteger(cap) && (cap as number) >= 0);
-  const observeOk = v.observe === undefined || nonEmpty(v.observe);
-  const verdicts = v.fix_verdicts;
-  const verdictsOk =
-    verdicts === undefined || (Array.isArray(verdicts) && verdicts.every(nonEmpty));
-  return capOk && observeOk && verdictsOk && (v.seed_ctx === undefined || isRecord(v.seed_ctx));
+  return [
+    validCap(v.max_in_flight),
+    v.observe === undefined || nonEmpty(v.observe),
+    validVerdictSet(v.fix_verdicts),
+    validSeed(v.seed_ctx),
+  ].every(Boolean);
 }
 
 /** The whole journal file, malformed lines dropped — a torn last line

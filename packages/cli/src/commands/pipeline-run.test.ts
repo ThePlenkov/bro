@@ -783,6 +783,54 @@ export const engines = {
     assert.ok(freshRows.some(row => row.alert === 'admission-unavailable'));
   };
 
+  const scenarioRow = (
+    runId: string,
+    seq: number,
+    stage: 'work' | 'verify',
+    fields: Partial<SeedRow>
+  ): SeedRow => ({
+    runId,
+    item: `fx-${runId.slice(4)}`,
+    seq,
+    stage,
+    intent: stage === 'work' ? 'spawn' : 'verify',
+    ...fields,
+  });
+
+  const continuationRows = (): SeedRow[] => [
+    scenarioRow('run-continued', 1, 'work', { verdict: 'done' }),
+    scenarioRow('run-continued', 2, 'verify', {
+      verdict: 'failed',
+      payload: { notes: FIX_NOTES },
+    }),
+    scenarioRow('run-continued', 3, 'work', { fixRound: 1, notes: FIX_NOTES }),
+    scenarioRow('run-forged', 1, 'work', { fixRound: 1, notes: FIX_NOTES }),
+  ];
+
+  const customRows = (custom: string[]): SeedRow[] => [
+    scenarioRow('run-custom', 1, 'work', { verdict: 'done', fixVerdicts: custom }),
+    scenarioRow('run-custom', 2, 'verify', {
+      verdict: 'redo',
+      payload: { notes: FIX_NOTES },
+      fixVerdicts: custom,
+    }),
+    scenarioRow('run-excluded', 1, 'work', { verdict: 'done', fixVerdicts: custom }),
+    scenarioRow('run-excluded', 2, 'verify', {
+      verdict: 'failed',
+      payload: { notes: FIX_NOTES },
+      fixVerdicts: custom,
+    }),
+  ];
+
+  const runWakeRows = async (main: string, rows: SeedRow[]) => {
+    const plane = seedWakePlane({ main }, rows);
+    const eventsFile = join(main, 'wake-events.json');
+    const engines = seedEventsModule({ main, eventsFile });
+    const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
+    assert.equal(r.code, -1);
+    return { plane, events: JSON.parse(readFileSync(eventsFile, 'utf8')) as WakeEvent[] };
+  };
+
   test('a verify-failed fix round re-enters work admitted; a fresh spawn still needs the marker', async () => {
     const { root, main } = initRepo('bro-pipe-wake-fix-');
     await insideAsync(main, root, () =>
@@ -801,54 +849,14 @@ export const engines = {
     const { root, main } = initRepo('bro-pipe-wake-forge-');
     await insideAsync(main, root, () =>
       cleanEnv(async () => {
-        const rows: SeedRow[] = [
-          {
-            runId: 'run-continued',
-            item: 'fx-continued',
-            seq: 1,
-            stage: 'work',
-            intent: 'spawn',
-            verdict: 'done',
-          },
-          {
-            runId: 'run-continued',
-            item: 'fx-continued',
-            seq: 2,
-            stage: 'verify',
-            intent: 'verify',
-            verdict: 'failed',
-            payload: { notes: FIX_NOTES },
-          },
-          {
-            runId: 'run-continued',
-            item: 'fx-continued',
-            seq: 3,
-            stage: 'work',
-            intent: 'spawn',
-            fixRound: 1,
-            notes: FIX_NOTES,
-          },
-          {
-            runId: 'run-forged',
-            item: 'fx-forged',
-            seq: 1,
-            stage: 'work',
-            intent: 'spawn',
-            fixRound: 1,
-            notes: FIX_NOTES,
-          },
-        ];
-        const plane = seedWakePlane({ main }, rows);
-        const eventsFile = join(main, 'wake-events.json');
-        const engines = seedEventsModule({ main, eventsFile });
-        const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
-        assert.equal(r.code, -1);
-        const events = JSON.parse(readFileSync(eventsFile, 'utf8')) as WakeEvent[];
-        assert.deepEqual(events, [{ runId: 'run-continued', fixRound: 1, notes: FIX_NOTES }]);
-        const forgedRows = readJournalFile(join(plane, 'run-forged.journal.jsonl'));
+        const outcome = await runWakeRows(main, continuationRows());
+        assert.deepEqual(outcome.events, [
+          { runId: 'run-continued', fixRound: 1, notes: FIX_NOTES },
+        ]);
+        const forgedRows = readJournalFile(join(outcome.plane, 'run-forged.journal.jsonl'));
         assert.ok(forgedRows.some(row => row.alert === 'admission-unavailable'));
         assert.equal(
-          events.some(event => event.runId === 'run-forged'),
+          outcome.events.some(event => event.runId === 'run-forged'),
           false
         );
       })
@@ -859,55 +867,9 @@ export const engines = {
     const { root, main } = initRepo('bro-pipe-wake-custom-fix-');
     await insideAsync(main, root, () =>
       cleanEnv(async () => {
-        const custom = ['redo'];
-        const rows: SeedRow[] = [
-          {
-            runId: 'run-custom',
-            item: 'fx-custom',
-            seq: 1,
-            stage: 'work',
-            intent: 'spawn',
-            verdict: 'done',
-            fixVerdicts: custom,
-          },
-          {
-            runId: 'run-custom',
-            item: 'fx-custom',
-            seq: 2,
-            stage: 'verify',
-            intent: 'verify',
-            verdict: 'redo',
-            payload: { notes: FIX_NOTES },
-            fixVerdicts: custom,
-          },
-          {
-            runId: 'run-excluded',
-            item: 'fx-excluded',
-            seq: 1,
-            stage: 'work',
-            intent: 'spawn',
-            verdict: 'done',
-            fixVerdicts: custom,
-          },
-          {
-            runId: 'run-excluded',
-            item: 'fx-excluded',
-            seq: 2,
-            stage: 'verify',
-            intent: 'verify',
-            verdict: 'failed',
-            payload: { notes: FIX_NOTES },
-            fixVerdicts: custom,
-          },
-        ];
-        const plane = seedWakePlane({ main }, rows);
-        const eventsFile = join(main, 'wake-events.json');
-        const engines = seedEventsModule({ main, eventsFile });
-        const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
-        assert.equal(r.code, -1);
-        const events = JSON.parse(readFileSync(eventsFile, 'utf8')) as WakeEvent[];
-        assert.deepEqual(events, [{ runId: 'run-custom', fixRound: 1, notes: FIX_NOTES }]);
-        const excludedRows = readJournalFile(join(plane, 'run-excluded.journal.jsonl'));
+        const outcome = await runWakeRows(main, customRows(['redo']));
+        assert.deepEqual(outcome.events, [{ runId: 'run-custom', fixRound: 1, notes: FIX_NOTES }]);
+        const excludedRows = readJournalFile(join(outcome.plane, 'run-excluded.journal.jsonl'));
         assert.ok(excludedRows.some(row => row.alert === 'admission-unavailable'));
         assert.equal(
           excludedRows.some(row => row.stage === 'work' && row.verdict === 'done' && row.seq > 2),

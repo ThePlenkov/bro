@@ -199,6 +199,10 @@ function journalFileNames(d: string): string[] {
   }
 }
 
+/** The durable scoped-fix configuration journaled anywhere in this flow. */
+const journaledFixVerdicts = (records: JournalRow[]): string[] | undefined =>
+  records.find(r => Array.isArray(r.fix_verdicts))?.fix_verdicts?.slice();
+
 /** Every (run,item) flow on the plane. Rows group by item within the
  *  file's own run_id (run_id↔item is 1:1 by contract; a mixed file
  *  still yields honest per-item views — the runner's
@@ -254,7 +258,7 @@ export function scanPipelineRuns(
         formulaSha: tail.formula_sha,
         customer: records.find(r => typeof r.customer === 'string')?.customer,
         maxInFlight: records.find(r => Number.isInteger(r.max_in_flight))?.max_in_flight,
-        fixVerdicts: records.find(r => Array.isArray(r.fix_verdicts))?.fix_verdicts?.slice(),
+        fixVerdicts: journaledFixVerdicts(records),
         tail,
         records,
       });
