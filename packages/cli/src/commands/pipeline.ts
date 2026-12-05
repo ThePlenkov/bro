@@ -38,23 +38,28 @@ import {
   readAgentRegistry,
 } from '@broject/core';
 import {
+  type AdmitFn,
   type AwaitingRun,
   appendCustomerRecord,
   awaitingCustomerRuns,
   contentDigest,
   customerChannelPath,
+  DEFAULT_FIX_VERDICTS,
   type DelegationSpec,
   delegationRecord,
   type EngineMap,
   loadPipelineFormula,
+  type PipelineFormula,
   type PipelineRunView,
   parseDelegateSpec,
   pipelineDir,
   pipelineKey,
   type ResolvedRun,
+  STAGE_INTENTS,
   type StartReport,
   signCustomerRecord,
   startRuns,
+  transitionFor,
   verdictDigest,
   type WakeDeps,
   type WakeReport,
@@ -290,6 +295,7 @@ function answersFromFile(f: Flags): unknown {
   const file = f.answersFile ?? fail('answer needs -m/--message or --answers-file', 2);
   let text: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- --answers-file is explicit operator input; the command contract is to read exactly that file
     text = readFileSync(file, 'utf8');
   } catch (e) {
     fail(`cannot read --answers-file ${file}: ${(e as Error).message}`);
@@ -335,7 +341,7 @@ const emitFor = (t: {
   next: string | undefined;
 }): { tokens: string[]; consumed: number } => {
   const { a, next } = t;
-  const name = a.split('=', 1)[0]!;
+  const name = a.split('=', 1).at(0) ?? a;
   if (name === '-m') {
     // `-m=<v>` lands inline; a bare `-m` takes `next` verbatim
     if (name !== a) {
@@ -363,7 +369,10 @@ function normalizeShortFlag(argv: string[]): string[] {
   const out: string[] = [];
   let verbatim = false;
   for (let i = 0; i < argv.length; i += 1) {
-    const a = argv[i]!;
+    const a = argv.at(i);
+    if (a === undefined) {
+      continue;
+    }
     if (verbatim) {
       out.push(a);
       continue;
@@ -604,14 +613,14 @@ async function resolveRunEngines(ctx: CmdCtx, f: RunFlags, formulaSha: string): 
     if (bound === undefined) {
       fail(`--engines ${f.engines}: module exports no 'engines'`, 2);
     }
-    const resolved =
+    const resolved: unknown =
       typeof bound === 'function'
         ? await (bound as (d: string) => EngineMap | Promise<EngineMap>)(ctx.dir)
-        : (bound as EngineMap);
+        : bound;
     if (typeof resolved !== 'object' || resolved === null || Array.isArray(resolved)) {
       fail(`--engines ${f.engines}: 'engines' must be an EngineMap or (dir)=>EngineMap`, 2);
     }
-    return resolved;
+    return resolved as EngineMap;
   }
   return productionEngines(ctx.dir, {
     formula: basename(f.formula ?? 'pipeline'),
@@ -746,6 +755,7 @@ function formulaFor(
     const d = pipelineDir({ dir });
     if (d !== null) {
       const sidecar = join(d, `${view.runId}.formula.toml`);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- sidecar is composed inside the repo-scoped pipeline dir from the path-safe journal run id
       if (existsSync(sidecar)) {
         candidates.push({ file: sidecar, matchSha: false });
       }
@@ -754,6 +764,7 @@ function formulaFor(
       const fd = resolve(dir, src.formulaDir);
       let files: string[] = [];
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- --formula-dir is explicit operator input and only its directory entries are enumerated
         files = readdirSync(fd)
           .filter(f => f.endsWith('.toml'))
           .sort();
@@ -785,13 +796,105 @@ interface WakeBindings {
   formulaDir?: string;
 }
 
+const nonBlank = (v: unknown): v is string => {
+  if (typeof v !== 'string') {
+    return false;
+  }
+  return v.trim() !== '';
+};
+
+/** A positive integer fix round — the runner's continuation shape. */
+const positiveRound = (round: number | undefined): boolean => {
+  if (round === undefined) {
+    return false;
+  }
+  if (!Number.isInteger(round)) {
+    return false;
+  }
+  return round > 0;
+};
+
+/** The scoped continuation marker — round and scope are independent
+ *  checks so a partial marker fails closed, never half-admits. */
+const scopedContinuation = (round: number | undefined, notes: unknown): boolean => {
+  if (!positiveRound(round)) {
+    return false;
+  }
+  return nonBlank(notes);
+};
+
+/** A settled payload's scoped-fix notes — own-key data only. */
+const payloadNotes = (payload: unknown): string | undefined => {
+  if (typeof payload !== 'object') {
+    return undefined;
+  }
+  if (payload === null) {
+    return undefined;
+  }
+  if (Array.isArray(payload)) {
+    return undefined;
+  }
+  const notes = Object.getOwnPropertyDescriptor(payload, 'notes')?.value;
+  return nonBlank(notes) ? notes : undefined;
+};
+
+/** Does this verdict transition directly into a spawn-intent stage? */
+function spawnReentryTarget(formula: PipelineFormula, stage: string, verdict: string): boolean {
+  const target = transitionFor(formula, stage, verdict);
+  const next = formula.stages.find(s => s.name === target);
+  if (next === undefined) {
+    return false;
+  }
+  return STAGE_INTENTS[next.engine] === 'spawn';
+}
+
+/** The durable scoped-fix marker this view carries. A settled
+ *  fix/rejected/failed verdict is the mint: its non-empty notes are
+ *  the runner's fix scope and its transition names the spawn stage.
+ *  Once the runner has re-entered, the pending/alert/settled rows it
+ *  writes carry the same `fix_round` + notes forward — those rows are
+ *  the marker's continuation, not a fresh grant. Anything else stays
+ *  on bro-qjji2.10's queue→run boundary with no admit seam. */
+function scopedFixReentry(view: PipelineRunView, formula: PipelineFormula): boolean {
+  const tail = view.tail;
+  if (scopedContinuation(tail.fix_round, tail.notes)) {
+    return true;
+  }
+  if (tail.verdict === undefined) {
+    return false;
+  }
+  if (!DEFAULT_FIX_VERDICTS.includes(tail.verdict)) {
+    return false;
+  }
+  if (payloadNotes(tail.payload) === undefined) {
+    return false;
+  }
+  return spawnReentryTarget(formula, tail.stage, tail.verdict);
+}
+
+/** Admission for a journaled scoped-fix continuation. This never
+ *  mints a marker by itself: the resolver binds it only after the
+ *  journal proves the scoped re-entry, and the callback still refuses
+ *  a spawn call that lost its round or scope. */
+const scopedFixAdmission: AdmitFn = call => {
+  if (!scopedContinuation(call.fixRound, call.notes)) {
+    return { verdict: 'rate_limited', payload: { reason: 'go-marker' } };
+  }
+  return true;
+};
+
 /** The waker's dependency bundle — engine map (--engines overrides the
  *  built-in production map wholesale, same contract as `run`), formula
  *  sources, and the prod probes (walls over the agents registry, fleet
- *  load over occupancy). No `admit` seam is bound: a resumed run
- *  reaching a spawn intent parks `admission-unavailable`, which is
- *  bro-qjji2.10's queue→run boundary, fail-closed by design. The
- *  production map binds per (formula,file) — the fleet worker's
+ *  load over occupancy). Fresh/queued spawn intents keep bro-qjji2.10's
+ *  boundary: no `admit` seam is bound, so they park
+ *  `admission-unavailable` rather than spawning without a go-marker.
+ *  A journaled scoped-fix re-entry is different — the runner already
+ *  minted its continuation marker (`fix_round` + non-empty notes, or
+ *  the settled fix verdict they derive from) inside a run the starter
+ *  admitted. For exactly those views the waker rebinds the same seam,
+ *  with the callback re-checking the marker instead of bypassing it.
+ *  The production map binds per (formula,file) — the fleet worker's
  *  provenance stamp carries the run's own formula identity, and views
  *  sharing one formula share one map. */
 async function wakeDeps(dir: string, b: WakeBindings): Promise<WakeDeps> {
@@ -837,6 +940,7 @@ async function wakeDeps(dir: string, b: WakeBindings): Promise<WakeDeps> {
           engines: enginesFor(hit.file, hit.loaded.sha),
           dir,
           formulaSha: hit.loaded.sha,
+          ...(scopedFixReentry(view, hit.loaded.formula) ? { admit: scopedFixAdmission } : {}),
           ...(view.maxInFlight !== undefined ? { maxInFlight: view.maxInFlight } : {}),
         },
       };
@@ -929,7 +1033,8 @@ const VERBS = new Map<string, (rest: string[]) => void | Promise<void>>([
  *  are returned for the dispatcher to await; accept/answer stay
  *  synchronous so their exit()/output contract is unchanged. */
 export function runPipelineCommand(argv: string[]): void | Promise<void> {
-  const [verb, ...rest] = argv;
+  const verb = argv.at(0);
+  const rest = argv.slice(1);
   if (hasHelpFlag(argv) || verb === undefined) {
     printUsage(USAGE, hasHelpFlag(argv) ? 0 : 2);
   }

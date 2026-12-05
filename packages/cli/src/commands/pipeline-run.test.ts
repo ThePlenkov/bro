@@ -6,9 +6,16 @@
  *  these tests pin the command's own contract. `--dry-run` exercises
  *  every resolution step without invoking runPipeline. */
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import {
+  appendJournalRow,
+  type JournalRow,
+  loadPipelineFormula,
+  pipelineDir,
+  readJournalFile,
+} from '@broject/pipeline';
 import { runPipelineCommand } from './pipeline.ts';
 import { git, initRepo, insideAsync, installFakeBd } from './testrepo.ts';
 
@@ -619,6 +626,163 @@ describe('bro pipeline run', () => {
           if (savedDb === undefined) delete process.env.FAKE_BD_DB;
           else process.env.FAKE_BD_DB = savedDb;
         }
+      })
+    );
+  });
+});
+
+describe('bro pipeline wake — scoped fix re-entry admission', () => {
+  const WAKE_FORMULA = `version = 1
+
+[limits]
+in_flight = 4
+
+[[stages]]
+name = "intake"
+engine = "intake"
+verdicts = ["accepted"]
+
+[[stages]]
+name = "work"
+engine = "fleet"
+verdicts = ["done"]
+
+[[stages]]
+name = "verify"
+engine = "e2e"
+verdicts = ["verified", "failed"]
+
+[transitions]
+intake = { accepted = "work" }
+work = { done = "verify" }
+verify = { verified = "end", failed = "work" }
+`;
+  const FIX_NOTES = 'address the failed acceptance criteria — ac-1 evidence exits 1';
+  const TS = '2026-01-01T00:00:00.000Z';
+
+  interface WakeEvent {
+    runId: string;
+    fixRound: number | null;
+    notes: string | null;
+  }
+
+  const seedEventsModule = (fx: { main: string; eventsFile: string }): string => {
+    const file = join(fx.main, 'wake-engines-fixture.ts');
+    writeFileSync(
+      file,
+      `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const eventsFile = ${JSON.stringify(fx.eventsFile)};
+const read = () => existsSync(eventsFile) ? JSON.parse(readFileSync(eventsFile, 'utf8')) : [];
+const record = (entry) => writeFileSync(eventsFile, JSON.stringify([...read(), entry]));
+export const engines = {
+  intake: () => ({ verdict: 'accepted' }),
+  fleet: (call) => {
+    record({ runId: call.runId, fixRound: call.fixRound ?? null, notes: call.notes ?? null });
+    return { verdict: 'done' };
+  },
+  e2e: () => ({ verdict: 'verified' }),
+};
+`
+    );
+    return file;
+  };
+
+  const appendRow = (row: {
+    plane: string;
+    runId: string;
+    item: string;
+    seq: number;
+    stage: string;
+    intent: string;
+    verdict?: string;
+    payload?: unknown;
+    sha: string;
+  }): void => {
+    appendJournalRow(join(row.plane, `${row.runId}.journal.jsonl`), {
+      run_id: row.runId,
+      item: row.item,
+      seq: row.seq,
+      stage: row.stage,
+      intent: row.intent,
+      attempt: 1,
+      ...(row.verdict !== undefined ? { verdict: row.verdict } : {}),
+      ...(row.payload !== undefined ? { payload: row.payload } : {}),
+      formula_sha: row.sha,
+      ts: TS,
+    });
+  };
+
+  const seedWakePlane = (fx: { main: string }): string => {
+    const formulaFile = join(fx.main, 'wake-formula.toml');
+    writeFileSync(formulaFile, WAKE_FORMULA);
+    const sha = loadPipelineFormula(formulaFile).sha;
+    const plane = pipelineDir({ dir: fx.main });
+    assert.ok(plane !== null);
+    mkdirSync(plane, { recursive: true });
+    for (const runId of ['run-fix', 'run-fresh']) {
+      writeFileSync(join(plane, `${runId}.formula.toml`), WAKE_FORMULA);
+    }
+    const rows = [
+      {
+        runId: 'run-fix',
+        item: 'fx-fix',
+        seq: 1,
+        stage: 'work',
+        intent: 'spawn',
+        verdict: 'done',
+      },
+      {
+        runId: 'run-fix',
+        item: 'fx-fix',
+        seq: 2,
+        stage: 'verify',
+        intent: 'verify',
+        verdict: 'failed',
+        payload: { notes: FIX_NOTES },
+      },
+      {
+        runId: 'run-fresh',
+        item: 'fx-fresh',
+        seq: 1,
+        stage: 'intake',
+        intent: 'spec',
+        verdict: 'accepted',
+      },
+    ];
+    for (const row of rows) {
+      appendRow({ ...row, plane, sha });
+    }
+    return plane;
+  };
+
+  const fixedWorkRow = (row: JournalRow): boolean =>
+    [
+      row.stage === 'work',
+      row.fix_round === 1,
+      row.notes === FIX_NOTES,
+      row.verdict === 'done',
+    ].every(Boolean);
+
+  const assertWakeOutcome = (fx: { plane: string; eventsFile: string }): void => {
+    assert.equal(existsSync(fx.eventsFile), true);
+    const events = JSON.parse(readFileSync(fx.eventsFile, 'utf8')) as WakeEvent[];
+    assert.deepEqual(events, [{ runId: 'run-fix', fixRound: 1, notes: FIX_NOTES }]);
+    const fixRows = readJournalFile(join(fx.plane, 'run-fix.journal.jsonl'));
+    assert.ok(fixRows.some(fixedWorkRow));
+    const freshRows = readJournalFile(join(fx.plane, 'run-fresh.journal.jsonl'));
+    assert.ok(freshRows.some(row => row.alert === 'admission-unavailable'));
+  };
+
+  test('a verify-failed fix round re-enters work admitted; a fresh spawn still needs the marker', async () => {
+    const { root, main } = initRepo('bro-pipe-wake-fix-');
+    await insideAsync(main, root, () =>
+      cleanEnv(async () => {
+        const plane = seedWakePlane({ main });
+        const eventsFile = join(main, 'wake-events.json');
+        const engines = seedEventsModule({ main, eventsFile });
+        const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
+        assert.equal(r.code, -1);
+        assertWakeOutcome({ plane, eventsFile });
       })
     );
   });
