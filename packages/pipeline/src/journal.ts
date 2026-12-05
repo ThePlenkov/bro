@@ -81,6 +81,10 @@ export interface JournalRow {
   /** machine cap supplied at creation; unlike formula limits this survives
    *  a wake and is restored into RunOptions.maxInFlight */
   max_in_flight?: number;
+  /** scoped-fix verdict names configured at creation; like the customer
+   *  identity they are run state, so a wake restores them instead of
+   *  silently reinterpreting the journal under the defaults */
+  fix_verdicts?: string[];
   /** the run's seed context, stamped on the first row the run writes —
    *  a wake replays it before any settled stage payload, so ctx the
    *  creator only held in-process (ship's intent/mode) survives resume */
@@ -286,11 +290,21 @@ function isJournalRow(v: unknown): v is JournalRow {
   return ints && strings && typeof v.formula_sha === 'string' && optionalJournalFields(v);
 }
 
+const validCap = (v: unknown): boolean =>
+  v === undefined || (Number.isInteger(v) && (v as number) >= 0);
+
+const validVerdictSet = (v: unknown): boolean =>
+  v === undefined || (Array.isArray(v) && v.every(nonEmpty));
+
+const validSeed = (v: unknown): boolean => v === undefined || isRecord(v);
+
 function optionalJournalFields(v: Record<string, unknown>): boolean {
-  const cap = v.max_in_flight;
-  const capOk = cap === undefined || (Number.isInteger(cap) && (cap as number) >= 0);
-  const observeOk = v.observe === undefined || nonEmpty(v.observe);
-  return capOk && observeOk && (v.seed_ctx === undefined || isRecord(v.seed_ctx));
+  return [
+    validCap(v.max_in_flight),
+    v.observe === undefined || nonEmpty(v.observe),
+    validVerdictSet(v.fix_verdicts),
+    validSeed(v.seed_ctx),
+  ].every(Boolean);
 }
 
 /** The whole journal file, malformed lines dropped — a torn last line

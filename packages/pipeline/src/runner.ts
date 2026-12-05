@@ -830,6 +830,7 @@ function rowFor(run: Run, to: NextStep, intent: string): JournalRow {
   if (to.notes !== undefined) row.notes = to.notes;
   if (run.customer !== undefined) row.customer = run.customer;
   if (run.maxInFlight !== undefined) row.max_in_flight = run.maxInFlight;
+  row.fix_verdicts = [...run.fixVerdicts];
   if (run.seedPending && run.seedCtx !== undefined) {
     row.seed_ctx = run.seedCtx;
     run.seedPending = false;
@@ -1461,6 +1462,17 @@ function bindCustomer(run: Run, records: JournalRow[]): RunResult | undefined {
   return undefined;
 }
 
+/** The scoped-fix verdict set is durable run state like the customer:
+ *  creation stamps it on every row and resume restores the journaled
+ *  set. A legacy journal without the stamp keeps the caller-supplied
+ *  options (the pre-durability contract). */
+function bindFixVerdicts(run: Run, records: JournalRow[]): void {
+  const journaled = records.find(r => Array.isArray(r.fix_verdicts))?.fix_verdicts;
+  if (journaled !== undefined) {
+    run.fixVerdicts = [...journaled];
+  }
+}
+
 /** The shared entry: reconstruct journal state, then drive — fresh at
  *  the entry stage, or from wherever the journal last settled. */
 async function begin(run: Run): Promise<RunResult> {
@@ -1478,6 +1490,7 @@ async function begin(run: Run): Promise<RunResult> {
     if (customerPark !== undefined) {
       return customerPark;
     }
+    bindFixVerdicts(run, records);
     run.seq = records.reduce((m, r) => Math.max(m, r.seq), 0);
     replayCtx(run, records);
     const last = records.at(-1);

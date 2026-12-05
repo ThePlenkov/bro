@@ -130,6 +130,24 @@ describe('journal storage', () => {
     assert.deepEqual(rows[0].seed_ctx, { intent: 'x' });
   });
 
+  test('rows with malformed fix_verdicts are dropped — the durable verdict set must be explicit', () => {
+    const file = join(tmp(), 'r1.journal.jsonl');
+    writeFileSync(
+      file,
+      [
+        { ...row({ seq: 3 }), fix_verdicts: 'redo' },
+        { ...row({ seq: 4 }), fix_verdicts: ['redo', ''] },
+        row({ seq: 2, fix_verdicts: ['redo'] }),
+      ]
+        .map(r => `${JSON.stringify(r)}\n`)
+        .join('')
+    );
+    const rows = readJournalFile(file);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].seq, 2);
+    assert.deepEqual(rows[0].fix_verdicts, ['redo']);
+  });
+
   test('a row missing `formula_sha` is dropped — a missing hash would crash the drift check', () => {
     const file = join(tmp(), 'r1.journal.jsonl');
     const noSha = { ...row({ seq: 5 }) };
