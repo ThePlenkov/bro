@@ -293,6 +293,8 @@ channel):
 | push | guard red | scoped fix round in the same worktree |
 | merge | gate stays red | fix rounds up to `fixRounds`, then drive adoption, then park and ask; the gate is never bypassed (no admin merge, no blind auto-merge arm) |
 | evidence | default branch red | ship never reports shipped; file a `regression` bead (`ship:<run>`, P0) and ask: fix-forward (default) · revert PR through the same pipeline · judge; nothing is pushed to main directly |
+| any | judge backend unreachable or timed out in any delegated settle or judge-backed seam | the runner journals a customer-wakeable `judge-unavailable` park — never an exit-1 crash with no journaled verdict; a fresh customer-channel record or delegation row resumes the stage once the backend recovers, `bro ship abandon` ends the run |
+| any | stage attempt budget spent (`attempts-exhausted`) | park with the customer ask in the alert detail: a fresh customer-channel record retries the stage with a fresh attempt budget (retry-more), a delegation row hands the decision to the judge, `bro ship abandon` ends the run — never an operator-domain park the customer cannot recover |
 | any | `bro ship abandon` | close the run's open beads and open PRs, keep the branches of unmerged PRs, leave the spec `draft` and report it |
 
 ### Evidence contract

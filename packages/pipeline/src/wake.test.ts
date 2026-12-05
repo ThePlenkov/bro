@@ -1070,6 +1070,42 @@ describe('wakePipeline — ship runs (BRO-21 S7)', () => {
     assert.deepEqual(resumed, [ITEM], 'a reported wake must actually resume the run');
   });
 
+  test('attempts-exhausted waits with no input, wakes on a fresh customer record (bro-dhzj7)', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [
+      {
+        stage: 'triage',
+        intent: 'alert',
+        extra: {
+          alert: 'attempts-exhausted',
+          detail: '3/3 attempts spent — the customer decides',
+          resume: 'triage',
+        },
+      },
+    ]);
+    const deps: WakeDeps = {
+      dir,
+      resolve: async () => ({
+        formula: TRIAGE_TAIL,
+        opts: { engines: {}, dir, formulaSha: SHA, admit: () => true },
+      }),
+      resume: async (_f, item) => ({ item }) as unknown as RunResult,
+    };
+    const waiting = await wakePipeline(deps);
+    assert.equal(waiting.runs[0]?.action, 'waiting');
+    assert.match(waiting.runs[0]?.detail ?? '', /retry-more/);
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    appendCustomerRecord(channel, {
+      kind: 'answer',
+      item: ITEM,
+      answers: 'retry-more',
+      ts: '2026-01-01T00:01:00.000Z',
+    });
+    const woken = await wakePipeline(deps);
+    assert.equal(woken.runs[0]?.action, 'woken');
+  });
+
   test('evidence red parks on the regression ask; an answer wakes it', async () => {
     const { dir, d } = repo();
     writeRun(d, 'R1', ITEM, [{ stage: 'evidence', intent: 'verify', verdict: 'red' }]);

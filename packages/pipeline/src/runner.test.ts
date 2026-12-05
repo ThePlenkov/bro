@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { JudgeUnavailable } from '@broject/core';
 import { parse } from 'smol-toml';
 import {
   type PipelineFormula,
