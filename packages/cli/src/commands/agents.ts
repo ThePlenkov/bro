@@ -608,6 +608,11 @@ interface ComposedPromptWork {
   workOrder?: string;
   notes?: string;
   fixRound?: number;
+  /** pipeline provenance rides every pipeline spawn — even one carrying
+   *  no work order yet — so a respawn recomposes the CURRENT bead rather
+   *  than serving the prior attempt's stored prompt, and the completion
+   *  contract is never dropped (bound verification rejects dirty trees). */
+  pipeline?: boolean;
 }
 
 /** Pipeline-only instructions the bead text cannot carry: the review-ahead
@@ -626,14 +631,15 @@ function pipelinePromptWork(work: ComposedPromptWork): string {
         `The previous verification failed. Address every note exactly:\n\n${work.notes.trim()}`
     );
   }
-  if (sections.length === 0) return '';
-  return (
-    `${sections.join('\n\n')}\n\n## Completion contract\n\n` +
+  if (sections.length === 0 && work.pipeline !== true) return '';
+  const contract =
+    '## Completion contract\n\n' +
     'Before your final message, commit every intended change on the slice branch and leave ' +
     'the worktree clean (`git status --porcelain` prints nothing). Verification proves the ' +
     'committed tree; uncommitted work cannot be pushed or accepted. Revert unintended files ' +
-    'rather than leaving them dirty.'
-  );
+    'rather than leaving them dirty.';
+  const body = sections.join('\n\n');
+  return body === '' ? contract : `${body}\n\n${contract}`;
 }
 
 interface BeadPromptRow {
@@ -697,7 +703,9 @@ function beadBasePrompt(row: BeadPromptRow | undefined, molStep: string): string
  *  no empty heading between bead text and closeout. */
 function composeBeadPrompt(base: string, ctx: string, additions: string): string {
   const middle = [ctx, additions].filter(part => part !== '').join('\n\n');
-  return middle === '' ? `${base}\n\n${LEARN_RETRO_CLOSEOUT}` : `${base}\n\n${middle}\n\n${LEARN_RETRO_CLOSEOUT}`;
+  return middle === ''
+    ? `${base}\n\n${LEARN_RETRO_CLOSEOUT}`
+    : `${base}\n\n${middle}\n\n${LEARN_RETRO_CLOSEOUT}`;
 }
 
 /** Copy only the composition inputs a caller actually supplied. Keeping
@@ -708,12 +716,15 @@ function promptWorkOf(req: StepSpawnRequest): ComposedPromptWork {
   if (req.workOrder !== undefined) work.workOrder = req.workOrder;
   if (req.notes !== undefined) work.notes = req.notes;
   if (req.fixRound !== undefined) work.fixRound = req.fixRound;
+  if (req.pipeline !== undefined) work.pipeline = true;
   return work;
 }
 
 /** Pipeline provenance as a spread — absent means the key is absent,
  *  not present-but-undefined. */
-function pipelineSpecOf(req: StepSpawnRequest): Pick<SpawnSpec, 'pipeline'> | Record<string, never> {
+function pipelineSpecOf(
+  req: StepSpawnRequest
+): Pick<SpawnSpec, 'pipeline'> | Record<string, never> {
   return req.pipeline === undefined ? {} : { pipeline: req.pipeline };
 }
 
@@ -731,7 +742,9 @@ function resolvePrompt(
   // work order, or verify fix notes make the prior attempt's stored prompt
   // stale by construction. Operator/custom prompts (no composed work) keep
   // the respawn-stable stored-prompt contract.
-  const composed = [work.workOrder, work.notes, work.fixRound].some(v => v !== undefined);
+  const composed =
+    [work.workOrder, work.notes, work.fixRound].some(v => v !== undefined) ||
+    work.pipeline === true;
   const reused = composed ? undefined : reusableStoredPrompt(dir, molStep, backend);
   if (reused !== undefined) return reused;
   const row = beadPromptRow(beads, molStep);
@@ -2093,10 +2106,7 @@ export function followTranscript(
  *  plumbing trace). Returns false when the agent isn't a devin session
  *  or never flushed a transcript — the caller falls back to the byte
  *  tail. */
-export function devinTranscriptForAgent(
-  a: AgentInfo,
-  env: AgentConnectorEnv
-): string | undefined {
+export function devinTranscriptForAgent(a: AgentInfo, env: AgentConnectorEnv): string | undefined {
   const devinName =
     a.backend === 'devin' && a.id.startsWith('devin:') ? a.id.slice('devin:'.length) : undefined;
   return devinName === undefined

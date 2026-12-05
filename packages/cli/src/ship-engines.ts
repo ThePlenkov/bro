@@ -374,41 +374,75 @@ export function verifyCommandOf(verify: string | undefined): string | undefined 
   if (verify === undefined) return undefined;
   const direct = testCommandOf(verify);
   if (direct !== undefined) return direct;
-  const line = verify
-    .split(/\r?\n/)
+  const lines = verify
+    .split('\n')
     .map(l => l.trim())
-    .find(l => /^(?:run|command):\s*\S/i.test(l));
-  if (line === undefined) return undefined;
-  const command = line
-    .slice(line.indexOf(':') + 1)
-    .trim()
-    .replace(/\.$/, '');
+    .map(runCommandLineOf)
+    .filter((c): c is string => c !== undefined);
+  const distinct = [...new Set(lines)];
+  // zero lines is prose-only verify; two or more DISTINCT commands are an
+  // ambiguous mapping no honest carry can resolve — nothing is guessed,
+  // the draft must name each requirement's own test command instead.
+  return distinct.length === 1 ? distinct[0] : undefined;
+}
+
+/** The command a `Run:`/`Command:` prose line names — string scanning,
+ *  never regex validation. A trailing sentence period is prose punctuation,
+ *  not part of the command. */
+function runCommandLineOf(line: string): string | undefined {
+  const lower = line.toLowerCase();
+  const prefix = lower.startsWith('run:') ? 4 : lower.startsWith('command:') ? 8 : 0;
+  if (prefix === 0) return undefined;
+  const rest = line.slice(prefix);
+  if (rest !== '' && !rest.startsWith(' ') && !rest.startsWith('\t')) return undefined;
+  const trimmed = rest.trim();
+  const command = trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
   return command === '' ? undefined : command;
 }
 
-const SHELL_OPERATOR = /(?:^|\s)(?:&&|\|\||[;|<>])(?:\s|$)/;
+/** Shell control syntax — the tokens that make a command line a shell
+ *  program rather than one argv. Detection is a plain substring scan with
+ *  no whitespace requirement (`a&&b` is still shell syntax), and a false
+ *  positive is harmless: `sh -c` runs a simple command exactly as written. */
+const SHELL_TOKENS = ['&&', '||', ';', '|', '<', '>'] as const;
+
+const hasShellSyntax = (command: string): boolean =>
+  SHELL_TOKENS.some(token => command.includes(token));
+
+/** The POSIX single-quote escape sequence: close the quote, emit an
+ *  escaped quote, reopen — the one safe apostrophe shape inside single
+ *  quotes. Hoisted so the escaping is a named constant, never an inline
+ *  nested literal (and never a template-escape artifact — `'\''` written
+ *  inline in a template literal silently loses its backslash). */
+const ESCAPED_APOSTROPHE = "'\\''";
 
 /** POSIX single-quote one shell word. */
 function shellQuote(text: string): string {
-  return `'${text.replaceAll("'", `'\''`)}'`;
+  const body = text.replaceAll("'", ESCAPED_APOSTROPHE);
+  return `'${body}'`;
 }
 
 /** Make a verify-prose command executable by the runner's no-shell argv
  *  contract. Simple commands stay verbatim; shell control syntax is wrapped
  *  explicitly as `sh -c ...` rather than reinterpreted or silently broken. */
 export function executableVerifyCommand(command: string): string {
-  return SHELL_OPERATOR.test(command) ? `sh -c ${shellQuote(command)}` : command;
+  return hasShellSyntax(command) ? `sh -c ${shellQuote(command)}` : command;
 }
 
-/** Carry the spec's declared executable verify command into requirement rows
- *  that dropped it (bro-l42lx.18). This is not synthesis: the command comes
- *  from the draft's own verify contract. Rows with their own test command
- *  stay verbatim; a draft with no command anywhere remains malformed so the
- *  feedback turn must author one honestly. */
+/** Carry the spec's declared executable verify command into the ONE
+ *  requirement row that dropped it (bro-l42lx.18). This is not synthesis:
+ *  the command comes from the draft's own verify contract — and it is only
+ *  honest evidence when the mapping is unambiguous. With several prose-only
+ *  rows one command cannot prove them each, so nothing is carried: the rows
+ *  stay testless, the draft stays malformed, and the feedback turn must
+ *  author each row's own honest test command. Rows with their own test
+ *  command stay verbatim regardless. */
 function carryVerifyCommand(requirements: unknown, verify: string | undefined): unknown {
   if (!strings(requirements)) return requirements;
   const command = verifyCommandOf(verify);
   if (command === undefined) return requirements;
+  const proseOnly = requirements.filter(r => testCommandOf(r) === undefined);
+  if (proseOnly.length !== 1) return requirements;
   return requirements.map(r =>
     testCommandOf(r) === undefined ? `${r} test: \`${executableVerifyCommand(command)}\`` : r
   );

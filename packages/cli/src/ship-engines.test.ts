@@ -31,8 +31,10 @@ import {
   SHIP_FORMULA,
   worktreePush,
 } from './ship-drive.ts';
+import { shellWords } from '@broject/providers';
 import {
   draftPrompt,
+  executableVerifyCommand,
   formulaEngines,
   hostOpenPrs,
   inFlightLimit,
@@ -46,6 +48,7 @@ import {
   shipEngines,
   ShipSeamError,
   type ShipEngineDeps,
+  verifyCommandOf,
 } from './ship-engines.ts';
 
 const call = { runId: 'r1', item: 'bro-x', ctx: {} } as unknown as StageCall;
@@ -302,6 +305,10 @@ describe('spec draft turn', () => {
     { id: 'b', label: 'store B', consequence: 'claims live in B' },
   ];
 
+  /** A draft parse with only the named fields overridden. */
+  const parseDraftSafe = (over: Record<string, unknown>) => () =>
+    parseDraft(JSON.stringify({ ...draft, ...over }));
+
   test('the prompt carries the key, intent and lint findings', () => {
     const p = draftPrompt({ key: 'BRO-99', intent: 'do x', dor: {}, answers: [], findings: [] });
     assert.match(p, /BRO-99/);
@@ -344,6 +351,47 @@ describe('spec draft turn', () => {
       parsed.requirements[0],
       `Document the interactive and orchestrated flags. test: \`sh -c '${command}'\``
     );
+  });
+
+  test('compact shell operators still wrap — `a&&b` without spaces is shell syntax', () => {
+    assert.equal(
+      executableVerifyCommand('grep foo x&&grep bar y'),
+      "sh -c 'grep foo x&&grep bar y'"
+    );
+    assert.equal(executableVerifyCommand('cat in>out'), "sh -c 'cat in>out'");
+    assert.equal(executableVerifyCommand('npm test'), 'npm test');
+  });
+
+  test('apostrophes escape as POSIX shell words — the wrapped argv round-trips verbatim', () => {
+    const command = "grep -q 'it works' x && echo 'don\'t'";
+    const wrapped = executableVerifyCommand(command);
+    assert.ok(wrapped.includes("'\\''"), 'apostrophes carry the POSIX escape sequence');
+    // the runner splits the wrapped text back into argv — the sh -c
+    // argument must be byte-identical to the original command
+    assert.deepEqual(shellWords(wrapped), ['sh', '-c', command]);
+  });
+
+  test('one verify command is never copied across rows it cannot prove', () => {
+    const two = parseDraftSafe({
+      requirements: ['row one', 'row two'],
+      verify: 'Run: npm test -- a',
+    });
+    assert.throws(two, /malformed field\(s\) requirements/);
+    // ambiguous multi-command verify prose carries nothing either
+    const ambiguous = parseDraftSafe({
+      requirements: ['row one'],
+      verify: 'Run: npm test -- a\nRun: npm test -- b',
+    });
+    assert.throws(ambiguous, /malformed field\(s\) requirements/);
+  });
+
+  test('verifyCommandOf reads one Run:/Command: line; distinct commands are ambiguous', () => {
+    assert.equal(verifyCommandOf('Run: npm test'), 'npm test');
+    assert.equal(verifyCommandOf('Command: npm run build'), 'npm run build');
+    assert.equal(verifyCommandOf('Run: npm test\nCommand: npm test'), 'npm test');
+    assert.equal(verifyCommandOf('Run: npm test\nRun: npm run build'), undefined);
+    assert.equal(verifyCommandOf('prose only'), undefined);
+    assert.equal(verifyCommandOf(undefined), undefined);
   });
 
   test('the bro-l42lx.6 evidence shape — verify as a list, openPoints as bare strings — normalizes', () => {

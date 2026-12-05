@@ -150,6 +150,41 @@ PRs are adopted by `bro review drive`. A merge lands only as a
 pinned-sha merge on the head the gate evaluated (bro-merge
 non-negotiables).
 
+### Trust model
+
+A ship run is a local-first harness operating inside ONE trust domain:
+the operator's own machine, credentials, and checkouts. There is no
+privilege boundary between the verify commands a draft carries and the
+operator's shell, because the `work` stage already executes an
+autonomous agent with unrestricted shell access in the same worktree —
+the worker can run arbitrary commands by design, so a denylist or
+sandbox around verify commands would be security theater, not a
+boundary. The intent author is the run's customer; the spec draft and
+its verify text are produced by the operator's own judge/provider
+inside the operator's own pipeline. Execution in the slice worktree is
+therefore the intended trust domain **by design**, bounded by contract
+rather than by command filtering:
+
+1. **Prose is never guessed into a command.** Only the canonical
+   backticked `test:` span or an explicit `Run:`/`Command:` line is
+   executable; ambiguous multi-command verify prose carries nothing.
+2. **Evidence honesty.** One verify command is carried into exactly
+   one prose-only requirement row — never copied across rows it cannot
+   prove. Unchecked rows stay malformed, not silently green.
+3. **The committed-tree binding.** Verification starts on a clean tree
+   at a proven revision and re-proves both before any push, so the
+   evidence always describes the exact commit a push publishes.
+4. **No new privileges.** Commands run argv-split with no shell
+   unless the draft's own syntax requires `sh -c`, in the worktree the
+   operator already owns, with the operator's own environment — the
+   same execution contract the work stage's agent already has.
+
+An operator who does not trust the intent source does not have a
+verification problem — they have a work-stage problem, and the answer
+is the interview/acceptance gates where the customer reviews the spec
+and its verify contract before incept, not command filtering at
+execution time.
+
 ### Interview contract
 
 Ship **must** ask the customer when:
@@ -407,3 +442,4 @@ bro ship abandon <run> --reason <text>
 - 2026-12-04 — Production blockers fixed (bro-hzrc3, bro-lvyta, bro-l42lx.3): the run's creation ctx is journaled as a seed envelope on its first row and replayed before settled payloads, so a wake carries ship's intent/mode with no resolver ctx; `delegate --wait` serves an `api` provider through its declared chat surface while keeping ACP pooled turns, and `ship.delegate.{provider,model}` pins spec-author's draft turn; the review facade gained idempotent-by-head PR creation, GitHub implements it through `gh pr create`, and spec-author publish pushes the exact linted spec file from a private worktree before creating or finding the `ship/<key>-spec` PR.
 - 2026-12-05 — Round-10 blockers fixed (bro-l42lx.13/.10): fanout seeds each child with its ship lineage (parent run + intent epic), classify excludes that lineage and same-run `ship:<run>` beads from duplicate peers, triage settles terminal `superseded` when link-and-close answers close every slice, and fanout journals a terminal abandon rather than throwing if malformed input still hands it zero slices.
 - 2026-12-05 — Round-11 review repaired: `superseded` requires duplicate-link settles to account for every closure; unaccounted closure leaving no live slices is terminal `abandon`, an empty incept slice list is rejected, and lineage/label exclusions refill bounded peer scans instead of letting same-run rows consume the candidate pages.
+- 2026-12-05 — Round-12 review repaired: the spec gains §Trust model — verify execution in the slice worktree is the intended trust domain by design (the work stage's agent already holds unrestricted shell there), bounded by contract instead of command filtering. The contract hardened: one verify command carries into exactly one prose-only requirement row, never across rows it cannot prove; ambiguous multi-command verify prose carries nothing; bound-e2e re-proves the committed revision and the clean tree after verification and before any push, so drift is `failed` evidence, never a push of unproven content; the production command seam is budget-bounded (a hung check is a red exit naming the kill, never an indefinite block); apostrophes in verify commands escape as POSIX shell words; compact shell operators (`a&&b`) still wrap in `sh -c`; pipeline-provenance respawns recompose the current bead and every pipeline-composed prompt carries the committed-tree completion contract.

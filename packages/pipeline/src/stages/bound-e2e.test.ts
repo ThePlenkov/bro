@@ -51,17 +51,25 @@ const AC = [
 ];
 
 const CLEAN = 'git status --porcelain';
+const REV = 'git rev-parse HEAD';
+/** A scripted output — a string is constant; an array is consumed one
+ *  entry per invocation so a test can script drift across the run. */
+type Scripted = string | string[];
+const outputOf = (scripted: Scripted | undefined, cmd: string): string => {
+  if (Array.isArray(scripted)) return scripted.shift() ?? '';
+  if (scripted !== undefined) return scripted;
+  return cmd === CLEAN ? '' : `ran ${cmd}`;
+};
 const harness = (
   acceptance: string[] | undefined,
   codes: Record<string, number> = {},
-  outputs: Record<string, string> = {}
+  outputs: Record<string, Scripted> = {}
 ) => {
   const ran: Array<[string, string]> = [];
   const pushes: string[] = [];
   const run: RunCommand = (cmd, cwd) => {
     ran.push([cmd, cwd]);
-    const output = cmd === CLEAN ? (outputs[cmd] ?? '') : `ran ${cmd}`;
-    return { code: codes[cmd] ?? 0, output };
+    return { code: codes[cmd] ?? 0, output: outputOf(outputs[cmd], cmd) };
   };
   const deps: BoundE2eDeps = {
     taskSpec: { spec: id => (id === ITEM ? specOf(acceptance) : undefined) },
@@ -93,10 +101,13 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
     assert.equal(r.verdict, 'verified');
     assert.deepEqual(h.ran, [
       [CLEAN, WT],
+      [REV, WT],
       ['npm run check:sast', WT],
       ['npm run lint', WT],
       ['npm test -- push-guard', WT],
       ['npm test -- work-order', WT],
+      [REV, WT],
+      [CLEAN, WT],
     ]);
     assert.deepEqual(h.pushes, [WT]);
     const p = r.payload as BoundE2ePayload;
@@ -125,6 +136,7 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
     assert.equal(r.verdict, 'failed');
     assert.deepEqual(h.ran, [
       [CLEAN, WT],
+      [REV, WT],
       ['npm run check:sast', WT],
     ]);
     assert.deepEqual(h.pushes, []);
@@ -167,6 +179,36 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
   test('no recorded worktree fails loud — guards that cannot run are not green', async () => {
     const h = harness(AC);
     await assert.rejects(invoke(h, callOf({})), /no recorded worktree/);
+  });
+});
+
+describe('bound e2e — the verify→push binding (drift is never pushed)', () => {
+  test('a moved HEAD during verification → failed, no push, the drift named', async () => {
+    const h = harness(AC, {}, { [REV]: ['aaa', 'bbb'] });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'failed');
+    assert.deepEqual(h.pushes, []);
+    const p = r.payload as BoundE2ePayload;
+    assert.equal(p.pushed, false);
+    assert.match(p.summary, /drifted during verification/);
+    assert.match(p.notes ?? '', /revision moved \(aaa → bbb\)/);
+  });
+
+  test('a dirtied tree after verification → failed, no push', async () => {
+    const h = harness(AC, {}, { [CLEAN]: ['', ' M src/x.ts\n'] });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'failed');
+    assert.deepEqual(h.pushes, []);
+    const p = r.payload as BoundE2ePayload;
+    assert.match(p.summary, /drifted during verification/);
+    assert.match(p.dirty ?? '', /src\/x\.ts/);
+  });
+
+  test('a stable clean tree at one revision → verified and pushed (the binding passes)', async () => {
+    const h = harness(AC, {}, { [REV]: 'aaa' });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'verified');
+    assert.deepEqual(h.pushes, [WT]);
   });
 });
 

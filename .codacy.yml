@@ -181,6 +181,13 @@ exclude_paths:
   # otherwise makes 47 analyzer findings from the whole command plane a
   # tangent to the diff. Same non-literal-path/object-injection false-positive
   # class as pipeline-engines.ts, ship-store.ts, and the io seams below.
+  # File-wide is the narrowest scope exclude_paths can express — codacy has
+  # no per-pattern or per-line exclusion mechanism, and eslint-disable
+  # comments are not honored by its security-node integration (see the
+  # acp-watch entry below). The findings are analyzer-only false positives
+  # on bro-built paths and bro-minted ids, so the trade is explicit: this
+  # file stays visible to TypeScript, biome, sonar and the test gates while
+  # codacy's two misattributing rules stay silent on it.
   - 'packages/cli/src/commands/agents.ts'
 
   # The production engine map IS path construction too: the exit records
