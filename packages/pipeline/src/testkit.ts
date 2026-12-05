@@ -153,11 +153,15 @@ export const backlog = (rows: TaskRow[], peers?: TaskRow[]): BacklogSpy => {
     events: [],
     peersAsked: 0,
     item: find,
-    peers: item => {
+    peers: (item, opts) => {
       spy.peersAsked += 1;
-      return (
+      const ids = new Set(opts?.excludeIds ?? []);
+      const labels = opts?.excludeLabels ?? [];
+      const candidates =
         peers ??
-        rows.filter(r => r.id !== item.id && (r.status === 'open' || r.status === 'in_progress'))
+        rows.filter(r => r.id !== item.id && (r.status === 'open' || r.status === 'in_progress'));
+      return candidates.filter(
+        r => !ids.has(r.id) && labels.every(l => !(r.labels ?? []).includes(l))
       );
     },
     addLabel: (id, l) => {

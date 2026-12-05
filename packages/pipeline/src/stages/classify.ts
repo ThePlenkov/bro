@@ -714,6 +714,17 @@ function scanPeers(input: PeerScanInput): PeerScan {
   return { rows, saturated };
 }
 
+/** An explicitly excluded id in the seam's answer is a broken peer read,
+ *  not a noisy page: once the cap is unknown the stage cannot know which
+ *  foreign duplicates it hid, so classify fails loud instead of degrading
+ *  to a false negative. */
+function assertExclusionsHonored(batch: readonly TaskRow[], excluded: ReadonlySet<string>): void {
+  const ignored = batch.find(p => excluded.has(p.id));
+  if (ignored !== undefined) {
+    throw new Error(`classify: backlog returned excluded peer ${ignored.id}`);
+  }
+}
+
 /** Read lineage exclusions adaptively: a seam that post-filters labels
  *  but honors ids gets the discovered lineage ids on the next read, so
  *  the first capped page cannot be the end of the candidate set. The loop
@@ -735,6 +746,7 @@ function peerPool(
       excludeLabels: [label],
       excludeIds: [...excluded],
     });
+    assertExclusionsHonored(batch, excluded);
     for (const p of batch) {
       if (lineagePeer(p, lineage)) {
         excluded.add(p.id);

@@ -141,6 +141,25 @@ describe('classify — dedup', () => {
     assert.equal(calls.length, 2);
     assert.ok(calls[1]?.excludeIds?.includes('bro-sibling'));
   });
+
+  test('a capped seam returning explicitly excluded ids fails loud — never a silent dup miss', async () => {
+    const ctx = { [SHIP_LINEAGE_CTX]: { run: 'shiprun', item: 'bro-parent' } };
+    const rows = [
+      row(ITEM, { labels: ['ship:shiprun'] }),
+      row('bro-parent', { issue_type: 'epic' }),
+      row('bro-foreign', { title: 'the same fix as the slice' }),
+    ];
+    const b: ClassifyBacklog = {
+      item: id => rows.find(r => r.id === id),
+      peers: (item, _opts) => rows.filter(r => r.id !== item.id).slice(0, 1),
+      addLabel: () => {},
+      removeLabel: () => {},
+    };
+    await assert.rejects(
+      async () => invoke(judge({}), b, {}, ctx),
+      /returned excluded peer bro-parent/
+    );
+  });
 });
 
 describe('classify — clump', () => {
