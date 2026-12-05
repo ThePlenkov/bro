@@ -12,7 +12,7 @@ blocker resumes where it left off.
 bro merge <PR> [--squash|--merge|--rebase] [--bead <id>[,<id>…]] [--no-retro]
 ```
 
-`<PR>` is a number or a link to this checkout's repo.
+`<PR>` is the pull request number in this checkout's repo.
 
 ## Phases
 
