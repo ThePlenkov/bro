@@ -352,15 +352,20 @@ const BUCKET: Record<string, string> = {
  *  the win is overlapping `glab` processes. A cap <= 0 clamps to one
  *  serial worker — zero workers would silently process nothing. */
 async function pooled<T>(items: T[], cap: number, fn: (item: T) => Promise<void>): Promise<void> {
-  const pending = items.map(item => ({ item }));
+  // Shared monotonic index instead of `pending.shift()` — shift is O(n)
+  //  per take, so the queue degrades to O(n²) on bulk scans/writes. The
+  //  index is safe across workers because JS runs each worker's
+  //  take-and-increment synchronously between awaits. Same shape as the
+  //  pool in @bro/github reviews.
+  let next = 0;
   await Promise.all(
     Array.from({ length: Math.max(1, Math.min(cap, items.length)) }, async () => {
-      for (;;) {
-        const next = pending.shift();
-        if (next === undefined) {
-          return;
-        }
-        await fn(next.item);
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        const item = items.at(index);
+        if (item === undefined) break;
+        await fn(item); // NOSONAR — serial within a worker; the workers overlap
       }
     })
   );
