@@ -316,8 +316,11 @@ export interface FetchPrActStateOpts {
 }
 
 /** In-flight fetches by `repo#pr` + approval-probe inputs — same-process
- *  concurrency (a Promise.all sweep, overlapping hook probes) shares
- *  the one running fetch rather than duplicating it. The probe inputs
+ *  concurrency through the shared observe cache (a Promise.all sweep,
+ *  overlapping hook probes) shares the one running fetch rather than
+ *  duplicating it. Decision-point fetches deliberately omit the cache:
+ *  they must never join a probe that started before their mutation or
+ *  merge decision, so they bypass this map entirely. The probe inputs
  *  ride the key: requireApproval/approvers decide whether the probe ran
  *  and under which trust set, so a verdict probed for different
  *  gate semantics must never serve this caller. Other opts stay
@@ -378,6 +381,14 @@ export async function fetchPrActState(
   const hit = cache?.read(target);
   if (hit != null && entryUsable(hit, probeKey)) {
     return hit;
+  }
+  if (cache === null) {
+    // An uncached read is authoritative by contract (merge preflight,
+    // post-mutation proof). Joining ANY already-running fetch would
+    // answer with a snapshot whose host reads predate this caller's
+    // decision point — exactly the stale-read race the caller omitted
+    // the cache to avoid.
+    return fetchShared(rev, target, opts, cache);
   }
   const key = `${target.repo}#${target.pr}${probeKey}`;
   const flying = inflight.get(key);

@@ -476,8 +476,17 @@ describe('fetchPrActState — approval probe identity (PR 636 review)', () => {
       seen.push([...(o?.approvers ?? [])]);
       return { approved: true };
     };
-    const p1 = fetchPrActState(rev, target, { requireApproval: true, approvers: ['a'] });
-    const p2 = fetchPrActState(rev, target, { requireApproval: true, approvers: ['b'] });
+    const cache = memCache();
+    const p1 = fetchPrActState(rev, target, {
+      requireApproval: true,
+      approvers: ['a'],
+      stateCache: cache,
+    });
+    const p2 = fetchPrActState(rev, target, {
+      requireApproval: true,
+      approvers: ['b'],
+      stateCache: cache,
+    });
     // let both fetch chains reach their meta gate — two fetches means
     // the dedup key split on the probe inputs; one means a shared
     // fetch would smuggle one caller's trust set into the other's
@@ -489,6 +498,33 @@ describe('fetchPrActState — approval probe identity (PR 636 review)', () => {
     assert.equal(releases.length, 2);
     await Promise.all([p1, p2]);
     assert.deepEqual(seen.sort(), [['a'], ['b']]);
+  });
+
+  test('an uncached decision fetch never joins an older in-flight probe', async () => {
+    const rev = fakeRev([], []);
+    const releases: (() => void)[] = [];
+    rev.prMetaAsync = async () => {
+      await new Promise<void>(r => {
+        releases.push(r);
+      });
+      return meta;
+    };
+    const cache = memCache();
+    const observe = fetchPrActState(rev, target, { stateCache: cache });
+    for (let i = 0; i < 50 && releases.length < 1; i++) {
+      await new Promise(r => setTimeout(r, 0));
+    }
+    assert.equal(releases.length, 1);
+
+    const decision = fetchPrActState(rev, target);
+    for (let i = 0; i < 50 && releases.length < 2; i++) {
+      await new Promise(r => setTimeout(r, 0));
+    }
+    // release before asserting so a regression cannot hang the suite —
+    // one meta read means the authoritative fetch joined the older probe
+    for (const release of releases) release();
+    assert.equal(releases.length, 2);
+    await Promise.all([observe, decision]);
   });
 });
 

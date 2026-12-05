@@ -27,6 +27,7 @@ import { join, resolve } from 'node:path';
 import {
   type ExitGate,
   acquireMergeSlot,
+  checkHistory,
   evaluateExitGate,
   fetchPrActState,
   gatePending,
@@ -34,6 +35,8 @@ import {
   type PrStateCache,
   prStateCache,
   releaseMergeSlot,
+  resolveLedger,
+  slotOwnerProcess,
 } from '@broject/act';
 import {
   type AgentInfo,
@@ -542,8 +545,6 @@ export function delegatedJudge(dir: string): AcceptJudge {
 
 // --- act-gate engine (merge) -------------------------------------------------
 
-const OBS_STATE: Record<string, string> = { OPEN: 'OPEN', MERGED: 'MERGED', CLOSED: 'CLOSED' };
-
 /** Defined non-empty string fields as object entries — sparse optional
  *  provenance without one conditional spread per field. */
 function compactStrings(
@@ -565,14 +566,30 @@ function positiveNumbers(entries: readonly (readonly [string, number])[]): Recor
  *  ActGateObservation — one snapshot, including the host's merge sha when
  *  the lifecycle is already MERGED. */
 async function observeTarget(
+  dir: string,
   facade: ReviewFacade,
   target: PrTarget,
   cache: PrStateCache | null
 ): Promise<ActGateObservation> {
-  const state: PrActState = await fetchPrActState(facade, target, { stateCache: cache });
-  const gate: ExitGate = evaluateExitGate(state);
+  const act = loadConfig(dir).act;
+  const state: PrActState = await fetchPrActState(facade, target, {
+    ignoreChecks: act.ignoreChecks,
+    selfCheck: act.selfCheck,
+    checkHistory: checkHistory(dir),
+    maxRounds: act.maxRounds,
+    docsPaths: act.docsPaths,
+    docsMaxRounds: act.docsMaxRounds,
+    requireApproval: act.requireApproval,
+    approvers: act.approvers,
+    stateCache: cache,
+    resolveLedger: resolveLedger(dir),
+  });
+  const gate: ExitGate = evaluateExitGate(state, { requireApproval: act.requireApproval });
   return {
-    state: OBS_STATE[state.state.toUpperCase()] ?? 'OPEN',
+    // uppercase normalization only — never a lifecycle substitution.
+    // An unknown host state must survive into act-gate's validator,
+    // where it fails loud; mapping it to OPEN could authorize a merge.
+    state: state.state.toUpperCase(),
     ...compactStrings([
       ['headSha', state.headSha],
       ['mergeSha', state.mergeSha],
@@ -605,7 +622,7 @@ function actGateObserver(
   return async (pr: ActGatePrRef): Promise<ActGateObservation | undefined> => {
     const facade = host();
     const target = prTargetFor(facade, pr);
-    return target === undefined ? undefined : observeTarget(facade, target, cache);
+    return target === undefined ? undefined : observeTarget(dir, facade, target, cache);
   };
 }
 
@@ -636,10 +653,26 @@ function requireMergeTarget(facade: ReviewFacade, pr: ActGatePrRef): PrTarget {
   return target;
 }
 
+/** A process-identified holder whose pid/start no longer name a live
+ *  process on this host is a crashed owner, not contention. Release it
+ *  with the holder token as the compare-and-release guard, then retry
+ *  once; legacy/foreign/unverifiable holders stay plain contention. */
+function reacquireAfterCrash(dir: string, slot: ReturnType<typeof acquireMergeSlot>) {
+  if (slot.kind !== 'held') {
+    return slot;
+  }
+  const owner = slotOwnerProcess(slot.holder);
+  if (owner === undefined || pidAlive(owner.pid, owner.start)) {
+    return slot;
+  }
+  releaseMergeSlot(dir, slot.holder);
+  return acquireMergeSlot(dir);
+}
+
 /** Serialize the mutation in the shared merge slot; a held slot is a
  *  loud deferral, not a reason to land outside the critical section. */
 async function withMergeSlot<T>(dir: string, merge: () => Promise<T>): Promise<T> {
-  const slot = acquireMergeSlot(dir);
+  const slot = reacquireAfterCrash(dir, acquireMergeSlot(dir));
   if (slot.kind === 'held') {
     throw new Error(`act-gate: merge slot held by ${slot.holder} — merge deferred`);
   }
@@ -670,8 +703,12 @@ async function mergeTarget(
   target: PrTarget,
   headSha: string
 ): Promise<string> {
-  const preflight = mergePreflight(await observeTarget(facade, target, null), headSha);
+  const preflight = mergePreflight(await observeTarget(dir, facade, target, null), headSha);
   if (preflightAction(preflight, headSha) === 'terminal') {
+    // A terminal race is still a mutation boundary for the cached feed:
+    // drop any pre-terminal OPEN snapshot before returning, or the wake
+    // probe can keep reporting the PR open after this fresh proof.
+    prStateCache(dir)?.invalidate(target);
     return preflight;
   }
   try {
@@ -680,6 +717,10 @@ async function mergeTarget(
       expectedHeadSha: headSha,
       deleteBranch: true,
       admin: false,
+      // The pipeline gate owns every decision to mutate. A policy refusal
+      // must come back as a refusal — arming host auto-merge would let a
+      // later host-side landing outlive this gate's next evaluation.
+      autoMerge: 'never',
     });
   } finally {
     prStateCache(dir)?.invalidate(target);

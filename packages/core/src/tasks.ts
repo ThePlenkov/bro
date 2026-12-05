@@ -24,6 +24,7 @@
  * Those keep calling bd() until they get doc types.
  */
 import { type Dirent, readdirSync, statSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   bd,
@@ -45,6 +46,8 @@ import {
   type DoltBridge,
 } from './dolt-bridge.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitTry, gitTryAsync } from './git.ts';
+import { machineToken } from './machine-identity.ts';
+import { procStat } from './proc.ts';
 
 /** The `bd sync` probe budget — a hardcoded 120s wall turned the fsck
  *  incident into a crash loop: the operator's 2G store needs longer,
@@ -363,8 +366,10 @@ export type SlotAcquire =
 export interface TaskSlot {
   acquire(): SlotAcquire;
   /** Best-effort — a wedged store leaves the slot held; implementors
-   *  report on stderr rather than throwing over released work. */
-  release(): void;
+   *  report on stderr rather than throwing over released work. When
+   *  `expectedHolder` is present the backend verifies that identity
+   *  before releasing, making stale-owner cleanup compare-and-release. */
+  release(expectedHolder?: string): void;
   /** Current holder for context surfaces, or null when free/absent. */
   holder(): string | null;
 }
@@ -661,6 +666,24 @@ function createArgs(i: TaskInput): string[] {
 // --- merge-slot payloads (bd ≥1.2) ----------------------------------------------
 //   check   → { available: boolean, holder: string|null, waiters }
 //   acquire → { acquired: boolean, holder: string }
+
+/** The merge-slot holder name this process acquires under. The proc
+ *  adapter's start token makes pid reuse distinguishable, and the machine
+ *  token keeps same-named replicas from mistaking a foreign pid for a
+ *  local one. Platforms without both identities keep the legacy
+ *  actor-only holder rather than risk a false stale-owner verdict. */
+export function mergeSlotOwnerName(
+  actor: string,
+  host: string = hostname(),
+  pid: number = process.pid,
+  machine: string = machineToken(host)
+): string {
+  const start = procStat(pid)?.start ?? '';
+  if (start === '' || machine === '') {
+    return actor;
+  }
+  return `bro-pid|${encodeURIComponent(machine)}|${pid}|${encodeURIComponent(start)}|${actor}`;
+}
 
 function parseJson(text: string): Record<string, unknown> | null {
   try {
@@ -1004,10 +1027,17 @@ function makeStore(x: StoreExec): TaskStore {
           // slot bead may not exist yet in a fresh db — create is
           // idempotent, so a missing slot is not a failure path
           x.probe(['merge-slot', 'create'], 15_000);
-          return parseSlotAcquire(x.probe(['merge-slot', 'acquire', '--json'], 15_000).out);
+          const holder = mergeSlotOwnerName(x.actor());
+          return parseSlotAcquire(
+            x.probe(['merge-slot', 'acquire', '--json', '--holder', holder], 15_000).out
+          );
         },
-        release: () => {
-          const res = x.probe(['merge-slot', 'release', '--json'], 15_000);
+        release: expectedHolder => {
+          const args = ['merge-slot', 'release', '--json'];
+          if (expectedHolder !== undefined) {
+            args.push('--holder', expectedHolder);
+          }
+          const res = x.probe(args, 15_000);
           if (res.code !== 0) {
             console.error(
               `bro: merge-slot release failed (${res.err || `exit ${res.code}`}) — ` +

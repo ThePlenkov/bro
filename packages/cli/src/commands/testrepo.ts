@@ -276,6 +276,23 @@ const DB = process.env.BEADS_DIR
   ? path.join(process.env.BEADS_DIR, 'beads.json')
   : fs.existsSync(ownDb) ? ownDb : ENV_DB
 const db = load()
+// mkdir is the fixture store's atomic compare-and-set primitive: a
+// merge-slot acquire must serialize load+write, not just rename the
+// result atomically. The lock is deliberately small-scoped to acquire.
+const withStoreLock = (fn) => {
+  const lock = DB + '.lock'
+  let owned = false
+  for (let i = 0; i < 200 && !owned; i++) {
+    try { fs.mkdirSync(lock); owned = true } catch (e) {
+      if (e && e.code !== 'EEXIST') throw e
+      pause(5)
+    }
+  }
+  if (!owned) fail('merge-slot store lock timeout')
+  try { return fn() } finally {
+    try { fs.rmdirSync(lock) } catch {}
+  }
+}
 const row = (id) => db.rows.find((r) => r.id === id)
 const jsonOut = (v) => { process.stdout.write(JSON.stringify(v) + '\\n') }
 const cmd = pos[0]
@@ -466,12 +483,40 @@ switch (cmdName) {
     save(db)
     break
   }
-  case 'merge-slot':
-    if (pos[1] === 'acquire') jsonOut({ acquired: true, holder: 'tester' })
-    else if (pos[1] === 'check') jsonOut({ available: true, holder: null, waiters: [] })
-    else if (pos[1] === 'release') jsonOut({ released: true })
-    else if (pos[1] !== 'create') fail('merge-slot ' + pos[1])
-    break
+  case 'merge-slot': {
+    // the real slot is one persisted owner: acquire contends, release
+    // clears, and --holder verifies the release's compare token
+    db.mergeSlot = db.mergeSlot || { holder: null }
+    if (pos[1] === 'create') break
+    if (pos[1] === 'acquire') {
+      withStoreLock(() => {
+        const fresh = load()
+        fresh.mergeSlot = fresh.mergeSlot || { holder: null }
+        if (fresh.mergeSlot.holder) {
+          jsonOut({ acquired: false, holder: fresh.mergeSlot.holder, id: 'fx-merge-slot' })
+        } else {
+          fresh.mergeSlot.holder = typeof flags.holder === 'string' ? flags.holder : 'tester'
+          save(fresh)
+          jsonOut({ acquired: true, holder: fresh.mergeSlot.holder, id: 'fx-merge-slot' })
+        }
+      })
+      break
+    }
+    if (pos[1] === 'check') {
+      jsonOut({ available: !db.mergeSlot.holder, holder: db.mergeSlot.holder, waiters: [] })
+      break
+    }
+    if (pos[1] === 'release') {
+      if (flags.holder !== undefined && flags.holder !== db.mergeSlot.holder) {
+        fail('merge-slot release holder mismatch')
+      }
+      db.mergeSlot.holder = null
+      save(db)
+      jsonOut({ released: true })
+      break
+    }
+    fail('merge-slot ' + pos[1])
+  }
   case 'kv': {
     // the learn store's surface — a flat {key: value} map beside rows
     db.kv = db.kv || {}
@@ -1263,9 +1308,8 @@ const facade = {
     return true
   }),
   mergePr: (t, opts) => withState((s) => {
-    s.merges = (s.merges ?? 0) + 1
-    s.events = (s.events ?? []).concat([{ merge: t.pr }])
-    s.mergeOpts = (s.mergeOpts ?? []).concat([{ pr: t.pr, opts }])
+    // Refusals are not landings: check every scripted/structural refusal
+    // before recording the success side effects tests assert on.
     if (s.mergeError !== undefined) throw new Error(String(s.mergeError))
     const per = s.prs
       ? Object.values(s.prs).find((p) => p.number === t.pr)
@@ -1274,6 +1318,9 @@ const facade = {
     if (opts?.expectedHeadSha !== undefined && opts.expectedHeadSha !== current) {
       throw new Error('head sha mismatch: expected ' + opts.expectedHeadSha + ', current ' + current)
     }
+    s.merges = (s.merges ?? 0) + 1
+    s.events = (s.events ?? []).concat([{ merge: t.pr }])
+    s.mergeOpts = (s.mergeOpts ?? []).concat([{ pr: t.pr, opts }])
     // merge order is asserted in stack e2e — per-layer must go bottom→top
     s.mergeLog = (s.mergeLog ?? []).concat([t.pr])
     // a merge lands on the per-branch entry too — otherwise a mapped

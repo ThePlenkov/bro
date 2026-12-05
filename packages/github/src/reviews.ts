@@ -2486,28 +2486,46 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
       try {
         console.log(gh(args));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/base branch policy prohibits the merge|add --auto/i.test(msg)) {
-          console.error(`merge: sync merge refused — ${msg.trim()} — retrying with --auto`);
-          console.log(gh([...args, '--auto']));
-          return postMergeState(t);
-        }
-        if (!/asynchronous merge|merge queue/i.test(msg)) {
-          throw err;
-        }
-        console.error(`merge: sync merge refused — ${msg.trim()}`);
-        // Naming the queue forces `queued` — no second probe on a verdict
-        // GitHub just gave. An async-only refusal keeps probing the base.
-        mergeAsync(t, opts, {
-          base: probe.base,
-          queued: /merge queue/i.test(msg) || undefined,
-        });
+        return mergeSyncRefusal(t, opts, args, probe, err);
       }
       // A merge queue accepts a PR without landing it — only the
       // authoritative state tells the caller what actually happened.
       return postMergeState(t);
     },
   };
+}
+
+/** Classify one synchronous-merge refusal and take its fallback. The
+ *  policy arm stays the interactive default, but automation can make it
+ *  final with `autoMerge: 'never'`; queue refusals resume through the
+ *  async endpoint and every other refusal propagates unchanged. */
+function mergeSyncRefusal(
+  t: PrTarget,
+  opts: MergeOpts,
+  args: string[],
+  probe: StackProbe,
+  err: unknown
+): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/base branch policy prohibits the merge|add --auto/i.test(msg)) {
+    if (opts.autoMerge === 'never') {
+      throw err;
+    }
+    console.error(`merge: sync merge refused — ${msg.trim()} — retrying with --auto`);
+    console.log(gh([...args, '--auto']));
+    return postMergeState(t);
+  }
+  if (!/asynchronous merge|merge queue/i.test(msg)) {
+    throw err;
+  }
+  console.error(`merge: sync merge refused — ${msg.trim()}`);
+  // Naming the queue forces `queued` — no second probe on a verdict
+  // GitHub just gave. An async-only refusal keeps probing the base.
+  mergeAsync(t, opts, {
+    base: probe.base,
+    queued: /merge queue/i.test(msg) || undefined,
+  });
+  return postMergeState(t);
 }
 
 /** The PR's post-merge state, authoritative — a queue hold or a stack
