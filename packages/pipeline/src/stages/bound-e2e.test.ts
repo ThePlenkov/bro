@@ -190,13 +190,19 @@ describe('bound e2e — the verify→push binding (drift is never pushed)', () =
     const r = await invoke(h);
     return { h, r, p: r.payload as BoundE2ePayload };
   };
+  /** Drift failures always carry the headline the binding contract
+   *  promises — fail the test when the payload omits it. */
+  const driftSummaryOf = (p: BoundE2ePayload): string => {
+    if (p.summary === undefined) assert.fail('drift failure payload has no summary');
+    return p.summary;
+  };
 
   test('a moved HEAD during verification → failed, no push, the drift named', async () => {
     const { h, r, p } = await driftRun({ [REV]: ['aaa', 'bbb'] });
     assert.equal(r.verdict, 'failed');
     assert.deepEqual(h.pushes, []);
     assert.equal(p.pushed, false);
-    assert.match(p.summary, /drifted during verification/);
+    assert.match(driftSummaryOf(p), /drifted during verification/);
     assert.match(p.notes ?? '', /revision moved \(aaa → bbb\)/);
   });
 
@@ -204,7 +210,7 @@ describe('bound e2e — the verify→push binding (drift is never pushed)', () =
     const { h, r, p } = await driftRun({ [CLEAN]: ['', ' M src/x.ts\n'] });
     assert.equal(r.verdict, 'failed');
     assert.deepEqual(h.pushes, []);
-    assert.match(p.summary, /drifted during verification/);
+    assert.match(driftSummaryOf(p), /drifted during verification/);
     assert.match(p.dirty ?? '', /src\/x\.ts/);
   });
 
