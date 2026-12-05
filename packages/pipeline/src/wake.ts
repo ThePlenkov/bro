@@ -56,6 +56,7 @@ import {
 } from './journal.ts';
 import {
   flowTail,
+  PARK_ALERTS,
   type RunOptions,
   resumePipeline,
   SATURATION_ALERT,
@@ -647,39 +648,71 @@ async function decideAlert(
 ): Promise<Decision> {
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
-  if (CUSTOMER_ALERTS.has(anchor.alert) && engineIn(CUSTOMER_GATE_ENGINES, engine)) {
+  if (customerRepairable(anchor.alert, engine)) {
+    // customerInputSince, not bare freshness — a judge-unavailable
+    // handback keeps its backdated-delegation identity wake (a new
+    // delegation row wakes the retry whatever its ts claims)
     const inputs = { a: tag, ch: rowsHash(rows) };
     return customerInputSince(view.tail, anchor.alert, rows)
       ? fire(inputs)
-      : wait('no newer customer record', inputs);
+      : wait('no newer customer record — retry-more rides the customer channel', inputs);
   }
   if (anchor.alert === SATURATION_ALERT) {
-    const resumeStage = anchor.resume ?? anchor.stage;
-    const stage = stageOf(resolved.formula, resumeStage);
-    if (stage === undefined) {
-      return skip(`resume stage "${resumeStage}" not in formula`);
-    }
-    const occ = sharedOccupancy(shared, resolved, views);
-    const { inFlight, stageCap } = capsFor(resolved.formula, resolved.opts, stage);
-    const movers = occ.movers;
-    const holders = occ.holders.get(resumeStage) ?? 0;
-    // `sq` binds the sig to THIS tail — a refused resume appends a new
-    // stage-saturated alert row, and without a tail identity the stale
-    // mark could match a later identical-capacity world and skip a run
-    // whose anchor already moved on.
-    const inputs = {
-      a: tag,
-      occ: { m: movers, h: holders, i: inFlight, c: stageCap },
-      sq: view.tail.seq,
-    };
-    return movers < inFlight && holders < stageCap
-      ? fire(inputs)
-      : wait(
-          `capacity full — ${movers}/${inFlight} moving, ${holders}/${stageCap} at ${resumeStage}`,
-          inputs
-        );
+    return saturationDecision(tag, view, anchor, resolved, shared, views);
   }
   return skip(`alert "${anchor.alert}" is operator domain`);
+}
+
+/** The customer-domain alert predicate. Two shapes share the one
+ *  channel-freshness decision: the channel-fed gates' repairable
+ *  alerts (a corrected verdict/answer/delegation repairs what the
+ *  stage rejected), and — in EVERY engine — attempts-exhausted and
+ *  judge-unavailable (bro-dhzj7/bro-l42lx.24): the retry-more ask
+ *  rides the alert detail, a fresh customer-channel record is the
+ *  retry answer, and resume re-enters the stage on a fresh attempt
+ *  budget. Engine-agnostic because the retry is the runner's own
+ *  mechanic — no stage question machinery is needed to honor it. */
+function customerRepairable(alert: string, engine: string | undefined): boolean {
+  if (alert === PARK_ALERTS.attemptsExhausted || alert === PARK_ALERTS.judgeUnavailable) {
+    return true;
+  }
+  return CUSTOMER_ALERTS.has(alert) && engineIn(CUSTOMER_GATE_ENGINES, engine);
+}
+
+/** The stage-saturated decision — waits for journaled capacity, wakes
+ *  when a seat frees. */
+function saturationDecision(
+  tag: string,
+  view: PipelineRunView,
+  anchor: Extract<ResumeAnchor, { kind: 'alert' }>,
+  resolved: ResolvedRun,
+  shared: Shared,
+  views: PipelineRunView[]
+): Decision {
+  const resumeStage = anchor.resume ?? anchor.stage;
+  const stage = stageOf(resolved.formula, resumeStage);
+  if (stage === undefined) {
+    return skip(`resume stage "${resumeStage}" not in formula`);
+  }
+  const occ = sharedOccupancy(shared, resolved, views);
+  const { inFlight, stageCap } = capsFor(resolved.formula, resolved.opts, stage);
+  const movers = occ.movers;
+  const holders = occ.holders.get(resumeStage) ?? 0;
+  // `sq` binds the sig to THIS tail — a refused resume appends a new
+  // stage-saturated alert row, and without a tail identity the stale
+  // mark could match a later identical-capacity world and skip a run
+  // whose anchor already moved on.
+  const inputs = {
+    a: tag,
+    occ: { m: movers, h: holders, i: inFlight, c: stageCap },
+    sq: view.tail.seq,
+  };
+  return movers < inFlight && holders < stageCap
+    ? fire(inputs)
+    : wait(
+        `capacity full — ${movers}/${inFlight} moving, ${holders}/${stageCap} at ${resumeStage}`,
+        inputs
+      );
 }
 
 /** The question-park decision — pending answers OR a standing
@@ -902,7 +935,15 @@ function channelNeeded(anchor: ResumeAnchor, formula: PipelineFormula): boolean 
     return anchor.intent === STAGE_INTENTS.accept;
   }
   if (anchor.kind === 'alert') {
-    return CUSTOMER_ALERTS.has(anchor.alert);
+    // attempts-exhausted and judge-unavailable decide on channel
+    // freshness in EVERY engine (bro-dhzj7/bro-l42lx.24) — the retry
+    // is the runner's own mechanic, no stage question machinery is
+    // needed, so they are not in CUSTOMER_ALERTS' engine-gated set
+    return (
+      CUSTOMER_ALERTS.has(anchor.alert) ||
+      anchor.alert === PARK_ALERTS.attemptsExhausted ||
+      anchor.alert === PARK_ALERTS.judgeUnavailable
+    );
   }
   if (anchor.kind === 'parked') {
     return engineIn(ANSWER_PARK_ENGINES, stageOf(formula, anchor.stage)?.engine);

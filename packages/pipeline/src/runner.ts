@@ -20,7 +20,7 @@
  * can never double a respawn.
  */
 import { join } from 'node:path';
-import { holdFileLock, type MaybePromise, mintRunId } from '@broject/core';
+import { holdFileLock, JudgeUnavailable, type MaybePromise, mintRunId } from '@broject/core';
 import {
   entryStage,
   type GateOn,
@@ -926,9 +926,33 @@ interface SideEffect {
   viaAdmit: boolean;
 }
 
+/** The judge-outage park alert as an engine outcome — same shape the
+ *  accept gate's own handback carries, so one wake path serves both. */
+const outageOutcome = (e: JudgeUnavailable): EngineAlert => ({
+  alert: PARK_ALERTS.judgeUnavailable,
+  detail:
+    `judge backend unavailable — ${e.message}; the run parks instead of crashing: ` +
+    'a fresh customer-channel record (`bro pipeline answer …`) or a delegation row ' +
+    'resumes the stage once the backend recovers; `bro ship abandon` ends the run',
+});
+
+/** A {@link JudgeUnavailable} escaping a stage engine is judge
+ *  unavailability, never a crash (specs/BRO-21-ship.spec.md R3's
+ *  unavailability contract generalized to every delegated settle —
+ *  bro-l42lx.24): the runner journals the customer-wakeable
+ *  `judge-unavailable` park instead of dying exit 1 with no journaled
+ *  verdict and no customer path. Any other throw keeps the
+ *  crash-marker contract — the pending intent row is the resume
+ *  anchor a wake re-fires. */
+const outageOrThrow = (e: unknown): EngineAlert => {
+  if (e instanceof JudgeUnavailable) return outageOutcome(e);
+  throw e;
+};
+
 /** The side effect: consult `admit` first for spawn-like intents (the
  *  go-marker seam — an EngineResult back means admission itself
- *  produced the verdict and the engine never runs). */
+ *  produced the verdict and the engine never runs). A judge outage
+ *  the engine lets escape settles as the outage park outcome. */
 async function sideEffect(
   run: Run,
   stage: PipelineStage,
@@ -936,13 +960,17 @@ async function sideEffect(
   to: NextStep
 ): Promise<SideEffect> {
   const call = stageCall(run, stage, to);
-  if (run.admit !== undefined && run.admitIntents.includes(intentFor(stage))) {
-    const admitted = await run.admit(call);
-    if (admitted !== true) {
-      return { res: admitted, viaAdmit: true };
+  try {
+    if (run.admit !== undefined && run.admitIntents.includes(intentFor(stage))) {
+      const admitted = await run.admit(call);
+      if (admitted !== true) {
+        return { res: admitted, viaAdmit: true };
+      }
     }
+    return { res: await handler.invoke(call), viaAdmit: false };
+  } catch (e) {
+    return { res: outageOrThrow(e), viaAdmit: false };
   }
-  return { res: await handler.invoke(call), viaAdmit: false };
 }
 
 /** Payload → context: stored under its stage name AND merged flat (the
@@ -1008,6 +1036,19 @@ function reentryStep(run: Run, out: EngineResult, target: string, to: NextStep):
   return { go: { stage: target, attempt: 1, fixRound: round, notes } };
 }
 
+/** The attempts-exhausted park's customer ask (bro-dhzj7) — the alert
+ *  is customer-repairable in the wake contract, so the detail names
+ *  the choices verbatim: retry-more rides the customer channel (a
+ *  fresh record wakes the stage into a NEW attempt budget), abandon
+ *  is the explicit terminal command, and a delegation row hands the
+ *  retry decision to the judge the same way. Never a bare operator
+ *  park: a run whose budget is spent is recoverable by its customer. */
+const attemptsExhaustedDetail = (spent: number, max: number): string =>
+  `${spent}/${max} attempts spent — the customer decides: ` +
+  'a fresh customer-channel record (`bro pipeline answer …`) retries the stage ' +
+  'with a fresh attempt budget, a delegation row hands the decision to the judge, ' +
+  'or `bro ship abandon` ends the run';
+
 /** `retry` — re-run the SAME stage, bounded by the attempt budget;
  *  exhaustion falls to park (spec §terminal actions). The rest of
  *  `to` carries: a retry during scoped fix keeps its round and notes. */
@@ -1015,7 +1056,7 @@ function retryStep(run: Run, to: NextStep): Step {
   if (to.attempt >= run.maxAttempts) {
     return alertStep(run, to, {
       alert: PARK_ALERTS.attemptsExhausted,
-      detail: `${to.attempt}/${run.maxAttempts} attempts spent`,
+      detail: attemptsExhaustedDetail(to.attempt, run.maxAttempts),
       resume: to.stage,
     });
   }
@@ -1226,7 +1267,7 @@ function refireAttempt(run: Run, last: JournalRow, to: NextStep): Step {
   if (last.attempt >= run.maxAttempts) {
     return alertStep(run, to, {
       alert: PARK_ALERTS.attemptsExhausted,
-      detail: `${last.attempt}/${run.maxAttempts} attempts spent`,
+      detail: attemptsExhaustedDetail(last.attempt, run.maxAttempts),
       resume: last.stage,
     });
   }
@@ -1239,6 +1280,20 @@ function settleRecheck(run: Run, last: JournalRow, res: EngineResult, to: NextSt
   run.journal.append(verdictRow(last, res));
   absorb(run, last.stage, res.payload);
   return unpark(last, transitionStep(run, res, to));
+}
+
+/** The recheck hook's answer, outage-guarded: same unavailability
+ *  contract as the invoke path — a judge outage mid-recheck settles
+ *  as the outage park outcome instead of crashing the wake. */
+async function recheckOutcome(
+  handler: EngineHandler,
+  call: StageCall
+): Promise<EngineOutcome | undefined> {
+  try {
+    return await handler.recheck?.(call);
+  } catch (e) {
+    return outageOrThrow(e);
+  }
 }
 
 /** The pending-intent path: ask the engine whether its side effect
@@ -1260,7 +1315,7 @@ async function recheckStep(run: Run, last: JournalRow, to: NextStep): Promise<St
   if (handler?.recheck === undefined) {
     return refire(run, stage, last, to);
   }
-  const r = await handler.recheck(stageCall(run, stage, to));
+  const r = await recheckOutcome(handler, stageCall(run, stage, to));
   if (r === 'pending') {
     return {
       halt: result(run, 'park', last.stage, {
