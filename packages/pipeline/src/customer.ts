@@ -28,7 +28,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { MaybePromise } from '@broject/core';
+import { type MaybePromise, withFileLock } from '@broject/core';
 import { appendJsonlRow, type JournalLocator, pipelineDir } from './journal.ts';
 import type { StageCall } from './runner.ts';
 
@@ -94,6 +94,15 @@ export interface CustomerConsumed {
   ts: string;
 }
 
+/** The parent lineage a machine-derived delegation carries. The MAC's
+ *  content digest covers it, so stripping the marker breaks the row's
+ *  signature — a worker cannot turn an inheritable derivative into an
+ *  apparently direct customer decision. */
+export interface DelegationInheritance {
+  run: string;
+  item: string;
+}
+
 /** A standing judge delegation (specs/BRO-21-ship.spec.md §Interview
  *  contract — standing delegation): the customer answers `judge` in
  *  advance for every question, or only the listed stages. `none`
@@ -111,8 +120,11 @@ export interface CustomerDelegation {
   stages?: string[];
   /** who signed — must equal the run's recorded customer */
   by: string;
+  /** parent run/item when the ship machinery derived this row — absent
+   *  on a direct customer decision */
+  inherited_from?: DelegationInheritance;
   /** the keyed MAC ({@link signCustomerRecord}) — the content slot
-   *  binds a digest of `{delegate, stages}` */
+   *  binds a digest of `{delegate, stages, inherited_from}` */
   signature?: string;
   ts: string;
 }
@@ -137,10 +149,23 @@ export function customerChannelPath(loc: JournalLocator): string | null {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The mutex serializing one channel file's appends and read-modify-write
+ *  inheritance decisions. Every writer goes through this path so a customer
+ *  decision cannot land inside another writer's check→append window. */
+export const customerChannelLockPath = (file: string): string => `${file}.lock`;
+
 /** Append one record to a run's channel — the torn-tail append the
- *  journals use. */
+ *  journals use, serialized with every other writer of the same channel. */
 export function appendCustomerRecord(file: string, rec: CustomerRecord): void {
-  appendJsonlRow(file, rec);
+  withFileLock(
+    customerChannelLockPath(file),
+    () => {
+      appendJsonlRow(file, rec);
+    },
+    {
+      label: 'customer channel append',
+    }
+  );
 }
 
 /** The whole channel file — parsed record lines only; a torn last
@@ -150,6 +175,7 @@ export function appendCustomerRecord(file: string, rec: CustomerRecord): void {
 export function readCustomerFile(file: string): unknown[] {
   let text: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the run-scoped customer channel path owned by customerChannelPath
     text = readFileSync(file, 'utf8');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -188,8 +214,7 @@ const isVerdictCandidate = (v: unknown): v is Record<string, unknown> =>
  *  identity validation belong to the gate, which fails closed on a
  *  malformed record rather than silently skipping it. */
 export function latestVerdict(rows: unknown[]): Record<string, unknown> | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i];
+  for (const r of [...rows].reverse()) {
     if (isVerdictCandidate(r)) {
       return r;
     }
@@ -349,9 +374,11 @@ export function pipelineKey(over?: { env?: NodeJS.ProcessEnv; home?: string }): 
     // any group/other permission bit → the key is readable beyond
     // its owner, so it counts as absent (0600/0400 are the only
     // trusted modes)
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the fixed user-local bro pipeline key path composed here
     if ((statSync(file).mode & 0o077) !== 0) {
       return undefined;
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the fixed user-local bro pipeline key path composed here
     const key = readFileSync(file, 'utf8').trim();
     return key === '' ? undefined : key;
   } catch {
@@ -415,11 +442,16 @@ export const signCustomerRecord = (key: string, input: SignatureInput): string =
   createHmac('sha256', key).update(signedMessage(input)).digest('hex');
 
 /** A delegation record's content slot — sha256 of the canonical
- *  `{delegate, stages}` payload (an absent `stages` drops out of the
- *  JSON, same bytes on both sides): a worker widening the delegated
- *  stages under a copied signature breaks the MAC. */
-export const delegationDigest = (r: { delegate: unknown; stages: unknown }): string =>
-  contentDigest({ delegate: r.delegate, stages: r.stages });
+ *  `{delegate, stages, inherited_from}` payload (absent optional fields
+ *  drop out of the JSON, same bytes on both sides): a worker widening
+ *  the delegated stages or stripping inheritance provenance under a
+ *  copied signature breaks the MAC. */
+export const delegationDigest = (r: {
+  delegate: unknown;
+  stages: unknown;
+  inherited_from?: unknown;
+}): string =>
+  contentDigest({ delegate: r.delegate, stages: r.stages, inherited_from: r.inherited_from });
 
 /** Per-kind field positions a record's MAC binds — the content
  *  digest and the signer field. */
@@ -440,7 +472,12 @@ const SIGNED_FIELDS = new Map<SignedKind, SignedFields>([
   [
     'delegation',
     {
-      content: raw => delegationDigest({ delegate: raw.delegate, stages: raw.stages }),
+      content: raw =>
+        delegationDigest({
+          delegate: raw.delegate,
+          stages: raw.stages,
+          inherited_from: raw.inherited_from,
+        }),
       signer: raw => raw.by,
     },
   ],

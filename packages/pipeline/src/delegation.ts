@@ -88,6 +88,9 @@ export interface DelegationRecordInput {
   item: string;
   spec: DelegationSpec;
   by: string;
+  /** parent lineage when the ship machinery derives the row — signed
+   *  into the record so it cannot be stripped without breaking the MAC */
+  inheritedFrom?: { run: string; item: string };
   key?: string;
   ts?: string;
 }
@@ -100,12 +103,14 @@ export function delegationRecord(input: DelegationRecordInput): CustomerDelegati
   }
   const ts = input.ts ?? new Date().toISOString();
   const { delegate, stages } = input.spec;
+  const inheritedFrom = input.inheritedFrom;
   const rec: CustomerDelegation = {
     kind: 'delegation',
     item: input.item,
     delegate,
     ...(stages !== undefined ? { stages } : {}),
     by: input.by,
+    ...(inheritedFrom !== undefined ? { inherited_from: inheritedFrom } : {}),
     ts,
   };
   if (input.key !== undefined) {
@@ -113,7 +118,11 @@ export function delegationRecord(input: DelegationRecordInput): CustomerDelegati
       runId: input.runId,
       item: input.item,
       kind: 'delegation',
-      content: delegationDigest({ delegate, stages }),
+      content: delegationDigest({
+        delegate,
+        stages,
+        inherited_from: inheritedFrom,
+      }),
       signer: input.by,
       ts,
     });
@@ -156,6 +165,13 @@ interface DelegationRule {
 
 const DELEGATES: ReadonlySet<unknown> = new Set(['judge', 'none']);
 
+/** A signed inheritance marker — present it must name non-empty parent
+ *  run and item ids; malformed lineage is invalid input, never ignored. */
+const validInheritance = (v: unknown): boolean => {
+  if (!isRecord(v)) return false;
+  return typeof v.run === 'string' && v.run !== '' && typeof v.item === 'string' && v.item !== '';
+};
+
 const RULES: readonly DelegationRule[] = [
   {
     ok: (_q, raw) => typeof raw.ts === 'string' && Number.isFinite(Date.parse(raw.ts)),
@@ -179,6 +195,10 @@ const RULES: readonly DelegationRule[] = [
     why: () => 'by is missing or empty',
   },
   {
+    ok: (_q, raw) => raw.inherited_from === undefined || validInheritance(raw.inherited_from),
+    why: () => 'inherited_from must name a non-empty parent run and item when present',
+  },
+  {
     ok: (q, raw) =>
       q.key === undefined || recordSignatureValid({ key: q.key, runId: q.runId, record: raw }),
     why: () =>
@@ -191,12 +211,16 @@ const RULES: readonly DelegationRule[] = [
   },
 ];
 
+/** A delegation row — the record shape the channel scan narrows on. */
+const isDelegationRow = (v: unknown): v is Record<string, unknown> =>
+  isRecord(v) && v.kind === 'delegation';
+
 /** The latest delegation row — LAST wins, like verdicts. */
 function latestDelegation(rows: readonly unknown[]): Record<string, unknown> | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i];
-    if (isRecord(r) && r.kind === 'delegation') {
-      return r;
+  // reversed-copy scan: no indexed access (scanner-safe), ES2022-clean
+  for (const v of [...rows].reverse()) {
+    if (isDelegationRow(v)) {
+      return v;
     }
   }
   return undefined;
@@ -255,6 +279,33 @@ export function resolveDelegation(rows: readonly unknown[], q: DelegationQuery):
  *  first — an unparseable stamp is reported before any other rule). */
 function ruleFailure(q: DelegationQuery, raw: Record<string, unknown>): string | undefined {
   return RULES.find(rule => !rule.ok(q, raw))?.why(q, raw);
+}
+
+/** The latest delegation row validated WITHOUT stage coverage — the
+ *  inheritance read (bro-7ppcu): a ship run's standing delegation is
+ *  the customer's authority grant for the whole run, so a fanout
+ *  child derives its own channel record from it. Stage names are the
+ *  child's formula's to interpret (the derivative copies `stages`
+ *  verbatim and the child's own resolveDelegation matches per stage),
+ *  so coverage cannot be decided here. Returns the record only when
+ *  every non-stage rule passes AND it delegates `judge` — absent,
+ *  revoked, or invalid (a forgery, a rotated key, a wrong signer) all
+ *  read as "nothing to inherit": an invalid row is never propagated
+ *  into a child channel, and never silently falls back to an earlier
+ *  one. */
+export function activeDelegation(
+  rows: readonly unknown[],
+  q: Omit<DelegationQuery, 'stage'>
+): CustomerDelegation | undefined {
+  const raw = latestDelegation(rows);
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (ruleFailure({ ...q, stage: '' }, raw) !== undefined) {
+    return undefined;
+  }
+  const record = raw as unknown as CustomerDelegation;
+  return record.delegate === 'judge' ? record : undefined;
 }
 
 /** A valid record delegates `stage` — not a revoke, and either

@@ -7,6 +7,7 @@ export type {
   CustomerDelegation,
   CustomerRecord,
   CustomerVerdict,
+  DelegationInheritance,
   SignatureInput,
   SignedKind,
   VerifyTarget,
@@ -15,6 +16,7 @@ export {
   appendCustomerRecord,
   CUSTOMER_SUFFIX,
   contentDigest,
+  customerChannelLockPath,
   customerChannelPath,
   delegationDigest,
   fileAnswerFeed,
@@ -36,6 +38,7 @@ export type {
   DelegationStatus,
 } from './delegation.ts';
 export {
+  activeDelegation,
   DelegationError,
   delegationFingerprint,
   delegationRecord,

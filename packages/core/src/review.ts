@@ -306,9 +306,11 @@ export interface ReviewFacade {
    *  listing page); a repo past the cap under-counts, never errors. */
   openPrs?(repo: string): { pr: number; headRef: string }[];
   /** Create a PR/MR for an already-pushed head branch. Implementations
-   *  must be idempotent on `head`: an open request for the same branch
-   *  is found and returned, never duplicated or mutated. Optional — a
-   *  host without PR creation leaves callers fail closed. */
+   *  must be idempotent on `head` plus `base` when the caller names one:
+   *  an open request for the same branch and target is found and returned,
+   *  never duplicated, mutated, or confused with a same-head request
+   *  against another base; multiple matches are ambiguous and fail loud.
+   *  Optional — a host without PR creation leaves callers fail closed. */
   createPr?(input: CreatePrInput): CreatedPr;
   /** Close a PR/MR without merging it (orphan/reconcile cleanup).
    *  Optional — hosts without it report once and skip the action. */

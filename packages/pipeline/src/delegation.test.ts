@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  activeDelegation,
   DelegationError,
   type DelegationQuery,
   delegationFingerprint,
@@ -144,6 +145,17 @@ describe('resolveDelegation — latest row wins, workers cannot delegate', () =>
       /signature/
     );
   });
+  test('stripping inheritance provenance under a copied signature breaks the MAC', () => {
+    const rec = signed({ inheritedFrom: { run: 'parent', item: 'epic' } });
+    const stripped = { ...rec };
+    delete stripped.inherited_from;
+    assert.equal(resolveDelegation([rec], Q).status, 'active');
+    assert.equal(resolveDelegation([stripped], Q).status, 'invalid');
+  });
+  test('malformed inheritance provenance is invalid', () => {
+    const rec = { ...signed(), inherited_from: { run: 'parent' } };
+    assert.equal(resolveDelegation([rec], Q).status, 'invalid');
+  });
   test('a forged LATEST row never falls back to an earlier valid one', () => {
     const forged = { ...signed({ ts: '2026-12-03T12:00:00.000Z' }), signature: 'f'.repeat(64) };
     assert.equal(resolveDelegation([signed(), forged], Q).status, 'invalid');
@@ -168,4 +180,29 @@ describe('resolveDelegation — latest row wins, workers cannot delegate', () =>
       assert.equal(resolveDelegation([{ ...signed(), ...over }], Q).status, 'invalid');
     });
   }
+});
+
+describe('activeDelegation — the inheritance read (bro-7ppcu)', () => {
+  const QN = { runId: Q.runId, item: Q.item, customer: Q.customer, key: Q.key };
+  test('a valid customer delegation is inheritable regardless of stage coverage', () => {
+    const rec = signed({ spec: { delegate: 'judge', stages: ['interview'] } });
+    // 'interview' is a ship-formula stage the child formula never declares —
+    // coverage is the child's to decide, so the inheritance read still
+    // surfaces the row verbatim
+    assert.equal(activeDelegation([rec], QN), rec);
+    assert.equal(activeDelegation([signed()], QN)?.delegate, 'judge');
+  });
+  test('no row, a revoke, or an invalid row inherits nothing — never a fallback', () => {
+    assert.equal(activeDelegation([], QN), undefined);
+    const revoke = signed({ spec: { delegate: 'none' }, ts: '2026-12-03T11:00:00.000Z' });
+    assert.equal(activeDelegation([signed(), revoke], QN), undefined);
+    const forged = { ...signed({ ts: '2026-12-03T12:00:00.000Z' }), signature: 'f'.repeat(64) };
+    assert.equal(activeDelegation([signed(), forged], QN), undefined);
+    assert.equal(activeDelegation([signed({ by: 'worker-7' })], QN), undefined);
+  });
+  test('unkeyed mode inherits a label-matching row only', () => {
+    const q = { ...QN, key: undefined };
+    assert.equal(activeDelegation([signed({ key: undefined })], q)?.by, 'alice');
+    assert.equal(activeDelegation([signed({ key: undefined, by: 'w' })], q), undefined);
+  });
 });

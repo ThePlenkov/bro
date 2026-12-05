@@ -69,6 +69,7 @@ import {
 import { readyBeads } from '@broject/rig';
 import { fleetCapOf, fleetOccupancyFor, loadAgentEnv } from '../agent-connectors.ts';
 import { engines as productionEngines } from '../pipeline-engines.ts';
+import { inheritWakeDelegation } from '../ship-drive.ts';
 import { flag, flagAll, positionals } from './args.ts';
 
 const USAGE = `usage: bro pipeline <command> [args…]
@@ -945,6 +946,9 @@ async function wakeDeps(dir: string, b: WakeBindings): Promise<WakeDeps> {
       if (hit === undefined) {
         return undefined;
       }
+      // A ship child woken directly never passes through childDriver, so
+      // the waker owns the same pre-resume delegation reconciliation.
+      inheritWakeDelegation(dir, view);
       return {
         formula: hit.loaded.formula,
         opts: {

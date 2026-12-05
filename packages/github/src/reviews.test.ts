@@ -236,6 +236,46 @@ describe('githubReview', { skip: WIN32 }, () => {
     );
   });
 
+  test('createPr matches the intended base — a same-head PR on another base never satisfies it', () => {
+    const rows = JSON.stringify([
+      { number: 16, url: 'https://github.com/acme/widgets/pull/16', baseRefName: 'release' },
+      { number: 17, url: 'https://github.com/acme/widgets/pull/17', baseRefName: 'main' },
+    ]);
+    withFakeGh({ FAKE_GH_PR_LIST: rows }, log => {
+      const created = githubReview().createPr?.({
+        repo: 'acme/widgets',
+        head: 'work/bro-s1',
+        base: 'main',
+        title: 'slice',
+        body: 'body',
+      });
+      assert.deepEqual(created, { pr: 17, url: 'https://github.com/acme/widgets/pull/17' });
+      const args = readFileSync(log, 'utf8');
+      assert.match(args, /pr list .*--base main/);
+      assert.equal(args.includes('pr create'), false);
+    });
+  });
+
+  test('createPr rejects ambiguous open matches instead of guessing', () => {
+    const rows = JSON.stringify([
+      { number: 16, url: 'https://github.com/acme/widgets/pull/16', baseRefName: 'main' },
+      { number: 17, url: 'https://github.com/acme/widgets/pull/17', baseRefName: 'main' },
+    ]);
+    withFakeGh({ FAKE_GH_PR_LIST: rows }, () => {
+      assert.throws(
+        () =>
+          githubReview().createPr?.({
+            repo: 'acme/widgets',
+            head: 'work/bro-s1',
+            base: 'main',
+            title: 'slice',
+            body: 'body',
+          }),
+        /matched 2 open PRs/
+      );
+    });
+  });
+
   test('openPrs reads the NARROW listing gh projects', () => {
     withFakeGh({}, log => {
       const rows = githubReview().openPrs?.('acme/widgets');

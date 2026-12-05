@@ -10,11 +10,17 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
+  appendCustomerRecord,
   appendJournalRow,
+  customerChannelPath,
+  delegationRecord,
   type JournalRow,
   loadPipelineFormula,
   pipelineDir,
+  readCustomerFile,
   readJournalFile,
+  resolveDelegation,
+  SHIP_LINEAGE_CTX,
 } from '@broject/pipeline';
 import { runPipelineCommand } from './pipeline.ts';
 import { git, initRepo, insideAsync, installFakeBd } from './testrepo.ts';
@@ -701,6 +707,8 @@ export const engines = {
     fixRound?: number;
     notes?: string;
     fixVerdicts?: string[];
+    customer?: string;
+    seedCtx?: Record<string, unknown>;
   }
 
   const appendRow = (row: SeedRow & { plane: string; sha: string }): void => {
@@ -716,6 +724,8 @@ export const engines = {
       ...(row.fixRound !== undefined ? { fix_round: row.fixRound } : {}),
       ...(row.notes !== undefined ? { notes: row.notes } : {}),
       ...(row.fixVerdicts !== undefined ? { fix_verdicts: row.fixVerdicts } : {}),
+      ...(row.customer !== undefined ? { customer: row.customer } : {}),
+      ...(row.seedCtx !== undefined ? { seed_ctx: row.seedCtx } : {}),
       formula_sha: row.sha,
       ts: TS,
     });
@@ -875,6 +885,74 @@ export const engines = {
           excludedRows.some(row => row.stage === 'work' && row.verdict === 'done' && row.seq > 2),
           false
         );
+      })
+    );
+  });
+
+  interface WakeInheritanceFixture {
+    main: string;
+    key: string;
+  }
+
+  const appendParentJudgeGrant = (fixture: WakeInheritanceFixture): void => {
+    const parentFile = customerChannelPath({ dir: fixture.main, runId: 'ship1' });
+    assert.ok(parentFile !== null);
+    appendCustomerRecord(
+      parentFile,
+      delegationRecord({
+        runId: 'ship1',
+        item: 'bro-epic',
+        spec: { delegate: 'judge' },
+        by: 'alice',
+        key: fixture.key,
+      })
+    );
+  };
+
+  const assertWakeInherited = (fixture: WakeInheritanceFixture): void => {
+    const childFile = customerChannelPath({ dir: fixture.main, runId: 'ship1.s1.0' });
+    assert.ok(childFile !== null);
+    const rows = readCustomerFile(childFile);
+    assert.equal(rows.length, 1, 'wake wrote exactly one child-scoped derivative');
+    assert.equal(
+      resolveDelegation(rows, {
+        runId: 'ship1.s1.0',
+        item: 'bro-s1',
+        stage: 'verify',
+        customer: 'alice',
+        key: fixture.key,
+      }).status,
+      'active'
+    );
+  };
+
+  test('a directly woken ship child inherits the parent grant before resume', async () => {
+    const { root, main } = initRepo('bro-pipe-wake-inherit-');
+    await insideAsync(main, root, () =>
+      cleanEnv(async () => {
+        const key = 'k'.repeat(32);
+        process.env.BRO_PIPELINE_KEY = key;
+        seedWakePlane({ main }, [
+          {
+            runId: 'ship1.s1.0',
+            item: 'bro-s1',
+            seq: 1,
+            stage: 'work',
+            intent: 'spawn',
+            verdict: 'done',
+            customer: 'alice',
+            seedCtx: {
+              [SHIP_LINEAGE_CTX]: { run: 'ship1', item: 'bro-epic' },
+            },
+          },
+        ]);
+        const fixture = { main, key };
+        appendParentJudgeGrant(fixture);
+        const eventsFile = join(main, 'wake-events.json');
+        const engines = seedEventsModule({ main, eventsFile });
+        const r = await exits(() => runPipelineCommand(['wake', '--engines', engines, '--json']));
+        assert.equal(r.code, -1);
+        assertWakeInherited(fixture);
       })
     );
   });
