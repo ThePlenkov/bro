@@ -26,17 +26,17 @@ Establish one render site for usage text. Preferred shape: printUsage in package
 
 - R1: printUsage in packages/core/src/exits.ts emits the usage text through exactly one mechanism - the usageWriter write or the thrown CommandError - never both.
 - R2: The host boundary renders usage text at most once per invocation; no code path can emit the same usage block twice.
-- R3: A 'CMD --help' invocation prints exactly one line beginning with 'Usage:'.
-- R4: A regression test covers the --help invocation, captures the combined output, and asserts exactly one 'Usage:' line.
-- R5: The --help exit code is pinned by a test so the render-site refactor cannot silently change it.
+- R3: A 'CMD --help' invocation prints exactly one line beginning with 'Usage:' (matched case-insensitively — existing usage text casing varies).
+- R4: A regression test invokes a core-backed subcommand's --help (e.g. 'bro cleanup --help' — bare 'bro --help' routes through the command renderer, not core printUsage, so it cannot regress-cover the core path), and asserts exactly one 'Usage:' line **on stdout** — a stderr-only render breaks the established 'bro --help | grep' contract even if combined output passes.
+- R5: 'CMD --help' exits with code 0 — existing core documentation and CLI tests already specify this; the pin makes it explicit so the refactor cannot silently change it.
 - R6: Every caller of printUsage inherits the single-render behavior; no caller bypasses the chosen render site, and non-usage error rendering (e.g., unknown flag messages) is unchanged.
 
 ## Open points
 
 - render-site (implementer): Which site becomes the single renderer of usage text: core's usageWriter or the host boundary's error handler?
-- exit-code (implementer): What exit code should 'CMD --help' produce once the throw no longer (or still does) drive it?
-- sibling-scope (spike): Should the single-render invariant be verified (or fixed) for sibling exit paths such as invalid-args usage and --version, or scoped strictly to --help?
+- exit-code (resolved): exit 0 — see R5.
+- sibling-scope (resolved): the invariant covers **every** printUsage caller, including invalid-argument usage paths — scoping to --help alone would leave the duplicate render in place, contradicting R1/R6. --version is out of scope (no usage text involved).
 
 ## Verify
 
-Add and run the regression test: invoke the CLI with --help in a spawned or otherwise captured process, assert the combined stdout/stderr contains exactly one line matching /^Usage:/, and assert the exit code agreed in the open points. Run the existing core and CLI test suites to confirm no output or exit-code regressions, and spot-check one non-help error path (e.g., an unknown flag) to confirm its message still renders exactly once.
+Add and run the regression test: invoke a core-backed subcommand with --help in a spawned or otherwise captured process, assert stdout contains exactly one line matching /^usage:/i, and assert exit code 0. Run the existing core and CLI test suites to confirm no output or exit-code regressions, and spot-check one non-help error path (e.g., an unknown flag) to confirm its message still renders exactly once.
