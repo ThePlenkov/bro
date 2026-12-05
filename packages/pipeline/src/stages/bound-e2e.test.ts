@@ -50,12 +50,18 @@ const AC = [
   'orders carry policy — test: `npm test -- work-order`',
 ];
 
-const harness = (acceptance: string[] | undefined, codes: Record<string, number> = {}) => {
+const CLEAN = 'git status --porcelain';
+const harness = (
+  acceptance: string[] | undefined,
+  codes: Record<string, number> = {},
+  outputs: Record<string, string> = {}
+) => {
   const ran: Array<[string, string]> = [];
   const pushes: string[] = [];
   const run: RunCommand = (cmd, cwd) => {
     ran.push([cmd, cwd]);
-    return { code: codes[cmd] ?? 0, output: `ran ${cmd}` };
+    const output = cmd === CLEAN ? (outputs[cmd] ?? '') : `ran ${cmd}`;
+    return { code: codes[cmd] ?? 0, output };
   };
   const deps: BoundE2eDeps = {
     taskSpec: { spec: id => (id === ITEM ? specOf(acceptance) : undefined) },
@@ -86,6 +92,7 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
     const r = await invoke(h);
     assert.equal(r.verdict, 'verified');
     assert.deepEqual(h.ran, [
+      [CLEAN, WT],
       ['npm run check:sast', WT],
       ['npm run lint', WT],
       ['npm test -- push-guard', WT],
@@ -100,11 +107,26 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
     });
   });
 
+  test('a dirty worktree → failed demanding a commit; no guards, ACs, or push run', async () => {
+    const h = harness(AC, {}, { [CLEAN]: ' M site/content/docs/commands/ship.md\n' });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'failed');
+    assert.deepEqual(h.ran, [[CLEAN, WT]]);
+    assert.deepEqual(h.pushes, []);
+    const p = r.payload as BoundE2ePayload;
+    assert.match(p.notes ?? '', /Commit every intended change/);
+    assert.match(p.notes ?? '', /uncommitted work cannot|never dirty worktree edits/);
+    assert.match(p.dirty ?? '', /ship\.md/);
+  });
+
   test('a red guard → failed with the guard as the fix scope; no AC runs, no push', async () => {
     const h = harness(AC, { 'npm run check:sast': 1 });
     const r = await invoke(h);
     assert.equal(r.verdict, 'failed');
-    assert.deepEqual(h.ran, [['npm run check:sast', WT]]);
+    assert.deepEqual(h.ran, [
+      [CLEAN, WT],
+      ['npm run check:sast', WT],
+    ]);
     assert.deepEqual(h.pushes, []);
     const p = r.payload as BoundE2ePayload;
     assert.equal(p.guard?.command, 'npm run check:sast');

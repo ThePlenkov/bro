@@ -47,6 +47,7 @@ import {
   type SpecDraftInput,
   type StageCall,
   specAuthorStage,
+  testCommandOf,
   triageStage,
 } from '@broject/pipeline';
 import { parseNativeSpec } from '@broject/spec';
@@ -105,7 +106,7 @@ export interface ShipEngineDeps {
 
 const DOR_ASK = new Map<DorElement, string>([
   ['outcome', 'an observable outcome — what changes for its user once it ships'],
-  ['acceptance', 'acceptance criteria a test or a probe can check'],
+  ['acceptance', 'an executable acceptance test command a verifier can run'],
   ['scope', 'a bounded scope — what is in and what is out'],
 ]);
 const askOf = (e: DorElement): string => DOR_ASK.get(e) ?? e;
@@ -211,7 +212,12 @@ export function draftPrompt(input: SpecDraftInput, validationFeedback?: string):
     'with its own id, point and disposition (never a bare string). A customer open',
     'point must carry at least two unique well-formed options and none may use the',
     'reserved id "judge"; when the customer does not have to decide, use implementer',
-    'or spike instead.',
+    'or spike instead. Every requirement must be executable acceptance: include',
+    'a backticked command after test: in the requirement text itself (example shape:',
+    'test: `npm test -- ship`). If the intent or definition-of-ready names',
+    'an executable acceptance command, carry it forward faithfully into',
+    'the requirement(s) it proves, with shell control syntax made explicit as',
+    'sh -c; never drop it into only the verify prose.',
     validationFeedback !== undefined
       ? `The previous draft failed validation: ${validationFeedback}. Correct exactly the malformed field(s) and return one corrected JSON object.`
       : '',
@@ -354,9 +360,66 @@ export function parseDraft(text: string): SpecDraft {
   const o = new Map(Object.entries(raw));
   const verify = normalizeVerify(o.get('verify'));
   const openPoints = normalizeOpenPoints(o.get('openPoints'));
-  const bad = draftIssues(o, verify, openPoints);
+  const requirements = carryVerifyCommand(o.get('requirements'), verify);
+  const bad = draftIssues(o, verify, openPoints, requirements);
   if (bad.length > 0) throw new ShipSeamError(`spec draft: malformed field(s) ${bad.join(', ')}`);
-  return { ...(raw as object), verify, openPoints } as SpecDraft;
+  return { ...(raw as object), requirements, verify, openPoints } as SpecDraft;
+}
+
+/** A conservative executable command read from verify prose. The preferred
+ *  form is the canonical backticked `test:` span; `Run: <cmd>` is accepted
+ *  because spec authors naturally render the verify section that way. Prose
+ *  is never guessed into a command. */
+export function verifyCommandOf(verify: string | undefined): string | undefined {
+  if (verify === undefined) return undefined;
+  const direct = testCommandOf(verify);
+  if (direct !== undefined) return direct;
+  const line = verify
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .find(l => /^(?:run|command):\s*\S/i.test(l));
+  if (line === undefined) return undefined;
+  const command = line
+    .slice(line.indexOf(':') + 1)
+    .trim()
+    .replace(/\.$/, '');
+  return command === '' ? undefined : command;
+}
+
+const SHELL_OPERATOR = /(?:^|\s)(?:&&|\|\||[;|<>])(?:\s|$)/;
+
+/** POSIX single-quote one shell word. */
+function shellQuote(text: string): string {
+  return `'${text.replaceAll("'", `'\''`)}'`;
+}
+
+/** Make a verify-prose command executable by the runner's no-shell argv
+ *  contract. Simple commands stay verbatim; shell control syntax is wrapped
+ *  explicitly as `sh -c ...` rather than reinterpreted or silently broken. */
+export function executableVerifyCommand(command: string): string {
+  return SHELL_OPERATOR.test(command) ? `sh -c ${shellQuote(command)}` : command;
+}
+
+/** Carry the spec's declared executable verify command into requirement rows
+ *  that dropped it (bro-l42lx.18). This is not synthesis: the command comes
+ *  from the draft's own verify contract. Rows with their own test command
+ *  stay verbatim; a draft with no command anywhere remains malformed so the
+ *  feedback turn must author one honestly. */
+function carryVerifyCommand(requirements: unknown, verify: string | undefined): unknown {
+  if (!strings(requirements)) return requirements;
+  const command = verifyCommandOf(verify);
+  if (command === undefined) return requirements;
+  return requirements.map(r =>
+    testCommandOf(r) === undefined ? `${r} test: \`${executableVerifyCommand(command)}\`` : r
+  );
+}
+
+/** Requirements are the develop loop's executable acceptance contract
+ *  (bro-l42lx.18): every row must carry its own runnable `test:` command.
+ *  Verify executes exactly this shape; prose-only acceptance is malformed,
+ *  not merely weak. */
+function executableRequirements(v: unknown): v is string[] {
+  return strings(v) && v.length > 0 && v.every(r => testCommandOf(r) !== undefined);
 }
 
 /** The malformed draft fields — a data-driven check per field, never a
@@ -364,15 +427,13 @@ export function parseDraft(text: string): SpecDraft {
 function draftIssues(
   o: Map<string, unknown>,
   verify: string | undefined,
-  openPoints: OpenPoint[] | undefined
+  openPoints: OpenPoint[] | undefined,
+  requirements: unknown
 ): string[] {
   const checks: readonly (readonly [string, boolean])[] = [
     ...DRAFT_KEYS.filter(k => k !== 'verify').map(k => [k, nonEmptyText(o.get(k))] as const),
     ['owns', strings(o.get('owns'))],
-    [
-      'requirements',
-      strings(o.get('requirements')) && (o.get('requirements') as string[]).length > 0,
-    ],
+    ['requirements', executableRequirements(requirements)],
     ['verify', verify !== undefined],
     ['openPoints', openPoints !== undefined],
   ];

@@ -13,7 +13,7 @@ import { describe, test } from 'node:test';
 import { JudgeUnavailable, UnknownProviderError, writeAgentRegistry } from '@broject/core';
 import { type EngineHandler, type EngineMap, memoryJournal } from '@broject/pipeline';
 import { git, initRepo, inside, insideAsync } from './commands/testrepo.ts';
-import { delegatedJudge, engines, observeAgent } from './pipeline-engines.ts';
+import { delegatedJudge, engines, fleetStepRequest, observeAgent } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
 
@@ -26,6 +26,31 @@ function asHandler(v: EngineMap[keyof EngineMap]): EngineHandler {
   assert.ok(v !== undefined && typeof v === 'object', 'engine slot must be bound');
   return v as EngineHandler;
 }
+
+describe('fleetStepRequest — the verify→work convergence contract (bro-l42lx.22)', () => {
+  test('carries workOrder, notes, fixRound, and pipeline provenance into the production spawn', () => {
+    const req = fleetStepRequest({
+      molStep: 'bro-s1',
+      lane: 'batch',
+      provider: 'p',
+      model: 'm',
+      class: 'default',
+      workOrder: 'the review-ahead order',
+      notes: 'verify row failed',
+      fixRound: 2,
+      pipeline: { formula: 'contract.pipeline.toml', formulaSha: 'abc', stage: 'work' },
+    });
+    assert.equal(req.workOrder, 'the review-ahead order');
+    assert.equal(req.notes, 'verify row failed');
+    assert.equal(req.fixRound, 2);
+    assert.deepEqual(req.pipeline, {
+      formula: 'contract.pipeline.toml',
+      formulaSha: 'abc',
+      stage: 'work',
+    });
+    assert.equal(req.claimRequired, true);
+  });
+});
 
 describe('production engines(dir)', () => {
   test('binds all seven slots the contract formula uses', () => {

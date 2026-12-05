@@ -451,24 +451,32 @@ export function observeAgent(dir: string) {
 }
 
 /** Adapt the work stage's FleetSpawnRequest onto spawnStepAgent's
- *  StepSpawnRequest — molStep/lane/provider/model/class carry over;
- *  the prompt is molStep-derived inside spawnStepAgent (the bead IS the
- *  worker's instruction). Returns the AgentInfo the stage journals. */
-async function spawnWorker(
-  dir: string,
-  env: ReturnType<typeof loadAgentEnv>,
-  call: StageCall,
-  req: FleetSpawnRequest
-): Promise<AgentInfo> {
-  const stepReq: StepSpawnRequest = {
+ *  StepSpawnRequest. Every convergence field carries over: the fresh
+ *  review-ahead work order, verify's fix-round notes, and pipeline
+ *  provenance are part of the worker contract, not optional metadata. */
+export function fleetStepRequest(req: FleetSpawnRequest): StepSpawnRequest {
+  return {
     lane: req.lane,
     molStep: req.molStep,
     ...(req.provider !== undefined ? { provider: req.provider } : {}),
     ...(req.model !== undefined ? { model: req.model } : {}),
     ...(req.class !== undefined ? { class: req.class } : {}),
+    ...(req.workOrder !== undefined ? { workOrder: req.workOrder } : {}),
+    ...(req.notes !== undefined ? { notes: req.notes } : {}),
+    ...(req.fixRound !== undefined ? { fixRound: req.fixRound } : {}),
+    ...(req.pipeline !== undefined ? { pipeline: req.pipeline } : {}),
     claimRequired: true,
   };
-  return spawnStepAgent(dir, env, stepReq);
+}
+
+/** Spawn through the fleet boundary; prompt composition is spawnStepAgent's. */
+async function spawnWorker(
+  dir: string,
+  env: ReturnType<typeof loadAgentEnv>,
+  _call: StageCall,
+  req: FleetSpawnRequest
+): Promise<AgentInfo> {
+  return spawnStepAgent(dir, env, fleetStepRequest(req));
 }
 
 function fleetEngine(

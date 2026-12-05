@@ -291,7 +291,7 @@ describe('spec draft turn', () => {
     owns: ['packages/cli/src/x.ts'],
     problem: 'p',
     design: 'd',
-    requirements: ['R1'],
+    requirements: ['R1 is executable — test: `npm test -- r1`'],
     verify: 'v',
     openPoints: [],
   };
@@ -307,6 +307,8 @@ describe('spec draft turn', () => {
     assert.match(p, /BRO-99/);
     assert.match(p, /Intent: do x/);
     assert.match(p, /at least two unique well-formed options/);
+    assert.match(p, /Every requirement must be executable acceptance/);
+    assert.match(p, /carry it forward faithfully/);
   });
 
   test('a fenced JSON reply parses; a malformed one throws', () => {
@@ -315,6 +317,32 @@ describe('spec draft turn', () => {
     assert.throws(
       () => parseDraft(JSON.stringify({ ...draft, owns: 'x' })),
       /malformed field\(s\) owns/
+    );
+  });
+
+  test('bro-l42lx.18: a prose-only requirement is malformed — executable acceptance cannot drop out', () => {
+    assert.throws(
+      () =>
+        parseDraft(
+          JSON.stringify({ ...draft, requirements: ['Document the flag in the docs page'] })
+        ),
+      /malformed field\(s\) requirements/
+    );
+  });
+
+  test('bro-l42lx.18: the verify command is carried into prose rows with shell syntax explicit', () => {
+    const command =
+      'grep -q -- "--interactive" site/content/docs/commands/ship.md && grep -q -- "--orchestrated" site/content/docs/commands/ship.md';
+    const parsed = parseDraft(
+      JSON.stringify({
+        ...draft,
+        requirements: ['Document the interactive and orchestrated flags.'],
+        verify: `Run: ${command}`,
+      })
+    );
+    assert.equal(
+      parsed.requirements[0],
+      `Document the interactive and orchestrated flags. test: \`sh -c '${command}'\``
     );
   });
 

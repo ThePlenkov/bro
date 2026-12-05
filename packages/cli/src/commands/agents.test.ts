@@ -44,6 +44,7 @@ import {
   runAgentsCommand,
   spawnStepAgent,
   tailLines,
+  type StepSpawnRequest,
 } from './agents.ts';
 
 interface Fixture {
@@ -647,6 +648,72 @@ describe('bro agents run', () => {
   });
 });
 
+const OLD_ACCEPTANCE = 'old acceptance — test: `grep old docs.md`';
+const UPDATED_ACCEPTANCE = 'updated acceptance — test: `grep updated docs.md`';
+const ORDER_ZERO = 'order generation zero';
+const ORDER_ONE = 'order generation one';
+const FIX_NOTES = 'verify says the docs command failed';
+
+interface FxSeed {
+  description: string;
+}
+
+interface PromptText {
+  text: string;
+}
+
+function fxBead(seed: FxSeed): Record<string, unknown> {
+  return { id: 'fx-1', status: 'open', title: 'document ship modes', description: seed.description };
+}
+
+function rewriteFxBead(fx: Fixture, seed: FxSeed): void {
+  writeFileSync(fx.db, JSON.stringify({ rows: [fxBead(seed)] }));
+}
+
+function spawnGeneration(
+  fx: Fixture,
+  env: AgentConnectorEnv,
+  work: Partial<StepSpawnRequest>
+): ReturnType<typeof spawnStepAgent> {
+  return spawnStepAgent(fx.main, env, {
+    lane: 'batch',
+    molStep: 'fx-1',
+    worktree: fx.main,
+    beadsDir: fx.beads,
+    claimRequired: true,
+    ...work,
+  });
+}
+
+function assertFirstGeneration(prompt: PromptText): void {
+  const { text } = prompt;
+  assert.match(text, /order generation zero/);
+  assert.match(text, /grep old docs\.md/);
+}
+
+function assertConvergedPrompt(prompt: PromptText): void {
+  const { text } = prompt;
+  for (const re of [
+    /updated acceptance/,
+    /order generation one/,
+    /Verification fix round 1/,
+    /verify says the docs command failed/,
+    /Completion contract/,
+    /git status --porcelain/,
+  ]) {
+    assert.match(text, re);
+  }
+  assert.doesNotMatch(text, /order generation zero/);
+  assert.doesNotMatch(text, /grep old docs\.md/);
+}
+
+function assertPipelineProvenance(fx: Fixture): void {
+  const entry = readAgentRegistry(fx.main)['fx-1']!;
+  assert.equal(entry.formula, 'contract.pipeline.toml');
+  assert.equal(entry.formula_sha, 'abc123');
+  assert.equal(entry.pipeline_stage, 'work');
+}
+
 // spec bro-7dila — the dedup guard: `--for` binds an ad-hoc spawn to a
 // bead's claim (every `up` guard then applies), and a same-repo live
 // agent/session with a near-identical prompt earns an advisory warning
@@ -812,6 +879,28 @@ describe('bro agents run — --for claim dedup', () => {
       // no live .work markers in the fixture — the overlap leg stays absent
       assert.ok(!text.includes('### Live work'), 'overlap leg absent when no markers');
       assert.ok(text.includes('learn + retro'), 'closeout still appended');
+      await agents(['down', 'fx-1']);
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('bro-l42lx.21/.22: pipeline spawns recompose the fresh bead, work order, and fix notes', async () => {
+    const fx = fixture([fxBead({ description: OLD_ACCEPTANCE })]);
+    try {
+      const env = loadAgentEnv(fx.main);
+      const first = await spawnGeneration(fx, env, { workOrder: ORDER_ZERO });
+      assertFirstGeneration({ text: readFileSync(agentPromptPath(fx.main, first.id)!, 'utf8') });
+      await agents(['down', 'fx-1']);
+      rewriteFxBead(fx, { description: UPDATED_ACCEPTANCE });
+      const second = await spawnGeneration(fx, env, {
+        workOrder: ORDER_ONE,
+        notes: FIX_NOTES,
+        fixRound: 1,
+        pipeline: { formula: 'contract.pipeline.toml', formulaSha: 'abc123', stage: 'work' },
+      });
+      assertConvergedPrompt({ text: readFileSync(agentPromptPath(fx.main, second.id)!, 'utf8') });
+      assertPipelineProvenance(fx);
       await agents(['down', 'fx-1']);
     } finally {
       fx.restore();

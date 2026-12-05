@@ -604,54 +604,147 @@ function resolveWorktree(
  *  agentId outlives the process, so its prompt file does too) → the
  *  bead's own text, the convoy formula's rendered instructions. Throws —
  *  the command layer renders via die, the serve host maps to 4xx. */
-function resolvePrompt(
-  dir: string,
-  beads: string,
-  molStep: string,
-  promptFile: string | undefined,
-  backend: string
-): string {
-  if (promptFile !== undefined) {
-    if (!existsSync(promptFile)) {
-      throw new SpawnInputError(`prompt file ${promptFile} does not exist`);
-    }
-    return readFileSync(promptFile, 'utf8');
+interface ComposedPromptWork {
+  workOrder?: string;
+  notes?: string;
+  fixRound?: number;
+}
+
+/** Pipeline-only instructions the bead text cannot carry: the review-ahead
+ *  work order, the verify fix round, and the committed-tree completion
+ *  contract. They are composed fresh on every fleet spawn — never served
+ *  back from a prior attempt's stored prompt. */
+function pipelinePromptWork(work: ComposedPromptWork): string {
+  const sections: string[] = [];
+  if (work.workOrder !== undefined && work.workOrder.trim() !== '') {
+    sections.push(`## Review-ahead work order\n\n${work.workOrder.trim()}`);
   }
+  if (work.notes !== undefined && work.notes.trim() !== '') {
+    const round = work.fixRound === undefined ? '' : ` ${work.fixRound}`;
+    sections.push(
+      `## Verification fix round${round}\n\n` +
+        `The previous verification failed. Address every note exactly:\n\n${work.notes.trim()}`
+    );
+  }
+  if (sections.length === 0) return '';
+  return (
+    `${sections.join('\n\n')}\n\n## Completion contract\n\n` +
+    'Before your final message, commit every intended change on the slice branch and leave ' +
+    'the worktree clean (`git status --porcelain` prints nothing). Verification proves the ' +
+    'committed tree; uncommitted work cannot be pushed or accepted. Revert unintended files ' +
+    'rather than leaving them dirty.'
+  );
+}
+
+interface BeadPromptRow {
+  title?: string;
+  description?: string;
+}
+
+/** An explicit prompt file is verbatim operator input. */
+function promptFileText(promptFile: string | undefined): string | undefined {
+  if (promptFile === undefined) return undefined;
+  if (!existsSync(promptFile)) {
+    throw new SpawnInputError(`prompt file ${promptFile} does not exist`);
+  }
+  return readFileSync(promptFile, 'utf8');
+}
+
+/** The prior attempt's verbatim prompt, when this is the same backend's
+ *  respawn. Keeps every condition a single early return so the reuse path
+ *  stays a narrow compatibility seam rather than boolean soup. */
+function reusableStoredPrompt(dir: string, molStep: string, backend: string): string | undefined {
   const entry = readAgentRegistry(dir)[molStep];
-  const agentId = entry?.backend === backend ? entry.agentId : undefined;
-  const stored = agentId === undefined ? null : agentPromptPath(dir, agentId);
-  if (stored !== null && existsSync(stored)) {
-    return readFileSync(stored, 'utf8');
-  }
-  let row: { title?: string; description?: string } | undefined;
+  if (entry?.backend !== backend) return undefined;
+  const agentId = entry.agentId;
+  if (agentId === undefined) return undefined;
+  const stored = agentPromptPath(dir, agentId);
+  if (stored === null) return undefined;
+  if (!existsSync(stored)) return undefined;
+  return readFileSync(stored, 'utf8');
+}
+
+/** Read the bead behind a composed prompt; an unreadable store is never
+ *  an empty prompt. */
+function beadPromptRow(beads: string, molStep: string): BeadPromptRow | undefined {
   try {
-    row = taskStoreAt(beads).get(molStep);
+    return taskStoreAt(beads).get(molStep);
   } catch (err) {
     throw new SpawnInputError(
       `cannot render a prompt — bead ${molStep} unreadable ` +
         `(${err instanceof Error ? err.message : String(err)}); pass --prompt-file`
     );
   }
-  const base = `# ${row?.title ?? molStep}\n\n${row?.description ?? ''}`.trim();
-  const store = taskStoreAt(beads);
-  // presence, not rendered equality — a bead titled exactly its id
-  // still carries a title; only a row with neither field is promptless
-  const promptless =
-    row === undefined || ((row.title ?? '').trim() === '' && (row.description ?? '').trim() === '');
-  if (promptless) {
+}
+
+const promptless = (row: BeadPromptRow | undefined): boolean =>
+  row === undefined || [row.title, row.description].every(v => (v ?? '').trim() === '');
+
+function assertPromptable(row: BeadPromptRow | undefined, molStep: string): void {
+  if (promptless(row)) {
     throw new SpawnInputError(
       `bead ${molStep} has no title/description to prompt with — pass --prompt-file`
     );
   }
+}
+
+/** The bead's own text — title first, description second. */
+function beadBasePrompt(row: BeadPromptRow | undefined, molStep: string): string {
+  return `# ${row?.title ?? molStep}\n\n${row?.description ?? ''}`.trim();
+}
+
+/** Join the composed prompt's middle sections; no context section means
+ *  no empty heading between bead text and closeout. */
+function composeBeadPrompt(base: string, ctx: string, additions: string): string {
+  const middle = [ctx, additions].filter(part => part !== '').join('\n\n');
+  return middle === '' ? `${base}\n\n${LEARN_RETRO_CLOSEOUT}` : `${base}\n\n${middle}\n\n${LEARN_RETRO_CLOSEOUT}`;
+}
+
+/** Copy only the composition inputs a caller actually supplied. Keeping
+ *  these presence branches out of spawnStepAgent leaves the spawn
+ *  orchestration readable; absent and empty stay distinct here. */
+function promptWorkOf(req: StepSpawnRequest): ComposedPromptWork {
+  const work: ComposedPromptWork = {};
+  if (req.workOrder !== undefined) work.workOrder = req.workOrder;
+  if (req.notes !== undefined) work.notes = req.notes;
+  if (req.fixRound !== undefined) work.fixRound = req.fixRound;
+  return work;
+}
+
+/** Pipeline provenance as a spread — absent means the key is absent,
+ *  not present-but-undefined. */
+function pipelineSpecOf(req: StepSpawnRequest): Pick<SpawnSpec, 'pipeline'> | Record<string, never> {
+  return req.pipeline === undefined ? {} : { pipeline: req.pipeline };
+}
+
+function resolvePrompt(
+  dir: string,
+  beads: string,
+  molStep: string,
+  promptFile: string | undefined,
+  backend: string,
+  work: ComposedPromptWork = {}
+): string {
+  const explicit = promptFileText(promptFile);
+  if (explicit !== undefined) return explicit;
+  // Pipeline work is per-attempt instructions: a rescoped bead, a fresh
+  // work order, or verify fix notes make the prior attempt's stored prompt
+  // stale by construction. Operator/custom prompts (no composed work) keep
+  // the respawn-stable stored-prompt contract.
+  const composed = [work.workOrder, work.notes, work.fixRound].some(v => v !== undefined);
+  const reused = composed ? undefined : reusableStoredPrompt(dir, molStep, backend);
+  if (reused !== undefined) return reused;
+  const row = beadPromptRow(beads, molStep);
+  assertPromptable(row, molStep);
+  const base = beadBasePrompt(row, molStep);
+  const store = taskStoreAt(beads);
   // the composed work order carries the shared closeout contract
   // (spec bro-xkv42.1) — mol/convoy step beads get it through this
   // wrapper regardless of which formula poured them. The --prompt-file,
   // stored-prompt, and literal-prompt paths stay the caller's verbatim
   // text: those are operator work orders, not bro-composed ones.
   const ctx = spawnContext(dir, beads, store, molStep, base);
-  return ctx === ''
-    ? `${base}\n\n${LEARN_RETRO_CLOSEOUT}`
-    : `${base}\n\n${ctx}\n\n${LEARN_RETRO_CLOSEOUT}`;
+  return composeBeadPrompt(base, ctx, pipelinePromptWork(work));
 }
 
 /** Line cap per `## Context` part — the section stays lean even on a
@@ -830,6 +923,12 @@ export interface StepSpawnRequest {
   /** Resume an existing acp session instead of opening a fresh one
    *  (spec bro-5qsnr §3) — spliced into argv workers as `--resume`. */
   resumeSessionId?: string;
+  /** Pipeline provenance and the work-stage composition inputs — fleet
+   *  spawns only; explicit prompt/promptFile callers stay verbatim. */
+  pipeline?: SpawnSpec['pipeline'];
+  workOrder?: string;
+  notes?: string;
+  fixRound?: number;
 }
 
 /** The spawn behind `up <step>` and POST /api/v1/agents — resolve the
@@ -882,7 +981,9 @@ export function spawnStepAgent(
   if (resolved.enter === undefined && !existsSync(repoRoot)) {
     throw new SpawnInputError(`worktree ${repoRoot} does not exist`);
   }
-  const prompt = req.prompt ?? resolvePrompt(dir, beads, req.molStep, req.promptFile, conn.name);
+  const prompt =
+    req.prompt ??
+    resolvePrompt(dir, beads, req.molStep, req.promptFile, conn.name, promptWorkOf(req));
   // a whitespace-only FILE resolves to nothing as surely as a
   // whitespace-only flag — check the resolved text, not just req.prompt
   if (prompt.trim() === '') {
@@ -1047,6 +1148,7 @@ export function spawnStepAgent(
             delegatedBy: req.delegatedBy,
             worker: pick.worker,
             resumeSessionId: req.resumeSessionId,
+            ...pipelineSpecOf(req),
             ...(routeSpec === undefined ? {} : { route: routeSpec }),
             enter: resolved.enter,
           })
