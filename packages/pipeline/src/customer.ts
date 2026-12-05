@@ -157,9 +157,15 @@ export const customerChannelLockPath = (file: string): string => `${file}.lock`;
 /** Append one record to a run's channel — the torn-tail append the
  *  journals use, serialized with every other writer of the same channel. */
 export function appendCustomerRecord(file: string, rec: CustomerRecord): void {
-  withFileLock(customerChannelLockPath(file), () => appendJsonlRow(file, rec), {
-    label: 'customer channel append',
-  });
+  withFileLock(
+    customerChannelLockPath(file),
+    () => {
+      appendJsonlRow(file, rec);
+    },
+    {
+      label: 'customer channel append',
+    }
+  );
 }
 
 /** The whole channel file — parsed record lines only; a torn last

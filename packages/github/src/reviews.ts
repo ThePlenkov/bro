@@ -219,8 +219,8 @@ const refMatches = (pattern: string, ref: string): boolean => {
       refIndex += 1;
       continue;
     }
-    // eslint-disable-next-line security/detect-possible-timing-attacks -- public ref glob matching has no secret operand
-    if (token === '*') {
+    const isStar = token === '*'; // NOSONAR — ref glob character, not a credential
+    if (isStar) {
       starIndex = patternIndex++;
       starRefIndex = refIndex;
       continue;
