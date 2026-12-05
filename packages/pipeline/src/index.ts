@@ -67,6 +67,8 @@ export {
   TERMINAL_ACTIONS,
   transitionFor,
 } from './formula.ts';
+export type { PipelinePlane } from './io.ts';
+export { planeIO } from './io.ts';
 export type { JournalLocator, JournalRow, PipelineJournal } from './journal.ts';
 export {
   appendJournalRow,

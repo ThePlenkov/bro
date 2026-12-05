@@ -17,7 +17,9 @@ import {
   type JournalRow,
   journalRecords,
   type PrRef,
+  pipelineDir,
   pipelineJournalPath,
+  planeIO,
   readJournalFile,
   runPrRefs,
   SHIP_ABANDONED_ALERT,
@@ -115,13 +117,38 @@ function journalOf(
   return rows.length > 0 ? { file, rows } : undefined;
 }
 
+const JOURNAL_SUFFIX = '.journal.jsonl';
+
+/** Fanout child run ids are prefixed by their parent (`run.S1.hash`),
+ *  recursively. The pending-fanout window journals no payload naming
+ *  them, so the terminal cascade cannot rely on payload discovery alone:
+ *  scan the plane's namespace as the authoritative naming-contract
+ *  fallback, then let payload discovery cover any future non-prefixed
+ *  child scheme. */
+function prefixedChildRuns(scope: AbandonScope): string[] {
+  const dir = pipelineDir({ dir: scope.dir });
+  if (dir === null) return [];
+  const prefix = `${scope.run}.`;
+  try {
+    return planeIO(dir)
+      .readDir()
+      .filter(name => name.startsWith(prefix) && name.endsWith(JOURNAL_SUFFIX))
+      .map(name => name.slice(0, name.length - JOURNAL_SUFFIX.length))
+      .filter(id => SHIP_RUN_ID_RE.test(id))
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 /** Walk the run and its fanout children breadth-first — every journal
  *  read once (the seen set bounds a cyclic payload). */
 function journalFootprint(scope: AbandonScope): { journals: string[]; prs: PrRef[] } {
   const seen = new Set<string>();
   const journals: string[] = [];
   const prs: PrRef[] = [];
-  const queue = [scope.run];
+  const queue = [scope.run, ...prefixedChildRuns(scope)];
   while (queue.length > 0) {
     const id = queue.shift() as string;
     const found = seen.has(id) ? undefined : journalOf(scope, id);

@@ -366,6 +366,11 @@ const CUSTOMER_ALERTS = new Set([
   'customer-mismatch',
   'fix-notes-missing',
   'answer-malformed',
+  // legacy round-12 park: the settled decisions are journaled, so a
+  // customer/operator channel acknowledgement after repairing the store
+  // is enough to resume the idempotent write replay. New failures park
+  // triage's explicit retry/abandon question instead.
+  'triage-settle-failed',
   // a delegated question handed back (specs/BRO-21-ship.spec.md R3) —
   // the customer's verdict or a fresh delegation repairs it
   'judge-abstained',

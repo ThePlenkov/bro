@@ -105,19 +105,41 @@ function memoryTasks(
         r.close_reason = reason;
       }
     },
+    forceClose: (id: string, reason?: string): void => {
+      if (id === failure.closeOn) {
+        throw Object.assign(new Error(`bd close ${id} failed (1)`), {
+          stderr: 'backend refused the close with stderr detail',
+        });
+      }
+      writes.push(`force-close ${id}`);
+      const r = rows.find(x => x.id === id);
+      if (r !== undefined) {
+        r.status = 'closed';
+        r.close_reason = reason;
+      }
+    },
   };
 }
 
-const slice = (key: string, id: string, blocked_by: string[] = []): InceptSlice => ({
-  key,
-  id,
-  title: `slice ${key}`,
+interface SliceSeed {
+  key: string;
+  id: string;
+  blocked_by?: string[];
+}
+
+const slice = (seed: SliceSeed): InceptSlice => ({
+  key: seed.key,
+  id: seed.id,
+  title: `slice ${seed.key}`,
   requirements: ['R6'],
-  blocked_by,
+  blocked_by: seed.blocked_by ?? [],
   created: true,
 });
 
-const SLICES = [slice('S1', 'bro-1'), slice('S2', 'bro-2', ['bro-1'])];
+const SLICES = [
+  slice({ key: 'S1', id: 'bro-1' }),
+  slice({ key: 'S2', id: 'bro-2', blocked_by: ['bro-1'] }),
+];
 
 /** The run's own slice beads plus the open backlog. */
 const seedRows = (): TaskRow[] => [
@@ -375,7 +397,10 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
   });
 
   test('link-and-close of a blocked chain closes blockers first — every bead closes', async () => {
-    const chain = [slice('S1', 'bro-1', ['bro-2']), slice('S2', 'bro-2')];
+    const chain = [
+      slice({ key: 'S1', id: 'bro-1', blocked_by: ['bro-2'] }),
+      slice({ key: 'S2', id: 'bro-2' }),
+    ];
     const edges = [{ issue_id: 'bro-1', depends_on_id: 'bro-2', type: 'blocked' }];
     const h = harness({ ...dupS1(), edges, ctx: { incept: { slices: chain } } });
     const j = memoryJournal(RUN);
@@ -393,16 +418,47 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.equal(h.tasks.rows.find(x => x.id === 'bro-2')?.status, 'closed');
   });
 
-  test('a close failure is journaled as an alert with stderr detail — never a silent crash', async () => {
+  test('link-and-close of a mid-chain duplicate closes even when its surviving blocker stays open', async () => {
+    const chain = [
+      slice({ key: 'S2', id: 'bro-2' }),
+      slice({ key: 'S3', id: 'bro-3', blocked_by: ['bro-2'] }),
+    ];
+    const rows = [...seedRows(), row('bro-3', { labels: [`ship:${RUN}`] })];
+    const edges = [{ issue_id: 'bro-3', depends_on_id: 'bro-2', type: 'blocked' }];
+    const h = harness({ ...dupS1(), rows, edges, ctx: { incept: { slices: chain } } });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S2')]: 'proceed', [duplicateQuestionId('S3')]: 'link' });
+    const r = await h.resume(j);
+    assert.equal(r.verdict, 'clear');
+    assert.deepEqual(h.tasks.writes, ['link bro-3 duplicates bro-7', 'force-close bro-3']);
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-3')?.status, 'closed');
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-2')?.status, 'open');
+  });
+
+  test('a settle write failure parks a retry/abandon question instead of a terminal alert', async () => {
     const h = harness({ ...dupS1(), failCloseOn: 'bro-1' });
     const j = memoryJournal(RUN);
     await h.run(j);
     h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'proceed' });
-    const r = await h.resume(j);
-    assert.equal(r.outcome, 'park');
-    assert.equal(r.alert, 'triage-settle-failed');
-    const alert = j.rows().find(x => x.alert === 'triage-settle-failed');
-    assert.match(alert?.detail ?? '', /stderr detail/);
+    const failed = await h.resume(j);
+    assert.equal(failed.outcome, 'park');
+    assert.equal(failed.alert, undefined);
+    assert.equal(failed.verdict, 'duplicate');
+    const p = payloadOf(failed.ctx);
+    const q = p.questions?.find(x => x.id === 'triage-settle-write');
+    assert.ok(q, 'the customer sees the settle repair question');
+    assert.deepEqual(
+      q.options.map(o => o.id),
+      ['retry', 'abandon', 'judge']
+    );
+    assert.match(p.settle_failure ?? '', /stderr detail/);
+
+    h.tasks.failure.closeOn = undefined;
+    h.answer({ 'triage-settle-write': 'retry' });
+    const resumed = await h.resume(j);
+    assert.equal(resumed.verdict, 'clear');
+    assert.equal(h.tasks.rows.find(x => x.id === 'bro-1')?.status, 'closed');
   });
 
   test('a partial duplicate settle resumes from journaled decisions without re-answering', async () => {
@@ -411,7 +467,8 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     await h.run(j);
     h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
     const failed = await h.resume(j);
-    assert.equal(failed.alert, 'triage-settle-failed');
+    assert.equal(failed.alert, undefined);
+    assert.equal(failed.verdict, 'duplicate');
     assert.deepEqual(h.tasks.writes, [
       'link bro-1 duplicates bro-7',
       'close bro-1',
@@ -420,10 +477,12 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.ok(j.rows().some(r => r.observe === 'triage-decision'));
 
     h.tasks.failure.closeOn = undefined;
+    h.answer({ 'triage-settle-write': 'retry' });
     const r = await h.resume(j);
     assert.equal(r.verdict, 'superseded');
     assert.deepEqual(h.tasks.writes.slice(3), ['close bro-2']);
-    assert.equal(payloadOf(r.ctx).decisions.length, 2);
+    assert.equal(payloadOf(r.ctx).decisions.length, 3);
+    assert.ok(payloadOf(r.ctx).decisions.some(a => a.question === 'triage-settle-write'));
   });
 
   interface ForeignRow {
@@ -623,7 +682,7 @@ describe('triage — invalid input fails loud', () => {
       ['slices not an array', { incept: { slices: 'S1' } }],
       ['slice without id', { incept: { slices: [{ key: 'S1', title: 't' }] } }],
       ['empty slice list', { incept: { slices: [] } }],
-      ['slice bead missing', { incept: { slices: [slice('S1', 'bro-404')] } }],
+      ['slice bead missing', { incept: { slices: [slice({ key: 'S1', id: 'bro-404' })] } }],
       ['unsafe run id', { incept: { slices: SLICES } }, 'a,b'],
     ];
     for (const [name, ctx, runId] of cases) {

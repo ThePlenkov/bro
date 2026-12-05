@@ -3809,6 +3809,14 @@ function makeStore(x) {
 				...reason ? ["--reason", reason] : []
 			]);
 		},
+		forceClose: (id, reason) => {
+			x.run([
+				"close",
+				id,
+				"--force",
+				...reason ? ["--reason", reason] : []
+			]);
+		},
 		remove: (id) => {
 			x.run([
 				"delete",

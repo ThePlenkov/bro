@@ -315,6 +315,15 @@ describe('taskStore', { skip: WIN32 }, () => {
     });
   });
 
+  test('forceClose uses bd close --force and keeps the reason', () => {
+    withFakeBd({}, log => {
+      taskStore().forceClose?.('t1', 'duplicate carries the work');
+      const call = logLines(log)[0] ?? '';
+      assert.ok(call.includes('close t1 --force'), call);
+      assert.ok(call.includes('--reason duplicate carries the work'), call);
+    });
+  });
+
   test('deps narrows by type and direction', () => {
     withFakeBd({}, log => {
       taskStore().deps(['t1', 't2'], { rel: 'parent', direction: 'up' });

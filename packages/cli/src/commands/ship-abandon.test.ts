@@ -153,6 +153,22 @@ describe('bro ship abandon (BRO-21 S7, R10)', () => {
     assert.equal(rec.reason, 'stop');
   });
 
+  test('a fanout child is terminal even when the parent parked before journaling its payload', async () => {
+    appendJournalRow(
+      journalOf(RUN),
+      jrow(RUN, 1, { stage: 'develop', intent: 'spawn' }) // pending fanout: no slices payload yet
+    );
+    appendJournalRow(
+      journalOf(CHILD),
+      jrow(CHILD, 1, { stage: 'merge', intent: 'gate', payload: { pr: 6 } })
+    );
+    const h = harness();
+    await runShipAbandon([RUN, '--reason=stop'], h.deps);
+    const tail = readJournalFile(journalOf(CHILD)).at(-1);
+    assert.equal(tail?.alert, SHIP_ABANDONED_ALERT);
+    assert.deepEqual(h.closedPrs, ['6']);
+  });
+
   test('a re-run is idempotent — nothing left to close, one alert per run', async () => {
     seedJournals();
     const h = harness();

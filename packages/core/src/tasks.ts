@@ -455,6 +455,12 @@ export interface TaskStore {
   actor?(): string;
   reopen(id: string): void;
   close(id: string, reason?: string): void;
+  /** close through the backend's documented gate-bypass path (beads:
+   *  `bd close --force`). OPTIONAL capability — callers use it only for
+   *  closes that cancel redundant work rather than attest incomplete
+   *  work done (a duplicate superseded by another bead); stores without
+   *  such a path omit it and the caller keeps the ordinary close. */
+  forceClose?(id: string, reason?: string): void;
   /** hard delete — use close() for lifecycle transitions */
   remove(id: string): void;
   note(id: string, text: string): void;
@@ -899,6 +905,9 @@ function makeStore(x: StoreExec): TaskStore {
     },
     close: (id, reason) => {
       x.run(['close', id, ...(reason ? ['--reason', reason] : [])]);
+    },
+    forceClose: (id, reason) => {
+      x.run(['close', id, '--force', ...(reason ? ['--reason', reason] : [])]);
     },
     remove: id => {
       x.run(['delete', id, '--force']);
