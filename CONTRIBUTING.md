@@ -563,9 +563,13 @@ need the full operational context:
   the merge mechanism. A dirty tree at session end is lost work.
 - **Work the user wants to TRY stays a draft** — a draft cannot auto-merge,
   so the merge waits for a human by construction. No machine lands such a
-  PR — neither armed nor direct: no `gh pr merge` (plain or `--auto`), no
-  `bro review act merge`, no `bro review act wait <PR> --merge`. A label
-  that says "a human merges" must never carry a machine that merges it. And the live runtime
+  PR — neither armed nor direct, and no verb that starts the landing
+  cycle: no `gh pr merge` (plain or `--auto`), no `gh pr ready`, no
+  `bro merge`, no `bro review act merge`, no `bro review act wait <PR>
+  --merge` — the prohibition covers the mechanism, not the command
+  spelling, so successor merge verbs are included by construction. A
+  label that says "a human merges" must never carry a machine that
+  merges it. And the live runtime
   is not rebuilt or redeployed until the user merges the PR or says go —
   the running service is the machine they are using, and a change lands
   there only after they chose it. Auto-merge, the act gate, and a redeploy
