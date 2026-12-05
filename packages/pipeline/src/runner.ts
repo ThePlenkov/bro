@@ -1003,14 +1003,14 @@ async function sideEffect(
 /** Payload → context: stored under its stage name AND merged flat (the
  *  two addressing forms a gate field can take). Non-record payloads
  *  store stage-scoped only. */
-function absorb(run: Run, stage: string, payload: unknown): void {
+function absorbInto(ctx: PipelineContext, stage: string, payload: unknown): void {
   // Reflect.set, not bracket writes — on the null-prototype ctx both
   // land as inert own properties, and the static-analysis-clean form
   // says so to the scanner too. A frozen ctx (an engine breached the
   // shared-state contract) makes Reflect.set return false — fail
   // loud rather than continue with the verdict payload missing.
   const set = (key: string, value: unknown): void => {
-    if (!Reflect.set(run.ctx, key, value)) {
+    if (!Reflect.set(ctx, key, value)) {
       throw new TypeError(`pipeline context is not writable (absorb ${stage}.${key})`);
     }
   };
@@ -1020,6 +1020,10 @@ function absorb(run: Run, stage: string, payload: unknown): void {
       set(k, v);
     }
   }
+}
+
+function absorb(run: Run, stage: string, payload: unknown): void {
+  absorbInto(run.ctx, stage, payload);
 }
 
 /** The fix scope — required non-empty, else the re-entry is scopeless
@@ -1509,25 +1513,33 @@ const settledRow = (r: JournalRow): boolean =>
 
 /** The creation seed replay — flat context entries only (it is not a
  *  stage payload), before the row's own payload so stage output wins. */
-function absorbSeed(run: Run, seed: Record<string, unknown>): void {
+function absorbSeedInto(ctx: PipelineContext, seed: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(seed)) {
-    if (!Reflect.set(run.ctx, key, value)) {
+    if (!Reflect.set(ctx, key, value)) {
       throw new TypeError(`pipeline context is not writable (seed ${key})`);
     }
   }
 }
 
-/** Journaled payloads replay into the context — verdict-settled
- *  records only, in seq order (a pending intent produced nothing). The
- *  seed envelope on the first row replays first: it is the run's
- *  creation input, not stage output. */
-function replayCtx(run: Run, records: JournalRow[]): void {
+/** Journaled seed + verdict-settled payloads replayed into a context —
+ *  the exact merge semantics resume uses, exposed for read-only probes
+ *  that must name what a pending stage was acting on. Pending intents
+ *  produced nothing; alert and admission rows carry no stage output. */
+export function replayJournalContext(
+  records: readonly JournalRow[],
+  target: PipelineContext = Object.create(null)
+): PipelineContext {
   for (const r of records) {
-    if (r.seed_ctx !== undefined) absorbSeed(run, r.seed_ctx);
+    if (r.seed_ctx !== undefined) absorbSeedInto(target, r.seed_ctx);
     if (settledRow(r)) {
-      absorb(run, r.stage, r.payload);
+      absorbInto(target, r.stage, r.payload);
     }
   }
+  return target;
+}
+
+function replayCtx(run: Run, records: JournalRow[]): void {
+  replayJournalContext(records, run.ctx);
 }
 
 /** A fail-closed park at the entry door — NO row is appended: an

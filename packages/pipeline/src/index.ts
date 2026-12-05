@@ -164,7 +164,7 @@ export type {
   ActGateRead,
   ActGateVerdict,
 } from './stages/act-gate.ts';
-export { ACT_GATE_VERDICTS, actGateStage } from './stages/act-gate.ts';
+export { ACT_GATE_VERDICTS, actGateStage, journaledActGatePr } from './stages/act-gate.ts';
 export type {
   AskedAnswer,
   AskedDeps,

@@ -30,6 +30,8 @@ import {
   fetchPrActState,
   gatePending,
   type PrActState,
+  type PrStateCache,
+  prStateCache,
 } from '@broject/act';
 import {
   type AgentInfo,
@@ -75,8 +77,10 @@ import {
   fileVerdictStore,
   type IntakeOutcome,
   intakeStage,
+  journaledActGatePr,
   type LandContext,
   pipelineDir,
+  type PipelineRunView,
   type RetroReceipt,
   type ReviewDiff,
   reviewStage,
@@ -535,25 +539,25 @@ export function delegatedJudge(dir: string): AcceptJudge {
 
 // --- act-gate engine (merge) -------------------------------------------------
 
-/** The act-gate probe — fetchPrActState + evaluateExitGate + gatePending
+/** The act-state read — fetchPrActState + evaluateExitGate + gatePending
  *  normalized onto ActGateObservation. Read-only and idempotent;
  *  undefined only when the ref names no resolvable PR. The review host
  *  resolves LAZILY on first probe — building the map must not require a
  *  configured review connector (a bare checkout still gets a runnable
  *  pipeline; only the merge stage's probe needs the host). */
-function actGateProbe(dir: string) {
+function actGateObserver(dir: string, cache: PrStateCache | null = null) {
   let rev: ReviewFacade | undefined;
   const host = (): ReviewFacade => {
     rev ??= reviewHost(dir, loadConfig(dir).connectors);
     return rev;
   };
-  return async (_call: StageCall, pr: ActGatePrRef): Promise<ActGateObservation | undefined> => {
+  return async (pr: ActGatePrRef): Promise<ActGateObservation | undefined> => {
     const facade = host();
     const target = prTargetFor(facade, pr);
     if (target === undefined) {
       return undefined;
     }
-    const state: PrActState = await fetchPrActState(facade, target);
+    const state: PrActState = await fetchPrActState(facade, target, { stateCache: cache });
     const lifecycle = state.state.toUpperCase();
     const obsState =
       lifecycle === 'OPEN' || lifecycle === 'MERGED' || lifecycle === 'CLOSED' ? lifecycle : 'OPEN';
@@ -574,6 +578,33 @@ function actGateProbe(dir: string) {
         ...(state.openThreads > 0 ? { openThreads: state.openThreads } : {}),
       },
     };
+  };
+}
+
+function actGateProbe(dir: string) {
+  const observe = actGateObserver(dir);
+  return async (_call: StageCall, pr: ActGatePrRef): Promise<ActGateObservation | undefined> =>
+    observe(pr);
+}
+
+/** The production `prSettled` wake probe. It reconstructs the exact
+ *  journaled context the merge stage will resume into, resolves the same
+ *  PR identity, and reads the same act gate. OPEN + `gatePending` is the
+ *  only definite "keep waiting" answer; merged/closed, a settled gate, or
+ *  a definitively unreadable/missing ref must re-enter recheck so the
+ *  stage can journal its honest verdict or fail-closed park. */
+export function productionPrSettled(dir: string) {
+  const observe = actGateObserver(dir, prStateCache(dir));
+  return async (view: PipelineRunView): Promise<boolean> => {
+    const pr = journaledActGatePr(view.records);
+    if (pr === undefined) {
+      return true;
+    }
+    const obs = await observe(pr);
+    if (obs === undefined) {
+      return true;
+    }
+    return obs.state !== 'OPEN' || obs.gate?.settling !== true;
   };
 }
 

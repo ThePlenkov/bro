@@ -62,11 +62,14 @@
  * onto the formula enum and never sees a vendor type).
  */
 import type { MaybePromise } from '@broject/core';
+import type { JournalRow } from '../journal.ts';
 import {
   type EngineAlert,
   type EngineHandler,
   type EngineOutcome,
   PARK_ALERTS,
+  type PipelineContext,
+  replayJournalContext,
   type StageCall,
 } from '../runner.ts';
 
@@ -177,8 +180,6 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
  *  scoped record as the defensive fallback (its payload may nest the
  *  ref where a later stage's flat key would mask it). `draft_pr` is
  *  the accept bundle's alias for the same ref. */
-const PR_CTX_KEYS = ['pr', 'draft_pr'] as const;
-
 /** A usable PR ref — positive integer, non-empty string, or non-empty
  *  record. The stage validates presence + shape only; what the ref
  *  MEANS (number vs url vs {repo, pr}) is the probe's vocabulary. */
@@ -192,18 +193,39 @@ function isPrRef(v: unknown): v is ActGatePrRef {
   return isRecord(v) && Object.keys(v).length > 0;
 }
 
+/** The first DEFINED PR candidate in contract order — flat merged keys
+ *  first, then the work-scoped fallback. */
+function prCandidate(ctx: PipelineContext): unknown {
+  const work = isRecord(ctx.work) ? ctx.work : undefined;
+  const candidates: unknown[] = [
+    ctx.pr,
+    ctx.draft_pr,
+    ...(work === undefined ? [] : [work.pr, work.draft_pr]),
+  ];
+  return candidates.find(v => v !== undefined);
+}
+
+/** The validated PR ref a replayed context names — the read-only form
+ *  wake probes use. Malformed identity answers undefined here; the
+ *  stage's own resolver keeps the malformed-vs-missing detail for its
+ *  fail-closed alert. */
+function actGatePrFromContext(ctx: PipelineContext): ActGatePrRef | undefined {
+  const raw = prCandidate(ctx);
+  return raw !== undefined && isPrRef(raw) ? raw : undefined;
+}
+
+/** The PR ref a pending act-gate journal was acting on, reconstructed
+ *  through the runner's exact seed/payload replay semantics. */
+export function journaledActGatePr(records: readonly JournalRow[]): ActGatePrRef | undefined {
+  return actGatePrFromContext(replayJournalContext(records));
+}
+
 /** The resolved PR ref, or the fail-closed alert — first DEFINED
  *  candidate wins (a malformed `pr` does not fall through to a valid
  *  `draft_pr`: garbage identity is a broken context, parked for a
  *  human, never silently re-pointed). */
 function resolvePr(call: StageCall): { ref: ActGatePrRef } | { alert: EngineAlert } {
-  const ctx = call.ctx;
-  const work = isRecord(ctx.work) ? ctx.work : undefined;
-  const candidates: unknown[] = [
-    ...PR_CTX_KEYS.map(k => ctx[k]),
-    ...(work === undefined ? [] : PR_CTX_KEYS.map(k => work[k])),
-  ];
-  const raw = candidates.find(v => v !== undefined);
+  const raw = prCandidate(call.ctx);
   if (raw === undefined) {
     return {
       alert: {
@@ -237,12 +259,21 @@ const isLifecycle = (v: unknown): v is (typeof LIFECYCLE)[number] =>
 const isOptString = (v: unknown): boolean => v === undefined || typeof v === 'string';
 const isOptCount = (v: unknown): boolean => v === undefined || typeof v === 'number';
 
-/** One optional string field on the observation — present must be a
- *  string (a number headSha is malformed data laundered toward the
- *  payload, same rule as verify's evidence rows). */
-function checkStrings(obs: Record<string, unknown>, keys: readonly string[]): void {
-  for (const k of keys) {
-    if (!isOptString(obs[k])) {
+/** The optional string fields on the observation — present must be
+ *  strings (a number headSha is malformed data laundered toward the
+ *  payload, same rule as verify's evidence rows). Static field reads
+ *  keep the validation scanner-explicit: this is a fixed contract, not
+ *  a key-driven dispatch surface. */
+function checkStrings(obs: Record<string, unknown>): void {
+  const fields: Array<[string, unknown]> = [
+    ['headSha', obs.headSha],
+    ['url', obs.url],
+    ['mergedBy', obs.mergedBy],
+    ['provider', obs.provider],
+    ['model', obs.model],
+  ];
+  for (const [k, v] of fields) {
+    if (!isOptString(v)) {
       throw new Error(`act-gate: probe returned a malformed observation — ${k} must be a string`);
     }
   }
@@ -266,8 +297,14 @@ function checkGate(gate: unknown): asserts gate is ActGateRead {
   ) {
     throw new Error('act-gate: probe returned a malformed gate read — blockers must be strings');
   }
-  for (const k of ['ciPending', 'reviewersPending', 'ciFailing', 'openThreads'] as const) {
-    if (!isOptCount(gate[k])) {
+  const counts: Array<[string, unknown]> = [
+    ['ciPending', gate.ciPending],
+    ['reviewersPending', gate.reviewersPending],
+    ['ciFailing', gate.ciFailing],
+    ['openThreads', gate.openThreads],
+  ];
+  for (const [k, v] of counts) {
+    if (!isOptCount(v)) {
       throw new Error(`act-gate: probe returned a malformed gate read — ${k} must be a number`);
     }
   }
@@ -290,7 +327,7 @@ function checkObservation(raw: unknown): asserts raw is ActGateObservation {
         `expected ${LIFECYCLE.join('|')}`
     );
   }
-  checkStrings(raw, ['headSha', 'url', 'mergedBy', 'provider', 'model']);
+  checkStrings(raw);
   if (raw.gate !== undefined) {
     checkGate(raw.gate);
   }
@@ -315,11 +352,17 @@ function gateSlot(obs: ActGateObservation): ActGatePayload['gate'] {
   if (g.blockers !== undefined && g.blockers.length > 0) {
     slot.blockers = [...g.blockers];
   }
-  for (const k of ['ciPending', 'reviewersPending', 'ciFailing', 'openThreads'] as const) {
-    const v = g[k];
-    if (v !== undefined) {
-      slot[k] = v;
-    }
+  if (g.ciPending !== undefined) {
+    slot.ciPending = g.ciPending;
+  }
+  if (g.reviewersPending !== undefined) {
+    slot.reviewersPending = g.reviewersPending;
+  }
+  if (g.ciFailing !== undefined) {
+    slot.ciFailing = g.ciFailing;
+  }
+  if (g.openThreads !== undefined) {
+    slot.openThreads = g.openThreads;
   }
   if (obs.provider !== undefined) {
     slot.provider = obs.provider;
