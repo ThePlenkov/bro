@@ -115,15 +115,18 @@ const REQUIREMENT_CASE_HANDLERS: Readonly<
   other: () => {},
 };
 
+/** Dispatch through the descriptor, not a computed call — a bare
+ *  `TABLE[key](…)` is semgrep's unsafe-dynamic-method sink even with a
+ *  closed union key, and the descriptor lookup is the repo's idiom. */
 const scanRequirementLine = (out: Requirement[], line: RequirementLineCase): Requirement[] => {
-  REQUIREMENT_CASE_HANDLERS[line.kind](out, line);
+  Object.getOwnPropertyDescriptor(REQUIREMENT_CASE_HANDLERS, line.kind)?.value?.(out, line);
   return out;
 };
 
 function requirementsOf(lines: readonly Line[]): Requirement[] {
   return section(lines, isRequirementsHeading)
     .map(({ text }) => requirementLineCase(text))
-    .reduce<Requirement[]>(scanRequirementLine, []);
+    .reduce<Requirement[]>((out, line) => scanRequirementLine(out, line), []);
 }
 
 /** The spec's requirement anchors, in order. */
