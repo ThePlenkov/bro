@@ -245,6 +245,14 @@ export const delegationFingerprint = (raw: Record<string, unknown>): string =>
  *  already consumed and stall silently. */
 export const delegationStamp = (fingerprint: string): string => ` [delegation ${fingerprint}]`;
 
+/** The stamp of the channel's latest delegation row, when one exists —
+ *  the baseline an alert journals so a row that already existed when
+ *  the run parked cannot masquerade as fresh customer input. */
+export const latestDelegationStamp = (rows: readonly unknown[]): string | undefined => {
+  const raw = latestDelegation(rows);
+  return raw === undefined ? undefined : delegationStamp(delegationFingerprint(raw));
+};
+
 /** Did the handback whose detail is `detail` consume the channel's
  *  latest delegation row? False once a different row is appended,
  *  whatever its `ts` claims; true with no delegation row at all

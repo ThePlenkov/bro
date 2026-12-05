@@ -37,12 +37,13 @@ import {
   readAgentRegistry,
 } from '@broject/core';
 import {
-  customerChannelPath,
   latestVerdict,
   pendingAnswers,
-  readCustomerFile,
+  pipelineKey,
+  readItemChannelRows,
+  recordSignatureValid,
 } from './customer.ts';
-import { hasDelegation, latestDelegationConsumed } from './delegation.ts';
+import { hasDelegation, latestDelegationConsumed, resolveDelegation } from './delegation.ts';
 import { type PipelineFormula, type PipelineStage, transitionFor } from './formula.ts';
 import { planeIO } from './io.ts';
 import {
@@ -154,6 +155,10 @@ export interface WakeDeps {
    *  spawn's recheck reads (default: hash of the agents registry).
    *  The sig gate turns "any change" into "wake once per change". */
   spawnSignal?: () => MaybePromise<unknown>;
+  /** customer-channel HMAC key — default {@link pipelineKey}. Tests
+   *  inject `() => undefined` to pin the unsigned label-check mode or
+   *  a fixed key for forgery regression cases. */
+  channelKey?: () => MaybePromise<string | undefined>;
 }
 
 export type WakeAction = 'woken' | 'waiting' | 'unresolved' | 'skipped' | 'failed';
@@ -317,23 +322,6 @@ const jsonText = (v: unknown): string | undefined => JSON.stringify(v);
 const ownValue = (obj: Record<string, unknown>, key: string): unknown =>
   Object.getOwnPropertyDescriptor(obj, key)?.value;
 
-/** The run's customer channel rows scoped to THIS item — a channel
- *  is per-run but records carry `item`; a sibling item's verdict
- *  must not wake this item's accept wait (the gate would park it
- *  item-mismatched). Item-less rows stay in — the gate validates
- *  them either way, and over-inclusion only costs a wake the runner
- *  absorbs. [] when absent/unreadable-dir; a PRESENT but unreadable
- *  file throws like the stage seams do. */
-function channelRows(dir: string, runId: string, item: string): unknown[] {
-  const file = customerChannelPath({ dir, runId });
-  if (file === null) {
-    return [];
-  }
-  return readCustomerFile(file).filter(
-    r => !isRecord(r) || typeof r.item !== 'string' || r.item === item
-  );
-}
-
 /** sha over the channel rows — the sig's change detector. Parsed-JSON
  *  stringify keeps key order, so identical content hashes identical. */
 const rowsHash = (rows: unknown[]): string =>
@@ -355,7 +343,7 @@ const channelFreshSince = (rows: unknown[], sinceMs: number): boolean =>
 
 /** An intake answer candidate — intake's own admission rule
  *  (`kind:"answer"`, or a kind-less row still carrying `answers`). */
-const isAnswerCandidate = (r: unknown): boolean =>
+const isAnswerCandidate = (r: unknown): r is Record<string, unknown> =>
   isRecord(r) && (r.kind === 'answer' || (r.kind === undefined && 'answers' in r));
 
 /** Pending (unconsumed) answer candidates — the intake-questions
@@ -392,7 +380,12 @@ const CUSTOMER_ALERTS = new Set([
  *  row appended after the handback wakes the gate whatever its `ts`
  *  claims (clock skew, a backdated row), so a new invalid row reaches
  *  the gate and alerts instead of stalling silently. */
-const HANDBACK_ALERTS = new Set(['judge-abstained', 'judge-unavailable', 'delegation-invalid']);
+const HANDBACK_ALERTS = new Set([
+  'judge-abstained',
+  'judge-unavailable',
+  'delegation-invalid',
+  PARK_ALERTS.attemptsExhausted,
+]);
 
 /** Engines whose input is the customer channel — a corrected record
  *  repairs their alerts, and their `questions` parks wait on pending
@@ -424,16 +417,97 @@ const ANSWER_PARK_ENGINES = new Set<string>([
 const engineIn = (engines: ReadonlySet<string>, engine: string | undefined): boolean =>
   engine !== undefined && engines.has(engine);
 
-/** New customer input since an alert — any record newer than the
- *  alert row, or (for a handback) a delegation row the handback did
- *  not consume. */
-const customerInputSince = (
-  tail: PipelineRunView['tail'],
-  alert: string,
-  rows: unknown[]
-): boolean =>
-  channelFreshSince(rows, Date.parse(tail.ts)) ||
-  (HANDBACK_ALERTS.has(alert) && !latestDelegationConsumed(rows, tail.detail ?? ''));
+interface CustomerInputQuery {
+  tail: PipelineRunView['tail'];
+  alert: string;
+  rows: unknown[];
+  runId: string;
+  item: string;
+  stage: string;
+  customer?: string;
+  key?: string;
+}
+
+/** A finite epoch-ms timestamp, or undefined for malformed input. */
+const validTsMs = (v: unknown): number | undefined => {
+  if (typeof v !== 'string') {
+    return undefined;
+  }
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+/** The exact retry decision the exhaustion alert asks the customer
+ *  to record. Free-form chatter is input for a question round, not
+ *  authorization to spend a fresh attempt budget. */
+const retryMorePayload = (v: unknown): boolean =>
+  typeof v === 'string' && v.trim() === 'retry-more';
+
+/** Is this row a fresh, authenticated retry-more answer? A malformed
+ *  or missing timestamp is never optimistic input, and keyed mode
+ *  requires the answer record's MAC before it can authorize new work. */
+const explicitRetryAnswer = (r: unknown, q: CustomerInputQuery): r is Record<string, unknown> => {
+  if (!isAnswerCandidate(r)) {
+    return false;
+  }
+  if (r.kind !== 'answer') {
+    return false;
+  }
+  return r.item === q.item;
+};
+
+const retryAnswerSince = (r: unknown, q: CustomerInputQuery): boolean => {
+  if (!explicitRetryAnswer(r, q)) {
+    return false;
+  }
+  if (!retryMorePayload(r.answers)) {
+    return false;
+  }
+  const ts = validTsMs(r.ts);
+  if (ts === undefined || ts <= Date.parse(q.tail.ts)) {
+    return false;
+  }
+  return q.key === undefined || recordSignatureValid({ key: q.key, runId: q.runId, record: r });
+};
+
+/** A NEW valid delegation row can authorize the retry. Unlike the
+ *  question handbacks — which deliberately wake on an invalid row so
+ *  the gate can park it loud — attempts-exhausted has no question gate
+ *  between wake and fresh budget, so the row must validate here. */
+const retryDelegationSince = (q: CustomerInputQuery): boolean => {
+  const detail = q.tail.detail ?? '';
+  // Legacy alerts carry no baseline, so the channel cannot prove whether
+  // an existing row pre-dated the park. Delegation never authorizes those
+  // retries; the exact retry-more answer remains their recovery path.
+  if (!/\[delegation (?:[0-9a-f]{64}|none)\]$/.test(detail)) {
+    return false;
+  }
+  if (latestDelegationConsumed(q.rows, detail)) {
+    return false;
+  }
+  const status = resolveDelegation(q.rows, {
+    runId: q.runId,
+    item: q.item,
+    stage: q.stage,
+    customer: q.customer,
+    key: q.key,
+  });
+  return status.status === 'active';
+};
+
+/** The retry-budget wake input — a semantically explicit retry-more
+ *  answer after the alert, or an unconsumed valid delegation row. */
+const retryInputSince = (q: CustomerInputQuery): boolean =>
+  q.rows.some(r => retryAnswerSince(r, q)) || retryDelegationSince(q);
+
+/** New customer input since an alert — ordinary repairable alerts use
+ *  channel freshness plus handback delegation identity; the retry-budget
+ *  alert uses the stricter authenticated decision contract. */
+const customerInputSince = (q: CustomerInputQuery): boolean =>
+  q.alert === PARK_ALERTS.attemptsExhausted
+    ? retryInputSince(q)
+    : channelFreshSince(q.rows, Date.parse(q.tail.ts)) ||
+      (HANDBACK_ALERTS.has(q.alert) && !latestDelegationConsumed(q.rows, q.tail.detail ?? ''));
 
 const QUEUE_WALL_REASONS = new Set(['onwall', 'chain-spent']);
 
@@ -635,30 +709,55 @@ function sharedOccupancy(
   return occ;
 }
 
+interface AlertDecisionInput {
+  deps: WakeDeps;
+  view: PipelineRunView;
+  anchor: Extract<ResumeAnchor, { kind: 'alert' }>;
+  resolved: ResolvedRun;
+  shared: Shared;
+  views: PipelineRunView[];
+  rows: unknown[];
+}
+
+/** Resolve the channel key through the test seam when one is bound;
+ *  an explicitly bound undefined answer pins unsigned mode rather
+ *  than falling through to the operator environment. */
+function wakeChannelKey(deps: WakeDeps): MaybePromise<string | undefined> {
+  return deps.channelKey === undefined ? pipelineKey() : deps.channelKey();
+}
+
 /** The alert decision — customer-repairable parks wake on channel
- *  freshness; stage-saturated on journaled occupancy; everything
- *  else is operator domain and never auto-wakes. */
-async function decideAlert(
-  view: PipelineRunView,
-  anchor: Extract<ResumeAnchor, { kind: 'alert' }>,
-  resolved: ResolvedRun,
-  shared: Shared,
-  views: PipelineRunView[],
-  rows: unknown[]
-): Promise<Decision> {
+ *  input; stage-saturated on journaled occupancy; everything else is
+ *  operator domain and never auto-wakes. */
+async function decideAlert(input: AlertDecisionInput): Promise<Decision> {
+  const { view, anchor, resolved, rows } = input;
   const tag = `alert:${anchor.alert}@${anchor.stage}`;
   const engine = stageOf(resolved.formula, anchor.stage)?.engine;
   if (customerRepairable(anchor.alert, engine)) {
-    // customerInputSince, not bare freshness — a judge-unavailable
-    // handback keeps its backdated-delegation identity wake (a new
-    // delegation row wakes the retry whatever its ts claims)
+    // customerInputSince, not bare freshness — handbacks use row
+    // identity, while attempts-exhausted requires an authenticated
+    // retry-more decision or a valid new delegation row
     const inputs = { a: tag, ch: rowsHash(rows) };
-    return customerInputSince(view.tail, anchor.alert, rows)
-      ? fire(inputs)
-      : wait('no newer customer record — retry-more rides the customer channel', inputs);
+    const key =
+      anchor.alert === PARK_ALERTS.attemptsExhausted ? await wakeChannelKey(input.deps) : undefined;
+    const fresh = customerInputSince({
+      tail: view.tail,
+      alert: anchor.alert,
+      rows,
+      runId: view.runId,
+      item: view.item,
+      stage: anchor.resume ?? anchor.stage,
+      customer: view.customer,
+      key,
+    });
+    const waiting =
+      anchor.alert === PARK_ALERTS.attemptsExhausted
+        ? 'no fresh retry-more answer or valid new delegation row'
+        : 'no newer customer record or unconsumed delegation row';
+    return fresh ? fire(inputs) : wait(waiting, inputs);
   }
   if (anchor.alert === SATURATION_ALERT) {
-    return saturationDecision(tag, view, anchor, resolved, shared, views);
+    return saturationDecision({ tag, ...input });
   }
   return skip(`alert "${anchor.alert}" is operator domain`);
 }
@@ -679,16 +778,12 @@ function customerRepairable(alert: string, engine: string | undefined): boolean 
   return CUSTOMER_ALERTS.has(alert) && engineIn(CUSTOMER_GATE_ENGINES, engine);
 }
 
+type SaturationDecisionInput = AlertDecisionInput & { tag: string };
+
 /** The stage-saturated decision — waits for journaled capacity, wakes
  *  when a seat frees. */
-function saturationDecision(
-  tag: string,
-  view: PipelineRunView,
-  anchor: Extract<ResumeAnchor, { kind: 'alert' }>,
-  resolved: ResolvedRun,
-  shared: Shared,
-  views: PipelineRunView[]
-): Decision {
+function saturationDecision(input: SaturationDecisionInput): Decision {
+  const { tag, view, anchor, resolved, shared, views } = input;
   const resumeStage = anchor.resume ?? anchor.stage;
   const stage = stageOf(resolved.formula, resumeStage);
   if (stage === undefined) {
@@ -1014,13 +1109,13 @@ async function wakeOne(
     // channelRows throws on an unreadable customer file, and a run
     // whose decision never looks at the channel must not fail on it
     const rows = channelNeeded(anchor, resolved.formula)
-      ? channelRows(deps.dir, view.runId, view.item)
+      ? readItemChannelRows({ dir: deps.dir, runId: view.runId, item: view.item })
       : [];
     decision =
       anchor.kind === 'pending'
         ? await decidePending(deps, view, anchor, shared, rows)
         : anchor.kind === 'alert'
-          ? await decideAlert(view, anchor, resolved, shared, views, rows)
+          ? await decideAlert({ deps, view, anchor, resolved, shared, views, rows })
           : anchor.kind === 'parked'
             ? await decideParked(deps, view, anchor, resolved, shared, rows)
             : fire({ a: `resume@${anchor.stage}` }); // crash-mid-drive — always eligible

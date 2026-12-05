@@ -24,7 +24,20 @@ import type {
   TaskSpecFacade,
 } from '@broject/core';
 import { parseTaskSpecBody } from '@broject/core';
-import type { EngineAlert, EngineFn, EngineOutcome, EngineResult, StageCall } from './runner.ts';
+import { parse } from 'smol-toml';
+import { parsePipelineFormula } from './formula.ts';
+import { memoryJournal, type PipelineJournal } from './journal.ts';
+import type {
+  EngineAlert,
+  EngineFn,
+  EngineMap,
+  EngineOutcome,
+  EngineResult,
+  RunOptions,
+  StageCall,
+} from './runner.ts';
+import { runPipeline } from './runner.ts';
+import { SPEC_FORMULA } from './spec-formula.fixture.ts';
 import type { ClassifyBacklog } from './stages/classify.ts';
 
 /** The engine-alert shape — `{alert, …}` vs EngineResult's
@@ -64,6 +77,70 @@ export const engineSpy = (
     return next;
   },
 });
+
+/** The spec-formula happy-path engine script shared by the runner
+ *  suites — one fixture owner so tests assert behavior instead of
+ *  copying the same stage script between files. */
+export const specEngineScript = (complexity = 'complex') => ({
+  judge: engineSpy([
+    { verdict: 'solo', payload: { group: 'solo', complexity, rank: 1 } },
+    {
+      verdict: 'spawn',
+      payload: {
+        class: 'interactive',
+        kind: 'ts',
+        orch: 'foreground',
+        timing: 'now',
+      },
+    },
+    { verdict: 'push', payload: { notes: 'looks good' } },
+  ]),
+  // intake re-runs on every route → spawn — a rate_limited/admit
+  // refusal re-route crosses it again, so the script carries two
+  intake: engineSpy([{ verdict: 'accepted' }, { verdict: 'accepted' }]),
+  fleet: engineSpy([{ verdict: 'done', payload: { pr: 42 } }]),
+  e2e: engineSpy([
+    {
+      verdict: 'verified',
+      payload: {
+        rows: [{ ac: 'ships', verdict: 'pass', proof: { kind: 'test-run', ref: 'run-1' } }],
+      },
+    },
+  ]),
+  accept: engineSpy([{ verdict: 'accepted', payload: { accepted_by: 'customer-1' } }]),
+  'act-gate': engineSpy([{ verdict: 'landed' }]),
+  learn: engineSpy([{ verdict: 'captured', payload: { lessons: 0, followups: [] } }]),
+});
+
+/** The same happy path with work crashing through its whole attempt
+ *  budget — the exhaustion fixture shared by the runner suites. */
+export const crashingSpecScript = () => {
+  const e = specEngineScript();
+  e.fleet = engineSpy(Array.from({ length: 4 }, () => ({ verdict: 'crash' as const })));
+  return e;
+};
+
+/** The spec formula + harness the runner suites share. Keeping the
+ *  harness here is behavioral, not cosmetic: every outage/happy-path
+ *  test drives the same parsed TOML graph and admit-all default. */
+export const specPipelineFormula = parsePipelineFormula(parse(SPEC_FORMULA));
+export const specPipelineSha = 'deadbeef';
+export const runSpecPipeline = (
+  engines: EngineMap,
+  opts: Partial<RunOptions> = {},
+  journal: PipelineJournal = memoryJournal()
+) =>
+  runPipeline(specPipelineFormula, 'bro-7d5nb.2', {
+    engines,
+    journal,
+    formulaSha: specPipelineSha,
+    admit: () => true,
+    ...opts,
+  });
+
+/** Spy map → EngineMap. */
+export const spyEngineMap = (e: Record<string, EngineSpy>): EngineMap =>
+  Object.fromEntries(Object.entries(e).map(([k, s]) => [k, s.fn])) as EngineMap;
 
 /** A bare task row — id + title + open, extras spread over it. */
 export const row = (id: string, extra: Partial<TaskRow> = {}): TaskRow => ({

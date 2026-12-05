@@ -5,12 +5,15 @@
  * capped at 8x, instead of turning every large spec-stage settle
  * into a spurious timeout.
  */
-import { describe, test } from 'node:test';
+
 import assert from 'node:assert/strict';
-import type { DecideResult } from '@broject/core';
+import { describe, test } from 'node:test';
+import type { DecideResult, JudgeFacade } from '@broject/core';
 import {
+  callWithin,
   deadlineJudge,
   judgeBudgetMs,
+  NODE_MAX_TIMER_DELAY_MS,
   TIMEOUT_SCALE_CAP,
   TIMEOUT_SCALE_GRANULE_BYTES,
 } from './deadline.ts';
@@ -34,6 +37,16 @@ describe('judgeBudgetMs (bro-l42lx.11)', () => {
   test('the scale is capped — a pathological payload still bounds the call', () => {
     const state = sized(TIMEOUT_SCALE_GRANULE_BYTES * 100);
     assert.equal(judgeBudgetMs(1_000, state, {}), 1_000 * TIMEOUT_SCALE_CAP);
+  });
+
+  test('multibyte Unicode counts UTF-8 bytes, not UTF-16 code units', () => {
+    // both strings are 2048 UTF-16 code units; the emoji payload is
+    // four times larger on the serialized wire and must buy more time
+    const ascii = sized(2048);
+    const unicode = '💥'.repeat(1024);
+    assert.equal(ascii.length, unicode.length);
+    assert.equal(judgeBudgetMs(1_000, ascii, {}), 1_000);
+    assert.equal(judgeBudgetMs(1_000, unicode, {}), 2_000);
   });
 
   test('a circular payload reads as zero — base budget, never a crash', () => {
@@ -63,5 +76,36 @@ describe('deadlineJudge payload scaling', () => {
   test('a spent deadline still fails open before any fetch', async () => {
     const j = deadlineJudge(1_000, async () => result);
     await assert.rejects(j.decideWithin('s', {}, Date.now() - 1), /budget spent/);
+  });
+});
+
+describe('callWithin long deadlines', () => {
+  test("a budget past Node's timer limit re-arms instead of firing after 1ms", async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    try {
+      const neverSettles: JudgeFacade = { decide: () => new Promise<DecideResult>(() => {}) };
+      const deadline = NODE_MAX_TIMER_DELAY_MS + 100;
+      const pending = callWithin(neverSettles, 's', { ...Q }, deadline);
+      let settled = false;
+      void pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      const rejection = assert.rejects(pending, /judge backend timed out/);
+      t.mock.timers.tick(NODE_MAX_TIMER_DELAY_MS);
+      await Promise.resolve();
+      assert.equal(settled, false, 'the first chunk re-arms the remaining budget');
+      t.mock.timers.tick(99);
+      await Promise.resolve();
+      assert.equal(settled, false, 'one ms before the deadline the budget is still live');
+      t.mock.timers.tick(1);
+      await rejection;
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 });
