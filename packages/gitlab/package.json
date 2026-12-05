@@ -1,6 +1,6 @@
 {
   "name": "@broject/gitlab",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "exports": {
     ".": {
@@ -13,10 +13,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/core": "^0.3.0"
+    "@broject/core": "^0.3.1"
   },
   "devDependencies": {
-    "@broject/github": "^0.3.0"
+    "@broject/github": "^0.3.1"
   },
   "files": [
     "dist"
