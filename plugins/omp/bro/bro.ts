@@ -1969,14 +1969,36 @@ function parseBrouter(raw) {
 	const router = decisionModel(bag.router);
 	const contextId = str$3(bag.contextId);
 	const retention = bag.taskTextRetentionDays;
+	const migration = migrationPolicy(bag.migration);
 	return {
 		models,
 		...routes === void 0 ? {} : { routes },
 		...formula === void 0 ? {} : { formula },
 		...router === void 0 ? {} : { router },
 		...contextId === void 0 ? {} : { contextId },
-		...typeof retention === "number" && Number.isFinite(retention) && retention >= 0 ? { taskTextRetentionDays: Math.floor(retention) } : {}
+		...typeof retention === "number" && Number.isFinite(retention) && retention >= 0 ? { taskTextRetentionDays: Math.floor(retention) } : {},
+		...migration === void 0 ? {} : { migration }
 	};
+}
+/** The migration policy bag — plainshape validation, absent when the
+*  section carries nothing usable. Chains validate to string arrays;
+*  anything else is dropped, not guessed. */
+function migrationPolicy(raw) {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
+	const bag = raw;
+	const out = {};
+	if (typeof bag.auto === "boolean") out.auto = bag.auto;
+	if (typeof bag.maxWaitMs === "number" && Number.isFinite(bag.maxWaitMs) && bag.maxWaitMs >= 0) out.maxWaitMs = Math.floor(bag.maxWaitMs);
+	if (typeof bag.chains === "object" && bag.chains !== null && !Array.isArray(bag.chains)) {
+		const chains = {};
+		for (const [provider, lanes] of Object.entries(bag.chains)) {
+			if (!Array.isArray(lanes)) continue;
+			const names = lanes.filter((l) => typeof l === "string" && l.trim() !== "");
+			if (names.length > 0) chains[provider] = names;
+		}
+		if (Object.keys(chains).length > 0) out.chains = chains;
+	}
+	return Object.keys(out).length > 0 ? out : void 0;
 }
 /** The decision modes the table accepts. */
 const ROUTER_MODES = new Set([
