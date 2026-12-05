@@ -13,6 +13,9 @@
  *              claim — the run parks on the proposed `blocks` edge
  *              (serialize) · proceed · judge, or recheck · proceed ·
  *              judge when the overlap names no bead to wait on
+ *   superseded every slice is closed after the settled writes — the
+ *              foreign beads carry the work, so the run closes without
+ *              handing develop an empty slice set
  *
  * R6 is composed, not rebuilt: duplicates are classify's own `dup_of`
  * choice over the open backlog ({@link judgeDuplicate} over
@@ -42,7 +45,7 @@ import { blockedCloseOrder, closeFailureDetail } from './close-order.ts';
 import { type InceptSlice, shipRunLabel } from './incept.ts';
 
 /** The stage's declared verdicts — the formula's enum. */
-export const TRIAGE_VERDICTS = ['clear', 'duplicate', 'conflict'] as const;
+export const TRIAGE_VERDICTS = ['clear', 'duplicate', 'conflict', 'superseded'] as const;
 export type TriageVerdict = (typeof TRIAGE_VERDICTS)[number];
 
 /** The TaskStore members triage composes — a real facade satisfies it. */
@@ -824,19 +827,25 @@ function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
   }
   const dupOf = new Map(linked.map(d => [d.id, d.dupOf]));
   const closed = cx.slices.filter(s => isClosed(rowOf(cx, s.id)));
+  const remaining = cx.slices
+    .filter(s => !closed.includes(s))
+    .map(s => ({
+      ...s,
+      blocked_by: [...new Set([...s.blocked_by, ...(waits.get(s.id) ?? [])])],
+    }));
+  // `clear` means develop has work to fan out. When the settled writes
+  // closed every slice, the foreign beads carry the work instead: that is
+  // a terminal superseded verdict, never an empty clear (R10).
+  const verdict: TriageVerdict =
+    remaining.length === 0 && cx.slices.length > 0 ? 'superseded' : 'clear';
   const payload: TriagePayload = {
-    verdict: 'clear',
-    slices: cx.slices
-      .filter(s => !closed.includes(s))
-      .map(s => ({
-        ...s,
-        blocked_by: [...new Set([...s.blocked_by, ...(waits.get(s.id) ?? [])])],
-      })),
+    verdict,
+    slices: remaining,
     closed: closed.map(s => closedOf(s, dupOf.get(s.id))),
     ...f,
     decisions,
   };
-  return { verdict: 'clear', payload };
+  return { verdict, payload };
 }
 
 const closedOf = (s: InceptSlice, dupOf: string | undefined): ClosedSlice =>

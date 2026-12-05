@@ -83,6 +83,8 @@ export interface SliceRun {
 export interface FanoutPayload {
   verdict: FanoutVerdict;
   slices: SliceRun[];
+  /** why a degenerate fanout settled without driving children */
+  reason?: string;
   /** slice key → rescope generation (absent = 0) */
   generations: Record<string, number>;
   /** slice key → the park point a `wait` answer was given at */
@@ -432,9 +434,24 @@ const withCompensation = (out: EngineOutcome, done: AbandonedSlice[]): EngineOut
     ? out
     : { ...out, payload: { ...(out.payload as FanoutPayload), compensated: done } };
 
+/** Triage's terminal duplicate close can leave no develop input. That is
+ *  not a crash and not silent success: journal a terminal abandon verdict
+ *  with the reason on the payload. Normal fixed flows close at triage and
+ *  never reach this fallback. */
+function emptyFanout(call: StageCall): EngineOutcome {
+  const state = priorOf(call);
+  return {
+    verdict: 'abandon',
+    payload: {
+      ...payloadOf('abandon', state, [], []),
+      reason: 'triage supplied no live slices to develop',
+    },
+  };
+}
+
 async function develop(deps: FanoutDeps, call: StageCall): Promise<EngineOutcome> {
   const slices = slicesOf(call);
-  if (slices.length === 0) throw new FanoutError('the run has no slices to develop');
+  if (slices.length === 0) return emptyFanout(call);
   const prior = priorOf(call);
   const round = await settleQuestions(deps, call, prior.questions, {
     slices: slices.map(s => ({ key: s.key, id: s.id, title: s.title })),

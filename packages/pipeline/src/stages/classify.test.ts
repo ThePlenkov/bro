@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { parse } from 'smol-toml';
-import type { TaskRow } from '@broject/core';
+import type { TaskFilter, TaskRow } from '@broject/core';
 import { parsePipelineFormula } from '../formula.ts';
 import { memoryJournal } from '../journal.ts';
 import { DEFAULT_ADMIT_INTENTS, runPipeline, type StageCall } from '../runner.ts';
@@ -14,6 +14,7 @@ import {
   DEFAULT_MAX_PEERS,
   DUP_LABEL_PREFIX,
   judgeDuplicate,
+  SHIP_LINEAGE_CTX,
   stageDispatch,
   taskBacklog,
   type ClassifyBacklog,
@@ -24,18 +25,22 @@ const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
 const ITEM = 'bro-aa1';
 const SHA = 'deadbeef';
 
-const call = (item = ITEM): StageCall =>
+const call = (item = ITEM, ctx: Record<string, unknown> = {}): StageCall =>
   ({
     runId: 'r1',
     item,
     stage: FORMULA.stages[0],
     attempt: 1,
-    ctx: {},
+    ctx,
     journal: memoryJournal(),
   }) as StageCall;
 
-const invoke = async (j: JudgeSpy, b: ClassifyBacklog, deps: { labels?: boolean } = {}) =>
-  settled(await classifyStage({ judge: j.facade, backlog: b, ...deps }).invoke(call()));
+const invoke = async (
+  j: JudgeSpy,
+  b: ClassifyBacklog,
+  deps: { labels?: boolean } = {},
+  ctx: Record<string, unknown> = {}
+) => settled(await classifyStage({ judge: j.facade, backlog: b, ...deps }).invoke(call(ITEM, ctx)));
 
 describe('classify — dedup', () => {
   test('a confident dup_of peer → duplicate with dupOf + dup: label', async () => {
@@ -75,6 +80,38 @@ describe('classify — dedup', () => {
     const b = backlog([row(ITEM), row('bro-bb2')]);
     const res = await invoke(j, b);
     assert.equal(res.verdict, 'solo');
+  });
+
+  test('ship lineage excludes the parent intent epic and same-run slices from dup peers', async () => {
+    const ctx = { [SHIP_LINEAGE_CTX]: { run: 'shiprun', item: 'bro-parent' } };
+    const j = judge({ dup_of: choice('bro-parent'), clump: choice('solo') });
+    const b = backlog([
+      row(ITEM, { labels: ['ship:shiprun'] }),
+      row('bro-parent', { issue_type: 'epic', title: 'the same outcome as the slice' }),
+      row('bro-sibling', { labels: ['ship:shiprun'], title: 'the same outcome as the slice' }),
+      row('bro-foreign', { title: 'foreign backlog work' }),
+    ]);
+    const res = await invoke(j, b, {}, ctx);
+    assert.equal(res.verdict, 'solo', 'the parent answer is not even an offered peer');
+    const asked = j.calls[0]?.questions.dup_of;
+    assert.equal(asked?.type, 'choice');
+    const offered = Object.keys((asked as { criteria: Record<string, string> }).criteria);
+    assert.ok(!offered.includes('bro-parent'));
+    assert.ok(!offered.includes('bro-sibling'));
+    assert.ok(offered.includes('bro-foreign'));
+  });
+
+  test('ship lineage still detects a genuine foreign duplicate', async () => {
+    const ctx = { [SHIP_LINEAGE_CTX]: { run: 'shiprun', item: 'bro-parent' } };
+    const j = judge({ dup_of: choice('bro-foreign') });
+    const b = backlog([
+      row(ITEM, { labels: ['ship:shiprun'] }),
+      row('bro-parent', { issue_type: 'epic', title: 'the same outcome as the slice' }),
+      row('bro-foreign', { title: 'the same fix as the slice' }),
+    ]);
+    const res = await invoke(j, b, {}, ctx);
+    assert.equal(res.verdict, 'duplicate');
+    assert.equal((res.payload as ClassifyPayload).dupOf, 'bro-foreign');
   });
 });
 
@@ -448,5 +485,34 @@ describe('classify — backlogPeers', () => {
       ['bro-cc3']
     );
     assert.deepEqual(backlogPeers(store, rows[0] as TaskRow, 0), []);
+  });
+
+  test('excluded lineage ids and labels cannot crowd foreign peers out of the cap', () => {
+    const parent = row('bro-parent', { title: 'the parent epic' });
+    const foreign = row('bro-foreign', { title: 'the genuine duplicate' });
+    const open = [parent, foreign];
+    const queries: TaskFilter[] = [];
+    const store = {
+      ready: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] => {
+        queries.push(f ?? {});
+        return [] as T[];
+      },
+      list: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] => {
+        const query = f ?? {};
+        queries.push(query);
+        const rows = query.status === 'open' ? open : [];
+        return rows.slice(0, query.limit ?? rows.length) as T[];
+      },
+    };
+    const peers = backlogPeers(store, row(ITEM), 1, {
+      excludeLabels: ['ship:r'],
+      excludeIds: ['bro-parent'],
+    });
+    assert.deepEqual(
+      peers.map(p => p.id),
+      ['bro-foreign']
+    );
+    assert.ok(queries.every(q => (q.excludeLabels ?? []).includes('ship:r')));
+    assert.equal(queries.find(q => q.status === 'open')?.limit, 3);
   });
 });

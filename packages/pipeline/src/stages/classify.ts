@@ -39,6 +39,7 @@ import type {
   TaskRow,
   TaskStore,
 } from '@broject/core';
+import { RUN_ID_RE } from '../journal.ts';
 import {
   STAGE_INTENTS,
   type EngineFn,
@@ -47,6 +48,7 @@ import {
   type StageCall,
 } from '../runner.ts';
 import { affirmed, choiceOf, confident, scoreOf } from './answers.ts';
+import { shipRunLabel } from './incept.ts';
 
 /** Label a duplicate carries — `dup:<id>` names the peer it duplicates. */
 export const DUP_LABEL_PREFIX = 'dup:';
@@ -96,6 +98,52 @@ const mateQid = (peerId: string): string => `mate_${peerId}`;
 export type ClassifyGroup = 'solo' | 'clump' | 'duplicate' | 'defer';
 export type ClassifyComplexity = 'cheap' | 'complex';
 
+/** Context key a ship fanout child carries — the parent run and the
+ *  intent epic the child slice implements. The runner JSON-seeds it, so
+ *  the relation is canonical run lineage rather than title similarity. */
+export const SHIP_LINEAGE_CTX = 'ship_lineage';
+export interface ShipRunLineage {
+  run: string;
+  item: string;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const own = (o: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(o, key)?.value;
+
+const LINEAGE_INPUT_ERROR = `classify: ${SHIP_LINEAGE_CTX} needs label-safe run and non-empty item`;
+
+function assertLineagePart(v: unknown): asserts v is string {
+  if (typeof v !== 'string') throw new Error(LINEAGE_INPUT_ERROR);
+  if (v.trim() === '') throw new Error(LINEAGE_INPUT_ERROR);
+}
+
+/** The seeded ship lineage, or undefined outside a ship child. A present
+ *  but malformed lineage is invalid input — never silently ignored,
+ *  because ignoring it can close the slice as a duplicate of its parent. */
+function shipLineageOf(ctx: Record<string, unknown>): ShipRunLineage | undefined {
+  const raw = own(ctx, SHIP_LINEAGE_CTX);
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new Error(`classify: ${SHIP_LINEAGE_CTX} must be an object`);
+  }
+  const run = own(raw, 'run');
+  const item = own(raw, 'item');
+  assertLineagePart(run);
+  if (!RUN_ID_RE.test(run)) throw new Error(LINEAGE_INPUT_ERROR);
+  assertLineagePart(item);
+  return { run, item };
+}
+
+/** Own-lineage peers are implementation coordinates, not duplicate
+ *  backlog: the parent intent epic itself, plus every bead already
+ *  carrying this ship run's label (the sibling slices). */
+const lineagePeer = (p: TaskRow, lineage: ShipRunLineage | undefined): boolean =>
+  lineage !== undefined &&
+  (p.id === lineage.item || (p.labels ?? []).includes(shipRunLabel(lineage.run)));
+
 /** The stage's typed payload — merged into the pipeline context flat
  *  AND under `classify`, so `complexity` resolves for review's
  *  `gate_on`. */
@@ -111,6 +159,14 @@ export interface ClassifyPayload {
   lowConfidence?: string[];
 }
 
+/** Peer-read exclusions — backend-aware seams push labels into their
+ *  store filter and over-read ids so excluded lineage cannot consume the
+ *  candidate cap before the stage's own defensive filter. */
+export interface ClassifyPeerOptions {
+  excludeLabels?: readonly string[];
+  excludeIds?: readonly string[];
+}
+
 /** The task-store seam — prod binds {@link taskBacklog} over
  *  `TaskStore`, tests fake it. Peers are the candidate set the judge
  *  compares against: ready/open (and claimed) beads minus the item. */
@@ -120,7 +176,7 @@ export interface ClassifyBacklog {
    *  a phantom) */
   item(id: string): TaskRow | undefined;
   /** candidate peers for dedup/grouping — the item itself excluded */
-  peers(item: TaskRow): TaskRow[];
+  peers(item: TaskRow, opts?: ClassifyPeerOptions): TaskRow[];
   addLabel(id: string, label: string): void;
   removeLabel(id: string, label: string): void;
 }
@@ -504,9 +560,14 @@ export function classifyStage(deps: ClassifyDeps): EngineHandler {
       if (!Number.isInteger(maxPeers) || maxPeers < 0) {
         throw new Error(`classify: maxPeers must be a non-negative integer, got ${maxPeers}`);
       }
+      const lineage = shipLineageOf(call.ctx);
+      const exclusions: ClassifyPeerOptions | undefined =
+        lineage === undefined
+          ? undefined
+          : { excludeLabels: [shipRunLabel(lineage.run)], excludeIds: [lineage.item] };
       const peers = deps.backlog
-        .peers(item)
-        .filter(p => p.id !== item.id)
+        .peers(item, exclusions)
+        .filter(p => p.id !== item.id && !lineagePeer(p, lineage))
         .slice(0, maxPeers);
       const res = await deps.judge.decide(stateFor(item, peers), classifyQuestions(peers));
       const cx: Cx = { deps, itemId: call.item, item, peers, res };
@@ -602,6 +663,9 @@ export interface BacklogPeerOptions {
   /** labels excluded before the cap — pushed into the backend filter AND
    *  enforced locally, so capped rows cannot crowd out eligible peers */
   excludeLabels?: readonly string[];
+  /** ids excluded before the cap — the list reads over-fetch by this
+   *  count so lineage rows cannot consume the candidate cap */
+  excludeIds?: readonly string[];
 }
 
 /**
@@ -624,7 +688,9 @@ export function backlogPeers(
     [...excluded].every(label => !(r.labels ?? []).includes(label));
   const filter = (f: TaskFilter): TaskFilter =>
     excluded.size === 0 ? f : { ...f, excludeLabels: [...excluded] };
-  const seen = new Set<string>([item.id]);
+  const excludedIds = new Set([item.id, ...(opts.excludeIds ?? [])]);
+  const seen = new Set<string>(excludedIds);
+  const fetchLimit = limit + excludedIds.size;
   const out: TaskRow[] = [];
   const push = (rows: TaskRow[]): void => {
     const fresh = [...new Map(rows.filter(eligible).map(r => [r.id, r])).values()].filter(
@@ -636,8 +702,8 @@ export function backlogPeers(
     });
   };
   push(store.ready(filter({})));
-  push(store.list(filter({ status: 'open', limit })));
-  push(store.list(filter({ status: 'in_progress', limit })));
+  push(store.list(filter({ status: 'open', limit: fetchLimit })));
+  push(store.list(filter({ status: 'in_progress', limit: fetchLimit })));
   return out
     .map((r, i) => ({ r, i, s: affinity(item, r) }))
     .sort((a, b) => b.s - a.s || a.i - b.i)
@@ -663,7 +729,7 @@ export function taskBacklog(store: TaskStore, opts: { limit?: number } = {}): Cl
   }
   return {
     item: id => store.get(id),
-    peers: item => backlogPeers(store, item, limit),
+    peers: (item, peerOpts) => backlogPeers(store, item, limit, peerOpts ?? {}),
     addLabel: (id, label) => store.update(id, { 'add-label': label }),
     removeLabel: (id, label) => store.update(id, { 'remove-label': label }),
   };

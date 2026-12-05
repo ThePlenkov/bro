@@ -37,9 +37,9 @@ version = 1
 [[stages]]
 name = "triage"
 engine = "triage"
-verdicts = ["clear", "duplicate", "conflict"]
+verdicts = ["clear", "duplicate", "conflict", "superseded"]
 [transitions]
-triage = { clear = "end", duplicate = "park", conflict = "park" }
+triage = { clear = "end", duplicate = "park", conflict = "park", superseded = "close" }
 `)
 );
 
@@ -308,6 +308,24 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     assert.equal(payloadOf(r.ctx).slices.length, 2);
   });
 
+  test('linking every slice settles terminal superseded — never clear with zero slices', async () => {
+    const h = harness(dupS1());
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
+    const r = await h.resume(j);
+    assert.equal(r.outcome, 'close');
+    assert.equal(r.verdict, 'superseded');
+    const p = payloadOf(r.ctx);
+    assert.equal(p.verdict, 'superseded');
+    assert.deepEqual(p.slices, []);
+    assert.deepEqual(
+      p.closed.map(c => c.key),
+      ['S1', 'S2']
+    );
+    assert.ok(p.closed.every(c => c.dupOf === 'bro-7'));
+  });
+
   test('a partial answer stays parked on the unanswered question', async () => {
     const h = harness(dupS1());
     const j = memoryJournal(RUN);
@@ -347,7 +365,7 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
     await h.run(j);
     h.answer({ [duplicateQuestionId('S1')]: 'link', [duplicateQuestionId('S2')]: 'link' });
     const r = await h.resume(j);
-    assert.equal(r.verdict, 'clear');
+    assert.equal(r.verdict, 'superseded');
     assert.deepEqual(h.tasks.writes, [
       'link bro-2 duplicates bro-7',
       'close bro-2',
@@ -386,7 +404,7 @@ describe('triage — duplicates (§Failure: ask link-and-close · proceed · jud
 
     h.tasks.failure.closeOn = undefined;
     const r = await h.resume(j);
-    assert.equal(r.verdict, 'clear');
+    assert.equal(r.verdict, 'superseded');
     assert.deepEqual(h.tasks.writes.slice(3), ['close bro-2']);
     assert.equal(payloadOf(r.ctx).decisions.length, 2);
   });

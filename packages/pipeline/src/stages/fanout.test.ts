@@ -266,6 +266,17 @@ describe('fanout — a parked slice (S6 AC: independent slices proceed)', () => 
     assert.equal(r.verdict, 'abandon');
   });
 
+  test('an empty triaged slice set settles a journaled abandon — never a crash', async () => {
+    const h = harness({ slices: [] });
+    const r = await h.run(memoryJournal(RUN));
+    assert.equal(r.outcome, 'abandon');
+    assert.equal(r.verdict, 'abandon');
+    const p = payloadOf(r.ctx);
+    assert.equal(p.reason, 'triage supplied no live slices to develop');
+    assert.deepEqual(p.slices, []);
+    assert.deepEqual(h.keys(), []);
+  });
+
   test('a closed or abandoned child is dropped, never silent — it is asked', async () => {
     const h = harness({
       slices: [slice('S1', 'bro-1')],
