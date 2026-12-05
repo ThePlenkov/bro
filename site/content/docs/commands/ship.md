@@ -31,7 +31,7 @@ customer channel come from the pipeline journal. The stages:
 | `interview` | Is the intent ready (outcome, acceptance, scope)? It asks only what neither the intent nor the repo answers |
 | `spec`      | Drafts a `brotocol/spec@2` spec, gates it on `bro spec lint` and opens the spec PR as slice 0               |
 | `incept`    | Slices the spec into beads carrying `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges             |
-| `triage`    | Duplicates and conflicts; when every slice duplicate-closes, the run closes `superseded`                    |
+| `triage`    | Duplicates and conflicts; every duplicate-linked closure closes `superseded`, unaccounted closure abandons  |
 | `develop`   | Each slice is a child run seeded with its ship lineage; `ship.prePush` guards run before pushes             |
 | `evidence`  | Required checks green on the first default-branch commit that contains each merged sha                      |
 

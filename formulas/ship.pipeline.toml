@@ -26,7 +26,7 @@ verdicts = ["planned", "questions"]
 [[stages]]
 name = "triage"            # S5: duplicates, path conflicts, live claims
 engine = "triage"
-verdicts = ["clear", "duplicate", "conflict", "superseded"]
+verdicts = ["clear", "duplicate", "conflict", "superseded", "abandon"]
 
 [[stages]]
 name = "develop"           # S6: one child contract run per slice
@@ -62,7 +62,8 @@ questions = "park"
 clear = "develop"
 duplicate = "park"
 conflict = "park"
-superseded = "close"       # every slice is duplicate-closed; foreign beads carry the work
+superseded = "close"       # every closure is accounted for by a duplicate-link settle
+abandon = "abandon"         # no live slices remain, but foreign beads are not known to carry the work
 
 [transitions.develop]
 landed = "evidence"

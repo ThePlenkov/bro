@@ -13,9 +13,12 @@
  *              claim — the run parks on the proposed `blocks` edge
  *              (serialize) · proceed · judge, or recheck · proceed ·
  *              judge when the overlap names no bead to wait on
- *   superseded every slice is closed after the settled writes — the
- *              foreign beads carry the work, so the run closes without
+ *   superseded every slice is closed after the settled duplicate writes —
+ *              the foreign beads carry the work, so the run closes without
  *              handing develop an empty slice set
+ *   abandon    every slice is closed without a triage duplicate settle
+ *              accounting for those closures — there is no work to fan
+ *              out, but foreign beads are not known to carry it either
  *
  * R6 is composed, not rebuilt: duplicates are classify's own `dup_of`
  * choice over the open backlog ({@link judgeDuplicate} over
@@ -45,7 +48,7 @@ import { blockedCloseOrder, closeFailureDetail } from './close-order.ts';
 import { type InceptSlice, shipRunLabel } from './incept.ts';
 
 /** The stage's declared verdicts — the formula's enum. */
-export const TRIAGE_VERDICTS = ['clear', 'duplicate', 'conflict', 'superseded'] as const;
+export const TRIAGE_VERDICTS = ['clear', 'duplicate', 'conflict', 'superseded', 'abandon'] as const;
 export type TriageVerdict = (typeof TRIAGE_VERDICTS)[number];
 
 /** The TaskStore members triage composes — a real facade satisfies it. */
@@ -143,6 +146,9 @@ export interface TriagePayload {
   conflicts: TriageConflict[];
   decisions: AskedAnswer[];
   questions?: Question[];
+  /** why a terminal abandon fired — no live work and no duplicate-linked
+   *  foreign bead accounting for every closure */
+  reason?: string;
 }
 
 export class TriageError extends Error {
@@ -248,6 +254,7 @@ function slicesOf(call: StageCall): InceptSlice[] {
   const incept = call.ctx.incept;
   const raw = isRecord(incept) ? incept.slices : undefined;
   if (!Array.isArray(raw)) throw new TriageError('the run carries no incept slices');
+  if (raw.length === 0) throw new TriageError('the run carries an empty incept slice list');
   const issue = raw.map(sliceIssue).find(i => i !== undefined);
   if (issue !== undefined) throw new TriageError(issue);
   return raw as InceptSlice[];
@@ -380,8 +387,11 @@ function maxPeersOf(deps: TriageDeps): number {
  *  peer read, minus every bead this run planned. */
 function peersOf(cx: Cx, item: TaskRow): TaskRow[] {
   const max = maxPeersOf(cx.deps);
-  const limit = Math.max(DEFAULT_PEER_LIMIT, max) + cx.own.size;
-  return backlogPeers(cx.store, item, limit, { excludeLabels: [cx.runLabel] })
+  const limit = Math.max(DEFAULT_PEER_LIMIT, max);
+  return backlogPeers(cx.store, item, limit, {
+    excludeLabels: [cx.runLabel],
+    excludeIds: [...cx.own],
+  })
     .filter(p => !cx.own.has(p.id) && !(p.labels ?? []).includes(cx.runLabel))
     .slice(0, max);
 }
@@ -833,17 +843,24 @@ function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
       ...s,
       blocked_by: [...new Set([...s.blocked_by, ...(waits.get(s.id) ?? [])])],
     }));
-  // `clear` means develop has work to fan out. When the settled writes
-  // closed every slice, the foreign beads carry the work instead: that is
-  // a terminal superseded verdict, never an empty clear (R10).
+  // `clear` means develop has work to fan out. `superseded` is reserved
+  // for the case the settled duplicate answers account for every closure;
+  // an externally closed slice is not proof a foreign bead carries its
+  // work. An empty remainder with any unaccounted closure is terminal
+  // no-work, never an empty clear and never a false superseded (R6/R10).
+  const linkedIds = new Set(linked.map(d => d.id));
+  const unaccounted = closed.filter(s => !linkedIds.has(s.id));
   const verdict: TriageVerdict =
-    remaining.length === 0 && cx.slices.length > 0 ? 'superseded' : 'clear';
+    remaining.length > 0 ? 'clear' : unaccounted.length === 0 ? 'superseded' : 'abandon';
   const payload: TriagePayload = {
     verdict,
     slices: remaining,
     closed: closed.map(s => closedOf(s, dupOf.get(s.id))),
     ...f,
     decisions,
+    ...(verdict === 'abandon'
+      ? { reason: 'every slice is closed without a triage duplicate settle' }
+      : {}),
   };
   return { verdict, payload };
 }

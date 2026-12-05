@@ -19,6 +19,7 @@ import {
   taskBacklog,
   type ClassifyBacklog,
   type ClassifyPayload,
+  type ClassifyPeerOptions,
 } from './classify.ts';
 
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
@@ -112,6 +113,33 @@ describe('classify — dedup', () => {
     const res = await invoke(j, b, {}, ctx);
     assert.equal(res.verdict, 'duplicate');
     assert.equal((res.payload as ClassifyPayload).dupOf, 'bro-foreign');
+  });
+
+  test('a capped seam that misses label exclusions is refilled by discovered lineage ids', async () => {
+    const ctx = { [SHIP_LINEAGE_CTX]: { run: 'shiprun', item: 'bro-parent' } };
+    const rows = [
+      row(ITEM, { labels: ['ship:shiprun'] }),
+      row('bro-parent', { issue_type: 'epic' }),
+      row('bro-sibling', { labels: ['ship:shiprun'], title: 'same-run slice' }),
+      row('bro-foreign', { title: 'the same fix as the slice' }),
+    ];
+    const calls: (ClassifyPeerOptions | undefined)[] = [];
+    const b: ClassifyBacklog = {
+      item: id => rows.find(r => r.id === id),
+      peers: (item, opts) => {
+        calls.push(opts);
+        const excluded = new Set(opts?.excludeIds ?? []);
+        return rows.filter(r => r.id !== item.id && !excluded.has(r.id)).slice(0, 1);
+      },
+      addLabel: () => {},
+      removeLabel: () => {},
+    };
+    const j = judge({ dup_of: choice('bro-foreign') });
+    const res = await invoke(j, b, {}, ctx);
+    assert.equal(res.verdict, 'duplicate');
+    assert.equal((res.payload as ClassifyPayload).dupOf, 'bro-foreign');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1]?.excludeIds?.includes('bro-sibling'));
   });
 });
 
@@ -489,8 +517,9 @@ describe('classify — backlogPeers', () => {
 
   test('excluded lineage ids and labels cannot crowd foreign peers out of the cap', () => {
     const parent = row('bro-parent', { title: 'the parent epic' });
+    const lineage = row('bro-lineage', { title: 'same-run slice', labels: ['ship:r'] });
     const foreign = row('bro-foreign', { title: 'the genuine duplicate' });
-    const open = [parent, foreign];
+    const open = [parent, lineage, foreign];
     const queries: TaskFilter[] = [];
     const store = {
       ready: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] => {
@@ -514,5 +543,32 @@ describe('classify — backlogPeers', () => {
     );
     assert.ok(queries.every(q => (q.excludeLabels ?? []).includes('ship:r')));
     assert.equal(queries.find(q => q.status === 'open')?.limit, 3);
+  });
+
+  test('post-filtered label rows widen the bounded scan until foreign peers are reached', () => {
+    const crowd = Array.from({ length: 8 }, (_, i) =>
+      row(`bro-crowd${i}`, { labels: ['ship:r'], title: 'same-run slice' })
+    );
+    const foreign = row('bro-foreign', { title: 'the genuine duplicate' });
+    const open = [...crowd, foreign];
+    const queries: TaskFilter[] = [];
+    const store = {
+      ready: <T extends TaskRow = TaskRow>(): T[] => [] as T[],
+      list: <T extends TaskRow = TaskRow>(f?: TaskFilter): T[] => {
+        const query = f ?? {};
+        queries.push(query);
+        const rows = query.status === 'open' ? open : [];
+        return rows.slice(0, query.limit ?? rows.length) as T[];
+      },
+    };
+    const peers = backlogPeers(store, row(ITEM), 1, { excludeLabels: ['ship:r'] });
+    assert.deepEqual(
+      peers.map(p => p.id),
+      ['bro-foreign']
+    );
+    assert.ok(
+      queries.some(q => q.status === 'open' && (q.limit ?? 0) > 2),
+      'the scan widened past the first post-filtered page'
+    );
   });
 });
