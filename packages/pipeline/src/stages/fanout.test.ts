@@ -25,6 +25,7 @@ import {
   sliceQuestionId,
   WAIT,
 } from './fanout.ts';
+import type { QuestionDelegate } from './asked.ts';
 import type { SliceTasks } from './compensation.ts';
 import type { InceptSlice } from './incept.ts';
 
@@ -84,6 +85,7 @@ interface Over {
   rows?: TaskRow[];
   slices?: InceptSlice[];
   compensation?: SliceTasks;
+  delegate?: QuestionDelegate;
 }
 
 const harness = (over: Over = {}) => {
@@ -105,6 +107,7 @@ const harness = (over: Over = {}) => {
     }),
     workOrder: (_call, s) => `order for ${s.key}`,
     answers: feedOf(answers),
+    ...(over.delegate !== undefined ? { delegate: over.delegate } : {}),
     ...(over.compensation !== undefined
       ? { compensation: () => over.compensation as SliceTasks }
       : {}),
@@ -308,6 +311,57 @@ describe('fanout — a parked slice (S6 AC: independent slices proceed)', () => 
       p.questions?.map(q => q.id),
       [sliceQuestionId('S1')]
     );
+  });
+});
+
+/** A judge that always abstains at low confidence, counting its calls. */
+function abstainingDelegate(calls: { count: number }): QuestionDelegate {
+  return {
+    resolve: () => ({
+      confidence: 0.8,
+      judge: {
+        decide: async (_state, questions) => {
+          calls.count += 1;
+          const qid = Object.keys(questions)[0]!;
+          return {
+            answers: {
+              [qid]: {
+                type: 'choice',
+                choice: WAIT,
+                probabilities: {},
+                confidence: 0.2,
+                decidedBy: 'systemone',
+              },
+            },
+            model: 'jev-1',
+            latencyMs: 1,
+            lowConfidence: [],
+          };
+        },
+      },
+    }),
+    channel: () => [],
+  };
+}
+
+describe('fanout — delegated handback (bro-l42lx.20)', () => {
+  test('a low-confidence judge settles as a marked handback and is never re-asked identically', async () => {
+    const calls = { count: 0 };
+    const delegate = abstainingDelegate(calls);
+    const h = harness({ script: { S1: c => parkedAt(c.run) }, delegate });
+    const j = memoryJournal(RUN);
+    await h.run(j);
+    h.answer({ [sliceQuestionId('S1')]: 'judge' });
+    const handed = await h.resume(j);
+    const q1 = payloadOf(handed.ctx).questions!.find(q => q.id === sliceQuestionId('S1'))!;
+    assert.equal(q1.returned!.marker, 'judge-abstained');
+    assert.match(q1.returned!.detail!, /confidence 0\.2/);
+    assert.equal(calls.count, 1);
+
+    const again = await h.resume(j);
+    const q2 = payloadOf(again.ctx).questions!.find(q => q.id === sliceQuestionId('S1'))!;
+    assert.equal(q2.returned!.marker, 'judge-abstained');
+    assert.equal(calls.count, 1, 'the settled handback must not be delegated again');
   });
 });
 

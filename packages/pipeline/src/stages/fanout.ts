@@ -396,6 +396,24 @@ function sliceQuestion(call: StageCall, r: SliceRun): Question {
 const askable = (state: State, runs: readonly SliceRun[]): SliceRun[] =>
   runs.filter(r => ASK_STATES.has(r.state) && state.waits[r.key] !== r.at);
 
+/** The ask for a currently-stuck slice, carrying forward a judge handback
+ *  that settled at this same park point. Without this the regenerated
+ *  question would drop `returned`, and the next settle round would delegate
+ *  the identical question again — the round-13 loop. A moved park point is
+ *  a new question and deliberately starts unmarked. */
+function questionAt(
+  call: StageCall,
+  state: State,
+  r: SliceRun,
+  previousAt: ReadonlyMap<string, string>
+): Question {
+  const fresh = sliceQuestion(call, r);
+  const prior = state.questions.find(q => q.id === fresh.id);
+  return prior?.returned !== undefined && previousAt.get(r.key) === r.at
+    ? { ...fresh, returned: prior.returned }
+    : fresh;
+}
+
 function payloadOf(
   verdict: FanoutVerdict,
   state: State,
@@ -413,20 +431,24 @@ function payloadOf(
   };
 }
 
+interface OutcomeInput {
+  call: StageCall;
+  state: State;
+  runs: SliceRun[];
+  decided: boolean;
+  previousAt: ReadonlyMap<string, string>;
+}
+
 /** The pass's outcome. `'pending'` only when nothing new would be lost
  *  — no decision this round and no slice stuck. */
-function outcomeOf(
-  call: StageCall,
-  state: State,
-  runs: SliceRun[],
-  decided: boolean
-): EngineOutcome {
+function outcomeOf(input: OutcomeInput): EngineOutcome {
+  const { call, state, runs, decided, previousAt } = input;
   const live = runs.filter(r => r.state !== 'abandoned');
   if (runs.length > 0 && live.length === 0)
     return { verdict: 'abandon', payload: payloadOf('abandon', state, runs, []) };
   if (live.every(r => r.state === 'landed'))
     return { verdict: 'landed', payload: payloadOf('landed', state, runs, []) };
-  const questions = askable(state, live).map(r => sliceQuestion(call, r));
+  const questions = askable(state, live).map(r => questionAt(call, state, r, previousAt));
   const quiet = !decided && questions.length === 0;
   if (quiet && !live.some(r => ASK_STATES.has(r.state))) return 'pending';
   return { verdict: 'partial', payload: payloadOf('partial', state, runs, questions) };
@@ -483,10 +505,23 @@ async function develop(deps: FanoutDeps, call: StageCall): Promise<EngineOutcome
     slices: slices.map(s => ({ key: s.key, id: s.id, title: s.title })),
   });
   if (isAlert(round)) return round;
-  const state = applied(prior, round.answered, parkPoints(call));
+  const previousAt = parkPoints(call);
+  const state = {
+    ...applied(prior, round.answered, previousAt),
+    questions: round.open,
+  };
   const done = compensate(deps, call, slices, round.answered);
   const runs = await pass({ deps, call, store: deps.tasks(call), state }, slices);
-  return withCompensation(outcomeOf(call, state, runs, round.answered.length > 0), done);
+  return withCompensation(
+    outcomeOf({
+      call,
+      state,
+      runs,
+      decided: round.answered.length > 0,
+      previousAt,
+    }),
+    done
+  );
 }
 
 /** The fanout engine — `recheck` re-drives (a resumed `'pending'`

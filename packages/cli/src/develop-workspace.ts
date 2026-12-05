@@ -37,18 +37,43 @@ export class DevelopWorkspaceError extends Error {
 /** Output kept from one command — the guard tail is cut from it. */
 const MAX_BUFFER = 16 * 1024 * 1024;
 
+/** The execution budget per command. Verification can never block
+ *  indefinitely: a hung filesystem or a stuck check is a red command
+ *  after the budget, so the pipeline reports a visible failure instead
+ *  of waiting forever on an answer that will not come. */
+export const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
+
 /** The production command seam — argv split, no shell, cwd = the
- *  worktree. A command that cannot start fails loud (an unrunnable
- *  guard is not a green one); a signal kill is a red exit. */
-export function commandRunner(command: string, cwd: string): CommandResult {
+ *  worktree, bounded by the execution budget. A command that cannot
+ *  start fails loud (an unrunnable guard is not a green one); a signal
+ *  kill — including the budget expiry — is a red exit whose output
+ *  names the kill, never a silent pass. */
+export function commandRunner(
+  command: string,
+  cwd: string,
+  timeoutMs: number = COMMAND_TIMEOUT_MS
+): CommandResult {
   const words = shellWords(command);
   if (words.length === 0) throw new DevelopWorkspaceError('empty command');
   const [bin, ...args] = words;
-  const res = spawnSync(bin, args, { cwd, shell: false, encoding: 'utf8', maxBuffer: MAX_BUFFER });
-  if (res.error !== undefined) {
+  const res = spawnSync(bin, args, {
+    cwd,
+    shell: false,
+    encoding: 'utf8',
+    maxBuffer: MAX_BUFFER,
+    timeout: timeoutMs,
+  });
+  // a signal kill carries an error object too (ETIMEDOUT on budget
+  // expiry) — that is a RED command, not an unrunnable one: the child
+  // ran and was stopped. Only a child that never started fails loud.
+  if (res.error !== undefined && res.signal === null) {
     throw new DevelopWorkspaceError(`${JSON.stringify(command)} did not run: ${res.error.message}`);
   }
-  return { code: res.status ?? 1, output: `${res.stdout}${res.stderr}` };
+  const killed =
+    res.status === null && res.signal !== null
+      ? `\n[killed by ${res.signal} — the command did not finish inside its budget]`
+      : '';
+  return { code: res.status ?? 1, output: `${res.stdout}${res.stderr}${killed}` };
 }
 
 /** The repo's `ship` section — validated (a bypassing guard fails loud). */

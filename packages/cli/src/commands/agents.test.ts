@@ -44,6 +44,7 @@ import {
   runAgentsCommand,
   spawnStepAgent,
   tailLines,
+  type StepSpawnRequest,
 } from './agents.ts';
 
 interface Fixture {
@@ -442,35 +443,39 @@ describe('bro agents up <step>', () => {
     }
   });
 
-  test('spawn owns enter: no worktree → minted, claimed, spawned as one transition', macosParity, async () => {
-    // rig bro-oy3k1.4 — `agents up` performs enter+claim+spawn under the
-    // registry lock; the old `no worktree` refusal is gone
-    const fx = fixture([{ id: 'fx-1', status: 'open', title: 'step one' }]);
-    try {
-      const r = await agents([
-        'up',
-        'fx-1',
-        '--beads-dir',
-        fx.beads,
-        '--prompt-file',
-        fx.promptFile(LONG_RUN),
-      ]);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      // the conventional sibling was minted on branch work/fx-1
-      const wt = join(fx.root, 'main--fx-1');
-      assert.ok(existsSync(wt), 'spawn minted the conventional worktree');
-      assert.equal(
-        spawnSync('git', ['-C', wt, 'branch', '--show-current']).stdout.toString().trim(),
-        'work/fx-1'
-      );
-      // the claim landed and the registry pins the minted path
-      assert.equal(readBeads(fx.db)[0]!.status, 'in_progress');
-      assert.equal(readAgentRegistry(fx.main)['fx-1']!.worktree, wt);
-      await agents(['down', 'fx-1']);
-    } finally {
-      fx.restore();
+  test(
+    'spawn owns enter: no worktree → minted, claimed, spawned as one transition',
+    macosParity,
+    async () => {
+      // rig bro-oy3k1.4 — `agents up` performs enter+claim+spawn under the
+      // registry lock; the old `no worktree` refusal is gone
+      const fx = fixture([{ id: 'fx-1', status: 'open', title: 'step one' }]);
+      try {
+        const r = await agents([
+          'up',
+          'fx-1',
+          '--beads-dir',
+          fx.beads,
+          '--prompt-file',
+          fx.promptFile(LONG_RUN),
+        ]);
+        assert.equal(r.code, 0, r.err.join('\n'));
+        // the conventional sibling was minted on branch work/fx-1
+        const wt = join(fx.root, 'main--fx-1');
+        assert.ok(existsSync(wt), 'spawn minted the conventional worktree');
+        assert.equal(
+          spawnSync('git', ['-C', wt, 'branch', '--show-current']).stdout.toString().trim(),
+          'work/fx-1'
+        );
+        // the claim landed and the registry pins the minted path
+        assert.equal(readBeads(fx.db)[0]!.status, 'in_progress');
+        assert.equal(readAgentRegistry(fx.main)['fx-1']!.worktree, wt);
+        await agents(['down', 'fx-1']);
+      } finally {
+        fx.restore();
+      }
     }
-  });
+  );
 
   test('a foreign claim refuses before any worktree is minted', async () => {
     const fx = fixture([{ id: 'fx-1', status: 'in_progress', assignee: 'other-actor' }]);
@@ -559,27 +564,31 @@ describe('bro agents up <step>', () => {
 // spec bro-fqen0 — the ad-hoc front door: a phantom adhoc-<hex> step,
 // no bead, no claim, same spawn machinery underneath
 describe('bro agents run', () => {
-  test('positional prompt spawns an adhoc agent — registry row, no bead litter', macosParity, async () => {
-    const fx = fixture([]);
-    try {
-      const r = await agents(['run', LONG_RUN, '--worktree', fx.main, '--beads-dir', fx.beads]);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      const m = /agent native-[0-9a-f]+ running for (adhoc-[0-9a-f]+)/.exec(r.out.join('\n'));
-      assert.ok(m, `expected the adhoc spawn report, got: ${r.out.join('\n')}`);
-      const step = m![1]!;
-      const entry = readAgentRegistry(fx.main)[step]!;
-      assert.equal(entry.backend, 'native');
-      // the literal prompt reached the worker's prompt file verbatim
-      const stored = agentPromptPath(fx.main, String(entry.agentId))!;
-      assert.equal(readFileSync(stored, 'utf8'), LONG_RUN);
-      // phantom step — the store saw nothing: no bead, no claim
-      assert.equal(readBeads(fx.db).length, 0);
-      const stop = await agents(['down', step]);
-      assert.equal(stop.code, 0);
-    } finally {
-      fx.restore();
+  test(
+    'positional prompt spawns an adhoc agent — registry row, no bead litter',
+    macosParity,
+    async () => {
+      const fx = fixture([]);
+      try {
+        const r = await agents(['run', LONG_RUN, '--worktree', fx.main, '--beads-dir', fx.beads]);
+        assert.equal(r.code, 0, r.err.join('\n'));
+        const m = /agent native-[0-9a-f]+ running for (adhoc-[0-9a-f]+)/.exec(r.out.join('\n'));
+        assert.ok(m, `expected the adhoc spawn report, got: ${r.out.join('\n')}`);
+        const step = m![1]!;
+        const entry = readAgentRegistry(fx.main)[step]!;
+        assert.equal(entry.backend, 'native');
+        // the literal prompt reached the worker's prompt file verbatim
+        const stored = agentPromptPath(fx.main, String(entry.agentId))!;
+        assert.equal(readFileSync(stored, 'utf8'), LONG_RUN);
+        // phantom step — the store saw nothing: no bead, no claim
+        assert.equal(readBeads(fx.db).length, 0);
+        const stop = await agents(['down', step]);
+        assert.equal(stop.code, 0);
+      } finally {
+        fx.restore();
+      }
     }
-  });
+  );
 
   test('--prompt-file spawns through the same path', async () => {
     const fx = fixture([]);
@@ -647,35 +656,110 @@ describe('bro agents run', () => {
   });
 });
 
+const OLD_ACCEPTANCE = 'old acceptance — test: `grep old docs.md`';
+const UPDATED_ACCEPTANCE = 'updated acceptance — test: `grep updated docs.md`';
+const ORDER_ZERO = 'order generation zero';
+const ORDER_ONE = 'order generation one';
+const FIX_NOTES = 'verify says the docs command failed';
+
+interface FxSeed {
+  description: string;
+}
+
+interface PromptText {
+  text: string;
+}
+
+function fxBead(seed: FxSeed): Record<string, unknown> {
+  return {
+    id: 'fx-1',
+    status: 'open',
+    title: 'document ship modes',
+    description: seed.description,
+  };
+}
+
+function rewriteFxBead(fx: Fixture, seed: FxSeed): void {
+  writeFileSync(fx.db, JSON.stringify({ rows: [fxBead(seed)] }));
+}
+
+function spawnGeneration(
+  fx: Fixture,
+  env: AgentConnectorEnv,
+  work: Partial<StepSpawnRequest>
+): ReturnType<typeof spawnStepAgent> {
+  return spawnStepAgent(fx.main, env, {
+    lane: 'batch',
+    molStep: 'fx-1',
+    worktree: fx.main,
+    beadsDir: fx.beads,
+    claimRequired: true,
+    ...work,
+  });
+}
+
+function assertFirstGeneration(prompt: PromptText): void {
+  const { text } = prompt;
+  assert.match(text, /order generation zero/);
+  assert.match(text, /grep old docs\.md/);
+}
+
+function assertConvergedPrompt(prompt: PromptText): void {
+  const { text } = prompt;
+  for (const re of [
+    /updated acceptance/,
+    /order generation one/,
+    /Verification fix round 1/,
+    /verify says the docs command failed/,
+    /Completion contract/,
+    /git status --porcelain/,
+  ]) {
+    assert.match(text, re);
+  }
+  assert.doesNotMatch(text, /order generation zero/);
+  assert.doesNotMatch(text, /grep old docs\.md/);
+}
+
+function assertPipelineProvenance(fx: Fixture): void {
+  const entry = readAgentRegistry(fx.main)['fx-1']!;
+  assert.equal(entry.formula, 'contract.pipeline.toml');
+  assert.equal(entry.formula_sha, 'abc123');
+  assert.equal(entry.pipeline_stage, 'work');
+}
+
 // spec bro-7dila — the dedup guard: `--for` binds an ad-hoc spawn to a
 // bead's claim (every `up` guard then applies), and a same-repo live
 // agent/session with a near-identical prompt earns an advisory warning
 describe('bro agents run — --for claim dedup', () => {
-  test('run --for on an open bead spawns keyed by the bead and claims it', macosParity, async () => {
-    const fx = fixture([{ id: 'fx-1', status: 'open' }]);
-    try {
-      const r = await agents([
-        'run',
-        LONG_RUN,
-        '--for',
-        'fx-1',
-        '--worktree',
-        fx.main,
-        '--beads-dir',
-        fx.beads,
-      ]);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      assert.match(r.out.join('\n'), /agent native-[0-9a-f]+ running for fx-1/);
-      const entry = readAgentRegistry(fx.main)['fx-1']!;
-      assert.equal(entry.backend, 'native');
-      assert.equal(readBeads(fx.db)[0]!.status, 'in_progress');
-      const stored = agentPromptPath(fx.main, String(entry.agentId))!;
-      assert.equal(readFileSync(stored, 'utf8'), LONG_RUN);
-      await agents(['down', 'fx-1']);
-    } finally {
-      fx.restore();
+  test(
+    'run --for on an open bead spawns keyed by the bead and claims it',
+    macosParity,
+    async () => {
+      const fx = fixture([{ id: 'fx-1', status: 'open' }]);
+      try {
+        const r = await agents([
+          'run',
+          LONG_RUN,
+          '--for',
+          'fx-1',
+          '--worktree',
+          fx.main,
+          '--beads-dir',
+          fx.beads,
+        ]);
+        assert.equal(r.code, 0, r.err.join('\n'));
+        assert.match(r.out.join('\n'), /agent native-[0-9a-f]+ running for fx-1/);
+        const entry = readAgentRegistry(fx.main)['fx-1']!;
+        assert.equal(entry.backend, 'native');
+        assert.equal(readBeads(fx.db)[0]!.status, 'in_progress');
+        const stored = agentPromptPath(fx.main, String(entry.agentId))!;
+        assert.equal(readFileSync(stored, 'utf8'), LONG_RUN);
+        await agents(['down', 'fx-1']);
+      } finally {
+        fx.restore();
+      }
     }
-  });
+  );
 
   test('a second run --for on a live agent refuses', macosParity, async () => {
     const fx = fixture([{ id: 'fx-1', status: 'open' }]);
@@ -818,6 +902,58 @@ describe('bro agents run — --for claim dedup', () => {
     }
   });
 
+  test('bro-l42lx.21/.22: pipeline spawns recompose the fresh bead, work order, and fix notes', async () => {
+    const fx = fixture([fxBead({ description: OLD_ACCEPTANCE })]);
+    try {
+      const env = loadAgentEnv(fx.main);
+      const first = await spawnGeneration(fx, env, { workOrder: ORDER_ZERO });
+      assertFirstGeneration({ text: readFileSync(agentPromptPath(fx.main, first.id)!, 'utf8') });
+      await agents(['down', 'fx-1']);
+      rewriteFxBead(fx, { description: UPDATED_ACCEPTANCE });
+      const second = await spawnGeneration(fx, env, {
+        workOrder: ORDER_ONE,
+        notes: FIX_NOTES,
+        fixRound: 1,
+        pipeline: { formula: 'contract.pipeline.toml', formulaSha: 'abc123', stage: 'work' },
+      });
+      assertConvergedPrompt({ text: readFileSync(agentPromptPath(fx.main, second.id)!, 'utf8') });
+      assertPipelineProvenance(fx);
+      await agents(['down', 'fx-1']);
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('pipeline provenance alone recomposes the fresh bead — never the stale stored prompt', async () => {
+    const fx = fixture([fxBead({ description: OLD_ACCEPTANCE })]);
+    try {
+      const env = loadAgentEnv(fx.main);
+      const provenance = {
+        pipeline: { formula: 'contract.pipeline.toml', formulaSha: 'abc123', stage: 'work' },
+      };
+      // no work order, no notes, no fix round — provenance only. Even the
+      // first generation must carry the completion contract: bound
+      // verification rejects a dirty tree, so the worker must know.
+      const first = await spawnGeneration(fx, env, provenance);
+      const firstText = readFileSync(agentPromptPath(fx.main, first.id)!, 'utf8');
+      assert.match(firstText, /Completion contract/);
+      assert.match(firstText, /git status --porcelain/);
+      assert.match(firstText, /grep old docs\.md/);
+      await agents(['down', 'fx-1']);
+      // the bead moved since the stored prompt — a pipeline respawn must
+      // recompose the CURRENT bead, not serve the prior attempt's text
+      rewriteFxBead(fx, { description: UPDATED_ACCEPTANCE });
+      const second = await spawnGeneration(fx, env, provenance);
+      const text = readFileSync(agentPromptPath(fx.main, second.id)!, 'utf8');
+      assert.match(text, /updated acceptance/);
+      assert.doesNotMatch(text, /grep old docs\.md/);
+      assert.match(text, /Completion contract/);
+      await agents(['down', 'fx-1']);
+    } finally {
+      fx.restore();
+    }
+  });
+
   test('empty store → composed prompt has NO ## Context but still spawns (fail-open)', async () => {
     const fx = fixture([
       { id: 'fx-1', status: 'open', title: 'fix the parser crash', description: 'repair it' },
@@ -945,32 +1081,36 @@ describe('bro agents run — similarity floor', () => {
     );
   };
 
-  test('a same-repo session with a near-identical title warns; the spawn lands', macosParity, async () => {
-    const fx = fixture([]);
-    try {
-      fakeDevinSession(fx, 'visible-claude-background-tasks-via-devin-acp', fx.main);
-      // LONG_RUN + a trailing comment: `node {promptFile}` needs runnable
-      // text, the comment carries the tokens similarity compares
-      const r = await agents([
-        'run',
-        `${LONG_RUN} // show visible claude background tasks via devin acp`,
-        '--worktree',
-        fx.main,
-        '--beads-dir',
-        fx.beads,
-      ]);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      assert.match(
-        r.err.join('\n'),
-        /warning: possible duplicate — session "visible-claude-background-tasks-via-devin-acp"/
-      );
-      assert.match(r.out.join('\n'), /agent native-[0-9a-f]+ running for adhoc-/);
-      const m = /(adhoc-[0-9a-f]+)/.exec(r.out.join('\n'));
-      await agents(['down', m![1]!]);
-    } finally {
-      fx.restore();
+  test(
+    'a same-repo session with a near-identical title warns; the spawn lands',
+    macosParity,
+    async () => {
+      const fx = fixture([]);
+      try {
+        fakeDevinSession(fx, 'visible-claude-background-tasks-via-devin-acp', fx.main);
+        // LONG_RUN + a trailing comment: `node {promptFile}` needs runnable
+        // text, the comment carries the tokens similarity compares
+        const r = await agents([
+          'run',
+          `${LONG_RUN} // show visible claude background tasks via devin acp`,
+          '--worktree',
+          fx.main,
+          '--beads-dir',
+          fx.beads,
+        ]);
+        assert.equal(r.code, 0, r.err.join('\n'));
+        assert.match(
+          r.err.join('\n'),
+          /warning: possible duplicate — session "visible-claude-background-tasks-via-devin-acp"/
+        );
+        assert.match(r.out.join('\n'), /agent native-[0-9a-f]+ running for adhoc-/);
+        const m = /(adhoc-[0-9a-f]+)/.exec(r.out.join('\n'));
+        await agents(['down', m![1]!]);
+      } finally {
+        fx.restore();
+      }
     }
-  });
+  );
 
   test('a session in a different repo does not warn', async () => {
     const fx = fixture([]);
@@ -1152,44 +1292,48 @@ describe('bro agents run — similarity floor', () => {
     }
   });
 
-  test('run --for on a dead agent warns against its stored prompt, not the bead text', macosParity, async () => {
-    const fx = fixture([{ id: 'fx-2', status: 'open', title: 'unrelated zeta eta theta' }]);
-    try {
-      fakeDevinSession(fx, 'render-devin-session-transcripts-live', fx.main);
-      // the dead agent's stored prompt is what the respawn reuses —
-      // the advisory must compare THAT, not the bead's title
-      writeAgentRegistry(fx.main, {
-        'fx-2': {
-          agentId: 'native-old',
-          backend: 'native',
-          spawnedAt: new Date(Date.now() - 3_600_000).toISOString(),
-          exitStatus: 1,
-          worktree: fx.main,
-        },
-      });
-      const stored = agentPromptPath(fx.main, 'native-old')!;
-      mkdirSync(dirname(stored), { recursive: true });
-      writeFileSync(stored, `${LONG_RUN} // render devin session transcripts readable`);
-      const r = await agents([
-        'run',
-        '--for',
-        'fx-2',
-        '--worktree',
-        fx.main,
-        '--beads-dir',
-        fx.beads,
-      ]);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      assert.match(
-        r.err.join('\n'),
-        /possible duplicate — session "render-devin-session-transcripts-live"/
-      );
-      assert.match(r.out.join('\n'), /running for fx-2/);
-      await agents(['down', 'fx-2']);
-    } finally {
-      fx.restore();
+  test(
+    'run --for on a dead agent warns against its stored prompt, not the bead text',
+    macosParity,
+    async () => {
+      const fx = fixture([{ id: 'fx-2', status: 'open', title: 'unrelated zeta eta theta' }]);
+      try {
+        fakeDevinSession(fx, 'render-devin-session-transcripts-live', fx.main);
+        // the dead agent's stored prompt is what the respawn reuses —
+        // the advisory must compare THAT, not the bead's title
+        writeAgentRegistry(fx.main, {
+          'fx-2': {
+            agentId: 'native-old',
+            backend: 'native',
+            spawnedAt: new Date(Date.now() - 3_600_000).toISOString(),
+            exitStatus: 1,
+            worktree: fx.main,
+          },
+        });
+        const stored = agentPromptPath(fx.main, 'native-old')!;
+        mkdirSync(dirname(stored), { recursive: true });
+        writeFileSync(stored, `${LONG_RUN} // render devin session transcripts readable`);
+        const r = await agents([
+          'run',
+          '--for',
+          'fx-2',
+          '--worktree',
+          fx.main,
+          '--beads-dir',
+          fx.beads,
+        ]);
+        assert.equal(r.code, 0, r.err.join('\n'));
+        assert.match(
+          r.err.join('\n'),
+          /possible duplicate — session "render-devin-session-transcripts-live"/
+        );
+        assert.match(r.out.join('\n'), /running for fx-2/);
+        await agents(['down', 'fx-2']);
+      } finally {
+        fx.restore();
+      }
     }
-  });
+  );
 
   test('promptSimilar: overlap coefficient with the shared-token floor', () => {
     assert.equal(
@@ -2301,27 +2445,31 @@ describe('bro agents down <target>', () => {
     return { down, status: await agents(['status', 'fx-1']) };
   };
 
-  test('a TERM-resistant wrapper survives — down exits 1, never `stopped`', macosParity, async () => {
-    // the wrapper records receipt of SIGTERM and keeps running — the
-    // marker file proves the signal actually landed, so a no-op stop()
-    // can't pass by never signaling (bro-l8c4f.3)
-    const fx = fixture([{ id: 'fx-1', status: 'open' }]);
-    try {
-      const hitFile = join(fx.main, 'term-received');
-      const { down, status } = await surviveDown(
-        fx,
-        `trap 'touch "${hitFile}"' TERM; while :; do sleep 1; done # {promptFile}`
-      );
-      assert.match(down.err.join('\n'), /survived the stop signal — still running/);
-      for (let i = 0; i < 40 && !existsSync(hitFile); i++) {
-        await new Promise(r => setTimeout(r, 50));
+  test(
+    'a TERM-resistant wrapper survives — down exits 1, never `stopped`',
+    macosParity,
+    async () => {
+      // the wrapper records receipt of SIGTERM and keeps running — the
+      // marker file proves the signal actually landed, so a no-op stop()
+      // can't pass by never signaling (bro-l8c4f.3)
+      const fx = fixture([{ id: 'fx-1', status: 'open' }]);
+      try {
+        const hitFile = join(fx.main, 'term-received');
+        const { down, status } = await surviveDown(
+          fx,
+          `trap 'touch "${hitFile}"' TERM; while :; do sleep 1; done # {promptFile}`
+        );
+        assert.match(down.err.join('\n'), /survived the stop signal — still running/);
+        for (let i = 0; i < 40 && !existsSync(hitFile); i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        assert.ok(existsSync(hitFile), 'the wrapper never received SIGTERM');
+        assert.match(status.out.join('\n'), /state\s+running/);
+      } finally {
+        fx.restore();
       }
-      assert.ok(existsSync(hitFile), 'the wrapper never received SIGTERM');
-      assert.match(status.out.join('\n'), /state\s+running/);
-    } finally {
-      fx.restore();
     }
-  });
+  );
 
   // descendant enumeration rides /proc (and setsid semantics have no
   // macOS spelling) — the survival probe is a linux-only contract
@@ -2386,46 +2534,50 @@ describe('bro agents down <target>', () => {
     }
   });
 
-  test("down releases the stopped generation's lease without dropping a successor's live one", macosParity, async () => {
-    const fx = fixture([{ id: 'fx-1', status: 'open' }]);
-    const previous = process.env.XDG_STATE_HOME;
-    process.env.XDG_STATE_HOME = join(fx.root, 'state');
-    try {
-      const up = await agents([
-        'up',
-        'fx-1',
-        '--worktree',
-        fx.main,
-        '--beads-dir',
-        fx.beads,
-        '--prompt-file',
-        fx.promptFile(LONG_RUN),
-      ]);
-      assert.equal(up.code, 0);
-      const store = localLeaseStore(projectId(fx.main));
-      assert.ok(store.read('bead/fx-1') !== undefined);
-      // a successor legitimately acquires the key once the stopped
-      // worker is gone — its fresh token must survive the release the
-      // stale stop issues for the dead generation; a blind
-      // forceRelease(key) would delete this live row and re-open the
-      // double-spawn window
-      store.forceRelease('bead/fx-1');
-      const successor = store.acquire(
-        'bead/fx-1',
-        { host: 'other-host', pid: 9876, rig: 'other-rig', agentId: 'other-agent' },
-        60_000
-      );
-      assert.equal(successor.ok, true);
-      if (!successor.ok) return;
-      const down = await agents(['down', 'fx-1']);
-      assert.equal(down.code, 0);
-      assert.equal(store.read('bead/fx-1')?.token, successor.lease.token);
-    } finally {
-      if (previous === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = previous;
-      fx.restore();
+  test(
+    "down releases the stopped generation's lease without dropping a successor's live one",
+    macosParity,
+    async () => {
+      const fx = fixture([{ id: 'fx-1', status: 'open' }]);
+      const previous = process.env.XDG_STATE_HOME;
+      process.env.XDG_STATE_HOME = join(fx.root, 'state');
+      try {
+        const up = await agents([
+          'up',
+          'fx-1',
+          '--worktree',
+          fx.main,
+          '--beads-dir',
+          fx.beads,
+          '--prompt-file',
+          fx.promptFile(LONG_RUN),
+        ]);
+        assert.equal(up.code, 0);
+        const store = localLeaseStore(projectId(fx.main));
+        assert.ok(store.read('bead/fx-1') !== undefined);
+        // a successor legitimately acquires the key once the stopped
+        // worker is gone — its fresh token must survive the release the
+        // stale stop issues for the dead generation; a blind
+        // forceRelease(key) would delete this live row and re-open the
+        // double-spawn window
+        store.forceRelease('bead/fx-1');
+        const successor = store.acquire(
+          'bead/fx-1',
+          { host: 'other-host', pid: 9876, rig: 'other-rig', agentId: 'other-agent' },
+          60_000
+        );
+        assert.equal(successor.ok, true);
+        if (!successor.ok) return;
+        const down = await agents(['down', 'fx-1']);
+        assert.equal(down.code, 0);
+        assert.equal(store.read('bead/fx-1')?.token, successor.lease.token);
+      } finally {
+        if (previous === undefined) delete process.env.XDG_STATE_HOME;
+        else process.env.XDG_STATE_HOME = previous;
+        fx.restore();
+      }
     }
-  });
+  );
 
   test('down on an unlisted entry releases only a token-matched lease', macosParity, async () => {
     const fx = fixture();
@@ -2465,26 +2617,30 @@ describe('bro agents down <target>', () => {
     }
   });
 
-  test('down on a key with no entry still force-releases it — the operator path', macosParity, async () => {
-    const fx = fixture();
-    const previous = process.env.XDG_STATE_HOME;
-    process.env.XDG_STATE_HOME = join(fx.root, 'state');
-    try {
-      const store = localLeaseStore(projectId(fx.main));
-      assert.equal(
-        store.acquire('bead/fx-ghost', { host: 'h', pid: 1, rig: 'r' }, 60_000).ok,
-        true
-      );
-      const down = await agents(['down', 'fx-ghost']);
-      assert.equal(down.code, 0);
-      assert.match(down.out.join('\n'), /nothing to stop/);
-      assert.equal(store.read('bead/fx-ghost'), undefined);
-    } finally {
-      if (previous === undefined) delete process.env.XDG_STATE_HOME;
-      else process.env.XDG_STATE_HOME = previous;
-      fx.restore();
+  test(
+    'down on a key with no entry still force-releases it — the operator path',
+    macosParity,
+    async () => {
+      const fx = fixture();
+      const previous = process.env.XDG_STATE_HOME;
+      process.env.XDG_STATE_HOME = join(fx.root, 'state');
+      try {
+        const store = localLeaseStore(projectId(fx.main));
+        assert.equal(
+          store.acquire('bead/fx-ghost', { host: 'h', pid: 1, rig: 'r' }, 60_000).ok,
+          true
+        );
+        const down = await agents(['down', 'fx-ghost']);
+        assert.equal(down.code, 0);
+        assert.match(down.out.join('\n'), /nothing to stop/);
+        assert.equal(store.read('bead/fx-ghost'), undefined);
+      } finally {
+        if (previous === undefined) delete process.env.XDG_STATE_HOME;
+        else process.env.XDG_STATE_HOME = previous;
+        fx.restore();
+      }
     }
-  });
+  );
 
   test("a status() that drops the pid renders 'unknown' in the respawn note", async () => {
     // a respawn between list() and status() reuses the agentId with a new

@@ -17,7 +17,13 @@
 import type { MaybePromise, TaskSpec } from '@broject/core';
 import type { StageProbe } from '../learning.ts';
 import type { EngineHandler, EngineResult, StageCall } from '../runner.ts';
-import { type GuardRed, guardFixNotes, type RunCommand, runPushGuards } from './push-guard.ts';
+import {
+  type GuardRed,
+  guardFixNotes,
+  outputTail,
+  type RunCommand,
+  runPushGuards,
+} from './push-guard.ts';
 import { acListOf, type VerifyPayload, type VerifySpec, verifyStage } from './verify.ts';
 
 export interface BoundE2eDeps {
@@ -38,6 +44,9 @@ export interface BoundE2ePayload extends VerifyPayload {
   guard?: GuardRed;
   /** the criteria without a test command — present on `unverifiable` */
   untestable?: string[];
+  /** bounded `git status --porcelain` output — present when uncommitted
+   *  work made the committed tree unprovable */
+  dirty?: string;
   pushed?: boolean;
 }
 
@@ -137,6 +146,80 @@ const verifierFor = (site: Site) =>
     ...(site.deps.probe === undefined ? {} : { probe: site.deps.probe }),
   });
 
+const CLEAN_TREE_COMMAND = 'git status --porcelain';
+const COMMITTED_REV_COMMAND = 'git rev-parse HEAD';
+
+/** The bounded clean-tree probe — a status command that cannot answer
+ *  fails loud rather than reporting an unprovable tree as clean. */
+async function cleanStateOf(site: Site): Promise<string> {
+  const res = await site.deps.run(CLEAN_TREE_COMMAND, site.cwd);
+  if (res.code !== 0) {
+    throw new BoundE2eError(
+      `cannot prove the worktree state — ${CLEAN_TREE_COMMAND} exited ${res.code}`
+    );
+  }
+  return outputTail(res.output);
+}
+
+/** The committed revision the verification binds to — push publishes
+ *  exactly this commit, so the evidence must name the same one. */
+async function committedRevOf(site: Site): Promise<string> {
+  const res = await site.deps.run(COMMITTED_REV_COMMAND, site.cwd);
+  if (res.code !== 0) {
+    throw new BoundE2eError(
+      `cannot prove the committed revision — ${COMMITTED_REV_COMMAND} exited ${res.code}`
+    );
+  }
+  return res.output.trim();
+}
+
+/** The committed-tree contract (bro-l42lx.19): verify proves the tree a
+ *  push publishes, so uncommitted work is a scoped failure before guards
+ *  or acceptance commands run. A dirty tree is never "almost verified" —
+ *  its evidence would describe files HEAD does not carry. */
+async function dirtyTreeFailure(site: Site): Promise<EngineResult | undefined> {
+  const dirty = await cleanStateOf(site);
+  if (dirty === '') return undefined;
+  const payload: BoundE2ePayload = {
+    rows: [],
+    summary: 'the worktree is dirty — verification would prove uncommitted work',
+    notes:
+      'Commit every intended change on the slice branch or revert unintended files, then leave ' +
+      '`git status --porcelain` empty. Verification and push publish the committed tree, never ' +
+      `dirty worktree edits. Dirty state:\n${dirty}`,
+    dirty,
+    pushed: false,
+  };
+  return { verdict: 'failed', payload };
+}
+
+/** The drift re-proof (the verify→push binding): the commands verified a
+ *  clean tree at one committed revision, so before any push the revision
+ *  and the clean state are proven AGAIN. A moved HEAD or a dirtied tree
+ *  means the evidence no longer describes what a push publishes — the
+ *  verdict is `failed` with the drift as the fix scope, never a push of
+ *  unproven content. */
+async function driftFailure(site: Site, beforeRev: string): Promise<EngineResult | undefined> {
+  const afterRev = await committedRevOf(site);
+  const dirty = await cleanStateOf(site);
+  if (afterRev === beforeRev && dirty === '') return undefined;
+  const moved = afterRev !== beforeRev;
+  const detail = moved
+    ? `the committed revision moved (${beforeRev} → ${afterRev})`
+    : `the worktree is dirty:\n${dirty}`;
+  const payload: BoundE2ePayload = {
+    rows: [],
+    summary: 'the worktree drifted during verification — the evidence cannot bind to a push',
+    notes:
+      'Verification ran against one committed tree but the worktree changed before the push: ' +
+      `${detail}. Re-commit or revert the drift so the tree is clean at one revision, ` +
+      'then verification can prove exactly what the push publishes.',
+    ...(dirty === '' ? {} : { dirty }),
+    pushed: false,
+  };
+  return { verdict: 'failed', payload };
+}
+
 /** Push only a verified item, and only through a bound seam. */
 async function pushIfVerified(site: Site, result: EngineResult): Promise<{ pushed?: boolean }> {
   const push = site.deps.push;
@@ -151,9 +234,16 @@ async function bound(deps: BoundE2eDeps, call: StageCall): Promise<EngineResult>
   const missing = acs.filter(ac => testCommandOf(ac) === undefined);
   if (acs.length === 0 || missing.length > 0) return untestable(missing);
   const site: Site = { deps, call, cwd: worktreeOf(call) };
+  const dirty = await dirtyTreeFailure(site);
+  if (dirty !== undefined) return dirty;
+  const beforeRev = await committedRevOf(site);
   const guards = await runPushGuards({ commands: deps.prePush, cwd: site.cwd, run: deps.run });
   if (guards.status === 'red') return guardRed(guards.ran, guards.red);
   const result = (await verifierFor(site).invoke(call)) as EngineResult;
+  if (result.verdict === 'verified') {
+    const drift = await driftFailure(site, beforeRev);
+    if (drift !== undefined) return drift;
+  }
   const payload: BoundE2ePayload = {
     ...(result.payload as VerifyPayload),
     guards: guards.ran,

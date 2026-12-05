@@ -104,4 +104,13 @@ describe('develop workspace (BRO-21 S6, R7)', () => {
     assert.equal(noShell.output.includes('b\n'), false);
     assert.throws(() => commandRunner('definitely-not-a-binary-xyz', dir), /did not run/);
   });
+
+  test('a command outliving its budget is a red exit naming the kill — never an indefinite block', () => {
+    const dir = repo({});
+    const hung = commandRunner(`${process.execPath} -e "setInterval(()=>{},100)"`, dir, 200);
+    assert.notEqual(hung.code, 0);
+    assert.match(hung.output, /killed by SIGTERM/);
+    // a child that never started still fails loud — only budget kills go red
+    assert.throws(() => commandRunner('definitely-not-a-binary-xyz', dir, 200), /did not run/);
+  });
 });
