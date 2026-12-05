@@ -523,9 +523,10 @@ describe('wakePipeline — customer channel', () => {
     assert.equal(r2.runs[0].action, 'woken');
     assert.ok(intakeCalls.length >= 1); // intake re-entered on the delegation
     // the delegation row is unchanged — a re-park against the same
-    // channel dedupes, never loops the wake
+    // channel dedupes, never loops the wake. 'waiting' is the dedup
+    // proof: a failed dedup would re-fire the wake ('woken')
     const r3 = await wakePipeline(deps);
-    assert.notEqual(r3.runs[0].action, 'failed');
+    assert.equal(r3.runs[0].action, 'waiting');
   });
 });
 

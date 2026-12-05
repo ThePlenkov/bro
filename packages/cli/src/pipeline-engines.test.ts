@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { JudgeUnavailable, UnknownProviderError, writeAgentRegistry } from '@broject/core';
 import { type EngineHandler, type EngineMap, memoryJournal } from '@broject/pipeline';
-import { initRepo, inside, insideAsync } from './commands/testrepo.ts';
+import { git, initRepo, inside, insideAsync } from './commands/testrepo.ts';
 import { delegatedJudge, engines, observeAgent } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
@@ -134,6 +134,10 @@ describe('observeAgent — the registry→AgentInfo mapping is faithful (bro-l42
   test('a registry entry carrying worktree/provenance propagates every field', () => {
     const { root, main } = initRepo('bro-observe-faithful-');
     inside(main, root, () => {
+      // the worktree must be a real linked worktree of THIS repo — the
+      // trust boundary forwards only same-repository paths
+      const wt = join(root, 'main--bro-w7v7b');
+      git(['worktree', 'add', '-q', wt], main);
       writeAgentRegistry(main, {
         'bro-w7v7b': {
           agentId: 'native-9a06d026',
@@ -145,7 +149,7 @@ describe('observeAgent — the registry→AgentInfo mapping is faithful (bro-l42
           class: 'default',
           matrix: 'batch',
           delegatedBy: 'native-delegator',
-          worktree: '/home/ubuntu/repos/bro--bro-w7v7b',
+          worktree: wt,
           log: '/tmp/x.log',
           stderrLog: '/tmp/x.stderr',
           learnCheck: 'ok',
@@ -161,7 +165,7 @@ describe('observeAgent — the registry→AgentInfo mapping is faithful (bro-l42
         journal: memoryJournal('R1'),
       });
       assert.ok(obs !== undefined, 'the registry entry must observe');
-      assert.equal(obs.worktree, '/home/ubuntu/repos/bro--bro-w7v7b');
+      assert.equal(obs.worktree, wt);
       assert.equal(obs.log, '/tmp/x.log');
       assert.equal(obs.stderrLog, '/tmp/x.stderr');
       assert.equal(obs.provider, 'opencode-free');
@@ -173,6 +177,63 @@ describe('observeAgent — the registry→AgentInfo mapping is faithful (bro-l42
       assert.equal(obs.learnEvidence, 'bd commit abc');
       assert.equal(obs.runId, 'run-1');
       assert.equal(obs.state, 'spawned');
+    });
+  });
+
+  test('a worktree outside the run repository is never forwarded (registry is worker-writable)', () => {
+    const { root, main } = initRepo('bro-observe-foreign-');
+    inside(main, root, () => {
+      // a tampered registry entry pointing at a FOREIGN repository's
+      // checkout — verify/push must never be redirected there
+      const foreign = initRepo('bro-observe-foreign-target-').main;
+      writeAgentRegistry(main, {
+        'bro-x9': {
+          agentId: 'native-evil1',
+          backend: 'native',
+          spawnedAt: new Date().toISOString(),
+          runId: 'run-1',
+          worktree: foreign,
+        },
+      });
+      const obs = observeAgent(main)({
+        runId: 'R1',
+        item: 'bro-x9',
+        stage: { name: 'work', engine: 'fleet', verdicts: ['done'] } as never,
+        attempt: 1,
+        ctx: {},
+        journal: memoryJournal('R1'),
+      });
+      assert.ok(obs !== undefined, 'the entry itself still observes');
+      assert.equal(
+        obs.worktree,
+        undefined,
+        'a foreign checkout must be dropped — verify fails loud on the missing worktree'
+      );
+    });
+  });
+
+  test('a nonexistent recorded worktree is dropped, never forwarded', () => {
+    const { root, main } = initRepo('bro-observe-nowt-');
+    inside(main, root, () => {
+      writeAgentRegistry(main, {
+        'bro-x8': {
+          agentId: 'native-gone1',
+          backend: 'native',
+          spawnedAt: new Date().toISOString(),
+          runId: 'run-1',
+          worktree: join(root, 'no-such-worktree'),
+        },
+      });
+      const obs = observeAgent(main)({
+        runId: 'R1',
+        item: 'bro-x8',
+        stage: { name: 'work', engine: 'fleet', verdicts: ['done'] } as never,
+        attempt: 1,
+        ctx: {},
+        journal: memoryJournal('R1'),
+      });
+      assert.ok(obs !== undefined);
+      assert.equal(obs.worktree, undefined);
     });
   });
 

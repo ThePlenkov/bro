@@ -22,8 +22,8 @@
  * this map only serves FRESH `runPipeline` invocations.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
   type ExitGate,
   evaluateExitGate,
@@ -336,15 +336,59 @@ function gitCommonFor(dir: string): string | null {
 /** A connector-private string field riding the registry row untyped
  *  (spec bro-l8c4f — `worktree`/`log`/`stderrLog` are connector
  *  bookkeeping) — propagate it when it is a string, drop it honestly
- *  otherwise. */
-const stringField = (raw: Record<string, unknown>, key: string): Record<string, string> =>
-  typeof raw[key] === 'string' ? { [key]: raw[key] as string } : {};
+ *  otherwise. The read goes through getOwnPropertyDescriptor: the
+ *  registry is outside data, and computed-key access on it must not
+ *  index the row directly (the computed-key boundary, CONTRIBUTING). */
+const stringField = (raw: Record<string, unknown>, key: string): Record<string, string> => {
+  const value = Object.getOwnPropertyDescriptor(raw, key)?.value;
+  return typeof value === 'string' ? { [key]: value } : {};
+};
+
+/** The canonical absolute git common dir of `dir` — null outside a
+ *  repository. `--git-common-dir` prints relative to the git process's
+ *  cwd (the `-C` dir) for a plain checkout, absolute for a linked
+ *  worktree, so resolve against the dir before the realpath. */
+function commonDirOf(dir: string): string | null {
+  try {
+    const out = execFileSync(
+      'git', // NOSONAR — PATH lookup is the contract
+      ['-C', dir, 'rev-parse', '--git-common-dir'],
+      { encoding: 'utf8' }
+    ).trim();
+    return realpathSync(resolve(dir, out));
+  } catch {
+    return null;
+  }
+}
+
+/** The registry is worker-writable — a compromised or malicious worker
+ *  naming a foreign checkout as its `worktree` would redirect verify's
+ *  guard/test commands and the push seam into that directory. The
+ *  recorded path is trusted only when it belongs to THIS repository:
+ *  the same git common dir as the run dir (linked worktrees share it).
+ *  A foreign or unverifiable path is dropped, never forwarded — verify
+ *  then fails loud on the missing worktree with the push withheld,
+ *  never running commands in an attacker-chosen directory (fail
+ *  closed). */
+function trustedWorktree(dir: string, wt: string | undefined): string | undefined {
+  if (wt === undefined || !existsSync(wt)) {
+    return undefined;
+  }
+  const mine = commonDirOf(dir);
+  if (mine === null) {
+    return undefined;
+  }
+  return commonDirOf(wt) === mine ? wt : undefined;
+}
 
 /** Synthesize the AgentInfo `observe` reports from the agent registry —
  *  the registry is keyed by molStep (= the pipeline item). State is
- *  derived conservatively: a recorded exit → 'exited' (cause from the
- *  exit code), a live pid → 'running', a fresh spawn-handoff → 'spawned',
- *  a dead pid with no exit record → 'lost'. No entry → undefined (the
+ *  derived conservatively: a recorded exit → 'exited', a live pid →
+ *  'running', a fresh spawn-handoff → 'spawned', a dead pid with no
+ *  exit record → 'lost'. The cause prefers the registry's harvested
+ *  classification (rate_limited/quota/auth — the exit harvest's
+ *  recorded truth) over the exit-code fallback (0 → 'ok', else
+ *  'crash'). No entry → undefined (the
  *  spawn never landed → the runner's bounded re-fire). The mapping is
  *  FAITHFUL — every provenance/artifact field the registry carries
  *  reaches the journaled payload: the work stage's payloadFor journals
@@ -386,6 +430,7 @@ export function observeAgent(dir: string) {
     // conservative crash classification either way
     const harvested = infoCause(entry);
     const effectiveCause = harvested.cause ?? cause;
+    const worktree = trustedWorktree(dir, stringField(raw, 'worktree').worktree);
     return {
       id: entry.agentId,
       molStep: call.item,
@@ -396,7 +441,7 @@ export function observeAgent(dir: string) {
       ...(pid !== undefined ? { pid } : {}),
       ...infoProvenance(entry),
       ...infoLearn(entry),
-      ...stringField(raw, 'worktree'),
+      ...(worktree !== undefined ? { worktree } : {}),
       ...stringField(raw, 'log'),
       ...stringField(raw, 'stderrLog'),
       ...(harvested.resetAt !== undefined ? { resetAt: harvested.resetAt } : {}),
