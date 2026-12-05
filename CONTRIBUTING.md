@@ -562,9 +562,10 @@ need the full operational context:
   the convoy default (`merge=auto`) opens a ready PR — the act gate is
   the merge mechanism. A dirty tree at session end is lost work.
 - **Work the user wants to TRY stays a draft** — a draft cannot auto-merge,
-  so the merge waits for a human by construction. No `gh pr merge --auto`
-  and no `bro review act wait <PR> --merge` on such a PR: a label that says "a human
-  merges" must never carry a machine that merges it. And the live runtime
+  so the merge waits for a human by construction. No machine lands such a
+  PR — neither armed nor direct: no `gh pr merge` (plain or `--auto`), no
+  `bro review act merge`, no `bro review act wait <PR> --merge`. A label
+  that says "a human merges" must never carry a machine that merges it. And the live runtime
   is not rebuilt or redeployed until the user merges the PR or says go —
   the running service is the machine they are using, and a change lands
   there only after they chose it. Auto-merge, the act gate, and a redeploy
