@@ -386,17 +386,25 @@ export function verifyCommandOf(verify: string | undefined): string | undefined 
   return distinct.length === 1 ? distinct[0] : undefined;
 }
 
+/** The prose prefixes a verify command line may carry, longest first so
+ *  the scan never reads `run:` inside a longer prefix. */
+const RUN_PREFIXES = ['command:', 'run:'] as const;
+
+/** A trailing sentence period is prose punctuation, not part of the
+ *  command. */
+const stripSentencePeriod = (text: string): string =>
+  text.endsWith('.') ? text.slice(0, -1) : text;
+
 /** The command a `Run:`/`Command:` prose line names — string scanning,
- *  never regex validation. A trailing sentence period is prose punctuation,
- *  not part of the command. */
+ *  never regex validation. The prefix must be followed by whitespace:
+ *  `run:xyz` is prose, not a command line. */
 function runCommandLineOf(line: string): string | undefined {
   const lower = line.toLowerCase();
-  const prefix = lower.startsWith('run:') ? 4 : lower.startsWith('command:') ? 8 : 0;
-  if (prefix === 0) return undefined;
-  const rest = line.slice(prefix);
-  if (rest !== '' && !rest.startsWith(' ') && !rest.startsWith('\t')) return undefined;
-  const trimmed = rest.trim();
-  const command = trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
+  const prefix = RUN_PREFIXES.find(p => lower.startsWith(p));
+  if (prefix === undefined) return undefined;
+  const rest = line.slice(prefix.length);
+  if (!rest.startsWith(' ') && !rest.startsWith('\t')) return undefined;
+  const command = stripSentencePeriod(rest.trim());
   return command === '' ? undefined : command;
 }
 

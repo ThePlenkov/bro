@@ -183,30 +183,33 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
 });
 
 describe('bound e2e — the verify→push binding (drift is never pushed)', () => {
-  test('a moved HEAD during verification → failed, no push, the drift named', async () => {
-    const h = harness(AC, {}, { [REV]: ['aaa', 'bbb'] });
+  /** One drift scenario: the scripted seam outputs in, the settled
+   *  verdict, pushes and payload out. */
+  const driftRun = async (outputs: Record<string, Scripted>) => {
+    const h = harness(AC, {}, outputs);
     const r = await invoke(h);
+    return { h, r, p: r.payload as BoundE2ePayload };
+  };
+
+  test('a moved HEAD during verification → failed, no push, the drift named', async () => {
+    const { h, r, p } = await driftRun({ [REV]: ['aaa', 'bbb'] });
     assert.equal(r.verdict, 'failed');
     assert.deepEqual(h.pushes, []);
-    const p = r.payload as BoundE2ePayload;
     assert.equal(p.pushed, false);
     assert.match(p.summary, /drifted during verification/);
     assert.match(p.notes ?? '', /revision moved \(aaa → bbb\)/);
   });
 
   test('a dirtied tree after verification → failed, no push', async () => {
-    const h = harness(AC, {}, { [CLEAN]: ['', ' M src/x.ts\n'] });
-    const r = await invoke(h);
+    const { h, r, p } = await driftRun({ [CLEAN]: ['', ' M src/x.ts\n'] });
     assert.equal(r.verdict, 'failed');
     assert.deepEqual(h.pushes, []);
-    const p = r.payload as BoundE2ePayload;
     assert.match(p.summary, /drifted during verification/);
     assert.match(p.dirty ?? '', /src\/x\.ts/);
   });
 
   test('a stable clean tree at one revision → verified and pushed (the binding passes)', async () => {
-    const h = harness(AC, {}, { [REV]: 'aaa' });
-    const r = await invoke(h);
+    const { h, r } = await driftRun({ [REV]: 'aaa' });
     assert.equal(r.verdict, 'verified');
     assert.deepEqual(h.pushes, [WT]);
   });
