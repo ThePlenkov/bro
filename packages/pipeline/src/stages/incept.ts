@@ -20,7 +20,14 @@
  * order — one write in flight at a time.
  */
 import { createHash } from 'node:crypto';
-import type { MaybePromise, TaskInput, TaskRow, TaskStore } from '@broject/core';
+import {
+  type MaybePromise,
+  parseTaskSpecBody,
+  type TaskInput,
+  type TaskRow,
+  type TaskStore,
+  taskSpecFacade,
+} from '@broject/core';
 import { RUN_ID_RE } from '../journal.ts';
 import { askQuestion, type Question } from '../questions.ts';
 import type { EngineAlert, EngineHandler, EngineOutcome, StageCall } from '../runner.ts';
@@ -31,14 +38,20 @@ import {
   priorQuestions,
   settleQuestions,
 } from './asked.ts';
-import { type SliceDraft, specRequirements, specSlices } from './spec-slices.ts';
+import {
+  type SliceDraft,
+  specOwns,
+  specRequirements,
+  specRequirementTexts,
+  specSlices,
+} from './spec-slices.ts';
 
 /** The stage's declared verdicts — the formula's enum. */
 export const INCEPT_VERDICTS = ['planned', 'questions'] as const;
 export type InceptVerdict = (typeof INCEPT_VERDICTS)[number];
 
 /** The TaskStore members incept composes — a real facade satisfies it. */
-export type InceptTasks = Pick<TaskStore, 'list' | 'create' | 'deps' | 'link'>;
+export type InceptTasks = Pick<TaskStore, 'list' | 'create' | 'deps' | 'link' | 'get' | 'update'>;
 
 /** The spec incept plans from. */
 export interface InceptSpecRef {
@@ -146,15 +159,30 @@ function maxOf(deps: InceptDeps): number {
   return max;
 }
 
-/** The first flaw of one draft against the drafts before it. */
+const emptyWhenPresent = (s: string | undefined): boolean => s !== undefined && !nonEmpty(s);
+
+/** The first flaw of one draft against the drafts before it. The
+ *  shape checks are data so adding a field cannot grow one large
+ *  decision tree; the reference checks stay explicit because their
+ *  messages quote the missing anchor. */
 function draftIssue(
   d: SliceDraft,
   earlier: ReadonlySet<string>,
   reqs: ReadonlySet<string>
 ): string | undefined {
-  if (!SLICE_KEY_RE.test(d.key)) return `slice key ${JSON.stringify(d.key)} is not label-safe`;
-  if (earlier.has(d.key)) return `slice key ${d.key} repeats`;
-  if (!nonEmpty(d.title)) return `slice ${d.key} has no title`;
+  const shape: Array<readonly [boolean, string]> = [
+    [!SLICE_KEY_RE.test(d.key), `slice key ${JSON.stringify(d.key)} is not label-safe`],
+    [earlier.has(d.key), `slice key ${d.key} repeats`],
+    [!nonEmpty(d.title), `slice ${d.key} has no title`],
+    [emptyWhenPresent(d.outcome), `slice ${d.key} has empty outcome text`],
+    [emptyWhenPresent(d.ac), `slice ${d.key} has empty acceptance text`],
+    [
+      d.requirements.length === 0 && d.ac === undefined,
+      `slice ${d.key} has neither requirements nor acceptance text`,
+    ],
+  ];
+  const flawed = shape.find(([bad]) => bad);
+  if (flawed !== undefined) return flawed[1];
   const unknown = d.requirements.find(r => !reqs.has(r));
   if (unknown !== undefined)
     return `slice ${d.key} cites ${unknown}, which the spec does not define`;
@@ -181,14 +209,30 @@ interface Plan {
   path: string;
   sha: string;
   drafts: SliceDraft[];
+  /** requirement anchor → the requirement row's text */
+  requirements: ReadonlyMap<string, string>;
+  /** the spec frontmatter's scope boundary */
+  owns: string[];
 }
 
 async function planOf(deps: InceptDeps, call: StageCall): Promise<Plan> {
   const ref = specRefOf(call);
   const spec = await deps.read(call, ref);
+  const requirementRows = specRequirementTexts(spec.text);
+  const empty = requirementRows.find(r => r.text.trim() === '');
+  if (empty !== undefined) {
+    throw new InceptError(`requirement ${empty.id} has no text in ${ref.key}`);
+  }
   const drafts = (deps.slice ?? specSlices)(spec.text);
   checkDrafts(drafts, spec.text);
-  return { key: ref.key, path: spec.path, sha: sha256(spec.text), drafts };
+  return {
+    key: ref.key,
+    path: spec.path,
+    sha: sha256(spec.text),
+    drafts,
+    requirements: new Map(requirementRows.map(r => [r.id, r.text])),
+    owns: specOwns(spec.text),
+  };
 }
 
 interface Prior {
@@ -296,18 +340,108 @@ function existingByContent(store: InceptTasks, sha: string): Map<string, TaskRow
   return out;
 }
 
+/** One cited requirement as a verifiable acceptance row. The anchor is
+ *  guaranteed by checkDrafts; a missing text means the requirement scan
+ *  drifted from the validation scan — fail loud rather than writing a
+ *  bead whose AC no longer names the spec row. */
+function requirementRow(plan: Plan, anchor: string): string {
+  const text = plan.requirements.get(anchor);
+  if (!nonEmpty(text)) {
+    throw new InceptError(`requirement ${anchor} has no text in ${plan.key}`);
+  }
+  return `${plan.key}#${anchor} — ${text}`;
+}
+
+/** Acceptance rows — the requirement rows this slice maps, plus the
+ *  slice's own AC sentence when the spec's Slices list carries one. */
+function acceptanceLines(plan: Plan, d: SliceDraft): string[] {
+  const rows = d.requirements.map(r => requirementRow(plan, r));
+  return d.ac === undefined ? rows : [...rows, `Slice ${d.key} AC — ${d.ac}`];
+}
+
+/** Test scenarios — the slice AC where one exists, else one executable
+ *  demonstration per requirement row. */
+function scenarioLines(plan: Plan, d: SliceDraft): string[] {
+  if (d.ac !== undefined) return [`Prove slice ${d.key}: ${d.ac}`];
+  return d.requirements.map(r => `Demonstrate ${requirementRow(plan, r)}`);
+}
+
+/** The DoR scope lines — the spec path and the owns boundary copied out
+ *  of frontmatter, so intake judges a self-contained item spec rather
+ *  than an unresolvable `spec:` reference. */
+function scopeLines(plan: Plan): string[] {
+  const scope = `Scope: ${plan.key} (\`${plan.path}\`)`;
+  return plan.owns.length === 0 ? [scope] : [scope, 'Owns:', ...plan.owns.map(o => `- ${o}`)];
+}
+
+function dorLines(plan: Plan, d: SliceDraft): string[] {
+  return [`Outcome: ${d.outcome ?? d.title}`, ...scopeLines(plan)];
+}
+
+const DOD_LINES = [
+  '- Every acceptance criterion above is verified with evidence.',
+  '- The change stays inside the scoped owns; spec or ownership drift is corrected in the same diff.',
+  '- Relevant tests, scanner gates, and review gates pass before merge.',
+] as const;
+
+type SectionField = 'acceptance' | 'dod' | 'dor' | 'scenarios';
+
+interface SpecSection {
+  field: SectionField;
+  heading: string;
+  lines: string[];
+}
+
+/** The TaskSpec sections one slice bead carries — one representation
+ *  shared by creation and by the legacy-bead repair pass. */
+function sectionsOf(plan: Plan, d: SliceDraft): SpecSection[] {
+  return [
+    {
+      field: 'acceptance',
+      heading: 'Acceptance',
+      lines: acceptanceLines(plan, d).map(line => `- ${line}`),
+    },
+    { field: 'dor', heading: 'DoR', lines: dorLines(plan, d) },
+    { field: 'dod', heading: 'DoD', lines: [...DOD_LINES] },
+    {
+      field: 'scenarios',
+      heading: 'Scenarios',
+      lines: scenarioLines(plan, d).map(line => `- ${line}`),
+    },
+  ];
+}
+
+/** The bead body — `spec:` provenance plus the TaskSpec sections intake
+ *  and verify read. The spec file remains the source of truth at incept
+ *  time; copying its rows onto the bead is what makes the canonical
+ *  pipeline's item-spec facade able to judge the item without a repo
+ *  read it does not have. */
 function descriptionOf(plan: Plan, d: SliceDraft, runId: string): string {
   const links =
     d.requirements.length > 0
       ? d.requirements.map(r => `spec: ${plan.key}#${r}`)
       : [`spec: ${plan.key}`];
-  const lines = [
+  return [
     ...links,
     '',
     `Slice ${d.key} of ${plan.key} (\`${plan.path}\`) — planned by ship run ${runId}.`,
-  ];
-  if (d.ac !== undefined) lines.push('', `AC: ${d.ac}`);
-  return lines.join('\n');
+    ...sectionsOf(plan, d).flatMap(s => ['', `## ${s.heading}`, '', ...s.lines]),
+  ].join('\n');
+}
+
+/** Bring a pre-fix bead found by its content key up to the same contract
+ *  without rewriting its prose: only absent TaskSpec fields are appended,
+ *  through the facade's own metadata-preserving write path. A present but
+ *  empty managed section makes annotate throw — that bead is malformed
+ *  input, never silently treated as ready. */
+function enrichRow(store: InceptTasks, row: TaskRow, sections: readonly SpecSection[]): void {
+  const parsed = parseTaskSpecBody(row.description);
+  // The facade implementation reads only get/update — the two members
+  // InceptTasks declares — while its public parameter is the full store.
+  const specs = taskSpecFacade(store as TaskStore);
+  for (const section of sections) {
+    if (parsed[section.field] === undefined) specs.annotate(row.id, section.heading, section.lines);
+  }
 }
 
 function inputOf(plan: Plan, d: SliceDraft, call: StageCall): TaskInput {
@@ -335,6 +469,15 @@ function idOf(ids: ReadonlyMap<string, string>, key: string): string {
   return id;
 }
 
+/** A reused content-key bead joins this run's label set. The store's
+ *  `add-label` patch is set-semantics on real backends, so concurrent
+ *  incept re-runs cannot double it. */
+function ensureRunLabel(store: InceptTasks, row: TaskRow, label: string): void {
+  if ((row.labels ?? []).includes(label)) return;
+  store.update(row.id, { 'add-label': label });
+  row.labels = [...(row.labels ?? []), label];
+}
+
 /** Create (or find) every bead, then add the missing `blocks` edges. */
 function materialize(store: InceptTasks, call: StageCall, plan: Plan): InceptSlice[] {
   const existing = existingByContent(store, plan.sha);
@@ -344,6 +487,10 @@ function materialize(store: InceptTasks, call: StageCall, plan: Plan): InceptSli
   for (const d of plan.drafts) {
     const found = existing.get(sliceContentLabel(plan.sha, d.key));
     const row = found ?? store.create(inputOf(plan, d, call));
+    if (found !== undefined) {
+      enrichRow(store, row, sectionsOf(plan, d));
+      ensureRunLabel(store, row, runLabelOf(call));
+    }
     ids.set(d.key, row.id);
     slices.push({
       key: d.key,

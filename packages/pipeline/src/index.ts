@@ -408,6 +408,7 @@ export {
 export type { SliceDraft } from './stages/spec-slices.ts';
 export {
   REQUIREMENT_ANCHOR,
+  specOwns,
   specRequirements,
   specRequirementTexts,
   specSlices,

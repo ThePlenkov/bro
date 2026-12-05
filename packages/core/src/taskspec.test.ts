@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { TaskRow, TaskStore } from './tasks.ts';
 import { parseTaskSpecBody, type TaskSpec, taskSpecFacade } from './taskspec.ts';
@@ -213,6 +216,32 @@ describe('taskSpecFacade — annotate write', () => {
     // the intake artifact enriches the spec the next pass reads
     const s = f.spec('t1');
     assert.ok(s?.body?.includes('## Questions\n- what is the scope?'));
+  });
+
+  test('a filesystem-backed store holds its lock across the read and write', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-taskspec-'));
+    try {
+      const rows: TaskRow[] = [{ id: 't1', description: 'body' }];
+      const { store } = fakeStore(rows);
+      store.dataDir = () => dir;
+      const lock = join(dir, 'taskspec-annotate.lock');
+      const locked: boolean[] = [];
+      const get = store.get;
+      store.get = ((id: string) => {
+        locked.push(existsSync(lock));
+        return get(id);
+      }) as TaskStore['get'];
+      const update = store.update;
+      store.update = (id, patch) => {
+        locked.push(existsSync(lock));
+        update(id, patch);
+      };
+      taskSpecFacade(store).annotate('t1', 'Questions', ['- q']);
+      assert.deepEqual(locked, [true, true]);
+      assert.equal(existsSync(lock), false);
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
   });
 
   test('an empty body gets the section without leading whitespace', () => {

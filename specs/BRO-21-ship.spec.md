@@ -126,7 +126,7 @@ existing primitives.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `interview` | `interview` | `ready`→spec · `questions`→park · `declined`→close | customer channel, `bro pipeline answer`, intake park/wake | intent DoR check; question shape with a mandatory judge option (§Interview) |
 | 2 | `spec` | `spec-author` | `drafted`→incept · `questions`→park · `failed`→retry | brotocol/spec@2, `bro spec lint`, `allocateKey` (lib only) | KEY-N allocation reachable from the CLI; drafting a spec from interview answers; the spec PR is slice 0 |
-| 3 | `incept` | `incept` | `planned`→triage · `questions`→park | `TaskStore` create/dep, `spec:` links | slices the spec into beads carrying `spec: KEY-N#Rn`, `blocks` edges and the `ship:<run>` label; idempotent on `(spec sha, slice key)` |
+| 3 | `incept` | `incept` | `planned`→triage · `questions`→park | `TaskStore` create/dep, `spec:` links | slices the spec into beads carrying `spec: KEY-N#Rn`, the TaskSpec `Acceptance`/`DoR`/`DoD`/`Scenarios` sections intake and verify read, `blocks` edges and the `ship:<run>` label; idempotent on `(spec sha, slice key)` |
 | 4 | `triage` | `triage` | `clear`→develop · `duplicate`/`conflict`→park(ask) | classify engine (judge `choice` over peers), `bd find-duplicates`, claim conflicts (runtime) | duplicates against the *open backlog*; a static conflict probe (slice `owns`/paths ∩ open PRs' files ∩ live claims) |
 | 5 | `develop` | `fanout` | `landed`→evidence · `partial`→park(ask) · `abandon`→abandon | canonical formula and its engines; act gate; drive; `bro merge` pinned-merge semantics | fanout engine (children in dep order, under `limits.in_flight`); review-ahead work orders; push guards; a minimal bound `e2e` engine |
 | 6 | `evidence` | `evidence` | `proven`→capture · `red`→park(ask) · `unverifiable`→park(ask) | act settle state, check history, `bro self dogfood` | post-merge default-branch checks; probe runner; proof bundle (§Evidence) |
@@ -309,7 +309,14 @@ bro ship abandon <run> --reason <text>
   about repo-answerable facts or CLI-owned mechanics.
 - **R5** — Incept is idempotent. Every slice bead carries
   `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges, and
-  `bro spec check` reports `link` for each.
+  `bro spec check` reports `link` for each. The bead body is a
+  definition-of-ready-complete TaskSpec: its `## Acceptance` rows map
+  the cited requirement rows (plus the slice's own AC when present),
+  `## DoR` carries the outcome and the spec's owns/scope boundary, and
+  `## DoD`/`## Scenarios` are present so the canonical intake facade
+  judges the bead rather than an unresolvable spec reference. A re-run
+  that finds the content-key bead appends any missing sections through
+  the TaskSpec write path without rewriting existing prose.
 - **R6** — Triage checks for duplicates against the open backlog and
   for conflicts against open PRs and live claims before develop
   starts.
@@ -380,6 +387,7 @@ bro ship abandon <run> --reason <text>
 - 2026-12-03 — Drafted (bro-l42lx).
 - 2026-12-03 — S1 landed: `bro ship <PR>` (merge → evidence fast path), `bro ship status`, the `evidence` engine and the proof bundle.
 - 2026-12-03 — S2 landed: the question schema with the core-appended `judge` option, confidence-gated `decide()` delegation, customer-signed delegation records (`bro pipeline delegate`), and delegated accept journaling `decided_by`.
+- 2026-12-04 — R5 repaired: incept writes requirement-derived acceptance rows, outcome/scope DoR, DoD and scenarios onto slice beads so the canonical intake TaskSpec read path can accept them (bro-l42lx.9).
 - 2026-12-03 — S3 landed: the `interview` DoR engine (outcome/acceptance/scope; asks only what neither the intent nor the repo supplies — R4), `bro spec key` (CLI KEY-N allocation over `allocateKey`), and the `spec-author` stage that drafts `brotocol/spec@2`, gates it on `bro spec lint` and opens the spec PR as slice 0.
 - 2026-12-03 — S4 landed: the `incept` engine slices the spec (its ordered `Slices` list, else one slice per requirement) into `task` beads through the `TaskStore` facade — each carries `spec: KEY-N#Rn`, the `ship:<run>` label and `blocks` edges in slice order, is idempotent on the hashed `(spec sha, slice key)` content label, and asks the `ship.maxSlices` budget question when the plan exceeds it.
 - 2026-12-03 — S5 landed: the `triage` engine checks each incepted slice before develop (R6) — duplicates against the open backlog through classify's dedup (`judgeDuplicate` over `backlogPeers`, the run's own beads excluded) park with link-and-close / proceed / judge, and a static conflict probe (slice paths ∩ open PRs' files ∩ live claims) proposes a `blocks` edge to serialize behind the holder's bead, or asks recheck / proceed when the holder names no bead; only answered decisions write.
