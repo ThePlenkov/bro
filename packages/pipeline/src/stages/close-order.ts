@@ -74,7 +74,7 @@ const DEPS_UNSUPPORTED = 'deps not supported';
 /** A backend declaring the capability absent — exact suffix only. A
  *  transport failure or a malformed-store error must keep failing loud:
  *  degrading those would order closes against a graph we failed to read. */
-const depsUnsupported = (error: unknown): boolean =>
+export const depsUnsupported = (error: unknown): boolean =>
   error instanceof Error && error.message.endsWith(DEPS_UNSUPPORTED);
 
 function blockedEdges(tasks: CloseOrderTasks, ids: string[]): TaskDepEdge[] {

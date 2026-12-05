@@ -220,6 +220,7 @@ channel):
 | incept | partial create | re-run is idempotent on the content key; every created bead carries `ship:<run>` |
 | triage | duplicate | ask: link and close the new bead · proceed · judge; if those answers close every slice, settle `superseded` → close; if every slice is closed without those duplicate-link settles accounting for the closures, settle `abandon` |
 | triage | conflict | propose a `blocks` edge (serialize) or ask |
+| triage | a settled write fails | park an explicit repair ask: retry the settled writes (re-applies the journaled decisions once the task store is repaired) · abandon the run (settles terminal `abandon`; the already-written edges/closes stay journaled and every still-open slice bead closes with the run) · judge |
 | develop | slice parks | only its dependents block, independent slices continue, and the run verdict becomes `partial`, which triggers an ask (wait · rescope · abandon slice · judge) |
 | develop | slice abandoned | close its bead with the reason, and amend the spec to drop the requirement or keep a deferred bead (spec-ahead needs an open bead) |
 | push | guard red | scoped fix round in the same worktree |

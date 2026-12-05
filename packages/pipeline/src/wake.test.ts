@@ -35,6 +35,7 @@ import {
 } from './runner.ts';
 import { SPEC_FORMULA } from './spec-formula.fixture.ts';
 import { acceptStage } from './stages/accept.ts';
+import { childRunId } from './stages/fanout.ts';
 import { type ResolvedRun, scanPipelineRuns, type WakeDeps, wakePipeline } from './wake.ts';
 
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
@@ -1023,7 +1024,52 @@ evidence = { proven = "end", red = "park", unverifiable = "park", fix-forward = 
 `)
 );
 
+const TRIAGE_TAIL = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "triage"
+engine = "triage"
+verdicts = ["clear", "duplicate", "conflict", "superseded", "abandon"]
+[transitions]
+triage = { clear = "end", duplicate = "park", conflict = "park", superseded = "close", abandon = "abandon" }
+`)
+);
+
 describe('wakePipeline — ship runs (BRO-21 S7)', () => {
+  test('a legacy triage-settle-failed alert wakes on newer customer input', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [
+      {
+        stage: 'triage',
+        intent: 'alert',
+        extra: { alert: 'triage-settle-failed', detail: 'settled write failed' },
+      },
+    ]);
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    appendCustomerRecord(channel, {
+      kind: 'answer',
+      item: ITEM,
+      answers: 'retry the settled writes',
+      ts: '2026-01-01T00:01:00.000Z',
+    });
+    const resumed: string[] = [];
+    const report = await wakePipeline({
+      dir,
+      resolve: async () => ({
+        formula: TRIAGE_TAIL,
+        opts: { engines: {}, dir, formulaSha: SHA, admit: () => true },
+      }),
+      resume: async (_f, item) => {
+        resumed.push(item);
+        return {} as RunResult;
+      },
+    });
+    assert.equal(report.runs[0]?.action, 'woken');
+    assert.deepEqual(resumed, [ITEM], 'a reported wake must actually resume the run');
+  });
+
   test('evidence red parks on the regression ask; an answer wakes it', async () => {
     const { dir, d } = repo();
     writeRun(d, 'R1', ITEM, [{ stage: 'evidence', intent: 'verify', verdict: 'red' }]);
@@ -1066,5 +1112,49 @@ describe('wakePipeline — ship runs (BRO-21 S7)', () => {
     const report = await wakePipeline({ dir, resolve: resolver(dir, {}) });
     assert.equal(report.runs[0]?.action, 'skipped');
     assert.match(report.runs[0]?.detail ?? '', /terminal/);
+  });
+
+  test('a late-created child of an abandoned run never resumes; an independent prefixed run does', async () => {
+    const { dir, d } = repo();
+    writeRun(d, 'R1', ITEM, [
+      { stage: 'verify', intent: 'verify', verdict: 'red' },
+      { stage: 'verify', intent: 'alert', extra: { alert: 'ship-abandoned', detail: 'stop' } },
+    ]);
+    // the fanout journaled this child AFTER the abandon cascade scanned
+    // the namespace — crash-mid-drive residue that would wake unguarded
+    const child = childRunId('R1', 'S1', 0);
+    writeRun(d, child, ITEM, [
+      {
+        stage: 'verify',
+        intent: 'verify',
+        verdict: 'verified',
+        extra: { payload: { complexity: 'complex' } },
+      },
+    ]);
+    // an independent run sharing the dot-prefix but no valid derivation
+    // hash is NOT a child — the guard must not touch it
+    const independent = 'R1.S1.0000ffff0000';
+    writeRun(d, independent, ITEM, [
+      {
+        stage: 'verify',
+        intent: 'verify',
+        verdict: 'verified',
+        extra: { payload: { complexity: 'complex' } },
+      },
+    ]);
+    const resumed: string[] = [];
+    const report = await wakePipeline({
+      dir,
+      resolve: resolver(dir, {}),
+      resume: async (_f, _i, journal) => {
+        resumed.push(journal.runId ?? '');
+        return {} as RunResult;
+      },
+    });
+    const byRun = new Map(report.runs.map(r => [r.runId, r]));
+    assert.equal(byRun.get(child)?.action, 'skipped');
+    assert.match(byRun.get(child)?.detail ?? '', /abandoned/);
+    assert.equal(byRun.get(independent)?.action, 'woken');
+    assert.deepEqual(resumed, [independent]);
   });
 });

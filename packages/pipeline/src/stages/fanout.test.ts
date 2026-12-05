@@ -20,6 +20,7 @@ import {
   FanoutError,
   type FanoutPayload,
   fanoutStage,
+  provenChildRunId,
   RESCOPE,
   sliceQuestionId,
   WAIT,
@@ -178,6 +179,22 @@ describe('fanout — landed (BRO-21 S6)', () => {
     assert.notEqual(childRunId('a.b', 'c', 0), childRunId('a', 'b.c', 0));
     assert.notEqual(childRunId(RUN, 'S1', 0), childRunId(RUN, 'S1', 1));
     assert.match(childRunId(RUN, 'S1', 0), /^[A-Za-z0-9._-]+$/);
+  });
+
+  test('provenChildRunId proves construction; a look-alike prefix is no evidence', () => {
+    for (const generation of [0, 1, 7]) {
+      assert.ok(provenChildRunId(RUN, childRunId(RUN, 'S1', generation)));
+    }
+    assert.ok(provenChildRunId('a.b', childRunId('a.b', 'c', 0)), 'dotted parents prove');
+    assert.ok(!provenChildRunId(RUN, RUN), 'the run is not its own child');
+    assert.ok(!provenChildRunId(RUN, `${RUN}.S1.0000ffff0000`), 'an invented hash fails');
+    assert.ok(!provenChildRunId(RUN, `${RUN}.other`), 'no hash tail fails');
+    assert.ok(!provenChildRunId(RUN, `${RUN}x.S1.${'a'.repeat(12)}`), 'a mere prefix fails');
+    assert.ok(
+      !provenChildRunId(RUN, childRunId(`${RUN}.S1.abcdef012345`, 'S2', 0)),
+      'a grandchild is not a direct child'
+    );
+    assert.ok(!provenChildRunId('other-run', childRunId(RUN, 'S1', 0)), 'wrong parent fails');
   });
 });
 

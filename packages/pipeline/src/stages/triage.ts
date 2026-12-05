@@ -32,7 +32,7 @@
  * plus a close, or a `blocks` edge — are read back before they are
  * written, so a re-fire after a crash writes nothing twice.
  */
-import type { JudgeFacade, MaybePromise, TaskRow, TaskStore } from '@broject/core';
+import type { JudgeFacade, MaybePromise, TaskDepEdge, TaskRow, TaskStore } from '@broject/core';
 import { type JournalRow, RUN_ID_RE } from '../journal.ts';
 import { askQuestion, type Question } from '../questions.ts';
 import type { EngineAlert, EngineHandler, EngineOutcome, StageCall } from '../runner.ts';
@@ -44,7 +44,7 @@ import {
   settleQuestions,
 } from './asked.ts';
 import { backlogPeers, DEFAULT_MAX_PEERS, DEFAULT_PEER_LIMIT, judgeDuplicate } from './classify.ts';
-import { blockedCloseOrder, closeFailureDetail } from './close-order.ts';
+import { blockedCloseOrder, closeFailureDetail, depsUnsupported } from './close-order.ts';
 import { type InceptSlice, shipRunLabel } from './incept.ts';
 
 /** The stage's declared verdicts — the formula's enum. */
@@ -52,7 +52,10 @@ export const TRIAGE_VERDICTS = ['clear', 'duplicate', 'conflict', 'superseded', 
 export type TriageVerdict = (typeof TRIAGE_VERDICTS)[number];
 
 /** The TaskStore members triage composes — a real facade satisfies it. */
-export type TriageTasks = Pick<TaskStore, 'get' | 'list' | 'ready' | 'deps' | 'link' | 'close'>;
+export type TriageTasks = Pick<
+  TaskStore,
+  'get' | 'list' | 'ready' | 'deps' | 'link' | 'close' | 'forceClose'
+>;
 
 /** One open PR as the host reports it — `bead` names the work it
  *  carries when the host knows it (the edge a serialize writes). */
@@ -149,6 +152,8 @@ export interface TriagePayload {
   /** why a terminal abandon fired — no live work and no duplicate-linked
    *  foreign bead accounting for every closure */
   reason?: string;
+  /** the settled-write failure a retry/abandon repair question parked on */
+  settle_failure?: string;
 }
 
 export class TriageError extends Error {
@@ -168,6 +173,13 @@ const LINK = 'link';
 const PROCEED = 'proceed';
 const SERIALIZE = 'serialize';
 const RECHECK = 'recheck';
+const RETRY = 'retry';
+const ABANDON_RUN = 'abandon';
+
+/** The repair question a failed settled write parks on. The question id
+ *  is stable within a run — every retry is a fresh customer/judge answer,
+ *  never a silently reused one. */
+export const TRIAGE_SETTLE_QUESTION = 'triage-settle-write';
 
 /** The dep rel a `link` answer writes — bd's native `duplicates`. */
 const DUPLICATES_REL = 'duplicates';
@@ -563,6 +575,7 @@ interface Round {
   findings: Findings;
   decisions: AskedAnswer[];
   questions: Question[];
+  settleFailure?: string;
 }
 
 const isDuplicate = (v: unknown): v is TriageDuplicate =>
@@ -648,6 +661,7 @@ function priorOf(call: StageCall): Round | undefined {
       duplicates: journaled(p.duplicates, isDuplicate, 'duplicates'),
       conflicts: journaled(p.conflicts, isConflict, 'conflicts'),
     },
+    ...(typeof p.settle_failure === 'string' ? { settleFailure: p.settle_failure } : {}),
   };
 }
 
@@ -677,31 +691,98 @@ async function recheck(
   };
 }
 
-function parked(cx: Cx, f: Findings, decisions: AskedAnswer[], open: Question[]): EngineOutcome {
-  const verdict: TriageVerdict = open.some(q => q.id.startsWith('dup-')) ? 'duplicate' : 'conflict';
+interface ParkedRound {
+  cx: Cx;
+  findings: Findings;
+  decisions: AskedAnswer[];
+  questions: Question[];
+  settleFailure?: string;
+}
+
+function parked(round: ParkedRound): EngineOutcome {
+  const verdict: TriageVerdict =
+    round.settleFailure !== undefined
+      ? round.findings.duplicates.length > 0
+        ? 'duplicate'
+        : 'conflict'
+      : round.questions.some(q => q.id.startsWith('dup-'))
+        ? 'duplicate'
+        : 'conflict';
   const payload: TriagePayload = {
     verdict,
-    slices: cx.slices,
+    slices: round.cx.slices,
     closed: [],
-    ...f,
-    decisions,
-    questions: open,
+    ...round.findings,
+    decisions: round.decisions,
+    questions: round.questions,
+    ...(round.settleFailure === undefined ? {} : { settle_failure: round.settleFailure }),
   };
   return { verdict, payload };
+}
+
+/** Terminal abandon after a settle-write failure: a terminal outcome
+ *  must not leave slice beads open — unfinished work would survive the
+ *  run it belongs to. Every still-open slice closes (blockers first,
+ *  the cancelled-work close), and the payload reports the closures it
+ *  effected, not just the ones already closed. */
+function settleAbandoned(
+  cx: Cx,
+  round: Round,
+  decisions: AskedAnswer[],
+  answer: AskedAnswer
+): EngineOutcome {
+  const detail = round.settleFailure ?? 'settled write failed';
+  const reason = `run abandoned after a triage settle write failure — ship triage (${cx.call.runId})`;
+  const open = cx.slices.filter(s => !isClosed(rowOf(cx, s.id)));
+  const byId = new Map(open.map(s => [s.id, s]));
+  for (const id of blockedCloseOrder(cx.store, [...byId.keys()])) {
+    const s = byId.get(id);
+    if (s === undefined) throw new TriageError(`close order named non-slice ${id}`);
+    closeCancelling(cx, s.id, reason);
+  }
+  const payload: TriagePayload = {
+    verdict: 'abandon',
+    slices: [],
+    closed: cx.slices.filter(s => isClosed(rowOf(cx, s.id))).map(s => ({ key: s.key, id: s.id })),
+    ...round.findings,
+    decisions: [...decisions, answer],
+    reason: `${answer.decided_by} abandoned the run after a triage settle write failure`,
+    settle_failure: detail,
+  };
+  return { verdict: 'abandon', payload };
 }
 
 async function settleRound(cx: Cx, round: Round): Promise<EngineOutcome> {
   const decided = new Set(round.decisions.map(a => a.question));
   const undecided = round.questions.filter(q => !decided.has(q.id));
   if (undecided.length === 0) return finish(cx, round.findings, round.decisions);
-  const res = await settleQuestions(cx.deps, cx.call, undecided, judgeState(cx, round.findings));
+  const state = {
+    ...judgeState(cx, round.findings),
+    ...(round.settleFailure === undefined ? {} : { settle_failure: round.settleFailure }),
+  };
+  const res = await settleQuestions(cx.deps, cx.call, undecided, state);
   if (isAlert(res)) return res;
-  const rechecks = res.answered.filter(a => a.option === RECHECK);
-  const decisions = [...round.decisions, ...res.answered.filter(a => a.option !== RECHECK)];
+  const settle = res.answered.filter(a => a.question === TRIAGE_SETTLE_QUESTION);
+  const answers = res.answered.filter(a => a.question !== TRIAGE_SETTLE_QUESTION);
+  const abandon = settle.find(a => a.option === ABANDON_RUN);
+  if (abandon !== undefined) {
+    return settleAbandoned(cx, round, [...round.decisions, ...answers], abandon);
+  }
+  if (settle.some(a => a.option === RETRY)) {
+    return finish(cx, round.findings, [...round.decisions, ...answers, ...settle]);
+  }
+  const rechecks = answers.filter(a => a.option === RECHECK);
+  const decisions = [...round.decisions, ...answers.filter(a => a.option !== RECHECK)];
   const next = await recheck(cx, round.findings, rechecks);
   const open = [...res.open, ...next.questions];
   return open.length > 0
-    ? parked(cx, next.findings, decisions, open)
+    ? parked({
+        cx,
+        findings: next.findings,
+        decisions,
+        questions: open,
+        settleFailure: round.settleFailure,
+      })
     : finish(cx, next.findings, decisions);
 }
 
@@ -718,10 +799,45 @@ function linkOnce(store: TriageTasks, from: string, to: string, rel: string): vo
   if (!hasEdge(store, from, to, rel)) store.link(from, to, rel);
 }
 
+/** Open beads still gating `id`'s close. A store without dep reads has
+ *  no beads-style close gate either (the close-order contract), so it
+ *  reads as ungated; a real dep-read failure stays loud. */
+function openCloseBlockers(cx: Cx, id: string): string[] {
+  let edges: TaskDepEdge[];
+  try {
+    edges = cx.store.deps<TaskDepEdge>([id], { rel: BLOCKED_REL, direction: 'down' });
+  } catch (error) {
+    if (depsUnsupported(error)) return [];
+    throw error;
+  }
+  return edges
+    .filter(e => e.issue_id === id && e.type === BLOCKED_REL)
+    .map(e => e.depends_on_id)
+    .filter(blocker => {
+      const row = cx.store.get(blocker);
+      return row !== undefined && !isClosed(row);
+    });
+}
+
+/** Close a bead whose work is cancelled. BRO-21 structural choice:
+ *  this close cancels work; it is not an attestation that the bead's
+ *  own dependency chain completed. Beads documents --force for exactly
+ *  that gate bypass, while graph surgery would rewrite planning
+ *  evidence the run does not own. Use the backend's explicit force
+ *  capability only when a surviving blocker gates the close; an
+ *  ungated close stays ordinary. */
+function closeCancelling(cx: Cx, id: string, reason: string): void {
+  if (openCloseBlockers(cx, id).length > 0 && cx.store.forceClose !== undefined) {
+    cx.store.forceClose(id, reason);
+  } else {
+    cx.store.close(id, reason);
+  }
+}
+
 function closeDuplicate(cx: Cx, d: TriageDuplicate): void {
   linkOnce(cx.store, d.id, d.dupOf, DUPLICATES_REL);
   if (!isClosed(rowOf(cx, d.id))) {
-    cx.store.close(d.id, `duplicate of ${d.dupOf} — ship triage (${cx.call.runId})`);
+    closeCancelling(cx, d.id, `duplicate of ${d.dupOf} — ship triage (${cx.call.runId})`);
   }
 }
 
@@ -737,10 +853,45 @@ function chosen<T>(
     .filter((f): f is T => f !== undefined);
 }
 
-const settleFailure = (error: unknown): EngineOutcome => ({
-  alert: TRIAGE_SETTLE_FAILED,
-  detail: `settled write failed: ${closeFailureDetail(error)}`,
-});
+function settleQuestion(cx: Cx, detail: string): Question {
+  return askQuestion({
+    id: TRIAGE_SETTLE_QUESTION,
+    stage: cx.call.stage.name,
+    prompt: `A settled triage write failed — ${detail}. The decisions are journaled; no write is re-answered.`,
+    options: [
+      {
+        id: RETRY,
+        label: 'retry the settled writes',
+        consequence: 'triage re-applies the journaled decisions after the task store is repaired',
+      },
+      {
+        id: ABANDON_RUN,
+        label: 'abandon the run',
+        consequence:
+          'the run settles terminal abandon; the already-written edges/closes stay journaled',
+      },
+    ],
+  });
+}
+
+/** A settled-write refusal parks a repair question instead of the
+ *  unresumable operator-domain alert round 12 hit. The detail rides the
+ *  payload so the judge decides against the actual failure. */
+const settleFailure = (
+  cx: Cx,
+  f: Findings,
+  decisions: AskedAnswer[],
+  error: unknown
+): EngineOutcome => {
+  const detail = `settled write failed: ${closeFailureDetail(error)}`;
+  return parked({
+    cx,
+    findings: f,
+    decisions,
+    questions: [settleQuestion(cx, detail)],
+    settleFailure: detail,
+  });
+};
 
 /** The lifecycle intent this invocation is writing under. Direct engine
  *  embedders can invoke without the runner's intent row; a synthetic
@@ -818,8 +969,9 @@ function linkSerializeEdges(cx: Cx, picked: readonly TriageConflict[]): Map<stri
 }
 
 /** Apply the settled decisions; the slices develop fans out. Write
- *  failures become a journaled alert — a backend refusal must never be
- *  the bare exit-1 crash the wake deterministically re-executes. */
+ *  failures park the explicit retry/abandon repair question — a backend
+ *  refusal must never be the bare exit-1 crash the wake deterministically
+ *  re-executes, nor the unresumable operator-domain alert round 12 hit. */
 function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
   const dups = new Map(f.duplicates.map(d => [duplicateQuestionId(d.slice), d]));
   const conflicts = new Map(f.conflicts.map(c => [conflictQuestionId(c.slice), c]));
@@ -827,13 +979,23 @@ function finish(cx: Cx, f: Findings, decisions: AskedAnswer[]): EngineOutcome {
   const progress = decisionJournal(cx.call);
   let waits: Map<string, string[]>;
   try {
-    decisions.forEach(a => {
-      progress.record(a);
-    });
+    // Repair answers authorize the retry but are not themselves settled
+    // write decisions. Write-ahead journaling excludes them: a failed
+    // retry must ask again, never consume its own stale retry forever.
+    decisions
+      .filter(a => a.question !== TRIAGE_SETTLE_QUESTION)
+      .forEach(a => {
+        progress.record(a);
+      });
     closeLinkedDuplicates(cx, linked);
     waits = linkSerializeEdges(cx, chosen(decisions, SERIALIZE, conflicts));
   } catch (error) {
-    return settleFailure(error);
+    return settleFailure(
+      cx,
+      f,
+      decisions.filter(a => a.question !== TRIAGE_SETTLE_QUESTION),
+      error
+    );
   }
   const dupOf = new Map(linked.map(d => [d.id, d.dupOf]));
   const closed = cx.slices.filter(s => isClosed(rowOf(cx, s.id)));
@@ -874,7 +1036,7 @@ async function freshRound(cx: Cx): Promise<EngineOutcome> {
   const decided = new Set(decisions.map(a => a.question));
   const questions = questionsFor(cx, findings).filter(q => !decided.has(q.id));
   if (questions.length === 0) return finish(cx, findings, decisions);
-  if (cx.deps.delegate === undefined) return parked(cx, findings, decisions, questions);
+  if (cx.deps.delegate === undefined) return parked({ cx, findings, decisions, questions });
   return settleRound(cx, { findings, decisions, questions });
 }
 

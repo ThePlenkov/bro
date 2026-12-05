@@ -67,6 +67,8 @@ export {
   TERMINAL_ACTIONS,
   transitionFor,
 } from './formula.ts';
+export type { PipelinePlane } from './io.ts';
+export { planeIO } from './io.ts';
 export type { JournalLocator, JournalRow, PipelineJournal } from './journal.ts';
 export {
   appendJournalRow,
@@ -238,11 +240,13 @@ export type {
 } from './stages/fanout.ts';
 export {
   ABANDON_SLICE,
+  CHILD_PROOF_GENERATIONS,
   childRunId,
   depOrder,
   FANOUT_VERDICTS,
   FanoutError,
   fanoutStage,
+  provenChildRunId,
   RESCOPE,
   sliceQuestionId,
   WAIT,

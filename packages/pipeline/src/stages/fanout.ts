@@ -141,6 +141,32 @@ export function childRunId(runId: string, key: string, generation: number): stri
   return `${runId}.${key}.${h}`;
 }
 
+/** Generations the child-of proof scans. The hash is the identity, so
+ *  a match at ANY generation is proof of construction — the bound only
+ *  limits false negatives. A generation-N child (N ≥ 1) exists only
+ *  after a rescope answer, which requires a settled fanout round whose
+ *  payload journals the child run id verbatim — payload discovery
+ *  covers what the bounded scan cannot. */
+export const CHILD_PROOF_GENERATIONS = 128;
+
+const CHILD_TAIL_RE = /^(.+)\.([0-9a-f]{12})$/;
+
+/** Strict child-of evidence: `candidate` is exactly `childRunId(parent,
+ *  key, generation)` for the key it carries and some scanned generation.
+ *  A run id that merely shares the parent's dot-prefix — an independent
+ *  run named `parent.x`, or one whose tail hash never verifies — is NOT
+ *  a child; the proof fails closed. */
+export function provenChildRunId(parent: string, candidate: string): boolean {
+  if (!candidate.startsWith(`${parent}.`)) return false;
+  const tail = CHILD_TAIL_RE.exec(candidate.slice(parent.length + 1));
+  if (tail === null) return false;
+  const [, key] = tail;
+  for (let generation = 0; generation < CHILD_PROOF_GENERATIONS; generation += 1) {
+    if (childRunId(parent, key, generation) === candidate) return true;
+  }
+  return false;
+}
+
 // --- input ---------------------------------------------------------------------------
 
 const SLICE_CHECKS: ReadonlyArray<readonly [(v: Record<string, unknown>) => boolean, string]> = [

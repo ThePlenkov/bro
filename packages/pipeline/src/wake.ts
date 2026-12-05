@@ -62,6 +62,7 @@ import {
   STAGE_INTENTS,
 } from './runner.ts';
 import { SHIP_ABANDONED_ALERT } from './stages/compensation.ts';
+import { provenChildRunId } from './stages/fanout.ts';
 
 // --- discovered runs -------------------------------------------------------
 
@@ -366,6 +367,11 @@ const CUSTOMER_ALERTS = new Set([
   'customer-mismatch',
   'fix-notes-missing',
   'answer-malformed',
+  // legacy round-12 park: the settled decisions are journaled, so a
+  // customer/operator channel acknowledgement after repairing the store
+  // is enough to resume the idempotent write replay. New failures park
+  // triage's explicit retry/abandon question instead.
+  'triage-settle-failed',
   // a delegated question handed back (specs/BRO-21-ship.spec.md R3) —
   // the customer's verdict or a fresh delegation repairs it
   'judge-abstained',
@@ -897,6 +903,21 @@ function channelNeeded(anchor: ResumeAnchor, formula: PipelineFormula): boolean 
   return false;
 }
 
+/** Post-abandon guard: a fanout child created after its parent's
+ *  abandon cascade scanned the namespace (or never swept by it) must
+ *  never resume — the parent's terminal `ship-abandoned` alert is
+ *  proof the whole lineage is dead. Strict child-of evidence only
+ *  (`provenChildRunId` re-verifies the derivation hash): an
+ *  independent run that merely shares the dot-prefix is unaffected. */
+function childOfTerminal(runId: string, views: PipelineRunView[]): boolean {
+  const terminal = new Set(
+    views
+      .filter(v => v.tail.alert !== undefined && TERMINAL_ALERTS.has(v.tail.alert))
+      .map(v => v.runId)
+  );
+  return [...terminal].some(parent => provenChildRunId(parent, runId));
+}
+
 /** One view end-to-end: resolve → drift gate → classify → decide →
  *  sig gate → resume. Every failure is a report row, never a thrown
  *  pass — one broken run can't stall the rest (driveOnce's per-PR
@@ -910,6 +931,9 @@ async function wakeOne(
   resume: typeof resumePipeline
 ): Promise<WakeRunReport> {
   const b = base(view);
+  if (childOfTerminal(view.runId, views)) {
+    return { ...b, action: 'skipped', detail: 'child of an abandoned run — terminal' };
+  }
   const starterLock = pipelineStarterLockPath({ dir: deps.dir, runId: view.runId });
   if (starterLock !== null && livePid(lockHolderPid(starterLock))) {
     return { ...b, action: 'waiting', detail: 'starter invocation still live' };
