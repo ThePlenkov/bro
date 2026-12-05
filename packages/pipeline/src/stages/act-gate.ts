@@ -16,7 +16,8 @@
  *             OPEN green PR means the mutation did not land and the
  *             pinned merge may safely fire again. A non-MERGED merge
  *             result means the host/queue owns the landing and stays
- *             pending until a later probe reaches a terminal state.
+ *             pending until a later probe reaches a terminal state;
+ *             CLOSED is terminal and journals dropped.
  *
  * Lifecycle → verdict:
  *
@@ -118,9 +119,12 @@ export interface ActGateDeps {
   probe: (call: StageCall, pr: ActGatePrRef) => MaybePromise<ActGateObservation | undefined>;
   /** the pinned in-band merge on the exact head the gate evaluated.
    *  Returns the host's post-merge lifecycle: 'MERGED' when the landing
-   *  completed, any other state when a host/queue owns it. Throws on a
-   *  refusal/conflict — never arms blind auto-merge and never reports
-   *  success for a still-open PR. */
+   *  completed, OPEN when a host/queue owns the landing, CLOSED when
+   *  the PR closed before landing. Throws on a refusal/conflict —
+   *  never arms blind auto-merge and never reports success for a
+   *  still-open PR. Re-entry after an OPEN answer must join or resume
+   *  the same host-side landing — never submit a second independent
+   *  merge for the same pinned head. */
   merge: (call: StageCall, pr: ActGatePrRef, headSha: string) => MaybePromise<string>;
 }
 

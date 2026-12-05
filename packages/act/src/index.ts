@@ -30,8 +30,9 @@ export {
   parseAcquire,
   parseCheck,
   releaseMergeSlot,
+  slotOwnerProcess,
 } from './merge-slot.ts';
-export type { MergeSlot } from './merge-slot.ts';
+export type { MergeSlot, SlotOwnerProcess } from './merge-slot.ts';
 export { actConnector } from './connector.ts';
 export {
   deadWatchPlan,

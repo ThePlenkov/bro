@@ -4,7 +4,7 @@
  * domain mapping: MR discussions are threads, head-pipeline jobs+bridges
  * are checks, diff versions are reviewed SHAs.
  */
-import { gitTry } from '@broject/core';
+import { gitTry, pooled } from '@broject/core';
 import type {
   ApprovalVerdict,
   CheckInfo,
@@ -347,29 +347,6 @@ const BUCKET: Record<string, string> = {
 };
 // created | waiting_for_resource | preparing | pending | running |
 // scheduled → pending (default)
-
-/** Run `fn` over `items` with at most `cap` in flight — a Promise pool:
- *  the win is overlapping `glab` processes. A cap <= 0 clamps to one
- *  serial worker — zero workers would silently process nothing. */
-async function pooled<T>(items: T[], cap: number, fn: (item: T) => Promise<void>): Promise<void> {
-  // Shared monotonic index instead of `pending.shift()` — shift is O(n)
-  //  per take, so the queue degrades to O(n²) on bulk scans/writes. The
-  //  index is safe across workers because JS runs each worker's
-  //  take-and-increment synchronously between awaits. Same shape as the
-  //  pool in @bro/github reviews.
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.max(1, Math.min(cap, items.length)) }, async () => {
-      while (next < items.length) {
-        const index = next;
-        next += 1;
-        const item = items.at(index);
-        if (item === undefined) break;
-        await fn(item); // NOSONAR — serial within a worker; the workers overlap
-      }
-    })
-  );
-}
 
 /** The ReviewFacade bound to a dir — `glab api` runs there so project
  *  resolution follows the facade's repo, and GITLAB_HOST pins the host

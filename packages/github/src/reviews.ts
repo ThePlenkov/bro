@@ -12,6 +12,7 @@ import {
   ghJsonAsync,
   ghTry,
   ghTryAsync,
+  pooled,
   prLink,
   resolveRepo,
   resolveRepoAsync,
@@ -1484,25 +1485,6 @@ async function prFilesAsync(t: PrTarget): Promise<string[]> {
 // as hung). Aliased GraphQL fields fold a whole chunk of PRs into one
 // call; a small pool overlaps the chunks.
 
-/** Run `fn` over `items` with at most `cap` in flight — a Promise pool,
- *  not a thread pool: the win is overlapping `gh` processes. A cap <= 0
- *  clamps to one serial worker — zero workers would silently process
- *  nothing. */
-async function pooled<T>(items: T[], cap: number, fn: (item: T) => Promise<void>): Promise<void> {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.max(1, Math.min(cap, items.length)) }, async () => {
-      while (next < items.length) {
-        const index = next;
-        next += 1;
-        const item = items.at(index);
-        if (item === undefined) break;
-        await fn(item); // NOSONAR — serial within a worker; the workers overlap
-      }
-    })
-  );
-}
-
 function chunks<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -2504,28 +2486,46 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
       try {
         console.log(gh(args));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/base branch policy prohibits the merge|add --auto/i.test(msg)) {
-          console.error(`merge: sync merge refused — ${msg.trim()} — retrying with --auto`);
-          console.log(gh([...args, '--auto']));
-          return postMergeState(t);
-        }
-        if (!/asynchronous merge|merge queue/i.test(msg)) {
-          throw err;
-        }
-        console.error(`merge: sync merge refused — ${msg.trim()}`);
-        // Naming the queue forces `queued` — no second probe on a verdict
-        // GitHub just gave. An async-only refusal keeps probing the base.
-        mergeAsync(t, opts, {
-          base: probe.base,
-          queued: /merge queue/i.test(msg) || undefined,
-        });
+        return mergeSyncRefusal(t, opts, args, probe, err);
       }
       // A merge queue accepts a PR without landing it — only the
       // authoritative state tells the caller what actually happened.
       return postMergeState(t);
     },
   };
+}
+
+/** Classify one synchronous-merge refusal and take its fallback. The
+ *  policy arm stays the interactive default, but automation can make it
+ *  final with `autoMerge: 'never'`; queue refusals resume through the
+ *  async endpoint and every other refusal propagates unchanged. */
+function mergeSyncRefusal(
+  t: PrTarget,
+  opts: MergeOpts,
+  args: string[],
+  probe: StackProbe,
+  err: unknown
+): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/base branch policy prohibits the merge|add --auto/i.test(msg)) {
+    if (opts.autoMerge === 'never') {
+      throw err;
+    }
+    console.error(`merge: sync merge refused — ${msg.trim()} — retrying with --auto`);
+    console.log(gh([...args, '--auto']));
+    return postMergeState(t);
+  }
+  if (!/asynchronous merge|merge queue/i.test(msg)) {
+    throw err;
+  }
+  console.error(`merge: sync merge refused — ${msg.trim()}`);
+  // Naming the queue forces `queued` — no second probe on a verdict
+  // GitHub just gave. An async-only refusal keeps probing the base.
+  mergeAsync(t, opts, {
+    base: probe.base,
+    queued: /merge queue/i.test(msg) || undefined,
+  });
+  return postMergeState(t);
 }
 
 /** The PR's post-merge state, authoritative — a queue hold or a stack

@@ -4,7 +4,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { homedir, uptime } from "node:os";
+import { homedir, hostname, uptime } from "node:os";
 import { createHash } from "node:crypto";
 
 //#region packages/agent-plugins/adapter-core/src/core.ts
@@ -3316,6 +3316,28 @@ function doltHeadHealth(gitDir, ref, ms = PROBE_MS) {
 }
 
 //#endregion
+//#region packages/core/src/machine-identity.ts
+const SYSCTL_HOSTUUID_PLATFORMS = new Set([
+	"darwin",
+	"freebsd",
+	"openbsd"
+]);
+function machineToken(host) {
+	let material = "";
+	try {
+		if (process.platform === "linux") material = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+		else if (SYSCTL_HOSTUUID_PLATFORMS.has(process.platform)) material = execFileSync("sysctl", ["-n", "kern.hostuuid"], {
+			encoding: "utf8",
+			timeout: 1e3
+		}).trim();
+	} catch {
+		return "";
+	}
+	if (material === "") return "";
+	return createHash("sha256").update(`${host}\0${material}`).digest("hex").slice(0, 32);
+}
+
+//#endregion
 //#region packages/core/src/tasks.ts
 /** The `bd sync` probe budget — a hardcoded 120s wall turned the fsck
 *  incident into a crash loop: the operator's 2G store needs longer,
@@ -3604,6 +3626,16 @@ function createArgs(i) {
 	if (i.externalRef) args.push("--external-ref", i.externalRef);
 	if (i.metadata) args.push("--metadata", JSON.stringify(i.metadata));
 	return args;
+}
+/** The merge-slot holder name this process acquires under. The proc
+*  adapter's start token makes pid reuse distinguishable, and the machine
+*  token keeps same-named replicas from mistaking a foreign pid for a
+*  local one. Platforms without both identities keep the legacy
+*  actor-only holder rather than risk a false stale-owner verdict. */
+function mergeSlotOwnerName(actor, host = hostname(), pid = process.pid, machine = machineToken(host)) {
+	const start = procStat(pid)?.start ?? "";
+	if (start === "" || machine === "") return actor;
+	return `bro-pid|${encodeURIComponent(machine)}|${pid}|${encodeURIComponent(start)}|${actor}`;
 }
 function parseJson(text) {
 	try {
@@ -3897,18 +3929,23 @@ function makeStore(x) {
 			return {
 				acquire: () => {
 					x.probe(["merge-slot", "create"], 15e3);
+					const holder = mergeSlotOwnerName(x.actor());
 					return parseSlotAcquire(x.probe([
 						"merge-slot",
 						"acquire",
-						"--json"
+						"--json",
+						"--holder",
+						holder
 					], 15e3).out);
 				},
-				release: () => {
-					const res = x.probe([
+				release: (expectedHolder) => {
+					const args = [
 						"merge-slot",
 						"release",
 						"--json"
-					], 15e3);
+					];
+					if (expectedHolder !== void 0) args.push("--holder", expectedHolder);
+					const res = x.probe(args, 15e3);
 					if (res.code !== 0) console.error(`bro: merge-slot release failed (${res.err || `exit ${res.code}`}) — slot may stay held; recover with \`bd merge-slot release\``);
 				},
 				holder: () => {

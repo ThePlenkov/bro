@@ -19,6 +19,7 @@ import {
   claimRemote,
   getTasks,
   getTasksAsync,
+  mergeSlotOwnerName,
   taskStore,
   type TaskStore,
   type TaskStoreAsync,
@@ -667,5 +668,23 @@ describe('bdSyncTimeoutMs (bro-lvj0j)', () => {
     } finally {
       delete process.env.BRO_BD_SYNC_TIMEOUT_MS;
     }
+  });
+});
+
+describe('mergeSlotOwnerName', () => {
+  test('strong process identity uses the bro-pid holder contract', () => {
+    const name = mergeSlotOwnerName('devin', 'host a', process.pid, 'machine-x');
+    if (name === 'devin') {
+      // platforms without a numeric starttime/machine token intentionally
+      // keep the legacy holder rather than risking a false stale-owner verdict
+      assert.equal(process.platform === 'linux', false);
+      return;
+    }
+    const fields = name.split('|');
+    assert.equal(fields[0], 'bro-pid');
+    assert.equal(fields[1], 'machine-x');
+    assert.equal(fields[2], String(process.pid));
+    assert.notEqual(decodeURIComponent(fields[3] ?? ''), '');
+    assert.equal(fields[4], 'devin');
   });
 });

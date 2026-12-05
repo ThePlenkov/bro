@@ -49,7 +49,8 @@ case "$1 $2" in
       *"/merge_requests/"*)
         iid=$(echo "$2" | sed 's/.*merge_requests\\///; s/[^0-9].*//')
         case ",$FAKE_GLAB_MR_FAIL," in *",$iid,"*) echo 'glab api failed: 404 Not Found' >&2; exit 1 ;; esac
-        if [ -n "$FAKE_GLAB_MR" ]; then echo "$FAKE_GLAB_MR";
+        if [ -n "$FAKE_GLAB_AFTER_MERGE_MR" ] && grep -q '/merge -f' "$FAKE_GLAB_LOG" 2>/dev/null; then echo "$FAKE_GLAB_AFTER_MERGE_MR";
+        elif [ -n "$FAKE_GLAB_MR" ]; then echo "$FAKE_GLAB_MR";
         else echo '${MR_DEFAULT}' | sed "s/%IID%/$iid/g"; fi ;;
       *) echo '[]' ;;
     esac ;;
@@ -386,9 +387,9 @@ describe('gitlabReview', { skip: WIN32 }, () => {
   });
 
   test('scanMergedPrs pool processes every target exactly once at scale', async () => {
-    // pins the worker-pool rewrite (shared monotonic index, not
-    // pending.shift) — a double-take or dropped index shows up as a
-    // fetch count != target count here
+    // exactly-once coverage at scale — a double-take or dropped index
+    // shows up as a fetch count != target count here (queue complexity
+    // itself is an implementation property, not something this test claims)
     await withFakeGlabAsync({}, async log => {
       const targets = Array.from({ length: 40 }, (_, i) => ({
         repo: 'acme/widgets',
@@ -528,6 +529,20 @@ describe('gitlabReview', { skip: WIN32 }, () => {
       );
       // merge_method is project config, not a merge-endpoint param
       assert.doesNotMatch(lines, /merge_method/);
+    });
+  });
+
+  test('mergePr returns OPEN when the authoritative post-merge read is still open', () => {
+    const before = JSON.stringify({ iid: 42, state: 'opened', sha: 'abc123' });
+    const after = JSON.stringify({ iid: 42, state: 'opened', sha: 'abc123' });
+    withFakeGlab({ FAKE_GLAB_MR: before, FAKE_GLAB_AFTER_MERGE_MR: after }, () => {
+      // the merge endpoint's own accepted/merged payload is not proof —
+      // mergePr must report the independent MR read's lifecycle
+      const state = gitlabReview().mergePr(target, {
+        method: 'squash',
+        expectedHeadSha: 'abc123',
+      });
+      assert.equal(state, 'OPEN');
     });
   });
 });

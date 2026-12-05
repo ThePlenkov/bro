@@ -17,6 +17,7 @@ export {
   resolveRepoAsync,
 } from './gh.ts';
 export type { PrRef } from './gh.ts';
+export { pooled } from './pool.ts';
 export { compareCodeUnits } from './compare.ts';
 export {
   git,
@@ -285,6 +286,7 @@ export {
   getTasks,
   getTasksAsync,
   nativeTaskRel,
+  mergeSlotOwnerName,
   parseSlotAcquire,
   parseSlotCheck,
   taskStore,
@@ -874,6 +876,7 @@ export {
   isUnsupportedPlatform,
 } from './proc.ts';
 export type { ProcEntry, UnsupportedPlatform } from './proc.ts';
+export { machineToken } from './machine-identity.ts';
 export { lsofCwdRows } from './proc-cwd.ts';
 export { checkPlanVersion, planKind, PLAN_ENVELOPE_KEYS, readPlanDoc } from './plan.ts';
 export type { PlanSchema } from './plan.ts';

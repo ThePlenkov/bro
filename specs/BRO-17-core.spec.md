@@ -374,6 +374,11 @@ aliases:
   - bro-zsmwq
 ---
 
+<!-- The migrated sections below are preserved verbatim as provenance;
+     rewrapping/normalizing them would falsify the migration record, so
+     markdownlint does not apply to this compilation file. -->
+<!-- markdownlint-disable-file -->
+
 # Bro core product surfaces
 
 ### Problem
@@ -40283,22 +40288,27 @@ reaching `merge` parks `engine-unavailable` (all tests bind spies).
 an `EngineHandler` for the runner's `act-gate` slot, same factory
 shape as accept/verify/capture. The engine owns PR-identity
 resolution, the lifecycle→verdict mapping, and the gate payload;
-everything host-facing stays behind ONE injected seam.
+everything host-facing stays behind the injected probe/merge seams.
 
-#### The probe seam — the stage never calls gh/git
+#### The probe/merge seams — the stage never calls gh/git
 
 ```ts
 interface ActGateDeps {
   /** the act-state read — prod binds fetchPrActState +
    *  evaluateExitGate + gatePending behind it (the @broject/act
    *  settle semantics stay in the act package; the stage maps the
-   *  normalized observation onto the formula enum). MUST be
-   *  read-only and idempotent: invoke and recheck call it on every
-   *  wake with no dedup channel. Returns undefined ONLY for a
+   *  normalized observation onto the formula enum). The probe itself
+   *  is read-only and idempotent. Returns undefined ONLY for a
    *  definitive "no PR at this ref"; transient/read failures THROW
    *  (the pending intent is the crash marker, the bounded re-fire
    *  is the retry). */
   probe(call: StageCall, pr: ActGatePrRef): MaybePromise<ActGateObservation | undefined>;
+  /** the pinned in-band merge on the exact head the gate evaluated.
+   *  Returns the host's post-merge lifecycle: 'MERGED' when the landing
+   *  completed, any other state when a host/queue owns it. Throws on a
+   *  refusal/conflict — never arms blind auto-merge and never reports
+   *  success for a still-open PR. */
+  merge(call: StageCall, pr: ActGatePrRef, headSha: string): MaybePromise<string>;
 }
 ```
 
@@ -40308,6 +40318,9 @@ interface ActGateDeps {
   'CLOSED'` (the `PrMeta` vocabulary). Anything else is a malformed
   seam answer → throw.
 - `headSha?`, `url?`, `mergedBy?` — provenance strings.
+- `mergeSha?` — REQUIRED when `state === 'MERGED'`: a non-empty merge
+  commit SHA the host recorded. Empty or missing values are malformed;
+  `landed` is a merged SHA, never a merge-ready open PR.
 - `gate?` — REQUIRED when `state === 'OPEN'`: `{ok, settling,
   blockers?, ciPending?, reviewersPending?, ciFailing?,
   openThreads?}` — `ok` is the evaluated gate verdict, `settling`
@@ -40322,11 +40335,19 @@ interface ActGateDeps {
 
 | observation                  | outcome                                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| `state === 'MERGED'`         | `landed` — it landed, gate irrelevant (evaluateExitGate reads non-OPEN as ok)                      |
+| `MERGED` + `mergeSha`        | `landed` — it landed; the merge commit is the evidence                                             |
+| `MERGED` without `mergeSha`  | malformed seam answer — throw, never `landed`                                                      |
 | `state === 'CLOSED'`         | `dropped` — closed unmerged, terminal (`→ close`)                                                  |
 | `OPEN` + `gate.settling`     | `'pending'` — still settling; the intent stays the resume anchor                                   |
-| `OPEN` + `!settling` + `ok`  | `landed` — the act gate settled green                                                              |
+| `OPEN` + `!settling` + `ok`  | perform the pinned in-band merge, then re-probe; only `MERGED` + `mergeSha` journals `landed`       |
 | `OPEN` + `!settling` + `!ok` | `blocked` — settled with blockers (`→ retry`, bounded by `pipeline.maxAttempts`, exhaustion parks) |
+
+A merge seam answer of `OPEN` means the host or merge queue still owns
+the landing: the stage stays `'pending'` and a later wake probes the
+current lifecycle before deciding whether another pinned merge attempt
+is needed. A terminal merge answer is independently re-probed; a seam
+that claims `MERGED` while the read seam still sees another lifecycle
+throws rather than journalling the contradiction.
 
 `settling` is checked FIRST: a PR with a settled blocker AND a
 pending check is still settling — `pending` waits for free on the
@@ -40335,7 +40356,8 @@ not finished computing (`gatePending` semantics verbatim).
 
 A malformed observation — non-record, unknown `state`, `OPEN`
 without a well-formed `gate` (`ok`/`settling` non-boolean,
-`blockers` not a string list, counts not numbers) — THROWS: the
+`blockers` not a string list, counts not numbers), or `MERGED`
+without a merge sha — THROWS: the
 seam's contract broke, the pending intent is the crash marker, and
 the bounded re-fire/recheck waits for a well-formed read (same
 fail-loud posture as verify's evidence rows and work's `checkItem`).
@@ -40371,34 +40393,33 @@ wake helps. Two new `PARK_ALERTS` tags, both engine-reported
 
 #### Suspension — 'pending' leaves the intent as resume anchor
 
-`invoke` and `recheck` share ONE `settle()` — the probe is a
-read-only observation with no side effect to attest, so both paths
-answer identically: `'pending'` parks WITHOUT a verdict row (the
+`invoke` and `recheck` share ONE `settle()` whose first read is always
+the CURRENT probe. `'pending'` parks WITHOUT a verdict row (the
 verdict-less `gate` intent stays the resume anchor a later wake's
-`recheck` re-probes), a settled observation completes the record.
-No dedup channel is needed — unlike accept's `emit`, nothing was
-fired that could double. `recheck` never returns `undefined`: there
-is no "did the side effect land" question — the intent IS the read,
-and the probe always answers the CURRENT state. A `gate` intent is
-not in `DEFAULT_ADMIT_INTENTS` (`['spawn']`), so no go-marker is
-consulted and a verdict-less one re-fires only through `recheck`,
-never blind.
+`recheck` re-probes), a terminal proof completes the record. On wake,
+MERGED/CLOSED are observed before any mutation can re-fire; a still
+OPEN green PR means the pinned landing did not complete (or a host/queue
+still owns it), so the merge seam may be re-entered only through the
+same pinned, idempotent host primitive — never through a blind
+auto-merge arm. `recheck` never returns `undefined`: the probe and the
+post-merge proof answer the current world. A `gate` intent is not in
+`DEFAULT_ADMIT_INTENTS` (`['spawn']`), so no go-marker is consulted and
+a verdict-less one re-fires only through `recheck`, never blind.
 
 #### The payload — spec §typed stage outputs + provenance
 
 `ActGatePayload` merges into ctx flat AND under the stage name:
 
 ```ts
-{ verdict, state, pr, headSha?, url?, mergedBy?,
+{ verdict, state, pr, headSha?, mergeSha?, url?, mergedBy?,
   gate?: { ok, settling, blockers?, ciPending?, reviewersPending?,
            ciFailing?, openThreads?, provider?, model? },
   summary? }
 ```
 
-`state` echoes the probed lifecycle verbatim — `landed` covers BOTH a
-physically-merged PR and an OPEN one the gate cleared (merge-ready;
-the host's auto-merge owns the physical landing, a declared
-non-goal), so downstream stages read `state` to tell them apart.
+`state` echoes the proof lifecycle verbatim. `landed` is only ever
+paired with `state: 'MERGED'` plus the host-recorded `mergeSha`; a
+merge-ready OPEN PR is pending or blocked, never landed.
 
 `pr` echoes the resolved ref verbatim — capture's land scan already
 reads the `landed` record's payload as lesson evidence ("a `pr:` ref
@@ -40410,27 +40431,29 @@ the observation, never seam text.
 ### Non-goals — bro-v0pvd.2 — pipeline: act-gate (merge) stage engine — PR settle probe → landed|blocked|dropped + pending-intent suspend
 
 - The production binding — bro-qjji2.10's run-starter owns the engine
-  map (`probe` over `fetchPrActState`/`evaluateExitGate`/`gatePending`
-  plus the `ReviewFacade`, PR-target resolution from ctx/worktree).
-  This bead ships the factory + contract only.
+  map (`probe` over `fetchPrActState`/`evaluateExitGate`/`gatePending`,
+  `merge` over the `ReviewFacade`'s pinned merge primitive, plus
+  PR-target resolution from ctx/worktree). This bead ships the factory
+  + contract only.
 - The work stage's `pr`/`worktree` payload fields — bro-qjji2.12's
   engine may add them; act-gate consumes whatever ctx carries and
   fails closed when nothing usable lands.
 - Resume/wake machinery — bro-v0pvd.3 owns the run waker; the
   `pending` + `recheck` pair is the whole async contract here.
-- Merging — the stage PROBES settle state; landing the PR is the
-  host's auto-merge/act machinery, outside the formula.
+- Host queue mechanics — a native/external merge queue may own the
+  physical landing after the pinned request; the stage waits for the
+  terminal proof instead of journalling merge-ready as landed.
 
 ### Verification — bro-v0pvd.2 — pipeline: act-gate (merge) stage engine — PR settle probe → landed|blocked|dropped + pending-intent suspend
 
 - `packages/pipeline/src/stages/act-gate.test.ts` — hermetic: scripted
-  `probe` fakes → the lifecycle matrix (MERGED/CLOSED/OPEN×
-  settling×ok), pending-suspend on invoke AND recheck (idempotent —
-  probe re-asked, no dedup), ctx identity resolution (`pr`,
-  `draft_pr`, `work.*` fallback, malformed/absent → park+alert),
-  probe-undefined → park+alert, malformed observations → throw,
-  payload shape (nested gate provenance, `pr` echo), and
-  `runPipeline` slices: pending→wake→landed, blocked→retry-budget→
+  `probe`/`merge` fakes → the lifecycle matrix (MERGED/CLOSED/OPEN×
+  settling×ok), pinned-merge head propagation, post-merge proof,
+  queue-owned OPEN → pending-suspend on invoke, ctx identity
+  resolution (`pr`, `draft_pr`, `work.*` fallback, malformed/absent →
+  park+alert), probe-undefined → park+alert, malformed observations →
+  throw, payload shape (nested gate provenance, `pr` echo, merged sha),
+  and `runPipeline` slices: pending→wake→landed, blocked→retry-budget→
   park, dropped→close.
 - `npm run build`, `npm run typecheck`, `npm test` (pipeline package),
   biome on touched files.

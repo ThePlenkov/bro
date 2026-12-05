@@ -249,6 +249,11 @@ export interface MergeOpts {
   expectedHeadSha: string;
   deleteBranch?: boolean;
   admin?: boolean;
+  /** What a host policy refusal may do. 'arm' preserves the interactive
+   *  `bro merge` fallback to host auto-merge; 'never' makes the refusal
+   *  final for automation whose own gate must re-evaluate before any
+   *  future landing. Absent reads as 'arm' for backward compatibility. */
+  autoMerge?: 'arm' | 'never';
 }
 
 export interface EnqueueOpts {
@@ -458,6 +463,9 @@ export interface ReviewFacade {
    *  permissions) — the caller treats that as settled. */
   updateBranch(t: PrTarget, expectedHeadSha: string): boolean;
   /** Merge + authoritative verify — returns the post-merge state so a
-   *  merge-queue hold surfaces as a non-'MERGED' state to the caller. */
+   *  merge-queue hold surfaces as a non-'MERGED' state to the caller.
+   *  Repeating the same pinned request must join/resume the host's
+   *  pending landing or fail honestly, never submit a second independent
+   *  landing. */
   mergePr(t: PrTarget, opts: MergeOpts): string;
 }

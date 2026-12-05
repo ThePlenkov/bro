@@ -845,6 +845,24 @@ describe('githubReview', { skip: WIN32 }, () => {
     );
   });
 
+  test('autoMerge never keeps a branch-policy refusal final', () => {
+    withFakeGh(
+      { FAKE_GH_PR_MERGE_ERR: 'base branch policy prohibits the merge — add --auto' },
+      log => {
+        assert.throws(
+          () =>
+            githubReview().mergePr(target, {
+              method: 'squash',
+              expectedHeadSha: 'abc123',
+              autoMerge: 'never',
+            }),
+          /base branch policy prohibits the merge/
+        );
+        assert.doesNotMatch(readFileSync(log, 'utf8'), /--auto/);
+      }
+    );
+  });
+
   test('mergeAsync resolves a 409 by polling the uuid the rejection carries', () => {
     withFakeGh(
       {
