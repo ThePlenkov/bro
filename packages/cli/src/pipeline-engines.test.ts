@@ -122,7 +122,7 @@ function assertFanoutIdentity(
 ): void {
   assert.deepEqual(run.payload.slices[0]?.landing, { pr, mergeSha });
   assert.deepEqual(run.journaled?.slices[0]?.landing, { pr, mergeSha });
-  assert.equal(landedPr(run.call), pr);
+  assert.deepEqual(landedPr(run.call), { pr, mergeSha });
 }
 
 function evidenceHost(pr: string, mergeSha: string) {
@@ -269,6 +269,49 @@ describe('production engines(dir)', () => {
     assert.equal((out.payload as { sha?: string }).sha, mergeSha);
     assert.deepEqual(fixture.reads, [{ repo: fixture.repo, pr: 1663 }]);
     assert.deepEqual(fixture.checkShas, [mergeSha]);
+  });
+
+  test('evidence checks the validated slice mergeSha even when the host answers a stale one', async () => {
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
+    const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
+    const staleSha = '0000000000000000000000000000000000000000';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+
+    // the host re-read answers a DIFFERENT merge commit — the validated
+    // child identity must still pin the evidence checks
+    const fixture = evidenceHost(pr, staleSha);
+    const out = await invokeEvidenceInRepo(fixture.host, run.call);
+    assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
+    assert.equal((out.payload as { sha?: string }).sha, mergeSha);
+    assert.deepEqual(fixture.checkShas, [mergeSha]);
+  });
+
+  test('a corrupt multi-slice journal fails loud instead of degrading to unverifiable', async () => {
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
+    const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    // a second landed slice whose landing is malformed — journal
+    // corruption the ambiguity rule must not silently swallow
+    run.call.ctx.develop = {
+      slices: [
+        { state: 'landed', landing: { pr, mergeSha } },
+        { state: 'landed', landing: { pr, mergeSha: '' } },
+      ],
+    };
+    assert.throws(() => landedPr(run.call), /malformed merge identity/);
+  });
+
+  test('several well-formed landed slices still resolve to no ref — never the wrong merge', async () => {
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
+    const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    run.call.ctx.develop = {
+      slices: [
+        { state: 'landed', landing: { pr, mergeSha } },
+        { state: 'landed', landing: { pr: 1664, mergeSha: 'abc123' } },
+      ],
+    };
+    assert.equal(landedPr(run.call), undefined);
   });
 
   test('building the map needs no judge or review connector configured', () => {

@@ -888,7 +888,16 @@ const asRecord = (v: unknown): Record<string, unknown> | undefined =>
     ? (v as Record<string, unknown>)
     : undefined;
 
-function fanoutLandingPr(landing: Record<string, unknown>): ActGatePrRef {
+/** The validated merge identity of one landed fanout slice — the PR ref
+ *  AND the exact merge commit the child landed. Evidence must check
+ *  THIS sha: re-reading the host for it can answer with a stale or
+ *  inconsistent commit. */
+export interface LandedMergeIdentity {
+  pr: ActGatePrRef;
+  mergeSha?: string;
+}
+
+function fanoutLandingPr(landing: Record<string, unknown>): LandedMergeIdentity {
   if (!isActGatePrRef(landing.pr)) {
     throw new Error('evidence: a landed fanout slice carries malformed merge identity');
   }
@@ -898,16 +907,25 @@ function fanoutLandingPr(landing: Record<string, unknown>): ActGatePrRef {
   if (landing.mergeSha === '') {
     throw new Error('evidence: a landed fanout slice carries malformed merge identity');
   }
-  return landing.pr;
+  return { pr: landing.pr, mergeSha: landing.mergeSha };
 }
 
-/** The single landed slice's PR identity in a develop payload. Several
- *  landed slices are NOT collapsed into one proof object — the current
- *  evidence report is single-commit shaped, so ambiguity resolves to no
- *  ref rather than proving the wrong merge. A present but malformed
- *  landing is journal corruption and fails loud; an absent one is the
- *  pre-bro-l42lx.27 journal shape and stays honestly unverifiable. */
-function fanoutLandedPr(ctx: PipelineContext): ActGatePrRef | undefined {
+/** A landed row's present landing, validated. Absent → undefined (the
+ *  pre-bro-l42lx.27 journal shape); malformed → loud corruption. */
+function validatedLanding(row: Record<string, unknown>): LandedMergeIdentity | undefined {
+  const landing = asRecord(row.landing);
+  return landing === undefined ? undefined : fanoutLandingPr(landing);
+}
+
+/** The single landed slice's merge identity in a develop payload.
+ *  Several landed slices are NOT collapsed into one proof object — the
+ *  current evidence report is single-commit shaped, so ambiguity
+ *  resolves to no ref rather than proving the wrong merge. Every
+ *  present landing is validated BEFORE the ambiguity rule applies, so
+ *  a corrupt multi-slice journal fails loud instead of degrading into
+ *  merely unverifiable; an absent landing stays honestly
+ *  unverifiable. */
+function fanoutLandedPr(ctx: PipelineContext): LandedMergeIdentity | undefined {
   const develop = asRecord(ctx.develop);
   const rows = develop?.slices;
   if (!Array.isArray(rows)) return undefined;
@@ -915,25 +933,26 @@ function fanoutLandedPr(ctx: PipelineContext): ActGatePrRef | undefined {
     .map(asRecord)
     .filter((r): r is Record<string, unknown> => r !== undefined)
     .filter(r => r.state === 'landed');
+  const validated = landed.map(validatedLanding);
   if (landed.length !== 1) return undefined;
-  const landing = asRecord(landed[0]?.landing);
-  if (landing === undefined) return undefined;
-  return fanoutLandingPr(landing);
+  return validated[0];
 }
+
+const isPrRefShape = (raw: unknown): raw is ActGatePrRef =>
+  typeof raw === 'number' || typeof raw === 'string' || (typeof raw === 'object' && raw !== null);
 
 /** The landed PR a ship run's evidence proves — the merge stage's `pr`
  *  (flat or under `work`) on the fast path, or the one landed slice's
- *  fanout-propagated merge identity on a developed ship run. */
-export function landedPr(call: StageCall): ActGatePrRef | undefined {
+ *  fanout-propagated merge identity on a developed ship run. The fanout
+ *  identity carries its validated mergeSha so the evidence probe checks
+ *  the exact commit the child landed, never a re-read host answer. */
+export function landedPr(call: StageCall): LandedMergeIdentity | undefined {
   const work = call.ctx.work;
   const nested =
     typeof work === 'object' && work !== null ? (work as Record<string, unknown>).pr : undefined;
-  const raw = call.ctx.pr ?? nested ?? fanoutLandedPr(call.ctx);
-  return typeof raw === 'number' ||
-    typeof raw === 'string' ||
-    (typeof raw === 'object' && raw !== null)
-    ? (raw as ActGatePrRef)
-    : undefined;
+  const fast = call.ctx.pr ?? nested;
+  if (fast !== undefined) return isPrRefShape(fast) ? { pr: fast } : undefined;
+  return fanoutLandedPr(call.ctx);
 }
 
 /** The ship evidence engine (BRO-21 S7) — bound so the `bro review
@@ -949,9 +968,11 @@ function shipEvidenceEngine(dir: string, store: TaskStore): EngineMap['evidence'
   };
   return shipEvidenceStage({
     probe: (call: StageCall): EvidenceObservation | undefined => {
-      const ref = landedPr(call);
-      const target = ref === undefined ? undefined : prTargetFor(host(), ref);
-      return target === undefined ? undefined : observeEvidence(host(), target).obs;
+      const landed = landedPr(call);
+      const target = landed === undefined ? undefined : prTargetFor(host(), landed.pr);
+      return target === undefined
+        ? undefined
+        : observeEvidence(host(), target, landed?.mergeSha).obs;
     },
     tasks: () => store,
     answers: fileAnswerFeed(dir),
