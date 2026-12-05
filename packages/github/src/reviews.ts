@@ -12,6 +12,7 @@ import {
   ghJsonAsync,
   ghTry,
   ghTryAsync,
+  pooled,
   prLink,
   resolveRepo,
   resolveRepoAsync,
@@ -1483,25 +1484,6 @@ async function prFilesAsync(t: PrTarget): Promise<string[]> {
 // through the per-PR methods (~5-7 spawnSync each — a 100-PR scan reads
 // as hung). Aliased GraphQL fields fold a whole chunk of PRs into one
 // call; a small pool overlaps the chunks.
-
-/** Run `fn` over `items` with at most `cap` in flight — a Promise pool,
- *  not a thread pool: the win is overlapping `gh` processes. A cap <= 0
- *  clamps to one serial worker — zero workers would silently process
- *  nothing. */
-async function pooled<T>(items: T[], cap: number, fn: (item: T) => Promise<void>): Promise<void> {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.max(1, Math.min(cap, items.length)) }, async () => {
-      while (next < items.length) {
-        const index = next;
-        next += 1;
-        const item = items.at(index);
-        if (item === undefined) break;
-        await fn(item); // NOSONAR — serial within a worker; the workers overlap
-      }
-    })
-  );
-}
 
 function chunks<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
