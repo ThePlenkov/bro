@@ -20,7 +20,9 @@
  * can never double a respawn.
  */
 import { join } from 'node:path';
-import { holdFileLock, type MaybePromise, mintRunId } from '@broject/core';
+import { holdFileLock, JudgeUnavailable, type MaybePromise, mintRunId } from '@broject/core';
+import { readItemChannelRows } from './customer.ts';
+import { latestDelegationStamp } from './delegation.ts';
 import {
   entryStage,
   type GateOn,
@@ -348,6 +350,8 @@ interface AlertSpec {
   alert: string;
   detail?: string;
   resume?: string;
+  /** the open intent this alert preserves for recheck-first resume */
+  pendingSeq?: number;
 }
 
 /** The run's threaded context — the Checks-pattern bag that keeps the
@@ -860,6 +864,7 @@ function alertStep(run: Run, to: NextStep, a: AlertSpec): { halt: RunResult } {
   row.alert = a.alert;
   if (a.detail !== undefined) row.detail = a.detail;
   if (a.resume !== undefined) row.resume = a.resume;
+  if (a.pendingSeq !== undefined) row.pending_seq = a.pendingSeq;
   run.journal.append(row);
   return {
     halt: result(run, 'park', to.stage, { alert: a.alert, detail: a.detail }),
@@ -926,9 +931,55 @@ interface SideEffect {
   viaAdmit: boolean;
 }
 
+/** The latest delegation identity visible when an alert is written.
+ *  Journaling that baseline keeps a pre-existing row from reading as
+ *  fresh wake input; a row appended after the park has a different
+ *  fingerprint and wakes through the handback path. No durable repo
+ *  dir means there is no channel to baseline. */
+const delegationBaseline = (at: { dir?: string; runId: string; item: string }): string => {
+  if (at.dir === undefined) {
+    return '';
+  }
+  return (
+    latestDelegationStamp(readItemChannelRows({ dir: at.dir, runId: at.runId, item: at.item })) ??
+    ' [delegation none]'
+  );
+};
+
+/** The judge-outage park alert as an engine outcome — same shape the
+ *  accept gate's own handback carries, so one wake path serves both. */
+const outageOutcome = (
+  e: JudgeUnavailable,
+  at: { dir?: string; runId: string; item: string }
+): EngineAlert => ({
+  alert: PARK_ALERTS.judgeUnavailable,
+  detail:
+    `judge backend unavailable — ${e.message}; the run parks instead of crashing: ` +
+    'a fresh customer-channel record (`bro pipeline answer …`) or a delegation row ' +
+    'resumes the stage once the backend recovers; `bro ship abandon` ends the run' +
+    delegationBaseline(at),
+});
+
+/** A {@link JudgeUnavailable} escaping a stage engine is judge
+ *  unavailability, never a crash (specs/BRO-21-ship.spec.md R3's
+ *  unavailability contract generalized to every delegated settle —
+ *  bro-l42lx.24): the runner journals the customer-wakeable
+ *  `judge-unavailable` park instead of dying exit 1 with no journaled
+ *  verdict and no customer path. Any other throw keeps the
+ *  crash-marker contract — the pending intent row is the resume
+ *  anchor a wake re-fires. */
+const outageOrThrow = (
+  e: unknown,
+  at: { dir?: string; runId: string; item: string }
+): EngineAlert => {
+  if (e instanceof JudgeUnavailable) return outageOutcome(e, at);
+  throw e;
+};
+
 /** The side effect: consult `admit` first for spawn-like intents (the
  *  go-marker seam — an EngineResult back means admission itself
- *  produced the verdict and the engine never runs). */
+ *  produced the verdict and the engine never runs). A judge outage
+ *  the engine lets escape settles as the outage park outcome. */
 async function sideEffect(
   run: Run,
   stage: PipelineStage,
@@ -936,13 +987,17 @@ async function sideEffect(
   to: NextStep
 ): Promise<SideEffect> {
   const call = stageCall(run, stage, to);
-  if (run.admit !== undefined && run.admitIntents.includes(intentFor(stage))) {
-    const admitted = await run.admit(call);
-    if (admitted !== true) {
-      return { res: admitted, viaAdmit: true };
+  try {
+    if (run.admit !== undefined && run.admitIntents.includes(intentFor(stage))) {
+      const admitted = await run.admit(call);
+      if (admitted !== true) {
+        return { res: admitted, viaAdmit: true };
+      }
     }
+    return { res: await handler.invoke(call), viaAdmit: false };
+  } catch (e) {
+    return { res: outageOrThrow(e, call), viaAdmit: false };
   }
-  return { res: await handler.invoke(call), viaAdmit: false };
 }
 
 /** Payload → context: stored under its stage name AND merged flat (the
@@ -1008,16 +1063,34 @@ function reentryStep(run: Run, out: EngineResult, target: string, to: NextStep):
   return { go: { stage: target, attempt: 1, fixRound: round, notes } };
 }
 
+/** The attempts-exhausted park's customer ask (bro-dhzj7) — the alert
+ *  is customer-repairable in the wake contract, so the detail names
+ *  the choices verbatim: retry-more rides the customer channel (a
+ *  fresh record wakes the stage into a NEW attempt budget), abandon
+ *  is the explicit terminal command, and a delegation row hands the
+ *  retry decision to the judge the same way. Never a bare operator
+ *  park: a run whose budget is spent is recoverable by its customer. */
+const attemptsExhaustedDetail = (spent: number, max: number): string =>
+  `${spent}/${max} attempts spent — the customer decides: ` +
+  'a fresh `bro pipeline answer <item> -m retry-more` record retries the stage ' +
+  'with a fresh attempt budget, a new delegation row hands the decision to the judge, ' +
+  'or `bro ship abandon` ends the run';
+
+/** The attempts-exhausted alert at this instant — its detail carries
+ *  the current delegation fingerprint as the consumption baseline, so
+ *  only a delegation row appended after the park can wake the retry. */
+const attemptsAlert = (run: Run, stage: string, spent: number): AlertSpec => ({
+  alert: PARK_ALERTS.attemptsExhausted,
+  detail: attemptsExhaustedDetail(spent, run.maxAttempts) + delegationBaseline(run),
+  resume: stage,
+});
+
 /** `retry` — re-run the SAME stage, bounded by the attempt budget;
  *  exhaustion falls to park (spec §terminal actions). The rest of
  *  `to` carries: a retry during scoped fix keeps its round and notes. */
 function retryStep(run: Run, to: NextStep): Step {
   if (to.attempt >= run.maxAttempts) {
-    return alertStep(run, to, {
-      alert: PARK_ALERTS.attemptsExhausted,
-      detail: `${to.attempt}/${run.maxAttempts} attempts spent`,
-      resume: to.stage,
-    });
+    return alertStep(run, to, attemptsAlert(run, to.stage, to.attempt));
   }
   return { go: { ...to, attempt: to.attempt + 1 } };
 }
@@ -1071,6 +1144,29 @@ function skipStage(run: Run, to: NextStep): Step {
   return transitionStep(run, { verdict: SKIP_VERDICT }, to);
 }
 
+/** Complete a successful invocation: the same intent seq settles,
+ *  admission-mediated verdicts keep their marker, and only a direct
+ *  engine answer absorbs payload context. */
+function settleInvocation(input: {
+  run: Run;
+  stage: PipelineStage;
+  intent: JournalRow;
+  res: EngineResult;
+  viaAdmit: boolean;
+  to: NextStep;
+}): Step {
+  const { run, stage, intent, res, viaAdmit, to } = input;
+  const done = verdictRow(intent, res);
+  if (viaAdmit) {
+    done.admit = true;
+  }
+  run.journal.append(done);
+  if (!viaAdmit) {
+    absorb(run, stage.name, res.payload);
+  }
+  return transitionStep(run, res, to);
+}
+
 /** intent → (admit →) engine → verdict → transition, journaled
  *  write-ahead. An engine throw propagates: the pending intent IS the
  *  crash marker resume re-checks. */
@@ -1107,17 +1203,13 @@ async function invokeStage(run: Run, stage: PipelineStage, to: NextStep): Promis
       alert: res.alert,
       detail: res.detail,
       resume: to.stage,
+      // a judge outage can surface AFTER the engine's external effect
+      // fired; the alert must not erase the write-ahead anchor that
+      // makes resume recheck that effect before any retry
+      ...(res.alert === PARK_ALERTS.judgeUnavailable ? { pendingSeq: intent.seq } : {}),
     });
   }
-  const done = verdictRow(intent, res);
-  if (viaAdmit) {
-    done.admit = true;
-  }
-  run.journal.append(done);
-  if (!viaAdmit) {
-    absorb(run, stage.name, res.payload);
-  }
-  return transitionStep(run, res, to);
+  return settleInvocation({ run, stage, intent, res, viaAdmit, to });
 }
 
 /** One loop tick: stage exists → admission → gate → occupancy →
@@ -1224,11 +1316,7 @@ function refire(run: Run, stage: PipelineStage, last: JournalRow, to: NextStep):
  *  attestation). */
 function refireAttempt(run: Run, last: JournalRow, to: NextStep): Step {
   if (last.attempt >= run.maxAttempts) {
-    return alertStep(run, to, {
-      alert: PARK_ALERTS.attemptsExhausted,
-      detail: `${last.attempt}/${run.maxAttempts} attempts spent`,
-      resume: last.stage,
-    });
+    return alertStep(run, to, attemptsAlert(run, last.stage, last.attempt));
   }
   return { go: { ...to, stage: last.stage, attempt: last.attempt + 1 } };
 }
@@ -1239,6 +1327,46 @@ function settleRecheck(run: Run, last: JournalRow, res: EngineResult, to: NextSt
   run.journal.append(verdictRow(last, res));
   absorb(run, last.stage, res.payload);
   return unpark(last, transitionStep(run, res, to));
+}
+
+/** The recheck hook's answer, outage-guarded: same unavailability
+ *  contract as the invoke path — a judge outage mid-recheck settles
+ *  as the outage park outcome instead of crashing the wake. */
+async function recheckOutcome(
+  handler: EngineHandler,
+  call: StageCall
+): Promise<EngineOutcome | undefined> {
+  try {
+    return await handler.recheck?.(call);
+  } catch (e) {
+    return outageOrThrow(e, call);
+  }
+}
+
+/** Settle an alert escaping recheck. Non-outage alerts on spawn-like
+ *  intents still halt rowless (their ordinary alert-resume path would
+ *  blind re-fire); judge-unavailable journals a durable wake anchor
+ *  linked to the write-ahead intent it preserves. */
+function recheckAlertStep(input: {
+  run: Run;
+  stage: PipelineStage;
+  last: JournalRow;
+  to: NextStep;
+  alert: EngineAlert;
+}): Step {
+  const { run, stage, last, to, alert: r } = input;
+  const outage = r.alert === PARK_ALERTS.judgeUnavailable;
+  if (!outage && run.admitIntents.includes(intentFor(stage))) {
+    return {
+      halt: result(run, 'park', last.stage, { alert: r.alert, detail: r.detail }),
+    };
+  }
+  return alertStep(run, to, {
+    alert: r.alert,
+    detail: r.detail,
+    resume: last.stage,
+    ...(outage ? { pendingSeq: last.seq } : {}),
+  });
 }
 
 /** The pending-intent path: ask the engine whether its side effect
@@ -1260,7 +1388,7 @@ async function recheckStep(run: Run, last: JournalRow, to: NextStep): Promise<St
   if (handler?.recheck === undefined) {
     return refire(run, stage, last, to);
   }
-  const r = await handler.recheck(stageCall(run, stage, to));
+  const r = await recheckOutcome(handler, stageCall(run, stage, to));
   if (r === 'pending') {
     return {
       halt: result(run, 'park', last.stage, {
@@ -1272,21 +1400,7 @@ async function recheckStep(run: Run, last: JournalRow, to: NextStep): Promise<St
     return refireAttempt(run, last, to);
   }
   if (isEngineAlert(r)) {
-    // an alert row's resume path re-enters through invokeStage — a
-    // blind re-fire of a spawn-like side effect this pending intent
-    // still anchors (the same hole refire's no-hook park exists to
-    // close). Halt WITHOUT a row: the intent stays the resume anchor
-    // and every wake re-asks the hook.
-    if (run.admitIntents.includes(intentFor(stage))) {
-      return {
-        halt: result(run, 'park', last.stage, { alert: r.alert, detail: r.detail }),
-      };
-    }
-    return alertStep(run, to, {
-      alert: r.alert,
-      detail: r.detail,
-      resume: last.stage,
-    });
+    return recheckAlertStep({ run, stage, last, to, alert: r });
   }
   return settleRecheck(run, last, r, to);
 }
@@ -1359,6 +1473,12 @@ async function resumeStep(
       resume: last.stage,
     });
   }
+  // a preserved pending intent wins over its covering outage alert:
+  // the side effect may already have landed, so the engine's recheck
+  // must attest before the alert's resume stage may fire anything again
+  if (pending !== undefined) {
+    return recheckStep(run, pending, to);
+  }
   if (last.alert !== undefined) {
     if (last.alert === PARK_ALERTS.formulaDrift) {
       driftAck(run, last);
@@ -1374,9 +1494,6 @@ async function resumeStep(
         notes: last.notes,
       },
     };
-  }
-  if (pending !== undefined) {
-    return recheckStep(run, pending, to);
   }
   // pendingRecord already proved the tail is verdict-settled — TS
   // just can't see through the helper

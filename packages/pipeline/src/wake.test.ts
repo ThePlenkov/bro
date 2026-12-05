@@ -6,105 +6,39 @@
  * Hermetic: fake journal dirs, scripted engines, injected probes.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { holdFileLock, type JudgeFacade, testRepoInit } from '@broject/core';
+import { holdFileLock, type JudgeFacade, JudgeUnavailable } from '@broject/core';
 import { parse } from 'smol-toml';
 import {
   appendCustomerRecord,
+  type CustomerAnswer,
+  contentDigest,
   customerChannelPath,
   fileChannelRows,
   fileVerdictStore,
+  signCustomerRecord,
 } from './customer.ts';
-import { delegationRecord } from './delegation.ts';
+import { delegationFingerprint, delegationRecord } from './delegation.ts';
 import { parsePipelineFormula } from './formula.ts';
-import {
-  appendJournalRow,
-  type JournalRow,
-  pipelineDir,
-  pipelineStarterLockPath,
-} from './journal.ts';
+import { type JournalRow, pipelineStarterLockPath } from './journal.ts';
 import {
   type EngineFn,
   type EngineMap,
   type RunResult,
   resumePipeline,
+  runPipeline,
   type StageCall,
 } from './runner.ts';
 import { SPEC_FORMULA } from './spec-formula.fixture.ts';
 import { acceptStage } from './stages/accept.ts';
 import { childRunId } from './stages/fanout.ts';
+import { specEngineScript, engineSpy as spy, spyEngineMap } from './testkit.ts';
 import { type ResolvedRun, scanPipelineRuns, type WakeDeps, wakePipeline } from './wake.ts';
+import { acceptPending, CUSTOMER, ITEM, repo, SHA, TS, tmp, writeRun } from './wake-fixture.ts';
 
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
-const SHA = 'cafebabe';
-const CUSTOMER = 'customer-1';
-const ITEM = 'bro-wake1';
-const TS = '2026-01-01T00:00:00.000Z';
-
-const tmp = () => mkdtempSync(join(tmpdir(), 'pipeline-wake-'));
-
-/** A repo with an empty pipeline plane. */
-const repo = () => {
-  const dir = tmp();
-  testRepoInit(dir);
-  const d = pipelineDir({ dir });
-  assert.ok(d !== null);
-  return { dir, d };
-};
-
-const row = (over: Partial<JournalRow>): JournalRow => ({
-  run_id: 'R1',
-  item: ITEM,
-  seq: 1,
-  stage: 'classify',
-  intent: 'judge',
-  attempt: 1,
-  formula_sha: SHA,
-  ts: TS,
-  customer: CUSTOMER,
-  ...over,
-});
-
-/** A journal file's rows — seqs auto-assigned unless overridden. */
-const writeRun = (
-  d: string,
-  runId: string,
-  item: string,
-  stages: { stage: string; intent: string; verdict?: string; extra?: Partial<JournalRow> }[]
-): void => {
-  const file = join(d, `${runId}.journal.jsonl`);
-  stages.forEach((s, i) => {
-    appendJournalRow(
-      file,
-      row({
-        run_id: runId,
-        item,
-        seq: i + 1,
-        stage: s.stage,
-        intent: s.intent,
-        ...(s.verdict !== undefined ? { verdict: s.verdict } : {}),
-        ...s.extra,
-      })
-    );
-  });
-};
-
-/** A settled-tail run parked at accept's emit — the customer-wait
- *  anchor every verdict test shares. */
-const acceptPending = (d: string, runId = 'R1', item = ITEM): void =>
-  writeRun(d, runId, item, [
-    { stage: 'classify', intent: 'judge', verdict: 'solo' },
-    { stage: 'route', intent: 'judge', verdict: 'spawn' },
-    { stage: 'intake', intent: 'spec', verdict: 'accepted' },
-    { stage: 'work', intent: 'spawn', verdict: 'done' },
-    { stage: 'verify', intent: 'verify', verdict: 'verified' },
-    { stage: 'review', intent: 'judge', verdict: 'push' },
-    { stage: 'accept', intent: 'emit' }, // verdict-less — the pending anchor
-  ]);
-
 /** A contract-formula candidate parked at work by the in-flight
  *  semaphore — the capacity-anchor fixture the occupancy tests share. */
 const writeSaturatedAtWork = (d: string): void =>
@@ -132,6 +66,70 @@ const tailEngines = (): EngineMap => ({
 });
 
 const noKey = (): string | undefined => undefined;
+
+/** A retry-more answer in the wire shape `bro pipeline answer` writes,
+ *  optionally MAC-signed under a fixed test key. */
+type RetryAnswerInput = { ts: string; key?: string; answers?: unknown };
+
+const retryAnswer = (input: RetryAnswerInput): CustomerAnswer => {
+  const answers = input.answers ?? 'retry-more';
+  const rec: CustomerAnswer = {
+    kind: 'answer',
+    item: ITEM,
+    answers,
+    by: CUSTOMER,
+    ts: input.ts,
+  };
+  if (input.key !== undefined) {
+    rec.signature = signCustomerRecord(input.key, {
+      runId: 'R1',
+      item: ITEM,
+      kind: 'answer',
+      content: contentDigest(answers),
+      signer: CUSTOMER,
+      ts: input.ts,
+    });
+  }
+  return rec;
+};
+
+/** An attempts-exhausted alert tail with the runner's delegation
+ *  consumption baseline (none unless one is supplied). */
+const writeAttemptsExhausted = (input: { dir: string; delegationBaseline?: string }): void =>
+  writeRun(input.dir, 'R1', ITEM, [
+    {
+      stage: 'triage',
+      intent: 'alert',
+      extra: {
+        alert: 'attempts-exhausted',
+        detail: `3/3 attempts spent — the customer decides [delegation ${input.delegationBaseline ?? 'none'}]`,
+        resume: 'triage',
+      },
+    },
+  ]);
+
+/** The attempts-exhausted fixture's wake deps — resume is stubbed:
+ *  these tests pin the authorization decision, not the stage drive. */
+const attemptWakeDeps = (input: { dir: string; key?: string }): WakeDeps => ({
+  dir: input.dir,
+  resolve: async () => ({
+    formula: TRIAGE_TAIL,
+    opts: { engines: {}, dir: input.dir, formulaSha: SHA, admit: () => true },
+  }),
+  resume: async (_f, item) => ({ item }) as unknown as RunResult,
+  channelKey: input.key === undefined ? noKey : () => input.key,
+});
+
+const wakeAction = async (deps: WakeDeps) => (await wakePipeline(deps)).runs[0]?.action;
+
+const r1Channel = (input: { dir: string }): string => {
+  const channel = customerChannelPath({ dir: input.dir, runId: 'R1' });
+  assert.ok(channel !== null);
+  return channel;
+};
+
+const judgeDelegation = (input: { by: string; ts: string }) =>
+  delegationRecord({ runId: 'R1', item: ITEM, spec: { delegate: 'judge' }, ...input });
 
 /** The resolver every test shares — the run spec is ambient here;
  *  prod binds it from the formula sidecar + engine module (.10). */
@@ -1068,6 +1066,119 @@ describe('wakePipeline — ship runs (BRO-21 S7)', () => {
     });
     assert.equal(report.runs[0]?.action, 'woken');
     assert.deepEqual(resumed, [ITEM], 'a reported wake must actually resume the run');
+  });
+
+  test('attempts-exhausted waits with no input, wakes on the exact retry-more answer (bro-dhzj7)', async () => {
+    const { dir, d } = repo();
+    writeAttemptsExhausted({ dir: d });
+    const deps = attemptWakeDeps({ dir });
+    const waiting = await wakePipeline(deps);
+    assert.equal(waiting.runs[0]?.action, 'waiting');
+    assert.match(waiting.runs[0]?.detail ?? '', /retry-more/);
+    appendCustomerRecord(r1Channel({ dir }), retryAnswer({ ts: '2026-01-01T00:01:00.000Z' }));
+    assert.equal(await wakeAction(deps), 'woken');
+  });
+
+  test('attempts-exhausted ignores free-form, stale, and malformed retry input', async () => {
+    const { dir, d } = repo();
+    writeAttemptsExhausted({ dir: d });
+    const channel = r1Channel({ dir });
+    for (const input of [
+      { ts: '2026-01-01T00:01:00.000Z', answers: 'please retry-more' },
+      { ts: '2026-01-01T00:02:00.000Z', answers: { answers: 'retry-more' } },
+      { ts: TS }, // same instant as the alert — not fresh
+      { ts: 'not-a-time' },
+    ]) {
+      appendCustomerRecord(channel, retryAnswer(input));
+    }
+    assert.equal(await wakeAction(attemptWakeDeps({ dir })), 'waiting');
+  });
+
+  test('attempts-exhausted requires the answer MAC in keyed mode', async () => {
+    const { dir, d } = repo();
+    writeAttemptsExhausted({ dir: d });
+    const deps = attemptWakeDeps({ dir, key: 'wake-test-key' });
+    const channel = r1Channel({ dir });
+    appendCustomerRecord(channel, retryAnswer({ ts: '2026-01-01T00:01:00.000Z' }));
+    assert.equal(await wakeAction(deps), 'waiting', 'an unsigned retry-more is a forgery keyed');
+    appendCustomerRecord(
+      channel,
+      retryAnswer({ ts: '2026-01-01T00:02:00.000Z', key: 'wake-test-key' })
+    );
+    assert.equal(await wakeAction(deps), 'woken');
+  });
+
+  test('attempts-exhausted consumes the baseline delegation and requires a fresh valid row', async () => {
+    const { dir, d } = repo();
+    const channel = r1Channel({ dir });
+    const original = judgeDelegation({ by: CUSTOMER, ts: '2025-12-31T23:59:00.000Z' });
+    appendCustomerRecord(channel, original);
+    writeAttemptsExhausted({ dir: d, delegationBaseline: delegationFingerprint({ ...original }) });
+    const deps = attemptWakeDeps({ dir });
+    assert.equal(await wakeAction(deps), 'waiting', 'the parked baseline is already consumed');
+    appendCustomerRecord(channel, original);
+    assert.equal(await wakeAction(deps), 'waiting', 'replaying the same row is not a new decision');
+    appendCustomerRecord(
+      channel,
+      judgeDelegation({ by: 'worker', ts: '2026-01-01T00:01:00.000Z' })
+    );
+    assert.equal(
+      await wakeAction(deps),
+      'waiting',
+      'an invalid latest row never authorizes budget'
+    );
+    appendCustomerRecord(
+      channel,
+      judgeDelegation({ by: CUSTOMER, ts: '2026-01-01T00:02:00.000Z' })
+    );
+    assert.equal(await wakeAction(deps), 'woken');
+  });
+
+  test('a judge-unavailable wake resumes through wakePipeline and rechecks before any retry', async () => {
+    const { dir } = repo();
+    const firstEngines = specEngineScript();
+    firstEngines.fleet = spy([new JudgeUnavailable('judge backend timed out')]);
+    const parked = await runPipeline(FORMULA, ITEM, {
+      engines: spyEngineMap(firstEngines),
+      dir,
+      formulaSha: SHA,
+      admit: () => true,
+      runId: 'R1',
+    });
+    assert.equal(parked.outcome, 'park');
+    assert.equal(parked.alert, 'judge-unavailable');
+    const channel = customerChannelPath({ dir, runId: 'R1' });
+    assert.ok(channel !== null);
+    appendCustomerRecord(channel, {
+      kind: 'answer',
+      item: ITEM,
+      answers: 'backend recovered',
+      ts: new Date(Date.now() + 1_000).toISOString(),
+    });
+    const invokeAgain = spy([{ verdict: 'done', payload: { pr: 999 } }]);
+    let rechecks = 0;
+    const waking = specEngineScript();
+    waking.judge = spy([{ verdict: 'push', payload: { notes: 'looks good' } }]);
+    const engines: EngineMap = {
+      ...spyEngineMap(waking),
+      fleet: {
+        invoke: invokeAgain.fn,
+        recheck: () => {
+          rechecks += 1;
+          return { verdict: 'done', payload: { pr: 7 } };
+        },
+      },
+    };
+    const report = await wakePipeline({
+      dir,
+      resolve: async () => ({
+        formula: FORMULA,
+        opts: { engines, dir, formulaSha: SHA, admit: () => true },
+      }),
+    });
+    assert.equal(report.runs[0]?.action, 'woken');
+    assert.equal(rechecks, 1, 'wakePipeline drove the recheck-first resume path');
+    assert.equal(invokeAgain.calls.length, 0, 'the interrupted spawn was never fired twice');
   });
 
   test('evidence red parks on the regression ask; an answer wakes it', async () => {

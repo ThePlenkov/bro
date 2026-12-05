@@ -248,22 +248,30 @@ const isUpto = (v: unknown): v is number => typeof v === 'number' && Number.isIn
 const markerBound = (r: Record<string, unknown>, i: number): number =>
   isUpto(r.upto) ? r.upto : i + 1;
 
-/** The durable channel-rows binding — THIS run's customer channel
- *  rows scoped to the call's item (empty outside a repo or before the
- *  first record). A channel is per-run but records carry `item`: a
- *  sibling item's later delegation must neither override nor
- *  invalidate this item's — the same scoping the waker's channel read
- *  applies. Item-less rows stay in, so the delegation reader still
- *  rejects them loud. */
+/** THIS run's customer channel rows scoped to one item — empty
+ *  outside a repo or before the first record. A channel is per-run
+ *  but records carry `item`: a sibling item's row must neither
+ *  override nor invalidate this item's input. Item-less rows stay in,
+ *  so trust readers still reject them loud. A PRESENT but unreadable
+ *  file throws like the stage seams do. */
+export interface ItemChannelQuery extends JournalLocator {
+  item: string;
+}
+
+export function readItemChannelRows(q: ItemChannelQuery): unknown[] {
+  const file = customerChannelPath(q);
+  return file === null
+    ? []
+    : readCustomerFile(file).filter(
+        r => !isRecord(r) || typeof r.item !== 'string' || r.item === q.item
+      );
+}
+
+/** The durable channel-rows binding — {@link readItemChannelRows}
+ *  scoped to the call's run and item. */
 export function fileChannelRows(dir: string) {
-  return (call: StageCall): unknown[] => {
-    const file = customerChannelPath({ dir, runId: call.runId });
-    return file === null
-      ? []
-      : readCustomerFile(file).filter(
-          r => !isRecord(r) || typeof r.item !== 'string' || r.item === call.item
-        );
-  };
+  return (call: StageCall): unknown[] =>
+    readItemChannelRows({ dir, runId: call.runId, item: call.item });
 }
 
 /** Rows not yet covered by a `consumed` marker — the pending answer

@@ -14,74 +14,30 @@ import {
   JOURNAL_EVENTS,
   PARK_ALERTS,
   type RecheckFn,
-  type RunOptions,
   resumePipeline,
   runPipeline,
   type StageCall,
 } from './runner.ts';
-import { SPEC_FORMULA } from './spec-formula.fixture.ts';
-import { type EngineSpy as Spy, engineSpy as spy } from './testkit.ts';
+import {
+  crashingSpecScript,
+  runSpecPipeline,
+  specEngineScript,
+  specPipelineFormula,
+  specPipelineSha,
+  engineSpy as spy,
+  spyEngineMap,
+} from './testkit.ts';
 
 /** The spec's own 6-stage formula (specs/bro-7d5nb.md) — derived from
  *  the SAME TOML fixture the parser conformance test parses, so the
  *  runner tests always drive the graph the parser actually produces. */
-const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
-
-const SHA = 'deadbeef';
-
-const happyScript = (complexity = 'complex') => ({
-  judge: spy([
-    { verdict: 'solo', payload: { group: 'solo', complexity, rank: 1 } },
-    {
-      verdict: 'spawn',
-      payload: {
-        class: 'interactive',
-        kind: 'ts',
-        orch: 'foreground',
-        timing: 'now',
-      },
-    },
-    { verdict: 'push', payload: { notes: 'looks good' } },
-  ]),
-  // intake re-runs on every route → spawn — a rate_limited/admit
-  // refusal re-route crosses it again, so the script carries two
-  intake: spy([{ verdict: 'accepted' }, { verdict: 'accepted' }]),
-  fleet: spy([{ verdict: 'done', payload: { pr: 42 } }]),
-  e2e: spy([
-    {
-      verdict: 'verified',
-      payload: {
-        rows: [{ ac: 'ships', verdict: 'pass', proof: { kind: 'test-run', ref: 'run-1' } }],
-      },
-    },
-  ]),
-  accept: spy([{ verdict: 'accepted', payload: { accepted_by: 'customer-1' } }]),
-  'act-gate': spy([{ verdict: 'landed' }]),
-  learn: spy([{ verdict: 'captured', payload: { lessons: 0, followups: [] } }]),
-});
-
-/** Spy map → EngineMap. */
-const emap = (e: Record<string, Spy>): EngineMap =>
-  Object.fromEntries(Object.entries(e).map(([k, s]) => [k, s.fn])) as EngineMap;
-
-// admit-all by default — spawn-like intents REQUIRE the seam; tests
-// exercising refusals or the unbound-seam park override it.
-const run = (engines: EngineMap, opts: Partial<RunOptions> = {}, journal = memoryJournal()) =>
-  runPipeline(FORMULA, 'bro-7d5nb.2', {
-    engines,
-    journal,
-    formulaSha: SHA,
-    admit: () => true,
-    ...opts,
-  });
-
 const records = (j: PipelineJournal): JournalRow[] => journalRecords(j.rows());
 
 describe('runPipeline — happy path', () => {
   test('walks classify → … → capture to end — all 9 stages settle', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     const j = memoryJournal();
-    const res = await run(emap(e), {}, j);
+    const res = await runSpecPipeline(spyEngineMap(e), {}, j);
     assert.equal(res.outcome, 'end');
     assert.equal(res.stage, 'capture');
     assert.deepEqual(
@@ -108,13 +64,15 @@ describe('runPipeline — happy path', () => {
       ]
     );
     assert.ok(
-      recs.every(r => r.run_id === res.runId && r.formula_sha === SHA && r.item === 'bro-7d5nb.2')
+      recs.every(
+        r => r.run_id === res.runId && r.formula_sha === specPipelineSha && r.item === 'bro-7d5nb.2'
+      )
     );
   });
 
   test('payloads merge into the pipeline context — flat and stage-scoped', async () => {
-    const e = happyScript();
-    const res = await run(emap(e));
+    const e = specEngineScript();
+    const res = await runSpecPipeline(spyEngineMap(e));
     const reviewCall = e.judge.calls[2];
     assert.equal(reviewCall.ctx.complexity, 'complex'); // flat merge
     assert.equal((reviewCall.ctx.classify as { rank: number }).rank, 1); // stage-scoped
@@ -137,7 +95,7 @@ describe('runPipeline — happy path', () => {
     const res = await runPipeline(formula, 'item-custom', {
       engines: { [customEngine]: async () => ({ verdict: 'done' }) },
       journal: j,
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res.outcome, 'end');
     assert.equal(records(j)[0]?.intent, customEngine);
@@ -161,7 +119,7 @@ interview = { ready = "end", questions = "park" }
     const first = await runPipeline(formula, 'ship-1', {
       engines: { interview: () => 'pending' },
       journal: j,
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       ctx: { intent: 'ship the fix', mode: 'orchestrated' },
     });
     assert.equal(first.outcome, 'park');
@@ -175,7 +133,7 @@ interview = { ready = "end", questions = "park" }
           return { verdict: 'ready' };
         },
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       // no ctx — the journal is the resume state
     });
     assert.equal(resumed.outcome, 'end');
@@ -210,7 +168,7 @@ interview = { ready = "end" }
         runPipeline(formula, 'ship-1', {
           engines: { interview: () => ({ verdict: 'ready' }) },
           journal: j,
-          formulaSha: SHA,
+          formulaSha: specPipelineSha,
           ctx,
         }),
         /pipeline seed ctx .*JSON/
@@ -222,9 +180,9 @@ interview = { ready = "end" }
 
 describe('gate_on — three outcomes, fail closed', () => {
   test('cheap items synthesize skip — review engine never invoked', async () => {
-    const e = happyScript('cheap');
+    const e = specEngineScript('cheap');
     const j = memoryJournal();
-    const res = await run(emap(e), {}, j);
+    const res = await runSpecPipeline(spyEngineMap(e), {}, j);
     assert.equal(res.outcome, 'end');
     assert.equal(e.judge.calls.length, 2); // classify + route only — review skipped
     const skip = records(j).find(r => r.verdict === SKIP_VERDICT);
@@ -235,12 +193,12 @@ describe('gate_on — three outcomes, fail closed', () => {
   });
 
   test('an absent gate field parks indeterminate — never fails open', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     e.judge = spy([
       { verdict: 'solo', payload: { group: 'solo', rank: 1 } }, // no complexity
       { verdict: 'spawn', payload: {} },
     ]);
-    const res = await run(emap(e));
+    const res = await runSpecPipeline(spyEngineMap(e));
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, PARK_ALERTS.gateIndeterminate);
     assert.equal(res.stage, 'review');
@@ -251,37 +209,37 @@ describe('gate_on — three outcomes, fail closed', () => {
 
 describe('terminal actions', () => {
   test('duplicate → close (settled drop)', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     e.judge = spy([{ verdict: 'duplicate', payload: { group: 'duplicate' } }]);
-    const res = await run(emap(e));
+    const res = await runSpecPipeline(spyEngineMap(e));
     assert.equal(res.outcome, 'close');
     assert.equal(res.stage, 'classify');
     assert.equal(res.verdict, 'duplicate');
   });
 
   test('stopped → abandon (failed drop)', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     e.fleet = spy([{ verdict: 'stopped' }]);
-    const res = await run(emap(e));
+    const res = await runSpecPipeline(spyEngineMap(e));
     assert.equal(res.outcome, 'abandon');
     assert.equal(res.stage, 'work');
   });
 
   test('route defer → park; resume re-enters the same stage', async () => {
     const j = memoryJournal('r1');
-    const e = happyScript();
+    const e = specEngineScript();
     e.judge = spy([
       { verdict: 'solo', payload: { complexity: 'complex' } },
       { verdict: 'defer', payload: {} },
     ]);
-    const parked = await run(emap(e), { runId: 'r1' }, j);
+    const parked = await runSpecPipeline(spyEngineMap(e), { runId: 'r1' }, j);
     assert.equal(parked.outcome, 'park');
     assert.equal(parked.stage, 'route');
     // wake: the item re-enters the PARKED stage — route, not classify
     const judge2 = spy([{ verdict: 'spawn', payload: {} }, { verdict: 'push' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
-      engines: { ...emap(e), judge: judge2.fn },
-      formulaSha: SHA,
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
+      engines: { ...spyEngineMap(e), judge: judge2.fn },
+      formulaSha: specPipelineSha,
       admit: () => true,
     });
     assert.equal(res.outcome, 'end');
@@ -291,14 +249,8 @@ describe('terminal actions', () => {
 
 describe('retry — bounded same-stage attempts', () => {
   test('crash retries until the budget exhausts → park', async () => {
-    const e = happyScript();
-    e.fleet = spy([
-      { verdict: 'crash' },
-      { verdict: 'crash' },
-      { verdict: 'crash' },
-      { verdict: 'crash' },
-    ]);
-    const res = await run(emap(e));
+    const e = crashingSpecScript();
+    const res = await runSpecPipeline(spyEngineMap(e));
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, PARK_ALERTS.attemptsExhausted);
     assert.equal(e.fleet.calls.length, 3); // default budget: 3 attempts
@@ -309,15 +261,15 @@ describe('retry — bounded same-stage attempts', () => {
   });
 
   test('a crash that recovers inside the budget continues', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     e.fleet = spy([{ verdict: 'crash' }, { verdict: 'done', payload: { pr: 1 } }]);
-    const res = await run(emap(e));
+    const res = await runSpecPipeline(spyEngineMap(e));
     assert.equal(res.outcome, 'end');
     assert.equal(e.fleet.calls.length, 2);
   });
 
   test('rate_limited re-enters route, not retry', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     const judge = spy([
       { verdict: 'solo', payload: { complexity: 'complex' } },
       { verdict: 'spawn', payload: {} },
@@ -325,7 +277,7 @@ describe('retry — bounded same-stage attempts', () => {
       { verdict: 'push' },
     ]);
     e.fleet = spy([{ verdict: 'rate_limited' }, { verdict: 'done' }]);
-    const res = await run({ ...emap(e), judge: judge.fn });
+    const res = await runSpecPipeline({ ...spyEngineMap(e), judge: judge.fn });
     assert.equal(res.outcome, 'end');
     assert.equal(judge.calls[2].stage.name, 'route');
   });
@@ -350,7 +302,7 @@ describe('scoped-fix mode — review.fix → work', () => {
       'act-gate': spy([{ verdict: 'landed' }]).fn,
       learn: spy([{ verdict: 'captured' }]).fn,
     };
-    const res = await run(e, {}, j);
+    const res = await runSpecPipeline(e, {}, j);
     assert.equal(res.outcome, 'end');
     const fixCall = fleet.calls[1];
     assert.equal(fixCall.notes, 'repair the gate test');
@@ -369,7 +321,7 @@ describe('scoped-fix mode — review.fix → work', () => {
       { verdict: 'fix', payload: {} }, // missing notes
     ]);
     const fleet = spy([{ verdict: 'done' }]);
-    const res = await run({
+    const res = await runSpecPipeline({
       judge: judge.fn,
       intake: spy([{ verdict: 'accepted' }]).fn,
       fleet: fleet.fn,
@@ -389,7 +341,7 @@ describe('scoped-fix mode — review.fix → work', () => {
       { verdict: 'fix', payload: { notes: 'round 2' } },
     ]);
     const fleet = spy([{ verdict: 'done' }, { verdict: 'done' }]);
-    const res = await run(
+    const res = await runSpecPipeline(
       {
         judge: judge.fn,
         intake: spy([{ verdict: 'accepted' }]).fn,
@@ -412,7 +364,7 @@ describe('scoped-fix mode — review.fix → work', () => {
       { verdict: 'fix', payload: {} }, // no notes of its own
     ]);
     const fleet = spy([{ verdict: 'done' }, { verdict: 'done' }]);
-    const res = await run({
+    const res = await runSpecPipeline({
       judge: judge.fn,
       intake: spy([{ verdict: 'accepted' }]).fn,
       fleet: fleet.fn,
@@ -430,7 +382,7 @@ describe('scoped-fix mode — review.fix → work', () => {
       { verdict: 'fix', payload: { notes: 'round 1' } },
     ]);
     const fleet = spy([{ verdict: 'done' }, { verdict: 'crash' }, { verdict: 'stopped' }]);
-    const res = await run({
+    const res = await runSpecPipeline({
       judge: judge.fn,
       intake: spy([{ verdict: 'accepted' }]).fn,
       fleet: fleet.fn,
@@ -456,7 +408,7 @@ describe('scoped-fix mode — review.fix → work', () => {
       { verdict: 'crash' },
       { verdict: 'crash' },
     ]);
-    const parked = await run(
+    const parked = await runSpecPipeline(
       {
         judge: judge.fn,
         intake: spy([{ verdict: 'accepted' }]).fn,
@@ -470,9 +422,9 @@ describe('scoped-fix mode — review.fix → work', () => {
     assert.equal(parked.alert, PARK_ALERTS.attemptsExhausted);
     // wake: the scoped fix re-enters work with round+notes, fresh attempts
     const fleet2 = spy([{ verdict: 'stopped' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: { judge: judge.fn, fleet: fleet2.fn },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       admit: () => true,
     });
     assert.equal(res.outcome, 'abandon');
@@ -485,7 +437,7 @@ describe('scoped-fix mode — review.fix → work', () => {
 describe('the admit seam — spawn idempotence', () => {
   test('admit consulted before spawn intents; a refusal verdict skips the engine', async () => {
     const admitted: StageCall[] = [];
-    const e = happyScript();
+    const e = specEngineScript();
     const judge = spy([
       { verdict: 'solo', payload: { complexity: 'complex' } },
       { verdict: 'spawn', payload: {} },
@@ -493,8 +445,8 @@ describe('the admit seam — spawn idempotence', () => {
       { verdict: 'push' },
     ]);
     let consults = 0;
-    const res = await run(
-      { ...emap(e), judge: judge.fn },
+    const res = await runSpecPipeline(
+      { ...spyEngineMap(e), judge: judge.fn },
       {
         admit: call => {
           admitted.push(call);
@@ -511,15 +463,15 @@ describe('the admit seam — spawn idempotence', () => {
   });
 
   test('admit true lets the engine run', async () => {
-    const e = happyScript();
-    const res = await run(emap(e), { admit: () => true });
+    const e = specEngineScript();
+    const res = await runSpecPipeline(spyEngineMap(e), { admit: () => true });
     assert.equal(res.outcome, 'end');
     assert.equal(e.fleet.calls.length, 1);
   });
 
   test('an admit refusal journals admit:true and its payload never enters ctx', async () => {
     const j = memoryJournal();
-    const e = happyScript();
+    const e = specEngineScript();
     const judge = spy([
       { verdict: 'solo', payload: { complexity: 'complex' } },
       { verdict: 'spawn', payload: {} },
@@ -527,8 +479,8 @@ describe('the admit seam — spawn idempotence', () => {
       { verdict: 'push' },
     ]);
     let consults = 0;
-    const res = await run(
-      { ...emap(e), judge: judge.fn },
+    const res = await runSpecPipeline(
+      { ...spyEngineMap(e), judge: judge.fn },
       {
         admit: () => {
           consults += 1;
@@ -551,8 +503,8 @@ describe('the admit seam — spawn idempotence', () => {
 
   test('a spawn-like intent with NO admit seam bound fails closed — admission-unavailable', async () => {
     const j = memoryJournal();
-    const e = happyScript();
-    const res = await run(emap(e), { admit: undefined }, j);
+    const e = specEngineScript();
+    const res = await runSpecPipeline(spyEngineMap(e), { admit: undefined }, j);
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, PARK_ALERTS.admissionUnavailable);
     assert.equal(e.fleet.calls.length, 0); // never spawned without a go-marker
@@ -583,14 +535,14 @@ describe('resume — the write-ahead contract', () => {
 
   test('a crash leaves a verdict-less intent; recheck settles it without re-firing', async () => {
     const { j, fleet, engines } = crashSetup();
-    await assert.rejects(run(engines, { runId: 'r1' }, j), /runner killed/);
+    await assert.rejects(runSpecPipeline(engines, { runId: 'r1' }, j), /runner killed/);
     const pending = records(j).at(-1);
     assert.equal(pending?.stage, 'work');
     assert.equal(pending?.verdict, undefined); // side effect may or may not have landed
 
     const recheck: RecheckFn = () => ({ verdict: 'done', payload: { pr: 7 } });
     const judge2 = spy([{ verdict: 'push' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: {
         ...engines,
         fleet: { invoke: fleet.fn, recheck },
@@ -600,7 +552,7 @@ describe('resume — the write-ahead contract', () => {
         'act-gate': spy([{ verdict: 'landed' }]).fn,
         learn: spy([{ verdict: 'captured' }]).fn,
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res.outcome, 'end');
     assert.equal(fleet.calls.length, 1); // never re-invoked — recheck answered
@@ -611,14 +563,14 @@ describe('resume — the write-ahead contract', () => {
 
   test("recheck 'pending' parks WITHOUT a new row — the intent stays the anchor", async () => {
     const { j, engines, fleet } = crashSetup();
-    await assert.rejects(run(engines, { runId: 'r1' }, j), /runner killed/);
+    await assert.rejects(runSpecPipeline(engines, { runId: 'r1' }, j), /runner killed/);
     const before = j.rows().length;
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: {
         ...engines,
         fleet: { invoke: fleet.fn, recheck: () => 'pending' as const },
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res.outcome, 'park');
     assert.equal(res.stage, 'work');
@@ -630,11 +582,11 @@ describe('resume — the write-ahead contract', () => {
     // judge (judge intent) crashed → re-fire is safe
     const j = memoryJournal('r2');
     const judgeFirst = spy([new Error('killed'), { verdict: 'spawn', payload: {} }]);
-    await assert.rejects(run({ judge: judgeFirst.fn }, { runId: 'r2' }, j), /killed/);
+    await assert.rejects(runSpecPipeline({ judge: judgeFirst.fn }, { runId: 'r2' }, j), /killed/);
     const judge2 = spy([{ verdict: 'solo', payload: {} }, { verdict: 'queue' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: { judge: { invoke: judge2.fn } }, // no recheck — re-fires
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res.outcome, 'park');
     assert.equal(res.stage, 'route');
@@ -649,12 +601,12 @@ describe('resume — the write-ahead contract', () => {
     const fl = spy([new Error('killed')]);
     const intake = spy([{ verdict: 'accepted' }]);
     await assert.rejects(
-      run({ judge: jg.fn, intake: intake.fn, fleet: fl.fn }, { runId: 'r3' }, j2),
+      runSpecPipeline({ judge: jg.fn, intake: intake.fn, fleet: fl.fn }, { runId: 'r3' }, j2),
       /killed/
     );
-    const res2 = await resumePipeline(FORMULA, 'bro-7d5nb.2', j2, {
+    const res2 = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j2, {
       engines: { judge: jg.fn, fleet: { invoke: fl.fn } }, // invoke-only: no recheck
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res2.outcome, 'park');
     assert.equal(res2.alert, PARK_ALERTS.recheckUnavailable);
@@ -667,19 +619,19 @@ describe('resume — the write-ahead contract', () => {
     // a second wake before a hook is wired parks the same way — and
     // the journal grows by nothing
     const rowsBefore = j2.rows().length;
-    const res3 = await resumePipeline(FORMULA, 'bro-7d5nb.2', j2, {
+    const res3 = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j2, {
       engines: { judge: jg.fn, fleet: { invoke: fl.fn } },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res3.alert, PARK_ALERTS.recheckUnavailable);
     assert.equal(j2.rows().length, rowsBefore);
     // a hook wired since attests and the run continues — no re-spawn
-    const res4 = await resumePipeline(FORMULA, 'bro-7d5nb.2', j2, {
+    const res4 = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j2, {
       engines: {
         judge: jg.fn,
         fleet: { invoke: fl.fn, recheck: () => ({ verdict: 'stopped' }) },
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res4.outcome, 'abandon'); // settled 'stopped' → abandon
     assert.equal(fl.calls.length, 1); // still never re-invoked
@@ -694,18 +646,18 @@ describe('resume — the write-ahead contract', () => {
     const fl = spy([new Error('killed')]);
     const intake = spy([{ verdict: 'accepted' }]);
     await assert.rejects(
-      run({ judge: jg.fn, intake: intake.fn, fleet: fl.fn }, { runId: 'r3b' }, j2),
+      runSpecPipeline({ judge: jg.fn, intake: intake.fn, fleet: fl.fn }, { runId: 'r3b' }, j2),
       /killed/
     );
     // the hook exists and attests "didn't land" → re-fire is the safe
     // restart even though 'work' is a spawn-intent stage
     const fl2 = spy([{ verdict: 'stopped' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j2, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j2, {
       engines: {
         judge: jg.fn,
         fleet: { invoke: fl2.fn, recheck: () => undefined },
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       admit: () => true, // the re-fired spawn still goes through the go-marker seam
     });
     assert.equal(res.outcome, 'abandon'); // work.stopped → abandon
@@ -720,7 +672,7 @@ describe('resume — the write-ahead contract', () => {
       { verdict: 'spawn', payload: {} },
       { verdict: 'queue', payload: {} },
     ]);
-    const parked = await run(
+    const parked = await runSpecPipeline(
       {
         judge: judge1.fn,
         intake: spy([{ verdict: 'accepted' }]).fn,
@@ -738,7 +690,7 @@ describe('resume — the write-ahead contract', () => {
     assert.equal(parked.outcome, 'park'); // re-routed → queue → park
     assert.ok(records(j).some(r => r.admit === true));
     const judge2 = spy([{ verdict: 'spawn', payload: {} }, { verdict: 'push' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: {
         judge: judge2.fn,
         intake: spy([{ verdict: 'accepted' }]).fn,
@@ -748,7 +700,7 @@ describe('resume — the write-ahead contract', () => {
         'act-gate': spy([{ verdict: 'landed' }]).fn,
         learn: spy([{ verdict: 'captured' }]).fn,
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       admit: () => true,
     });
     assert.equal(res.outcome, 'end');
@@ -768,13 +720,13 @@ describe('resume — the write-ahead contract', () => {
       attempt: 1,
       fix_round: 2,
       notes: 'scope-x',
-      formula_sha: SHA,
+      formula_sha: specPipelineSha,
       ts: '2026-01-01T00:00:00.000Z',
     });
     const fl = spy([{ verdict: 'stopped' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: { fleet: { invoke: fl.fn, recheck: () => undefined } },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       admit: () => true,
     });
     assert.equal(res.outcome, 'abandon');
@@ -793,13 +745,13 @@ describe('resume — the write-ahead contract', () => {
       intent: 'judge',
       attempt: 1,
       verdict: 'duplicate',
-      formula_sha: SHA,
+      formula_sha: specPipelineSha,
       ts: '2026-01-01T00:00:00.000Z',
     });
-    const res = await runPipeline(FORMULA, 'bro-7d5nb.2', {
+    const res = await runPipeline(specPipelineFormula, 'bro-7d5nb.2', {
       engines: {},
       journal: j,
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res.runId, 'rj'); // the journal's own run id, not a fresh mint
     assert.equal(res.outcome, 'close'); // duplicate → close
@@ -807,12 +759,12 @@ describe('resume — the write-ahead contract', () => {
 
   test('a formula change mid-run parks — drift never auto-resumes', async () => {
     const j = memoryJournal('r4');
-    const e = happyScript();
+    const e = specEngineScript();
     e.judge = spy([{ verdict: 'solo', payload: { complexity: 'complex' } }, { verdict: 'queue' }]);
-    const parked = await run(emap(e), { runId: 'r4' }, j);
+    const parked = await runSpecPipeline(spyEngineMap(e), { runId: 'r4' }, j);
     assert.equal(parked.outcome, 'park');
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
-      engines: emap(e),
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
+      engines: spyEngineMap(e),
       formulaSha: 'different-sha',
     });
     assert.equal(res.outcome, 'park');
@@ -821,18 +773,18 @@ describe('resume — the write-ahead contract', () => {
 
   test('resuming past a drift alert journals the operator acknowledgement', async () => {
     const j = memoryJournal('r4b');
-    const e = happyScript();
+    const e = specEngineScript();
     e.judge = spy([{ verdict: 'solo', payload: { complexity: 'complex' } }, { verdict: 'queue' }]);
-    await run(emap(e), { runId: 'r4b' }, j); // parks at route (queue verdict)
-    const drifted = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
-      engines: emap(e),
+    await runSpecPipeline(spyEngineMap(e), { runId: 'r4b' }, j); // parks at route (queue verdict)
+    const drifted = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
+      engines: spyEngineMap(e),
       formulaSha: 'new-sha',
     });
     assert.equal(drifted.alert, PARK_ALERTS.formulaDrift);
     // the operator's decision to continue under the new formula — a
     // second resume IS the acknowledgement, and it's journaled
     const judge2 = spy([{ verdict: 'queue' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: { judge: judge2.fn },
       formulaSha: 'new-sha',
     });
@@ -862,7 +814,7 @@ describe('resume — the write-ahead contract', () => {
       ts: '2026-01-01T00:00:00.000Z',
     });
     const fleet = spy([{ verdict: 'stopped' }]); // work → abandon, terminal
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: { fleet: fleet.fn },
       formulaSha: 'new-sha',
       admit: () => true, // work's spawn intent needs the go-marker seam
@@ -878,9 +830,9 @@ describe('resume — the write-ahead contract', () => {
 
   test('merge.blocked retries to exhaustion, then parks', async () => {
     const j = memoryJournal('r5');
-    const e = happyScript();
+    const e = specEngineScript();
     e['act-gate'] = spy([{ verdict: 'blocked' }, { verdict: 'blocked' }, { verdict: 'blocked' }]);
-    const res = await run(emap(e), { runId: 'r5' }, j);
+    const res = await runSpecPipeline(spyEngineMap(e), { runId: 'r5' }, j);
     assert.equal(res.outcome, 'park'); // merge retried to exhaustion
     assert.equal(res.alert, PARK_ALERTS.attemptsExhausted);
     assert.deepEqual(
@@ -891,17 +843,17 @@ describe('resume — the write-ahead contract', () => {
 
   test('the run customer journals — a resume carrying another fails closed', async () => {
     const j = memoryJournal('rc1');
-    const e = happyScript();
-    const res = await run(emap(e), { runId: 'rc1', customer: 'customer-1' }, j);
+    const e = specEngineScript();
+    const res = await runSpecPipeline(spyEngineMap(e), { runId: 'rc1', customer: 'customer-1' }, j);
     assert.equal(res.outcome, 'end');
     // every row stamps the recorded identity
     assert.ok(records(j).every(r => r.customer === 'customer-1'));
     // a resume that claims a different customer never runs — and
     // journals NO row under the imposter's claimed identity
     const judge2 = spy([{ verdict: 'solo' }]);
-    const bad = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const bad = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: { judge: judge2.fn },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       customer: 'mallory',
     });
     assert.equal(bad.outcome, 'park');
@@ -917,13 +869,17 @@ describe('resume — the write-ahead contract', () => {
 
   test('a resume carrying no customer inherits the journaled identity', async () => {
     const j = memoryJournal('rc2');
-    const e = happyScript();
+    const e = specEngineScript();
     // park mid-run: route's queue verdict suspends after classify
     e.judge = spy([{ verdict: 'solo', payload: { complexity: 'complex' } }, { verdict: 'queue' }]);
-    const parked = await run(emap(e), { runId: 'rc2', customer: 'customer-1' }, j);
+    const parked = await runSpecPipeline(
+      spyEngineMap(e),
+      { runId: 'rc2', customer: 'customer-1' },
+      j
+    );
     assert.equal(parked.outcome, 'park');
     const judge2 = spy([{ verdict: 'spawn', payload: {} }, { verdict: 'push' }]);
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: {
         judge: judge2.fn,
         intake: spy([{ verdict: 'accepted' }]).fn,
@@ -933,7 +889,7 @@ describe('resume — the write-ahead contract', () => {
         'act-gate': spy([{ verdict: 'landed' }]).fn,
         learn: spy([{ verdict: 'captured' }]).fn,
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
       admit: () => true,
       // NO customer passed — the journaled one carries over
     });
@@ -943,13 +899,13 @@ describe('resume — the write-ahead contract', () => {
 
   test('a recheck alert on a spawn-like intent parks WITHOUT a row — never a re-fire anchor', async () => {
     const { j, engines, fleet } = crashSetup();
-    await assert.rejects(run(engines, { runId: 'r1' }, j), /runner killed/);
+    await assert.rejects(runSpecPipeline(engines, { runId: 'r1' }, j), /runner killed/);
     const before = j.rows().length;
     // the hook's alert cannot journal an alert row: its resume path
     // would re-enter invokeStage and re-fire the spawn blind — park
     // with the pending intent still the anchor, same as the no-hook
     // park
-    const res = await resumePipeline(FORMULA, 'bro-7d5nb.2', j, {
+    const res = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j, {
       engines: {
         ...engines,
         fleet: {
@@ -957,7 +913,7 @@ describe('resume — the write-ahead contract', () => {
           recheck: () => ({ alert: 'spawn-confirmed-dead', detail: 'the pod is gone' }),
         },
       },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, 'spawn-confirmed-dead');
@@ -968,10 +924,10 @@ describe('resume — the write-ahead contract', () => {
     // repairable-park contract is unchanged there
     const j2 = memoryJournal('ra2');
     const jg = spy([{ verdict: 'solo', payload: { complexity: 'complex' } }, new Error('killed')]);
-    await assert.rejects(run({ judge: jg.fn }, { runId: 'ra2' }, j2), /killed/);
-    const res2 = await resumePipeline(FORMULA, 'bro-7d5nb.2', j2, {
+    await assert.rejects(runSpecPipeline({ judge: jg.fn }, { runId: 'ra2' }, j2), /killed/);
+    const res2 = await resumePipeline(specPipelineFormula, 'bro-7d5nb.2', j2, {
       engines: { judge: { invoke: jg.fn, recheck: () => ({ alert: 'world-broken' }) } },
-      formulaSha: SHA,
+      formulaSha: specPipelineSha,
     });
     assert.equal(res2.outcome, 'park');
     assert.equal(res2.alert, 'world-broken');
@@ -998,7 +954,7 @@ describe('bounded drives and journal isolation', () => {
       { verdict: 'rate_limited' },
     ]);
     const intake = spy([{ verdict: 'accepted' }, { verdict: 'accepted' }, { verdict: 'accepted' }]);
-    const res = await run(
+    const res = await runSpecPipeline(
       { judge: judge.fn, intake: intake.fn, fleet: fleet.fn },
       { maxSteps: 9 },
       j
@@ -1020,11 +976,11 @@ describe('bounded drives and journal isolation', () => {
       intent: 'judge',
       attempt: 1,
       verdict: 'solo',
-      formula_sha: SHA,
+      formula_sha: specPipelineSha,
       ts: '2026-01-01T00:00:00.000Z',
     });
-    const e = happyScript();
-    const res = await run(emap(e), {}, j);
+    const e = specEngineScript();
+    const res = await runSpecPipeline(spyEngineMap(e), {}, j);
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, PARK_ALERTS.itemMismatch);
     assert.equal(e.judge.calls.length, 0); // nothing replayed or re-fired
@@ -1044,7 +1000,7 @@ describe('bounded drives and journal isolation', () => {
       { verdict: 'push' },
     ]);
     const fleet = spy([{ verdict: 'done', payload: { pr: 1 } }]);
-    const res = await run({
+    const res = await runSpecPipeline({
       judge: judge.fn,
       intake: spy([{ verdict: 'accepted' }]).fn,
       fleet: fleet.fn,
@@ -1062,23 +1018,26 @@ describe('bounded drives and journal isolation', () => {
 
 describe('runner invariants', () => {
   test('a missing engine binding parks, never crashes the item', async () => {
-    const e = happyScript();
-    const res = await run({ judge: e.judge.fn }); // no fleet/act-gate/learn
+    const e = specEngineScript();
+    const res = await runSpecPipeline({ judge: e.judge.fn }); // no fleet/act-gate/learn
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, PARK_ALERTS.engineUnavailable);
   });
 
   test('an undeclared engine verdict parks on the missing transition', async () => {
     const judge = spy([{ verdict: 'bogus-verdict' }]);
-    const res = await run({ judge: judge.fn });
+    const res = await runSpecPipeline({ judge: judge.fn });
     assert.equal(res.outcome, 'park');
     assert.equal(res.alert, PARK_ALERTS.missingTransition);
   });
 
   test('runPipeline without a journal or git dir fails loud', async () => {
-    const e = happyScript();
+    const e = specEngineScript();
     await assert.rejects(
-      runPipeline(FORMULA, 'x', { engines: emap(e), formulaSha: SHA }),
+      runPipeline(specPipelineFormula, 'x', {
+        engines: spyEngineMap(e),
+        formulaSha: specPipelineSha,
+      }),
       /needs a journal/
     );
   });
@@ -1093,10 +1052,10 @@ describe('runner invariants', () => {
       { maxInFlight: 1.5 },
     ]) {
       await assert.rejects(
-        runPipeline(FORMULA, 'x', {
+        runPipeline(specPipelineFormula, 'x', {
           engines: {},
           journal: memoryJournal(),
-          formulaSha: SHA,
+          formulaSha: specPipelineSha,
           ...opts,
         }),
         /must be an integer/
@@ -1106,7 +1065,7 @@ describe('runner invariants', () => {
 
   test("an empty formulaSha throws — '' would silently disable drift detection", async () => {
     await assert.rejects(
-      runPipeline(FORMULA, 'x', {
+      runPipeline(specPipelineFormula, 'x', {
         engines: {},
         journal: memoryJournal(),
         formulaSha: '',
@@ -1122,7 +1081,7 @@ describe('runner invariants', () => {
       { verdict: 'fix', payload: { notes: 'scope' } },
     ]);
     const fleet = spy([{ verdict: 'done' }]);
-    const res = await run(
+    const res = await runSpecPipeline(
       {
         judge: judge.fn,
         intake: spy([{ verdict: 'accepted' }]).fn,
@@ -1140,6 +1099,6 @@ describe('runner invariants', () => {
       Object.freeze(call.ctx); // breach the shared-state contract
       return { verdict: 'solo' };
     };
-    await assert.rejects(run({ judge }), /context is not writable/);
+    await assert.rejects(runSpecPipeline({ judge }), /context is not writable/);
   });
 });

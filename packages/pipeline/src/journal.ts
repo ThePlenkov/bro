@@ -70,6 +70,11 @@ export interface JournalRow {
   detail?: string;
   /** stage a wake re-enters after an alert park */
   resume?: string;
+  /** the verdict-less intent seq an outage alert preserves — the
+   *  alert is the customer-visible park, while this link is the
+   *  write-ahead proof that resume must recheck the original side
+   *  effect before any retry may fire it again */
+  pending_seq?: number;
   /** diagnostic annotation marker — the row observes the lifecycle
    *  intent whose seq it copies; `journalRecords` skips these rows so
    *  observability can never change resume semantics */
@@ -350,13 +355,47 @@ export function journalRecords(rows: JournalRow[]): JournalRow[] {
   return [...new Map(lifecycle).values()].sort((a, b) => a.seq - b.seq);
 }
 
+const openIntent = (r: JournalRow): boolean => r.alert === undefined && r.verdict === undefined;
+
+/** The open intent an alert tail explicitly preserves, or undefined
+ *  when the link is absent, malformed, or no longer points at open
+ *  crash-window state. Links are writer-owned provenance; a corrupt
+ *  one degrades to the alert's ordinary resume path rather than
+ *  resurrecting an unrelated old intent. */
+function linkedPending(records: JournalRow[], last: JournalRow): JournalRow | undefined {
+  const seq = last.pending_seq;
+  if (seq === undefined) {
+    return undefined;
+  }
+  if (!Number.isInteger(seq)) {
+    return undefined;
+  }
+  if (seq >= last.seq) {
+    return undefined;
+  }
+  const row = records.find(r => r.seq === seq);
+  if (row === undefined) {
+    return undefined;
+  }
+  if (row.stage !== last.stage) {
+    return undefined;
+  }
+  return openIntent(row) ? row : undefined;
+}
+
 /** The resume contract — the LAST record when its intent never
  *  completed (no verdict, not an alert): its side effect may or may not
- *  have landed. Anything earlier that stayed verdict-less is crash
- *  history superseded by a later intent — only the tail is actionable. */
+ *  have landed. An outage alert may sit above that crash window, but
+ *  only when it carries `pending_seq` naming the open intent it
+ *  preserves; anything earlier that stayed verdict-less without such a
+ *  link is crash history superseded by a later intent. */
 export function pendingRecord(records: JournalRow[]): JournalRow | undefined {
   const last = records.at(-1);
-  return last !== undefined && last.alert === undefined && last.verdict === undefined
-    ? last
-    : undefined;
+  if (last === undefined) {
+    return undefined;
+  }
+  if (openIntent(last)) {
+    return last;
+  }
+  return last.alert === undefined ? undefined : linkedPending(records, last);
 }
