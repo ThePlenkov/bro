@@ -289,17 +289,22 @@ async function cascadeAbandon(
 ): Promise<AbandonReport> {
   const processed = new Set<string>();
   let report = emptyReport(scope);
-  for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
-    const fresh = collectEntries(scope).filter(e => !processed.has(e.id));
-    if (fresh.length === 0) return report;
+  let fresh = collectEntries(scope).filter(e => !processed.has(e.id));
+  let passes = 0;
+  while (fresh.length > 0 && passes < MAX_CASCADE_PASSES) {
     for (const entry of fresh) {
       report = mergeReport(report, await abandonEntry(scope, deps, entry, storedPrs));
       processed.add(entry.id);
     }
+    passes += 1;
+    fresh = collectEntries(scope).filter(e => !processed.has(e.id));
   }
-  throw new CommandError(
-    `ship abandon: children keep appearing after ${MAX_CASCADE_PASSES} passes — a live fanout is racing the abandon`
-  );
+  if (fresh.length > 0) {
+    throw new CommandError(
+      `ship abandon: children keep appearing after ${MAX_CASCADE_PASSES} passes — a live fanout is racing the abandon`
+    );
+  }
+  return report;
 }
 
 /** `bro ship abandon` — returns the report; the caller exits 1. */
