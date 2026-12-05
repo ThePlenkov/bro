@@ -36,6 +36,7 @@ export type {
   DelegationStatus,
 } from './delegation.ts';
 export {
+  activeDelegation,
   DelegationError,
   delegationFingerprint,
   delegationRecord,

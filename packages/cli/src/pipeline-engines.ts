@@ -101,7 +101,7 @@ import { delegate } from './commands/delegate.ts';
 import { developWorkspace, shipConfigOf } from './develop-workspace.ts';
 import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
-import { childDriver, worktreePush } from './ship-drive.ts';
+import { childDriver, slicePrPublish, worktreePush } from './ship-drive.ts';
 import { lazyHost, shipEngines, type TextTurn } from './ship-engines.ts';
 
 /** The pipeline plane dir — where run journals, customer channels, and
@@ -736,16 +736,25 @@ function shipEvidenceEngine(dir: string, store: TaskStore): EngineMap['evidence'
 /** The minimal bound e2e engine (BRO-21 S6) over THIS dir: the
  *  `ship.prePush` guards, then each AC's `test:` command, in the
  *  item's recorded worktree; an AC without a command is
- *  `unverifiable`, never a guessed verdict. No push seam here — the
- *  contract formula's worker owns its push; a red guard still turns
- *  verify `failed` and re-enters work as a scoped fix round. */
+ *  `unverifiable`, never a guessed verdict. A verified slice pushes
+ *  through its hooks, and the pushed branch becomes the implementation
+ *  PR in the same invocation (bro-blzlc) — the review host resolves
+ *  lazily, so building the map never requires a configured connector,
+ *  but a verified push on a host without PR creation fails loud. */
 function verifyStageWithDir(dir: string): EngineMap['e2e'] {
   const ws = developWorkspace(dir);
+  const store = taskStore(dir);
+  let rev: ReviewFacade | undefined;
+  const host = (): ReviewFacade => {
+    rev ??= reviewHost(dir, loadConfig(dir).connectors);
+    return rev;
+  };
   return boundE2eStage({
-    taskSpec: taskSpecFacade(taskStore(dir)),
+    taskSpec: taskSpecFacade(store),
     run: ws.run,
     prePush: ws.prePush,
     push: worktreePush(),
+    publish: slicePrPublish(host, call => store.get(call.item)?.title ?? call.item),
     probe: learnProbe(dir),
   });
 }

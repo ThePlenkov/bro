@@ -16,8 +16,13 @@ import type {
   StageCall,
 } from '@broject/pipeline';
 import {
+  appendCustomerRecord,
+  customerChannelPath,
+  delegationRecord,
   memoryJournal,
   parsePipelineFormula,
+  readCustomerFile,
+  resolveDelegation,
   resumePipeline,
   runPipeline,
   SHIP_LINEAGE_CTX,
@@ -28,7 +33,9 @@ import {
   CONTRACT_FORMULA,
   childDriver,
   embeddedFormula,
+  inheritDelegation,
   SHIP_FORMULA,
+  slicePrPublish,
   worktreePush,
 } from './ship-drive.ts';
 import { shellWords } from '@broject/providers';
@@ -702,6 +709,30 @@ describe('bound-e2e push seam (bro-vzatz)', () => {
   });
 });
 
+/** Run/item/customer identities the fanout-drive fixtures share — one
+ *  constant per identity, never a scattered literal. */
+const PARENT_RUN = 'ship1';
+const CHILD_RUN = 'ship1.s1.0';
+const EPIC_ITEM = 'bro-epic';
+const CUSTOMER_ALICE = 'alice';
+
+/** The slice bead + parent call both fanout-drive suites drive — one
+ *  fixture, never a per-test clone. */
+const SLICE_S1 = {
+  key: 's1',
+  id: 'bro-s1',
+  title: 'S1',
+  requirements: [],
+  blocked_by: [],
+  created: true,
+};
+const PARENT_SHIP1 = {
+  runId: PARENT_RUN,
+  item: EPIC_ITEM,
+  ctx: {},
+  customer: CUSTOMER_ALICE,
+} as unknown as StageCall;
+
 describe('fanout drive — one child contract run per slice (bro-vzatz)', () => {
   const BY_STAGE: Record<string, string> = {
     classify: 'solo',
@@ -731,20 +762,8 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
     const { main } = initRepo('bro-ship-drive-');
     const seen: StageCall[] = [];
     const drive = childDriver(main, () => childMap(seen));
-    const slice = {
-      key: 's1',
-      id: 'bro-s1',
-      title: 'S1',
-      requirements: [],
-      blocked_by: [],
-      created: true,
-    };
-    const parent = {
-      runId: 'ship1',
-      item: 'bro-epic',
-      ctx: {},
-      customer: 'alice',
-    } as unknown as StageCall;
+    const slice = SLICE_S1;
+    const parent = PARENT_SHIP1;
     const out = await drive(parent, { slice, run: 'ship1.s1.0', workOrder: 'WO' });
     assert.deepEqual([out.runId, out.outcome, out.stage], ['ship1.s1.0', 'end', 'capture']);
     assert.equal(seen[0]?.ctx.work_order, 'WO');
@@ -759,5 +778,180 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
       n,
       'a finished child resumes from its journal without re-running stages'
     );
+  });
+});
+
+describe('fanout drive — standing-delegation inheritance (bro-7ppcu)', () => {
+  const KEY = 'k'.repeat(32);
+  const slice = SLICE_S1;
+  const parent = PARENT_SHIP1;
+  const child = { slice, run: CHILD_RUN, workOrder: 'WO' };
+
+  const inheritRepo = () => initRepo('bro-ship-inherit-');
+
+  /** Pin the channel key — hermetic on keyed and unkeyed machines alike. */
+  const withKey = async (fn: () => Promise<void>): Promise<void> => {
+    const saved = process.env.BRO_PIPELINE_KEY;
+    process.env.BRO_PIPELINE_KEY = KEY;
+    try {
+      await fn();
+    } finally {
+      if (saved === undefined) delete process.env.BRO_PIPELINE_KEY;
+      else process.env.BRO_PIPELINE_KEY = saved;
+    }
+  };
+
+  const parentChannel = (main: string): string => {
+    const file = customerChannelPath({ dir: main, runId: PARENT_RUN });
+    assert.ok(file !== null, 'the fixture repo has a pipeline plane');
+    return file;
+  };
+  const childRows = (main: string): unknown[] => {
+    const file = customerChannelPath({ dir: main, runId: CHILD_RUN });
+    assert.ok(file !== null);
+    return readCustomerFile(file);
+  };
+  const signParent = (
+    main: string,
+    over: Partial<Parameters<typeof delegationRecord>[0]> = {}
+  ): void => {
+    appendCustomerRecord(
+      parentChannel(main),
+      delegationRecord({
+        runId: PARENT_RUN,
+        item: EPIC_ITEM,
+        spec: { delegate: 'judge' },
+        by: CUSTOMER_ALICE,
+        key: KEY,
+        ...over,
+      })
+    );
+  };
+  /** The child-channel resolution the accept gate itself would compute. */
+  const childQuery = (rows: unknown[], stage: string) =>
+    resolveDelegation(rows, {
+      runId: CHILD_RUN,
+      item: SLICE_S1.id,
+      stage,
+      customer: CUSTOMER_ALICE,
+      key: KEY,
+    });
+  const childDelegation = (main: string) => childQuery(childRows(main), 'accept');
+
+  test('the parent’s standing delegation reaches the child channel, valid for the child run', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main);
+      inheritDelegation(main, parent, child);
+      const got = childDelegation(main);
+      assert.equal(got.status, 'active');
+      const rows = childRows(main);
+      assert.equal(rows.length, 1, 'exactly one derivative row — never a duplicate');
+    }));
+
+  test('a stage-scoped delegation copies its stages verbatim — covered in the child, not beyond', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main, { spec: { delegate: 'judge', stages: ['accept'] } });
+      inheritDelegation(main, parent, child);
+      assert.equal(childDelegation(main).status, 'active');
+      assert.equal(childQuery(childRows(main), 'verify').status, 'none');
+    }));
+
+  test('no parent delegation → the child channel stays empty', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      inheritDelegation(main, parent, child);
+      assert.deepEqual(childRows(main), []);
+    }));
+
+  test('a worker-signed or forged parent row is never inherited', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main, { by: 'worker-7' });
+      inheritDelegation(main, parent, child);
+      assert.deepEqual(childRows(main), []);
+    }));
+
+  test('a direct customer decision on the child channel outranks inheritance', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main);
+      // the customer revoked on the child channel directly — inheritance
+      // must not re-delegate behind their back
+      const file = customerChannelPath({ dir: main, runId: CHILD_RUN });
+      assert.ok(file !== null);
+      appendCustomerRecord(
+        file,
+        delegationRecord({
+          runId: CHILD_RUN,
+          item: SLICE_S1.id,
+          spec: { delegate: 'none' },
+          by: CUSTOMER_ALICE,
+          key: KEY,
+        })
+      );
+      inheritDelegation(main, parent, child);
+      assert.equal(childRows(main).length, 1, 'the revocation stays the only row');
+      assert.equal(childDelegation(main).status, 'none');
+    }));
+});
+
+describe('slicePrPublish — the pushed slice becomes one PR (bro-blzlc)', () => {
+  const publishCall = { runId: CHILD_RUN, item: SLICE_S1.id, ctx: {} } as unknown as StageCall;
+
+  function host(created: import('@broject/core').CreatePrInput[]): ReviewFacade {
+    return {
+      resolveRepo: () => 'owner/repo',
+      prsForBranch: () => [],
+      createPr: (input: import('@broject/core').CreatePrInput) => {
+        created.push(input);
+        return { pr: 42, url: 'https://github.test/owner/repo/pull/42' };
+      },
+    } as unknown as ReviewFacade;
+  }
+
+  test('reads the branch off the worktree and creates the PR through the host seam', () => {
+    const created: import('@broject/core').CreatePrInput[] = [];
+    const git = (args: string[]) => (args[0] === 'rev-parse' ? 'work/bro-s1\n' : '');
+    const publish = slicePrPublish(
+      () => host(created),
+      () => 'slice title',
+      git
+    );
+    assert.deepEqual(publish(publishCall, '/wt'), {
+      pr: 'https://github.test/owner/repo/pull/42',
+    });
+    assert.equal(created.length, 1);
+    assert.equal(created[0]?.head, 'work/bro-s1');
+    assert.equal(created[0]?.repo, 'owner/repo');
+    assert.equal(created[0]?.title, 'slice title');
+    assert.match(created[0]?.body ?? '', /bro-s1/);
+  });
+
+  test('a detached worktree fails loud — the pushed branch cannot be named', () => {
+    const created: import('@broject/core').CreatePrInput[] = [];
+    const git = () => 'HEAD\n';
+    const publish = slicePrPublish(
+      () => host(created),
+      () => 't',
+      git
+    );
+    assert.throws(() => publish(publishCall, '/wt'), /detached/);
+    assert.equal(created.length, 0);
+  });
+
+  test('a host without PR creation fails closed', () => {
+    const noCreate = {
+      resolveRepo: () => 'owner/repo',
+      prsForBranch: () => [],
+    } as unknown as ReviewFacade;
+    const git = () => 'work/bro-s1\n';
+    const publish = slicePrPublish(
+      () => noCreate,
+      () => 't',
+      git
+    );
+    assert.throws(() => publish(publishCall, '/wt'), /cannot create pull requests/);
   });
 });

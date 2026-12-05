@@ -7,17 +7,24 @@
  * its git hooks, never with a bypass.
  */
 import { execFileSync } from 'node:child_process';
-import { gitBin, type MaybePromise } from '@broject/core';
+import { gitBin, type MaybePromise, type ReviewFacade } from '@broject/core';
 import {
+  activeDelegation,
   type ChildOutcome,
+  appendCustomerRecord,
+  customerChannelPath,
+  delegationRecord,
   type EngineMap,
   type FanoutChild,
   fileJournal,
   formulaSha,
+  hasDelegation,
   type PipelineFormula,
   parsePipelineFormula,
   pipelineJournalPath,
+  pipelineKey,
   type RunOptions,
+  readCustomerFile,
   readJournalFile,
   resumePipeline,
   runPipeline,
@@ -55,6 +62,80 @@ export type ChildEngines = (formula: LoadedFormula) => EngineMap;
 const hasJournal = (file: string | null): file is string =>
   file !== null && readJournalFile(file).length > 0;
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A channel's rows scoped to the item the gate reads for — item-less
+ *  rows stay in (the validation rejects them loud), sibling items drop. */
+const itemRows = (rows: unknown[], item: string): unknown[] =>
+  rows.filter(r => !isRecord(r) || typeof r.item !== 'string' || r.item === item);
+
+/** The parent run's active judge grant, validated under the parent's own
+ *  run identity — undefined whenever there is nothing honest to inherit:
+ *  no recorded customer, no pipeline plane, or no valid active row (an
+ *  invalid or forged row never propagates, and never falls back). */
+function parentGrant(dir: string, call: StageCall, key: string | undefined) {
+  if (call.customer === undefined || call.customer === '') {
+    return undefined;
+  }
+  const file = customerChannelPath({ dir, runId: call.runId });
+  if (file === null) {
+    return undefined;
+  }
+  return activeDelegation(itemRows(readCustomerFile(file), call.item), {
+    runId: call.runId,
+    item: call.item,
+    customer: call.customer,
+    key,
+  });
+}
+
+/** The child-scoped derivative — the spec verbatim (stage names are the
+ *  child formula's to interpret), the customer signer, a fresh MAC over
+ *  the child's own run id: the parent row's signature binds the parent
+ *  runId and cannot transpose, so the ship machinery the customer
+ *  authorized signs the derivative. */
+function derivativeOf(child: FanoutChild, grant: { by: string; stages?: string[] }, key?: string) {
+  return delegationRecord({
+    runId: child.run,
+    item: child.slice.id,
+    spec: {
+      delegate: 'judge',
+      ...(grant.stages !== undefined ? { stages: grant.stages } : {}),
+    },
+    by: grant.by,
+    ...(key !== undefined ? { key } : {}),
+  });
+}
+
+/** The standing-delegation inheritance (bro-7ppcu, specs/BRO-21-ship.spec.md
+ *  §standing delegation): `--delegate judge` is the customer's authority
+ *  grant for the WHOLE ship run, so a fanout child must see it too — the
+ *  parent's record lives on the parent run's channel, which the child's
+ *  accept gate never reads. Before the child starts or resumes, the drive
+ *  derives a child-scoped record: same `delegate`/`stages` verbatim (stage
+ *  names are the child formula's to interpret), same customer signer,
+ *  re-signed for the child's run id under the same channel key — the
+ *  parent row's MAC cannot transpose (it binds the parent runId), so the
+ *  derivative is signed fresh by the ship machinery the customer already
+ *  authorized. Inheritance never overrides a direct customer decision:
+ *  once the child channel carries ANY delegation row (a revocation, a
+ *  narrower scope) the derivative is not written. No valid active parent
+ *  delegation → nothing inherited; the child's gates ask the customer,
+ *  exactly as an undelegated run does. */
+export function inheritDelegation(dir: string, call: StageCall, child: FanoutChild): void {
+  const key = pipelineKey();
+  const grant = parentGrant(dir, call, key);
+  const file = customerChannelPath({ dir, runId: child.run });
+  if (grant === undefined || file === null) {
+    return;
+  }
+  if (hasDelegation(readCustomerFile(file))) {
+    return;
+  }
+  appendCustomerRecord(file, derivativeOf(child, grant, key));
+}
+
 function startChild(dir: string, child: FanoutChild, f: LoadedFormula, opts: RunOptions) {
   // the sidecar is what `bro pipeline wake` resumes the child under
   writeFormulaSidecar(dir, child.run, f.bytes);
@@ -70,6 +151,10 @@ export function childDriver(
 ) {
   return async (call: StageCall, child: FanoutChild): Promise<ChildOutcome> => {
     const f = load();
+    // the customer's standing delegation is the whole run's authority
+    // grant — the child contract run inherits it before any of its
+    // gates can park on a channel nobody answers (bro-7ppcu)
+    inheritDelegation(dir, call, child);
     const file = pipelineJournalPath({ dir, runId: child.run });
     const opts: RunOptions = {
       dir,
@@ -114,5 +199,39 @@ export const gitRun: GitRun = (args, cwd) =>
 export function worktreePush(git: GitRun = gitRun) {
   return (_call: StageCall, worktree: string): MaybePromise<void> => {
     git(['push', '--set-upstream', 'origin', 'HEAD'], worktree);
+  };
+}
+
+/** bound-e2e's `publish` (bro-blzlc): the pushed slice branch becomes
+ *  ONE pull request through the review host's idempotent-by-head
+ *  `createPr` — the same seam spec-author publish uses, so an externally
+ *  created PR is found and journaled, never duplicated. The branch is
+ *  read off the worktree itself (the push published exactly this HEAD's
+ *  branch); a host without PR creation fails loud — a pushed slice with
+ *  no review object is precisely the defect this seam closes, never a
+ *  skippable step. The returned url is what verify journals as
+ *  `draft_pr` — review/accept/merge all resolve the same identity. */
+export function slicePrPublish(
+  host: () => ReviewFacade,
+  title: (call: StageCall) => string,
+  git: GitRun = gitRun
+) {
+  return (call: StageCall, worktree: string): { pr: string } => {
+    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], worktree).trim();
+    if (branch === '' || branch === 'HEAD') {
+      throw new Error(
+        `slice ${call.item}: the worktree is detached — the pushed branch cannot be named`
+      );
+    }
+    const review = host();
+    const repo = review.resolveRepo([]);
+    if (review.createPr === undefined) {
+      throw new Error(`review host for ${repo} cannot create pull requests`);
+    }
+    const body =
+      `Slice ${call.item} of ship run ${call.runId}.\n\n` +
+      'Opened by the verify stage after the verified slice branch was pushed — ' +
+      'the implementation PR the review/accept/merge gates act on.';
+    return { pr: review.createPr({ repo, head: branch, title: title(call), body }).url };
   };
 }

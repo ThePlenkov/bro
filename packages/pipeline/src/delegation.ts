@@ -191,12 +191,16 @@ const RULES: readonly DelegationRule[] = [
   },
 ];
 
+/** A delegation row — the record shape the channel scan narrows on. */
+const isDelegationRow = (v: unknown): v is Record<string, unknown> =>
+  isRecord(v) && v.kind === 'delegation';
+
 /** The latest delegation row — LAST wins, like verdicts. */
 function latestDelegation(rows: readonly unknown[]): Record<string, unknown> | undefined {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i];
-    if (isRecord(r) && r.kind === 'delegation') {
-      return r;
+  // reversed-copy scan: no indexed access (scanner-safe), ES2022-clean
+  for (const v of [...rows].reverse()) {
+    if (isDelegationRow(v)) {
+      return v;
     }
   }
   return undefined;
@@ -255,6 +259,33 @@ export function resolveDelegation(rows: readonly unknown[], q: DelegationQuery):
  *  first — an unparseable stamp is reported before any other rule). */
 function ruleFailure(q: DelegationQuery, raw: Record<string, unknown>): string | undefined {
   return RULES.find(rule => !rule.ok(q, raw))?.why(q, raw);
+}
+
+/** The latest delegation row validated WITHOUT stage coverage — the
+ *  inheritance read (bro-7ppcu): a ship run's standing delegation is
+ *  the customer's authority grant for the whole run, so a fanout
+ *  child derives its own channel record from it. Stage names are the
+ *  child's formula's to interpret (the derivative copies `stages`
+ *  verbatim and the child's own resolveDelegation matches per stage),
+ *  so coverage cannot be decided here. Returns the record only when
+ *  every non-stage rule passes AND it delegates `judge` — absent,
+ *  revoked, or invalid (a forgery, a rotated key, a wrong signer) all
+ *  read as "nothing to inherit": an invalid row is never propagated
+ *  into a child channel, and never silently falls back to an earlier
+ *  one. */
+export function activeDelegation(
+  rows: readonly unknown[],
+  q: Omit<DelegationQuery, 'stage'>
+): CustomerDelegation | undefined {
+  const raw = latestDelegation(rows);
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (ruleFailure({ ...q, stage: '' }, raw) !== undefined) {
+    return undefined;
+  }
+  const record = raw as unknown as CustomerDelegation;
+  return record.delegate === 'judge' ? record : undefined;
 }
 
 /** A valid record delegates `stage` — not a revoke, and either

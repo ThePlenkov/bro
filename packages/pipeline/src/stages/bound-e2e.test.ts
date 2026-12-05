@@ -245,3 +245,58 @@ describe('bound e2e — AC rows (anything without a test command is unverifiable
     assert.equal(testCommandOf('plain'), undefined);
   });
 });
+
+describe('bound e2e — the publish seam (bro-blzlc: a pushed slice becomes a journaled PR)', () => {
+  /** The harness with a scripted publish seam attached. */
+  const withPublish = (publish: BoundE2eDeps['publish'], codes: Record<string, number> = {}) => {
+    const h = harness(AC, codes);
+    const deps: BoundE2eDeps = { ...h.deps, publish };
+    return { ...h, stage: boundE2eStage(deps) };
+  };
+
+  test('verified + pushed → publish runs once and draft_pr lands in the payload', async () => {
+    const published: string[] = [];
+    const h = withPublish((_call, wt) => {
+      published.push(wt);
+      return { pr: 'https://github.test/owner/repo/pull/42' };
+    });
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'verified');
+    assert.deepEqual(h.pushes, [WT]);
+    assert.deepEqual(published, [WT]);
+    const p = r.payload as BoundE2ePayload;
+    assert.equal(p.pushed, true);
+    assert.equal(p.draft_pr, 'https://github.test/owner/repo/pull/42');
+  });
+
+  test('a failed verify never publishes — no push, no PR', async () => {
+    const published: string[] = [];
+    const h = withPublish(
+      (_call, wt) => {
+        published.push(wt);
+        return { pr: 'x' };
+      },
+      { 'npm test -- work-order': 1 }
+    );
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'failed');
+    assert.deepEqual(published, []);
+    assert.equal((r.payload as BoundE2ePayload).draft_pr, undefined);
+  });
+
+  test('a publish failure propagates loud — never a pushed slice without its PR', async () => {
+    const h = withPublish(() => {
+      throw new Error('review host unreachable');
+    });
+    await assert.rejects(invoke(h), /review host unreachable/);
+  });
+
+  test('without a publish seam the payload still journals the push alone', async () => {
+    const h = harness(AC);
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'verified');
+    const p = r.payload as BoundE2ePayload;
+    assert.equal(p.pushed, true);
+    assert.equal(p.draft_pr, undefined);
+  });
+});

@@ -34,6 +34,15 @@ export interface BoundE2eDeps {
   prePush: readonly string[];
   /** push the verified slice from its worktree — never with a bypass */
   push?: (call: StageCall, worktree: string) => MaybePromise<void>;
+  /** open the pushed slice's pull request (bro-blzlc) — runs once, after
+   *  a verified tree's push succeeds, and its identity is journaled as
+   *  `draft_pr` so review/accept/merge resolve the same object. PR
+   *  creation belongs to verify-push, not review or accept: review is
+   *  complexity-gated (a cheap slice skips it yet still needs its PR),
+   *  and accept emits the PR as evidence — it cannot create the object
+   *  it presents. A publish failure throws: a pushed slice with no
+   *  review object is a loud project error, never a silent skip. */
+  publish?: (call: StageCall, worktree: string) => MaybePromise<{ pr: string }>;
   probe?: StageProbe;
 }
 
@@ -48,6 +57,9 @@ export interface BoundE2ePayload extends VerifyPayload {
    *  work made the committed tree unprovable */
   dirty?: string;
   pushed?: boolean;
+  /** the implementation PR the publish seam opened — the identity
+   *  downstream stages (review/accept/merge) resolve */
+  draft_pr?: string;
 }
 
 export class BoundE2eError extends Error {
@@ -220,13 +232,22 @@ async function driftFailure(site: Site, beforeRev: string): Promise<EngineResult
   return { verdict: 'failed', payload };
 }
 
-/** Push only a verified item, and only through a bound seam. */
-async function pushIfVerified(site: Site, result: EngineResult): Promise<{ pushed?: boolean }> {
+/** Push only a verified item, and only through a bound seam. The
+ *  publish seam rides the same gate: a pushed slice becomes a PR in the
+ *  same invocation, so the journal can never carry `pushed: true`
+ *  without the PR identity a downstream gate resolves. */
+async function pushIfVerified(
+  site: Site,
+  result: EngineResult
+): Promise<{ pushed?: boolean; draft_pr?: string }> {
   const push = site.deps.push;
   if (push === undefined) return {};
   if (result.verdict !== 'verified') return { pushed: false };
   await push(site.call, site.cwd);
-  return { pushed: true };
+  const publish = site.deps.publish;
+  if (publish === undefined) return { pushed: true };
+  const { pr } = await publish(site.call, site.cwd);
+  return { pushed: true, draft_pr: pr };
 }
 
 async function bound(deps: BoundE2eDeps, call: StageCall): Promise<EngineResult> {
