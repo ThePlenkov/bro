@@ -67,6 +67,7 @@ jobs:
           [ "$SPEC" != "auto" ] && args+=("$SPEC")
           [ -n "$PREID" ] && args+=(--preid "$PREID")
           [ "$DRY" = "true" ] && args+=(--dry-run)
+          before=$(node -p "require('./packages/cli/package.json').version")
           # no token in this step's env and none on disk — compromised
           # dependency or nx plugin code finds nothing to exfiltrate here
           npx nx release version "${args[@]}"
@@ -77,6 +78,16 @@ jobs:
           # nx release version already updated the npm lock file and
           # staged its changes; commit only the manifests it touched.
           v=$(node -p "require('./packages/cli/package.json').version")
+          # A wrong tag inference must never turn into a release branch:
+          # the candidate has to be strictly newer than the tree, every
+          # existing v* tag (including hotfix tags outside main), and every
+          # version already published to npm.
+          if [ "$v" = "$before" ]; then
+            echo "no version change — nothing to release"
+            exit 0
+          fi
+          git fetch origin 'refs/tags/v*:refs/tags/v*' >/dev/null
+          node scripts/check-release-version.ts "$v" "$before" "@broject/bro"
           # render this release's CHANGELOG.md entry — the tag doesn't
           # exist yet, so pass the version; git mutations stay with the
           # single workflow commit (release-tag.yml owns the GH release)

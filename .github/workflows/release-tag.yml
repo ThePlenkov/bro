@@ -31,6 +31,8 @@ jobs:
           node-version: "lts/*"
           check-latest: true
 
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+
       - name: Tag v{version}, release, dispatch publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -76,6 +78,12 @@ jobs:
             echo "not a release merge ($subject) — nothing to do"
             exit 0
           fi
+          # The release PR may have aged while newer hotfixes/tags landed.
+          # Re-check external monotonicity at the mutation point; the
+          # zero disk floor is deliberate because the candidate already
+          # is this tree's package version here.
+          git fetch origin 'refs/tags/v*:refs/tags/v*' >/dev/null
+          node scripts/check-release-version.ts "$v" 0.0.0 "@broject/bro" --allow-equal-external
           if ! git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null 2>&1; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
