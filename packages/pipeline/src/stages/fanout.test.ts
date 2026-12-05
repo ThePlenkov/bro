@@ -56,7 +56,12 @@ const slice = (key: string, id: string, blocked_by: string[] = []): InceptSlice 
 /** S1 and S2 independent; S3 depends on S1. */
 const SLICES = [slice('S1', 'bro-1'), slice('S2', 'bro-2'), slice('S3', 'bro-3', ['bro-1'])];
 
-const end = (runId: string): ChildOutcome => ({ runId, outcome: 'end', stage: 'capture' });
+const end = (runId: string): ChildOutcome => ({
+  runId,
+  outcome: 'end',
+  stage: 'capture',
+  landing: { pr: 42, mergeSha: 'merge-sha-42' },
+});
 const parkedAt = (runId: string): ChildOutcome => ({
   runId,
   outcome: 'park',
@@ -176,6 +181,29 @@ describe('fanout — landed (BRO-21 S6)', () => {
       ['order for S1', 'order for S3']
     );
     assert.equal(h.driven[0]?.run, childRunId(RUN, 'S1', 0));
+  });
+
+  test('a landed child propagates its exact PR identity and merge sha (bro-l42lx.27)', async () => {
+    const landing = {
+      pr: 'https://github.com/ThePlenkov/bro/pull/1663',
+      mergeSha: '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1',
+      headSha: '3898cef1c25fcc621d8152e2ed16eeb41b02adb1',
+    };
+    const h = harness({
+      slices: [slice('S1', 'bro-1')],
+      script: { S1: c => ({ ...end(c.run), landing }) },
+    });
+    const r = await h.run(memoryJournal(RUN));
+    assert.equal(r.verdict, 'landed');
+    assert.deepEqual(payloadOf(r.ctx).slices[0]?.landing, landing);
+  });
+
+  test('an ended child without merge identity is a drive-contract break, never silent evidence loss', async () => {
+    const h = harness({
+      slices: [slice('S1', 'bro-1')],
+      script: { S1: c => ({ runId: c.run, outcome: 'end', stage: 'capture' }) },
+    });
+    await assert.rejects(h.run(memoryJournal(RUN)), /without its merge landing identity/);
   });
 
   test('child run ids are canonical over (run, slice, generation)', () => {

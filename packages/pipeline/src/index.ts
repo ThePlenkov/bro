@@ -164,7 +164,12 @@ export type {
   ActGateRead,
   ActGateVerdict,
 } from './stages/act-gate.ts';
-export { ACT_GATE_VERDICTS, actGateStage, journaledActGatePr } from './stages/act-gate.ts';
+export {
+  ACT_GATE_VERDICTS,
+  actGateStage,
+  isActGatePrRef,
+  journaledActGatePr,
+} from './stages/act-gate.ts';
 export type {
   AskedAnswer,
   AskedDeps,
@@ -238,6 +243,7 @@ export type {
   FanoutDeps,
   FanoutPayload,
   FanoutVerdict,
+  SliceLanding,
   SliceRun,
   SliceState,
 } from './stages/fanout.ts';

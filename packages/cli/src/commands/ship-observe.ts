@@ -50,10 +50,14 @@ function recordTarget(
   return { repo: typeof rec.repo === 'string' ? rec.repo : rev.resolveRepo(), pr };
 }
 
-/** One evidence read — host failures are unverifiable, never green. */
+/** One evidence read — host failures are unverifiable, never green. A
+ *  pinned sha (the fanout-validated merge commit) wins over the host's
+ *  prMeta answer: the evidence checks the exact commit the child
+ *  landed, never a stale or inconsistent re-read. */
 export function observeEvidence(
   rev: EvidenceHost,
-  t: PrTarget
+  t: PrTarget,
+  pinSha?: string
 ): { obs: EvidenceObservation; meta?: PrMeta } {
   let meta: PrMeta;
   try {
@@ -61,12 +65,13 @@ export function observeEvidence(
   } catch (err) {
     return { obs: { required: [], error: `prMeta: ${errText(err)}` } };
   }
+  const sha = pinSha ?? meta.mergeSha;
   const base: EvidenceObservation = { branch: meta.baseRef, required: [] };
-  if (meta.mergeSha !== undefined) base.sha = meta.mergeSha;
-  if (rev.commitChecks === undefined || meta.mergeSha === undefined) return { obs: base, meta };
+  if (sha !== undefined) base.sha = sha;
+  if (rev.commitChecks === undefined || sha === undefined) return { obs: base, meta };
   try {
     const required = rev.requiredStatusChecks?.(t) ?? [];
-    return { obs: { ...base, required, checks: rev.commitChecks(t.repo, meta.mergeSha) }, meta };
+    return { obs: { ...base, required, checks: rev.commitChecks(t.repo, sha) }, meta };
   } catch (err) {
     return { obs: { ...base, error: errText(err) }, meta };
   }
