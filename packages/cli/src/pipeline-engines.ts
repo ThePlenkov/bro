@@ -26,12 +26,14 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   type ExitGate,
+  acquireMergeSlot,
   evaluateExitGate,
   fetchPrActState,
   gatePending,
   type PrActState,
   type PrStateCache,
   prStateCache,
+  releaseMergeSlot,
 } from '@broject/act';
 import {
   type AgentInfo,
@@ -47,6 +49,7 @@ import {
   ProviderSurfaceError,
   type ProviderWall,
   pidAlive,
+  type PrTarget,
   type ReviewFacade,
   type RoutingTable,
   readAgentRegistry,
@@ -539,52 +542,161 @@ export function delegatedJudge(dir: string): AcceptJudge {
 
 // --- act-gate engine (merge) -------------------------------------------------
 
-/** The act-state read — fetchPrActState + evaluateExitGate + gatePending
- *  normalized onto ActGateObservation. Read-only and idempotent;
- *  undefined only when the ref names no resolvable PR. The review host
- *  resolves LAZILY on first probe — building the map must not require a
- *  configured review connector (a bare checkout still gets a runnable
- *  pipeline; only the merge stage's probe needs the host). */
-function actGateObserver(dir: string, cache: PrStateCache | null = null) {
-  let rev: ReviewFacade | undefined;
-  const host = (): ReviewFacade => {
-    rev ??= reviewHost(dir, loadConfig(dir).connectors);
-    return rev;
-  };
-  return async (pr: ActGatePrRef): Promise<ActGateObservation | undefined> => {
-    const facade = host();
-    const target = prTargetFor(facade, pr);
-    if (target === undefined) {
-      return undefined;
-    }
-    const state: PrActState = await fetchPrActState(facade, target, { stateCache: cache });
-    const lifecycle = state.state.toUpperCase();
-    const obsState =
-      lifecycle === 'OPEN' || lifecycle === 'MERGED' || lifecycle === 'CLOSED' ? lifecycle : 'OPEN';
-    const gate: ExitGate = evaluateExitGate(state);
-    const settling = gatePending(state);
-    return {
-      state: obsState,
-      ...(state.headSha !== '' ? { headSha: state.headSha } : {}),
-      ...(state.url !== '' ? { url: state.url } : {}),
-      ...(state.mergedBy !== undefined ? { mergedBy: state.mergedBy } : {}),
-      gate: {
-        ok: gate.ok,
-        settling,
-        ...(gate.blockers.length > 0 ? { blockers: gate.blockers } : {}),
-        ...(state.ciPending > 0 ? { ciPending: state.ciPending } : {}),
-        ...(state.reviewersPending > 0 ? { reviewersPending: state.reviewersPending } : {}),
-        ...(state.ciFailing > 0 ? { ciFailing: state.ciFailing } : {}),
-        ...(state.openThreads > 0 ? { openThreads: state.openThreads } : {}),
-      },
-    };
+const OBS_STATE: Record<string, string> = { OPEN: 'OPEN', MERGED: 'MERGED', CLOSED: 'CLOSED' };
+
+/** Defined non-empty string fields as object entries — sparse optional
+ *  provenance without one conditional spread per field. */
+function compactStrings(
+  entries: readonly (readonly [string, string | undefined])[]
+): Record<string, string> {
+  const strings = entries.filter(
+    (entry): entry is readonly [string, string] => typeof entry[1] === 'string'
+  );
+  return Object.fromEntries(strings.filter(([, value]) => value !== ''));
+}
+
+/** Positive counters as object entries — zero is the default and stays
+ *  absent from the journaled gate read. */
+function positiveNumbers(entries: readonly (readonly [string, number])[]): Record<string, number> {
+  return Object.fromEntries(entries.filter(([, value]) => value > 0));
+}
+
+/** fetchPrActState + evaluateExitGate + gatePending normalized onto
+ *  ActGateObservation — one snapshot, including the host's merge sha when
+ *  the lifecycle is already MERGED. */
+async function observeTarget(
+  facade: ReviewFacade,
+  target: PrTarget,
+  cache: PrStateCache | null
+): Promise<ActGateObservation> {
+  const state: PrActState = await fetchPrActState(facade, target, { stateCache: cache });
+  const gate: ExitGate = evaluateExitGate(state);
+  return {
+    state: OBS_STATE[state.state.toUpperCase()] ?? 'OPEN',
+    ...compactStrings([
+      ['headSha', state.headSha],
+      ['mergeSha', state.mergeSha],
+      ['url', state.url],
+      ['mergedBy', state.mergedBy],
+    ]),
+    gate: {
+      ok: gate.ok,
+      settling: gatePending(state),
+      ...(gate.blockers.length > 0 ? { blockers: gate.blockers } : {}),
+      ...positiveNumbers([
+        ['ciPending', state.ciPending],
+        ['reviewersPending', state.reviewersPending],
+        ['ciFailing', state.ciFailing],
+        ['openThreads', state.openThreads],
+      ]),
+    },
   };
 }
 
-function actGateProbe(dir: string) {
-  const observe = actGateObserver(dir);
+/** The act-state read — read-only and idempotent; undefined only when
+ *  the ref names no resolvable PR. The review host resolves LAZILY on
+ *  first probe — building the map must not require a configured review
+ *  connector. */
+function actGateObserver(
+  dir: string,
+  cache: PrStateCache | null = null,
+  host: () => ReviewFacade = lazyHost(dir)
+) {
+  return async (pr: ActGatePrRef): Promise<ActGateObservation | undefined> => {
+    const facade = host();
+    const target = prTargetFor(facade, pr);
+    return target === undefined ? undefined : observeTarget(facade, target, cache);
+  };
+}
+
+function actGateProbe(dir: string, host: () => ReviewFacade = lazyHost(dir)) {
+  const observe = actGateObserver(dir, null, host);
   return async (_call: StageCall, pr: ActGatePrRef): Promise<ActGateObservation | undefined> =>
     observe(pr);
+}
+
+/** The pre-merge drift check inside the merge slot — the same discipline
+ *  as `bro merge`'s fresh re-probe. READY means the same head is still
+ *  open with a settled green gate; MERGED/CLOSED pass through as the
+ *  terminal race answer; OPEN means the world moved and the merge must
+ *  refuse loudly rather than land (or silently pend) an ungated state. */
+function mergePreflight(fresh: ActGateObservation, headSha: string): string {
+  if (fresh.state !== 'OPEN') {
+    return fresh.state;
+  }
+  const gate = fresh.gate;
+  return fresh.headSha === headSha && gate?.settling === false && gate.ok ? 'READY' : 'OPEN';
+}
+
+function requireMergeTarget(facade: ReviewFacade, pr: ActGatePrRef): PrTarget {
+  const target = prTargetFor(facade, pr);
+  if (target === undefined) {
+    throw new Error(`act-gate: no PR target for ${JSON.stringify(pr)} — merge refused`);
+  }
+  return target;
+}
+
+/** Serialize the mutation in the shared merge slot; a held slot is a
+ *  loud deferral, not a reason to land outside the critical section. */
+async function withMergeSlot<T>(dir: string, merge: () => Promise<T>): Promise<T> {
+  const slot = acquireMergeSlot(dir);
+  if (slot.kind === 'held') {
+    throw new Error(`act-gate: merge slot held by ${slot.holder} — merge deferred`);
+  }
+  try {
+    return await merge();
+  } finally {
+    if (slot.kind === 'acquired') {
+      releaseMergeSlot(dir);
+    }
+  }
+}
+
+function preflightAction(preflight: string, headSha: string): 'merge' | 'terminal' {
+  if (preflight === 'OPEN') {
+    throw new Error(
+      `act-gate: gate state moved before the pinned merge on ${headSha} — merge refused`
+    );
+  }
+  return preflight === 'READY' ? 'merge' : 'terminal';
+}
+
+/** Mutate through the review host, then drop the pre-mutation snapshot
+ *  whether the host landed or refused — a wake must never settle from
+ *  stale cache. */
+async function mergeTarget(
+  dir: string,
+  facade: ReviewFacade,
+  target: PrTarget,
+  headSha: string
+): Promise<string> {
+  const preflight = mergePreflight(await observeTarget(facade, target, null), headSha);
+  if (preflightAction(preflight, headSha) === 'terminal') {
+    return preflight;
+  }
+  try {
+    return await facade.mergePr(target, {
+      method: 'squash',
+      expectedHeadSha: headSha,
+      deleteBranch: true,
+      admin: false,
+    });
+  } finally {
+    prStateCache(dir)?.invalidate(target);
+  }
+}
+
+/** The production pinned-merge seam — the review host's own mergePr
+ *  primitive, never a blind auto-merge arm. It runs inside the merge
+ *  slot, revalidates the exact evaluated head/gate, and merges with the
+ *  same default squash strategy `bro merge` uses. A refusal throws: the
+ *  pending gate intent is the honest crash marker a wake reports. */
+function actGateMerge(dir: string, host: () => ReviewFacade) {
+  return async (_call: StageCall, pr: ActGatePrRef, headSha: string): Promise<string> => {
+    const facade = host();
+    const target = requireMergeTarget(facade, pr);
+    return withMergeSlot(dir, () => mergeTarget(dir, facade, target, headSha));
+  };
 }
 
 /** The production `prSettled` wake probe. It reconstructs the exact
@@ -609,7 +721,8 @@ export function productionPrSettled(dir: string) {
 }
 
 function actGateEngine(dir: string): EngineMap['act-gate'] {
-  return actGateStage({ probe: actGateProbe(dir) });
+  const host = lazyHost(dir);
+  return actGateStage({ probe: actGateProbe(dir, host), merge: actGateMerge(dir, host) });
 }
 
 // --- learn engine (capture) ---------------------------------------------------

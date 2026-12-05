@@ -1047,6 +1047,40 @@ merge = { landed = "end", blocked = "work", dropped = "close" }
     return () => unregisterConnector(connector.name);
   };
 
+  type WakeJournalRow = ReturnType<typeof readJournalFile>[number];
+  const mergeVerdictRow = (row: WakeJournalRow): boolean =>
+    row.seq === 2 && row.stage === 'merge' && row.verdict !== undefined;
+
+  const assertMergeLanding = (paths: { journal: string; hostState: string }): void => {
+    const merge = readJournalFile(paths.journal).find(mergeVerdictRow);
+    assert.ok(merge);
+    assert.equal(merge.verdict, 'landed');
+    const payload = merge.payload as Record<string, unknown>;
+    assert.deepEqual(
+      {
+        pr: payload.pr,
+        state: payload.state,
+        headSha: payload.headSha,
+        mergeSha: payload.mergeSha,
+      },
+      { pr: 7, state: 'MERGED', headSha: 'abc123', mergeSha: 'merge-abc123' }
+    );
+    const host = JSON.parse(readFileSync(paths.hostState, 'utf8')) as {
+      events: Array<{ merge?: number }>;
+      mergeOpts: Array<{ pr: number; opts: Record<string, unknown> }>;
+    };
+    assert.ok(
+      host.events.some(e => e.merge === 7),
+      'the green gate performed the merge'
+    );
+    assert.deepEqual(host.mergeOpts, [
+      {
+        pr: 7,
+        opts: { method: 'squash', expectedHeadSha: 'abc123', deleteBranch: true, admin: false },
+      },
+    ]);
+  };
+
   test('a pending merge intent waits while act is settling and resumes when settled', async () => {
     const fx = hostFixture('bro-pipe-wake-pr-');
     const unregister = await registerWakeHost(fx.main);
@@ -1062,19 +1096,82 @@ merge = { landed = "end", blocked = "work", dropped = "close" }
 
           const waiting = await wakeReport(seeded.formula);
           assert.equal(waiting.action, 'waiting', JSON.stringify(waiting));
-          assert.match(waiting.detail ?? '', /PR still settling/);
+          assert.match(String(waiting.detail), /PR still settling/);
           assert.equal(readJournalFile(seeded.journal).length, 2, 'no blind resume row');
 
           writeHostState(fx.hostState, { checks: [], threads: [] });
           rmSync(join(fx.main, '.git', 'bro', 'act-state'), { recursive: true, force: true });
           const woken = await wakeReport(seeded.formula);
           assert.equal(woken.action, 'woken');
+          assertMergeLanding({ journal: seeded.journal, hostState: fx.hostState });
+        })
+      );
+    } finally {
+      unregister();
+    }
+  });
 
-          const merge = readJournalFile(seeded.journal).find(
-            row => row.seq === 2 && row.stage === 'merge' && row.verdict !== undefined
+  test('gate drift inside the merge critical section refuses loudly instead of landing blind', async () => {
+    const fx = hostFixture('bro-pipe-wake-merge-drift-');
+    const unregister = await registerWakeHost(fx.main);
+    try {
+      await insideAsync(fx.main, fx.root, () =>
+        cleanEnv(async () => {
+          const seeded = seedPendingMerge(fx.main);
+          writeHostState(fx.hostState, {
+            prState: 'OPEN',
+            checks: [],
+            threads: [],
+            readQueues: {
+              meta: [{ headSha: 'abc123' }, { headSha: 'def456' }],
+            },
+          });
+
+          const woken = await wakeReport(seeded.formula);
+          assert.equal(woken.action, 'failed', JSON.stringify(woken));
+          assert.match(woken.detail ?? '', /gate state moved before the pinned merge/);
+          assert.ok(
+            readJournalFile(seeded.journal).every(
+              row => !(row.stage === 'merge' && row.verdict === 'landed')
+            ),
+            'a moved head must never read as landed'
           );
-          assert.equal(merge?.verdict, 'landed');
-          assert.equal((merge?.payload as { pr?: number } | undefined)?.pr, 7);
+          const host = JSON.parse(readFileSync(fx.hostState, 'utf8')) as {
+            events?: Array<{ merge?: number }>;
+          };
+          assert.equal(host.events?.some(e => e.merge === 7) ?? false, false);
+        })
+      );
+    } finally {
+      unregister();
+    }
+  });
+
+  test('a merge refusal fails the wake honestly and never journals landed for an open PR', async () => {
+    const fx = hostFixture('bro-pipe-wake-merge-fail-');
+    const unregister = await registerWakeHost(fx.main);
+    try {
+      await insideAsync(fx.main, fx.root, () =>
+        cleanEnv(async () => {
+          const seeded = seedPendingMerge(fx.main);
+          writeHostState(fx.hostState, {
+            prState: 'OPEN',
+            checks: [],
+            threads: [],
+            mergeError: 'merge conflict: head moved under the gate',
+          });
+
+          const woken = await wakeReport(seeded.formula);
+          assert.equal(woken.action, 'failed', JSON.stringify(woken));
+          assert.match(woken.detail ?? '', /merge conflict/);
+          assert.ok(
+            readJournalFile(seeded.journal).every(
+              row => !(row.stage === 'merge' && row.verdict === 'landed')
+            ),
+            'a failed merge must never read as landed'
+          );
+          // the refusal text can only come from the host merge seam —
+          // the wake's failed row is the customer-visible crash path
         })
       );
     } finally {
