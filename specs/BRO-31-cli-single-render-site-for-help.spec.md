@@ -16,7 +16,7 @@ aliases: []
 
 ## Problem
 
-'<cmd> --help' prints the usage text twice. packages/core/src/exits.ts printUsage writes the usage text via usageWriter and also throws a CommandError carrying the same text; the host boundary renders the thrown error, so the identical usage block is emitted a second time. There is no single agreed render site for usage text and no test pinning how many times 'Usage:' may appear.
+'CMD --help' prints the usage text twice. packages/core/src/exits.ts printUsage writes the usage text via usageWriter and also throws a CommandError carrying the same text; the host boundary renders the thrown error, so the identical usage block is emitted a second time. There is no single agreed render site for usage text and no test pinning how many times 'Usage:' may appear.
 
 ## Design
 
@@ -26,7 +26,7 @@ Establish one render site for usage text. Preferred shape: printUsage in package
 
 - R1: printUsage in packages/core/src/exits.ts emits the usage text through exactly one mechanism - the usageWriter write or the thrown CommandError - never both.
 - R2: The host boundary renders usage text at most once per invocation; no code path can emit the same usage block twice.
-- R3: A '<cmd> --help' invocation prints exactly one line beginning with 'Usage:'.
+- R3: A 'CMD --help' invocation prints exactly one line beginning with 'Usage:'.
 - R4: A regression test covers the --help invocation, captures the combined output, and asserts exactly one 'Usage:' line.
 - R5: The --help exit code is pinned by a test so the render-site refactor cannot silently change it.
 - R6: Every caller of printUsage inherits the single-render behavior; no caller bypasses the chosen render site, and non-usage error rendering (e.g., unknown flag messages) is unchanged.
@@ -34,7 +34,7 @@ Establish one render site for usage text. Preferred shape: printUsage in package
 ## Open points
 
 - render-site (implementer): Which site becomes the single renderer of usage text: core's usageWriter or the host boundary's error handler?
-- exit-code (implementer): What exit code should '<cmd> --help' produce once the throw no longer (or still does) drive it?
+- exit-code (implementer): What exit code should 'CMD --help' produce once the throw no longer (or still does) drive it?
 - sibling-scope (spike): Should the single-render invariant be verified (or fixed) for sibling exit paths such as invalid-args usage and --version, or scoped strictly to --help?
 
 ## Verify
