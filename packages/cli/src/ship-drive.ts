@@ -7,22 +7,26 @@
  * its git hooks, never with a bypass.
  */
 import { execFileSync } from 'node:child_process';
-import { gitBin, type MaybePromise, type ReviewFacade } from '@broject/core';
+import { gitBin, type MaybePromise, type ReviewFacade, withFileLock } from '@broject/core';
 import {
   activeDelegation,
   type ChildOutcome,
   appendCustomerRecord,
+  type CustomerDelegation,
+  customerChannelLockPath,
   customerChannelPath,
   delegationRecord,
+  type DelegationSpec,
   type EngineMap,
   type FanoutChild,
   fileJournal,
   formulaSha,
-  hasDelegation,
+  type JournalRow,
   type PipelineFormula,
   parsePipelineFormula,
   pipelineJournalPath,
   pipelineKey,
+  resolveDelegation,
   type RunOptions,
   readCustomerFile,
   readJournalFile,
@@ -67,14 +71,14 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 /** A channel's rows scoped to the item the gate reads for — item-less
  *  rows stay in (the validation rejects them loud), sibling items drop. */
-const itemRows = (rows: unknown[], item: string): unknown[] =>
+const itemRows = (rows: readonly unknown[], item: string): unknown[] =>
   rows.filter(r => !isRecord(r) || typeof r.item !== 'string' || r.item === item);
 
 /** The parent run's active judge grant, validated under the parent's own
  *  run identity — undefined whenever there is nothing honest to inherit:
  *  no recorded customer, no pipeline plane, or no valid active row (an
  *  invalid or forged row never propagates, and never falls back). */
-function parentGrant(dir: string, call: StageCall, key: string | undefined) {
+function parentGrant(dir: string, call: DelegationParentRef, key: string | undefined) {
   if (call.customer === undefined || call.customer === '') {
     return undefined;
   }
@@ -90,50 +94,231 @@ function parentGrant(dir: string, call: StageCall, key: string | undefined) {
   });
 }
 
+interface DelegationParentRef {
+  runId: string;
+  item: string;
+  customer?: string;
+}
+
+interface DelegationChildRef {
+  run: string;
+  item: string;
+}
+
+interface ChannelQuery {
+  runId: string;
+  item: string;
+  customer: string | undefined;
+  key: string | undefined;
+}
+
 /** The child-scoped derivative — the spec verbatim (stage names are the
  *  child formula's to interpret), the customer signer, a fresh MAC over
- *  the child's own run id: the parent row's signature binds the parent
- *  runId and cannot transpose, so the ship machinery the customer
- *  authorized signs the derivative. */
-function derivativeOf(child: FanoutChild, grant: { by: string; stages?: string[] }, key?: string) {
+ *  the child's own run id, and signed parent lineage. The parent row's
+ *  signature binds the parent runId and cannot transpose, so the ship
+ *  machinery the customer authorized signs the derivative. */
+interface DerivativeInput {
+  child: DelegationChildRef;
+  spec: DelegationSpec;
+  by: string;
+  key: string | undefined;
+  parent: DelegationParentRef;
+}
+
+function derivativeOf(input: DerivativeInput) {
+  const { child, parent } = input;
   return delegationRecord({
     runId: child.run,
-    item: child.slice.id,
-    spec: {
-      delegate: 'judge',
-      ...(grant.stages !== undefined ? { stages: grant.stages } : {}),
-    },
-    by: grant.by,
-    ...(key !== undefined ? { key } : {}),
+    item: child.item,
+    spec: input.spec,
+    by: input.by,
+    inheritedFrom: { run: parent.runId, item: parent.item },
+    ...(input.key !== undefined ? { key: input.key } : {}),
   });
 }
+
+type ChildDelegationState =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'direct'; record: CustomerDelegation }
+  | { kind: 'inherited'; record: CustomerDelegation };
+
+/** A delegation row — the record shape the channel scan narrows on. */
+const isDelegationRow = (v: unknown): v is Record<string, unknown> =>
+  isRecord(v) && v.kind === 'delegation';
+
+/** The latest delegation-shaped row — last wins. Malformed rows stay in
+ *  the scan precisely so they fail validation instead of being skipped. */
+function latestDelegationRow(rows: readonly unknown[]): Record<string, unknown> | undefined {
+  for (const row of [...rows].reverse()) {
+    if (isDelegationRow(row)) return row;
+  }
+  return undefined;
+}
+
+/** A stage the row claims to cover when it is a valid scoped judge grant.
+ *  Validation independently rejects malformed stage lists; this only makes
+ *  `resolveDelegation` evaluate rather than coverage-filter a valid row. */
+const validationStage = (raw: Record<string, unknown>): string => {
+  const first = Array.isArray(raw.stages) ? raw.stages.at(0) : undefined;
+  return typeof first === 'string' && first !== '' ? first : 'accept';
+};
+
+/** The latest child-channel delegation, validated under the child run's
+ *  own identity. Invalid and worker-signed rows are noise, never customer
+ *  decisions; only a valid row without signed inheritance lineage is a
+ *  direct customer decision that outranks reconciliation. */
+function classifyChildDelegation(rows: readonly unknown[], q: ChannelQuery): ChildDelegationState {
+  const scoped = itemRows(rows, q.item);
+  const raw = latestDelegationRow(scoped);
+  if (raw === undefined) return { kind: 'absent' };
+  const resolved = resolveDelegation(scoped, { ...q, stage: validationStage(raw) });
+  if (resolved.status === 'invalid') return { kind: 'invalid' };
+  const record = raw as unknown as CustomerDelegation;
+  return record.inherited_from === undefined
+    ? { kind: 'direct', record }
+    : { kind: 'inherited', record };
+}
+
+const sameStages = (a: string[] | undefined, b: string[] | undefined): boolean =>
+  (a === undefined && b === undefined) ||
+  (a !== undefined && b !== undefined && a.length === b.length && a.every(s => b.includes(s)));
+
+/** Is the valid inherited row already exactly the parent's current grant? */
+function currentDerivative(
+  record: CustomerDelegation,
+  grant: CustomerDelegation,
+  parent: DelegationParentRef
+): boolean {
+  return [
+    record.delegate === 'judge',
+    record.by === grant.by,
+    sameStages(record.stages, grant.stages),
+    record.inherited_from?.run === parent.runId,
+    record.inherited_from?.item === parent.item,
+  ].every(Boolean);
+}
+
+/** Does the child channel need a fresh derivative? A direct customer
+ *  decision always wins. With a valid parent grant, invalid rows and stale
+ *  derivatives are superseded by the current grant. Without one, only an
+ *  inherited active grant is revoked — an empty or already-failing channel
+ *  gains no noise. */
+function reconciliationNeeded(
+  state: ChildDelegationState,
+  grant: CustomerDelegation | undefined,
+  parent: DelegationParentRef
+): boolean {
+  if (state.kind === 'direct') return false;
+  if (grant !== undefined) {
+    return state.kind !== 'inherited' || !currentDerivative(state.record, grant, parent);
+  }
+  return state.kind === 'inherited' && state.record.delegate === 'judge';
+}
+
+const specFor = (grant: CustomerDelegation | undefined): DelegationSpec =>
+  grant === undefined
+    ? { delegate: 'none' }
+    : {
+        delegate: 'judge',
+        ...(grant.stages !== undefined ? { stages: grant.stages } : {}),
+      };
 
 /** The standing-delegation inheritance (bro-7ppcu, specs/BRO-21-ship.spec.md
  *  §standing delegation): `--delegate judge` is the customer's authority
  *  grant for the WHOLE ship run, so a fanout child must see it too — the
  *  parent's record lives on the parent run's channel, which the child's
  *  accept gate never reads. Before the child starts or resumes, the drive
- *  derives a child-scoped record: same `delegate`/`stages` verbatim (stage
- *  names are the child formula's to interpret), same customer signer,
- *  re-signed for the child's run id under the same channel key — the
- *  parent row's MAC cannot transpose (it binds the parent runId), so the
- *  derivative is signed fresh by the ship machinery the customer already
- *  authorized. Inheritance never overrides a direct customer decision:
- *  once the child channel carries ANY delegation row (a revocation, a
- *  narrower scope) the derivative is not written. No valid active parent
- *  delegation → nothing inherited; the child's gates ask the customer,
- *  exactly as an undelegated run does. */
-export function inheritDelegation(dir: string, call: StageCall, child: FanoutChild): void {
-  const key = pipelineKey();
-  const grant = parentGrant(dir, call, key);
+ *  reconciles a child-scoped derivative under the channel mutex: same
+ *  `delegate`/`stages` verbatim, same customer signer, re-signed for the
+ *  child run id with signed parent lineage. Every resume re-reads the
+ *  parent, so a later revocation or narrowing supersedes stale authority;
+ *  malformed, invalid, or worker-signed child rows never suppress the
+ *  current grant. A valid direct customer decision on the child channel
+ *  still outranks inheritance. No initial valid parent delegation writes
+ *  nothing; the child's gates ask the customer exactly as an undelegated
+ *  run does. */
+export function inheritDelegation(
+  dir: string,
+  parent: DelegationParentRef,
+  child: DelegationChildRef
+): void {
   const file = customerChannelPath({ dir, runId: child.run });
-  if (grant === undefined || file === null) {
-    return;
+  if (file === null) return;
+  if (parent.customer === undefined) return;
+  if (parent.customer === '') return;
+  withFileLock(
+    customerChannelLockPath(file),
+    () => {
+      const key = pipelineKey();
+      const grant = parentGrant(dir, parent, key);
+      const q: ChannelQuery = {
+        runId: child.run,
+        item: child.item,
+        customer: parent.customer,
+        key,
+      };
+      const state = classifyChildDelegation(readCustomerFile(file), q);
+      if (!reconciliationNeeded(state, grant, parent)) return;
+      const by = grant?.by ?? parent.customer ?? '';
+      appendCustomerRecord(file, derivativeOf({ child, spec: specFor(grant), by, key, parent }));
+    },
+    { label: 'customer delegation inheritance' }
+  );
+}
+
+const ownValue = (obj: Record<string, unknown>, key: string): unknown =>
+  Object.getOwnPropertyDescriptor(obj, key)?.value;
+
+/** One non-empty lineage component, or a loud malformed-input failure. */
+function lineagePart(raw: Record<string, unknown>, part: 'run' | 'item'): string {
+  const value = ownValue(raw, part);
+  if (typeof value !== 'string') {
+    throw new Error(`wake: malformed ${SHIP_LINEAGE_CTX}.${part} in child journal`);
   }
-  if (hasDelegation(readCustomerFile(file))) {
-    return;
+  if (value.trim() === '') {
+    throw new Error(`wake: malformed ${SHIP_LINEAGE_CTX}.${part} in child journal`);
   }
-  appendCustomerRecord(file, derivativeOf(child, grant, key));
+  return value;
+}
+
+function parseLineage(raw: unknown): { run: string; item: string } {
+  if (!isRecord(raw)) {
+    throw new Error(`wake: malformed ${SHIP_LINEAGE_CTX}.run in child journal`);
+  }
+  return { run: lineagePart(raw, 'run'), item: lineagePart(raw, 'item') };
+}
+
+/** The ship lineage seeded into a child run's first journal row. A malformed
+ *  present marker fails loud — silently ignoring it would resume the child
+ *  without the authority reconciliation its lineage declares. */
+function lineageOf(records: readonly JournalRow[]): { run: string; item: string } | undefined {
+  for (const row of records) {
+    if (!isRecord(row.seed_ctx)) continue;
+    const raw = ownValue(row.seed_ctx, SHIP_LINEAGE_CTX);
+    if (raw !== undefined) return parseLineage(raw);
+  }
+  return undefined;
+}
+
+export interface WakeInheritanceView {
+  runId: string;
+  item: string;
+  customer?: string;
+  records: readonly JournalRow[];
+}
+
+/** The standalone `bro pipeline wake` half of inheritance: a ship child
+ *  resumed outside `childDriver` reconciles against the parent named by
+ *  its journaled lineage before the resolver hands the run to the runner. */
+export function inheritWakeDelegation(dir: string, view: WakeInheritanceView): void {
+  const lineage = lineageOf(view.records);
+  if (lineage === undefined || view.customer === undefined) return;
+  inheritDelegation(
+    dir,
+    { runId: lineage.run, item: lineage.item, customer: view.customer },
+    { run: view.runId, item: view.item }
+  );
 }
 
 function startChild(dir: string, child: FanoutChild, f: LoadedFormula, opts: RunOptions) {
@@ -154,7 +339,7 @@ export function childDriver(
     // the customer's standing delegation is the whole run's authority
     // grant — the child contract run inherits it before any of its
     // gates can park on a channel nobody answers (bro-7ppcu)
-    inheritDelegation(dir, call, child);
+    inheritDelegation(dir, call, { run: child.run, item: child.slice.id });
     const file = pipelineJournalPath({ dir, runId: child.run });
     const opts: RunOptions = {
       dir,
@@ -202,14 +387,28 @@ export function worktreePush(git: GitRun = gitRun) {
   };
 }
 
+/** The slice PR's intended base — the default branch `origin/HEAD`
+ *  names in the worktree's repo. A missing or malformed symref fails
+ *  loud: silently omitting `base` would let an existing same-head PR
+ *  against another branch satisfy creation. */
+function defaultBaseOf(git: GitRun, worktree: string, item: string): string {
+  const ref = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], worktree).trim();
+  const prefix = 'origin/';
+  if (!ref.startsWith(prefix) || ref.length === prefix.length) {
+    throw new Error(`slice ${item}: cannot resolve the default base branch from origin/HEAD`);
+  }
+  return ref.slice(prefix.length);
+}
+
 /** bound-e2e's `publish` (bro-blzlc): the pushed slice branch becomes
- *  ONE pull request through the review host's idempotent-by-head
+ *  ONE pull request through the review host's idempotent-by-head-and-base
  *  `createPr` — the same seam spec-author publish uses, so an externally
- *  created PR is found and journaled, never duplicated. The branch is
- *  read off the worktree itself (the push published exactly this HEAD's
- *  branch); a host without PR creation fails loud — a pushed slice with
- *  no review object is precisely the defect this seam closes, never a
- *  skippable step. The returned url is what verify journals as
+ *  created PR for the intended default branch is found and journaled,
+ *  never duplicated or confused with a same-head PR against another base.
+ *  The branch is read off the worktree itself (the push published exactly
+ *  this HEAD's branch); a host without PR creation fails loud — a pushed
+ *  slice with no review object is precisely the defect this seam closes,
+ *  never a skippable step. The returned url is what verify journals as
  *  `draft_pr` — review/accept/merge all resolve the same identity. */
 export function slicePrPublish(
   host: () => ReviewFacade,
@@ -223,6 +422,7 @@ export function slicePrPublish(
         `slice ${call.item}: the worktree is detached — the pushed branch cannot be named`
       );
     }
+    const base = defaultBaseOf(git, worktree, call.item);
     const review = host();
     const repo = review.resolveRepo([]);
     if (review.createPr === undefined) {
@@ -232,6 +432,6 @@ export function slicePrPublish(
       `Slice ${call.item} of ship run ${call.runId}.\n\n` +
       'Opened by the verify stage after the verified slice branch was pushed — ' +
       'the implementation PR the review/accept/merge gates act on.';
-    return { pr: review.createPr({ repo, head: branch, title: title(call), body }).url };
+    return { pr: review.createPr({ repo, head: branch, base, title: title(call), body }).url };
   };
 }

@@ -88,6 +88,9 @@ export interface DelegationRecordInput {
   item: string;
   spec: DelegationSpec;
   by: string;
+  /** parent lineage when the ship machinery derives the row — signed
+   *  into the record so it cannot be stripped without breaking the MAC */
+  inheritedFrom?: { run: string; item: string };
   key?: string;
   ts?: string;
 }
@@ -100,12 +103,14 @@ export function delegationRecord(input: DelegationRecordInput): CustomerDelegati
   }
   const ts = input.ts ?? new Date().toISOString();
   const { delegate, stages } = input.spec;
+  const inheritedFrom = input.inheritedFrom;
   const rec: CustomerDelegation = {
     kind: 'delegation',
     item: input.item,
     delegate,
     ...(stages !== undefined ? { stages } : {}),
     by: input.by,
+    ...(inheritedFrom !== undefined ? { inherited_from: inheritedFrom } : {}),
     ts,
   };
   if (input.key !== undefined) {
@@ -113,7 +118,11 @@ export function delegationRecord(input: DelegationRecordInput): CustomerDelegati
       runId: input.runId,
       item: input.item,
       kind: 'delegation',
-      content: delegationDigest({ delegate, stages }),
+      content: delegationDigest({
+        delegate,
+        stages,
+        inherited_from: inheritedFrom,
+      }),
       signer: input.by,
       ts,
     });
@@ -156,6 +165,13 @@ interface DelegationRule {
 
 const DELEGATES: ReadonlySet<unknown> = new Set(['judge', 'none']);
 
+/** A signed inheritance marker — present it must name non-empty parent
+ *  run and item ids; malformed lineage is invalid input, never ignored. */
+const validInheritance = (v: unknown): boolean => {
+  if (!isRecord(v)) return false;
+  return typeof v.run === 'string' && v.run !== '' && typeof v.item === 'string' && v.item !== '';
+};
+
 const RULES: readonly DelegationRule[] = [
   {
     ok: (_q, raw) => typeof raw.ts === 'string' && Number.isFinite(Date.parse(raw.ts)),
@@ -177,6 +193,10 @@ const RULES: readonly DelegationRule[] = [
   {
     ok: (_q, raw) => typeof raw.by === 'string' && raw.by !== '',
     why: () => 'by is missing or empty',
+  },
+  {
+    ok: (_q, raw) => raw.inherited_from === undefined || validInheritance(raw.inherited_from),
+    why: () => 'inherited_from must name a non-empty parent run and item when present',
   },
   {
     ok: (q, raw) =>

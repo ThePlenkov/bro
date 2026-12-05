@@ -67,6 +67,7 @@ const harness = (
 ) => {
   const ran: Array<[string, string]> = [];
   const pushes: string[] = [];
+  const events: Array<{ kind: string; worktree: string }> = [];
   const run: RunCommand = (cmd, cwd) => {
     ran.push([cmd, cwd]);
     return { code: codes[cmd] ?? 0, output: outputOf(outputs[cmd], cmd) };
@@ -77,9 +78,10 @@ const harness = (
     prePush: ['npm run check:sast', 'npm run lint'],
     push: (_call, wt) => {
       pushes.push(wt);
+      events.push({ kind: 'push', worktree: wt });
     },
   };
-  return { deps, ran, pushes, stage: boundE2eStage(deps) };
+  return { deps, events, ran, pushes, stage: boundE2eStage(deps) };
 };
 
 const callOf = (ctx: Record<string, unknown> = { work: { worktree: WT } }): StageCall => ({
@@ -250,7 +252,14 @@ describe('bound e2e — the publish seam (bro-blzlc: a pushed slice becomes a jo
   /** The harness with a scripted publish seam attached. */
   const withPublish = (publish: BoundE2eDeps['publish'], codes: Record<string, number> = {}) => {
     const h = harness(AC, codes);
-    const deps: BoundE2eDeps = { ...h.deps, publish };
+    const instrumented: BoundE2eDeps['publish'] =
+      publish === undefined
+        ? undefined
+        : async (call, wt) => {
+            h.events.push({ kind: 'publish', worktree: wt });
+            return publish(call, wt);
+          };
+    const deps: BoundE2eDeps = { ...h.deps, publish: instrumented };
     return { ...h, stage: boundE2eStage(deps) };
   };
 
@@ -264,6 +273,10 @@ describe('bound e2e — the publish seam (bro-blzlc: a pushed slice becomes a jo
     assert.equal(r.verdict, 'verified');
     assert.deepEqual(h.pushes, [WT]);
     assert.deepEqual(published, [WT]);
+    assert.deepEqual(h.events, [
+      { kind: 'push', worktree: WT },
+      { kind: 'publish', worktree: WT },
+    ]);
     const p = r.payload as BoundE2ePayload;
     assert.equal(p.pushed, true);
     assert.equal(p.draft_pr, 'https://github.test/owner/repo/pull/42');
@@ -280,6 +293,7 @@ describe('bound e2e — the publish seam (bro-blzlc: a pushed slice becomes a jo
     );
     const r = await invoke(h);
     assert.equal(r.verdict, 'failed');
+    assert.deepEqual(h.pushes, []);
     assert.deepEqual(published, []);
     assert.equal((r.payload as BoundE2ePayload).draft_pr, undefined);
   });

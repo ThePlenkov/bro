@@ -46,8 +46,11 @@ import type {
 // graphql/REST paths need owner+repo separately — split the facade's
 // 'owner/name' string once at the boundary.
 const parts = (repo: string): { owner: string; name: string } => {
+  if (!/^[^\s/]+\/[^\s/]+$/.test(repo)) {
+    throw new Error(`invalid GitHub repository name: ${repo}`);
+  }
   const [owner, name] = repo.split('/');
-  return { owner: owner!, name: name! };
+  return { owner, name };
 };
 
 // --- PR state -----------------------------------------------------------------
@@ -210,13 +213,14 @@ const refMatches = (pattern: string, ref: string): boolean => {
   let starIndex = -1;
   let starRefIndex = -1;
   while (refIndex < ref.length) {
-    const token = pattern[patternIndex];
-    if (token === '?' || token === ref[refIndex]) {
+    const token = pattern.charAt(patternIndex);
+    if (token === '?' || token === ref.charAt(refIndex)) {
       patternIndex += 1;
       refIndex += 1;
       continue;
     }
-    if (['*'].includes(token)) {
+    // eslint-disable-next-line security/detect-possible-timing-attacks -- public ref glob matching has no secret operand
+    if (token === '*') {
       starIndex = patternIndex++;
       starRefIndex = refIndex;
       continue;
@@ -227,7 +231,7 @@ const refMatches = (pattern: string, ref: string): boolean => {
     patternIndex = starIndex + 1;
     refIndex = ++starRefIndex;
   }
-  while (pattern[patternIndex] === '*') {
+  while (pattern.charAt(patternIndex) === '*') {
     patternIndex += 1;
   }
   return patternIndex === pattern.length;
@@ -275,7 +279,7 @@ function checkAnnotations(
 ): Map<string, number | null> {
   const out = new Map<string, number | null>();
   for (let page = 1; ; page += 1) {
-    const res = ghJson<{ check_runs: Array<{ id: number; name: string }> }>([
+    const res = ghJson<{ check_runs?: Array<{ id: number; name: string }> }>([
       'api',
       `repos/${repo}/commits/${headSha}/check-runs?per_page=100&page=${page}`,
     ]);
@@ -316,7 +320,7 @@ function checkAnnotations(
 function reviewedShas(t: PrTarget): string[] {
   const shas = new Set<string>();
   for (let page = 1; ; page += 1) {
-    const reviews = ghJson<Array<{ commit_id?: string }>>([
+    const reviews = ghJson<Array<{ commit_id?: string }> | undefined>([
       'api',
       `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100&page=${page}`,
     ]);
@@ -673,7 +677,7 @@ function prFiles(t: PrTarget): string[] {
     if (page > 30) {
       throw new Error(`prFiles: ${prLink(t.repo, t.pr)} exceeds the 3,000-file API limit`);
     }
-    const rows = ghJson<Array<{ filename?: string; previous_filename?: string }>>([
+    const rows = ghJson<Array<{ filename?: string; previous_filename?: string }> | undefined>([
       'api',
       `repos/${t.repo}/pulls/${t.pr}/files?per_page=100&page=${page}`,
     ]);
@@ -961,7 +965,9 @@ async function humanApprovedAsync(t: PrTarget, opts?: ApprovalProbeOpts): Promis
  *  motivating case). A review with no node id can't be dismissed — it
  *  drops out of the result rather than poisoning the list. Exported
  *  for tests — the fold is pure. */
-export function standingVetoes(nodes: readonly PrReviewNode[]): PrReviewNode[] {
+export function standingVetoes(
+  nodes: readonly PrReviewNode[]
+): Array<PrReviewNode & { id: string }> {
   const latest = new Map<string, { node: PrReviewNode; at: string; i: number }>();
   nodes.forEach((n, i) => {
     const state = n.state;
@@ -978,7 +984,10 @@ export function standingVetoes(nodes: readonly PrReviewNode[]): PrReviewNode[] {
   });
   return [...latest.values()]
     .map(v => v.node)
-    .filter(n => n.state === 'CHANGES_REQUESTED' && n.id !== undefined);
+    .filter(
+      (n): n is PrReviewNode & { id: string } =>
+        n.state === 'CHANGES_REQUESTED' && n.id !== undefined
+    );
 }
 
 /** One reviewThreads page for the veto probe — slimmer than
@@ -992,12 +1001,19 @@ interface VetoThreadPage {
     id?: string;
     isResolved: boolean;
     isOutdated: boolean;
-    comments: {
+    comments?: {
       pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
-      nodes: Array<{ pullRequestReview?: { id?: string } | null }>;
+      nodes?: Array<{ pullRequestReview?: { id?: string } | null }>;
     };
   }>;
 }
+
+/** The unvalidated wire shape of one reviewThreads page. Presence and
+ *  scalar types are proven before the narrower page type is trusted. */
+type RawVetoThreadPage = {
+  pageInfo?: { hasNextPage?: unknown; endCursor?: string | null };
+  nodes?: VetoThreadPage['nodes'];
+};
 
 function vetoThreadsQuery(afterClause: string): string {
   return `
@@ -1043,9 +1059,15 @@ interface VetoCommentsPage {
   nodes: Array<{ pullRequestReview?: { id?: string } | null }>;
 }
 
+/** The unvalidated wire shape of one comments page. */
+type RawVetoCommentsPage = {
+  pageInfo?: { hasNextPage?: unknown; endCursor?: string | null };
+  nodes?: VetoCommentsPage['nodes'];
+};
+
 function parseVetoCommentsPage(raw: string, threadId: string): VetoCommentsPage {
   const parsed = JSON.parse(raw) as {
-    data?: { node?: { comments?: VetoCommentsPage } | null };
+    data?: { node?: { comments?: RawVetoCommentsPage | null } | null };
     errors?: unknown;
   };
   if (parsed.errors) {
@@ -1066,12 +1088,12 @@ function parseVetoCommentsPage(raw: string, threadId: string): VetoCommentsPage 
       `review thread ${threadId}: comments page incomplete — veto staleness unanswerable`
     );
   }
-  return comments;
+  return comments as VetoCommentsPage;
 }
 
 function parseVetoThreadPage(raw: string, pr: number): VetoThreadPage {
   const parsed = JSON.parse(raw) as {
-    data?: { repository?: { pullRequest?: { reviewThreads?: VetoThreadPage } } };
+    data?: { repository?: { pullRequest?: { reviewThreads?: RawVetoThreadPage } } };
     errors?: unknown;
   };
   if (parsed.errors) {
@@ -1092,7 +1114,7 @@ function parseVetoThreadPage(raw: string, pr: number): VetoThreadPage {
       `pull request #${pr}: reviewThreads page incomplete — veto staleness unanswerable`
     );
   }
-  return threads;
+  return threads as VetoThreadPage;
 }
 
 /** The review ids on the comments pages AFTER the first — a thread
@@ -1252,9 +1274,9 @@ async function vetoReviews(t: PrTarget): Promise<VetoReview[]> {
   }
   const threads = await vetoThreads(t);
   return vetoes.map(v => {
-    const refs = threads.filter(th => th.reviewIds.has(v.id!));
+    const refs = threads.filter(th => th.reviewIds.has(v.id));
     return {
-      id: v.id!,
+      id: v.id,
       author: v.author?.login ?? 'unknown',
       submittedAt: v.submittedAt ?? '',
       commitSha: v.commit?.oid ?? '',
@@ -1367,7 +1389,7 @@ async function checkAnnotationsAsync(
 ): Promise<Map<string, number | null>> {
   const out = new Map<string, number | null>();
   for (let page = 1; ; page += 1) {
-    const res = await ghJsonAsync<{ check_runs: Array<{ id: number; name: string }> }>([
+    const res = await ghJsonAsync<{ check_runs?: Array<{ id: number; name: string }> }>([
       'api',
       `repos/${repo}/commits/${headSha}/check-runs?per_page=100&page=${page}`,
     ]);
@@ -1415,7 +1437,7 @@ async function checkAnnotationsAsync(
 async function reviewedShasAsync(t: PrTarget): Promise<string[]> {
   const shas = new Set<string>();
   for (let page = 1; ; page += 1) {
-    const reviews = await ghJsonAsync<Array<{ commit_id?: string }>>([
+    const reviews = await ghJsonAsync<Array<{ commit_id?: string }> | undefined>([
       'api',
       `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100&page=${page}`,
     ]);
@@ -1437,10 +1459,9 @@ async function prFilesAsync(t: PrTarget): Promise<string[]> {
     if (page > 30) {
       throw new Error(`prFiles: ${prLink(t.repo, t.pr)} exceeds the 3,000-file API limit`);
     }
-    const rows = await ghJsonAsync<Array<{ filename?: string; previous_filename?: string }>>([
-      'api',
-      `repos/${t.repo}/pulls/${t.pr}/files?per_page=100&page=${page}`,
-    ]);
+    const rows = await ghJsonAsync<
+      Array<{ filename?: string; previous_filename?: string }> | undefined
+    >(['api', `repos/${t.repo}/pulls/${t.pr}/files?per_page=100&page=${page}`]);
     for (const f of rows ?? []) {
       if (f.filename) {
         files.push(f.filename);
@@ -1472,7 +1493,11 @@ async function pooled<T>(items: T[], cap: number, fn: (item: T) => Promise<void>
   await Promise.all(
     Array.from({ length: Math.max(1, Math.min(cap, items.length)) }, async () => {
       while (next < items.length) {
-        await fn(items[next++]!); // NOSONAR — serial within a worker; the workers overlap
+        const index = next;
+        next += 1;
+        const item = items.at(index);
+        if (item === undefined) break;
+        await fn(item); // NOSONAR — serial within a worker; the workers overlap
       }
     })
   );
@@ -1867,7 +1892,8 @@ async function scanMergedPrs(
   if (targets.length === 0) {
     return out;
   }
-  const { owner, name } = parts(targets[0]!.repo);
+  const [first] = targets;
+  const { owner, name } = parts(first.repo);
   let done = 0;
   await pooled(chunks(targets, 15), opts?.concurrency ?? 4, async chunk => {
     let rows: Array<ScanNode | null>;
@@ -1894,7 +1920,7 @@ async function scanMergedPrs(
       return;
     }
     for (const [i, t] of chunk.entries()) {
-      const scan = await scanPrNode(t, rows[i] ?? null); // NOSONAR — serial within a chunk; chunks overlap
+      const scan = await scanPrNode(t, rows.at(i) ?? null); // NOSONAR — serial within a chunk; chunks overlap
       if (scan !== null) {
         out.set(t.pr, scan);
       }
@@ -1912,7 +1938,8 @@ async function updatedAtFor(targets: PrTarget[]): Promise<Map<number, string>> {
   if (targets.length === 0) {
     return out;
   }
-  const { owner, name } = parts(targets[0]!.repo);
+  const [first] = targets;
+  const { owner, name } = parts(first.repo);
   await pooled(chunks(targets, 50), 4, async chunk => {
     let rows: Array<{ updatedAt?: string | null } | null>;
     try {
@@ -1934,7 +1961,7 @@ async function updatedAtFor(targets: PrTarget[]): Promise<Map<number, string>> {
       return;
     }
     for (const [i, t] of chunk.entries()) {
-      const at = rows[i]?.updatedAt;
+      const at = rows.at(i)?.updatedAt;
       if (at) {
         out.set(t.pr, at);
       }
@@ -2063,13 +2090,13 @@ function graphql(query: string, vars: Record<string, string>): void {
   }
 }
 
-const REACTION_ALIASES: Record<ReactionKind, string> = {
-  '+1': 'THUMBS_UP',
-  thumbs_up: 'THUMBS_UP',
-  '-1': 'THUMBS_DOWN',
-  thumbs_down: 'THUMBS_DOWN',
-  eyes: 'EYES',
-};
+const REACTION_ALIASES = new Map<ReactionKind, string>([
+  ['+1', 'THUMBS_UP'],
+  ['thumbs_up', 'THUMBS_UP'],
+  ['-1', 'THUMBS_DOWN'],
+  ['thumbs_down', 'THUMBS_DOWN'],
+  ['eyes', 'EYES'],
+]);
 
 function viewerReactionId(content: string, kind: string): string | undefined {
   const found = ghJson<{
@@ -2131,63 +2158,80 @@ function addGithubReaction(content: string, reaction: ReactionKind, kind: string
   return { artifact: content, reaction, removed: false, counts: {} };
 }
 
+function pullRequestContentId(target: PrTarget): string {
+  const { owner, name } = parts(target.repo);
+  const result = ghJson<{ data?: { repository?: { pullRequest?: { id?: string } } } }>([
+    'api',
+    'graphql',
+    '-f',
+    'query=query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){id}}}',
+    '-f',
+    `o=${owner}`,
+    '-f',
+    `r=${name}`,
+    '-F',
+    `n=${target.pr}`,
+  ]);
+  const id = result.data?.repository?.pullRequest?.id;
+  if (!id) throw new Error(`pull request #${target.pr} not found`);
+  return id;
+}
+
+function reactionContent(target: PrTarget | string): string {
+  return typeof target === 'string' ? target : pullRequestContentId(target);
+}
+
+function reactionKindOf(reaction: ReactionKind): string {
+  const kind = REACTION_ALIASES.get(reaction);
+  if (kind === undefined) throw new Error(`unsupported reaction kind: ${reaction}`);
+  return kind;
+}
+
 function githubReaction(
   target: PrTarget | string,
   reaction: ReactionKind,
   remove = false
 ): ReactionResult {
-  const content =
-    typeof target === 'string'
-      ? target
-      : (() => {
-          const { owner, name } = parts(target.repo);
-          const result = ghJson<{ data?: { repository?: { pullRequest?: { id?: string } } } }>([
-            'api',
-            'graphql',
-            '-f',
-            'query=query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){id}}}',
-            '-f',
-            `o=${owner}`,
-            '-f',
-            `r=${name}`,
-            '-F',
-            `n=${target.pr}`,
-          ]);
-          const id = result.data?.repository?.pullRequest?.id;
-          if (!id) throw new Error(`pull request #${target.pr} not found`);
-          return id;
-        })();
-  const kind = REACTION_ALIASES[reaction];
+  const content = reactionContent(target);
+  const kind = reactionKindOf(reaction);
   return remove
     ? removeGithubReaction(content, reaction, kind)
     : addGithubReaction(content, reaction, kind);
 }
 
-/** `gh pr create`, idempotent on the head branch — a crash or a racing
- *  creator is resolved by re-listing the branch, never by editing or
- *  duplicating the existing PR. */
-type CreatedPrRow = { number: number; url: string };
+/** `gh pr create`, idempotent on the head branch and intended base — a
+ *  crash or a racing creator is resolved by re-listing the branch, never
+ *  by editing, duplicating, or adopting a same-head PR against the wrong
+ *  target branch. */
+type CreatedPrRow = { number: number; url: string; baseRefName?: string };
 
-function firstRow(rows: CreatedPrRow[]): CreatedPrRow | null {
+function exactlyOne(rows: CreatedPrRow[], input: CreatePrInput): CreatedPrRow | null {
+  if (rows.length > 1) {
+    throw new Error(
+      `gh pr list for ${input.head} matched ${rows.length} open PRs — refusing to guess`
+    );
+  }
   return rows.at(0) ?? null;
 }
 
+const baseMatches = (row: CreatedPrRow, input: CreatePrInput): boolean =>
+  input.base === undefined || row.baseRefName === input.base;
+
 function listOpenPrs(dir: string, input: CreatePrInput): CreatedPrRow[] {
-  return ghJson(
-    [
-      'pr',
-      'list',
-      '--repo',
-      input.repo,
-      '--head',
-      input.head,
-      '--state',
-      'open',
-      '--json',
-      'number,url',
-    ],
-    dir
-  );
+  const args = [
+    'pr',
+    'list',
+    '--repo',
+    input.repo,
+    '--head',
+    input.head,
+    '--state',
+    'open',
+    '--json',
+    'number,url,baseRefName',
+  ];
+  if (input.base !== undefined) args.push('--base', input.base);
+  return ghJson<CreatedPrRow[]>(args, dir).filter(row => baseMatches(row, input));
 }
 
 function createArgs(input: CreatePrInput): string[] {
@@ -2214,19 +2258,19 @@ function createdFromOutput(out: string): CreatedPr | null {
 }
 
 function createdOrThrow(dir: string, input: CreatePrInput): CreatedPr {
-  const created = firstRow(listOpenPrs(dir, input));
+  const created = exactlyOne(listOpenPrs(dir, input), input);
   if (created === null) throw new Error(`gh pr create for ${input.head} returned no usable PR`);
   return { pr: created.number, url: created.url };
 }
 
 function createPr(dir: string, input: CreatePrInput): CreatedPr {
-  const existing = firstRow(listOpenPrs(dir, input));
+  const existing = exactlyOne(listOpenPrs(dir, input), input);
   if (existing !== null) return { pr: existing.number, url: existing.url };
   try {
     const created = createdFromOutput(gh(createArgs(input), dir));
     return created ?? createdOrThrow(dir, input);
   } catch (err) {
-    const raced = firstRow(listOpenPrs(dir, input));
+    const raced = exactlyOne(listOpenPrs(dir, input), input);
     if (raced === null) throw err;
     return { pr: raced.number, url: raced.url };
   }
@@ -2324,8 +2368,8 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
             // only the line TERMINATOR's CR is noise — not the ref's own
             // trailing whitespace
             const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-            const [number, head] = clean.split('\t');
-            return { pr: Number(number), headRef: head ?? '' };
+            const columns = clean.split('\t');
+            return { pr: Number(columns.at(0)), headRef: columns.at(1) ?? '' };
           })
       );
     },

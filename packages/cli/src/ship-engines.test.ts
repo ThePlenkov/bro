@@ -3,12 +3,15 @@
  *  the ship-only seams (interview assess, spec draft, triage probes,
  *  fanout drive, e2e push) behave as bound. */
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'smol-toml';
 import type { DecideResult, JudgeFacade, ReviewFacade } from '@broject/core';
 import type {
+  CustomerDelegation,
   EngineHandler,
   EngineMap,
   JournalRow,
@@ -733,6 +736,77 @@ const PARENT_SHIP1 = {
   customer: CUSTOMER_ALICE,
 } as unknown as StageCall;
 
+interface RaceChildEnv {
+  dir: string;
+  barrier: string;
+  mode: string;
+  key: string;
+}
+
+interface RaceTurnInput extends RaceChildEnv {
+  round: number;
+  run: string;
+}
+
+/** Child-process half of the inheritance race regression. The test spawns
+ *  this same module so the contending writers share no in-process lock state. */
+function waitRaceTurn(input: RaceTurnInput): void {
+  writeFileSync(join(input.barrier, `${input.round}-${input.mode}`), '');
+  while (readdirSync(input.barrier).length < (input.round + 1) * 2) {
+    // synchronous spin — the narrow check→append race window is the point
+  }
+}
+
+function raceWrite(input: RaceTurnInput): void {
+  if (input.mode === 'inherit') {
+    inheritDelegation(
+      input.dir,
+      { runId: PARENT_RUN, item: EPIC_ITEM, customer: CUSTOMER_ALICE },
+      { run: input.run, item: SLICE_S1.id }
+    );
+    return;
+  }
+  if (input.mode !== 'revoke') throw new Error(`unknown race mode: ${input.mode}`);
+  const file = customerChannelPath({ dir: input.dir, runId: input.run });
+  assert.ok(file !== null);
+  appendCustomerRecord(
+    file,
+    delegationRecord({
+      runId: input.run,
+      item: SLICE_S1.id,
+      spec: { delegate: 'none' },
+      by: CUSTOMER_ALICE,
+      key: input.key,
+    })
+  );
+}
+
+function raceChildEnv(): RaceChildEnv {
+  const raw = {
+    dir: process.env.SHIP_RACE_DIR,
+    barrier: process.env.SHIP_RACE_BARRIER,
+    mode: process.env.SHIP_RACE_MODE,
+    key: process.env.BRO_PIPELINE_KEY,
+  };
+  const missing = Object.entries(raw)
+    .filter(([, value]) => value === undefined)
+    .map(([name]) => name);
+  if (missing.length > 0) throw new Error(`missing race environment: ${missing.join(',')}`);
+  return raw as RaceChildEnv;
+}
+
+function runRaceChild(): void {
+  const env = raceChildEnv();
+  for (let round = 0; round < 40; round += 1) {
+    const input = { ...env, round, run: `race-child-${round}` };
+    waitRaceTurn(input);
+    raceWrite(input);
+  }
+  process.exit(0);
+}
+
+if (process.env.SHIP_INHERIT_RACE_CHILD === '1') runRaceChild();
+
 describe('fanout drive — one child contract run per slice (bro-vzatz)', () => {
   const BY_STAGE: Record<string, string> = {
     classify: 'solo',
@@ -783,9 +857,8 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
 
 describe('fanout drive — standing-delegation inheritance (bro-7ppcu)', () => {
   const KEY = 'k'.repeat(32);
-  const slice = SLICE_S1;
   const parent = PARENT_SHIP1;
-  const child = { slice, run: CHILD_RUN, workOrder: 'WO' };
+  const child = { run: CHILD_RUN, item: SLICE_S1.id };
 
   const inheritRepo = () => initRepo('bro-ship-inherit-');
 
@@ -827,6 +900,24 @@ describe('fanout drive — standing-delegation inheritance (bro-7ppcu)', () => {
       })
     );
   };
+  const appendChildDelegation = (
+    main: string,
+    spec: Parameters<typeof delegationRecord>[0]['spec'],
+    by = CUSTOMER_ALICE
+  ): void => {
+    const file = customerChannelPath({ dir: main, runId: CHILD_RUN });
+    assert.ok(file !== null);
+    appendCustomerRecord(
+      file,
+      delegationRecord({
+        runId: CHILD_RUN,
+        item: SLICE_S1.id,
+        spec,
+        by,
+        key: KEY,
+      })
+    );
+  };
   /** The child-channel resolution the accept gate itself would compute. */
   const childQuery = (rows: unknown[], stage: string) =>
     resolveDelegation(rows, {
@@ -842,6 +933,7 @@ describe('fanout drive — standing-delegation inheritance (bro-7ppcu)', () => {
     withKey(async () => {
       const { main } = inheritRepo();
       signParent(main);
+      inheritDelegation(main, parent, child);
       inheritDelegation(main, parent, child);
       const got = childDelegation(main);
       assert.equal(got.status, 'active');
@@ -879,21 +971,117 @@ describe('fanout drive — standing-delegation inheritance (bro-7ppcu)', () => {
       signParent(main);
       // the customer revoked on the child channel directly — inheritance
       // must not re-delegate behind their back
-      const file = customerChannelPath({ dir: main, runId: CHILD_RUN });
-      assert.ok(file !== null);
-      appendCustomerRecord(
-        file,
-        delegationRecord({
-          runId: CHILD_RUN,
-          item: SLICE_S1.id,
-          spec: { delegate: 'none' },
-          by: CUSTOMER_ALICE,
-          key: KEY,
-        })
-      );
+      appendChildDelegation(main, { delegate: 'none' });
       inheritDelegation(main, parent, child);
       assert.equal(childRows(main).length, 1, 'the revocation stays the only row');
       assert.equal(childDelegation(main).status, 'none');
+    }));
+
+  test('a later parent revocation supersedes the stale child derivative', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main);
+      inheritDelegation(main, parent, child);
+      signParent(main, { spec: { delegate: 'none' } });
+      inheritDelegation(main, parent, child);
+      const rows = childRows(main);
+      assert.equal(rows.length, 2, 'the reconciliation appends a child-scoped revocation');
+      assert.equal(childDelegation(main).status, 'none');
+      const latest = rows.at(-1) as CustomerDelegation;
+      assert.deepEqual(latest.inherited_from, { run: PARENT_RUN, item: EPIC_ITEM });
+    }));
+
+  test('a narrowed parent grant replaces the stale child scope on resume', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main, { spec: { delegate: 'judge', stages: ['accept'] } });
+      inheritDelegation(main, parent, child);
+      signParent(main, { spec: { delegate: 'judge', stages: ['verify'] } });
+      inheritDelegation(main, parent, child);
+      assert.equal(childRows(main).length, 2, 'the narrowed grant becomes the latest row');
+      assert.equal(childQuery(childRows(main), 'accept').status, 'none');
+      assert.equal(childQuery(childRows(main), 'verify').status, 'active');
+    }));
+
+  test('a malformed child row never suppresses the valid parent grant', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main);
+      const file = customerChannelPath({ dir: main, runId: CHILD_RUN });
+      assert.ok(file !== null);
+      appendCustomerRecord(file, { kind: 'delegation' } as unknown as CustomerDelegation);
+      inheritDelegation(main, parent, child);
+      const rows = childRows(main);
+      assert.equal(rows.length, 2, 'the valid derivative supersedes the malformed row');
+      assert.equal(childDelegation(main).status, 'active');
+    }));
+
+  test('a worker-signed child row never suppresses the valid parent grant', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main);
+      appendChildDelegation(main, { delegate: 'judge' }, 'worker-7');
+      inheritDelegation(main, parent, child);
+      assert.equal(childRows(main).length, 2, 'the valid derivative supersedes the forgery');
+      assert.equal(childDelegation(main).status, 'active');
+    }));
+
+  interface RaceProcessInput {
+    main: string;
+    barrier: string;
+    mode: string;
+  }
+
+  const raceProcess = async (input: RaceProcessInput): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url)], {
+        env: {
+          ...process.env,
+          BRO_PIPELINE_KEY: KEY,
+          SHIP_INHERIT_RACE_CHILD: '1',
+          SHIP_RACE_BARRIER: input.barrier,
+          SHIP_RACE_DIR: input.main,
+          SHIP_RACE_MODE: input.mode,
+        },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let stderr = '';
+      proc.stderr.on('data', chunk => {
+        stderr += String(chunk);
+      });
+      proc.on('error', reject);
+      proc.on('close', code => {
+        if (code === 0) resolve();
+        else reject(new Error(`${input.mode} race process exited ${String(code)}: ${stderr}`));
+      });
+    });
+
+  test('a customer revocation racing inheritance is never overwritten', () =>
+    withKey(async () => {
+      const { main } = inheritRepo();
+      signParent(main);
+      const barrier = join(main, 'race-barrier');
+      mkdirSync(barrier);
+      await Promise.all([
+        raceProcess({ main, barrier, mode: 'inherit' }),
+        raceProcess({ main, barrier, mode: 'revoke' }),
+      ]);
+      const bad: string[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        const run = `race-child-${i}`;
+        const file = customerChannelPath({ dir: main, runId: run });
+        assert.ok(file !== null);
+        const rows = readCustomerFile(file);
+        const status = resolveDelegation(rows, {
+          runId: run,
+          item: SLICE_S1.id,
+          stage: 'accept',
+          customer: CUSTOMER_ALICE,
+          key: KEY,
+        }).status;
+        if (rows.length === 0 || status !== 'none') bad.push(run);
+      }
+      assert.deepEqual(bad, []);
     }));
 });
 
@@ -913,7 +1101,13 @@ describe('slicePrPublish — the pushed slice becomes one PR (bro-blzlc)', () =>
 
   test('reads the branch off the worktree and creates the PR through the host seam', () => {
     const created: import('@broject/core').CreatePrInput[] = [];
-    const git = (args: string[]) => (args[0] === 'rev-parse' ? 'work/bro-s1\n' : '');
+    const cwds: string[] = [];
+    const git = (args: string[], cwd: string) => {
+      cwds.push(cwd);
+      if (args[0] === 'rev-parse') return 'work/bro-s1\n';
+      if (args[0] === 'symbolic-ref') return 'origin/main\n';
+      return '';
+    };
     const publish = slicePrPublish(
       () => host(created),
       () => 'slice title',
@@ -922,8 +1116,10 @@ describe('slicePrPublish — the pushed slice becomes one PR (bro-blzlc)', () =>
     assert.deepEqual(publish(publishCall, '/wt'), {
       pr: 'https://github.test/owner/repo/pull/42',
     });
+    assert.deepEqual(cwds, ['/wt', '/wt']);
     assert.equal(created.length, 1);
     assert.equal(created[0]?.head, 'work/bro-s1');
+    assert.equal(created[0]?.base, 'main');
     assert.equal(created[0]?.repo, 'owner/repo');
     assert.equal(created[0]?.title, 'slice title');
     assert.match(created[0]?.body ?? '', /bro-s1/);
@@ -946,7 +1142,8 @@ describe('slicePrPublish — the pushed slice becomes one PR (bro-blzlc)', () =>
       resolveRepo: () => 'owner/repo',
       prsForBranch: () => [],
     } as unknown as ReviewFacade;
-    const git = () => 'work/bro-s1\n';
+    const git = (args: string[]) =>
+      args[0] === 'symbolic-ref' ? 'origin/main\n' : 'work/bro-s1\n';
     const publish = slicePrPublish(
       () => noCreate,
       () => 't',

@@ -145,6 +145,17 @@ describe('resolveDelegation — latest row wins, workers cannot delegate', () =>
       /signature/
     );
   });
+  test('stripping inheritance provenance under a copied signature breaks the MAC', () => {
+    const rec = signed({ inheritedFrom: { run: 'parent', item: 'epic' } });
+    const stripped = { ...rec };
+    delete stripped.inherited_from;
+    assert.equal(resolveDelegation([rec], Q).status, 'active');
+    assert.equal(resolveDelegation([stripped], Q).status, 'invalid');
+  });
+  test('malformed inheritance provenance is invalid', () => {
+    const rec = { ...signed(), inherited_from: { run: 'parent' } };
+    assert.equal(resolveDelegation([rec], Q).status, 'invalid');
+  });
   test('a forged LATEST row never falls back to an earlier valid one', () => {
     const forged = { ...signed({ ts: '2026-12-03T12:00:00.000Z' }), signature: 'f'.repeat(64) };
     assert.equal(resolveDelegation([signed(), forged], Q).status, 'invalid');
