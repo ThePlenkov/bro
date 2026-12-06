@@ -102,6 +102,25 @@ describe('classify — dedup', () => {
     assert.ok(offered.includes('bro-foreign'));
   });
 
+  test('intent-referenced lineage beads are never duplicate-match candidates (bro-sgup8)', async () => {
+    const ctx = {
+      [SHIP_LINEAGE_CTX]: { run: 'shiprun', item: 'bro-epic', exclude: ['bro-nowzf'] },
+    };
+    const j = judge({ dup_of: choice('bro-nowzf'), clump: choice('solo') });
+    const b = backlog([
+      row(ITEM, { labels: ['ship:shiprun'] }),
+      row('bro-nowzf', { title: 'the exact work this slice continues' }),
+      row('bro-foreign', { title: 'foreign backlog work' }),
+    ]);
+    const res = await invoke(j, b, {}, ctx);
+    assert.equal(res.verdict, 'solo', 'the referenced input bead was not an offered peer');
+    const asked = j.calls[0]?.questions.dup_of;
+    assert.equal(asked?.type, 'choice');
+    const offered = Object.keys((asked as { criteria: Record<string, string> }).criteria);
+    assert.ok(!offered.includes('bro-nowzf'));
+    assert.ok(offered.includes('bro-foreign'));
+  });
+
   test('ship lineage still detects a genuine foreign duplicate', async () => {
     const ctx = { [SHIP_LINEAGE_CTX]: { run: 'shiprun', item: 'bro-parent' } };
     const j = judge({ dup_of: choice('bro-foreign') });

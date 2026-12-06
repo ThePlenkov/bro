@@ -34,6 +34,7 @@ import {
   type RunOptions,
   readCustomerFile,
   readJournalFile,
+  referencedBeadIds,
   resumePipeline,
   runPipeline,
   SHIP_LINEAGE_CTX,
@@ -458,6 +459,20 @@ function specCarrier(dir: string, call: StageCall): Record<string, unknown> {
   };
 }
 
+/** The lineage contract a child inherits. Intent-referenced beads are
+ *  inputs to the parent's work — triage excludes them from duplicate
+ *  backlog, and the child's classify must honor exactly the same set
+ *  instead of rediscovering a different one. */
+function lineageSeed(call: StageCall): Record<string, unknown> {
+  const intent = typeof call.ctx.intent === 'string' ? call.ctx.intent : '';
+  const exclude = referencedBeadIds(intent, call.item);
+  return {
+    run: call.runId,
+    item: call.item,
+    ...(exclude.length > 0 ? { exclude } : {}),
+  };
+}
+
 /** fanout's `drive`: a child run per slice, resumed from its journal
  *  when one exists (a parked child wakes where it stopped). */
 export function childDriver(
@@ -481,7 +496,7 @@ export function childDriver(
       ctx: {
         work_order: child.workOrder,
         slice: child.slice.key,
-        [SHIP_LINEAGE_CTX]: { run: call.runId, item: call.item },
+        [SHIP_LINEAGE_CTX]: lineageSeed(call),
         ...specCarrier(dir, call),
       },
       ...(call.customer !== undefined ? { customer: call.customer } : {}),

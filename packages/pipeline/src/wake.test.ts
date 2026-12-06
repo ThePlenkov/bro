@@ -36,7 +36,17 @@ import { acceptStage } from './stages/accept.ts';
 import { childRunId } from './stages/fanout.ts';
 import { specEngineScript, engineSpy as spy, spyEngineMap } from './testkit.ts';
 import { type ResolvedRun, scanPipelineRuns, type WakeDeps, wakePipeline } from './wake.ts';
-import { acceptPending, CUSTOMER, ITEM, repo, SHA, TS, tmp, writeRun } from './wake-fixture.ts';
+import {
+  acceptPending,
+  CUSTOMER,
+  ITEM,
+  repo,
+  SHA,
+  SHIP_TAIL,
+  TS,
+  tmp,
+  writeRun,
+} from './wake-fixture.ts';
 
 const FORMULA = parsePipelineFormula(parse(SPEC_FORMULA));
 /** A contract-formula candidate parked at work by the in-flight
@@ -1008,19 +1018,6 @@ describe('wakePipeline — pass robustness', () => {
     assert.equal(resume.calls(), 1);
   });
 });
-
-/** A ship tail — evidence parks on red until the customer answers. */
-const SHIP_TAIL = parsePipelineFormula(
-  parse(`
-version = 1
-[[stages]]
-name = "evidence"
-engine = "evidence"
-verdicts = ["proven", "red", "unverifiable", "fix-forward", "revert"]
-[transitions]
-evidence = { proven = "end", red = "park", unverifiable = "park", fix-forward = "end", revert = "end" }
-`)
-);
 
 const TRIAGE_TAIL = parsePipelineFormula(
   parse(`

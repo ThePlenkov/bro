@@ -240,6 +240,7 @@ describe('act-gate — lifecycle → verdict', () => {
         blockers: ['1 failing check(s)', '2 unresolved review thread(s)'],
         ciFailing: 1,
         openThreads: 2,
+        threads: ['src/wake.ts:42 — kody: include the check state in the wake input'],
       }),
     ]);
     const res = settled(await stageOf(probe.fn).invoke(call(memoryJournal())));
@@ -248,7 +249,13 @@ describe('act-gate — lifecycle → verdict', () => {
     assert.deepEqual(p.gate.blockers, ['1 failing check(s)', '2 unresolved review thread(s)']);
     assert.equal(p.gate.ciFailing, 1);
     assert.equal(p.gate.openThreads, 2);
+    assert.deepEqual(p.gate.threads, [
+      'src/wake.ts:42 — kody: include the check state in the wake input',
+    ]);
     assert.match(String(p.summary), /1 failing check\(s\)/);
+    const notes = String((res.payload as Record<string, unknown>).notes);
+    assert.match(notes, /include the check state in the wake input/);
+    assert.match(notes, /2 unresolved review thread\(s\)/);
   });
 });
 
@@ -521,6 +528,122 @@ describe('act-gate — runPipeline', () => {
     assert.equal(probe.calls.length, 0);
     const alert = j.rows().at(-1);
     assert.equal(alert?.alert, PARK_ALERTS.prIdentityMissing);
+    assert.equal(alert?.resume, 'merge');
+  });
+});
+
+/** BRO-21's merge fix-round graph — unlike the legacy retry slice
+ *  above, a settled red merge gate returns to work. */
+const FIX_LOOP = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "work"
+engine = "fleet"
+verdicts = ["done"]
+[[stages]]
+name = "verify"
+engine = "e2e"
+verdicts = ["verified"]
+[[stages]]
+name = "merge"
+engine = "act-gate"
+verdicts = ["landed", "blocked", "dropped"]
+[[stages]]
+name = "capture"
+engine = "learn"
+verdicts = ["captured"]
+[transitions]
+work = { done = "verify" }
+verify = { verified = "merge" }
+merge = { landed = "capture", blocked = "work", dropped = "close" }
+capture = { captured = "end" }
+`)
+);
+
+interface FleetCallProbe {
+  calls: StageCall[];
+  fn: (call: StageCall) => Promise<EngineResult>;
+}
+
+const fleetProbe = (): FleetCallProbe => {
+  const calls: StageCall[] = [];
+  return {
+    calls,
+    fn: async (call: StageCall): Promise<EngineResult> => {
+      calls.push(call);
+      return { verdict: 'done' };
+    },
+  };
+};
+
+const fixLoopEngines = (gate: EngineHandler, fleet: FleetCallProbe): EngineMap =>
+  ({
+    fleet: fleet.fn,
+    e2e: async (): Promise<EngineResult> => ({ verdict: 'verified', payload: { pr: 42 } }),
+    'act-gate': gate,
+    learn: async (): Promise<EngineResult> => ({
+      verdict: 'captured',
+      payload: { lessons: 0, followups: [] },
+    }),
+  }) as EngineMap;
+
+describe('act-gate — BRO-21 merge-gate scoped fix rounds (bro-xxn50)', () => {
+  const THREAD = 'src/merge.ts:17 — kody: route unresolved review text into the fix round';
+
+  const blockedOnThread = (): ActGateObservation =>
+    openObs({
+      ok: false,
+      settling: false,
+      blockers: ['1 unresolved review thread(s)'],
+      openThreads: 1,
+      threads: [THREAD],
+    });
+
+  test('unresolved review-thread text scopes the work fix round, then merge can land', async () => {
+    const j = memoryJournal('r-fix');
+    const probe = probeSpy([blockedOnThread(), openObs(), mergedObs()]);
+    const merge = mergeSpy(['MERGED']);
+    const fleet = fleetProbe();
+    const res = await runPipeline(FIX_LOOP, ITEM, {
+      engines: fixLoopEngines(stageOf(probe.fn, merge.fn), fleet),
+      journal: j,
+      formulaSha: SHA,
+      admit: () => true,
+    });
+
+    assert.equal(res.outcome, 'end');
+    assert.equal(fleet.calls.length, 2);
+    assert.equal(fleet.calls[0]?.fixRound, undefined, 'the first work call is not a fix round');
+    assert.equal(fleet.calls[1]?.fixRound, 1);
+    assert.match(fleet.calls[1]?.notes ?? '', /route unresolved review text into the fix round/);
+    assert.match(fleet.calls[1]?.notes ?? '', /1 unresolved review thread\(s\)/);
+    const blocked = j.rows().find(r => r.stage === 'merge' && r.verdict === 'blocked');
+    assert.ok(blocked !== undefined);
+    assert.match(String((blocked.payload as Record<string, unknown>).notes), /kody/);
+    assert.equal(merge.calls.length, 1, 'the settled green re-entry performs one pinned merge');
+  });
+
+  test('merge fix rounds are bounded — exhaustion parks instead of looping work', async () => {
+    const j = memoryJournal('r-bound');
+    const probe = probeSpy([blockedOnThread(), blockedOnThread()]);
+    const fleet = fleetProbe();
+    const res = await runPipeline(FIX_LOOP, ITEM, {
+      engines: fixLoopEngines(stageOf(probe.fn), fleet),
+      journal: j,
+      formulaSha: SHA,
+      admit: () => true,
+      fixRounds: 1,
+    });
+
+    assert.equal(res.outcome, 'park');
+    assert.equal(res.stage, 'merge');
+    assert.equal(res.alert, PARK_ALERTS.fixRoundsExhausted);
+    assert.equal(fleet.calls.length, 2, 'one scoped fix round ran, never an unbounded loop');
+    assert.equal(fleet.calls[1]?.fixRound, 1);
+    assert.equal(probe.calls.length, 2);
+    const alert = j.rows().at(-1);
+    assert.equal(alert?.alert, PARK_ALERTS.fixRoundsExhausted);
     assert.equal(alert?.resume, 'merge');
   });
 });

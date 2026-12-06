@@ -41,6 +41,7 @@ import {
 import {
   type AgentInfo,
   type AgentRegistryEntry,
+  compareCodeUnits,
   type DecideResult,
   deriveProviderWalls,
   facade,
@@ -54,6 +55,7 @@ import {
   pidAlive,
   type PrTarget,
   type ReviewFacade,
+  type ReviewThread,
   type RoutingTable,
   readAgentRegistry,
   reviewHost,
@@ -74,6 +76,7 @@ import {
   type CaptureOutcome,
   captureStage,
   classifyStage,
+  evaluateEvidence,
   type EngineMap,
   type EngineOutcome,
   type EngineResult,
@@ -91,6 +94,7 @@ import {
   pipelineDir,
   type PipelineContext,
   type PipelineRunView,
+  replayJournalContext,
   type RetroReceipt,
   type ReviewDiff,
   reviewStage,
@@ -566,6 +570,80 @@ function positiveNumbers(entries: readonly (readonly [string, number])[]): Recor
   return Object.fromEntries(entries.filter(([, value]) => value > 0));
 }
 
+/** Bound one review thread's contribution to the scoped fix notes. The
+ *  first comment is the thread's ask; the bounded single-line rendering
+ *  keeps host output journal-sized without dropping short findings. */
+const THREAD_TEXT_CHARS = 800;
+const THREAD_LINES = 12;
+
+/** ECMAScript whitespace, as data — host comment bodies are unbounded
+ *  outside input, so no regex enters this normalization path. */
+const SPACE_CHARS = [
+  '\t',
+  '\n',
+  '\v',
+  '\f',
+  '\r',
+  '\u00a0',
+  '\u1680',
+  '\u2000',
+  '\u2001',
+  '\u2002',
+  '\u2003',
+  '\u2004',
+  '\u2005',
+  '\u2006',
+  '\u2007',
+  '\u2008',
+  '\u2009',
+  '\u200a',
+  '\u2028',
+  '\u2029',
+  '\u202f',
+  '\u205f',
+  '\u3000',
+  '\ufeff',
+] as const;
+
+/** Collapse every whitespace run to one ASCII space: first normalize
+ *  every whitespace code point to a plain space, then drop empty fields.
+ *  Data-driven replacement keeps the scan linear without a regex. */
+const singleLine = (text: string): string =>
+  SPACE_CHARS.reduce((out, ch) => out.replaceAll(ch, ' '), text)
+    .split(' ')
+    .filter(word => word !== '')
+    .join(' ');
+
+const clipText = (text: string, max: number): string =>
+  text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
+function threadComment(t: ReviewThread) {
+  return t.comment ?? t.comments?.at(-1) ?? undefined;
+}
+
+function threadLocation(t: ReviewThread): string {
+  const c = threadComment(t);
+  if (c?.path === null || c?.path === undefined) return 'review thread';
+  return c.line === null || c.line === undefined ? c.path : `${c.path}:${c.line}`;
+}
+
+function threadText(t: ReviewThread): string {
+  const c = threadComment(t);
+  const author = c?.author === undefined || c.author === '' ? 'reviewer' : c.author;
+  // Bound before normalizing: host bodies are unbounded, and replacement
+  // never expands text, so the normalized result stays inside the same cap.
+  const body = singleLine(clipText(c?.body ?? '', THREAD_TEXT_CHARS));
+  return `${threadLocation(t)} — ${author}: ${body === '' ? '(no comment text)' : body}`;
+}
+
+/** Unresolved threads as opaque fix-scope lines for the act-gate seam. */
+export function unresolvedThreadLines(threads: readonly ReviewThread[]): string[] {
+  const open = threads.filter(t => !t.resolved);
+  const lines = open.slice(0, THREAD_LINES).map(threadText);
+  const rest = open.length - lines.length;
+  return rest > 0 ? [...lines, `… and ${rest} more unresolved review thread(s)`] : lines;
+}
+
 /** fetchPrActState + evaluateExitGate + gatePending normalized onto
  *  ActGateObservation — one snapshot, including the host's merge sha when
  *  the lifecycle is already MERGED. */
@@ -604,6 +682,7 @@ async function observeTarget(
       ok: gate.ok,
       settling: gatePending(state),
       ...(gate.blockers.length > 0 ? { blockers: gate.blockers } : {}),
+      ...(state.openThreads > 0 ? { threads: unresolvedThreadLines(state.threads) } : {}),
       ...positiveNumbers([
         ['ciPending', state.ciPending],
         ['reviewersPending', state.reviewersPending],
@@ -1103,6 +1182,40 @@ function withSpecPrLifecycle(
       ? {}
       : { recheck: async (call: StageCall) => finish(call, await inner.recheck?.(call)) }),
   };
+}
+
+const evidenceRowKey = (r: { name: string; bucket?: string; state?: string }): string =>
+  `${r.name}\0${r.bucket ?? ''}\0${r.state ?? ''}`;
+
+/** The evidence wake probe's normalized world — the pure evaluator's
+ *  pending/red/proven/unverifiable report over the exact landed commit,
+ *  rows sorted so host ordering noise does not manufacture wakes. This
+ *  is a wake signature input only; the stage recheck re-reads the world
+ *  and owns every verdict. */
+function evidenceWakeReport(dir: string, view: PipelineRunView): unknown {
+  const ctx = replayJournalContext(view.records);
+  const call = { runId: view.runId, item: view.item, ctx } as StageCall;
+  const landed = landedPr(call);
+  if (landed === undefined) return { landed: false };
+  const rev = reviewHost(dir, loadConfig(dir).connectors);
+  const target = prTargetFor(rev, landed.pr);
+  if (target === undefined) return { landed: true, unresolved: landed.pr };
+  const report = evaluateEvidence(observeEvidence(rev, target, landed.mergeSha).obs, {
+    final: false,
+  });
+  return {
+    ...report,
+    rows: [...report.rows].sort((a, b) => compareCodeUnits(evidenceRowKey(a), evidenceRowKey(b))),
+    reasons: [...report.reasons].sort(compareCodeUnits),
+  };
+}
+
+/** The production evidence-state probe — a fresh read of the check
+ *  report a pending evidence recheck would consume. The signature hashes
+ *  the normalized report, so a check settling wakes immediately even
+ *  though the recheck wrote no journal row. */
+export function productionEvidenceState(dir: string) {
+  return (view: PipelineRunView): unknown => evidenceWakeReport(dir, view);
 }
 
 /** The ship evidence engine (BRO-21 S7) — bound so the `bro review
