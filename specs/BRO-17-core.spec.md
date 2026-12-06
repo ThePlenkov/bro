@@ -4297,8 +4297,9 @@ unknown flags with `2` on stderr.
   `actionable=3`, `timeout=4`)
 - `EXIT_CODES` — the documented table (`{code, name, meaning}`) — the
   registry `bro contract dump` (bro-k9ces) serializes
-- `printUsage(text, code)` — the stream rule as a function: `code === 0`
-  writes stdout, anything else stderr, then `process.exit(code)`
+- `printUsage(text, code)` — carries usage text to the process boundary in
+  a `CommandError`; the boundary is the single render site (`code === 0`
+  stdout, anything else stderr) and owns the exit
 
 `commands/args.ts` re-exports nothing new — commands import
 `printUsage`/`EXIT` from `@broject/core` alongside `warnDeprecated`.

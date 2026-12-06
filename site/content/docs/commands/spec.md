@@ -46,6 +46,7 @@ review finding already carries evidence.
 | `bro spec check [id…]`                                                                          | Audit coverage for claimed work; `--all` includes open beads and exits non-zero for `MISSING`                 |
 | `bro spec drift [id…]`                                                                          | Audit spec/code conformance; `--all` scans all, `--json` emits rows, and `--ref` overrides the comparison ref |
 | `bro spec lint [--base REF] [--head REF] [--json]`                                              | Validate native metadata, references, ownership, and diffs                                                    |
+| `bro spec key [--namespace <NS>] [--json]`                                                      | Reserve and print the next free `KEY-N` (default `BRO`); scans markdown and git history, reserving atomically |
 | `bro spec new <id> [--parent <id>]`                                                             | Scaffold a spec from the bead title without overwriting                                                       |
 | `bro spec migrate [--apply] [--mapping FILE]`                                                   | Inventory legacy formats as a JSON dry-run; `--apply` validates and removes sources using the mapping         |
 | `bro spec tree`                                                                                 | Show roots, children, and missing specs                                                                       |

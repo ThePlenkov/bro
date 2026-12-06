@@ -10,13 +10,14 @@ works, and it writes the proof down. It composes the existing primitives
 (the act gate, `bro merge`, the pipeline runner and the judge) and
 re-implements none of them. The design is spec BRO-21.
 
-| Command                                          | What it does                                                                                                                                                                  |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bro ship <PR> [--dry-run] [--json]`             | The fast path: the act-gated merge cycle, then evidence. `<PR>` is a number or a link to this checkout's repo. `--dry-run` prints the entry stage and plan and writes nothing |
-| `bro ship status [<run>] [--json]`               | Every ship run, or one run with its proof bundle                                                                                                                              |
-| `bro ship abandon <run> --reason <text>`         | Close the run's open `ship:<run>` beads and open PRs (branches kept), report merged PRs as kept, leave the spec `draft`                                                       |
-| `bro pipeline answer <item>`                     | Answer a parked run's questions — the one customer channel                                                                                                                    |
-| `bro pipeline delegate <item> judge[=<stage>,…]` | Record a standing, customer-signed judge delegation (`none` revokes)                                                                                                          |
+| Command                                                                                                                                                     | What it does                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bro ship <PR> [--dry-run] [--json]`                                                                                                                        | The fast path: the act-gated merge cycle, then evidence. `<PR>` is a number or a link to this checkout's repo. `--dry-run` prints the entry stage and plan and writes nothing |
+| `bro ship <target> [--from <stage>] [--delegate judge[=<stage>,…]] [--customer <id>] [--interactive\|--orchestrated] [--max-slices N] [--dry-run] [--json]` | The pipeline path: free text or a known bead id enters at `interview`; `KEY-N` enters at `incept`; mode defaults to interactive on a TTY, orchestrated otherwise              |
+| `bro ship status [<run>] [--json]`                                                                                                                          | Every ship run, or one run with its proof bundle                                                                                                                              |
+| `bro ship abandon <run> --reason <text>`                                                                                                                    | Close the run's open `ship:<run>` beads and open PRs (branches kept), report merged PRs as kept, leave the spec `draft`                                                       |
+| `bro pipeline answer <item>`                                                                                                                                | Answer a parked run's questions — the one customer channel                                                                                                                    |
+| `bro pipeline delegate <item> judge[=<stage>,…]`                                                                                                            | Record a standing, customer-signed judge delegation (`none` revokes)                                                                                                          |
 
 Exit codes: `0` proven · `1` parked, red, unverifiable or abandoned · `2`
 usage. `--admin` is refused: ship lands only through the act gate.
@@ -66,6 +67,8 @@ The `ship` section of `bro.config.json`:
 | --------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `evidence.timeoutMin` | Minutes to wait on pending required checks before the verdict settles as `unverifiable` (default 30)            |
 | `prePush`             | Ordered guard commands run in the slice worktree before every push. A command carrying `--no-verify` is refused |
+| `delegate.provider`   | Named provider pin for the spec-author draft turn; absent leaves provider resolution to `fleet.routing`         |
+| `delegate.model`      | Model request pin for that delegate turn; requires `delegate.provider`                                          |
 
 ## Agent surfaces
 

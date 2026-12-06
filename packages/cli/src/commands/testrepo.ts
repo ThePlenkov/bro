@@ -2180,11 +2180,10 @@ export async function capture(
   }
 }
 
-/** The capture's CommandError arm — mirrors the dispatcher: a
- *  printUsage-thrown error already wrote itself through usageWriter
- *  (message===usage marks that case); anything else prints message and
- *  usage exactly once each — regardless of what the command already
- *  emitted before throwing. */
+/** The capture's CommandError arm — mirrors the dispatcher as the one
+ *  render site: printUsage-thrown errors carry empty messages plus usage,
+ *  everything else prints message and usage exactly once each — regardless
+ *  of what the command already emitted before throwing. */
 function capturedCommandError(
   e: any,
   out: string[],
