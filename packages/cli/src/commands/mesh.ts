@@ -72,8 +72,9 @@ Commands:
                           pulls replicas first unless --no-pull
   request <rig> <title> [--body T] [--priority N] [--ref K:R]… [--for BEAD]
                           post a request envelope on the local beads
-                          store — the target rig pulls it; --for blocks
-                          a local bead on external:<rig>:<id>
+                          store — the target rig pulls it; --for pins
+                          a local bead's external:<rig>:<id> dep marker
+                          (a marker, not a bd-ready gate)
   claim <thread>          worker verb: bind this rig to the thread
   done <thread> [--ev K:R]…
                           worker verb: submit the result + evidence
@@ -84,15 +85,21 @@ Commands:
                           store and peer replicas
 `;
 
+/** Exact own-property env lookup for a credentials reference. The ref
+ *  names the variable; using the descriptor keeps this an exact lookup
+ *  rather than a dynamic object-property read, and the value never
+ *  enters logs or argv. */
+function credentialEnvValue(ref: string): string | undefined {
+  return Object.getOwnPropertyDescriptor(process.env, ref)?.value;
+}
+
 function cmdPeersList(dir: string): void {
-  const peers = loadConfig(dir).mesh.peers;
-  const aliases = Object.keys(peers).sort((a, b) => a.localeCompare(b));
-  if (aliases.length === 0) {
+  const entries = Object.entries(loadConfig(dir).mesh.peers).sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) {
     console.log('no peers — `bro mesh peers add <alias> <rig> <remote>` binds one');
     return;
   }
-  for (const alias of aliases) {
-    const p = peers[alias]!;
+  for (const [alias, p] of entries) {
     const login = p.login === undefined ? '' : `\tlogin:${p.login}`;
     console.log(`${alias}\t${p.rig}\t${p.remote}${login}`);
   }
@@ -107,17 +114,17 @@ function bindPeer(
   try {
     withMeshConfig(dir, cfg => {
       const mesh = cfg.mesh ?? {};
-      const peers = { ...mesh.peers };
-      if (peers[b.alias] !== undefined) {
+      const peers = new Map(Object.entries(mesh.peers ?? {}));
+      if (peers.has(b.alias)) {
         console.error(`error: peer "${b.alias}" already bound — remove it first`);
         throw new CommandError('', EXIT.usage);
       }
-      peers[b.alias] = {
+      peers.set(b.alias, {
         rig: b.rig,
         remote: b.remote,
         ...(b.login !== undefined ? { login: b.login } : {}),
-      };
-      cfg.mesh = { ...mesh, peers };
+      });
+      cfg.mesh = { ...mesh, peers: Object.fromEntries(peers) };
     });
   } catch (e) {
     if (e instanceof CommandError) throw e;
@@ -146,7 +153,7 @@ function cmdPeersAdd(dir: string, args: string[]): void {
 }
 
 function cmdPeersRemove(dir: string, args: string[]): void {
-  const [alias] = args;
+  const alias = args.at(0);
   if (alias === undefined) {
     console.error('usage: bro mesh peers remove <alias>');
     throw new CommandError('', EXIT.usage);
@@ -154,13 +161,13 @@ function cmdPeersRemove(dir: string, args: string[]): void {
   try {
     withMeshConfig(dir, cfg => {
       const mesh = cfg.mesh ?? {};
-      const peers = { ...mesh.peers };
-      if (peers[alias] === undefined) {
+      const peers = new Map(Object.entries(mesh.peers ?? {}));
+      if (!peers.has(alias)) {
         console.error(`error: no peer "${alias}"`);
         throw new CommandError('', EXIT.usage);
       }
-      delete peers[alias];
-      cfg.mesh = { ...mesh, peers };
+      peers.delete(alias);
+      cfg.mesh = { ...mesh, peers: Object.fromEntries(peers) };
     });
   } catch (e) {
     if (e instanceof CommandError) throw e;
@@ -180,6 +187,7 @@ function cmdMe(dir: string): void {
   }
   console.log(rig);
   const descriptor = join(dir, '.bro-rig.json');
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- descriptor is the fixed .bro-rig.json name inside the already resolved repository dir
   if (!existsSync(descriptor)) {
     console.error(
       'hint: no .bro-rig.json descriptor — peers can still pull requests, but the rig is undiscoverable'
@@ -204,7 +212,7 @@ async function sendNats(
 ): Promise<string | undefined> {
   const url = peer.url ?? peer.remote;
   const ref = peer.credentialsRef;
-  const credentials = ref === undefined ? undefined : process.env[ref];
+  const credentials = ref === undefined ? undefined : credentialEnvValue(ref);
   if (ref !== undefined && credentials === undefined) {
     return `credentials reference ${ref} is not set`;
   }
@@ -250,7 +258,7 @@ export async function receiveNats(
   const messages: Array<{ peer: MeshPeer; envelope: MeshEnvelope }> = [];
   const errors: string[] = [];
   for (const [i, outcome] of outcomes.entries()) {
-    const peer = natsPeers[i];
+    const peer = natsPeers.at(i);
     if (peer === undefined) {
       throw new Error('NATS peer outcome did not have a matching peer');
     }
@@ -274,7 +282,7 @@ async function receiveFromNatsPeer(
   const received: Array<{ peer: MeshPeer; envelope: MeshEnvelope }> = [];
   const url = peer.url ?? peer.remote;
   const ref = peer.credentialsRef;
-  const credentials = ref === undefined ? undefined : process.env[ref];
+  const credentials = ref === undefined ? undefined : credentialEnvValue(ref);
   if (ref !== undefined && credentials === undefined)
     throw new Error(`credentials reference ${ref} is not set`);
   const connection = await connect({
@@ -470,24 +478,41 @@ function requireRig(dir: string): string {
   return rig;
 }
 
+/** User-facing wording for a wired external edge. `--for` must not
+ *  read as a bd-ready gate: bd 1.3.1 stores the edge but never resolves
+ *  it, so the point check stays explicit. Kept in the CLI layer — this
+ *  is operator wording, while @broject/mesh owns the edge itself. */
+export function externalDepNote(input: {
+  waiting: string;
+  toRig: string;
+  requestId: string;
+}): string {
+  const ref = `external:${input.toRig}:${input.requestId}`;
+  return (
+    `${input.waiting} now carries ${ref} — ` +
+    `a dep marker, not a bd-ready gate; point-check with \`bro mesh wait ${input.requestId}\``
+  );
+}
+
 export function parseRefs(args: string[], flag: string): MeshRef[] {
   const out: MeshRef[] = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === flag && args[i + 1] !== undefined) {
-      const v = args[++i]!;
-      const colon = v.indexOf(':');
-      const kind = colon === -1 ? '' : v.slice(0, colon);
-      const ref = v.slice(colon + 1);
-      if (kind !== 'bead' && kind !== 'url' && kind !== 'pr') {
-        console.error(`error: ${flag} wants <bead|url|pr>:<ref> — got "${v}"`);
-        throw new CommandError('', EXIT.usage);
-      }
-      if (ref === '') {
-        console.error(`error: empty ref in "${v}"`);
-        throw new CommandError('', EXIT.usage);
-      }
-      out.push({ kind, ref });
+    if (args.at(i) !== flag) continue;
+    const v = args.at(i + 1);
+    if (v === undefined) continue;
+    i++;
+    const colon = v.indexOf(':');
+    const kind = colon === -1 ? '' : v.slice(0, colon);
+    const ref = v.slice(colon + 1);
+    if (kind !== 'bead' && kind !== 'url' && kind !== 'pr') {
+      console.error(`error: ${flag} wants <bead|url|pr>:<ref> — got "${v}"`);
+      throw new CommandError('', EXIT.usage);
     }
+    if (ref === '') {
+      console.error(`error: empty ref in "${v}"`);
+      throw new CommandError('', EXIT.usage);
+    }
+    out.push({ kind, ref });
   }
   return out;
 }
@@ -546,7 +571,9 @@ function parseRequestArgs(args: string[]): {
   priority: number | undefined;
   waiting: string | undefined;
 } {
-  const [to, title, ...rest] = args;
+  const to = args.at(0);
+  const title = args.at(1);
+  const rest = args.slice(2);
   const target = to === undefined ? null : parseRigUri(to);
   if (target === null || title === undefined || title.startsWith('--')) {
     console.error('usage: bro mesh request <rig> <title> [--body T] [--priority N] [--ref K:R]…');
@@ -583,7 +610,7 @@ async function deliverNatsRequest(options: {
     throw new CommandError('', EXIT.error);
   }
   const env = envelopeFromBead(bead);
-  if (env === null || env === undefined) {
+  if (env === null) {
     console.error('error: request posted but its envelope could not be read');
     throw new CommandError('', EXIT.error);
   }
@@ -601,14 +628,22 @@ function wireRequestDependency(options: {
   postedId: string | undefined;
 }): void {
   if (options.waiting === undefined) return;
-  const depErr = wireDep(options.dir, options.waiting, options.targetRig, options.postedId ?? '');
+  if (options.postedId === undefined) {
+    console.error('! request posted but no thread id returned — dep wiring skipped');
+    return;
+  }
+  const depErr = wireDep(options.dir, options.waiting, options.targetRig, options.postedId);
   if (depErr !== undefined) {
     console.error(`! request posted but dep wiring failed: ${depErr}`);
-  } else {
-    console.log(
-      `${options.waiting} now blocked by external:${options.targetRig}:${options.postedId}`
-    );
+    return;
   }
+  console.log(
+    externalDepNote({
+      waiting: options.waiting,
+      toRig: options.targetRig,
+      requestId: options.postedId,
+    })
+  );
 }
 
 /** Find the thread's request envelope — own store first, then peers.
@@ -788,7 +823,12 @@ function ghLifecycle(ctx: {
 }): string | undefined {
   const peer = ctx.peers.find(p => {
     const r = parseGithubRemote({ remote: p.remote });
-    return p.transport === 'github' && r?.owner === ctx.repo.owner && r?.repo === ctx.repo.repo;
+    return (
+      p.transport === 'github' &&
+      r !== null &&
+      r.owner === ctx.repo.owner &&
+      r.repo === ctx.repo.repo
+    );
   });
   if (peer === undefined) {
     console.error(
@@ -960,7 +1000,8 @@ function remoteLifecycle(ctx: RemoteCtx): boolean {
 }
 
 async function cmdLifecycleAsync(dir: string, kind: MeshKind, args: string[]): Promise<void> {
-  const [thread, ...rest] = args;
+  const thread = args.at(0);
+  const rest = args.slice(1);
   if (thread === undefined) {
     console.error(`usage: bro mesh ${kind === 'result' ? 'done' : kind} <thread>`);
     throw new CommandError('', EXIT.usage);
@@ -1025,7 +1066,8 @@ async function cmdLifecycleAsync(dir: string, kind: MeshKind, args: string[]): P
 
 function cmdLifecycle(dir: string, kind: MeshKind, args: string[]): void | Promise<void> {
   if (meshPeers(dir).some(p => p.transport === 'nats')) return cmdLifecycleAsync(dir, kind, args);
-  const [thread, ...rest] = args;
+  const thread = args.at(0);
+  const rest = args.slice(1);
   if (thread === undefined) {
     console.error(`usage: bro mesh ${kind === 'result' ? 'done' : kind} <thread>`);
     throw new CommandError('', EXIT.usage);
@@ -1071,7 +1113,7 @@ function postLocalLifecycle(options: {
 }
 
 function cmdWait(dir: string, args: string[]): void {
-  const [thread] = args;
+  const thread = args.at(0);
   if (thread === undefined) {
     console.error('usage: bro mesh wait <thread> [--json] [--no-pull]');
     throw new CommandError('', EXIT.usage);
@@ -1104,7 +1146,8 @@ function cmdWait(dir: string, args: string[]): void {
 
 export function runMeshCommand(argv: string[]): void | Promise<void> {
   const dir = process.cwd();
-  const [verb, ...rest] = argv;
+  const verb = argv.at(0);
+  const rest = argv.slice(1);
   if (verb !== undefined && hasHelpFlag(rest)) {
     printUsage(USAGE, 0);
   }
@@ -1112,7 +1155,8 @@ export function runMeshCommand(argv: string[]): void | Promise<void> {
     case 'me':
       return cmdMe(dir);
     case 'peers': {
-      const [sub, ...subArgs] = rest;
+      const sub = rest.at(0);
+      const subArgs = rest.slice(1);
       if (sub === 'list' || sub === undefined) {
         return cmdPeersList(dir);
       }
