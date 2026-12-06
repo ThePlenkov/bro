@@ -941,18 +941,23 @@ function fanoutLandedPr(ctx: PipelineContext): LandedMergeIdentity | undefined {
 const isPrRefShape = (raw: unknown): raw is ActGatePrRef =>
   typeof raw === 'number' || typeof raw === 'string' || (typeof raw === 'object' && raw !== null);
 
-/** The landed PR a ship run's evidence proves — the merge stage's `pr`
- *  (flat or under `work`) on the fast path, or the one landed slice's
- *  fanout-propagated merge identity on a developed ship run. The fanout
- *  identity carries its validated mergeSha so the evidence probe checks
- *  the exact commit the child landed, never a re-read host answer. */
+/** The landed PR a ship run's evidence proves. A developed run's one
+ *  landed slice wins first: its fanout-propagated identity carries the
+ *  validated mergeSha, so evidence checks the exact commit the child
+ *  landed. Flat `ctx.pr` is only the fast-path fallback — in a developed
+ *  run it is the spec stage's documentation PR, never the evidence
+ *  target, and it must not shadow (or substitute for) slice landing
+ *  identity. */
 export function landedPr(call: StageCall): LandedMergeIdentity | undefined {
+  const landed = fanoutLandedPr(call.ctx);
+  if (landed !== undefined) return landed;
+  const develop = asRecord(call.ctx.develop);
+  if (Array.isArray(develop?.slices)) return undefined;
   const work = call.ctx.work;
   const nested =
     typeof work === 'object' && work !== null ? (work as Record<string, unknown>).pr : undefined;
   const fast = call.ctx.pr ?? nested;
-  if (fast !== undefined) return isPrRefShape(fast) ? { pr: fast } : undefined;
-  return fanoutLandedPr(call.ctx);
+  return fast !== undefined && isPrRefShape(fast) ? { pr: fast } : undefined;
 }
 
 /** The ship evidence engine (BRO-21 S7) — bound so the `bro review
