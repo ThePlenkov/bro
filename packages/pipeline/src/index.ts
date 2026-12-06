@@ -248,6 +248,8 @@ export type {
   FanoutPayload,
   FanoutVerdict,
   SliceLanding,
+  SliceRepairRecord,
+  SliceRepairReport,
   SliceRun,
   SliceState,
 } from './stages/fanout.ts';
@@ -260,6 +262,7 @@ export {
   FanoutError,
   fanoutStage,
   provenChildRunId,
+  REPAIR,
   RESCOPE,
   sliceQuestionId,
   WAIT,
@@ -309,12 +312,16 @@ export type {
   InceptSpecRef,
   InceptTasks,
   InceptVerdict,
+  SectionField,
+  SpecSection,
 } from './stages/incept.ts';
 export {
   BUDGET_QUESTION,
+  enrichSliceRow,
   INCEPT_VERDICTS,
   InceptError,
   inceptStage,
+  repairSectionsOf,
   shipRunLabel,
   sliceContentLabel,
   specVersionLabel,
