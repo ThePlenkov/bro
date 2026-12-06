@@ -162,7 +162,7 @@
     },
     "opencode-free": {
       "type": "cli",
-      "command": "opencode run --model {model} --auto -f {promptFile} 'Follow the attached instructions.'",
+      "command": "opencode run 'Follow the attached instructions.' --model {model} --auto -f {promptFile}",
       "model": "opencode/space-bunny-free",
       "models": "opencode models"
     },

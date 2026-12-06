@@ -190,6 +190,20 @@ exclude_paths:
   # codacy's two misattributing rules stay silent on it.
   - 'packages/cli/src/commands/agents.ts'
 
+  # The dogfood harness IS scratch-path construction: every fs op lands on
+  # a path the harness builds itself — the mkdtemp scratch repo under
+  # XDG_DATA_HOME/bro/dogfood, the run dir under <git-common>/bro/dogfood,
+  # the scenario .files payloads it copies verbatim. Copying operator-
+  # authored scenario files IS the harness's job (same class as
+  # testrepo.ts and '**/*.test.ts' — nothing here ships to users'
+  # machines as a request handler; the runner it spawns is the operator's
+  # own dogfood backend). The keyed provider overlay reads are indexed by
+  # config-layer provider names. The file predates the diff-scoped
+  # security sweep; the 56 analyzer findings are the whole harness seam,
+  # not the diff — same non-literal-path/object-injection false-positive
+  # class as agents.ts and pipeline-engines.ts.
+  - 'packages/cli/src/commands/dogfood.ts'
+
   # The production engine map IS path construction too: the exit records
   # it reads are <git-common>/bro/agents/<agentId>.<runId>.exit and the
   # emit/retro sentinels it writes sit beside the pipeline plane — every

@@ -226,6 +226,40 @@ describe('bro self dogfood', () => {
     }
   });
 
+  test('bro-jajlu: a payload .git never lands and the scratch carries no remote', async () => {
+    const fx = fixture();
+    const { conn } = dogfoodConnector();
+    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    try {
+      // the S13 vector — a scenario whose .files payload carries a git
+      // store with a real origin; one `bro watch` inside such a scratch
+      // sweeps debt labels onto live PRs
+      writeFileSync(
+        join(fx.main, 'dogfood', 'seeded.md'),
+        '# seeded\n\n1. check files\n\n## Assert\n\n- files exist\n'
+      );
+      mkdirSync(join(fx.main, 'dogfood', 'seeded.files', '.git'), { recursive: true });
+      writeFileSync(
+        join(fx.main, 'dogfood', 'seeded.files', '.git', 'config'),
+        '[remote "origin"]\n\turl = git@github.com:ThePlenkov/bro.git\n'
+      );
+      const r = await dogfood(['run', 'seeded', '--backend', 'dogfood-test']);
+      assert.equal(r.code, 0, r.err.join('\n'));
+      const repo = stateOf(rdirOf(fx.main)).repo as string;
+      // the payload's git store never lands — the scratch's own .git is
+      // the only one, and it carries no remote at all
+      assert.equal(
+        testGit(['-C', repo, 'remote'], { encoding: 'utf8' }).trim(),
+        '',
+        'scratch repo must not carry a remote'
+      );
+      assert.ok(!readFileSync(join(repo, '.git', 'config'), 'utf8').includes('ThePlenkov'));
+    } finally {
+      dispose?.();
+      fx.restore();
+    }
+  });
+
   test('run --provider pins the worker engine on runner and analyst spawns', async () => {
     const fx = fixture();
     const { conn, spawned, states } = dogfoodConnector();
