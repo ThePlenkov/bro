@@ -1,7 +1,7 @@
 {
   "name": "@broject/acp-tui",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Bun/OpenTUI/Solid session-view shell for the ACP wire — serve() + mountPane",
   "type": "module",
   "engines": {
