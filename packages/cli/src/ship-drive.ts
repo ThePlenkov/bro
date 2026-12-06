@@ -520,6 +520,32 @@ export function worktreePush(git: GitRun = gitRun) {
   };
 }
 
+interface SpecFilePayload {
+  path: string;
+  text: string;
+}
+
+const malformedSpecFile = (item: string): Error =>
+  new Error(`slice ${item}: spec_file must carry non-empty path and exact text`);
+
+/** Validate the journaled carrier at the boundary, one contract clause at a
+ *  time. A malformed payload is journal corruption and fails loud before any
+ *  write; an absent payload is the ordinary non-carrier case. */
+function specFilePayload(spec: Record<string, unknown>, item: string): SpecFilePayload {
+  const path = spec.path;
+  if (typeof path !== 'string') throw malformedSpecFile(item);
+  if (path === '') throw malformedSpecFile(item);
+  const text = spec.text;
+  if (typeof text !== 'string') throw malformedSpecFile(item);
+  return { path, text };
+}
+
+function journaledSpecFile(call: StageCall): SpecFilePayload | undefined {
+  const spec = call.ctx.spec_file;
+  if (!isRecord(spec)) return undefined;
+  return specFilePayload(spec, call.item);
+}
+
 /** bound-e2e's deterministic spec-carrier preparation. The exact bytes
  *  journaled into the child run become a normal committed file before
  *  the committed-tree cleanliness/proof reads; when the branch already
@@ -527,11 +553,8 @@ export function worktreePush(git: GitRun = gitRun) {
  *  there is no empty commit. */
 export function specFilePrepare(git: GitRun = gitRun) {
   return (call: StageCall, worktree: string): void => {
-    const spec = call.ctx.spec_file;
-    if (!isRecord(spec)) return;
-    if (typeof spec.path !== 'string' || spec.path === '' || typeof spec.text !== 'string') {
-      throw new Error(`slice ${call.item}: spec_file must carry non-empty path and exact text`);
-    }
+    const spec = journaledSpecFile(call);
+    if (spec === undefined) return;
     const root = resolve(worktree);
     writeContained({ root, path: resolve(root, spec.path), text: spec.text });
     if (git(['status', '--porcelain', '--', spec.path], worktree).trim() === '') return;

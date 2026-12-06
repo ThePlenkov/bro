@@ -565,22 +565,31 @@ function showPipelineRun(ctx: StatusCtx, run: string): boolean {
   return true;
 }
 
+/** The fallback path when the PR-fast-path run record is absent or broken:
+ *  a pipeline-formula run may still own the id. */
+function showMissingShipRun(ctx: StatusCtx, run: string, read: RunRead | undefined): boolean {
+  if (showPipelineRun(ctx, run)) return true;
+  ctx.deps.log(`ship status: ${unreadableText(read, run)}`);
+  return false;
+}
+
+/** Presentation is deliberately separate from lookup: JSON is one machine
+ *  document, human output is the run line followed by slice proof detail. */
+function printShipRun(ctx: StatusCtx, run: ShipRun, bundle: EvidenceBundle | null): void {
+  if (ctx.json) {
+    ctx.deps.out(JSON.stringify({ run, evidence: bundle }));
+    return;
+  }
+  ctx.deps.log(statusLine(run));
+  for (const slice of bundle?.slices ?? []) printSlice(ctx.deps.log, slice);
+}
+
 function showRun(ctx: StatusCtx, run: string): boolean {
   if (!SHIP_RUN_ID_RE.test(run)) throw usageError(`invalid run id ${JSON.stringify(run)}`);
   const ref = { root: ctx.root, run };
   const read = readShipRun(ref);
-  if (!read?.ok) {
-    if (showPipelineRun(ctx, run)) return true;
-    ctx.deps.log(`ship status: ${unreadableText(read, run)}`);
-    return false;
-  }
-  const bundle = readEvidenceBundle(ref);
-  if (ctx.json) {
-    ctx.deps.out(JSON.stringify({ run: read.run, evidence: bundle }));
-    return true;
-  }
-  ctx.deps.log(statusLine(read.run));
-  for (const slice of bundle?.slices ?? []) printSlice(ctx.deps.log, slice);
+  if (!read?.ok) return showMissingShipRun(ctx, run, read);
+  printShipRun(ctx, read.run, readEvidenceBundle(ref));
   return true;
 }
 
