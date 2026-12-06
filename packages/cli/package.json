@@ -49,7 +49,9 @@
           "default",
           "{workspaceRoot}/skills/**/*",
           "{workspaceRoot}/formulas/**/*",
-          "{workspaceRoot}/packages/*/dist/**/*"
+          {
+            "dependentTasksOutputFiles": "**/*"
+          }
         ]
       },
       "test": {

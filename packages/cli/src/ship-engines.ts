@@ -307,6 +307,15 @@ function customerOptions(
   );
 }
 
+/** Free-tier draft models uppercase the canonical op-n id — and
+ *  `OP-1` is exactly the spec scanner's KEY-N reference shape, so one
+ *  uppercased id reads as a dangling spec reference downstream
+ *  (bro-foj9d). The seam folds the model's casing back to canonical;
+ *  any other id passes through untouched. */
+function canonicalOpenPointId(id: string): string {
+  return id.startsWith('OP-') ? `op-${id.slice(3)}` : id;
+}
+
 /** An object-shaped open point: id/point/disposition, with optional
  *  options/default carried through. Missing id/disposition are
  *  manufactured; a missing point text or unknown disposition is
@@ -321,7 +330,11 @@ function objectOpenPoint(p: Record<string, unknown>, fallbackId: string): OpenPo
   const disposition = dispositionOf(o.get('disposition'));
   if (!nonEmptyText(text) || disposition === undefined) return undefined;
   const id = o.get('id');
-  const point: OpenPoint = { id: nonEmptyText(id) ? id : fallbackId, point: text, disposition };
+  const point: OpenPoint = {
+    id: nonEmptyText(id) ? canonicalOpenPointId(id) : fallbackId,
+    point: text,
+    disposition,
+  };
   const options = o.get('options');
   const fallback = o.get('default');
   if (disposition === 'customer') {

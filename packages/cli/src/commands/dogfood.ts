@@ -296,11 +296,29 @@ async function pickFreePort(): Promise<number> {
   return port;
 }
 
+/** A scratch repo never keeps a remote — whatever the provisioning
+ *  path, `bro watch` inside it must see no origin to sweep. The copy
+ *  seam already refuses `.git` payloads; this is the belt-and-braces
+ *  scrub for any vector that smuggles one in anyway. */
+function stripRemotes(repo: string): void {
+  const remotes = execFileSync('git', ['-C', repo, 'remote'], { encoding: 'utf8' }) // NOSONAR — PATH lookup is the contract
+    .split('\n')
+    .map(r => r.trim())
+    .filter(r => r.length > 0);
+  for (const remote of remotes) {
+    execFileSync('git', ['-C', repo, 'remote', 'remove', remote]); // NOSONAR — PATH lookup is the contract
+  }
+}
+
 /** `.files` is copied verbatim except `{{PORT}}`, which substitutes the
  *  run's own allocated port — a fixed port would let one run's detached
  *  serve squat the next run's listener slot. */
 function copyProvision(src: string, dst: string, port: number): void {
   for (const entry of readdirSync(src, { withFileTypes: true })) {
+    // a payload's `.git` must never land — copying it over the scratch's
+    // own store would carry the source repo's origin remote with it, and
+    // one `bro watch` against that origin sweeps live PRs (bro-jajlu, S13)
+    if (entry.name === '.git') continue;
     const from = join(src, entry.name);
     const to = join(dst, entry.name);
     if (entry.isDirectory()) {
@@ -354,6 +372,7 @@ async function provisionRepo(
   if (filesDir !== undefined && filesDir !== null) {
     copyProvision(filesDir, repo, await pickFreePort());
   }
+  stripRemotes(repo);
   // arm SDD — a bare repo leaves sdd.mode 'off' and a scenario that
   // describes the gate would narrate a hook that cannot fire. Committed
   // so the runner starts from a clean tree (an uncommitted config would

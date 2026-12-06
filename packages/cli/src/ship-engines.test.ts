@@ -443,6 +443,22 @@ describe('spec draft turn', () => {
     );
   });
 
+  test('bro-foj9d: an uppercase OP-n id folds to the canonical lowercase — never a KEY-N reference', () => {
+    const parsed = parseDraft(
+      JSON.stringify({
+        ...draft,
+        openPoints: [
+          { id: 'OP-1', point: 'which store backend', disposition: 'implementer' },
+          { id: 'OP-2', point: 'how claims expire', disposition: 'implementer' },
+        ],
+      })
+    );
+    assert.deepEqual(parsed.openPoints, [
+      { id: 'op-1', point: 'which store backend', disposition: 'implementer' },
+      { id: 'op-2', point: 'how claims expire', disposition: 'implementer' },
+    ]);
+  });
+
   test('a customer point without valid options is malformed — the stage cannot complete it', () => {
     const customer = (extra: Record<string, unknown>): unknown[] => [
       { point: 'ask the customer', disposition: 'customer', ...extra },
