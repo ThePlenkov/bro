@@ -468,6 +468,16 @@ need the full operational context:
   CLI output, and comments that state a behavioral or security guarantee name
   its mode preconditions and match the implementation path; an unconditional
   happy-path claim is a contract bug.
+  Batch-4 additions: a `no behavior change` refactor admits no new runtime
+  path, config key, schema field, wire field, or facade capability — split it,
+  or stop claiming structural-only and cover the behavior. A side-effecting
+  workflow preflights capabilities before the first mutation, resumes by
+  reusing verified partial effects, and makes cleanup failure-preserving; an
+  orphan branch or masked root cause is a workflow bug, not a retry cost.
+  Every seam value keeps one canonical representation across found/created/
+  resumed paths, and anything persisted is validated as representable in the
+  journal/JSON wire format before the write — a convenient runtime object is
+  not a contract.
 - **Loop with retro** — when a gate or check fails, iterate until it is
   green and learn from each failure: after every red round, name the
   concrete finding (which rule, which function), the shape that caused
