@@ -356,7 +356,9 @@ need the full operational context:
   `flatMap` pipelines, or a table that drives the loop; JSX whose
   render depends on the owner's state → one component per state branch;
   N near-identical JSX blocks → one config array rendered generically;
-  index-as-key → a content-derived key; nested template literals →
+  a repeated computation or CSS selector → one helper or owning rule,
+  never a copy tuned in two places; index-as-key → a content-derived
+  key; nested template literals →
   hoist the inner one to a named const; `A && B || C` in shell → a real
   `if/then/else` (it is NOT if-then-else); a legit argv/env path that a
   scanner flags → per-line `// NOSONAR` with the reason (the repo's
@@ -370,6 +372,11 @@ need the full operational context:
   (call it with the map as receiver and treat a missing or
   non-callable value as a failed dispatch — `undefined` is not a
   result);
+  a named helper passed straight to an array method (`rows.map(fn)`,
+  `rows.reduce(fn, [])`) → an explicit arrow passing only the intended
+  arguments; both methods pass more than the helper's own call contract,
+  and Sonar S7727 flags the bare reference even when the extra argument
+  was intentional;
   interactive viewport state (zoom/pan/drag) → a `useViewport` hook +
   a render-only `*Svg`/`*Canvas` component, not all inside the parent.
 - **Verify scanners locally before pushing** — do not use a pushed PR as the
@@ -453,6 +460,14 @@ need the full operational context:
   rejected background promises); network fetches need a bounded timeout. Never
   turn an upstream failure into an empty successful result or retry a
   non-retryable error; retain the original operator-visible cause.
+  Batch-3 additions: a shared-state decision or read-modify-write that spans
+  an `await` re-reads under an identity/transaction check — or holds the lock
+  across both read and write; the pre-await snapshot is stale by construction.
+  Regression assertions compare the complete contract value (the full row,
+  list, or resolution), never only a prefix or happy-path field subset. Docs,
+  CLI output, and comments that state a behavioral or security guarantee name
+  its mode preconditions and match the implementation path; an unconditional
+  happy-path claim is a contract bug.
 - **Loop with retro** — when a gate or check fails, iterate until it is
   green and learn from each failure: after every red round, name the
   concrete finding (which rule, which function), the shape that caused
