@@ -22,6 +22,34 @@ import { scrubEnv, testGit } from '@broject/core';
 // or the code-under-test spawns — scrub once, restore after the file
 after(scrubEnv());
 
+/** Spec regression (bro-3zrkf): local delivery into the target's own
+ *  store is intentional. Inbox labels that unattested own-store scan
+ *  source 'self' (the CLI schema's documented sentinel); the sender's
+ *  rig remains advisory and is flagged unbound. */
+function assertLocalInboxProvenance(input: {
+  cwd: string;
+  env: Record<string, string>;
+  thread: string;
+}): void {
+  const inbox = runCli(['mesh', 'inbox', '--json', '--no-pull'], {
+    cwd: input.cwd,
+    env: input.env,
+  });
+  assert.equal(inbox.code, 0, inbox.stderr);
+  const rows = JSON.parse(inbox.stdout) as Array<{
+    bead: string;
+    peer: string;
+    from: string;
+    unbound?: boolean;
+  }>;
+  const hit = rows.find(r => r.bead === input.thread);
+  assert.ok(hit, `request absent from target inbox: ${inbox.stdout}`);
+  assert.deepEqual(
+    { peer: hit.peer, from: hit.from, unbound: hit.unbound },
+    { peer: 'self', from: 'mesh://theplenkov/bro', unbound: true }
+  );
+}
+
 describe('bro request', () => {
   test('request → target bd ready → claim → close → done ships provides:<id> → wait resolves the closed anchor → accept', () => {
     const { root, main } = initRepo('bro-req-e2e-', m => {
@@ -58,6 +86,7 @@ describe('bro request', () => {
       const thread = /request (\S+) →/.exec(req.stdout)?.[1];
       assert.ok(thread, req.stdout);
       assert.match(req.stdout, /→ mesh:\/\/acme\/sibling/);
+      assert.match(req.stdout, /a dep marker, not a bd-ready gate/);
       // the peer binding self-installed so wait/inbox reach the anchor
       assert.match(req.stdout, /peer sibling → mesh:\/\/acme\/sibling/);
 
@@ -101,13 +130,7 @@ describe('bro request', () => {
         'request not on target bd ready'
       );
 
-      // the target's inbox own-scan surfaces it, sender flagged unbound
-      const inbox = runCli(['mesh', 'inbox', '--json', '--no-pull'], { cwd: target.dir, env });
-      assert.equal(inbox.code, 0, inbox.stderr);
-      const rows = JSON.parse(inbox.stdout) as Array<{ bead: string; unbound?: boolean }>;
-      const hit = rows.find(r => r.bead === thread);
-      assert.ok(hit, `request absent from target inbox: ${inbox.stdout}`);
-      assert.equal(hit.unbound, true);
+      assertLocalInboxProvenance({ cwd: target.dir, env, thread });
 
       // the requester's wait resolves the anchored thread already
       const w0 = runCli(['mesh', 'wait', thread, '--no-pull'], { cwd: main, env });

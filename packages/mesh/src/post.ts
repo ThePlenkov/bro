@@ -7,10 +7,10 @@
  * The task id is assigned by `create`, and a request's thread IS that
  * id — so labels land in a follow-up `update` once the id exists.
  */
-import { join } from 'node:path'
-import { taskStore, taskStoreAt, type TaskStore } from '@broject/core'
-import { envelopeLabels, type MeshEnvelope, type MeshKind, type MeshRef } from './envelope.ts'
-import { beadUri } from './envelope.ts'
+import { join } from 'node:path';
+import { taskStore, taskStoreAt, type TaskStore } from '@broject/core';
+import { envelopeLabels, type MeshEnvelope, type MeshKind, type MeshRef } from './envelope.ts';
+import { beadUri } from './envelope.ts';
 
 /** The store a FOREIGN checkout's `.beads/` backs — pinned through
  *  taskStoreAt so an ambient BEADS_DIR (a spawned worker's
@@ -22,62 +22,60 @@ import { beadUri } from './envelope.ts'
  *  (a worktree's own .beads may be a stale tracked copy; the worker's
  *  shared-store pin is what keeps writes unified). */
 export function storeFor(dir: string): TaskStore {
-  return taskStoreAt(join(dir, '.beads'))
+  return taskStoreAt(join(dir, '.beads'));
 }
 
 export interface PostInput {
-  dir: string
+  dir: string;
   /** true on delivery into a foreign checkout — pins dir/.beads over
    *  any ambient BEADS_DIR (storeFor); absent → cwd routing, where a
    *  worker's shared-store pin is honored */
-  pinStore?: boolean
-  kind: MeshKind
-  thread: string
-  from: string
-  to: string
-  title: string
-  body?: string
-  refs?: MeshRef[]
-  priority?: number
-  evidence?: MeshRef[]
+  pinStore?: boolean;
+  kind: MeshKind;
+  thread: string;
+  from: string;
+  to: string;
+  title: string;
+  body?: string;
+  refs?: MeshRef[];
+  priority?: number;
+  evidence?: MeshRef[];
   /** labels beyond the envelope set — delivery pins `export:<id>` so a
    *  later `bd ship` finds the bead; resolved after create, when the
    *  id exists, so entries may interpolate `{id}`. */
-  extraLabels?: string[]
+  extraLabels?: string[];
   /** rig the external_ref URI names — defaults to `from`, the author =
    *  store owner case. Delivery overrides it with the target rig: the
    *  bead lives in the TARGET's store, so its beads:// address is the
    *  target's, not the requester's. */
-  beadRig?: string
+  beadRig?: string;
   /** external_ref override — on non-beads planes (github, wasteland)
    *  the mirror bead's foreign address is the issue url / board id,
    *  not a beads:// uri; the single field the remote thread is
    *  recovered through. */
-  externalRef?: string
+  externalRef?: string;
 }
 
 export interface PostResult {
-  id?: string
-  error?: string
+  id?: string;
+  error?: string;
 }
 
 /** Create the task, then pin the mesh label set + the beads:// uri as
  *  its external_ref. The second step failing leaves a plain task — an
  *  incomplete record, so the error is reported, not swallowed. */
 export function postEnvelope(input: PostInput): PostResult {
-  const store = input.pinStore === true ? storeFor(input.dir) : taskStore(input.dir)
-  let id: string
+  const store = input.pinStore === true ? storeFor(input.dir) : taskStore(input.dir);
+  let id: string;
   try {
-    id = store
-      .create({
-        title: input.title,
-        description: input.body ?? '',
-        type: 'task',
-        priority: input.priority ?? 2,
-      })
-      .id
+    id = store.create({
+      title: input.title,
+      description: input.body ?? '',
+      type: 'task',
+      priority: input.priority ?? 2,
+    }).id;
   } catch (err) {
-    return { error: `store create failed — ${err instanceof Error ? err.message : String(err)}` }
+    return { error: `store create failed — ${err instanceof Error ? err.message : String(err)}` };
   }
 
   const env: MeshEnvelope = {
@@ -93,31 +91,33 @@ export function postEnvelope(input: PostInput): PostResult {
     refs: input.refs ?? [],
     terms: {},
     evidence: input.evidence ?? [],
-  }
+  };
   const labels = [
     ...envelopeLabels(env),
-    ...(input.extraLabels ?? []).map((l) => l.replaceAll('{id}', id)),
-  ]
+    ...(input.extraLabels ?? []).map(l => l.replaceAll('{id}', id)),
+  ];
   try {
     store.update(id, {
       'set-labels': labels.join(','),
       'external-ref': input.externalRef ?? beadUri(input.beadRig ?? input.from, id),
-    })
+    });
   } catch (err) {
     return {
       error:
         `task ${id} created but label pin failed — ` +
         (err instanceof Error ? err.message : String(err)),
-    }
+    };
   }
-  return { id }
+  return { id };
 }
 
-/** Block a local task on a posted request: `link(waiting,
- *  external:<rig>:<id>, 'blocked')` — the rig URI goes into the
- *  project slot verbatim; the store keeps external edges as-is and
- *  resolves them at query time. Returns an error message, undefined
- *  on success. */
+/** Mark a local task as waiting on a posted request:
+ *  `link(waiting, external:<rig>:<id>, 'blocked')`. bd 1.3.1 stores
+ *  the edge verbatim but never resolves external refs at query time,
+ *  so this is deliberately a marker, not a `bd ready` gate —
+ *  `bro mesh wait <id>` is the point check and a dep-resolving bd
+ *  would use the worker-side `provides:<id>` landing as the release
+ *  condition. Returns an error message, undefined on success. */
 export function wireDep(
   dir: string,
   waiting: string,
@@ -125,9 +125,9 @@ export function wireDep(
   requestId: string
 ): string | undefined {
   try {
-    taskStore(dir).link(waiting, `external:${toRig}:${requestId}`, 'blocked')
-    return undefined
+    taskStore(dir).link(waiting, `external:${toRig}:${requestId}`, 'blocked');
+    return undefined;
   } catch (err) {
-    return `store link failed — ${err instanceof Error ? err.message : String(err)}`
+    return `store link failed — ${err instanceof Error ? err.message : String(err)}`;
   }
 }

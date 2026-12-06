@@ -412,7 +412,7 @@ describe('bro mesh', () => {
     });
   });
 
-  test('request --for blocks a local bead on external:<rig>:<id>', () => {
+  test('request --for pins external:<rig>:<id> as a marker, not a bd-ready gate', () => {
     const { root, main } = initRepo('bro-mesh-e2e-dep-', m => {
       testGit(['remote', 'add', 'origin', 'https://github.com/ThePlenkov/bro.git'], { cwd: m });
     });
@@ -432,7 +432,8 @@ describe('bro mesh', () => {
         { cwd: main, env }
       );
       assert.equal(req.code, 0, req.stderr);
-      assert.match(req.stdout, new RegExp(`${waiter.id} now blocked by external:`));
+      assert.match(req.stdout, new RegExp(`${waiter.id} now carries external:`));
+      assert.match(req.stdout, /a dep marker, not a bd-ready gate/);
 
       const dbRows = JSON.parse(readFileSync(db, 'utf8')) as {
         deps: { from: string; to: string; type: string }[];
@@ -441,6 +442,20 @@ describe('bro mesh', () => {
       assert.deepEqual(dbRows.deps, [
         { from: waiter.id, to: `external:mesh://acme/rigb:${reqId}`, type: 'blocks' },
       ]);
+
+      // Spec regression (bro-02lsg): bd 1.3.1 stores external edges but
+      // never resolves them at query time, so the waiter stays ready;
+      // `bro mesh wait` is the point check, not `bd ready`.
+      const ready = JSON.parse(
+        execFileSync('bd', ['-C', main, 'ready', '--json'], {
+          env: { ...process.env, ...env },
+          encoding: 'utf8',
+        })
+      ) as { id: string }[];
+      assert.ok(
+        ready.some(r => r.id === waiter.id),
+        'external marker must not gate bd ready'
+      );
     });
   });
 });

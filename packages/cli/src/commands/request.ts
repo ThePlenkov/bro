@@ -20,7 +20,7 @@ import {
   type MeshPeer,
   type ResolvedTarget,
 } from '@broject/mesh';
-import { flagValue, meshPeers, parseRefs, runMeshCommand } from './mesh.ts';
+import { externalDepNote, flagValue, meshPeers, parseRefs, runMeshCommand } from './mesh.ts';
 
 const USAGE = `Usage: bro request <repo-or-alias> <title> [--body T] [--priority N] [--ref K:R]… [--for BEAD] [--as ALIAS]
 
@@ -28,8 +28,8 @@ Posts a request envelope to another rig. <repo-or-alias> resolves:
 peer alias, mesh://<org>/<repo>, a checkout path, a local peer's
 basename, or a sibling checkout (<name> or <name>--<slug>). A live
 same-machine checkout receives the bead directly; remote targets
-get the own-store post the peer pulls. --for blocks a local bead
-on external:<rig>:<id> — a marker, not a gate.
+get the own-store post the peer pulls. --for pins a local bead's
+external:<rig>:<id> dep marker — a marker, not a bd-ready gate.
 `;
 
 function failAmbiguous(input: { arg: string; ambiguous: string[] }): never {
@@ -122,7 +122,7 @@ function wireFor(w: { dir: string; rest: string[]; rig: string; id?: string }): 
   if (depErr !== undefined) {
     console.error(`! request delivered but dep wiring failed: ${depErr}`);
   } else {
-    console.log(`${waiting} now blocked by external:${w.rig}:${w.id}`);
+    console.log(externalDepNote({ waiting, toRig: w.rig, requestId: w.id }));
   }
 }
 
@@ -204,7 +204,9 @@ function checkoutRequest(input: {
 
 export async function runRequestCommand(argv: string[]): Promise<void> {
   const dir = process.cwd();
-  const [target, titleText, ...rest] = argv;
+  const target = argv.at(0);
+  const titleText = argv.at(1);
+  const rest = argv.slice(2);
   if (hasHelpFlag(argv)) {
     printUsage(USAGE, 0);
   }

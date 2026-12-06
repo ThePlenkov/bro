@@ -1,13 +1,14 @@
 ---
+
 title: Mesh — rig-to-rig work federation
 description: The vendor-neutral envelope that lets sovereign agent rigs request work from each other — a request to a foreign rig, never a patch in its tree.
 ---
 
 A **rig** is any project workspace run by an orchestrator — a bro
 instance, a gascity crew, anything that can read and write a work
-store. Mesh is the third adapter axis: providers carry calls *into*
-model services, planes expose rig state *out* to clients, and mesh
-moves work *between* rigs.
+store. Mesh is the third adapter axis: providers carry calls _into_
+model services, planes expose rig state _out_ to clients, and mesh
+moves work _between_ rigs.
 
 The rule that defines it: **foreign findings become requests, never
 patches.** A rig that spots work in another repo posts an envelope to
@@ -21,12 +22,17 @@ A request is a record, not a session. `to` must be a non-empty rig URI
 never a broadcast. Lifecycle messages (`request → claim → result`, or
 `accept`/`reject`) share one `thread` — the request id.
 
-On beads-backed transports the envelope *is* a bead: `v`/`kind`/
+On beads-backed transports the envelope _is_ a bead: `v`/`kind`/
 `thread`/`from`/`to` ride `mesh:<field>:<v>` labels, title and body are
-the bead's own fields, and no new storage type exists. The envelope
-never leaves the requester's store — the peer reads it through a peer
-binding (`beads-remote` pulls the dolt replica, `local` reads the
-checkout read-only).
+the bead's own fields, and no new storage type exists. On
+`beads-remote`, the envelope never leaves the requester's store — the
+peer pulls the dolt replica. The same-machine `local` binding is the
+spec's explicit carve-out: `bro request` delivers the envelope bead
+into the target checkout's store (never code, branches, or config),
+where ordinary `bd ready` and `bro mesh inbox` both see it. Inbox rows
+found by that own-store pass use the source peer `self` — a location
+sentinel, not a self-authorship claim — and an unmatched sender stays
+flagged `unbound`.
 
 ## What a request earns
 

@@ -664,7 +664,7 @@ need the full operational context:
   then fix in ascending estimated cost, stopping with a near-budget marker.
 - **Foreign findings become requests, never patches** — work that
   belongs to another repo is posted to that rig's inbox, never
-  edited in place: `bro mesh request <repo> <title> --for <bead>` drops
+  edited in place: `bro request <repo> <title> --for <bead>` drops
   the request bead and pins an `external:<rig>:<id>` edge on mine —
   a marker, not a gate; `bro mesh wait <id>` point-checks the
   answer between turns. Do not use `bro wait` for a point check:

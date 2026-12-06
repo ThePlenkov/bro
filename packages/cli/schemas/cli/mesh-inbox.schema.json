@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://broject.dev/schemas/cli/mesh-inbox.schema.json",
   "title": "bro mesh inbox --json",
-  "description": "Inbox rows — cmdInbox spreads each pending request's MeshEnvelope into the row: {peer, bead, ...envelope, mismatch?, unbound?} (packages/cli/src/commands/mesh.ts over packages/mesh/src/inbox.ts's InboundRequest). kind is always 'request' — the pending filter is structural. mismatch/unbound keys ride only when true (|| undefined drops them); peer is the provenance binding alias ('self' for own-store deliveries).",
+  "description": "Inbox rows — cmdInbox spreads each pending request's MeshEnvelope into the row: {peer, bead, ...envelope, mismatch?, unbound?} (packages/cli/src/commands/mesh.ts over packages/mesh/src/inbox.ts's InboundRequest). kind is always 'request' — the pending filter is structural. mismatch/unbound keys ride only when true (|| undefined drops them); peer is the provenance binding alias ('self' for own-store deliveries — a source-location sentinel, not a self-authorship claim).",
   "type": "array",
   "items": {
     "type": "object",
