@@ -140,6 +140,7 @@ export {
   DEFAULT_MAX_STEPS,
   JOURNAL_EVENTS,
   PARK_ALERTS,
+  replayJournalContext,
   resumePipeline,
   runPipeline,
   SATURATION_ALERT,
@@ -157,6 +158,8 @@ export {
   evidenceBundle,
   REJECTED_VERDICT,
 } from './stages/accept.ts';
+export { referencedBeadIds } from './stages/bead-references.ts';
+export type { BeadReferenceQuery } from './stages/bead-references.ts';
 export type {
   ActGateDeps,
   ActGateObservation,

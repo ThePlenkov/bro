@@ -1,5 +1,6 @@
-# The per-slice contract (BRO-17 bro-7d5nb) — the child formula the
-# ship develop stage (fanout) drives once per slice (BRO-21 R1).
+# The per-slice contract (BRO-17 bro-7d5nb, with BRO-21's merge-gate
+# compensation) — the child formula the ship develop stage (fanout)
+# drives once per slice (BRO-21 R1).
 kind = "pipeline"
 version = 1
 
@@ -96,7 +97,7 @@ abandon = "abandon"
 
 [transitions.merge]
 landed = "capture"
-blocked = "retry"
+blocked = "work"              # gate findings scope a bounded fix round
 dropped = "close"
 
 [transitions.capture]

@@ -92,12 +92,13 @@ export const DEFAULT_FIX_ROUNDS = 3;
 export const DEFAULT_FIX_VERDICT = 'fix';
 
 /** The verdict names a scoped-fix re-entry binds to by default —
- *  `review.fix`, the accept gate's `rejected`, AND verify's `failed`
- *  all re-enter `work` with the emitter's `notes` as the fix scope
- *  (spec §stage semantics: review's internal scope, the customer's
- *  rejection notes, and the failed-AC scope share one fail-closed
- *  contract). */
-export const DEFAULT_FIX_VERDICTS = [DEFAULT_FIX_VERDICT, 'rejected', 'failed'];
+ *  `review.fix`, the accept gate's `rejected`, verify's `failed`, AND
+ *  the merge gate's `blocked` all re-enter `work` with the emitter's
+ *  `notes` as the fix scope when their transition names a stage (spec
+ *  §stage semantics plus BRO-21's merge-gate fix rounds). A `blocked`
+ *  transition to `retry` keeps the old retry mechanics — scoped fix is
+ *  interpreted only at a stage transition. */
+export const DEFAULT_FIX_VERDICTS = [DEFAULT_FIX_VERDICT, 'rejected', 'failed', 'blocked'];
 
 /** Fail-closed park tags stamped on alert rows. */
 export const PARK_ALERTS = {
@@ -320,9 +321,9 @@ export interface RunOptions {
    *  (single-name shorthand for {@link RunOptions.fixVerdicts}) */
   fixVerdict?: string;
   /** the verdict names scoped-fix mode binds to — default
-   *  {@link DEFAULT_FIX_VERDICTS} (`fix` + `rejected`: the internal
-   *  review's fix AND the customer's rejection both re-enter work
-   *  with `notes` as scope under the same fail-closed contract) */
+   *  {@link DEFAULT_FIX_VERDICTS} (`fix`, `rejected`, `failed`, and
+   *  `blocked` re-enter their target stage with `notes` as scope under
+   *  one fail-closed contract) */
   fixVerdicts?: string[];
   /** the run's recorded customer identity — who may sign `accept`
    *  verdicts. Recorded at run creation; carried on the StageCall,

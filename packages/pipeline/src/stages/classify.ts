@@ -105,6 +105,9 @@ export const SHIP_LINEAGE_CTX = 'ship_lineage';
 export interface ShipRunLineage {
   run: string;
   item: string;
+  /** intent-referenced input beads the parent triage excluded — child
+   *  classification inherits exactly that exclusion contract */
+  exclude?: string[];
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -113,7 +116,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const own = (o: Record<string, unknown>, key: string): unknown =>
   Object.getOwnPropertyDescriptor(o, key)?.value;
 
-const LINEAGE_INPUT_ERROR = `classify: ${SHIP_LINEAGE_CTX} needs label-safe run and non-empty item`;
+const LINEAGE_INPUT_ERROR = `classify: ${SHIP_LINEAGE_CTX} needs label-safe run, non-empty item, and optional non-empty exclude ids`;
 
 function assertLineagePart(v: unknown): asserts v is string {
   if (typeof v !== 'string') throw new Error(LINEAGE_INPUT_ERROR);
@@ -123,6 +126,23 @@ function assertLineagePart(v: unknown): asserts v is string {
 /** The seeded ship lineage, or undefined outside a ship child. A present
  *  but malformed lineage is invalid input — never silently ignored,
  *  because ignoring it can close the slice as a duplicate of its parent. */
+const invalidExcludeId = (v: unknown): boolean => {
+  if (typeof v !== 'string') return true;
+  return v.trim() === '';
+};
+
+function lineageExclude(raw: Record<string, unknown>): string[] {
+  const value = own(raw, 'exclude');
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(LINEAGE_INPUT_ERROR);
+  }
+  if (value.some(invalidExcludeId)) {
+    throw new Error(LINEAGE_INPUT_ERROR);
+  }
+  return [...new Set(value as string[])];
+}
+
 function shipLineageOf(ctx: Record<string, unknown>): ShipRunLineage | undefined {
   const raw = own(ctx, SHIP_LINEAGE_CTX);
   if (raw === undefined) return undefined;
@@ -134,15 +154,19 @@ function shipLineageOf(ctx: Record<string, unknown>): ShipRunLineage | undefined
   assertLineagePart(run);
   if (!RUN_ID_RE.test(run)) throw new Error(LINEAGE_INPUT_ERROR);
   assertLineagePart(item);
-  return { run, item };
+  const exclude = lineageExclude(raw);
+  return { run, item, ...(exclude.length > 0 ? { exclude } : {}) };
 }
 
 /** Own-lineage peers are implementation coordinates, not duplicate
  *  backlog: the parent intent epic itself, plus every bead already
  *  carrying this ship run's label (the sibling slices). */
-const lineagePeer = (p: TaskRow, lineage: ShipRunLineage | undefined): boolean =>
-  lineage !== undefined &&
-  (p.id === lineage.item || (p.labels ?? []).includes(shipRunLabel(lineage.run)));
+const lineagePeer = (p: TaskRow, lineage: ShipRunLineage | undefined): boolean => {
+  if (lineage === undefined) return false;
+  if (p.id === lineage.item) return true;
+  if (lineage.exclude?.includes(p.id) === true) return true;
+  return (p.labels ?? []).includes(shipRunLabel(lineage.run));
+};
 
 /** The stage's typed payload — merged into the pipeline context flat
  *  AND under `classify`, so `complexity` resolves for review's
@@ -737,7 +761,7 @@ function peerPool(
 ): TaskRow[] {
   if (lineage === undefined) return deps.backlog.peers(item);
   const label = shipRunLabel(lineage.run);
-  const excluded = new Set([lineage.item]);
+  const excluded = new Set([lineage.item, ...(lineage.exclude ?? [])]);
   const foreign = new Map<string, TaskRow>();
   let round = 0;
   for (;;) {

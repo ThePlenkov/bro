@@ -5,12 +5,27 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testRepoInit } from '@broject/core';
+import { parse } from 'smol-toml';
+import { parsePipelineFormula } from './formula.ts';
 import { appendJournalRow, type JournalRow, pipelineDir } from './journal.ts';
 
 export const SHA = 'cafebabe';
 export const CUSTOMER = 'customer-1';
 export const ITEM = 'bro-wake1';
 export const TS = '2026-01-01T00:00:00.000Z';
+
+/** A ship evidence tail — the formula shape evidence wake tests share. */
+export const SHIP_TAIL = parsePipelineFormula(
+  parse(`
+version = 1
+[[stages]]
+name = "evidence"
+engine = "evidence"
+verdicts = ["proven", "red", "unverifiable", "fix-forward", "revert"]
+[transitions]
+evidence = { proven = "end", red = "park", unverifiable = "park", fix-forward = "end", revert = "end" }
+`)
+);
 
 export const tmp = () => mkdtempSync(join(tmpdir(), 'pipeline-wake-'));
 

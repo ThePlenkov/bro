@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
   JudgeUnavailable,
+  type CheckInfo,
   type PrTarget,
+  type ReviewThread,
   registerConnector,
   type ReviewFacade,
   UnknownProviderError,
@@ -28,6 +30,8 @@ import {
   type InceptSlice,
   memoryJournal,
   parsePipelineFormula,
+  type PipelineRunView,
+  type EvidenceReport,
   runPipeline,
   type StageCall,
 } from '@broject/pipeline';
@@ -39,6 +43,8 @@ import {
   fleetStepRequest,
   landedPr,
   observeAgent,
+  productionEvidenceState,
+  unresolvedThreadLines,
 } from './pipeline-engines.ts';
 
 const SLOTS = ['judge', 'intake', 'fleet', 'e2e', 'accept', 'act-gate', 'learn'] as const;
@@ -129,7 +135,11 @@ function assertFanoutIdentity(
   assert.deepEqual(landedPr(run.call), identity);
 }
 
-function evidenceHost(identity: EvidenceIdentity, spec?: { pr: string; path: string }) {
+function evidenceHost(
+  identity: EvidenceIdentity,
+  spec?: { pr: string; path: string },
+  probe?: { commitChecks?: (sha: string) => CheckInfo[] }
+) {
   const { pr, mergeSha } = identity;
   const repo = 'ThePlenkov/bro';
   const reads: PrTarget[] = [];
@@ -166,7 +176,7 @@ function evidenceHost(identity: EvidenceIdentity, spec?: { pr: string; path: str
     requiredStatusChecks: () => ['build'],
     commitChecks: (_repo: string, sha: string) => {
       checkShas.push(sha);
-      return [{ name: 'build', bucket: 'pass', state: 'SUCCESS' }];
+      return probe?.commitChecks?.(sha) ?? [{ name: 'build', bucket: 'pass', state: 'SUCCESS' }];
     },
   } as unknown as ReviewFacade;
   return { repo, reads, checkShas, closes, host };
@@ -211,6 +221,28 @@ describe('fleetStepRequest — the verify→work convergence contract (bro-l42lx
       stage: 'work',
     });
     assert.equal(req.claimRequired, true);
+  });
+});
+
+describe('unresolvedThreadLines — merge-gate fix scope (bro-xxn50)', () => {
+  test('carries the unresolved thread location, author, and bounded single-line text', () => {
+    const thread: ReviewThread = {
+      id: 't1',
+      resolved: false,
+      outdated: false,
+      comment: {
+        author: 'kody',
+        bot: true,
+        path: 'packages/pipeline/src/wake.ts',
+        line: 42,
+        body: 'include the check state\n\tinside the wake input',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    };
+    const resolved: ReviewThread = { ...thread, id: 't2', resolved: true };
+    assert.deepEqual(unresolvedThreadLines([thread, resolved]), [
+      'packages/pipeline/src/wake.ts:42 — kody: include the check state inside the wake input',
+    ]);
   });
 });
 
@@ -286,6 +318,42 @@ describe('production engines(dir)', () => {
     assert.equal((out.payload as { sha?: string }).sha, mergeSha);
     assert.deepEqual(fixture.reads, [{ repo: fixture.repo, pr: 1663 }]);
     assert.deepEqual(fixture.checkShas, [mergeSha]);
+  });
+
+  test('bro-l42lx.31: the production evidence wake probe reads the exact landed commit report', async () => {
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
+    const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
+    let bucket = 'pending';
+    const fixture = evidenceHost({ pr, mergeSha }, undefined, {
+      commitChecks: () => [{ name: 'build', bucket, state: bucket.toUpperCase() }],
+    });
+    const connector = { name: 'evidence-wake-fixture', reviews: () => fixture.host };
+    const { root, main } = initRepo('bro-engines-l42lx31-');
+    writeFileSync(
+      join(main, 'bro.config.json'),
+      JSON.stringify({ connectors: { reviews: connector.name } })
+    );
+    registerConnector(connector);
+    try {
+      const probe = productionEvidenceState(main);
+      const view = {
+        runId: run.call.runId,
+        item: run.call.item,
+        records: run.call.journal.rows(),
+      } as PipelineRunView;
+      const first = probe(view) as EvidenceReport;
+      assert.equal(first.verdict, 'pending');
+      assert.equal(first.sha, mergeSha);
+
+      bucket = 'pass';
+      const second = probe(view) as EvidenceReport;
+      assert.equal(second.verdict, 'proven');
+      assert.notDeepEqual(second.rows, first.rows, 'the settled check changes the wake input');
+      assert.deepEqual(fixture.checkShas, [mergeSha, mergeSha]);
+    } finally {
+      unregisterConnector(connector.name);
+    }
   });
 
   test('bro-l42lx.30: a spec PR never shadows the validated implementation landing', async () => {

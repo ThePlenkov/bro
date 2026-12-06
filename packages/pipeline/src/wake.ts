@@ -132,6 +132,11 @@ export interface WakeProbes {
   /** fleet load for route's `saturated` queue — the RouteLoad shape
    *  ({live, cap?}); undefined = can't evaluate. */
   fleetLoad?: () => MaybePromise<{ live: number; cap?: number } | undefined>;
+  /** evidence pending input — a fingerprintable observation of the
+   *  landed commit's check/report state. Read-only and cheap; the wake
+   *  signature consumes it as a hint only, so it can never turn unknown
+   *  evidence green — the stage's recheck owns the verdict. */
+  evidenceState?: (view: PipelineRunView) => MaybePromise<unknown>;
 }
 
 export interface WakeDeps {
@@ -672,55 +677,114 @@ const fanoutChildInputs = (
     .map(childSettledInput)
     .sort((a, b) => compareCodeUnits(a.run, b.run));
 
-/** The pending-intent decision — per intent word. `emit` waits on
- *  the customer channel (verdict candidate OR the re-emit cadence);
- *  `gate` on the PR probe; `spawn` on registry churn (the sig gate
- *  turns "any change" into one wake per change — the inputs carry
- *  the fingerprint, the decision itself always fires); everything
- *  else is crash residue and always wake-eligible. `attempt` rides
- *  the inputs so a bounded refire chain re-wakes per attempt while
- *  a stable pending tail stays deduped. */
+/** The evidence-state probe when this pending anchor is the evidence
+ *  stage's verify intent. Simple gates keep each predicate independent;
+ *  the probe stays optional because non-ship formulas have no evidence
+ *  world to read. */
+function evidenceStateProbe(
+  deps: WakeDeps,
+  resolved: ResolvedRun,
+  anchor: Extract<ResumeAnchor, { kind: 'pending' }>
+): WakeProbes['evidenceState'] {
+  if (anchor.intent !== STAGE_INTENTS.e2e) return undefined;
+  if (stageOf(resolved.formula, anchor.stage)?.engine !== 'evidence') return undefined;
+  return deps.probes?.evidenceState;
+}
+
+interface PendingInput {
+  deps: WakeDeps;
+  view: PipelineRunView;
+  anchor: Extract<ResumeAnchor, { kind: 'pending' }>;
+  resolved: ResolvedRun;
+  shared: Shared;
+  rows: unknown[];
+  at: { a: string; at: number };
+}
+
+type PendingHandler = (input: PendingInput) => Promise<Decision>;
+
+/** `emit` waits on the customer channel — a verdict candidate OR the
+ *  re-emit cadence. */
+async function pendingAccept(input: PendingInput): Promise<Decision> {
+  const verdict = customerSpoke(input.rows);
+  const bucket = reemitBucket(input.deps, input.view);
+  const inputs = { ...input.at, ch: rowsHash(input.rows), rb: bucket };
+  return verdict || bucket > 0 ? fire(inputs) : wait('no customer verdict yet', inputs);
+}
+
+/** `gate` waits on the PR probe. A positive probe whose recheck
+ *  re-parks writes no journal row, so the age bucket is the fallback
+ *  re-ask cadence while the tail stands still. */
+async function pendingActGate(input: PendingInput): Promise<Decision> {
+  if (input.deps.probes?.prSettled === undefined) {
+    return skip('no PR settle probe bound');
+  }
+  const settled = await input.deps.probes.prSettled(input.view);
+  if (!settled) {
+    return wait('PR still settling', { ...input.at, pr: false });
+  }
+  const bucket = reemitBucket(input.deps, input.view);
+  return fire({ ...input.at, pr: true, rb: bucket });
+}
+
+/** `spawn` follows registry churn — the signature carries the
+ *  fingerprint, while the decision itself always fires. */
+async function pendingFleet(input: PendingInput): Promise<Decision> {
+  const fp = await sharedSpawnFp(input.deps, input.shared);
+  return fire({ ...input.at, reg: fp });
+}
+
+/** Evidence recheck writes no row while checks remain pending. The
+ *  observation itself is therefore the wake input: a check settling
+ *  changes the signature immediately instead of starving behind the
+ *  generic crash-residue bucket. The age bucket stays as a fallback
+ *  cadence; the verdict remains entirely the stage's read. */
+async function pendingEvidence(input: PendingInput): Promise<Decision | undefined> {
+  const probe = evidenceStateProbe(input.deps, input.resolved, input.anchor);
+  if (probe === undefined) return undefined;
+  const observed = await probe(input.view);
+  return fire({ ...input.at, ev: observed, rb: reemitBucket(input.deps, input.view) });
+}
+
+const PENDING_HANDLERS: ReadonlyMap<string, PendingHandler> = new Map([
+  [STAGE_INTENTS.accept, pendingAccept],
+  [STAGE_INTENTS['act-gate'], pendingActGate],
+  [STAGE_INTENTS.fleet, pendingFleet],
+]);
+
+/** The pending-intent decision. Direct intent handlers own the
+ *  customer/gate/spawn seams; evidence has a formula-qualified probe;
+ *  everything else is crash residue and always wake-eligible. `attempt`
+ *  rides the inputs so a bounded refire chain re-wakes per attempt
+ *  while a stable pending tail stays deduped. */
 async function decidePending(
   deps: WakeDeps,
   view: PipelineRunView,
   anchor: Extract<ResumeAnchor, { kind: 'pending' }>,
+  resolved: ResolvedRun,
   shared: Shared,
   rows: unknown[]
 ): Promise<Decision> {
   const tag = `pending:${anchor.intent}@${anchor.stage}`;
-  const at = { a: tag, at: view.tail.attempt };
-  if (anchor.intent === STAGE_INTENTS.accept) {
-    const verdict = customerSpoke(rows);
-    const bucket = reemitBucket(deps, view);
-    const inputs = { ...at, ch: rowsHash(rows), rb: bucket };
-    return verdict || bucket > 0 ? fire(inputs) : wait('no customer verdict yet', inputs);
-  }
-  if (anchor.intent === STAGE_INTENTS['act-gate']) {
-    if (deps.probes?.prSettled === undefined) {
-      return skip('no PR settle probe bound');
-    }
-    const settled = await deps.probes.prSettled(view);
-    if (!settled) {
-      return wait('PR still settling', { ...at, pr: false });
-    }
-    // a positive probe whose recheck re-parks 'pending' writes NO
-    // journal row — a constant {pr:true} sig would dedupe the anchor
-    // forever. The age bucket re-asks once per reemitMs while the
-    // tail stands still (accept's cadence contract).
-    const bucket = reemitBucket(deps, view);
-    return fire({ ...at, pr: true, rb: bucket });
-  }
-  if (anchor.intent === STAGE_INTENTS.fleet) {
-    const fp = await sharedSpawnFp(deps, shared);
-    return fire({ ...at, reg: fp });
-  }
+  const input: PendingInput = {
+    deps,
+    view,
+    anchor,
+    resolved,
+    shared,
+    rows,
+    at: { a: tag, at: view.tail.attempt },
+  };
+  const direct = PENDING_HANDLERS.get(anchor.intent);
+  if (direct !== undefined) return direct(input);
+  const evidence = await pendingEvidence(input);
+  if (evidence !== undefined) return evidence;
   // crash residue — always wake-eligible. The sig still needs a
   // changing input: a recheck that re-parks 'pending' writes NO row,
   // so an identical tail would dedup the anchor forever even after
   // the side effect settles. The age bucket re-asks once per
   // reemitMs while the tail stands still (accept's cadence contract).
-  const bucket = reemitBucket(deps, view);
-  return fire({ ...at, rb: bucket });
+  return fire({ ...input.at, rb: reemitBucket(deps, view) });
 }
 
 /** The formula's occupancy, computed once per formula per wake pass. */
@@ -1169,7 +1233,7 @@ async function wakeOne(
       : [];
     decision =
       anchor.kind === 'pending'
-        ? await decidePending(deps, view, anchor, shared, rows)
+        ? await decidePending(deps, view, anchor, resolved, shared, rows)
         : anchor.kind === 'alert'
           ? await decideAlert({ deps, view, anchor, resolved, shared, views, rows })
           : anchor.kind === 'parked'

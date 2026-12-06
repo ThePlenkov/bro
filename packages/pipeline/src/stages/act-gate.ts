@@ -25,8 +25,9 @@
  *   CLOSED                    → dropped  (closed unmerged → close)
  *   OPEN + gate.settling      → pending  (still in flight — wait)
  *   OPEN + settled + gate.ok  → merge, then as above
- *   OPEN + settled + !gate.ok → blocked  (retry, bounded by
- *                                        pipeline.maxAttempts)
+ *   OPEN + settled + !gate.ok → blocked  (scoped work fix rounds when
+ *                                        the formula routes it there,
+ *                                        bounded by pipeline.fixRounds)
  *
  * `settling` is checked FIRST: a PR carrying a settled blocker AND a
  * pending check is still settling — 'pending' waits for free on the
@@ -87,6 +88,10 @@ export interface ActGateRead {
   reviewersPending?: number;
   ciFailing?: number;
   openThreads?: number;
+  /** unresolved review-thread text, one bounded line per thread — the
+   *  fix scope a blocked merge returns to work. Host/probe adapters own
+   *  the formatting; the stage treats the lines as opaque text. */
+  threads?: string[];
 }
 
 /** What the probe reports — the PR's lifecycle plus, for an OPEN
@@ -161,9 +166,15 @@ export interface ActGatePayload {
     reviewersPending?: number;
     ciFailing?: number;
     openThreads?: number;
+    /** bounded unresolved-thread text — the blocked round's scope */
+    threads?: string[];
     provider?: string;
     model?: string;
   };
+  /** the scoped fix instruction — required by the runner when `blocked`
+   *  transitions back to work; carries the blocker/thread text, never a
+   *  bare re-entry */
+  notes?: string;
   /** the derived headline — a deterministic line off the observation */
   summary?: string;
 }
@@ -297,6 +308,12 @@ function checkGate(gate: unknown): asserts gate is ActGateRead {
   ) {
     throw new Error('act-gate: probe returned a malformed gate read — blockers must be strings');
   }
+  if (
+    gate.threads !== undefined &&
+    !(Array.isArray(gate.threads) && gate.threads.every(t => typeof t === 'string'))
+  ) {
+    throw new Error('act-gate: probe returned a malformed gate read — threads must be strings');
+  }
   const counts: Array<[string, unknown]> = [
     ['ciPending', gate.ciPending],
     ['reviewersPending', gate.reviewersPending],
@@ -369,6 +386,9 @@ function gateSlot(obs: ActGateObservation): ActGatePayload['gate'] {
   if (g.openThreads !== undefined) {
     slot.openThreads = g.openThreads;
   }
+  if (g.threads !== undefined && g.threads.length > 0) {
+    slot.threads = [...g.threads];
+  }
   if (obs.provider !== undefined) {
     slot.provider = obs.provider;
   }
@@ -376,6 +396,34 @@ function gateSlot(obs: ActGateObservation): ActGatePayload['gate'] {
     slot.model = obs.model;
   }
   return slot;
+}
+
+/** Notes stay bounded in the journal while preserving short review
+ *  findings verbatim. */
+const BLOCKED_NOTES_CHARS = 4000;
+
+const clipNotes = (text: string): string =>
+  text.length <= BLOCKED_NOTES_CHARS ? text : `${text.slice(0, BLOCKED_NOTES_CHARS - 1)}…`;
+
+/** The blocked merge's scoped fix instruction. The worker must receive
+ *  the review findings themselves — a bare count would send it back to
+ *  work with no actionable scope. Short thread text survives verbatim;
+ *  only very large host output is clipped. */
+function blockedNotes(obs: ActGateObservation): string {
+  const gate = obs.gate;
+  const blockers = gate?.blockers ?? [];
+  const threads = gate?.threads ?? [];
+  const headline =
+    blockers.length > 0
+      ? `the pull request cannot merge — ${blockers.join('; ')}`
+      : 'the pull request cannot merge';
+  const threadText =
+    threads.length === 0
+      ? ''
+      : `\nUnresolved review threads:\n${threads.map(t => `- ${t}`).join('\n')}`;
+  return clipNotes(
+    `${headline}. Address these findings in this worktree, then push the fix so the pull request can settle green.${threadText}`
+  );
 }
 
 /** The deterministic headline — off the observation, never the seam. */
@@ -417,6 +465,9 @@ function payloadFor(
   const gate = gateSlot(obs);
   if (gate !== undefined) {
     p.gate = gate;
+  }
+  if (verdict === 'blocked') {
+    p.notes = blockedNotes(obs);
   }
   p.summary = summaryFor(verdict, obs);
   return p;

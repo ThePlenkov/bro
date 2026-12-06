@@ -859,6 +859,23 @@ describe('fanout drive — one child contract run per slice (bro-vzatz)', () => 
     return { judge: fn, intake: fn, fleet: fn, e2e: fn, accept: fn, 'act-gate': fn, learn: fn };
   };
 
+  test('intent-referenced beads ride the child lineage exclusion contract (bro-sgup8)', async () => {
+    const { main } = initRepo('bro-ship-drive-ref-');
+    const seen: StageCall[] = [];
+    const drive = childDriver(main, () => childMap(seen));
+    const parent = {
+      ...PARENT_SHIP1,
+      ctx: { intent: 'continue bro-nowzf and ship its remaining fix' },
+    } as unknown as StageCall;
+    const out = await drive(parent, { slice: SLICE_S1, run: 'ship1.s1.ref', workOrder: 'WO' });
+    assert.equal(out.outcome, 'end');
+    assert.deepEqual(seen[0]?.ctx[SHIP_LINEAGE_CTX], {
+      run: 'ship1',
+      item: 'bro-epic',
+      exclude: ['bro-nowzf'],
+    });
+  });
+
   test('starts the child under contract.pipeline.toml seeded with the work order, then resumes it', async () => {
     const { main } = initRepo('bro-ship-drive-');
     const seen: StageCall[] = [];
