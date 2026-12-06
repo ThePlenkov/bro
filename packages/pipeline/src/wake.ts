@@ -635,6 +635,43 @@ function reemitBucket(deps: WakeDeps, view: PipelineRunView): number {
   return Number.isFinite(ageMs) ? Math.floor(Math.max(0, ageMs) / reemit) : 1;
 }
 
+/** The settled child state a fanout re-drive consumes. Pending child
+ *  rows are the child's own in-flight side effect; the parent depends on
+ *  the last settled verdict/alert (terminal capture included), not on
+ *  journal timestamps or sequence noise. */
+interface ChildSettledInput {
+  run: string;
+  stage: string;
+  verdict: string;
+  alert: string;
+  detail: string;
+}
+
+const childSettledInput = (child: PipelineRunView): ChildSettledInput => {
+  const settled = child.records
+    .filter(r => r.verdict !== undefined || r.alert !== undefined)
+    .at(-1);
+  return {
+    run: child.runId,
+    stage: settled?.stage ?? '',
+    verdict: settled?.verdict ?? '',
+    alert: settled?.alert ?? '',
+    detail: settled?.detail ?? '',
+  };
+};
+
+/** Every proven fanout child's settled input, deterministically ordered.
+ *  `provenChildRunId` re-verifies the derivation hash, so a merely
+ *  dot-prefixed independent run cannot become part of this signature. */
+const fanoutChildInputs = (
+  view: PipelineRunView,
+  views: readonly PipelineRunView[]
+): ChildSettledInput[] =>
+  views
+    .filter(child => child.runId !== view.runId && provenChildRunId(view.runId, child.runId))
+    .map(childSettledInput)
+    .sort((a, b) => compareCodeUnits(a.run, b.run));
+
 /** The pending-intent decision — per intent word. `emit` waits on
  *  the customer channel (verdict candidate OR the re-emit cadence);
  *  `gate` on the PR probe; `spawn` on registry churn (the sig gate
@@ -917,6 +954,25 @@ async function decideParked(
 
 // --- the sig gate -----------------------------------------------------------------
 
+/** The exact world-state bag the dedup signature hashes. A pending
+ *  fanout re-drive consumes its children's settled state in addition to
+ *  the generic pending inputs; every other anchor signs only what its
+ *  decision already read. */
+interface SignatureInputQuery {
+  decision: Decision;
+  anchor: ResumeAnchor;
+  resolved: ResolvedRun;
+  view: PipelineRunView;
+  views: readonly PipelineRunView[];
+}
+
+function wakeSignatureInputs(input: SignatureInputQuery): Record<string, unknown> {
+  const { decision, anchor, resolved, view, views } = input;
+  if (anchor.kind !== 'pending') return decision.inputs;
+  if (stageOf(resolved.formula, anchor.stage)?.engine !== 'fanout') return decision.inputs;
+  return { ...decision.inputs, fc: fanoutChildInputs(view, views) };
+}
+
 /** `<runId>.wake.json` — per-item dedup marks. tmp+rename like every
  *  want-marker; the wake.lock serializes writers so read-modify-write
  *  can't race. */
@@ -1119,6 +1175,10 @@ async function wakeOne(
           : anchor.kind === 'parked'
             ? await decideParked(deps, view, anchor, resolved, shared, rows)
             : fire({ a: `resume@${anchor.stage}` }); // crash-mid-drive — always eligible
+    decision = {
+      ...decision,
+      inputs: wakeSignatureInputs({ decision, anchor, resolved, view, views }),
+    };
     sig = sigOf(decision.inputs);
   } catch (e) {
     return {

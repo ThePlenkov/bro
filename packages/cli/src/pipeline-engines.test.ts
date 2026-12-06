@@ -131,7 +131,7 @@ function evidenceHost(pr: string, mergeSha: string) {
   const checkShas: string[] = [];
   const host = {
     resolveRepo: () => repo,
-    parsePrRef: (text: string) => (text === pr ? { repo, pr: 1663 } : null),
+    parsePrRef: (text: string) => (text === pr ? { repo, pr: Number(pr.split('/').at(-1)) } : null),
     prMeta: (target: PrTarget) => {
       reads.push(target);
       return {
@@ -269,6 +269,35 @@ describe('production engines(dir)', () => {
     assert.equal((out.payload as { sha?: string }).sha, mergeSha);
     assert.deepEqual(fixture.reads, [{ repo: fixture.repo, pr: 1663 }]);
     assert.deepEqual(fixture.checkShas, [mergeSha]);
+  });
+
+  test('bro-l42lx.30: a spec PR never shadows the validated implementation landing', async () => {
+    const specPr = 'https://github.com/ThePlenkov/bro/pull/1668';
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
+    const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    run.call.ctx.pr = specPr;
+
+    assert.deepEqual(landedPr(run.call), { pr, mergeSha });
+    const fixture = evidenceHost(pr, mergeSha);
+    const out = await invokeEvidenceInRepo(fixture.host, run.call);
+    assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
+    assert.equal(out.verdict, 'proven');
+    assert.equal((out.payload as { sha?: string }).sha, mergeSha);
+    assert.deepEqual(fixture.reads, [{ repo: fixture.repo, pr: 1669 }]);
+    assert.deepEqual(fixture.checkShas, [mergeSha]);
+  });
+
+  test('landedPr keeps flat ctx.pr as the fast-path fallback only outside a fanout develop payload', async () => {
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
+    const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+
+    run.call.ctx = { pr };
+    assert.deepEqual(landedPr(run.call), { pr });
+
+    run.call.ctx = { pr, develop: { slices: [{ state: 'moving' }] } };
+    assert.equal(landedPr(run.call), undefined);
   });
 
   test('evidence checks the validated slice mergeSha even when the host answers a stale one', async () => {
