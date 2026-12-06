@@ -107,6 +107,7 @@ import {
   workStage,
 } from '@broject/pipeline';
 import {
+  type AgentConnectorEnv,
   fleetCapOf,
   fleetOccupancyFor,
   infoCause,
@@ -115,7 +116,7 @@ import {
   loadAgentEnv,
 } from './agent-connectors.ts';
 import { type StepSpawnRequest, spawnStepAgent } from './commands/agents.ts';
-import { delegate } from './commands/delegate.ts';
+import { delegate, type DelegateRequest, type DelegateResult } from './commands/delegate.ts';
 import { developWorkspace, shipConfigOf } from './develop-workspace.ts';
 import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
@@ -936,7 +937,7 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
       store,
       judge,
       delegated: () => delegatedJudge(dir),
-      turn: agentTurn(dir, env),
+      turn: shipAgentTurn(dir, env),
       host: lazyHost(dir),
       claims: () => facade('claims', { dir }).list(),
       // each slice's child contract run binds this same production map
@@ -948,16 +949,29 @@ export function engines(dir: string, opts: ProductionEnginesOptions = {}): Engin
   };
 }
 
+type ShipDelegateTurn = (
+  dir: string,
+  env: AgentConnectorEnv,
+  req: DelegateRequest
+) => Promise<DelegateResult>;
+
 /** spec-author's draft turn — one `bro fleet delegate --wait` turn on
- *  the routed pooled agent; a detached result is a contract break. */
-function agentTurn(dir: string, env: ReturnType<typeof loadAgentEnv>): TextTurn {
+ *  the routed pooled agent; a detached result is a contract break. The
+ *  delegate seam is injectable so the config→request wiring is testable
+ *  without spawning a provider. */
+export function shipAgentTurn(
+  dir: string,
+  env: AgentConnectorEnv,
+  delegateTurn: ShipDelegateTurn = delegate
+): TextTurn {
   return async prompt => {
     const pin = shipConfigOf(dir).delegate;
-    const r = await delegate(dir, env, {
+    const r = await delegateTurn(dir, env, {
       prompt,
       mode: 'wait',
       ...(pin.provider !== undefined ? { provider: pin.provider } : {}),
       ...(pin.model !== undefined ? { model: pin.model } : {}),
+      ...(pin.timeoutSec !== undefined ? { timeoutSec: pin.timeoutSec } : {}),
     });
     if (r.mode !== 'wait') throw new Error('ship: the spec draft turn did not run in wait mode');
     return r.text;

@@ -115,8 +115,14 @@ export interface RunRef {
   run: string;
 }
 
+/** The character rule plus the exact-dot exclusion — `.`/`..` are in the
+ *  alphabet but cannot be directory names inside the run root. */
+export function isShipRunId(run: string): boolean {
+  return SHIP_RUN_ID_RE.test(run) && run !== '.' && run !== '..';
+}
+
 export function assertRunId(run: string): void {
-  if (!SHIP_RUN_ID_RE.test(run)) {
+  if (!isShipRunId(run)) {
     throw new Error(`ship: unsafe run id ${JSON.stringify(run)}`);
   }
 }
@@ -243,7 +249,7 @@ export function readEvidenceBundle(ref: RunRef): EvidenceBundle | null {
 export function listShipRuns(root: string): RunRead[] {
   let names: string[];
   try {
-    names = readdirSync(root).filter(n => SHIP_RUN_ID_RE.test(n));
+    names = readdirSync(root).filter(n => isShipRunId(n));
   } catch (err) {
     if (isObj(err) && err.code === 'ENOENT') return [];
     throw err;

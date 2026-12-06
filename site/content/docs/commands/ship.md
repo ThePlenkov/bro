@@ -69,6 +69,7 @@ The `ship` section of `bro.config.json`:
 | `prePush`             | Ordered guard commands run in the slice worktree before every push. A command carrying `--no-verify` is refused |
 | `delegate.provider`   | Named provider pin for the spec-author draft turn; absent leaves provider resolution to `fleet.routing`         |
 | `delegate.model`      | Model request pin for that delegate turn; requires `delegate.provider`                                          |
+| `delegate.timeoutSec` | Seconds the spec-author waits for one synchronous delegate reply (default 120, maximum 86400)                   |
 
 ## Agent surfaces
 

@@ -56,7 +56,7 @@ import {
   type RunRead,
   readEvidenceBundle,
   readShipRun,
-  SHIP_RUN_ID_RE,
+  isShipRunId,
   SHIP_SCHEMA,
   SHIP_STAGES,
   type ShipRun,
@@ -585,7 +585,7 @@ function printShipRun(ctx: StatusCtx, run: ShipRun, bundle: EvidenceBundle | nul
 }
 
 function showRun(ctx: StatusCtx, run: string): boolean {
-  if (!SHIP_RUN_ID_RE.test(run)) throw usageError(`invalid run id ${JSON.stringify(run)}`);
+  if (!isShipRunId(run)) throw usageError(`invalid run id ${JSON.stringify(run)}`);
   const ref = { root: ctx.root, run };
   const read = readShipRun(ref);
   if (!read?.ok) return showMissingShipRun(ctx, run, read);

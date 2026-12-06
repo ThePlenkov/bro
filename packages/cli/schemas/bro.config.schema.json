@@ -2045,6 +2045,11 @@
                 "model": {
                   "type": "string",
                   "minLength": 1
+                },
+                "timeoutSec": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 86400
                 }
               },
               "additionalProperties": false,
@@ -2058,6 +2063,11 @@
                 "provider": {
                   "type": "string",
                   "minLength": 1
+                },
+                "timeoutSec": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 86400
                 }
               },
               "additionalProperties": false

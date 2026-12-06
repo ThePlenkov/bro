@@ -434,6 +434,18 @@ describe('bro ship status', () => {
   });
 });
 
+function captureConsoleErrors(run: () => void): string[] {
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
+  try {
+    run();
+  } finally {
+    console.error = originalError;
+  }
+  return errors;
+}
+
 describe('ship config section', () => {
   test('defaults and loud rejection of an invalid wait budget', () => {
     assert.deepEqual(shipSection(undefined), {
@@ -456,18 +468,31 @@ describe('ship config section', () => {
       shipSection({ delegate: { provider: ' orcarouter ', model: ' orcarouter/free ' } }).delegate,
       { provider: 'orcarouter', model: 'orcarouter/free' }
     );
-    const errors: string[] = [];
-    const originalError = console.error;
-    console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
-    try {
+    const errors = captureConsoleErrors(() => {
       assert.deepEqual(shipSection({ delegate: { model: 'm' } }).delegate, {});
       assert.deepEqual(shipSection({ delegate: { provider: '' } }).delegate, {});
-    } finally {
-      console.error = originalError;
-    }
+    });
     assert.equal(errors.length, 2);
     assert.match(errors[0] ?? '', /ship\.delegate.*requires/);
     assert.match(errors[1] ?? '', /ship\.delegate.*provider/);
+  });
+
+  test('delegate timeoutSec validates as a positive bounded wait budget', () => {
+    assert.deepEqual(shipSection({ delegate: { timeoutSec: 300 } }).delegate, {
+      timeoutSec: 300,
+    });
+    assert.deepEqual(
+      shipSection({ delegate: { provider: 'p', model: 'm', timeoutSec: 1.5 } }).delegate,
+      { provider: 'p', model: 'm', timeoutSec: 1.5 }
+    );
+
+    const errors = captureConsoleErrors(() => {
+      assert.deepEqual(shipSection({ delegate: { timeoutSec: 0 } }).delegate, {});
+      assert.deepEqual(shipSection({ delegate: { timeoutSec: 86_401 } }).delegate, {});
+      assert.deepEqual(shipSection({ delegate: { timeoutSec: Number.NaN } }).delegate, {});
+    });
+    assert.equal(errors.length, 3);
+    assert.ok(errors.every(line => line.includes('ship.delegate.timeoutSec')));
   });
 
   test('a bad delegate pin does not discard valid prePush guards', () => {
@@ -493,6 +518,9 @@ describe('ship config section', () => {
     assert.equal(validate({ model: 'm' }), false);
     assert.equal(validate({ provider: 'p', model: 'm' }), true);
     assert.equal(validate({ provider: 'p' }), true);
+    assert.equal(validate({ timeoutSec: 300 }), true);
+    assert.equal(validate({ provider: 'p', model: 'm', timeoutSec: 300 }), true);
+    assert.equal(validate({ timeoutSec: 0 }), false);
     assert.equal(validate({}), true);
   });
 
