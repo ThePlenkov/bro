@@ -7,6 +7,7 @@
  * its git hooks, never with a bypass.
  */
 import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { gitBin, type MaybePromise, type ReviewFacade, withFileLock } from '@broject/core';
 import {
   activeDelegation,
@@ -40,6 +41,7 @@ import {
   writeFormulaSidecar,
 } from '@broject/pipeline';
 import { parse } from 'smol-toml';
+import { readContained, writeContained } from './spec-io.ts';
 import { FORMULA_FILES } from './skills-data.ts';
 
 export const SHIP_FORMULA = 'ship.pipeline.toml';
@@ -438,6 +440,24 @@ function startChild(dir: string, child: FanoutChild, f: LoadedFormula, opts: Run
   return runPipeline(f.formula, child.slice.id, opts);
 }
 
+/** The spec file the spec stage published as its own PR. Child slices
+ *  carry the exact bytes so the implementation PR lands the contract on
+ *  the default branch; carrying it in every slice is deterministic — an
+ *  identical add/add merge keeps the same content and later slices are
+ *  no-ops once the file is already present. */
+function specCarrier(dir: string, call: StageCall): Record<string, unknown> {
+  const scoped = isRecord(call.ctx.spec) ? call.ctx.spec : {};
+  const rawPath = scoped.path ?? call.ctx.path;
+  if (typeof rawPath !== 'string' || rawPath === '') return {};
+  const root = resolve(dir);
+  const text = readContained({ root, path: resolve(root, rawPath) });
+  const pr = scoped.pr ?? call.ctx.pr;
+  return {
+    spec_file: { path: rawPath, text },
+    ...(typeof pr === 'string' && pr !== '' ? { spec_pr: pr } : {}),
+  };
+}
+
 /** fanout's `drive`: a child run per slice, resumed from its journal
  *  when one exists (a parked child wakes where it stopped). */
 export function childDriver(
@@ -462,6 +482,7 @@ export function childDriver(
         work_order: child.workOrder,
         slice: child.slice.key,
         [SHIP_LINEAGE_CTX]: { run: call.runId, item: call.item },
+        ...specCarrier(dir, call),
       },
       ...(call.customer !== undefined ? { customer: call.customer } : {}),
     };
@@ -496,6 +517,26 @@ export const gitRun: GitRun = (args, cwd) =>
 export function worktreePush(git: GitRun = gitRun) {
   return (_call: StageCall, worktree: string): MaybePromise<void> => {
     git(['push', '--set-upstream', 'origin', 'HEAD'], worktree);
+  };
+}
+
+/** bound-e2e's deterministic spec-carrier preparation. The exact bytes
+ *  journaled into the child run become a normal committed file before
+ *  the committed-tree cleanliness/proof reads; when the branch already
+ *  carries identical content (resume or a sibling slice merged first)
+ *  there is no empty commit. */
+export function specFilePrepare(git: GitRun = gitRun) {
+  return (call: StageCall, worktree: string): void => {
+    const spec = call.ctx.spec_file;
+    if (!isRecord(spec)) return;
+    if (typeof spec.path !== 'string' || spec.path === '' || typeof spec.text !== 'string') {
+      throw new Error(`slice ${call.item}: spec_file must carry non-empty path and exact text`);
+    }
+    const root = resolve(worktree);
+    writeContained({ root, path: resolve(root, spec.path), text: spec.text });
+    if (git(['status', '--porcelain', '--', spec.path], worktree).trim() === '') return;
+    git(['add', '--', spec.path], worktree);
+    git(['commit', '-m', `docs(spec): carry ${spec.path}`], worktree);
   };
 }
 

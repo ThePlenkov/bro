@@ -132,6 +132,19 @@ existing primitives.
 | 6 | `evidence` | `evidence` | `proven`→capture · `red`→park(ask) · `unverifiable`→park(ask) | act settle state, check history, `bro self dogfood` | post-merge default-branch checks; probe runner; proof bundle (§Evidence) |
 | 7 | `capture` | `learn` | `captured`→end | `self learn capture`, merge-cycle retro | ship-level retro (rounds and questions per phase) |
 
+Spec-PR lifecycle: the spec PR is slice 0, but it is not the merge
+vehicle for the contract. The develop fanout seeds every implementation
+slice with the exact spec-file bytes; verify commits that file into the
+slice tree before cleanliness, guards, tests, and push are evaluated, so
+the implementation PR carries the contract onto the default branch. The
+evidence stage owns the lifecycle after the implementation merge is
+proven: it verifies that the landed implementation PR contains the spec
+path, then closes the still-open spec PR as superseded and journals that
+outcome in the evidence payload. An already closed or merged spec PR is
+idempotently accepted. A missing carrier, malformed spec/implementation
+identity, or host without file-list/close capability is a loud evidence
+failure, never a silently dangling PR.
+
 Review-ahead: each slice work order includes the slice's spec
 requirements (`KEY-N#Rn`) and the repo's review policy: the `REVIEW.md`
 gate rules (including the `bro:sdd` block) and the policy specs'

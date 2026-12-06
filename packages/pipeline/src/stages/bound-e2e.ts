@@ -43,6 +43,11 @@ export interface BoundE2eDeps {
    *  it presents. A publish failure throws: a pushed slice with no
    *  review object is a loud project error, never a silent skip. */
   publish?: (call: StageCall, worktree: string) => MaybePromise<{ pr: string }>;
+  /** deterministic committed-tree preparation before cleanliness and
+   *  guards are read — the production seam carries the spec file into
+   *  the slice commit here. Runs before `dirtyTreeFailure` so the tree
+   *  the guards and ACs prove is exactly the tree later pushed. */
+  prepare?: (call: StageCall, worktree: string) => MaybePromise<void>;
   probe?: StageProbe;
 }
 
@@ -255,6 +260,7 @@ async function bound(deps: BoundE2eDeps, call: StageCall): Promise<EngineResult>
   const missing = acs.filter(ac => testCommandOf(ac) === undefined);
   if (acs.length === 0 || missing.length > 0) return untestable(missing);
   const site: Site = { deps, call, cwd: worktreeOf(call) };
+  await deps.prepare?.(call, site.cwd);
   const dirty = await dirtyTreeFailure(site);
   if (dirty !== undefined) return dirty;
   const beforeRev = await committedRevOf(site);

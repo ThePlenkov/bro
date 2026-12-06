@@ -198,8 +198,9 @@ function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
 }
 
 type Ruleset = {
+  id?: number;
   enforcement?: string;
-  conditions?: { ref_name?: { include?: string[] } };
+  conditions?: { ref_name?: { include?: string[]; exclude?: string[] } };
   rules?: Array<{
     type?: string;
     parameters?: { required_status_checks?: Array<{ context?: string }> };
@@ -238,14 +239,30 @@ const refMatches = (pattern: string, ref: string): boolean => {
   return patternIndex === pattern.length;
 };
 
+/** Branch conditions are written against fully-qualified refs; the PR's
+ *  base is the short branch name. Match both spellings so a live ruleset
+ *  targeting `refs/heads/main` is neither skipped nor guessed. */
+const refNames = (baseRef: string): string[] => [baseRef, `refs/heads/${baseRef}`];
+
+const anyRefMatches = (patterns: readonly string[], baseRef: string): boolean =>
+  patterns.some(pattern => refNames(baseRef).some(ref => refMatches(pattern, ref)));
+
+/** Ruleset ref applicability: an absent include list means all refs;
+ *  excludes always win. `~ALL` is the one metadata token the ruleset
+ *  API documents as universal. */
+const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
+  const condition = ruleset.conditions?.ref_name;
+  const include = condition?.include?.map(ref => (ref === '~ALL' ? '*' : ref));
+  const exclude = condition?.exclude?.map(ref => (ref === '~ALL' ? '*' : ref));
+  const included = include === undefined || anyRefMatches(include, baseRef);
+  return included && !anyRefMatches(exclude ?? [], baseRef);
+};
+
 const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
   ...new Set(
     rulesets
       .filter(r => r.enforcement !== 'disabled')
-      .filter(r => {
-        const refs = r.conditions?.ref_name?.include;
-        return refs === undefined || refs.some(ref => refMatches(ref, baseRef));
-      })
+      .filter(r => appliesToRef(r, baseRef))
       .flatMap(r =>
         (r.rules ?? [])
           .filter(rule => rule.type === 'required_status_checks')
@@ -258,6 +275,35 @@ const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
   ),
 ];
 
+function listedRulesets(raw: unknown): Ruleset[] {
+  const pages = Array.isArray(raw) ? raw : [];
+  return pages
+    .flatMap(page => (Array.isArray(page) ? page : [page]))
+    .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+}
+
+const rulesetId = (ruleset: Ruleset): number => {
+  if (!Number.isInteger(ruleset.id) || (ruleset.id ?? 0) <= 0) {
+    throw new Error(
+      `ruleset summary carries no positive numeric id: ${JSON.stringify(ruleset.id)}`
+    );
+  }
+  return ruleset.id as number;
+};
+
+/** The list endpoint is summary-only: it deliberately omits `rules`.
+ *  Required contexts come ONLY from each non-disabled ruleset's detail
+ *  document — never from treating every commit check as required. */
+function detailedRulesets(
+  repo: string,
+  raw: unknown,
+  detail: (path: string) => Ruleset
+): Ruleset[] {
+  return listedRulesets(raw)
+    .filter(r => r.enforcement !== 'disabled')
+    .map(r => detail(`repos/${repo}/rulesets/${rulesetId(r)}`));
+}
+
 function requiredStatusChecks(t: PrTarget): string[] {
   const { baseRef } = prMeta(t);
   const raw = ghJson<unknown>([
@@ -266,10 +312,7 @@ function requiredStatusChecks(t: PrTarget): string[] {
     '--slurp',
     `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
   ]);
-  const pages = Array.isArray(raw) ? raw : [];
-  const rulesets = pages
-    .flatMap(page => (Array.isArray(page) ? page : [page]))
-    .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+  const rulesets = detailedRulesets(t.repo, raw, path => ghJson<Ruleset>(['api', path]));
   return requiredContexts(rulesets, baseRef);
 }
 
@@ -1376,10 +1419,13 @@ async function requiredStatusChecksAsync(t: PrTarget): Promise<string[]> {
     '--slurp',
     `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
   ]);
-  const pages = Array.isArray(raw) ? raw : [];
-  const rulesets = pages
-    .flatMap(page => (Array.isArray(page) ? page : [page]))
-    .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+  const summaries = listedRulesets(raw).filter(r => r.enforcement !== 'disabled');
+  const rulesets: Ruleset[] = [];
+  for (const summary of summaries) {
+    rulesets.push(
+      await ghJsonAsync<Ruleset>(['api', `repos/${t.repo}/rulesets/${rulesetId(summary)}`])
+    );
+  }
   return requiredContexts(rulesets, baseRef);
 }
 

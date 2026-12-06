@@ -13,6 +13,8 @@
  * incept, triage, fanout, develop) add their stage + handler and an
  * entry for their target form — the walker does not change.
  */
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   CommandError,
   EXIT,
@@ -24,9 +26,18 @@ import {
   type PrTarget,
   printUsage,
   type ReviewFacade,
+  readPrivateFileSync,
   reviewHost,
 } from '@broject/core';
-import { type EvidenceReport, type EvidenceVerdict, evaluateEvidence } from '@broject/pipeline';
+import {
+  type EvidenceReport,
+  type EvidenceVerdict,
+  evaluateEvidence,
+  journalRecords,
+  pipelineDir,
+  readJournalFile,
+  RUN_ID_RE,
+} from '@broject/pipeline';
 import { loadBroConfig } from '../plugins.ts';
 import { gateLines } from './act-report.ts';
 import { type MergeGateSnapshot, type MergeObserver, runMergeCycle } from './merge.ts';
@@ -431,9 +442,99 @@ function statusLine(r: ShipRun): string {
 
 type StatusDeps = Pick<ShipDeps, 'dir' | 'out' | 'log'>;
 
+/** A pipeline-formula ship run (the non-PR/intent path), projected for
+ *  status. It is deliberately journal-shaped rather than pretending to be
+ *  the PR fast path's proof-bundle record. */
+interface PipelineShipStatus {
+  source: 'pipeline';
+  run: string;
+  item: string;
+  stage: string;
+  verdict: string;
+  startedAt: string;
+  updatedAt: string;
+  alert?: string;
+  detail?: string;
+}
+
+const PIPELINE_JOURNAL_SUFFIX = '.journal.jsonl';
+const SHIP_ONLY_STAGES = new Set(['interview', 'spec', 'incept', 'triage', 'develop']);
+const CLOSED_VERDICTS = new Set(['declined', 'superseded', 'fix-forward', 'revert']);
+const PARKED_VERDICTS = new Set([
+  'questions',
+  'duplicate',
+  'conflict',
+  'partial',
+  'red',
+  'unverifiable',
+]);
+
+function isShipFormulaFile(dir: string, run: string): boolean {
+  try {
+    const bytes = readPrivateFileSync({ path: join(dir, `${run}.formula.toml`) });
+    return bytes.includes('engine = "spec-author"') && bytes.includes('engine = "fanout"');
+  } catch {
+    return false;
+  }
+}
+
+function isShipJournal(dir: string, run: string, rows: { stage: string }[]): boolean {
+  return isShipFormulaFile(dir, run) || rows.some(row => SHIP_ONLY_STAGES.has(row.stage));
+}
+
+function pipelineVerdict(last: { stage: string; verdict?: string; alert?: string }): string {
+  if (last.alert !== undefined) return 'parked';
+  if (last.verdict === undefined) return 'running';
+  if (last.stage === 'capture' && last.verdict === 'captured') return 'proven';
+  if (last.verdict === 'abandon') return 'abandoned';
+  if (CLOSED_VERDICTS.has(last.verdict)) return 'closed';
+  if (PARKED_VERDICTS.has(last.verdict)) return 'parked';
+  return 'running';
+}
+
+function pipelineShipStatus(dir: string, run: string): PipelineShipStatus | undefined {
+  const rows = readJournalFile(join(dir, `${run}${PIPELINE_JOURNAL_SUFFIX}`));
+  const records = journalRecords(rows);
+  if (records.length === 0 || !isShipJournal(dir, run, records)) return undefined;
+  const first = records[0] as (typeof records)[number];
+  const last = records.at(-1) as (typeof records)[number];
+  const out: PipelineShipStatus = {
+    source: 'pipeline',
+    run,
+    item: first.item,
+    stage: last.stage,
+    verdict: pipelineVerdict(last),
+    startedAt: first.ts,
+    updatedAt: last.ts,
+  };
+  if (last.alert !== undefined) out.alert = last.alert;
+  if (last.detail !== undefined) out.detail = last.detail;
+  return out;
+}
+
+function pipelineShipRuns(dir: string | null): PipelineShipStatus[] {
+  if (dir === null) return [];
+  let files: string[];
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- pipelineDir is the git-common-owned bro/pipeline root, never raw user input
+    files = readdirSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  return files
+    .filter(file => file.endsWith(PIPELINE_JOURNAL_SUFFIX))
+    .map(file => file.slice(0, -PIPELINE_JOURNAL_SUFFIX.length))
+    .filter(run => RUN_ID_RE.test(run))
+    .map(run => pipelineShipStatus(dir, run))
+    .filter((run): run is PipelineShipStatus => run !== undefined)
+    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+}
+
 /** One status invocation: where runs live, where lines go, which form. */
 interface StatusCtx {
   root: string;
+  pipelineRoot: string | null;
   deps: StatusDeps;
   json: boolean;
 }
@@ -451,11 +552,25 @@ function printSlice(log: (line: string) => void, slice: SliceEvidence): void {
   for (const reason of slice.checks.reasons) log(`    ! ${reason}`);
 }
 
+function pipelineStatusLine(run: PipelineShipStatus): string {
+  return `${run.run} verdict=${run.verdict} stage=${run.stage} item=${run.item} started=${run.startedAt}`;
+}
+
+function showPipelineRun(ctx: StatusCtx, run: string): boolean {
+  if (ctx.pipelineRoot === null) return false;
+  const status = pipelineShipStatus(ctx.pipelineRoot, run);
+  if (status === undefined) return false;
+  if (ctx.json) ctx.deps.out(JSON.stringify({ run: status, evidence: null }));
+  else ctx.deps.log(pipelineStatusLine(status));
+  return true;
+}
+
 function showRun(ctx: StatusCtx, run: string): boolean {
   if (!SHIP_RUN_ID_RE.test(run)) throw usageError(`invalid run id ${JSON.stringify(run)}`);
   const ref = { root: ctx.root, run };
   const read = readShipRun(ref);
   if (!read?.ok) {
+    if (showPipelineRun(ctx, run)) return true;
     ctx.deps.log(`ship status: ${unreadableText(read, run)}`);
     return false;
   }
@@ -474,14 +589,16 @@ const listRow = (r: RunRead): ShipRun | { run: string; error: string } =>
 
 function listRuns(ctx: StatusCtx): void {
   const reads = listShipRuns(ctx.root);
+  const pipelineRuns = pipelineShipRuns(ctx.pipelineRoot);
   if (ctx.json) {
-    ctx.deps.out(JSON.stringify({ runs: reads.map(listRow) }));
+    ctx.deps.out(JSON.stringify({ runs: [...reads.map(listRow), ...pipelineRuns] }));
     return;
   }
-  if (reads.length === 0) ctx.deps.log('ship status: no runs');
+  if (reads.length === 0 && pipelineRuns.length === 0) ctx.deps.log('ship status: no runs');
   for (const r of reads) {
     ctx.deps.log(r.ok ? statusLine(r.run) : `${r.run} unreadable: ${r.error}`);
   }
+  for (const run of pipelineRuns) ctx.deps.log(pipelineStatusLine(run));
 }
 
 /** `status [<run>] [--json]` — strict: an unknown flag or a second id
@@ -500,7 +617,12 @@ export function runShipStatus(argv: string[], deps: StatusDeps): boolean {
   const args = parseStatusArgs(argv);
   const root = shipRoot(deps.dir);
   if (root === null) throw notInRepo();
-  const ctx: StatusCtx = { root, deps, json: args.json };
+  const ctx: StatusCtx = {
+    root,
+    pipelineRoot: pipelineDir({ dir: deps.dir }),
+    deps,
+    json: args.json,
+  };
   if (args.run !== undefined) return showRun(ctx, args.run);
   listRuns(ctx);
   return true;

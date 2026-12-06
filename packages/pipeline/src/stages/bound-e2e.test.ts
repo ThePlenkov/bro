@@ -120,6 +120,23 @@ describe('bound e2e — guards (BRO-21 S6 AC: a red guard produces a fix round, 
     });
   });
 
+  test('the prepare seam commits deterministic inputs before cleanliness, guards, ACs, or push', async () => {
+    const h = harness(AC);
+    const order: string[] = [];
+    const run = h.deps.run;
+    h.deps.run = (cmd, cwd) => {
+      order.push(cmd);
+      return run(cmd, cwd);
+    };
+    h.deps.prepare = () => {
+      order.push('prepare');
+    };
+    const r = await invoke(h);
+    assert.equal(r.verdict, 'verified');
+    assert.deepEqual(order.slice(0, 2), ['prepare', CLEAN]);
+    assert.deepEqual(h.pushes, [WT]);
+  });
+
   test('a dirty worktree → failed demanding a commit; no guards, ACs, or push run', async () => {
     const h = harness(AC, {}, { [CLEAN]: ' M site/content/docs/commands/ship.md\n' });
     const r = await invoke(h);

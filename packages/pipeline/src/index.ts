@@ -85,6 +85,7 @@ export {
   pipelineJournalPath,
   pipelineStarterLockPath,
   readJournalFile,
+  RUN_ID_RE,
 } from './journal.ts';
 export type {
   StageLearning,

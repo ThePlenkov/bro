@@ -75,6 +75,8 @@ import {
   captureStage,
   classifyStage,
   type EngineMap,
+  type EngineOutcome,
+  type EngineResult,
   type EvidenceObservation,
   type FleetDeps,
   type FleetSpawnRequest,
@@ -113,7 +115,7 @@ import { delegate } from './commands/delegate.ts';
 import { developWorkspace, shipConfigOf } from './develop-workspace.ts';
 import { observeEvidence, prTargetFor } from './commands/ship-observe.ts';
 import { pipelineEmit } from './pipeline-emit.ts';
-import { childDriver, slicePrPublish, worktreePush } from './ship-drive.ts';
+import { childDriver, slicePrPublish, specFilePrepare, worktreePush } from './ship-drive.ts';
 import { lazyHost, shipEngines, type TextTurn } from './ship-engines.ts';
 
 /** The pipeline plane dir — where run journals, customer channels, and
@@ -960,6 +962,106 @@ export function landedPr(call: StageCall): LandedMergeIdentity | undefined {
   return fast !== undefined && isPrRefShape(fast) ? { pr: fast } : undefined;
 }
 
+interface SpecPrLifecycle {
+  state: 'not-applicable' | 'closed-superseded' | 'already-closed' | 'already-merged';
+  pr: string;
+  path: string;
+  implementation_pr?: string;
+}
+
+/** Close the slice-0 spec PR exactly once the implementation PR that
+ *  evidence just proved carries the same spec path. Closing earlier
+ *  would drop the contract before it lands; closing without checking
+ *  the carrier would preserve the original dangling-spec failure under
+ *  a tidier name. */
+function closeSupersededSpecPr(host: ReviewFacade, call: StageCall): SpecPrLifecycle {
+  const scoped = asRecord(call.ctx.spec) ?? {};
+  const link = scoped.pr ?? call.ctx.pr;
+  const path = scoped.path ?? call.ctx.path;
+  if (typeof link !== 'string' || typeof path !== 'string' || link === '' || path === '') {
+    return { state: 'not-applicable', pr: '', path: '' };
+  }
+  const specTarget = host.parsePrRef(link);
+  if (specTarget === null) throw new Error(`ship evidence: malformed spec PR ref ${link}`);
+  const landed = landedPr(call);
+  if (landed === undefined) throw new Error('ship evidence: no landed implementation PR identity');
+  const implementation = prTargetFor(host, landed.pr);
+  if (implementation === undefined) {
+    throw new Error('ship evidence: malformed landed implementation PR identity');
+  }
+  const files = host.prFiles?.(implementation);
+  if (files === undefined)
+    throw new Error('ship evidence: host cannot list implementation PR files');
+  if (!files.includes(path)) {
+    throw new Error(`ship evidence: implementation PR does not carry ${path}`);
+  }
+  const meta = host.prMeta(specTarget);
+  const state = meta.state.toUpperCase();
+  if (state === 'MERGED') {
+    return {
+      state: 'already-merged',
+      pr: link,
+      path,
+      implementation_pr: implementation.pr.toString(),
+    };
+  }
+  if (state === 'CLOSED') {
+    return {
+      state: 'already-closed',
+      pr: link,
+      path,
+      implementation_pr: implementation.pr.toString(),
+    };
+  }
+  if (host.closePr === undefined) throw new Error('ship evidence: host cannot close pull requests');
+  host.closePr(specTarget);
+  return {
+    state: 'closed-superseded',
+    pr: link,
+    path,
+    implementation_pr: implementation.pr.toString(),
+  };
+}
+
+function evidencePayloadWithLifecycle(result: EngineResult, lifecycle: SpecPrLifecycle): unknown {
+  const payload = asRecord(result.payload) ?? {};
+  return { ...payload, spec_pr_lifecycle: lifecycle };
+}
+
+const isEngineResult = (outcome: EngineOutcome | undefined): outcome is EngineResult =>
+  typeof outcome === 'object' && outcome !== null && 'verdict' in outcome;
+
+/** Evidence owns the deterministic spec-PR lifecycle: only a proven
+ *  implementation merge may supersede slice 0, and the supersede fact is
+ *  journaled in the evidence payload. A host/carrier failure throws —
+ *  the evidence stage cannot honestly settle proven without resolving
+ *  the lifecycle it owns. */
+function withSpecPrLifecycle(
+  inner: ReturnType<typeof shipEvidenceStage>,
+  host: () => ReviewFacade
+): ReturnType<typeof shipEvidenceStage> {
+  const finish = (
+    call: StageCall,
+    outcome: EngineOutcome | undefined
+  ): EngineOutcome | undefined => {
+    if (!isEngineResult(outcome) || outcome.verdict !== 'proven') return outcome;
+    const lifecycle = closeSupersededSpecPr(host(), call);
+    return { ...outcome, payload: evidencePayloadWithLifecycle(outcome, lifecycle) };
+  };
+  const finishSettled = (call: StageCall, outcome: EngineOutcome): EngineOutcome => {
+    const finished = finish(call, outcome);
+    if (finished === undefined)
+      throw new Error('ship evidence: invoke unexpectedly became unsettled');
+    return finished;
+  };
+  return {
+    invoke: async call => finishSettled(call, await inner.invoke(call)),
+    ...(inner.recheck === undefined
+      ? {}
+      : { recheck: async (call: StageCall) => finish(call, await inner.recheck?.(call)) }),
+  };
+}
+
 /** The ship evidence engine (BRO-21 S7) — bound so the `bro review
  *  drive` tick's pipeline wake pass resumes a ship run parked on
  *  evidence: the landed PR's merge commit → its required checks; red
@@ -971,7 +1073,7 @@ function shipEvidenceEngine(dir: string, store: TaskStore): EngineMap['evidence'
     rev ??= reviewHost(dir, loadConfig(dir).connectors);
     return rev;
   };
-  return shipEvidenceStage({
+  const stage = shipEvidenceStage({
     probe: (call: StageCall): EvidenceObservation | undefined => {
       const landed = landedPr(call);
       const target = landed === undefined ? undefined : prTargetFor(host(), landed.pr);
@@ -983,6 +1085,7 @@ function shipEvidenceEngine(dir: string, store: TaskStore): EngineMap['evidence'
     answers: fileAnswerFeed(dir),
     delegate: { resolve: () => delegatedJudge(dir), channel: fileChannelRows(dir) },
   });
+  return withSpecPrLifecycle(stage, host);
 }
 
 /** The minimal bound e2e engine (BRO-21 S6) over THIS dir: the
@@ -1007,6 +1110,7 @@ function verifyStageWithDir(dir: string): EngineMap['e2e'] {
     prePush: ws.prePush,
     push: worktreePush(),
     publish: slicePrPublish(host, call => store.get(call.item)?.title ?? call.item),
+    prepare: specFilePrepare(),
     probe: learnProbe(dir),
   });
 }
