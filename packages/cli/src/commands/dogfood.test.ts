@@ -29,7 +29,7 @@ function dogfoodConnector() {
   const spawned: SpawnSpec[] = [];
   const states = new Map<string, AgentInfo>();
   let seq = 0;
-  const name = 'dogfood-test';
+  const name = BACKEND;
   const conn = {
     name,
     spawn: (spec: SpawnSpec) => {
@@ -135,6 +135,30 @@ function stateOf(rdir: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(rdir, 'state.json'), 'utf8')) as Record<string, unknown>;
 }
 
+// wire payloads for the seeded-scenario tests — named so the call sites
+// read as what the scenario carries, not how the bytes look
+const CLAUDE_CLIENT_WIRING = '{"enabledPlugins":{},"apiKeyHelper":"x --port {{PORT}}"}';
+// the scripted backend's wire name — one constant, not 23 copies
+const BACKEND = 'dogfood-test';
+
+const SEEDED_SCENARIO_MD = '# seeded\n\n1. check files\n\n## Assert\n\n- files exist\n';
+const S13_GIT_CONFIG_WITH_ORIGIN = '[remote "origin"]\n\turl = git@github.com:ThePlenkov/bro.git\n';
+
+/** Write the `seeded` scenario with a `<name>.files/` payload (rel-path →
+ *  content), run it, and return the scratch repo path. The payload shape
+ *  is the test's input; the write/run/extract mechanics are shared. */
+async function runSeeded(fx: { main: string }, payload: Record<string, string>): Promise<string> {
+  writeFileSync(join(fx.main, 'dogfood', 'seeded.md'), SEEDED_SCENARIO_MD);
+  for (const [rel, content] of Object.entries(payload)) {
+    const p = join(fx.main, 'dogfood', 'seeded.files', rel);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, content);
+  }
+  const r = await dogfood(['run', 'seeded', '--backend', BACKEND]);
+  assert.equal(r.code, 0, r.err.join('\n'));
+  return stateOf(rdirOf(fx.main)).repo as string;
+}
+
 describe('bro self dogfood', () => {
   test('scenarios lists committed dogfood/*.md', async () => {
     const fx = fixture();
@@ -151,16 +175,16 @@ describe('bro self dogfood', () => {
   test('run provisions a scratch repo, spawns the runner, records state', async () => {
     const fx = fixture();
     const { conn, spawned } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
-      const r = await dogfood(['run', 'smoke', '--backend', 'dogfood-test']);
+      const r = await dogfood(['run', 'smoke', '--backend', BACKEND]);
       assert.equal(r.code, 0, r.err.join('\n'));
       const runs = runsOf(fx.main);
       assert.equal(runs.length, 1);
       const rdir = rdirOf(fx.main);
       const state = stateOf(rdir);
       assert.equal(state.phase, 'running');
-      assert.equal(state.runnerBackend, 'dogfood-test');
+      assert.equal(state.runnerBackend, BACKEND);
       // the scratch repo lives OUTSIDE the host tree with its own
       // git + beads stores — host claims/marks stay untouched
       const repo = state.repo as string;
@@ -191,22 +215,11 @@ describe('bro self dogfood', () => {
   test('run copies <name>.files/ into the scratch repo, committed', async () => {
     const fx = fixture();
     const { conn } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
       // a scenario carrying client wiring — .claude/settings.local.json
       // is what a claude runner needs present before its first turn
-      writeFileSync(
-        join(fx.main, 'dogfood', 'seeded.md'),
-        '# seeded\n\n1. check files\n\n## Assert\n\n- files exist\n'
-      );
-      mkdirSync(join(fx.main, 'dogfood', 'seeded.files', '.claude'), { recursive: true });
-      writeFileSync(
-        join(fx.main, 'dogfood', 'seeded.files', '.claude', 'settings.local.json'),
-        '{"enabledPlugins":{},"apiKeyHelper":"x --port {{PORT}}"}'
-      );
-      const r = await dogfood(['run', 'seeded', '--backend', 'dogfood-test']);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      const repo = stateOf(rdirOf(fx.main)).repo as string;
+      const repo = await runSeeded(fx, { '.claude/settings.local.json': CLAUDE_CLIENT_WIRING });
       assert.ok(existsSync(join(repo, '.claude', 'settings.local.json')));
       // {{PORT}} lands substituted — the per-run port is what keeps a
       // stale listener from squatting the next run's slot
@@ -229,23 +242,12 @@ describe('bro self dogfood', () => {
   test('bro-jajlu: a payload .git never lands and the scratch carries no remote', async () => {
     const fx = fixture();
     const { conn } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
       // the S13 vector — a scenario whose .files payload carries a git
       // store with a real origin; one `bro watch` inside such a scratch
       // sweeps debt labels onto live PRs
-      writeFileSync(
-        join(fx.main, 'dogfood', 'seeded.md'),
-        '# seeded\n\n1. check files\n\n## Assert\n\n- files exist\n'
-      );
-      mkdirSync(join(fx.main, 'dogfood', 'seeded.files', '.git'), { recursive: true });
-      writeFileSync(
-        join(fx.main, 'dogfood', 'seeded.files', '.git', 'config'),
-        '[remote "origin"]\n\turl = git@github.com:ThePlenkov/bro.git\n'
-      );
-      const r = await dogfood(['run', 'seeded', '--backend', 'dogfood-test']);
-      assert.equal(r.code, 0, r.err.join('\n'));
-      const repo = stateOf(rdirOf(fx.main)).repo as string;
+      const repo = await runSeeded(fx, { '.git/config': S13_GIT_CONFIG_WITH_ORIGIN });
       // the payload's git store never lands — the scratch's own .git is
       // the only one, and it carries no remote at all
       assert.equal(
@@ -263,13 +265,13 @@ describe('bro self dogfood', () => {
   test('run --provider pins the worker engine on runner and analyst spawns', async () => {
     const fx = fixture();
     const { conn, spawned, states } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
       writeFileSync(
         join(fx.main, 'bro.config.json'),
         JSON.stringify({ providers: { p1: { type: 'cli', command: 'p1-cmd' } } })
       );
-      const r = await dogfood(['run', 'smoke', '--backend', 'dogfood-test', '--provider', 'p1']);
+      const r = await dogfood(['run', 'smoke', '--backend', BACKEND, '--provider', 'p1']);
       assert.equal(r.code, 0, r.err.join('\n'));
       const rdir = rdirOf(fx.main);
       assert.equal(stateOf(rdir).provider, 'p1');
@@ -289,7 +291,7 @@ describe('bro self dogfood', () => {
   test('the scratch payload providers.<name> override host config at spawn', async () => {
     const fx = fixture();
     const { conn, spawned } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
       // host config wires p9 one way; the payload's local.json carries
       // the scenario's own spawn env — the scratch layer must win or
@@ -309,7 +311,7 @@ describe('bro self dogfood', () => {
         // the host layer or the merged provider fails to resolve
         JSON.stringify({ providers: { p9: { command: 'scratch-p9 {promptFile}' } } })
       );
-      const r = await dogfood(['run', 'wired', '--backend', 'dogfood-test', '--provider', 'p9']);
+      const r = await dogfood(['run', 'wired', '--backend', BACKEND, '--provider', 'p9']);
       assert.equal(r.code, 0, r.err.join('\n'));
       const worker = spawned[0]!.worker;
       assert.ok(worker?.kind === 'template');
@@ -323,7 +325,7 @@ describe('bro self dogfood', () => {
   test('a codex-* scenario pins providers.codex without a flag', async () => {
     const fx = fixture();
     const { conn, spawned } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
       writeFileSync(
         join(fx.main, 'bro.config.json'),
@@ -333,7 +335,7 @@ describe('bro self dogfood', () => {
         join(fx.main, 'dogfood', 'codex-mini.md'),
         '# codex mini\n\n1. check\n\n## Assert\n\n- ok\n'
       );
-      const r = await dogfood(['run', 'codex-mini', '--backend', 'dogfood-test']);
+      const r = await dogfood(['run', 'codex-mini', '--backend', BACKEND]);
       assert.equal(r.code, 0, r.err.join('\n'));
       // the name prefix selected the provider — unflagged codex-*
       // must not silently resolve the host default lane
@@ -348,9 +350,9 @@ describe('bro self dogfood', () => {
   test('status stays running while the runner is live', async () => {
     const fx = fixture();
     const { conn } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
-      await dogfood(['run', 'smoke', '--backend', 'dogfood-test']);
+      await dogfood(['run', 'smoke', '--backend', BACKEND]);
       const r = await dogfood(['status']);
       assert.equal(r.code, 0);
       const state = stateOf(rdirOf(fx.main));
@@ -366,9 +368,9 @@ describe('bro self dogfood', () => {
   test('status lazily spawns the analyst on a terminal runner, verdict closes the run', async () => {
     const fx = fixture();
     const { conn, spawned, states } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
-      await dogfood(['run', 'smoke', '--backend', 'dogfood-test']);
+      await dogfood(['run', 'smoke', '--backend', BACKEND]);
       states.get('dogfood-test-1')!.state = 'exited';
       const rdir = rdirOf(fx.main);
       // first status: runner reads terminal → analyst spawns (its own
@@ -395,9 +397,9 @@ describe('bro self dogfood', () => {
   test('--analyst none ends the run at runner exit', async () => {
     const fx = fixture();
     const { conn, spawned, states } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
-      await dogfood(['run', 'smoke', '--backend', 'dogfood-test', '--analyst', 'none']);
+      await dogfood(['run', 'smoke', '--backend', BACKEND, '--analyst', 'none']);
       states.get('dogfood-test-1')!.state = 'exited';
       await dogfood(['status']);
       const state = stateOf(rdirOf(fx.main));
@@ -412,9 +414,9 @@ describe('bro self dogfood', () => {
   test('report before the verdict points at the transcript', async () => {
     const fx = fixture();
     const { conn } = dogfoodConnector();
-    const dispose = registerAgentConnector('dogfood-test', () => conn);
+    const dispose = registerAgentConnector(BACKEND, () => conn);
     try {
-      await dogfood(['run', 'smoke', '--backend', 'dogfood-test']);
+      await dogfood(['run', 'smoke', '--backend', BACKEND]);
       const r = await dogfood(['report', runsOf(fx.main)[0]!]);
       assert.equal(r.code, 0);
       assert.match(r.out.join('\n'), /no verdict yet/);
@@ -429,7 +431,7 @@ describe('bro self dogfood', () => {
     const fx = fixture();
     try {
       process.env.BRO_AGENT_ID = 'worker-1';
-      const r = await dogfood(['run', 'smoke', '--backend', 'dogfood-test']);
+      const r = await dogfood(['run', 'smoke', '--backend', BACKEND]);
       assert.equal(r.code, 1);
       assert.match(r.err.join('\n'), /orchestrator-only/);
       assert.equal(runsOf(fx.main).length, 0);
@@ -512,7 +514,7 @@ describe('committed dogfood scenario tree', () => {
     assert.ok(!listScenarios(repoRoot).includes('matrix'));
     // and not runnable either — the listing filter alone would leave
     // `run matrix` launching the index as a scenario
-    const r = await dogfood(['run', 'matrix', '--backend', 'dogfood-test']);
+    const r = await dogfood(['run', 'matrix', '--backend', BACKEND]);
     assert.notEqual(r.code, 0);
     assert.match(r.err.join('\n'), /index|not a scenario/);
   });
