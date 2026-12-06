@@ -18,3 +18,11 @@ test('referencedBeadIds honors namespace boundaries without a dynamic regex', ()
   ]);
   assert.deepEqual(referencedBeadIds({ intent: 'other-nowzf', item: 'bro-epic' }), []);
 });
+
+test('referencedBeadIds consumes a suffix holding the namespace prefix', () => {
+  assert.deepEqual(referencedBeadIds({ intent: 'bro-a bro-bro-c', item: 'bro-epic' }), [
+    'bro-a',
+    'bro-bro-c',
+  ]);
+  assert.deepEqual(referencedBeadIds({ intent: 'xbro-a bro-', item: 'bro-epic' }), []);
+});

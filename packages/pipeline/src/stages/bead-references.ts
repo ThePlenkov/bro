@@ -1,8 +1,9 @@
 /** Bead-reference extraction shared by ship triage and fanout lineage.
  *  The scanner is manual and linear: the prefix derives from the run's
  *  own item, so no caller-controlled regex exists here. Positions never
- *  leave the scan — `split` segments carry the boundary context, so no
- *  primitive cursors travel between functions. */
+ *  leave the scan — one function owns the cursor, and each hit consumes
+ *  its whole suffix, so a namespace-looking substring inside a longer id
+ *  (`bro-bro-c`) is never re-read as a fresh reference. */
 
 /** The id alphabet drives the scan — data-driven lookup, no predicates.
  *  One table serves both directions: forward it is the suffix charset,
@@ -40,23 +41,25 @@ function idCore(tail: string): string {
   return head.slice(0, end).join('');
 }
 
-/** Every reference in one scan context. `split` supplies the segments;
- *  each hit's boundary lives at the previous segment's tail and the id
- *  core at the next segment's head. A hit is a reference only at a
- *  namespace boundary — inside a longer word (`xbro-…`) or a longer id
- *  (`…x.bro-…`) it is not. */
+/** Every reference in one scan context. The cursor walks each prefix
+ *  hit and CONSUMES its suffix: end never retreats, so a hit inside an
+ *  id already swallowed is impossible, and progress is guaranteed even
+ *  when the hit carries no id. A hit is a reference only at a namespace
+ *  boundary — inside a longer word (`xbro-…`) or a longer id it is not. */
 function referencesIn(ctx: ScanContext): string[] {
-  const [first, ...rest] = ctx.intent.split(ctx.prefix);
   const ids: string[] = [];
-  let previous = first;
-  for (const segment of rest) {
-    if (!ID_CHARS.has(previous.slice(-1))) {
-      const core = idCore(segment);
-      if (core !== '') ids.push(ctx.prefix + core);
-    }
-    previous = segment;
+  let cursor = 0;
+  for (;;) {
+    const start = ctx.intent.indexOf(ctx.prefix, cursor);
+    if (start === -1) return ids;
+    const after = start + ctx.prefix.length;
+    let end = after;
+    while (ID_CHARS.has(ctx.intent.charAt(end))) end++;
+    cursor = end;
+    if (ID_CHARS.has(ctx.intent.charAt(start - 1))) continue;
+    const core = idCore(ctx.intent.slice(after, end));
+    if (core !== '') ids.push(ctx.prefix + core);
   }
-  return ids;
 }
 
 /** Bead ids explicitly named in a query's intent. A named bead is input
