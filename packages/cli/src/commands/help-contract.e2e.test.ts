@@ -94,6 +94,17 @@ describe('help → stdout + 0', () => {
   }
 });
 
+test('core-backed cleanup --help renders exactly one Usage line on stdout', () => {
+  const r = cli(['cleanup', '--help']);
+  assert.equal(r.code, 0, `stderr: ${r.stderr}`);
+  assert.equal(r.stderr, '', 'no stderr noise on the help path');
+  assert.equal(
+    r.stdout.split('\n').filter(line => /^usage:/i.test(line)).length,
+    1,
+    `usage rendered more than once:\n${r.stdout}`
+  );
+});
+
 describe('usage errors → stderr + non-zero', () => {
   for (const [args, code] of [
     [['bogus'], 2],

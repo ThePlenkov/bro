@@ -86,21 +86,21 @@ export function hasHelpFlag(argv: readonly string[]): boolean {
   return head.includes('--help') || head.includes('-h');
 }
 
-/** The fd write behind printUsage — a mutable holder so in-process
- *  command tests can capture usage text (hooking console.* cannot see
- *  writeSync). Production never reassigns it. */
+/** The fd write behind the process boundary's usage/error rendering — a
+ *  mutable holder so in-process command tests can capture usage text
+ *  (hooking console.* cannot see writeSync). Production never reassigns it. */
 export const usageWriter = {
   write(fd: 1 | 2, text: string): void {
     writeSync(fd, text);
   },
 };
 
-/** Print usage/help text on the stream its exit code owns — 0 stdout,
- *  non-zero stderr — then exit. Every `usage()`/USAGE site routes
+/** Carry usage/help text to the process boundary — the boundary is the
+ *  single render site (0 stdout, non-zero stderr), so the text can never
+ *  be emitted once here and once there. Every `usage()`/USAGE site routes
  *  through here so the stream contract holds mechanically instead of
- *  by per-site convention. writeSync, not console.*: a buffered pipe
- *  write must be flushed before process.exit, never pending behind it.
- *  The code is typed ExitCode — only the documented taxonomy may exit. */
+ *  by per-site convention. The code is typed ExitCode — only the
+ *  documented taxonomy may exit. */
 import { CommandError } from './errors.ts';
 
 /** A foreign process's exit code rides through verbatim — exec/passthrough
@@ -112,9 +112,9 @@ export function passthroughExitCode(code: number): ExitCode {
 }
 
 export function printUsage(text: string, code: ExitCode): never {
-  usageWriter.write(code === EXIT.ok ? 1 : 2, text.endsWith('\n') ? text : `${text}\n`);
-  if (code === EXIT.ok) {
-    throw new CommandError(text, code, text);
-  }
-  throw new CommandError(text, code, text);
+  throw new CommandError('', {
+    kind: code === EXIT.usage ? 'usage' : 'runtime',
+    code,
+    usage: text,
+  });
 }
