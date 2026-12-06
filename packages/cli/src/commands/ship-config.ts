@@ -6,6 +6,7 @@
  *  spec-author turn. `maxSlices` arrives with the slice that reads it —
  *  the closed schema names it as a typo until then. */
 import { type ConfigSection, js } from '@broject/core';
+import { isDelegateTimeoutSec, MAX_TIMEOUT_SEC } from './delegate-timeout.ts';
 
 export interface ShipConfig {
   evidence: {
@@ -22,6 +23,8 @@ export interface ShipConfig {
   delegate: {
     provider?: string;
     model?: string;
+    /** spec-author's synchronous delegate wait budget in seconds. */
+    timeoutSec?: number;
   };
 }
 
@@ -79,18 +82,32 @@ function delegateString(raw: unknown, key: 'provider' | 'model'): string | undef
   return raw.trim();
 }
 
+function delegateTimeout(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!isDelegateTimeoutSec(raw)) {
+    throw new Error(
+      `ship.delegate.timeoutSec must be a number in (0, ${MAX_TIMEOUT_SEC}] seconds, got ${JSON.stringify(raw)}`
+    );
+  }
+  return raw;
+}
+
+/** Drop absent optional pins without a branch per key. */
+const compactDefined = <T extends Record<string, unknown>>(obj: T): Partial<T> =>
+  Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined)) as Partial<T>;
+
 function delegate(raw: unknown): ShipConfig['delegate'] {
   if (raw === undefined) return {};
   if (!isObj(raw)) throw new Error('ship.delegate must be an object');
-  const out: ShipConfig['delegate'] = {};
-  const provider = delegateString(raw.provider, 'provider');
-  const model = delegateString(raw.model, 'model');
-  if (provider !== undefined) out.provider = provider;
-  if (model !== undefined) out.model = model;
-  if (out.model !== undefined && out.provider === undefined) {
+  const pin = {
+    provider: delegateString(raw.provider, 'provider'),
+    model: delegateString(raw.model, 'model'),
+    timeoutSec: delegateTimeout(raw.timeoutSec),
+  };
+  if (pin.model !== undefined && pin.provider === undefined) {
     throw new Error('ship.delegate.model requires ship.delegate.provider');
   }
-  return out;
+  return compactDefined(pin);
 }
 
 /** A bad delegate pin must not poison the guards beside it: applySections
@@ -127,11 +144,15 @@ shipSection.jsonSchema = js.obj({
         {
           provider: { type: 'string', minLength: 1 },
           model: { type: 'string', minLength: 1 },
+          timeoutSec: { type: 'number', exclusiveMinimum: 0, maximum: MAX_TIMEOUT_SEC },
         },
         { required: ['provider'] }
       ),
       // no model without its provider — this variant is the no-model shape
-      js.obj({ provider: { type: 'string', minLength: 1 } }),
+      js.obj({
+        provider: { type: 'string', minLength: 1 },
+        timeoutSec: { type: 'number', exclusiveMinimum: 0, maximum: MAX_TIMEOUT_SEC },
+      }),
     ],
   },
   evidence: js.obj({

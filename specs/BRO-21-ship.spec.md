@@ -370,9 +370,11 @@ bro ship abandon <run> --reason <text>
 - **Answers and resume** reuse `bro pipeline answer` and
   `bro pipeline wake`. Ship adds no second channel.
 - **Config section `ship`:** `prePush`, `maxSlices`,
-  `evidence.timeoutMin`, `delegate.{provider, model}` — the
-  spec-author turn's optional pooled-provider pin; absent it follows
-  `fleet.routing`'s default lane. A delegate `--wait` turn is served by
+  `evidence.timeoutMin`, `delegate.{provider, model, timeoutSec}` — the
+  spec-author turn's optional pooled-provider pin and synchronous wait
+  budget; absent provider/model pins it follows `fleet.routing`'s
+  default lane, and absent `timeoutSec` the delegate turn keeps its
+  120-second default. A delegate `--wait` turn is served by
   an `acp` provider or by an `api` provider whose resolved model exposes
   the registry's chat surface.
 - **Agent surfaces.** The thin skill is `skills/ship/` (policy only).

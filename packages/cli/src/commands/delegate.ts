@@ -19,13 +19,10 @@ import { SpawnInputError, spawnStepAgent } from './agents.ts';
 import { delegateWorkPrompt } from './delegate-prompt.ts';
 import { delegateWait } from './delegate-wait.ts';
 
-export const DEFAULT_TIMEOUT_SEC = 120;
+export { DEFAULT_TIMEOUT_SEC, MAX_TIMEOUT_SEC } from './delegate-timeout.ts';
+
 /** A pooled-turn payload — generous for diffs/specs, never a stream. */
 export const MAX_PROMPT_FILE_BYTES = 1024 * 1024;
-/** 24h — beyond that a "sync ask" isn't one, and the deadline math
- *  approaches the runtime timer ceiling (~24.8d). Exported for the
- *  CLI surface's usage validation. */
-export const MAX_TIMEOUT_SEC = 86_400;
 
 /** The mode-independent request — the CLI parser and the plane's
  *  exec('delegate') args map onto this one shape. */
@@ -166,19 +163,27 @@ async function delegateDetach(
   };
 }
 
-/** Fields that only make sense under one mode — the other mode
- *  refuses them rather than silently ignoring a caller's intent. */
-const DETACH_ONLY_FIELDS = ['connector', 'worktree', 'autoApprove'] as const;
-const WAIT_ONLY_FIELDS = ['timeoutSec'] as const;
+type ModeFieldCheck = readonly [field: string, present: (req: DelegateRequest) => boolean];
+
+/** Fields that only make sense under one mode — the other mode refuses
+ *  them rather than silently ignoring a caller's intent. Every read is a
+ *  literal field access inside the row's predicate. */
+const DETACH_ONLY_FIELDS: readonly ModeFieldCheck[] = [
+  ['connector', req => req.connector !== undefined],
+  ['worktree', req => req.worktree !== undefined],
+  ['autoApprove', req => req.autoApprove !== undefined],
+];
+const WAIT_ONLY_FIELDS: readonly ModeFieldCheck[] = [
+  ['timeoutSec', req => req.timeoutSec !== undefined],
+];
 
 /** Mode-shape gate the CLI and the plane share — the exec boundary
  *  would otherwise accept mode-foreign fields the CLI's parser dies
  *  on. */
 function checkModeFields(req: DelegateRequest): void {
   const mode = req.mode ?? 'wait';
-  const foreign = (mode === 'wait' ? DETACH_ONLY_FIELDS : WAIT_ONLY_FIELDS).filter(
-    k => req[k] !== undefined
-  );
+  const checks = mode === 'wait' ? DETACH_ONLY_FIELDS : WAIT_ONLY_FIELDS;
+  const foreign = checks.filter(([, present]) => present(req)).map(([field]) => field);
   if (foreign.length > 0) {
     const other = mode === 'wait' ? 'detach' : 'wait';
     throw new SpawnInputError(`${foreign.join(', ')} only apply to --${other}`);

@@ -21,21 +21,12 @@ import {
   refuseWalled,
   waitProviderName,
 } from './delegate-provider.ts';
-import {
-  DEFAULT_TIMEOUT_SEC,
-  MAX_TIMEOUT_SEC,
-  type DelegateOpts,
-  type DelegateSel,
-  type DelegateWaitResult,
-} from './delegate.ts';
-
-function validTimeoutSec(sec: number): boolean {
-  return Number.isFinite(sec) && sec > 0 && sec <= MAX_TIMEOUT_SEC;
-}
+import { type DelegateOpts, type DelegateSel, type DelegateWaitResult } from './delegate.ts';
+import { DEFAULT_TIMEOUT_SEC, isDelegateTimeoutSec, MAX_TIMEOUT_SEC } from './delegate-timeout.ts';
 
 function waitDeadline(timeoutSec: number | undefined): number {
   const sec = timeoutSec ?? DEFAULT_TIMEOUT_SEC;
-  if (!validTimeoutSec(sec)) {
+  if (!isDelegateTimeoutSec(sec)) {
     throw new SpawnInputError(`--timeout must be 1..${MAX_TIMEOUT_SEC} seconds`);
   }
   return Date.now() + sec * 1000;

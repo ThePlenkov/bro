@@ -25,7 +25,7 @@ import {
   runPrRefs,
   SHIP_ABANDONED_ALERT,
 } from '@broject/pipeline';
-import { readShipRun, recordShipAbandon, SHIP_RUN_ID_RE, shipRoot } from './ship-store.ts';
+import { isShipRunId, readShipRun, recordShipAbandon, shipRoot } from './ship-store.ts';
 
 export const ABANDON_USAGE = `Usage: bro ship abandon <run> --reason <text> [--json]
 
@@ -76,7 +76,7 @@ function runOf(rest: readonly string[]): string {
   const positional = rest.filter(a => !a.startsWith('-'));
   if (positional.length !== 1) throw usageError('exactly one run id');
   const [run = ''] = positional;
-  if (!SHIP_RUN_ID_RE.test(run)) throw usageError(`unsafe run id ${JSON.stringify(run)}`);
+  if (!isShipRunId(run)) throw usageError(`unsafe run id ${JSON.stringify(run)}`);
   return run;
 }
 
@@ -136,7 +136,7 @@ function provenNamespaceChildren(scope: AbandonScope, runId: string): string[] {
       .readDir()
       .filter(name => name.endsWith(JOURNAL_SUFFIX))
       .map(name => name.slice(0, name.length - JOURNAL_SUFFIX.length))
-      .filter(id => SHIP_RUN_ID_RE.test(id) && provenChildRunId(runId, id))
+      .filter(id => isShipRunId(id) && provenChildRunId(runId, id))
       .sort();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
@@ -158,7 +158,7 @@ function collectEntries(scope: AbandonScope): RunEntry[] {
     const entry: RunEntry = { id, prs: refs.prs };
     if (found !== undefined) entry.file = found.file;
     entries.set(id, entry);
-    queue.push(...refs.children.filter(c => SHIP_RUN_ID_RE.test(c)));
+    queue.push(...refs.children.filter(c => isShipRunId(c)));
     queue.push(...provenNamespaceChildren(scope, id));
   }
   return [...entries.values()];

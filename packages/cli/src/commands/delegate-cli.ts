@@ -6,13 +6,13 @@ import { flag, positionals } from './args.ts';
 import { loadAgentEnv } from '../agent-connectors.ts';
 import {
   delegate,
-  MAX_TIMEOUT_SEC,
   type DelegateDetachResult,
   type DelegateOpts,
   type DelegateRequest,
   type DelegateResult,
   type DelegateWaitResult,
 } from './delegate.ts';
+import { MAX_TIMEOUT_SEC } from './delegate-timeout.ts';
 
 function usage(exitCode: ExitCode = 2): never {
   const usageText = `usage:
