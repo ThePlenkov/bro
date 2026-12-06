@@ -635,6 +635,21 @@ export function createBoardOverlay(options: BoardOverlayOptions): OmpRowsView {
     }
     options.requestRender();
   };
+  /** Await the probe inside the try so both a synchronous throw and a
+   *  rejection land in the same finish path, then swallow the returned
+   *  promise — every outcome is already handled. */
+  const runRefresh = async (
+    seq: number,
+    key: string | undefined,
+    fallback: number
+  ): Promise<void> => {
+    try {
+      const next = await options.refresh();
+      finishRefresh(next, seq, key, fallback);
+    } catch {
+      finishRefresh(null, seq, key, fallback);
+    }
+  };
   const startRefresh = (): void => {
     if (refreshing) {
       return;
@@ -642,19 +657,7 @@ export function createBoardOverlay(options: BoardOverlayOptions): OmpRowsView {
     refreshing = true;
     message = 'refreshing…';
     const seq = ++refreshSeq;
-    const key = selectedKey();
-    const fallback = selectedIndex;
-    let pending: Promise<OverlayStatus | null>;
-    try {
-      pending = options.refresh();
-    } catch {
-      finishRefresh(null, seq, key, fallback);
-      return;
-    }
-    void pending.then(
-      next => finishRefresh(next, seq, key, fallback),
-      () => finishRefresh(null, seq, key, fallback)
-    );
+    void runRefresh(seq, selectedKey(), selectedIndex);
   };
   const act = (action: BoardInputAction): void => {
     switch (action) {
@@ -745,21 +748,24 @@ function notifyBoardUnavailable(ctx: OmpContext): void {
 /** Open the overlay; resolves when q/Esc closes it. False means the host was
  *  headless or too old for `ui.custom` (the user was notified where possible). */
 export async function openBoardOverlay(ctx: OmpContext, host: BoardCommandHost): Promise<boolean> {
-  const custom = ctx.ui.custom;
-  if (!canOpenBoardOverlay(ctx) || custom === undefined) {
+  const ui = ctx.ui;
+  if (!canOpenBoardOverlay(ctx) || ui.custom === undefined) {
     notifyBoardUnavailable(ctx);
     return false;
   }
-  const factory: OmpCustomFactory<void> = (ui, _theme, _keybindings, done) =>
+  const factory: OmpCustomFactory<void> = (customUi, _theme, _keybindings, done) =>
     createBoardOverlay({
       status: host.initial ?? null,
       refresh: () => probeBoardStatus(host, ctx.cwd),
       done,
-      requestRender: () => ui.requestRender(),
+      requestRender: () => {
+        customUi.requestRender();
+      },
       refreshOnOpen: true,
     });
   try {
-    await custom.call(ctx.ui, factory, { overlay: true });
+    // Invoke through the object so `this` stays bound — no unbound method.
+    await ui.custom(factory, { overlay: true });
     return true;
   } catch {
     notifyBoardUnavailable(ctx);

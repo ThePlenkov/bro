@@ -654,14 +654,15 @@ function sharedBinding(host) {
 		hookEnv: hookEmitEnv(host.kind, { npxPin: host.npxPin })
 	};
 }
-function assembleDriver(getBoard, run, refresh, api) {
+function assembleDriver(parts) {
 	return {
 		get board() {
-			return getBoard();
+			return parts.getBoard();
 		},
-		run,
-		refresh,
-		api
+		boardFor: parts.boardFor,
+		run: parts.run,
+		refresh: parts.refresh,
+		api: parts.api
 	};
 }
 function carryForSession(carry, sessionId) {
@@ -686,6 +687,14 @@ function trackHydration(raw, started, isCurrent, handlers) {
 */
 function createBroDriver(host, api) {
 	let board = null;
+	/** The cwd `board` was probed in — the snapshot is repo state, so a
+	*  consumer in another repository must never inherit it. Null-board
+	*  needs no scoping: there is nothing to leak. */
+	let boardCwd = null;
+	const setBoard = (next, cwd) => {
+		board = next;
+		boardCwd = next === null ? null : cwd;
+	};
 	/** Monotonic token — a refresh that finishes after a newer one
 	*  started must not overwrite the newer snapshot. */
 	let refreshSeq = 0;
@@ -741,7 +750,7 @@ function createBroDriver(host, api) {
 		const cwd = host.cwd(ctx);
 		const seq = ++refreshSeq;
 		if (!broEnabled(cwd)) {
-			board = null;
+			setBoard(null, cwd);
 			paint(ctx);
 			return;
 		}
@@ -750,11 +759,11 @@ function createBroDriver(host, api) {
 		const next = await statusJson(cmd, cwd);
 		if (seq !== refreshSeq) return;
 		if (host.cwd(ctx) !== cwd) {
-			board = null;
+			setBoard(null, cwd);
 			paint(ctx);
 			return;
 		}
-		board = next;
+		setBoard(next, cwd);
 		paint(ctx);
 	};
 	/** Hydration runs once per session (re-primed on compaction); the
@@ -915,7 +924,13 @@ function createBroDriver(host, api) {
 	});
 	/** Run a bro subcommand — resolve the CLI first, then hand off. */
 	const run = async (args, cwd) => runBro(await command(), args, cwd);
-	const driver = assembleDriver(() => board, run, (ctx) => refreshBoard(ctx), api);
+	const driver = assembleDriver({
+		getBoard: () => board,
+		boardFor: (cwd) => boardCwd === cwd ? board : null,
+		run,
+		refresh: (ctx) => refreshBoard(ctx),
+		api
+	});
 	/** `/bro <args>` and every family alias share one dispatch: split,
 	*  run, surface. Bare family names never reach here — they always
 	*  carry their verb. */

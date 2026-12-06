@@ -657,14 +657,15 @@ function sharedBinding(host) {
 		hookEnv: hookEmitEnv(host.kind, { npxPin: host.npxPin })
 	};
 }
-function assembleDriver(getBoard, run, refresh, api) {
+function assembleDriver(parts) {
 	return {
 		get board() {
-			return getBoard();
+			return parts.getBoard();
 		},
-		run,
-		refresh,
-		api
+		boardFor: parts.boardFor,
+		run: parts.run,
+		refresh: parts.refresh,
+		api: parts.api
 	};
 }
 function carryForSession(carry, sessionId) {
@@ -689,6 +690,14 @@ function trackHydration(raw, started, isCurrent, handlers) {
 */
 function createBroDriver(host, api) {
 	let board = null;
+	/** The cwd `board` was probed in — the snapshot is repo state, so a
+	*  consumer in another repository must never inherit it. Null-board
+	*  needs no scoping: there is nothing to leak. */
+	let boardCwd = null;
+	const setBoard = (next, cwd) => {
+		board = next;
+		boardCwd = next === null ? null : cwd;
+	};
 	/** Monotonic token — a refresh that finishes after a newer one
 	*  started must not overwrite the newer snapshot. */
 	let refreshSeq = 0;
@@ -744,7 +753,7 @@ function createBroDriver(host, api) {
 		const cwd = host.cwd(ctx);
 		const seq = ++refreshSeq;
 		if (!broEnabled(cwd)) {
-			board = null;
+			setBoard(null, cwd);
 			paint(ctx);
 			return;
 		}
@@ -753,11 +762,11 @@ function createBroDriver(host, api) {
 		const next = await statusJson(cmd, cwd);
 		if (seq !== refreshSeq) return;
 		if (host.cwd(ctx) !== cwd) {
-			board = null;
+			setBoard(null, cwd);
 			paint(ctx);
 			return;
 		}
-		board = next;
+		setBoard(next, cwd);
 		paint(ctx);
 	};
 	/** Hydration runs once per session (re-primed on compaction); the
@@ -918,7 +927,13 @@ function createBroDriver(host, api) {
 	});
 	/** Run a bro subcommand — resolve the CLI first, then hand off. */
 	const run = async (args, cwd) => runBro(await command(), args, cwd);
-	const driver = assembleDriver(() => board, run, (ctx) => refreshBoard(ctx), api);
+	const driver = assembleDriver({
+		getBoard: () => board,
+		boardFor: (cwd) => boardCwd === cwd ? board : null,
+		run,
+		refresh: (ctx) => refreshBoard(ctx),
+		api
+	});
 	/** `/bro <args>` and every family alias share one dispatch: split,
 	*  run, surface. Bare family names never reach here — they always
 	*  carry their verb. */
@@ -1494,21 +1509,21 @@ function createBoardOverlay(options) {
 		} else message = "refresh failed — keeping last board";
 		options.requestRender();
 	};
+	/** Await the probe inside the try so both a synchronous throw and a
+	*  rejection land in the same finish path, then swallow the returned
+	*  promise — every outcome is already handled. */
+	const runRefresh = async (seq, key, fallback) => {
+		try {
+			finishRefresh(await options.refresh(), seq, key, fallback);
+		} catch {
+			finishRefresh(null, seq, key, fallback);
+		}
+	};
 	const startRefresh = () => {
 		if (refreshing) return;
 		refreshing = true;
 		message = "refreshing…";
-		const seq = ++refreshSeq;
-		const key = selectedKey();
-		const fallback = selectedIndex;
-		let pending;
-		try {
-			pending = options.refresh();
-		} catch {
-			finishRefresh(null, seq, key, fallback);
-			return;
-		}
-		pending.then((next) => finishRefresh(next, seq, key, fallback), () => finishRefresh(null, seq, key, fallback));
+		runRefresh(++refreshSeq, selectedKey(), selectedIndex);
 	};
 	const act = (action) => {
 		switch (action) {
@@ -1581,20 +1596,22 @@ function notifyBoardUnavailable(ctx) {
 /** Open the overlay; resolves when q/Esc closes it. False means the host was
 *  headless or too old for `ui.custom` (the user was notified where possible). */
 async function openBoardOverlay(ctx, host) {
-	const custom = ctx.ui.custom;
-	if (!canOpenBoardOverlay(ctx) || custom === void 0) {
+	const ui = ctx.ui;
+	if (!canOpenBoardOverlay(ctx) || ui.custom === void 0) {
 		notifyBoardUnavailable(ctx);
 		return false;
 	}
-	const factory = (ui, _theme, _keybindings, done) => createBoardOverlay({
+	const factory = (customUi, _theme, _keybindings, done) => createBoardOverlay({
 		status: host.initial ?? null,
 		refresh: () => probeBoardStatus(host, ctx.cwd),
 		done,
-		requestRender: () => ui.requestRender(),
+		requestRender: () => {
+			customUi.requestRender();
+		},
 		refreshOnOpen: true
 	});
 	try {
-		await custom.call(ctx.ui, factory, { overlay: true });
+		await ui.custom(factory, { overlay: true });
 		return true;
 	} catch {
 		notifyBoardUnavailable(ctx);
@@ -8782,7 +8799,7 @@ function binding(pi) {
 		broCommand(argv, ctx, driver) {
 			return handleBoardCommand(argv, ctx, {
 				run: driver.run,
-				initial: driver.board
+				initial: driver.boardFor(ctx.cwd)
 			});
 		}
 	};

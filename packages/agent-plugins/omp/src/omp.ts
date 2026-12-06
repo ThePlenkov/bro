@@ -108,7 +108,10 @@ function binding(pi: OmpApi): BroHostBinding<OmpContext> {
       },
     }),
     broCommand(argv, ctx, driver) {
-      return handleBoardCommand(argv, ctx, { run: driver.run, initial: driver.board });
+      // Seed only from a snapshot probed in THIS cwd — the driver-wide
+      // board can hold a previous repository's branch, beads, and agent
+      // metadata after a context switch.
+      return handleBoardCommand(argv, ctx, { run: driver.run, initial: driver.boardFor(ctx.cwd) });
     },
   };
 }
