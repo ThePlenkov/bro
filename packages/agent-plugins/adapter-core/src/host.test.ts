@@ -45,3 +45,63 @@ test('the driver registers the host stop event', () => {
   createBroDriver(makeBinding(handlers), api);
   assert.ok(handlers.has('session_stop'));
 });
+
+type CommandHandler = (args: string, ctx: TestCtx) => Promise<void> | void;
+
+interface CommandCapture {
+  handlers: Handlers;
+  commands: Map<string, CommandHandler>;
+  intercepted: string[][];
+}
+
+function capturingBinding(capture: CommandCapture): BroHostBinding<TestCtx> {
+  return {
+    ...makeBinding(capture.handlers),
+    broCommand(argv) {
+      capture.intercepted.push(argv);
+      return true;
+    },
+  };
+}
+
+function capturingApi(capture: CommandCapture): BroHostApi<TestCtx> {
+  return {
+    ...api,
+    registerCommand(name, options) {
+      capture.commands.set(name, options.handler);
+    },
+  };
+}
+
+function interactiveCtx(): TestCtx {
+  return {
+    cwd: '/repo',
+    mode: 'tui',
+    hasUI: true,
+    ui: {
+      notify() {},
+      setStatus() {},
+      setWidget() {},
+    },
+    sessionManager: { getSessionId: () => 'session' },
+    notes: [],
+  };
+}
+
+async function assertBoardCommandIntercepted(): Promise<void> {
+  const capture: CommandCapture = {
+    handlers: new Map(),
+    commands: new Map(),
+    intercepted: [],
+  };
+  createBroDriver(capturingBinding(capture), capturingApi(capture));
+  const handler = capture.commands.get('bro');
+  assert.ok(handler);
+  await handler('board', interactiveCtx());
+  assert.deepEqual(capture.intercepted, [['board']]);
+}
+
+test(
+  'a host broCommand intercepts /bro argv before the CLI passthrough',
+  assertBoardCommandIntercepted
+);

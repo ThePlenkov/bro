@@ -140,38 +140,48 @@ export interface BroHostShape<Ctx extends BroContext> {
  * differently, which is the whole point: a binding that re-copies the
  * lineage's shape is a binding that will drift.
  */
+function hostSessionId(ctx: BroContext): string {
+  return ctx.sessionManager.getSessionId() ?? '';
+}
+
+function hostCwd(ctx: BroContext): string {
+  return ctx.cwd;
+}
+
+function hostCanPaint(ctx: BroContext): boolean {
+  return ctx.mode === TUI_MODE;
+}
+
+function clearBoardWidgets(ctx: BroContext): void {
+  ctx.ui.setWidget(BOARD_KEY, undefined);
+  ctx.ui.setStatus(BOARD_KEY, undefined);
+}
+
+function promptText(event: unknown): string {
+  const turn = event as { prompt?: string; text?: string };
+  if (typeof turn.prompt === 'string') {
+    return turn.prompt;
+  }
+  return typeof turn.text === 'string' ? turn.text : '';
+}
+
 export function sharedBinding<Ctx extends BroContext>(
   host: BroHostShape<Ctx>
 ): BroHostBinding<Ctx> {
   return {
     events: { ...LINEAGE_EVENTS, stop: host.stop },
     on: host.on,
-    sessionId(ctx) {
-      return ctx.sessionManager.getSessionId() ?? '';
-    },
-    cwd(ctx) {
-      return ctx.cwd;
-    },
-    canPaint(ctx) {
-      return ctx.mode === TUI_MODE;
-    },
+    sessionId: hostSessionId,
+    cwd: hostCwd,
+    canPaint: hostCanPaint,
     paint: host.paint,
-    clear(ctx) {
-      ctx.ui.setWidget(BOARD_KEY, undefined);
-      ctx.ui.setStatus(BOARD_KEY, undefined);
-    },
+    clear: clearBoardWidgets,
     notify: host.notify,
     argumentCompletions: undefined,
     refuseStop: host.refuseStop,
     stopAlreadyRefused: host.stopAlreadyRefused,
     stopAborted: host.stopAborted,
-    promptOf(event) {
-      const turn = event as { prompt?: string; text?: string };
-      if (typeof turn.prompt === 'string') {
-        return turn.prompt;
-      }
-      return typeof turn.text === 'string' ? turn.text : '';
-    },
+    promptOf: promptText,
     inject(text) {
       return {
         message: {
@@ -227,6 +237,9 @@ export interface BroHostBinding<Ctx = unknown> {
   notify(ctx: Ctx, text: string, level: 'info' | 'warning' | 'error'): void;
   /** Optional argument completion for /bro. */
   argumentCompletions?(prefix: string): Array<{ label: string; value: string }> | null;
+  /** Optional host-specific `/bro <args>` interception. Return true when
+   *  the host handled the argv; false falls through to the CLI passthrough. */
+  broCommand?(argv: string[], ctx: Ctx, driver: BroDriver): Promise<boolean> | boolean;
   /** Build the result that refuses to stop, with the reason. */
   refuseStop(reason: string): unknown;
   /** Whether the stop event says the host already refused once. */
@@ -318,6 +331,22 @@ export interface BroDriver {
   readonly api: unknown;
 }
 
+function assembleDriver<Ctx>(
+  getBoard: () => BoardStatus | null,
+  run: BroDriver['run'],
+  refresh: BroDriver['refresh'],
+  api: BroHostApi<Ctx>
+): BroDriver {
+  return {
+    get board() {
+      return getBoard();
+    },
+    run,
+    refresh,
+    api,
+  };
+}
+
 function carryForSession(
   carry: { sessionId: string; text: string } | undefined,
   sessionId: string
@@ -325,11 +354,16 @@ function carryForSession(
   return carry?.sessionId === sessionId ? carry.text : '';
 }
 
-function mergeHydration(carry: string, text: string): string {
-  if (carry === '') {
-    return text;
+interface HydrationMerge {
+  carry: string;
+  text: string;
+}
+
+function mergeHydration(parts: HydrationMerge): string {
+  if (parts.carry === '') {
+    return parts.text;
   }
-  return text === '' ? carry : `${carry}\n\n${text}`;
+  return parts.text === '' ? parts.carry : `${parts.carry}\n\n${parts.text}`;
 }
 
 function trackHydration(
@@ -464,7 +498,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     const priorCarry = carryForSession(carry, sessionId);
     carry = undefined;
     const raw = probe(event, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS);
-    const started = raw.then(contextOf).then(text => mergeHydration(priorCarry, text));
+    const started = raw.then(contextOf).then(text => mergeHydration({ carry: priorCarry, text }));
     hydration = { sessionId, promise: started };
     // re-priming (compaction) earns a fresh inject for this session;
     // a different session's claim is untouched
@@ -689,6 +723,13 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
   const run = async (args: string[], cwd: string): Promise<BroRunResult> =>
     runBro(await command(), args, cwd);
 
+  const driver = assembleDriver(
+    () => board,
+    run,
+    (ctx: unknown) => refreshBoard(ctx as Ctx),
+    api
+  );
+
   /** `/bro <args>` and every family alias share one dispatch: split,
    *  run, surface. Bare family names never reach here — they always
    *  carry their verb. */
@@ -721,7 +762,16 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
         host.notify(ctx, 'bro: board refreshed', 'info');
         return;
       }
-      await dispatchArgs(splitArgs(trimmed), ctx);
+      const argv = splitArgs(trimmed);
+      try {
+        if ((await host.broCommand?.(argv, ctx, driver)) === true) {
+          return;
+        }
+      } catch {
+        host.notify(ctx, `bro ${argv.join(' ')}: host command failed`, 'error');
+        return;
+      }
+      await dispatchArgs(argv, ctx);
     },
   });
 
@@ -764,14 +814,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     },
   });
 
-  return {
-    get board() {
-      return board;
-    },
-    run,
-    refresh: (ctx: unknown) => refreshBoard(ctx as Ctx),
-    api,
-  };
+  return driver;
 }
 
 function splitArgs(args: string): string[] {

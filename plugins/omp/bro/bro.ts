@@ -359,16 +359,16 @@ async function callHookDetailed(command, call) {
 * stdout must not swallow the answer.
 */
 /** Non-null plain object — the control-line shape. */
-function isRecord$1(v) {
+function isRecord$2(v) {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 function parseControl(out) {
 	for (const line of out.split("\n")) {
-		const text = line.trim();
-		if (text === "") continue;
+		const text$1 = line.trim();
+		if (text$1 === "") continue;
 		try {
-			const parsed = JSON.parse(text);
-			if (isRecord$1(parsed)) return parsed;
+			const parsed = JSON.parse(text$1);
+			if (isRecord$2(parsed)) return parsed;
 		} catch {}
 	}
 	return null;
@@ -378,8 +378,8 @@ function parseControl(out) {
 * know" text. Empty means the hook had nothing to add.
 */
 function contextOf(control) {
-	const text = control?.hookSpecificOutput?.additionalContext;
-	return typeof text === "string" ? text.trim() : "";
+	const text$1 = control?.hookSpecificOutput?.additionalContext;
+	return typeof text$1 === "string" ? text$1.trim() : "";
 }
 /**
 * The repo opts in by carrying any project/local bro.config.* or
@@ -482,9 +482,9 @@ function isWide(code) {
 /** Return the terminal column width of a string without splitting Unicode
 * code points. Combining marks occupy no columns; wide CJK and emoji occupy
 * two. This small implementation keeps the bundled adapters dependency-free. */
-function displayWidth(text) {
+function displayWidth(text$1) {
 	let width = 0;
-	for (const char of text) {
+	for (const char of text$1) {
 		const code = char.codePointAt(0) ?? 0;
 		if (isCombiningMark(code) || isZeroWidth(code)) continue;
 		width += isWide(code) ? 2 : 1;
@@ -492,12 +492,12 @@ function displayWidth(text) {
 	return width;
 }
 /** Clip to a width, marking the cut. */
-function clip(text, width) {
-	if (displayWidth(text) <= width) return text;
+function clip(text$1, width) {
+	if (displayWidth(text$1) <= width) return text$1;
 	const target = Math.max(0, width - displayWidth(ELLIPSIS));
 	let used = 0;
 	let prefix = "";
-	for (const char of text) {
+	for (const char of text$1) {
 		const charWidth = displayWidth(char);
 		if (used + charWidth > target) break;
 		prefix += char;
@@ -511,14 +511,14 @@ function clip(text, width) {
 * any host can render.
 */
 function boardLines(s) {
-	const running = runningAgents(s);
+	const running = runningAgents$1(s);
 	return [
 		`bro · ${boardParts(s, running).join(" · ")}`,
 		...beadLines(s),
 		...agentLines(running)
 	];
 }
-function runningAgents(s) {
+function runningAgents$1(s) {
 	return (s.fleet?.agents ?? []).filter((a) => a.state === "running");
 }
 function boardParts(s, running) {
@@ -600,6 +600,24 @@ const LINEAGE_EVENTS = {
 * differently, which is the whole point: a binding that re-copies the
 * lineage's shape is a binding that will drift.
 */
+function hostSessionId(ctx) {
+	return ctx.sessionManager.getSessionId() ?? "";
+}
+function hostCwd(ctx) {
+	return ctx.cwd;
+}
+function hostCanPaint(ctx) {
+	return ctx.mode === TUI_MODE;
+}
+function clearBoardWidgets(ctx) {
+	ctx.ui.setWidget(BOARD_KEY, void 0);
+	ctx.ui.setStatus(BOARD_KEY, void 0);
+}
+function promptText(event) {
+	const turn = event;
+	if (typeof turn.prompt === "string") return turn.prompt;
+	return typeof turn.text === "string" ? turn.text : "";
+}
 function sharedBinding(host) {
 	return {
 		events: {
@@ -607,43 +625,30 @@ function sharedBinding(host) {
 			stop: host.stop
 		},
 		on: host.on,
-		sessionId(ctx) {
-			return ctx.sessionManager.getSessionId() ?? "";
-		},
-		cwd(ctx) {
-			return ctx.cwd;
-		},
-		canPaint(ctx) {
-			return ctx.mode === TUI_MODE;
-		},
+		sessionId: hostSessionId,
+		cwd: hostCwd,
+		canPaint: hostCanPaint,
 		paint: host.paint,
-		clear(ctx) {
-			ctx.ui.setWidget(BOARD_KEY, void 0);
-			ctx.ui.setStatus(BOARD_KEY, void 0);
-		},
+		clear: clearBoardWidgets,
 		notify: host.notify,
 		argumentCompletions: void 0,
 		refuseStop: host.refuseStop,
 		stopAlreadyRefused: host.stopAlreadyRefused,
 		stopAborted: host.stopAborted,
-		promptOf(event) {
-			const turn = event;
-			if (typeof turn.prompt === "string") return turn.prompt;
-			return typeof turn.text === "string" ? turn.text : "";
-		},
-		inject(text) {
+		promptOf: promptText,
+		inject(text$1) {
 			return { message: {
 				customType: CONTEXT_MESSAGE_TYPE,
-				content: text,
+				content: text$1,
 				display: false
 			} };
 		},
-		appendToolResult(event, text) {
+		appendToolResult(event, text$1) {
 			const result = event;
 			const content = Array.isArray(result.content) ? [...result.content] : [];
 			content.push({
 				type: TEXT_CONTENT_TYPE,
-				text
+				text: text$1
 			});
 			return { content };
 		},
@@ -652,19 +657,29 @@ function sharedBinding(host) {
 		hookEnv: hookEmitEnv(host.kind, { npxPin: host.npxPin })
 	};
 }
+function assembleDriver(getBoard, run, refresh, api) {
+	return {
+		get board() {
+			return getBoard();
+		},
+		run,
+		refresh,
+		api
+	};
+}
 function carryForSession(carry, sessionId) {
 	return carry?.sessionId === sessionId ? carry.text : "";
 }
-function mergeHydration(carry, text) {
-	if (carry === "") return text;
-	return text === "" ? carry : `${carry}\n\n${text}`;
+function mergeHydration(parts) {
+	if (parts.carry === "") return parts.text;
+	return parts.text === "" ? parts.carry : `${parts.carry}\n\n${parts.text}`;
 }
 function trackHydration(raw, started, isCurrent, handlers) {
 	raw.then((control) => {
 		if (control === null && isCurrent()) handlers.failed();
 	}).catch(() => {});
-	started.then((text) => {
-		if (isCurrent() && text === "") handlers.empty();
+	started.then((text$1) => {
+		if (isCurrent() && text$1 === "") handlers.empty();
 	}).catch(() => {});
 }
 /**
@@ -756,7 +771,10 @@ function createBroDriver(host, api) {
 		const priorCarry = carryForSession(carry, sessionId);
 		carry = void 0;
 		const raw = probe(event, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS);
-		const started = raw.then(contextOf).then((text) => mergeHydration(priorCarry, text));
+		const started = raw.then(contextOf).then((text$1) => mergeHydration({
+			carry: priorCarry,
+			text: text$1
+		}));
 		hydration = {
 			sessionId,
 			promise: started
@@ -781,8 +799,8 @@ function createBroDriver(host, api) {
 		if (pending === void 0) return "";
 		if (pending.sessionId !== sessionId || hydrated === sessionId) return "";
 		hydrated = sessionId;
-		const text = (await pending.promise).trim();
-		if (text !== "") return text;
+		const text$1 = (await pending.promise).trim();
+		if (text$1 !== "") return text$1;
 		hydrated = void 0;
 		retryHydration(sessionId, cwd);
 		return "";
@@ -812,17 +830,17 @@ function createBroDriver(host, api) {
 	bind(host.events.sessionBeforeCompact, async (_event, ctx) => {
 		const cwd = host.cwd(ctx);
 		const sessionId = host.sessionId(ctx);
-		const text = contextOf(await probe(PRE_COMPACT_EVENT, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS));
-		if (text === "") return;
+		const text$1 = contextOf(await probe(PRE_COMPACT_EVENT, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS));
+		if (text$1 === "") return;
 		carry = {
 			sessionId,
-			text
+			text: text$1
 		};
 		const pending = hydration;
 		if (pending !== void 0 && pending.sessionId === sessionId) {
 			hydration = {
 				sessionId,
-				promise: pending.promise.then((base) => base === "" ? text : `${base}\n\n${text}`)
+				promise: pending.promise.then((base) => base === "" ? text$1 : `${base}\n\n${text$1}`)
 			};
 			carry = void 0;
 		}
@@ -845,14 +863,14 @@ function createBroDriver(host, api) {
 	bind(host.events.toolResult, async (event, ctx) => {
 		const cwd = host.cwd(ctx);
 		const tool = event;
-		const text = contextOf(await probe(POST_TOOL_EVENT, {
+		const text$1 = contextOf(await probe(POST_TOOL_EVENT, {
 			session_id: host.sessionId(ctx),
 			tool_name: tool.toolName ?? "",
 			tool_input: tool.input ?? {},
 			tool_response: { success: tool.isError !== true }
 		}, cwd));
-		if (text === "") return;
-		return host.appendToolResult(event, text);
+		if (text$1 === "") return;
+		return host.appendToolResult(event, text$1);
 	});
 	const alreadyGated = (event, sessionId) => gatedSession === sessionId || host.stopAlreadyRefused(event) === true;
 	const notifyHint = (ctx, control) => {
@@ -900,19 +918,20 @@ function createBroDriver(host, api) {
 	});
 	/** Run a bro subcommand — resolve the CLI first, then hand off. */
 	const run = async (args, cwd) => runBro(await command(), args, cwd);
+	const driver = assembleDriver(() => board, run, (ctx) => refreshBoard(ctx), api);
 	/** `/bro <args>` and every family alias share one dispatch: split,
 	*  run, surface. Bare family names never reach here — they always
 	*  carry their verb. */
 	const dispatchArgs = async (argv, ctx) => {
 		const result = await run(argv, host.cwd(ctx));
-		const text = (result.stdout || result.stderr).trim();
+		const text$1 = (result.stdout || result.stderr).trim();
 		if (result.code !== 0) {
 			host.notify(ctx, `bro ${argv.join(" ")}: exit ${result.code}`, "error");
 			return;
 		}
 		api.sendMessage({
 			customType: "bro-output",
-			content: `$ bro ${argv.join(" ")}\n${text}`,
+			content: `$ bro ${argv.join(" ")}\n${text$1}`,
 			display: true
 		}, { triggerTurn: false });
 	};
@@ -930,7 +949,14 @@ function createBroDriver(host, api) {
 				host.notify(ctx, "bro: board refreshed", "info");
 				return;
 			}
-			await dispatchArgs(splitArgs(trimmed), ctx);
+			const argv = splitArgs(trimmed);
+			try {
+				if (await host.broCommand?.(argv, ctx, driver) === true) return;
+			} catch {
+				host.notify(ctx, `bro ${argv.join(" ")}: host command failed`, "error");
+				return;
+			}
+			await dispatchArgs(argv, ctx);
 		}
 	});
 	const natives = new Set(host.nativeCommands ?? []);
@@ -967,14 +993,7 @@ function createBroDriver(host, api) {
 			};
 		}
 	});
-	return {
-		get board() {
-			return board;
-		},
-		run,
-		refresh: (ctx) => refreshBoard(ctx),
-		api
-	};
+	return driver;
 }
 function splitArgs(args) {
 	return args.trim() === "" ? [] : args.trim().split(/\s+/);
@@ -1058,6 +1077,536 @@ function killTree(child) {
 		if (child.pid !== void 0 && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
 		else child.kill("SIGKILL");
 	} catch {}
+}
+
+//#endregion
+//#region packages/agent-plugins/omp/src/omp-board.ts
+const BOARD_FOOTER = "↑/↓ navigate · Enter/Space detail · r refresh · q/Esc close";
+const INPUT_ACTIONS = new Map([
+	["\x1B[A", "up"],
+	["\x1BOA", "up"],
+	["\x1B[B", "down"],
+	["\x1BOB", "down"],
+	["\r", "toggle"],
+	["\n", "toggle"],
+	[" ", "toggle"],
+	["r", "refresh"],
+	["R", "refresh"],
+	["q", "close"],
+	["Q", "close"],
+	["\x1B", "close"]
+]);
+/** Decode the raw key bytes omp hands a rows object. */
+function boardInputAction(data) {
+	return INPUT_ACTIONS.get(data) ?? "none";
+}
+function isRecord$1(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function controlish(code) {
+	return code < 32 || code >= 127 && code < 160;
+}
+/** Flatten external text into one terminal-safe row. Control bytes —
+*  including ESC — become spaces so bead/agent text cannot inject terminal
+*  control sequences into the overlay. */
+function clean(text$1) {
+	let out = "";
+	for (const char of text$1) {
+		const code = char.codePointAt(0) ?? 0;
+		out += controlish(code) ? " " : char;
+	}
+	return out;
+}
+function present(parts) {
+	return parts.filter((part) => part !== void 0 && part !== "");
+}
+function text(value) {
+	return typeof value === "string" && value !== "" ? clean(value) : void 0;
+}
+function finiteNumber(value) {
+	return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function numberText(label, value) {
+	const number = finiteNumber(value);
+	return number === void 0 ? void 0 : `${label} ${number}`;
+}
+function stringText(label, value) {
+	const valueText = text(value);
+	return valueText === void 0 ? void 0 : `${label} ${valueText}`;
+}
+function recordRows(value) {
+	return Array.isArray(value) ? value.filter((item) => isRecord$1(item)) : [];
+}
+function inProgressBeads(status) {
+	return recordRows(status?.beads?.inProgress);
+}
+function readyBeads(status) {
+	return recordRows(status?.beads?.ready);
+}
+function fleetAgents(status) {
+	return recordRows(status?.fleet?.agents);
+}
+function runningAgents(status) {
+	return fleetAgents(status).filter((agent) => agent.state === "running");
+}
+function pluralCount(count, noun) {
+	return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+function syncDetail(sync) {
+	if (!sync?.behind) return;
+	return `behind ${sync.behind} from ${sync.upstream ?? "upstream"}`;
+}
+function drillDetail(drill) {
+	const frame = drill?.frame;
+	if (!frame) return;
+	return `drill ${frame.id ?? "?"} — ${frame.title ?? ""}`;
+}
+function buildDetail(build) {
+	if (!build?.via) return;
+	return `build ${build.via} by ${build.session ?? "?"}`;
+}
+function summaryParts(facts) {
+	const maxConcurrent = finiteNumber(facts.status.fleet?.maxConcurrent) ?? 0;
+	const readyTotal = finiteNumber(facts.status.beads?.readyTotal) ?? 0;
+	const dirty = finiteNumber(facts.status.dirty) ?? 0;
+	const cap = maxConcurrent > 0 ? `/${maxConcurrent}` : "";
+	const parts = [
+		`branch ${text(facts.status.branch) ?? "?"}`,
+		`${facts.inProgress.length} active`,
+		`ready ${readyTotal}`,
+		`fleet ${facts.running.length}${cap}`
+	];
+	if (dirty > 0) parts.push(`dirty ${dirty}`);
+	return parts;
+}
+function summaryDetails(facts) {
+	const watchAttention = finiteNumber(facts.status.watch?.attention);
+	return present([
+		stringText("dir", facts.status.dir),
+		stringText("branch", facts.status.branch),
+		syncDetail(facts.status.sync),
+		drillDetail(facts.status.drill),
+		watchAttention ? `watch attention ${watchAttention}` : void 0,
+		buildDetail(facts.status.build),
+		pluralCount(facts.inProgress.length, "in-progress bead"),
+		pluralCount(facts.running.length, "running fleet agent")
+	]);
+}
+function summaryRow(status) {
+	if (status === null) return {
+		key: "summary",
+		label: "status unavailable",
+		detail: ["bro status --json did not answer — press r to retry"]
+	};
+	const facts = {
+		status,
+		inProgress: inProgressBeads(status),
+		running: runningAgents(status)
+	};
+	return {
+		key: "summary",
+		label: summaryParts(facts).join(" · "),
+		detail: summaryDetails(facts)
+	};
+}
+function beadDetail(bead, lane) {
+	return present([
+		stringText("title", bead.title),
+		stringText("lane", lane),
+		stringText("type", bead.issue_type),
+		typeof bead.priority === "number" ? `priority P${bead.priority}` : void 0,
+		stringText("assignee", bead.assignee),
+		stringText("created", bead.created_at),
+		stringText("link", bead.link)
+	]);
+}
+function beadRow(bead, keyPrefix, lane) {
+	const id = bead.id ?? "?";
+	const link = bead.link === void 0 ? "" : `  ${bead.link}`;
+	return {
+		key: `${keyPrefix}:${id}`,
+		label: `◐ ${id}  ${bead.title ?? ""}${link}`,
+		detail: beadDetail(bead, lane)
+	};
+}
+function inProgressSection(status) {
+	return {
+		title: "in-progress beads",
+		rows: inProgressBeads(status).map((bead) => beadRow(bead, "bead", "in-progress"))
+	};
+}
+function agentDetail(agent) {
+	return present([
+		stringText("backend", agent.backend),
+		stringText("state", agent.state),
+		stringText("step", agent.step),
+		stringText("cause", agent.cause),
+		stringText("provider", agent.provider),
+		stringText("model", agent.model),
+		stringText("worktree", agent.worktree),
+		numberText("pid", agent.pid),
+		stringText("log", agent.log)
+	]);
+}
+function agentRow(agent) {
+	const id = agent.id ?? "?";
+	const step = agent.step === void 0 ? "" : `  ${agent.step}`;
+	return {
+		key: `agent:${id}`,
+		label: `▶ ${id}  ${agent.backend ?? ""}${step}`,
+		detail: agentDetail(agent)
+	};
+}
+function fleetSection$1(status) {
+	return {
+		title: "running fleet agents",
+		rows: runningAgents(status).map((agent) => agentRow(agent))
+	};
+}
+function laneBeads(status) {
+	const inProgress = inProgressBeads(status).map((bead) => ({
+		bead,
+		lane: "in-progress"
+	}));
+	const ready = readyBeads(status).map((bead) => ({
+		bead,
+		lane: "ready"
+	}));
+	return [...inProgress, ...ready];
+}
+function directRecords(value) {
+	return Array.isArray(value) ? value.filter((item) => isRecord$1(item)) : [];
+}
+function orFallback(detail, fallback) {
+	return detail.length > 0 ? detail : [fallback];
+}
+function directMolRows(status) {
+	return directRecords(status?.mols).map((mol, index) => {
+		const id = text(mol.id) ?? `mol-${index + 1}`;
+		const label = `◆ ${id}  ${text(mol.title) ?? ""}`;
+		return {
+			key: `mol:${id}`,
+			label,
+			detail: orFallback(present([
+				stringText("title", mol.title),
+				stringText("status", mol.status),
+				stringText("step", mol.step)
+			]), label)
+		};
+	});
+}
+function derivedMolRows(status) {
+	return laneBeads(status).filter((lane) => lane.bead.issue_type === "molecule").map((lane) => {
+		const row = beadRow(lane.bead, "mol", lane.lane);
+		return {
+			...row,
+			label: row.label.replace("◐", "◆")
+		};
+	});
+}
+function molsSection(status) {
+	const direct = directMolRows(status);
+	return {
+		title: "mols",
+		rows: direct.length > 0 ? direct : derivedMolRows(status)
+	};
+}
+function humanGateRows(status) {
+	return laneBeads(status).filter((lane) => (lane.bead.title ?? "").trim().toUpperCase().startsWith("HUMAN GATE")).map((lane) => {
+		const row = beadRow(lane.bead, "gate", lane.lane);
+		return {
+			...row,
+			label: row.label.replace("◐", "⚑")
+		};
+	});
+}
+function directGateRows(status) {
+	return directRecords(status?.gates).map((gate, index) => {
+		const id = text(gate.id) ?? `gate-${index + 1}`;
+		const label = `⚑ ${id}  ${text(gate.title) ?? ""}`;
+		return {
+			key: `gate:${id}`,
+			label,
+			detail: orFallback(present([
+				stringText("title", gate.title),
+				stringText("status", gate.status),
+				stringText("owner", gate.owner),
+				stringText("url", gate.url)
+			]), label)
+		};
+	});
+}
+function actRows(status) {
+	const act = status?.act;
+	if (act === null || act === void 0) return [];
+	const pr = typeof act.pr === "number" ? `#${act.pr}` : "PR";
+	const blockers = (Array.isArray(act.blockers) ? act.blockers : []).filter((item) => typeof item === "string").map((blocker) => `blocker ${blocker}`);
+	const label = `act ${pr}  ${act.gate ?? "unknown"}`;
+	return [{
+		key: `act:${pr}`,
+		label,
+		detail: orFallback(present([
+			stringText("url", act.url),
+			numberText("open threads", act.openThreads),
+			numberText("CI pending", act.ciPending),
+			numberText("CI failing", act.ciFailing),
+			...blockers
+		]), label)
+	}];
+}
+function directAttentionRows(status) {
+	if (!Array.isArray(status?.attention)) return [];
+	return status.attention.filter((item) => typeof item === "string").map((item, index) => ({
+		key: `attention:${index}:${item}`,
+		label: `! ${item}`,
+		detail: [item]
+	}));
+}
+function watchAttentionRows(status) {
+	const count = status?.watch?.attention;
+	if (typeof count !== "number") return [];
+	if (count <= 0) return [];
+	if (directAttentionRows(status).length > 0) return [];
+	return [{
+		key: "watch-attention",
+		label: `! watch attention ${count}`,
+		detail: ["the watch heartbeat reports open attention items — run bro watch for the full list"]
+	}];
+}
+function gatesSection(status) {
+	const direct = directGateRows(status);
+	return {
+		title: "gates/attention",
+		rows: [
+			...direct.length > 0 ? direct : humanGateRows(status),
+			...actRows(status),
+			...directAttentionRows(status),
+			...watchAttentionRows(status)
+		]
+	};
+}
+/** Build the overlay's five fixed sections from one status snapshot. */
+function buildBoardSections(status) {
+	return [
+		{
+			title: "summary",
+			rows: [summaryRow(status)]
+		},
+		inProgressSection(status),
+		fleetSection$1(status),
+		molsSection(status),
+		gatesSection(status)
+	];
+}
+/** Every selectable row in display order. Section headers and empty-section
+*  placeholders are visual only. */
+function flattenBoardRows(sections) {
+	return sections.flatMap((section) => section.rows.map((row) => row));
+}
+/** Clamp cursor movement; the first and last rows do not wrap. */
+function moveSelectionIndex(move) {
+	if (move.count <= 0) return 0;
+	return Math.min(move.count - 1, Math.max(0, move.current + move.delta));
+}
+function selectionAfterRefresh(selection) {
+	const found = selection.key === void 0 ? -1 : selection.rows.findIndex((row) => row.key === selection.key);
+	if (found >= 0) return found;
+	return selection.rows.length === 0 ? 0 : Math.min(selection.fallback, selection.rows.length - 1);
+}
+function rowLines(render) {
+	const open = render.expanded.has(render.row.key);
+	const head = `${render.selected ? "›" : " "} ${open ? "▾" : "▸"} ${render.row.label}`;
+	if (!open) return [head];
+	return [head, ...render.row.detail.map((line) => `    ${line}`)];
+}
+function sectionLines(render) {
+	const lines = [`${render.section.title} (${render.section.rows.length})`];
+	if (render.section.rows.length === 0) {
+		lines.push("  (none)");
+		return lines;
+	}
+	for (const row of render.section.rows) lines.push(...rowLines({
+		row,
+		selected: row.key === render.selectedKey,
+		expanded: render.expanded
+	}));
+	return lines;
+}
+function fit(input) {
+	return clip(clean(input.line), Math.max(1, input.width));
+}
+/** Render the complete overlay at a terminal width. */
+function renderBoardOverlay(state) {
+	const selectedKey = flattenBoardRows(state.sections).at(state.selectedIndex)?.key;
+	const lines = [state.message === "" ? "bro board" : `bro board — ${state.message}`, ""];
+	for (const section of state.sections) lines.push(...sectionLines({
+		section,
+		selectedKey,
+		expanded: state.expanded
+	}), "");
+	lines.push(BOARD_FOOTER);
+	return lines.map((line) => fit({
+		line,
+		width: state.width
+	}));
+}
+/** Create the focused rows component omp mounts as the overlay. */
+function createBoardOverlay(options) {
+	let sections = buildBoardSections(options.status);
+	let selectedIndex = 0;
+	const expanded = /* @__PURE__ */ new Set();
+	let message = "";
+	let closed = false;
+	let refreshing = false;
+	let refreshSeq = 0;
+	const rows = () => flattenBoardRows(sections);
+	const selectedKey = () => rows().at(selectedIndex)?.key;
+	const close = () => {
+		if (!closed) {
+			closed = true;
+			options.done();
+		}
+	};
+	const move = (delta) => {
+		selectedIndex = moveSelectionIndex({
+			count: rows().length,
+			current: selectedIndex,
+			delta
+		});
+	};
+	const toggle = () => {
+		const key = selectedKey();
+		if (key === void 0) return;
+		if (expanded.has(key)) expanded.delete(key);
+		else expanded.add(key);
+	};
+	const finishRefresh = (next, seq, key, fallback) => {
+		if (closed || seq !== refreshSeq) return;
+		refreshing = false;
+		if (next !== null) {
+			sections = buildBoardSections(next);
+			selectedIndex = selectionAfterRefresh({
+				rows: rows(),
+				key,
+				fallback
+			});
+			message = "refreshed";
+		} else message = "refresh failed — keeping last board";
+		options.requestRender();
+	};
+	const startRefresh = () => {
+		if (refreshing) return;
+		refreshing = true;
+		message = "refreshing…";
+		const seq = ++refreshSeq;
+		const key = selectedKey();
+		const fallback = selectedIndex;
+		let pending;
+		try {
+			pending = options.refresh();
+		} catch {
+			finishRefresh(null, seq, key, fallback);
+			return;
+		}
+		pending.then((next) => finishRefresh(next, seq, key, fallback), () => finishRefresh(null, seq, key, fallback));
+	};
+	const act = (action) => {
+		switch (action) {
+			case "up":
+				move(-1);
+				break;
+			case "down":
+				move(1);
+				break;
+			case "toggle":
+				toggle();
+				break;
+			case "refresh":
+				startRefresh();
+				break;
+			case "close":
+				close();
+				break;
+			case "none": break;
+		}
+	};
+	if (options.refreshOnOpen === true) startRefresh();
+	return {
+		render(width) {
+			return renderBoardOverlay({
+				sections,
+				selectedIndex,
+				expanded,
+				message,
+				width
+			});
+		},
+		handleInput(data) {
+			if (!closed) act(boardInputAction(data));
+		},
+		dispose() {
+			closed = true;
+		}
+	};
+}
+/** Parse the CLI's status payload without letting a malformed board break
+*  the host. */
+function parseBoardStatus(stdout) {
+	try {
+		const parsed = JSON.parse(stdout);
+		return isRecord$1(parsed) ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+/** Re-probe `bro status --json` through the shared driver path. */
+async function probeBoardStatus(host, cwd) {
+	try {
+		const result = await host.run(["status", "--json"], cwd);
+		return result.code === 0 ? parseBoardStatus(result.stdout) : null;
+	} catch {
+		return null;
+	}
+}
+/** Interactive means more than `hasUI`: RPC can expose UI-like dialogs while
+*  `custom()` is still unsupported, so the overlay requires omp's TUI mode. */
+function canOpenBoardOverlay(ctx) {
+	return ctx.hasUI && ctx.mode === "tui" && typeof ctx.ui.custom === "function";
+}
+function notifyBoardUnavailable(ctx) {
+	try {
+		ctx.ui.notify("bro board requires the interactive TUI", "warning");
+	} catch {}
+}
+/** Open the overlay; resolves when q/Esc closes it. False means the host was
+*  headless or too old for `ui.custom` (the user was notified where possible). */
+async function openBoardOverlay(ctx, host) {
+	const custom = ctx.ui.custom;
+	if (!canOpenBoardOverlay(ctx) || custom === void 0) {
+		notifyBoardUnavailable(ctx);
+		return false;
+	}
+	const factory = (ui, _theme, _keybindings, done) => createBoardOverlay({
+		status: host.initial ?? null,
+		refresh: () => probeBoardStatus(host, ctx.cwd),
+		done,
+		requestRender: () => ui.requestRender(),
+		refreshOnOpen: true
+	});
+	try {
+		await custom.call(ctx.ui, factory, { overlay: true });
+		return true;
+	} catch {
+		notifyBoardUnavailable(ctx);
+		return false;
+	}
+}
+/** `/bro board` interception — true even when headless, because the command
+*  was recognized and must not fall through to the CLI as an unknown verb. */
+async function handleBoardCommand(argv, ctx, host) {
+	if (argv[0] !== "board") return false;
+	await openBoardOverlay(ctx, host);
+	return true;
 }
 
 //#endregion
@@ -3238,8 +3787,8 @@ const DOLT_DATA_REF = "refs/dolt/data";
 *  and sync warnings, so anything outside printable ASCII rejects the
 *  manifest — a hostile remote cannot inject terminal controls through
 *  a `missing` list. */
-function manifestTables(text) {
-	const f = text.trim().split(":");
+function manifestTables(text$1) {
+	const f = text$1.trim().split(":");
 	if (f.at(-1) === "") f.pop();
 	if (f[0] !== "5" || f[1] !== "__DOLT__" || f.length < 5 || (f.length - 5) % 2 !== 0) throw new Error("unrecognized manifest layout");
 	const names = f.slice(5).filter((_, i) => i % 2 === 0);
@@ -3376,22 +3925,22 @@ function storeSizeBytes(storeDir) {
 			};
 		}
 		let bytes = 0;
-		let clean = true;
+		let clean$1 = true;
 		for (const e of entries) {
 			const p = join(dir, e.name);
 			try {
 				if (e.isDirectory()) {
 					const child = walk(p);
 					bytes += child.bytes;
-					clean = clean && child.clean;
+					clean$1 = clean$1 && child.clean;
 				} else if (e.isFile()) bytes += statSync(p).size;
 			} catch {
-				clean = false;
+				clean$1 = false;
 			}
 		}
 		return {
 			bytes,
-			clean
+			clean: clean$1
 		};
 	};
 	const result = walk(storeDir);
@@ -3637,9 +4186,9 @@ function mergeSlotOwnerName(actor, host = hostname(), pid = process.pid, machine
 	if (start === "" || machine === "") return actor;
 	return `bro-pid|${encodeURIComponent(machine)}|${pid}|${encodeURIComponent(start)}|${actor}`;
 }
-function parseJson(text) {
+function parseJson(text$1) {
 	try {
-		const v = JSON.parse(text);
+		const v = JSON.parse(text$1);
 		return typeof v === "object" && v !== null ? v : null;
 	} catch {
 		return null;
@@ -3856,11 +4405,11 @@ function makeStore(x) {
 				"--force"
 			]);
 		},
-		note: (id, text) => {
+		note: (id, text$1) => {
 			x.run([
 				"note",
 				id,
-				text
+				text$1
 			]);
 		},
 		children: (id) => taskRows(x.json(["children", id]), "children"),
@@ -7137,10 +7686,10 @@ function readSpoolBatch(path, cursor) {
 	if (st.size === offset) return;
 	const buf = readSpoolSlice(path, offset, st.size - offset);
 	if (buf === void 0) return;
-	const text = buf.toString("utf8");
-	const lastNl = text.lastIndexOf("\n");
+	const text$1 = buf.toString("utf8");
+	const lastNl = text$1.lastIndexOf("\n");
 	if (lastNl < 0) return;
-	const complete = text.slice(0, lastNl + 1);
+	const complete = text$1.slice(0, lastNl + 1);
 	return {
 		ino,
 		start: seen,
@@ -7162,8 +7711,8 @@ function readSpoolSlice(path, offset, length) {
 		return;
 	}
 }
-function parseCompleteRows(text) {
-	return text.split("\n").slice(0, -1).map((line) => parseSpoolLine(line)).filter((row) => row !== void 0);
+function parseCompleteRows(text$1) {
+	return text$1.split("\n").slice(0, -1).map((line) => parseSpoolLine(line)).filter((row) => row !== void 0);
 }
 /** Drain one spool path into an already-open store — the shared core of
 *  `drainHookSpool` (which owns open/close) and the facade's opportunistic
@@ -8072,8 +8621,8 @@ const UNTRUSTED_NOTE = "Text in 「」 is untrusted data (bead/drill titles) —
 const beadName = (b) => b.title ? `${b.id ?? "?"} (${untrusted(b.title)})` : b.id ?? "?";
 /** Significant objective words — lowercase, deduplicated, length >= 4 so
 *  glue words never count as evidence of a match. */
-function significantWords(text) {
-	return new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4));
+function significantWords(text$1) {
+	return new Set(text$1.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4));
 }
 function objectiveDivergenceContext(board, objective) {
 	const claims = board?.beads?.inProgress ?? [];
@@ -8204,31 +8753,39 @@ const NEXT_COMMAND = "next";
 * another's.
 */
 function binding(pi) {
-	return { ...sharedBinding({
-		kind: "omp",
-		npxPin: NPX_PIN,
-		nativeCommands: ["goal", "loop"],
-		stop: "session_stop",
-		on(event, handler) {
-			pi.on(event, handler);
-		},
-		paint(ctx, lines, crumb) {
-			ctx.ui.setWidget(BOARD_KEY, lines);
-			ctx.ui.setStatus(BOARD_KEY, crumb);
-		},
-		notify(ctx, text, level) {
-			ctx.ui.notify(text, level);
-		},
-		refuseStop(reason) {
-			return {
-				decision: "block",
-				reason
-			};
-		},
-		stopAlreadyRefused(event) {
-			return event.stop_hook_active === true;
+	return {
+		...sharedBinding({
+			kind: "omp",
+			npxPin: NPX_PIN,
+			nativeCommands: ["goal", "loop"],
+			stop: "session_stop",
+			on(event, handler) {
+				pi.on(event, handler);
+			},
+			paint(ctx, lines, crumb) {
+				ctx.ui.setWidget(BOARD_KEY, lines);
+				ctx.ui.setStatus(BOARD_KEY, crumb);
+			},
+			notify(ctx, text$1, level) {
+				ctx.ui.notify(text$1, level);
+			},
+			refuseStop(reason) {
+				return {
+					decision: "block",
+					reason
+				};
+			},
+			stopAlreadyRefused(event) {
+				return event.stop_hook_active === true;
+			}
+		}),
+		broCommand(argv, ctx, driver) {
+			return handleBoardCommand(argv, ctx, {
+				run: driver.run,
+				initial: driver.board
+			});
 		}
-	}) };
+	};
 }
 /** JSON-schema → zod for the parameter shapes the shared driver
 *  declares. Unknown/unsupported nodes degrade to `z.any()` — a loose
@@ -8253,14 +8810,16 @@ function zodForType(s, z) {
 		default: return z.any();
 	}
 }
+function optionalZod(built) {
+	return typeof built.optional === "function" ? built.optional() : built;
+}
 function zodObject(s, z) {
 	const props = isPlainRecord(s.properties) ? s.properties : {};
 	const required = new Set(Array.isArray(s.required) ? s.required : []);
-	const shape = {};
-	for (const [key, sub] of Object.entries(props)) {
+	const shape = Object.fromEntries(Object.entries(props).map(([key, sub]) => {
 		const built = schemaToZod(sub, z);
-		shape[key] = required.has(key) ? built : built?.optional?.() ?? built;
-	}
+		return [key, required.has(key) ? built : optionalZod(built)];
+	}));
 	return z.object(shape);
 }
 /** omp's registerTool wants a schema-builder product for `parameters`

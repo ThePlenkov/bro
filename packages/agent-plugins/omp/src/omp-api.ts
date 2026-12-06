@@ -12,11 +12,46 @@ import type { BroContext } from '@broject/adapter-core/host';
 /** A UI notification level. */
 export type OmpLevel = 'info' | 'warning' | 'error';
 
-/** The UI surface an extension may touch. */
+/** A rows-object custom view — the dependency-free render contract the
+ *  overlay uses. The host cuts rows to width and sends raw terminal input
+ *  to `handleInput`. */
+export interface OmpRowsView {
+  render(width: number): readonly string[];
+  handleInput?(data: string): void;
+  dispose?(): void;
+}
+
+/** The host handle a custom factory receives. Only the surface this
+ *  adapter uses is declared; upstream carries the full contract. */
+export interface OmpCustomUiHost {
+  requestRender(): void;
+  size(): { readonly columns: number; readonly rows: number };
+  suspend<R>(run: () => Promise<R>): Promise<R>;
+}
+
+export type OmpCustomFactory<T> = (
+  ui: OmpCustomUiHost,
+  theme: unknown,
+  keybindings: unknown,
+  done: (result: T) => void
+) => OmpRowsView | Promise<OmpRowsView>;
+
+export interface OmpCustomOptions {
+  overlay?: boolean;
+  fullscreen?: boolean;
+  mouse?: 'click' | 'drag' | 'any' | 'off';
+  onHandle?: (handle: { readonly closed: boolean; close(): void; isFocused(): boolean }) => void;
+  signal?: AbortSignal;
+}
+
+/** The UI surface an extension may touch. `custom` is absent on older
+ *  hosts and unsupported outside the interactive TUI, so callers probe it
+ *  together with `hasUI` and `mode`. */
 export interface OmpUi {
   notify(message: string, type?: OmpLevel): void;
   setStatus(key: string, text: string | undefined): void;
   setWidget(key: string, content: string[] | undefined): void;
+  custom?<T>(factory: OmpCustomFactory<T>, options?: OmpCustomOptions): Promise<T>;
 }
 
 /** The session reader — the id is what bro's markers are keyed by. */

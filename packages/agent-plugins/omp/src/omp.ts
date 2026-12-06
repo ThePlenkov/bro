@@ -54,6 +54,7 @@ import {
   sharedBinding,
 } from '@broject/adapter-core/host';
 import type { OmpApi, OmpContext } from './omp-api.ts';
+import { handleBoardCommand } from './omp-board.ts';
 import { installOmpSupervision, OMP_SUPERVISION_HOST } from './omp-supervision.ts';
 import { installModeBridges } from './omp-modes.ts';
 
@@ -106,6 +107,9 @@ function binding(pi: OmpApi): BroHostBinding<OmpContext> {
         return stop.stop_hook_active === true;
       },
     }),
+    broCommand(argv, ctx, driver) {
+      return handleBoardCommand(argv, ctx, { run: driver.run, initial: driver.board });
+    },
   };
 }
 
@@ -148,14 +152,19 @@ function zodForType(s: Record<string, unknown>, z: NonNullable<OmpApi['zod']>): 
   }
 }
 
+function optionalZod(built: { optional?: () => unknown }): unknown {
+  return typeof built.optional === 'function' ? built.optional() : built;
+}
+
 function zodObject(s: Record<string, unknown>, z: NonNullable<OmpApi['zod']>): unknown {
   const props = isPlainRecord(s.properties) ? s.properties : {};
   const required = new Set(Array.isArray(s.required) ? (s.required as string[]) : []);
-  const shape: Record<string, unknown> = {};
-  for (const [key, sub] of Object.entries(props)) {
-    const built = schemaToZod(sub, z) as { optional?: () => unknown };
-    shape[key] = required.has(key) ? built : (built?.optional?.() ?? built);
-  }
+  const shape = Object.fromEntries(
+    Object.entries(props).map(([key, sub]) => {
+      const built = schemaToZod(sub, z) as { optional?: () => unknown };
+      return [key, required.has(key) ? built : optionalZod(built)];
+    })
+  );
   return z.object(shape);
 }
 
