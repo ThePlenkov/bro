@@ -78,14 +78,19 @@ develop = { landed = "end" }
   );
 }
 
-async function runFanoutEvidenceRun(pr: string, mergeSha: string) {
+interface EvidenceIdentity {
+  pr: string;
+  mergeSha: string;
+}
+
+async function runFanoutEvidenceRun(identity: EvidenceIdentity) {
   const slice = fanoutEvidenceSlice();
   const formula = fanoutEvidenceFormula();
   const child = {
     runId: '',
     outcome: 'end',
     stage: 'capture',
-    landing: { pr, mergeSha },
+    landing: { ...identity },
   } as ChildOutcome;
   const fanout = fanoutStage({
     drive: (_call, driven) => ({ ...child, runId: driven.run }),
@@ -117,15 +122,15 @@ async function runFanoutEvidenceRun(pr: string, mergeSha: string) {
 
 function assertFanoutIdentity(
   run: { payload: FanoutPayload; journaled: FanoutPayload | undefined; call: StageCall },
-  pr: string,
-  mergeSha: string
+  identity: EvidenceIdentity
 ): void {
-  assert.deepEqual(run.payload.slices[0]?.landing, { pr, mergeSha });
-  assert.deepEqual(run.journaled?.slices[0]?.landing, { pr, mergeSha });
-  assert.deepEqual(landedPr(run.call), { pr, mergeSha });
+  assert.deepEqual(run.payload.slices[0]?.landing, identity);
+  assert.deepEqual(run.journaled?.slices[0]?.landing, identity);
+  assert.deepEqual(landedPr(run.call), identity);
 }
 
-function evidenceHost(pr: string, mergeSha: string, spec?: { pr: string; path: string }) {
+function evidenceHost(identity: EvidenceIdentity, spec?: { pr: string; path: string }) {
+  const { pr, mergeSha } = identity;
   const repo = 'ThePlenkov/bro';
   const reads: PrTarget[] = [];
   const checkShas: string[] = [];
@@ -271,10 +276,10 @@ describe('production engines(dir)', () => {
   test('bro-l42lx.27: a landed child PR+sha reaches parent evidence as the exact PR identity', async () => {
     const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
     const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
-    assertFanoutIdentity(run, pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
+    assertFanoutIdentity(run, { pr, mergeSha });
 
-    const fixture = evidenceHost(pr, mergeSha);
+    const fixture = evidenceHost({ pr, mergeSha });
     const out = await invokeEvidenceInRepo(fixture.host, run.call);
     assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
     assert.equal(out.verdict, 'proven');
@@ -287,11 +292,11 @@ describe('production engines(dir)', () => {
     const specPr = 'https://github.com/ThePlenkov/bro/pull/1668';
     const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
     const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
     run.call.ctx.pr = specPr;
 
     assert.deepEqual(landedPr(run.call), { pr, mergeSha });
-    const fixture = evidenceHost(pr, mergeSha);
+    const fixture = evidenceHost({ pr, mergeSha });
     const out = await invokeEvidenceInRepo(fixture.host, run.call);
     assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
     assert.equal(out.verdict, 'proven');
@@ -305,10 +310,10 @@ describe('production engines(dir)', () => {
     const path = 'specs/BRO-99-example.spec.md';
     const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
     const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
     run.call.ctx.spec = { pr: specPr, path };
 
-    const fixture = evidenceHost(pr, mergeSha, { pr: specPr, path });
+    const fixture = evidenceHost({ pr, mergeSha }, { pr: specPr, path });
     const out = await invokeEvidenceInRepo(fixture.host, run.call);
     assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
     assert.equal(out.verdict, 'proven');
@@ -324,7 +329,7 @@ describe('production engines(dir)', () => {
   test('landedPr keeps flat ctx.pr as the fast-path fallback only outside a fanout develop payload', async () => {
     const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
     const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
 
     run.call.ctx = { pr };
     assert.deepEqual(landedPr(run.call), { pr });
@@ -337,11 +342,11 @@ describe('production engines(dir)', () => {
     const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
     const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
     const staleSha = '0000000000000000000000000000000000000000';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
 
     // the host re-read answers a DIFFERENT merge commit — the validated
     // child identity must still pin the evidence checks
-    const fixture = evidenceHost(pr, staleSha);
+    const fixture = evidenceHost({ pr, mergeSha: staleSha });
     const out = await invokeEvidenceInRepo(fixture.host, run.call);
     assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
     assert.equal((out.payload as { sha?: string }).sha, mergeSha);
@@ -351,7 +356,7 @@ describe('production engines(dir)', () => {
   test('a corrupt multi-slice journal fails loud instead of degrading to unverifiable', async () => {
     const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
     const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
     // a second landed slice whose landing is malformed — journal
     // corruption the ambiguity rule must not silently swallow
     run.call.ctx.develop = {
@@ -366,7 +371,7 @@ describe('production engines(dir)', () => {
   test('several well-formed landed slices still resolve to no ref — never the wrong merge', async () => {
     const pr = 'https://github.com/ThePlenkov/bro/pull/1663';
     const mergeSha = '1c77dee8ca52535bb3e5c262f9fb49e7cdc462d1';
-    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    const run = await runFanoutEvidenceRun({ pr, mergeSha });
     run.call.ctx.develop = {
       slices: [
         { state: 'landed', landing: { pr, mergeSha } },

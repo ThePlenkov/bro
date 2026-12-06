@@ -969,56 +969,99 @@ interface SpecPrLifecycle {
   implementation_pr?: string;
 }
 
-/** Close the slice-0 spec PR exactly once the implementation PR that
- *  evidence just proved carries the same spec path. Closing earlier
- *  would drop the contract before it lands; closing without checking
- *  the carrier would preserve the original dangling-spec failure under
- *  a tidier name. */
-function closeSupersededSpecPr(host: ReviewFacade, call: StageCall): SpecPrLifecycle {
+interface SpecCarrierRef {
+  link: string;
+  path: string;
+  target: PrTarget;
+}
+
+/** A non-empty string field, with the two rejection steps kept separate:
+ *  outside journal data fails validation by shape first and content second. */
+const nonEmptyString = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  return value === '' ? undefined : value;
+};
+
+/** The spec PR reference the spec stage journaled. Both link and path are
+ *  required before lifecycle reconciliation applies; partial journal data is
+ *  honestly not-applicable rather than a guessed close target. */
+function specCarrierRef(host: ReviewFacade, call: StageCall): SpecCarrierRef | undefined {
   const scoped = asRecord(call.ctx.spec) ?? {};
-  const link = scoped.pr ?? call.ctx.pr;
-  const path = scoped.path ?? call.ctx.path;
-  if (typeof link !== 'string' || typeof path !== 'string' || link === '' || path === '') {
-    return { state: 'not-applicable', pr: '', path: '' };
-  }
-  const specTarget = host.parsePrRef(link);
-  if (specTarget === null) throw new Error(`ship evidence: malformed spec PR ref ${link}`);
+  const link = nonEmptyString(scoped.pr ?? call.ctx.pr);
+  if (link === undefined) return undefined;
+  const path = nonEmptyString(scoped.path ?? call.ctx.path);
+  if (path === undefined) return undefined;
+  const target = host.parsePrRef(link);
+  if (target === null) throw new Error(`ship evidence: malformed spec PR ref ${link}`);
+  return { link, path, target };
+}
+
+/** The implementation PR evidence just proved, resolved onto the host's
+ *  numeric target form. Ambiguous or malformed identity is a contract error:
+ *  the spec lifecycle must never close against a guessed implementation. */
+function implementationTargetFor(host: ReviewFacade, call: StageCall): PrTarget {
   const landed = landedPr(call);
   if (landed === undefined) throw new Error('ship evidence: no landed implementation PR identity');
   const implementation = prTargetFor(host, landed.pr);
   if (implementation === undefined) {
     throw new Error('ship evidence: malformed landed implementation PR identity');
   }
+  return implementation;
+}
+
+function implementationFiles(host: ReviewFacade, implementation: PrTarget): string[] {
   const files = host.prFiles?.(implementation);
-  if (files === undefined)
+  if (files === undefined) {
     throw new Error('ship evidence: host cannot list implementation PR files');
-  if (!files.includes(path)) {
+  }
+  return files;
+}
+
+/** The implementation must carry the exact spec path before slice 0 may be
+ *  superseded; otherwise closing would repeat the dangling-spec failure. */
+function assertImplementationCarriesSpec(
+  host: ReviewFacade,
+  implementation: PrTarget,
+  path: string
+): void {
+  if (!implementationFiles(host, implementation).includes(path)) {
     throw new Error(`ship evidence: implementation PR does not carry ${path}`);
   }
-  const meta = host.prMeta(specTarget);
-  const state = meta.state.toUpperCase();
-  if (state === 'MERGED') {
-    return {
-      state: 'already-merged',
-      pr: link,
-      path,
-      implementation_pr: implementation.pr.toString(),
-    };
-  }
-  if (state === 'CLOSED') {
-    return {
-      state: 'already-closed',
-      pr: link,
-      path,
-      implementation_pr: implementation.pr.toString(),
-    };
-  }
+}
+
+const TERMINAL_SPEC_PR_STATE = new Map<string, SpecPrLifecycle['state']>([
+  ['MERGED', 'already-merged'],
+  ['CLOSED', 'already-closed'],
+]);
+
+function closeOpenSpecPr(host: ReviewFacade, target: PrTarget): void {
   if (host.closePr === undefined) throw new Error('ship evidence: host cannot close pull requests');
-  host.closePr(specTarget);
+  host.closePr(target);
+}
+
+/** Terminal states are idempotent facts; anything else is treated as open and
+ *  closed through the host capability. */
+function specPrLifecycleState(host: ReviewFacade, target: PrTarget): SpecPrLifecycle['state'] {
+  const terminal = TERMINAL_SPEC_PR_STATE.get(host.prMeta(target).state.toUpperCase());
+  if (terminal !== undefined) return terminal;
+  closeOpenSpecPr(host, target);
+  return 'closed-superseded';
+}
+
+/** Close the slice-0 spec PR exactly once the implementation PR that
+ *  evidence just proved carries the same spec path. Closing earlier
+ *  would drop the contract before it lands; closing without checking
+ *  the carrier would preserve the original dangling-spec failure under
+ *  a tidier name. */
+function closeSupersededSpecPr(host: ReviewFacade, call: StageCall): SpecPrLifecycle {
+  const spec = specCarrierRef(host, call);
+  if (spec === undefined) return { state: 'not-applicable', pr: '', path: '' };
+  const implementation = implementationTargetFor(host, call);
+  assertImplementationCarriesSpec(host, implementation, spec.path);
   return {
-    state: 'closed-superseded',
-    pr: link,
-    path,
+    state: specPrLifecycleState(host, spec.target),
+    pr: spec.link,
+    path: spec.path,
     implementation_pr: implementation.pr.toString(),
   };
 }
