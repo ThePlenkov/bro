@@ -20,6 +20,7 @@ import {
   judgeDuplicates,
   type LiveClaim,
   type OpenPr,
+  ownedPathsOverlap,
   pathsOverlap,
   TriageError,
   type TriagePayload,
@@ -616,6 +617,18 @@ describe('triage — the static conflict probe (§Failure: propose a blocks edge
     assert.deepEqual(h.tasks.writes, []);
   });
 
+  test('a generic docs ownership entry does not conflict with unrelated docs PRs', async () => {
+    const docsPr: OpenPr = {
+      ref: 'https://github.com/o/r/pull/1038',
+      files: ['docs/pi-plugin-spec.md'],
+      bead: 'bro-9',
+    };
+    const h = harness({ paths: { S2: ['docs'] }, prs: [docsPr] });
+    const r = await h.run(memoryJournal(RUN));
+    assert.equal(r.verdict, 'clear');
+    assert.deepEqual(payloadOf(r.ctx).conflicts, []);
+  });
+
   test('`serialize` writes the proposed edge and the slice waits on it → clear', async () => {
     const h = harness({ paths: { S2: ['packages/pipeline/src/stages/'] }, prs: [PR] });
     const j = memoryJournal(RUN);
@@ -695,6 +708,25 @@ describe('triage — path overlap is segment-aware', () => {
   for (const [a, b, want] of cases) {
     test(`${a} ∩ ${b} → ${want}`, () => {
       assert.equal(pathsOverlap([a], [b]), want);
+    });
+  }
+});
+
+describe('triage — ownership pathspecs keep exact scope exact', () => {
+  const cases: readonly (readonly [string, string, boolean])[] = [
+    ['docs', 'docs/pi-plugin-spec.md', false],
+    ['documentation', 'documentation/gascity-ownership.md', false],
+    ['docs', 'docs', true],
+    ['docs/', 'docs/pi-plugin-spec.md', true],
+    ['site/content/docs/commands/merge.md', 'site/content/docs/commands/merge.md', true],
+    ['site/content/docs/commands/merge.md', 'site/content/docs/commands/meta.json', false],
+    ['packages/**', 'packages/pipeline/src/stages/triage.ts', true],
+    ['packages/*/src', 'packages/pipeline/src', true],
+    ['packages/*/src', 'packages/pipeline/src/triage.ts', false],
+  ];
+  for (const [owns, file, want] of cases) {
+    test(`${owns} owns ${file} → ${want}`, () => {
+      assert.equal(ownedPathsOverlap([owns], [file]), want);
     });
   }
 });

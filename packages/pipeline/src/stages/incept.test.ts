@@ -94,6 +94,21 @@ const BRO31_TEXT = [
   'run the regression test',
 ].join('\n');
 
+/** The regression shape for bro-sfn6p: several acceptance facets of one
+ *  tiny fix, with no authored Slices list. They are not independently
+ *  landable work and must not become a serialized chain. */
+const TINY_FIX_TEXT = BRO31_TEXT.replace(
+  `- R1: ${BRO31_REQUIREMENT}`,
+  [
+    `- R1: ${BRO31_REQUIREMENT}`,
+    '- R2: The usage renderer has one output call.',
+    '- R3: CommandError text keeps its existing prefix.',
+    '- R4: The --help output ends once.',
+    '- R5: The regression test fails before the fix.',
+    '- R6: The regression test passes after the fix.',
+  ].join('\n')
+);
+
 const includesText = (text: string | undefined, part: string): boolean =>
   text?.includes(part) === true;
 
@@ -325,6 +340,21 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
     assert.ok(includesText(spec.dor, 'Outcome: printUsage in packages/core/src/exits.ts emits'));
     assert.ok(includesText(spec.dor, '- packages/core/src/exits.ts'));
     assert.deepEqual(spec.scenarios, [`Demonstrate BRO-31#R1 — ${BRO31_REQUIREMENT}`]);
+  });
+
+  test('a tiny multi-requirement fix materializes exactly one unblocked slice', async () => {
+    const h = harness({
+      text: TINY_FIX_TEXT,
+      ctx: { key: 'BRO-31', path: 'specs/BRO-31-cli-single-render-site-for-help.spec.md' },
+    });
+    const r = await h.run(memoryJournal('run1'));
+    assert.equal(r.verdict, 'planned');
+    const slices = payloadOf(r.ctx).slices;
+    assert.equal(slices.length, 1);
+    assert.deepEqual(slices[0]?.requirements, ['R1', 'R2', 'R3', 'R4', 'R5', 'R6']);
+    assert.deepEqual(slices[0]?.blocked_by, []);
+    assert.equal(h.tasks.rows.length, 1);
+    assert.deepEqual(h.tasks.edges, []);
   });
 
   test('the blocks edges follow the slice order', async () => {

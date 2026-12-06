@@ -219,9 +219,87 @@ const covers = (a: string, b: string): boolean => {
 };
 
 /** Any path in `xs` overlaps any in `ys` — either side may be the
- *  directory. */
+ *  directory. This is the claim-resource relation; spec ownership
+ *  patterns use the stricter {@link ownedPathsOverlap} semantics. */
 export const pathsOverlap = (xs: readonly string[], ys: readonly string[]): boolean =>
   xs.some(x => ys.some(y => covers(x, y) || covers(y, x)));
+
+interface GlobMatch {
+  path: string;
+  pattern: string;
+}
+
+interface GlobSegmentMatch {
+  value: string;
+  pattern: string;
+}
+
+/** One path segment against one glob segment — `*` stays inside the
+ *  segment, `?` is one character. A linear glob walk, never regex. */
+function globSegmentMatch({ value, pattern }: GlobSegmentMatch): boolean {
+  let valueIndex = 0;
+  let patternIndex = 0;
+  let star = -1;
+  let retry = -1;
+  while (valueIndex < value.length) {
+    const current = pattern.charAt(patternIndex);
+    if (current === '?' || current === value.charAt(valueIndex)) {
+      valueIndex += 1;
+      patternIndex += 1;
+    } else if (current === '*') {
+      star = patternIndex;
+      retry = valueIndex;
+      patternIndex += 1;
+    } else if (star < 0) {
+      return false;
+    } else {
+      patternIndex = star + 1;
+      retry += 1;
+      valueIndex = retry;
+    }
+  }
+  while (pattern.charAt(patternIndex) === '*') patternIndex += 1;
+  return patternIndex === pattern.length;
+}
+
+/** Match path segments against ownership pattern segments. `**` is the
+ *  only cross-segment wildcard; a trailing `/` means the directory's
+ *  whole subtree. Bare words such as `docs` are exact entries, never a
+ *  recursive area-wide match. */
+function globPartsMatch(path: readonly string[], pattern: readonly string[]): boolean {
+  const memo = new Map<string, boolean>();
+  const match = (pi: number, si: number): boolean => {
+    const key = `${pi}:${si}`;
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+    if (pi === pattern.length) return si === path.length;
+    const part = pattern.at(pi) ?? '';
+    const result =
+      part === '**'
+        ? match(pi + 1, si) || (si < path.length && match(pi, si + 1))
+        : si < path.length &&
+          globSegmentMatch({ value: path.at(si) ?? '', pattern: part }) &&
+          match(pi + 1, si + 1);
+    memo.set(key, result);
+    return result;
+  };
+  return match(0, 0);
+}
+
+/** The spec ownership matcher: exact entries stay exact, a trailing
+ *  slash owns a directory tree, and glob segments keep their brotocol
+ *  meaning. This is deliberately stricter than claim-prefix overlap —
+ *  a generic `docs` or `documentation` scope cannot conflict with every
+ *  unrelated file below that directory. */
+function ownedPathMatch({ path, pattern }: GlobMatch): boolean {
+  const normalized = pattern.endsWith('/') ? pattern.slice(0, -1) : pattern;
+  const parts = normalized.split('/');
+  return globPartsMatch(path.split('/'), pattern.endsWith('/') ? [...parts, '**'] : parts);
+}
+
+/** Any ownership pathspec in `xs` covers any repo file in `ys`. */
+export const ownedPathsOverlap = (xs: readonly string[], ys: readonly string[]): boolean =>
+  xs.some(x => ys.some(y => ownedPathMatch({ path: y, pattern: x })));
 
 /** Rooted: a leading `/` or `\`, or a drive letter (`C:`). */
 const ROOTED_RE = /^(?:[/\\]|[A-Za-z]:)/;
@@ -363,7 +441,7 @@ const foreign = (cx: Cx, s: InceptSlice, hit: ConflictHit): boolean =>
 
 function prHits(prs: readonly OpenPr[], paths: readonly string[]): ConflictHit[] {
   return prs
-    .map(pr => ({ pr, files: pr.files.filter(f => pathsOverlap(paths, [f])) }))
+    .map(pr => ({ pr, files: pr.files.filter(f => ownedPathsOverlap(paths, [f])) }))
     .filter(x => x.files.length > 0)
     .map(({ pr, files }) => ({
       kind: 'pr' as const,

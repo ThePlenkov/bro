@@ -457,6 +457,7 @@ export {
   conflictQuestionId,
   duplicateQuestionId,
   judgeDuplicates,
+  ownedPathsOverlap,
   pathsOverlap,
   TRIAGE_SETTLE_FAILED,
   TRIAGE_VERDICTS,

@@ -1,5 +1,6 @@
 export { create, createFile, type CreateOpts } from './create.ts';
 export { dumpFrontmatter, parseFrontmatter, scalarValue, type Frontmatter } from './frontmatter.ts';
+export { ioReadBytes } from './io.ts';
 export {
   flatSections,
   parse,
