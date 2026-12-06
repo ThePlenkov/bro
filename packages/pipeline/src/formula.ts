@@ -39,7 +39,7 @@
  * in its transition map, forbidden elsewhere.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { ioReadBytes } from '@broject/brose';
 import { checkPlanVersion } from '@broject/core';
 import { parse } from 'smol-toml';
 import { JUDGE_OPTION } from './questions.ts';
@@ -351,13 +351,13 @@ function transitionEntries(
   stage: PipelineStage,
   vmap: Record<string, unknown>
 ): Record<string, string> {
-  const map: Record<string, string> = Object.create(null);
+  const entries: Array<readonly [string, string]> = [];
   const allowed = covered(stage);
   for (const entry of Object.entries(vmap)) {
     const t = validateTransition(ctx, stage, entry, allowed);
-    if (t !== undefined) map[entry[0]] = t;
+    if (t !== undefined) entries.push([entry[0], t]);
   }
-  return map;
+  return Object.fromEntries(entries);
 }
 
 /** Validate one stage's verdict map. Keeping map construction separate from
@@ -411,17 +411,18 @@ function transitionTable(
   stages: PipelineStage[],
   c: Checks
 ): Record<string, Record<string, string>> {
-  const transitions: Record<string, Record<string, string>> = Object.create(null);
+  const rows: Array<readonly [string, Record<string, string>]> = [];
   const byName = new Map(stages.map(s => [s.name, s]));
   const ctx: TransitionContext = { names: new Set(stages.map(s => s.name)), c };
   if (raw !== undefined && !isRecord(raw)) {
     c.fail('transitions: must be a TOML table');
-    return transitions;
+    return {};
   }
   for (const [stage, vmap] of Object.entries(raw ?? {})) {
     const row = tableRow(ctx, byName, stage, vmap);
-    if (row) transitions[stage] = row;
+    if (row) rows.push([stage, row]);
   }
+  const transitions = Object.fromEntries(rows);
   requireTableEntries(transitions, stages, c);
   return transitions;
 }
@@ -509,7 +510,7 @@ export function loadPipelineFormula(file: string): {
 } {
   let bytes: Buffer;
   try {
-    bytes = readFileSync(file);
+    bytes = ioReadBytes(file);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`${file}: cannot read formula — ${msg}`);
@@ -531,8 +532,10 @@ export function transitionFor(
   stage: string,
   verdict: string
 ): string | undefined {
-  const map = Object.hasOwn(formula.transitions, stage) ? formula.transitions[stage] : undefined;
-  return map && Object.hasOwn(map, verdict) ? map[verdict] : undefined;
+  const map = Object.getOwnPropertyDescriptor(formula.transitions, stage)?.value;
+  if (!isRecord(map)) return undefined;
+  const target = Object.getOwnPropertyDescriptor(map, verdict)?.value;
+  return typeof target === 'string' ? target : undefined;
 }
 
 export function isTerminalAction(t: string): t is TerminalAction {

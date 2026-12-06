@@ -17,6 +17,10 @@ export const ioExists = (path: string): boolean => existsSync(path);
 
 export const ioRead = (path: string): string => readFileSync(path, 'utf8'); // NOSONAR tssecurity:S8707 — operator-named CLI file input is the documented contract
 
+/** Raw bytes of an operator-named input — byte identity matters to
+ *  callers that hash the exact file before decoding it. */
+export const ioReadBytes = (path: string): Buffer => readFileSync(path); // NOSONAR tssecurity:S8707 — operator-named CLI file input is the documented contract
+
 export const ioWrite = (path: string, content: string, opts?: { exclusive?: boolean }): void => {
   mkdirSync(dirname(path), { recursive: true }); // NOSONAR tssecurity:S8707 — operator-named CLI output parent is the documented contract
   // `wx` makes the no-overwrite check atomic — an existsSync pre-check

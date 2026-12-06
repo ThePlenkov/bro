@@ -326,6 +326,8 @@ describe('spec draft turn', () => {
     assert.match(p, /Intent: do x/);
     assert.match(p, /at least two unique well-formed options/);
     assert.match(p, /Every requirement must be executable acceptance/);
+    assert.match(p, /never broad area labels such as "docs"/);
+    assert.match(p, /acceptance facets of one change, not a\s+work-breakdown structure/);
     assert.match(p, /carry it forward faithfully/);
   });
 

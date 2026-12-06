@@ -3,7 +3,9 @@
  * (specs/BRO-21-ship.spec.md slice S4). The default `slice` seam:
  * a spec that carries an ordered `Slices` list is planned exactly as
  * written; a spec without one (the S3 spec-author renders none) plans
- * one slice per requirement, in requirement order.
+ * one slice when its exact owned surface is narrow, otherwise one slice
+ * per requirement in requirement order. Requirement rows are acceptance
+ * facets, not evidence that each row is independently landable work.
  *
  * Every scan is a line walk with `indexOf`/`startsWith` and anchored,
  * bounded token patterns — linear on any input.
@@ -249,16 +251,96 @@ function sliceOf(item: Line, i: number): SliceDraft {
   return draft;
 }
 
-/** The spec's slices: its ordered `Slices` list, else one slice per
- *  requirement. An empty result is the caller's to reject. */
-export function specSlices(text: string): SliceDraft[] {
-  const lines = linesOf(text);
-  const items = listItems(section(lines, isSlicesHeading));
-  if (items.length > 0) return items.map((item, i) => sliceOf(item, i));
-  return requirementsOf(lines).map((r, i) => ({
+/** The frontmatter title when it is usable as the fallback slice's
+ *  bead title. */
+function specTitle(text: string): string | undefined {
+  const title = parseFrontmatter(text).data.title;
+  return typeof title === 'string' && title.trim() !== '' ? boundTitle(title) : undefined;
+}
+
+/** A narrow fix's outer bound: an implementation file plus its test (or
+ *  two coupled files) still reads as one unit of work. */
+const NARROW_SCOPE_OWNED_FILES = 2;
+
+/** One declared ownership entry — a repo pathspec, not loose text. */
+interface OwnedEntry {
+  path: string;
+}
+
+/** The frontmatter-owned surface the fallback slice heuristic reads. */
+interface OwnedScope {
+  owns: readonly string[];
+}
+
+/** The parsed inputs of the requirement-only fallback plan. */
+interface FallbackInput extends OwnedScope {
+  requirements: readonly Requirement[];
+  title: string | undefined;
+}
+
+const hasControlSpace = ({ path }: OwnedEntry): boolean =>
+  [...path].some(char => char.charCodeAt(0) <= 32);
+
+/** Whether one owns entry names an exact file rather than a directory,
+ *  glob, or prose scope note. The read is deliberately conservative —
+ *  an unknown shape stays broad rather than collapsing a large change. */
+function exactOwnedFile(entry: OwnedEntry): boolean {
+  const base = entry.path.split('/').at(-1) ?? '';
+  return (
+    !entry.path.endsWith('/') &&
+    !entry.path.includes('*') &&
+    !entry.path.includes('?') &&
+    !hasControlSpace(entry) &&
+    base.includes('.')
+  );
+}
+
+/** The scope signal for the tiny-fix heuristic: at most an implementation
+ *  file and one coupled file, both exact. Directory, glob, prose, and empty
+ *  ownership are all unknown-sized scope and keep the historical fallback. */
+function narrowExactScope({ owns }: OwnedScope): boolean {
+  return (
+    owns.length > 0 &&
+    owns.length <= NARROW_SCOPE_OWNED_FILES &&
+    owns.every(path => exactOwnedFile({ path }))
+  );
+}
+
+/** Requirement-only fallback. A narrow exact scope is one unit of work —
+ *  inventing a serialized chain there over-slices a tiny fix. Broad or
+ *  unknown scope keeps the historical one-slice-per-requirement plan;
+ *  those slices are serialized by order, never treated as independently
+ *  landable without an authored Slices list. */
+function fallbackSlices({ requirements, owns, title }: FallbackInput): SliceDraft[] {
+  if (requirements.length === 0) return [];
+  const first = requirements[0];
+  if (narrowExactScope({ owns })) {
+    return [
+      {
+        key: 'S1',
+        title: title ?? boundTitle(first.text),
+        requirements: requirements.map(r => r.id),
+        outcome: first.text,
+      },
+    ];
+  }
+  return requirements.map((r, i) => ({
     key: `S${i + 1}`,
     title: boundTitle(r.text),
     requirements: [r.id],
     outcome: r.text,
   }));
+}
+
+/** The spec's slices: its ordered `Slices` list, else the scoped fallback.
+ *  An empty result is the caller's to reject. */
+export function specSlices(text: string): SliceDraft[] {
+  const lines = linesOf(text);
+  const items = listItems(section(lines, isSlicesHeading));
+  if (items.length > 0) return items.map((item, i) => sliceOf(item, i));
+  return fallbackSlices({
+    requirements: requirementsOf(lines),
+    owns: specOwns(text),
+    title: specTitle(text),
+  });
 }

@@ -135,34 +135,67 @@ describe('spec-slices — spec body → slice drafts (BRO-21 S4)', () => {
     );
   });
 
-  test('a spec without a Slices list plans one slice per requirement', () => {
+  test('a tiny requirement-only spec plans ONE slice carrying every requirement', () => {
+    const requirements = [
+      '`bro spec key` prints the next KEY-N.',
+      'Keys never collide.',
+      'The output ends with a newline.',
+      'An existing reservation is not reused.',
+      'A missing specs directory is created.',
+      'The regression test proves the one-line fix. test: `npm test -- spec-key`',
+    ];
     const text = renderSpec(
       'BRO-42',
       {
         title: 'Keys',
         area: 'spec',
-        owns: [],
+        owns: ['packages/spec/src/key.ts', 'packages/spec/src/key.test.ts'],
         problem: 'p',
         design: 'd',
-        requirements: ['`bro spec key` prints the next KEY-N.', 'Keys never collide.'],
+        requirements,
         verify: 'v',
         openPoints: [],
       },
       []
     );
-    assert.deepEqual(specRequirements(text), ['R1', 'R2']);
+    assert.deepEqual(specRequirements(text), ['R1', 'R2', 'R3', 'R4', 'R5', 'R6']);
     assert.deepEqual(specSlices(text), [
       {
         key: 'S1',
-        title: '`bro spec key` prints the next KEY-N.',
-        requirements: ['R1'],
+        title: 'Keys',
+        requirements: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6'],
         outcome: '`bro spec key` prints the next KEY-N.',
+      },
+    ]);
+  });
+
+  test('broad or unknown scope keeps the conservative one-slice-per-requirement fallback', () => {
+    const text = renderSpec(
+      'BRO-43',
+      {
+        title: 'Broad keys',
+        area: 'spec',
+        owns: ['packages/spec/'],
+        problem: 'p',
+        design: 'd',
+        requirements: ['First broad requirement.', 'Second broad requirement.'],
+        verify: 'v',
+        openPoints: [],
+      },
+      []
+    );
+    assert.deepEqual(specSlices(text), [
+      {
+        key: 'S1',
+        title: 'First broad requirement.',
+        requirements: ['R1'],
+        outcome: 'First broad requirement.',
       },
       {
         key: 'S2',
-        title: 'Keys never collide.',
+        title: 'Second broad requirement.',
         requirements: ['R2'],
-        outcome: 'Keys never collide.',
+        outcome: 'Second broad requirement.',
       },
     ]);
   });
