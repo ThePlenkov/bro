@@ -159,6 +159,7 @@ export {
   REJECTED_VERDICT,
 } from './stages/accept.ts';
 export { referencedBeadIds } from './stages/bead-references.ts';
+export type { BeadReferenceQuery } from './stages/bead-references.ts';
 export type {
   ActGateDeps,
   ActGateObservation,

@@ -465,7 +465,7 @@ function specCarrier(dir: string, call: StageCall): Record<string, unknown> {
  *  instead of rediscovering a different one. */
 function lineageSeed(call: StageCall): Record<string, unknown> {
   const intent = typeof call.ctx.intent === 'string' ? call.ctx.intent : '';
-  const exclude = referencedBeadIds(intent, call.item);
+  const exclude = referencedBeadIds({ intent, item: call.item });
   return {
     run: call.runId,
     item: call.item,

@@ -286,7 +286,11 @@ interface Cx {
 
 function ownBeads(call: StageCall, slices: readonly InceptSlice[]): Set<string> {
   const intent = typeof call.ctx.intent === 'string' ? call.ctx.intent : '';
-  return new Set([...slices.map(s => s.id), call.item, ...referencedBeadIds(intent, call.item)]);
+  return new Set([
+    ...slices.map(s => s.id),
+    call.item,
+    ...referencedBeadIds({ intent, item: call.item }),
+  ]);
 }
 
 function contextOf(deps: TriageDeps, call: StageCall): Cx {
