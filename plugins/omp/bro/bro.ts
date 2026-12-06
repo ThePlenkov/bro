@@ -1576,12 +1576,8 @@ function parseBoardStatus(stdout) {
 }
 /** Re-probe `bro status --json` through the shared driver path. */
 async function probeBoardStatus(host, cwd) {
-	try {
-		const result = await host.run(["status", "--json"], cwd);
-		return result.code === 0 ? parseBoardStatus(result.stdout) : null;
-	} catch {
-		return null;
-	}
+	const result = await host.run(["status", "--json"], cwd).catch(() => null);
+	return result !== null && result.code === 0 ? parseBoardStatus(result.stdout) : null;
 }
 /** Interactive means more than `hasUI`: RPC can expose UI-like dialogs while
 *  `custom()` is still unsupported, so the overlay requires omp's TUI mode. */
