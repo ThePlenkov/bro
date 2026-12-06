@@ -247,15 +247,35 @@ const refNames = (baseRef: string): string[] => [baseRef, `refs/heads/${baseRef}
 const anyRefMatches = (patterns: readonly string[], baseRef: string): boolean =>
   patterns.some(pattern => refNames(baseRef).some(ref => refMatches(pattern, ref)));
 
-/** Ruleset ref applicability: an absent include list means all refs;
- *  excludes always win. `~ALL` is the one metadata token the ruleset
- *  API documents as universal. */
-const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
+interface RefCondition {
+  include: string[];
+  exclude: string[];
+}
+
+/** `~ALL` is the one metadata token the ruleset API documents as
+ *  universal; the local glob matcher spells it `*`. */
+const normalizeRefPattern = (ref: string): string => (ref === '~ALL' ? '*' : ref);
+
+const normalizeRefPatterns = (
+  patterns: readonly string[] | undefined,
+  fallback: string[]
+): string[] => (patterns === undefined ? fallback : patterns.map(normalizeRefPattern));
+
+/** Normalize the ruleset's optional ref condition into an explicit
+ *  include/exclude policy. An absent include list means all refs. */
+const refConditionOf = (ruleset: Ruleset): RefCondition => {
   const condition = ruleset.conditions?.ref_name;
-  const include = condition?.include?.map(ref => (ref === '~ALL' ? '*' : ref));
-  const exclude = condition?.exclude?.map(ref => (ref === '~ALL' ? '*' : ref));
-  const included = include === undefined || anyRefMatches(include, baseRef);
-  return included && !anyRefMatches(exclude ?? [], baseRef);
+  if (condition === undefined) return { include: ['*'], exclude: [] };
+  return {
+    include: normalizeRefPatterns(condition.include, ['*']),
+    exclude: normalizeRefPatterns(condition.exclude, []),
+  };
+};
+
+/** Ruleset ref applicability: includes admit, excludes always win. */
+const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
+  const condition = refConditionOf(ruleset);
+  return anyRefMatches(condition.include, baseRef) && !anyRefMatches(condition.exclude, baseRef);
 };
 
 const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
