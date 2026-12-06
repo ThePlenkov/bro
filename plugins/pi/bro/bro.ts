@@ -597,6 +597,24 @@ const LINEAGE_EVENTS = {
 * differently, which is the whole point: a binding that re-copies the
 * lineage's shape is a binding that will drift.
 */
+function hostSessionId(ctx) {
+	return ctx.sessionManager.getSessionId() ?? "";
+}
+function hostCwd(ctx) {
+	return ctx.cwd;
+}
+function hostCanPaint(ctx) {
+	return ctx.mode === TUI_MODE;
+}
+function clearBoardWidgets(ctx) {
+	ctx.ui.setWidget(BOARD_KEY, void 0);
+	ctx.ui.setStatus(BOARD_KEY, void 0);
+}
+function promptText(event) {
+	const turn = event;
+	if (typeof turn.prompt === "string") return turn.prompt;
+	return typeof turn.text === "string" ? turn.text : "";
+}
 function sharedBinding(host) {
 	return {
 		events: {
@@ -604,30 +622,17 @@ function sharedBinding(host) {
 			stop: host.stop
 		},
 		on: host.on,
-		sessionId(ctx) {
-			return ctx.sessionManager.getSessionId() ?? "";
-		},
-		cwd(ctx) {
-			return ctx.cwd;
-		},
-		canPaint(ctx) {
-			return ctx.mode === TUI_MODE;
-		},
+		sessionId: hostSessionId,
+		cwd: hostCwd,
+		canPaint: hostCanPaint,
 		paint: host.paint,
-		clear(ctx) {
-			ctx.ui.setWidget(BOARD_KEY, void 0);
-			ctx.ui.setStatus(BOARD_KEY, void 0);
-		},
+		clear: clearBoardWidgets,
 		notify: host.notify,
 		argumentCompletions: void 0,
 		refuseStop: host.refuseStop,
 		stopAlreadyRefused: host.stopAlreadyRefused,
 		stopAborted: host.stopAborted,
-		promptOf(event) {
-			const turn = event;
-			if (typeof turn.prompt === "string") return turn.prompt;
-			return typeof turn.text === "string" ? turn.text : "";
-		},
+		promptOf: promptText,
 		inject(text) {
 			return { message: {
 				customType: CONTEXT_MESSAGE_TYPE,
@@ -649,12 +654,23 @@ function sharedBinding(host) {
 		hookEnv: hookEmitEnv(host.kind, { npxPin: host.npxPin })
 	};
 }
+function assembleDriver(parts) {
+	return {
+		get board() {
+			return parts.getBoard();
+		},
+		boardFor: parts.boardFor,
+		run: parts.run,
+		refresh: parts.refresh,
+		api: parts.api
+	};
+}
 function carryForSession(carry, sessionId) {
 	return carry?.sessionId === sessionId ? carry.text : "";
 }
-function mergeHydration(carry, text) {
-	if (carry === "") return text;
-	return text === "" ? carry : `${carry}\n\n${text}`;
+function mergeHydration(parts) {
+	if (parts.carry === "") return parts.text;
+	return parts.text === "" ? parts.carry : `${parts.carry}\n\n${parts.text}`;
 }
 function trackHydration(raw, started, isCurrent, handlers) {
 	raw.then((control) => {
@@ -671,6 +687,14 @@ function trackHydration(raw, started, isCurrent, handlers) {
 */
 function createBroDriver(host, api) {
 	let board = null;
+	/** The cwd `board` was probed in — the snapshot is repo state, so a
+	*  consumer in another repository must never inherit it. Null-board
+	*  needs no scoping: there is nothing to leak. */
+	let boardCwd = null;
+	const setBoard = (next, cwd) => {
+		board = next;
+		boardCwd = next === null ? null : cwd;
+	};
 	/** Monotonic token — a refresh that finishes after a newer one
 	*  started must not overwrite the newer snapshot. */
 	let refreshSeq = 0;
@@ -726,7 +750,7 @@ function createBroDriver(host, api) {
 		const cwd = host.cwd(ctx);
 		const seq = ++refreshSeq;
 		if (!broEnabled(cwd)) {
-			board = null;
+			setBoard(null, cwd);
 			paint(ctx);
 			return;
 		}
@@ -735,11 +759,11 @@ function createBroDriver(host, api) {
 		const next = await statusJson(cmd, cwd);
 		if (seq !== refreshSeq) return;
 		if (host.cwd(ctx) !== cwd) {
-			board = null;
+			setBoard(null, cwd);
 			paint(ctx);
 			return;
 		}
-		board = next;
+		setBoard(next, cwd);
 		paint(ctx);
 	};
 	/** Hydration runs once per session (re-primed on compaction); the
@@ -753,7 +777,10 @@ function createBroDriver(host, api) {
 		const priorCarry = carryForSession(carry, sessionId);
 		carry = void 0;
 		const raw = probe(event, { session_id: sessionId }, cwd, REHYDRATION_TIMEOUT_MS);
-		const started = raw.then(contextOf).then((text) => mergeHydration(priorCarry, text));
+		const started = raw.then(contextOf).then((text) => mergeHydration({
+			carry: priorCarry,
+			text
+		}));
 		hydration = {
 			sessionId,
 			promise: started
@@ -897,6 +924,13 @@ function createBroDriver(host, api) {
 	});
 	/** Run a bro subcommand — resolve the CLI first, then hand off. */
 	const run = async (args, cwd) => runBro(await command(), args, cwd);
+	const driver = assembleDriver({
+		getBoard: () => board,
+		boardFor: (cwd) => boardCwd === cwd ? board : null,
+		run,
+		refresh: (ctx) => refreshBoard(ctx),
+		api
+	});
 	/** `/bro <args>` and every family alias share one dispatch: split,
 	*  run, surface. Bare family names never reach here — they always
 	*  carry their verb. */
@@ -927,7 +961,14 @@ function createBroDriver(host, api) {
 				host.notify(ctx, "bro: board refreshed", "info");
 				return;
 			}
-			await dispatchArgs(splitArgs(trimmed), ctx);
+			const argv = splitArgs(trimmed);
+			try {
+				if (await host.broCommand?.(argv, ctx, driver) === true) return;
+			} catch {
+				host.notify(ctx, `bro ${argv.join(" ")}: host command failed`, "error");
+				return;
+			}
+			await dispatchArgs(argv, ctx);
 		}
 	});
 	const natives = new Set(host.nativeCommands ?? []);
@@ -964,14 +1005,7 @@ function createBroDriver(host, api) {
 			};
 		}
 	});
-	return {
-		get board() {
-			return board;
-		},
-		run,
-		refresh: (ctx) => refreshBoard(ctx),
-		api
-	};
+	return driver;
 }
 function splitArgs(args) {
 	return args.trim() === "" ? [] : args.trim().split(/\s+/);
