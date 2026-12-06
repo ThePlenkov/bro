@@ -26,6 +26,7 @@ const SCAN_NODE = `{"title":"did the thing","url":"https://github.com/acme/widge
 const FAKE_GH = `#!/bin/sh
 echo "$@" >> "$FAKE_GH_LOG"
 if [ -z "$FAKE_GH_PULL" ]; then FAKE_GH_PULL='{}'; fi
+if [ -z "$FAKE_GH_PR_META" ]; then FAKE_GH_PR_META='{"data":{"repository":{"pullRequest":{"headRefOid":"abc123","headRefName":"work/x","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","state":"OPEN","url":"https://github.com/acme/widgets/pull/42","isDraft":false}}}}'; fi
 if [ -z "$FAKE_GH_ASYNC" ]; then FAKE_GH_ASYNC='{"status":"merged","details":{"sha":"abc123"}}'; fi
 if [ -z "$FAKE_GH_ASYNC_POLL" ]; then FAKE_GH_ASYNC_POLL='{"status":"merged","details":{"sha":"abc123"}}'; fi
 case "$1 $2" in
@@ -65,6 +66,7 @@ case "$1 $2" in
         esac ;;
       *"dismissPullRequestReview"*) if [ -n "$FAKE_GH_DISMISS_ERR" ]; then echo "$FAKE_GH_DISMISS_ERR" >&2; exit 1; fi
           echo '{"data":{"dismissPullRequestReview":{"pullRequestReview":{"id":"PRR_dismissed","state":"DISMISSED"}}}}' ;;
+      *"headRefOid headRefName baseRefName"*) echo "$FAKE_GH_PR_META" ;;
       *) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"THR_1","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer-bot","__typename":"Bot"},"path":"a.ts","line":3,"body":"fix this","createdAt":"2026-01-01"}]}}]}}}}}' ;;
     esac ;;
   "api -X") if [ "$3" = "PUT" ]; then case "$4" in
@@ -79,6 +81,8 @@ case "$1 $2" in
       *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
           echo "$FAKE_GH_ASYNC_POLL" ;;
+      *rulesets/101) echo "$FAKE_GH_RULESET_101" ;;
+      *rulesets/102) echo "$FAKE_GH_RULESET_102" ;;
       */pulls/*) if [ -z "$3" ]; then
           # a bare repos/{o}/{r}/pulls/{n} read is the stack probe; a
           # pulls/{n}/subresource keeps the empty default
@@ -97,6 +101,7 @@ case "$1 $2" in
       endpoint=""
       for a in "$@"; do case "$a" in repos/*) endpoint="$a" ;; esac; done
       case "$endpoint" in
+      *rulesets\\?includes_parents=true*) echo "$FAKE_GH_RULESETS_LIST" ;;
       *pulls\\?*) printf '9\twork/x\n11\tloop/y\n13\twork/nb\\302\\240\n' ;;
       *check-runs/1/annotations*) echo '[[{"annotation_level":"failure"},{"annotation_level":"warning"}]]' ;;
       *check-runs/2/annotations*) if [ "$FAKE_GH_ANN_FAIL" = "1" ]; then echo 'rate limit' >&2; exit 1; fi
@@ -370,6 +375,40 @@ describe('githubReview', { skip: WIN32 }, () => {
         assert.match(lines, /repos\/acme\/widgets\/commits\/abc123\/status\?per_page=100&page=1/);
       }
     );
+  });
+
+  test('requiredStatusChecks resolves detail documents, never summary-only list rows', () => {
+    const detail = (include: string[], contexts: string[]) =>
+      JSON.stringify({
+        enforcement: 'active',
+        conditions: { ref_name: { include, exclude: [] } },
+        rules: [
+          {
+            type: 'required_status_checks',
+            parameters: {
+              required_status_checks: contexts.map(context => ({ context })),
+            },
+          },
+        ],
+      });
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([
+        [
+          { id: 101, enforcement: 'active', name: 'main' },
+          { id: 102, enforcement: 'active', name: 'release' },
+          { id: 103, enforcement: 'disabled', name: 'off' },
+        ],
+      ]),
+      FAKE_GH_RULESET_101: detail(['refs/heads/main'], ['build-test', 'CodeQL']),
+      FAKE_GH_RULESET_102: detail(['refs/heads/release'], ['release-only']),
+    };
+    withFakeGh(env, log => {
+      assert.deepEqual(githubReview().requiredStatusChecks?.(target), ['build-test', 'CodeQL']);
+      const lines = readFileSync(log, 'utf8');
+      assert.match(lines, /repos\/acme\/widgets\/rulesets\/101/);
+      assert.match(lines, /repos\/acme\/widgets\/rulesets\/102/);
+      assert.doesNotMatch(lines, /repos\/acme\/widgets\/rulesets\/103/);
+    });
   });
 
   test('checkAnnotations fetches only the check names the caller reads', () => {

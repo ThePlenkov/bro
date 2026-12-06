@@ -6,7 +6,16 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -372,6 +381,50 @@ describe('bro ship status', () => {
       () => runShipStatus(['../escape'], missing.deps),
       (err: unknown) => (err as { code?: number }).code === 2
     );
+  });
+
+  test('lists and shows a pipeline-journal ship run that never minted a PR-fast-path record', () => {
+    const pipeline = join(dir, '.git', 'bro', 'pipeline');
+    mkdirSync(pipeline, { recursive: true });
+    const row = {
+      run_id: 'run-text-1',
+      item: 'bro-intent',
+      seq: 1,
+      stage: 'interview',
+      intent: 'interview',
+      attempt: 1,
+      verdict: 'questions',
+      formula_sha: 'ship-formula-sha',
+      ts: '2026-03-03T10:00:00.000Z',
+    };
+    writeFileSync(join(pipeline, 'run-text-1.journal.jsonl'), `${JSON.stringify(row)}\n`);
+
+    const list = harness({});
+    assert.equal(runShipStatus(['--json'], list.deps), true);
+    const runs = (JSON.parse(list.out[0] ?? '{}') as { runs: Array<Record<string, unknown>> }).runs;
+    assert.equal(runs.length, 1);
+    assert.deepEqual(
+      {
+        source: runs[0]?.source,
+        run: runs[0]?.run,
+        item: runs[0]?.item,
+        stage: runs[0]?.stage,
+        verdict: runs[0]?.verdict,
+      },
+      {
+        source: 'pipeline',
+        run: 'run-text-1',
+        item: 'bro-intent',
+        stage: 'interview',
+        verdict: 'parked',
+      }
+    );
+
+    const one = harness({});
+    assert.equal(runShipStatus(['run-text-1', '--json'], one.deps), true);
+    const shown = JSON.parse(one.out[0] ?? '{}') as { run?: { run?: string; verdict?: string } };
+    assert.equal(shown.run?.run, 'run-text-1');
+    assert.equal(shown.run?.verdict, 'parked');
   });
 
   test('no runs yet → an empty list, exit 0', () => {

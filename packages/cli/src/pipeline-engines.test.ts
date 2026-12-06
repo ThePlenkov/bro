@@ -125,26 +125,38 @@ function assertFanoutIdentity(
   assert.deepEqual(landedPr(run.call), { pr, mergeSha });
 }
 
-function evidenceHost(pr: string, mergeSha: string) {
+function evidenceHost(pr: string, mergeSha: string, spec?: { pr: string; path: string }) {
   const repo = 'ThePlenkov/bro';
   const reads: PrTarget[] = [];
   const checkShas: string[] = [];
+  const closes: PrTarget[] = [];
+  const implementationPr = Number(pr.split('/').at(-1));
+  const specPr = spec === undefined ? -1 : Number(spec.pr.split('/').at(-1));
   const host = {
     resolveRepo: () => repo,
-    parsePrRef: (text: string) => (text === pr ? { repo, pr: Number(pr.split('/').at(-1)) } : null),
+    parsePrRef: (text: string) => {
+      if (text === pr) return { repo, pr: implementationPr };
+      return spec !== undefined && text === spec.pr ? { repo, pr: specPr } : null;
+    },
     prMeta: (target: PrTarget) => {
       reads.push(target);
+      const isSpec = target.pr === specPr;
       return {
-        state: 'MERGED',
+        state: isSpec ? 'OPEN' : 'MERGED',
         isDraft: false,
-        url: pr,
+        url: isSpec ? spec?.pr : pr,
         headSha: '3898cef1c25fcc621d8152e2ed16eeb41b02adb1',
         headRef: 'work/bro-o1jcd',
         baseRef: 'main',
         mergeable: 'MERGEABLE',
         mergeState: 'CLEAN',
-        mergeSha,
+        ...(isSpec ? {} : { mergeSha }),
       };
+    },
+    prFiles: (target: PrTarget) =>
+      target.pr === implementationPr && spec !== undefined ? [spec.path] : [],
+    closePr: (target: PrTarget) => {
+      closes.push(target);
     },
     requiredStatusChecks: () => ['build'],
     commitChecks: (_repo: string, sha: string) => {
@@ -152,7 +164,7 @@ function evidenceHost(pr: string, mergeSha: string) {
       return [{ name: 'build', bucket: 'pass', state: 'SUCCESS' }];
     },
   } as unknown as ReviewFacade;
-  return { repo, reads, checkShas, host };
+  return { repo, reads, checkShas, closes, host };
 }
 
 async function invokeEvidenceInRepo(host: ReviewFacade, call: StageCall) {
@@ -286,6 +298,27 @@ describe('production engines(dir)', () => {
     assert.equal((out.payload as { sha?: string }).sha, mergeSha);
     assert.deepEqual(fixture.reads, [{ repo: fixture.repo, pr: 1669 }]);
     assert.deepEqual(fixture.checkShas, [mergeSha]);
+  });
+
+  test('bro-l42lx.28: proven evidence closes the carried spec PR as superseded and journals it', async () => {
+    const specPr = 'https://github.com/ThePlenkov/bro/pull/1668';
+    const path = 'specs/BRO-99-example.spec.md';
+    const pr = 'https://github.com/ThePlenkov/bro/pull/1669';
+    const mergeSha = '268a03c1dc09d7a5ce23030d0277486a840448f8';
+    const run = await runFanoutEvidenceRun(pr, mergeSha);
+    run.call.ctx.spec = { pr: specPr, path };
+
+    const fixture = evidenceHost(pr, mergeSha, { pr: specPr, path });
+    const out = await invokeEvidenceInRepo(fixture.host, run.call);
+    assert.ok(typeof out === 'object' && 'verdict' in out, 'evidence must settle');
+    assert.equal(out.verdict, 'proven');
+    assert.deepEqual(fixture.closes, [{ repo: fixture.repo, pr: 1668 }]);
+    assert.deepEqual((out.payload as { spec_pr_lifecycle?: unknown }).spec_pr_lifecycle, {
+      state: 'closed-superseded',
+      pr: specPr,
+      path,
+      implementation_pr: '1669',
+    });
   });
 
   test('landedPr keeps flat ctx.pr as the fast-path fallback only outside a fanout develop payload', async () => {
