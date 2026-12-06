@@ -19,6 +19,8 @@ import {
   type AcceptJudge,
   type AskedAnswer,
   type ChildOutcome,
+  enrichSliceRow,
+  repairSectionsOf,
   DOR_ELEMENTS,
   type DorElement,
   type DorRead,
@@ -714,6 +716,34 @@ function asked(deps: Pick<ShipEngineDeps, 'dir' | 'delegated'>): {
   };
 }
 
+/** The fanout repair seam (specs/BRO-21-ship.spec.md §Failure and
+ *  compensation — develop, slice stopped): re-derives the slice's
+ *  TaskSpec sections from the spec text through incept's own
+ *  derivation and appends the absent ones onto the slice bead — the
+ *  journaled repair a wake after an incept-contract fix performs
+ *  before any abandon can be asked. A bead the store no longer knows
+ *  or a spec that dropped the slice fails loud: repair cannot invent
+ *  what the spec does not carry. */
+export function fanoutRepair(
+  ws: Pick<InceptDeps, 'read' | 'tasks'>
+): NonNullable<Parameters<typeof fanoutStage>[0]['repair']> {
+  return async (call, slice) => {
+    const { key, path } = call.ctx;
+    if (typeof key !== 'string') {
+      throw new ShipSeamError('fanout repair: the run carries no spec KEY-N');
+    }
+    const ref = typeof path === 'string' ? { key, path } : { key };
+    const spec = await ws.read(call, ref);
+    const sections = repairSectionsOf({ key, path: spec.path, text: spec.text, slice: slice.key });
+    const store = ws.tasks(call);
+    const row = store.get(slice.id);
+    if (row === undefined) {
+      throw new ShipSeamError(`fanout repair: slice bead ${slice.id} is not a known bead`);
+    }
+    return { appended: enrichSliceRow(store, row, sections) };
+  };
+}
+
 /** The ship-only slots of the production EngineMap. */
 export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlot> {
   const { dir, store } = deps;
@@ -749,6 +779,7 @@ export function shipEngines(deps: ShipEngineDeps): Pick<EngineMap, ShipEngineSlo
       tasks: () => store,
       workOrder: ws.workOrder,
       compensation: () => store,
+      repair: fanoutRepair(incept),
     }),
   };
 }

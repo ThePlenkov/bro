@@ -3,8 +3,13 @@
  * §Molecule row 5, slice S6). Each triaged slice is a child run of the
  * canonical formula; fanout drives them in dependency order and maps
  * the set onto the stage verdict: `landed` (every live slice ended),
- * `partial` (a slice parks — an ask: wait · rescope · abandon slice ·
- * judge) or `abandon` (every slice abandoned).
+ * `partial` (a slice parks — an ask: wait · repair · rescope ·
+ * abandon slice · judge) or `abandon` (every slice abandoned). A
+ * `repair` answer re-derives the slice's TaskSpec sections from the
+ * spec through the bound repair seam (incept's enrichment contract),
+ * journals the repair, and starts the slice's next generation — the
+ * legacy-bead path a wake after an incept-contract fix needs, offered
+ * at most once per slice and always before abandon.
  *
  * Independent slices proceed when one parks: a parked slice blocks
  * only its in-run dependents (R10 — the park is journaled per slice,
@@ -113,11 +118,16 @@ export interface FanoutPayload {
   waits: Record<string, string>;
   /** the slice keys the customer abandoned */
   abandoned: string[];
+  /** the slice keys a repair already enriched — the repair option is
+   *  offered at most once per slice per run */
+  repaired: string[];
   decisions: AskedAnswer[];
   questions?: Question[];
   /** S7 compensation of the slices abandoned THIS round — the closed
    *  slice bead and the deferred bead that keeps its requirements */
   compensated?: AbandonedSlice[];
+  /** the bead enrichments THIS round's repair answers performed */
+  repairs?: SliceRepairRecord[];
 }
 
 export interface FanoutDeps extends AskedDeps {
@@ -130,6 +140,25 @@ export interface FanoutDeps extends AskedDeps {
   /** S7 — where an abandoned slice's bead closes and its deferred bead
    *  is filed. Unbound: the abandon stays on the payload's record only. */
   compensation?: (call: StageCall) => SliceTasks;
+  /** The repair seam — re-derives the slice's TaskSpec sections from the
+   *  spec and appends the absent ones onto the slice bead (incept's
+   *  enrichment contract), returning the appended headings. Unbound:
+   *  the repair option is never offered. */
+  repair?: (call: StageCall, slice: InceptSlice) => MaybePromise<SliceRepairReport>;
+}
+
+/** What the repair seam reports — the headings it appended onto the
+ *  slice bead (empty: the bead already carried every section). */
+export interface SliceRepairReport {
+  appended: string[];
+}
+
+/** One journaled repair — which slice bead was enriched and what
+ *  landed on it this round. */
+export interface SliceRepairRecord {
+  key: string;
+  id: string;
+  appended: string[];
 }
 
 export class FanoutError extends Error {
@@ -140,6 +169,7 @@ export class FanoutError extends Error {
 }
 
 export const WAIT = 'wait';
+export const REPAIR = 'repair';
 export const RESCOPE = 'rescope';
 export const ABANDON_SLICE = 'abandon';
 
@@ -241,6 +271,7 @@ interface State {
   generations: Record<string, number>;
   waits: Record<string, string>;
   abandoned: string[];
+  repaired: string[];
   decisions: AskedAnswer[];
   questions: Question[];
 }
@@ -261,20 +292,30 @@ function journaled<T>(raw: unknown, guard: (v: unknown) => v is T, empty: T, wha
 function priorOf(call: StageCall): State {
   const p = call.ctx[call.stage.name];
   if (!isRecord(p))
-    return { generations: {}, waits: {}, abandoned: [], decisions: [], questions: [] };
+    return {
+      generations: {},
+      waits: {},
+      abandoned: [],
+      repaired: [],
+      decisions: [],
+      questions: [],
+    };
   return {
     generations: journaled(p.generations, isCounts, {}, 'generations'),
     waits: journaled(p.waits, isStrings, {}, 'waits'),
     abandoned: journaled(p.abandoned, isStringArray, [], 'abandoned slices'),
+    repaired: journaled(p.repaired, isStringArray, [], 'repaired slices'),
     decisions: priorAnswers(p.decisions),
     questions: priorQuestions(p.questions),
   };
 }
 
 /** Apply settled answers. `wait` pins the park point (no re-ask while
- *  the child stays there), `rescope` starts the slice's next
- *  generation (a fresh child over the re-read bead), `abandon` drops
- *  the slice from the run — recorded, never silent. */
+ *  the child stays there), `repair` enriches the slice bead (the write
+ *  itself runs in develop) and starts the next generation exactly once
+ *  per slice, `rescope` starts the slice's next generation (a fresh
+ *  child over the re-read bead), `abandon` drops the slice from the
+ *  run — recorded, never silent. */
 function applied(
   state: State,
   answered: readonly AskedAnswer[],
@@ -283,13 +324,15 @@ function applied(
   const generations = new Map(Object.entries(state.generations));
   const waits = new Map(Object.entries(state.waits));
   const abandoned = new Set(state.abandoned);
+  const repaired = new Set(state.repaired);
   for (const a of answered) {
     const key = a.question.slice(sliceQuestionId('').length);
     if (a.option === WAIT) waits.set(key, at.get(key) ?? '');
-    if (a.option === RESCOPE) {
+    if (a.option === RESCOPE || a.option === REPAIR) {
       generations.set(key, (generations.get(key) ?? 0) + 1);
       waits.delete(key);
     }
+    if (a.option === REPAIR) repaired.add(key);
     if (a.option === ABANDON_SLICE) abandoned.add(key);
   }
   return {
@@ -297,6 +340,7 @@ function applied(
     generations: Object.fromEntries(generations),
     waits: Object.fromEntries(waits),
     abandoned: [...abandoned],
+    repaired: [...repaired],
     decisions: [...state.decisions, ...answered],
   };
 }
@@ -459,9 +503,19 @@ async function pass(p: Pass, slices: readonly InceptSlice[]): Promise<SliceRun[]
 
 const ASK_STATES: ReadonlySet<SliceState> = new Set(['parked', 'dropped']);
 
-function sliceQuestion(call: StageCall, r: SliceRun): Question {
+/** The one repair option shape — the fresh question and the stale-question
+ *  refresh build from the same rule, never two copies tuned in two places. */
+const repairOption = (): Question['options'][number] => ({
+  id: REPAIR,
+  label: 'repair',
+  consequence:
+    'the missing spec-derived DoR/acceptance/DoD/scenarios sections are appended onto the slice bead, then a fresh child run starts over it — no manual edit needed',
+});
+
+function sliceQuestion(call: StageCall, r: SliceRun, repairable: boolean): Question {
   const where = r.at === undefined ? '' : ` at ${r.at}`;
   const why = r.detail === undefined ? '' : ` — ${r.detail}`;
+  const repair: Question['options'] = repairable ? [repairOption()] : [];
   return askQuestion({
     id: sliceQuestionId(r.key),
     stage: call.stage.name,
@@ -472,6 +526,7 @@ function sliceQuestion(call: StageCall, r: SliceRun): Question {
         label: 'wait',
         consequence: 'the slice stays parked; asked again only if it stops elsewhere',
       },
+      ...repair,
       {
         id: RESCOPE,
         label: 'rescope',
@@ -497,13 +552,13 @@ const askable = (state: State, runs: readonly SliceRun[]): SliceRun[] =>
  *  question would drop `returned`, and the next settle round would delegate
  *  the identical question again — the round-13 loop. A moved park point is
  *  a new question and deliberately starts unmarked. */
-function questionAt(
-  call: StageCall,
-  state: State,
-  r: SliceRun,
-  previousAt: ReadonlyMap<string, string>
-): Question {
-  const fresh = sliceQuestion(call, r);
+function questionAt(input: OutcomeInput, r: SliceRun): Question {
+  const { deps, call, state, previousAt } = input;
+  const fresh = sliceQuestion(
+    call,
+    r,
+    deps.repair !== undefined && !state.repaired.includes(r.key)
+  );
   const prior = state.questions.find(q => q.id === fresh.id);
   return prior?.returned !== undefined && previousAt.get(r.key) === r.at
     ? { ...fresh, returned: prior.returned }
@@ -522,12 +577,14 @@ function payloadOf(
     generations: state.generations,
     waits: state.waits,
     abandoned: state.abandoned,
+    repaired: state.repaired,
     decisions: state.decisions,
     ...(questions.length > 0 ? { questions } : {}),
   };
 }
 
 interface OutcomeInput {
+  deps: FanoutDeps;
   call: StageCall;
   state: State;
   runs: SliceRun[];
@@ -538,13 +595,13 @@ interface OutcomeInput {
 /** The pass's outcome. `'pending'` only when nothing new would be lost
  *  — no decision this round and no slice stuck. */
 function outcomeOf(input: OutcomeInput): EngineOutcome {
-  const { call, state, runs, decided, previousAt } = input;
+  const { state, runs, decided } = input;
   const live = runs.filter(r => r.state !== 'abandoned');
   if (runs.length > 0 && live.length === 0)
     return { verdict: 'abandon', payload: payloadOf('abandon', state, runs, []) };
   if (live.every(r => r.state === 'landed'))
     return { verdict: 'landed', payload: payloadOf('landed', state, runs, []) };
-  const questions = askable(state, live).map(r => questionAt(call, state, r, previousAt));
+  const questions = askable(state, live).map(r => questionAt(input, r));
   const quiet = !decided && questions.length === 0;
   if (quiet && !live.some(r => ASK_STATES.has(r.state))) return 'pending';
   return { verdict: 'partial', payload: payloadOf('partial', state, runs, questions) };
@@ -578,6 +635,44 @@ const withCompensation = (out: EngineOutcome, done: AbandonedSlice[]): EngineOut
     ? out
     : { ...out, payload: { ...(out.payload as FanoutPayload), compensated: done } };
 
+/** Validate the repair seam's report — a malformed one is a seam
+ *  contract break, never silently journaled. */
+function repairReportOf(raw: SliceRepairReport, key: string): SliceRepairReport {
+  if (!isRecord(raw) || !isStringArray(raw.appended)) {
+    throw new FanoutError(`the repair seam's report for slice ${key} is malformed`);
+  }
+  return raw;
+}
+
+/** Perform this round's repair answers — the bead enrichment write
+ *  lands BEFORE the pass re-drives the slice's fresh-generation child,
+ *  so intake reads the repaired bead. One repair at a time, in answer
+ *  order; the write is append-only-absent, so a crash's bounded re-fire
+ *  converges. */
+async function repairNow(
+  deps: FanoutDeps,
+  call: StageCall,
+  slices: readonly InceptSlice[],
+  answered: readonly AskedAnswer[]
+): Promise<SliceRepairRecord[]> {
+  const picks = answered.filter(a => a.option === REPAIR);
+  const repair = deps.repair;
+  if (repair === undefined || picks.length === 0) return [];
+  const byKey = new Map(slices.map(s => [s.key, s]));
+  return picks.reduce<Promise<SliceRepairRecord[]>>(async (previous, a) => {
+    const out = await previous;
+    const slice = byKey.get(a.question.slice(sliceQuestionId('').length));
+    if (slice === undefined) return out;
+    const report = repairReportOf(await repair(call, slice), slice.key);
+    return [...out, { key: slice.key, id: slice.id, appended: report.appended }];
+  }, Promise.resolve([]));
+}
+
+const withRepairs = (out: EngineOutcome, repairs: SliceRepairRecord[]): EngineOutcome =>
+  repairs.length === 0 || typeof out !== 'object' || !('verdict' in out)
+    ? out
+    : { ...out, payload: { ...(out.payload as FanoutPayload), repairs } };
+
 /** Triage's terminal duplicate close can leave no develop input. That is
  *  not a crash and not silent success: journal a terminal abandon verdict
  *  with the reason on the payload. Normal fixed flows close at triage and
@@ -593,11 +688,40 @@ function emptyFanout(call: StageCall): EngineOutcome {
   };
 }
 
+/** The repair option one open question is missing, or nothing. Fanout's
+ *  slice questions are DERIVED from state, and their shape evolves with
+ *  the contract: a question journaled by a pre-repair build offers only
+ *  wait/rescope/abandon, and a standing delegation settles whatever is
+ *  open the moment the run wakes — the round-10 defect, where the judge
+ *  chose abandon before any repair path existed. Refreshing the option
+ *  set BEFORE the settle is what makes the wake after an incept-contract
+ *  fix offer repair at all. A refreshed question is a NEW question, so
+ *  the handback marker drops with the old shape — the delegation owes
+ *  the enriched option set one fresh decision, and a renewed abstain
+ *  re-marks it. */
+function refreshable(q: Question, state: State, bound: boolean): boolean {
+  if (!bound || q.options.some(o => o.id === REPAIR)) return false;
+  const key = q.id.slice(sliceQuestionId('').length);
+  return !state.repaired.includes(key);
+}
+
+function refreshedOpen(deps: FanoutDeps, state: State, open: readonly Question[]): Question[] {
+  return open.map(q => {
+    if (!q.id.startsWith(sliceQuestionId('')) || !refreshable(q, state, deps.repair !== undefined))
+      return q;
+    const at = q.options.findIndex(o => o.id === RESCOPE);
+    const options = [...q.options];
+    options.splice(at === -1 ? options.length : at, 0, repairOption());
+    const { returned: _stale, ...rest } = q;
+    return { ...rest, options };
+  });
+}
+
 async function develop(deps: FanoutDeps, call: StageCall): Promise<EngineOutcome> {
   const slices = slicesOf(call);
   if (slices.length === 0) return emptyFanout(call);
   const prior = priorOf(call);
-  const round = await settleQuestions(deps, call, prior.questions, {
+  const round = await settleQuestions(deps, call, refreshedOpen(deps, prior, prior.questions), {
     slices: slices.map(s => ({ key: s.key, id: s.id, title: s.title })),
   });
   if (isAlert(round)) return round;
@@ -607,16 +731,21 @@ async function develop(deps: FanoutDeps, call: StageCall): Promise<EngineOutcome
     questions: round.open,
   };
   const done = compensate(deps, call, slices, round.answered);
+  const repairs = await repairNow(deps, call, slices, round.answered);
   const runs = await pass({ deps, call, store: deps.tasks(call), state }, slices);
-  return withCompensation(
-    outcomeOf({
-      call,
-      state,
-      runs,
-      decided: round.answered.length > 0,
-      previousAt,
-    }),
-    done
+  return withRepairs(
+    withCompensation(
+      outcomeOf({
+        deps,
+        call,
+        state,
+        runs,
+        decided: round.answered.length > 0,
+        previousAt,
+      }),
+      done
+    ),
+    repairs
   );
 }
 

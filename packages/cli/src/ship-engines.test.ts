@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'smol-toml';
-import type { DecideResult, JudgeFacade, ReviewFacade } from '@broject/core';
+import type { DecideResult, JudgeFacade, ReviewFacade, TaskRow } from '@broject/core';
 import type {
   CustomerDelegation,
   EngineHandler,
@@ -45,6 +45,7 @@ import { shellWords } from '@broject/providers';
 import {
   draftPrompt,
   executableVerifyCommand,
+  fanoutRepair,
   formulaEngines,
   hostOpenPrs,
   inFlightLimit,
@@ -713,6 +714,90 @@ describe('triage probes', () => {
       { resource: 'packages/cli/**', holder: 's2' },
       { resource: '***', holder: 's3' },
     ]);
+  });
+});
+
+describe('fanoutRepair — the production legacy-slice repair seam (bro-l42lx.12)', () => {
+  const BRO31 = [
+    '---',
+    'template: brotocol/spec@2',
+    'id: BRO-31',
+    'title: "t"',
+    'status: draft',
+    'owns:',
+    '  - "packages/core/src/exits.ts"',
+    '---',
+    '',
+    '# BRO-31',
+    '',
+    '## Requirements',
+    '',
+    '- R1: printUsage emits the usage text through exactly one mechanism.',
+  ].join('\n');
+
+  const legacyBead = (): TaskRow => ({
+    id: 'bro-s1',
+    title: 'BRO-31 s1 — slice',
+    status: 'open',
+    description: 'spec: BRO-31#R1\n\nSlice s1 of BRO-31 — planned by ship run 5de0b5f5.',
+  });
+
+  function memoryStore(rows: TaskRow[]) {
+    return {
+      rows,
+      get: <T extends TaskRow = TaskRow>(id: string): T | undefined =>
+        rows.find(r => r.id === id) as T | undefined,
+      update: (id: string, patch: Record<string, string | number>): void => {
+        const row = rows.find(r => r.id === id);
+        if (row !== undefined && typeof patch.description === 'string') {
+          row.description = patch.description;
+        }
+      },
+      list: <T extends TaskRow = TaskRow>(): T[] => rows as T[],
+      create: <T extends TaskRow = TaskRow>(): T => rows[0] as T,
+      deps: (): never[] => [],
+      link: (): void => undefined,
+    };
+  }
+
+  const wsOf = (rows: TaskRow[]) => ({
+    read: () => ({ path: 'specs/BRO-31.spec.md', text: BRO31 }),
+    tasks: () => memoryStore(rows),
+  });
+
+  const callCtx = {
+    runId: 'ship1',
+    item: 'bro-epic',
+    ctx: { key: 'BRO-31', path: 'specs/BRO-31.spec.md' },
+  } as unknown as StageCall;
+
+  test('enriches a pre-fix bead with the spec-derived sections and reports the appended headings', async () => {
+    const rows = [legacyBead()];
+    const report = await fanoutRepair(wsOf(rows))(callCtx, { ...SLICE_S1, key: 'S1' });
+    assert.deepEqual(report.appended.sort(), ['Acceptance', 'DoD', 'DoR', 'Scenarios']);
+    const body = rows[0]?.description ?? '';
+    assert.match(body, /## Acceptance[\s\S]*BRO-31#R1/);
+    assert.match(body, /## DoR[\s\S]*Outcome:/);
+    assert.match(body, /planned by ship run 5de0b5f5/, 'provenance prose is never rewritten');
+    const again = await fanoutRepair(wsOf(rows))(callCtx, { ...SLICE_S1, key: 'S1' });
+    assert.deepEqual(again.appended, [], 'the re-fire is append-only-absent — it converges');
+  });
+
+  test('fails loud when the bead is unknown, the spec dropped the slice, or the run carries no KEY-N', async () => {
+    const rows = [legacyBead()];
+    await assert.rejects(
+      async () => fanoutRepair(wsOf(rows))(callCtx, { ...SLICE_S1, key: 'S1', id: 'bro-gone' }),
+      /bro-gone is not a known bead/
+    );
+    await assert.rejects(
+      async () => fanoutRepair(wsOf(rows))(callCtx, { ...SLICE_S1, key: 'S9' }),
+      /carries no slice S9/
+    );
+    const noKey = { ...callCtx, ctx: {} } as unknown as StageCall;
+    await assert.rejects(
+      async () => fanoutRepair(wsOf(rows))(noKey, { ...SLICE_S1, key: 'S1' }),
+      /carries no spec KEY-N/
+    );
   });
 });
 

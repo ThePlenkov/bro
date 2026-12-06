@@ -384,9 +384,11 @@ const DOD_LINES = [
   '- Relevant tests, scanner gates, and review gates pass before merge.',
 ] as const;
 
-type SectionField = 'acceptance' | 'dod' | 'dor' | 'scenarios';
+export type SectionField = 'acceptance' | 'dod' | 'dor' | 'scenarios';
 
-interface SpecSection {
+/** One TaskSpec section a slice bead carries — the shape creation and
+ *  the legacy-bead repair pass share. */
+export interface SpecSection {
   field: SectionField;
   heading: string;
   lines: string[];
@@ -429,19 +431,58 @@ function descriptionOf(plan: Plan, d: SliceDraft, runId: string): string {
   ].join('\n');
 }
 
-/** Bring a pre-fix bead found by its content key up to the same contract
- *  without rewriting its prose: only absent TaskSpec fields are appended,
- *  through the facade's own metadata-preserving write path. A present but
- *  empty managed section makes annotate throw — that bead is malformed
- *  input, never silently treated as ready. */
-function enrichRow(store: InceptTasks, row: TaskRow, sections: readonly SpecSection[]): void {
+/** Bring a pre-fix bead up to the same contract without rewriting its
+ *  prose: only absent TaskSpec fields are appended, through the facade's
+ *  own metadata-preserving write path. A present but empty managed
+ *  section makes annotate throw — that bead is malformed input, never
+ *  silently treated as ready. Returns the headings actually appended —
+ *  the repair audit a wake-time caller journals. */
+export function enrichSliceRow(
+  store: InceptTasks,
+  row: TaskRow,
+  sections: readonly SpecSection[]
+): string[] {
   const parsed = parseTaskSpecBody(row.description);
   // The facade implementation reads only get/update — the two members
   // InceptTasks declares — while its public parameter is the full store.
   const specs = taskSpecFacade(store as TaskStore);
+  const appended: string[] = [];
   for (const section of sections) {
-    if (parsed[section.field] === undefined) specs.annotate(row.id, section.heading, section.lines);
+    if (parsed[section.field] === undefined) {
+      specs.annotate(row.id, section.heading, section.lines);
+      appended.push(section.heading);
+    }
   }
+  return appended;
+}
+
+/** Re-derive one slice's TaskSpec sections from the spec text — incept's
+ *  own derivation, exported so a wake-time repair (fanout's `repair`
+ *  answer) composes the same contract instead of copying it. A spec
+ *  that no longer carries the slice fails loud: repair cannot invent
+ *  the sections, the slice needs a rescope instead. */
+export function repairSectionsOf(input: {
+  key: string;
+  path: string;
+  text: string;
+  slice: string;
+}): SpecSection[] {
+  const drafts = specSlices(input.text);
+  const d = drafts.find(x => x.key === input.slice);
+  if (d === undefined) {
+    throw new InceptError(
+      `spec ${input.key} carries no slice ${input.slice} — repair cannot re-derive its sections`
+    );
+  }
+  const plan: Plan = {
+    key: input.key,
+    path: input.path,
+    sha: sha256(input.text),
+    drafts,
+    requirements: new Map(specRequirementTexts(input.text).map(r => [r.id, r.text])),
+    owns: specOwns(input.text),
+  };
+  return sectionsOf(plan, d);
 }
 
 function inputOf(plan: Plan, d: SliceDraft, call: StageCall): TaskInput {
@@ -488,7 +529,7 @@ function materialize(store: InceptTasks, call: StageCall, plan: Plan): InceptSli
     const found = existing.get(sliceContentLabel(plan.sha, d.key));
     const row = found ?? store.create(inputOf(plan, d, call));
     if (found !== undefined) {
-      enrichRow(store, row, sectionsOf(plan, d));
+      enrichSliceRow(store, row, sectionsOf(plan, d));
       ensureRunLabel(store, row, runLabelOf(call));
     }
     ids.set(d.key, row.id);
