@@ -1,10 +1,10 @@
 {
   "name": "@broject/pipeline",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "dependencies": {
-    "@broject/brose": "^0.1.0",
-    "@broject/core": "^0.3.0",
+    "@broject/brose": "^0.3.1",
+    "@broject/core": "^0.3.1",
     "smol-toml": "^1.9.0"
   },
   "exports": {

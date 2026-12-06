@@ -80,7 +80,7 @@ function makePersistence(storage: StorageLike | undefined): BroCoreInput['persis
 /** Last-resort npx fallback specs, pinned first then latest — gen-plugins
  *  lists this file in VERSIONED_SOURCES, so the pin is rewritten to
  *  plugin.json's version on every gen/release run. */
-const NPX_SPECS = ['@broject/bro@0.3.0', '@broject/bro'];
+const NPX_SPECS = ['@broject/bro@0.3.1', '@broject/bro'];
 
 /** Env stamped on every `bro hooks` spawn so the CLI's adapter emit
  *  path journals this session into the hook spool — the in-process
@@ -287,22 +287,25 @@ function makeCore(input: BroCoreInput) {
    * travels in the result because a nonzero exit IS the answer for
    * gate verbs like `act status`. */
   const exec = (args: string[]): Promise<{ code: number; out: string; err: string }> =>
-    trackChild(getCommand().then(async resolved => {
-      if (resolved === null) {
-        return { code: 127, out: '', err: 'no bro command resolved' };
-      }
-      const result = await runCommand(resolved.cmd, [...resolved.args, ...args], {
-        cwd: directory,
-        timeoutMs: RUN_TIMEOUT_MS,
-      });
-      const code =
-        result.code ?? (result.error !== null && result.error.startsWith('timed out') ? 124 : 127);
-      return {
-        code,
-        out: result.stdout.trim(),
-        err: (result.stderr !== '' ? result.stderr : (result.error ?? '')).trim(),
-      };
-    }));
+    trackChild(
+      getCommand().then(async resolved => {
+        if (resolved === null) {
+          return { code: 127, out: '', err: 'no bro command resolved' };
+        }
+        const result = await runCommand(resolved.cmd, [...resolved.args, ...args], {
+          cwd: directory,
+          timeoutMs: RUN_TIMEOUT_MS,
+        });
+        const code =
+          result.code ??
+          (result.error !== null && result.error.startsWith('timed out') ? 124 : 127);
+        return {
+          code,
+          out: result.stdout.trim(),
+          err: (result.stderr !== '' ? result.stderr : (result.error ?? '')).trim(),
+        };
+      })
+    );
 
   /** Rehydration is per session, not per turn: the context hook runs on every
    * request, so the probe runs once and the answer is re-pushed each turn —
@@ -1177,8 +1180,7 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
       // owns `/goal` natively (verified in the binary), so that alias
       // lands on `bro:goal`; the rest keep bare names.
       const natives = new Set(['goal']);
-      const slashName = (base: string): string =>
-        natives.has(base) ? `bro:${base}` : base;
+      const slashName = (base: string): string => (natives.has(base) ? `bro:${base}` : base);
       editor.add?.({
         name: 'bro',
         description: 'bro orchestration — `/bro` plugin help, `/bro VERB` runs any bro verb',
