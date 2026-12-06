@@ -719,14 +719,16 @@ export interface BoardCommandHost {
 }
 
 /** Re-probe `bro status --json` through the shared driver path. */
+/** Rejections PROPAGATE: a failed spawn or driver outage is not an empty
+ *  board. The overlay's refresh path catches and surfaces it as the visible
+ *  'refresh failed' message — null here means only "bro answered but the
+ *  answer was not a board" (nonzero exit or unparseable payload). */
 export async function probeBoardStatus(
   host: BoardCommandHost,
   cwd: string
 ): Promise<OverlayStatus | null> {
-  // The promise's own rejection channel IS the error path: a host spawn
-  // failure reads as "no board", never a throw — no try/catch needed.
-  const result = await host.run(['status', '--json'], cwd).catch(() => null);
-  return result !== null && result.code === 0 ? parseBoardStatus(result.stdout) : null;
+  const result = await host.run(['status', '--json'], cwd);
+  return result.code === 0 ? parseBoardStatus(result.stdout) : null;
 }
 
 /** Interactive means more than `hasUI`: RPC can expose UI-like dialogs while
