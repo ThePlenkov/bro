@@ -325,6 +325,56 @@ function pidStart(pid: number): string | undefined {
   }
 }
 
+/** Batch-resolve start stamps for many pids in ONE `ps` call. Semantics
+ *  match `pidStart`: a live pid maps to its `lstart=` string, a dead or
+ *  unresolvable one to undefined. A cold drain of a long-lived spool can
+ *  carry thousands of distinct pids — paying a fork per pid blew every
+ *  hook deadline under WSL (fork ≈ 10ms × 6.5k pids ≈ 60s, probe budget
+ *  15s), and since the drain cursor only advances on a completed drain,
+ *  the same rows were re-forked on every attempt. Falls back to per-pid
+ *  probes when the bulk listing fails wholesale — a missing `ps` must
+ *  degrade, not throw the drain. */
+function pidStartsMany(pids: number[]): Map<number, string | undefined> {
+  const out = new Map<number, string | undefined>();
+  if (pids.length === 0) {
+    return out;
+  }
+  try {
+    const text = execFileSync(
+      'ps', // NOSONAR — PATH lookup is the contract
+      ['-axo', 'pid=,lstart='],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    );
+    for (const line of text.split('\n')) {
+      const row = line.trim();
+      const sep = row.indexOf(' ');
+      if (row === '' || sep <= 0) {
+        continue;
+      }
+      const pid = Number(row.slice(0, sep));
+      const lstart = row.slice(sep + 1).trim();
+      if (Number.isInteger(pid) && pid > 0 && lstart !== '') {
+        out.set(pid, lstart);
+      }
+    }
+  } catch {
+    for (const pid of pids) {
+      out.set(pid, pidStart(pid));
+    }
+    return out;
+  }
+  for (const pid of pids) {
+    if (!out.has(pid)) {
+      out.set(pid, undefined);
+    }
+  }
+  return out;
+}
+
 interface EventInsert {
   ts: number;
   host: string;
@@ -1258,15 +1308,24 @@ export function drainIntoStore(
   };
   // pre-resolve project/branch/pid_start OUTSIDE the write transaction —
   // git/ps spawns must not hold the single-writer lock
+  const pids: number[] = [];
   for (const batch of batches) {
     for (const r of batch.rows) {
       if (r.cwd !== undefined && !ctx.projects.has(r.cwd)) {
         ctx.projects.set(r.cwd, { project: sessionProject(r.cwd), branch: sessionBranch(r.cwd) });
       }
       if (r.pid !== undefined && !ctx.pidStarts.has(r.pid)) {
-        ctx.pidStarts.set(r.pid, pidStart(r.pid));
+        ctx.pidStarts.set(r.pid, undefined); // placeholder — batch-resolved below
+        pids.push(r.pid);
       }
     }
+  }
+  // ONE `ps` call for every distinct pid in the drain (see pidStartsMany):
+  // the per-pid fork made a large spool unre-drainable — every probe
+  // timed out before the cursor could advance, so the same rows (and the
+  // same thousands of forks) were paid again on every attempt.
+  for (const [pid, start] of pidStartsMany(pids)) {
+    ctx.pidStarts.set(pid, start);
   }
   const counts = store.ingest(batches, ctx);
   store.checkpoint();
