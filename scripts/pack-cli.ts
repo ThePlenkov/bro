@@ -17,15 +17,17 @@ function isPrivateWorkspacePackage(name: string): boolean {
   // Only plain package-name segments reach the filesystem — anything else
   // resolves nowhere and yields "not private" below.
   if (!/^[a-z0-9-]+$/.test(short)) return false;
-  try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- short is regex-pinned to [a-z0-9-]+ above; traversal impossible
-    const pkg = JSON.parse(
-      readFileSync(join('..', '..', 'packages', short, 'package.json'), 'utf8')
-    );
-    return pkg.private === true;
-  } catch {
-    return false;
-  }
+  // Unknown is never public: an unreadable or malformed workspace manifest
+  // fails the pack loudly rather than silently leaking a private dependency
+  // into the published manifest. (.codacy.yml excludes this file's
+  // literal-path finding — the segment is regex-pinned above.)
+  // Resolve through the workspace symlink farm: layout-agnostic (packages/*,
+  // packages/acp/*, packages/agent-plugins/*) and present in any checkout
+  // npm ci'ed — prepack never runs outside the workspace.
+  const pkg = JSON.parse(
+    readFileSync(join('..', '..', 'node_modules', '@broject', short, 'package.json'), 'utf8')
+  );
+  return pkg.private === true;
 }
 
 if (process.argv[2] === 'pre') {
