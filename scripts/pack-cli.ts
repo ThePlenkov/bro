@@ -6,15 +6,22 @@
 //      private mesh/query leaked into bro@0.3.1, making it uninstallable).
 // post: restores package.json verbatim and removes the staged files.
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { stripUnresolvableBrojectDeps } from './pack-cli-core.ts';
 
 const STASH = '.pack-stash.json';
 const EXTRAS = ['README.md', 'LICENSE'];
 
 function isPrivateWorkspacePackage(name: string): boolean {
-  const short = name.split('/')[1];
+  const short = name.split('/')[1] ?? '';
+  // Only plain package-name segments reach the filesystem — anything else
+  // resolves nowhere and yields "not private" below.
+  if (!/^[a-z0-9-]+$/.test(short)) return false;
   try {
-    const pkg = JSON.parse(readFileSync(`../../packages/${short}/package.json`, 'utf8'));
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- short is regex-pinned to [a-z0-9-]+ above; traversal impossible
+    const pkg = JSON.parse(
+      readFileSync(join('..', '..', 'packages', short, 'package.json'), 'utf8')
+    );
     return pkg.private === true;
   } catch {
     return false;
