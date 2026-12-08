@@ -38,6 +38,9 @@ export interface EmbeddedData {
     for (const name of readdirSync(d).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
       const path = join(d, name);
       const r = rel ? `${rel}/${name}` : name;
+      // canonicalizing the repo-internal collect root is the function's
+      // entire purpose; the lstat below is the symlink-escape guard
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- the collect root is the operator's repo, walked with the escape guard
       const st = lstatSync(path);
       if (st.isSymbolicLink()) {
         continue;
@@ -45,6 +48,7 @@ export interface EmbeddedData {
       if (st.isDirectory()) {
         walk(path, r);
       } else if (st.isFile()) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads the walked repo-internal file for the embedded snapshot
         files[prefix + r] = readFileSync(path, 'utf8');
       }
     }
@@ -55,6 +59,7 @@ export interface EmbeddedData {
 
 export function collectEmbedded(root: string): EmbeddedData {
   const skills: Record<string, string> = {};
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the collect root is the operator's repo; skills/ is the documented tree
   for (const entry of readdirSync(join(root, 'skills'), { withFileTypes: true }).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   )) {
@@ -70,7 +75,8 @@ export function collectEmbedded(root: string): EmbeddedData {
     // — the collector stays tolerant; check-embedded requires it non-empty
     // for the real repo
     SPAWN_FORMULA: existsSync(join(root, 'docs', 'brouter-spawn.formula.md'))
-      ? readFileSync(join(root, 'docs', 'brouter-spawn.formula.md'), 'utf8')
+      ? // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads the repo's committed spawn formula for the shipped snapshot
+        readFileSync(join(root, 'docs', 'brouter-spawn.formula.md'), 'utf8')
       : '',
   };
 }

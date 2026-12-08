@@ -503,6 +503,7 @@ export function spawnDecideArgs(argv: string[]): {
 /** Values are read once and the last occurrence wins. */
 function parseFlags(argv: readonly string[]): { values: Values; json: boolean } {
   const values = new Map<ValueFlag, string>();
+  // eslint-disable-next-line security/detect-object-injection -- argv is the CLI's own argument vector; the flags read from it are the closed VALUE_FLAGS list
   const args = argv[Symbol.iterator]();
   let json = false;
   for (const arg of args) {

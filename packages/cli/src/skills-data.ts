@@ -30,6 +30,9 @@ function repoRoot(): string | null {
       JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name === 'bro' &&
       JSON.parse(readFileSync(join(root, 'packages', 'cli', 'package.json'), 'utf8')).name ===
         '@broject/bro' &&
+      // canonicalizing the repo root is the function's purpose; the same
+      // dynamic path the manifest reads above come from
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-root detection over the caller's own checkout
       existsSync(join(root, 'skills')) &&
       existsSync(join(root, 'formulas'));
     return isRepo ? root : null;
@@ -49,6 +52,7 @@ if (root !== null) {
       'embedded skills data missing — broken @broject/bro install (expected generated/skills-data.json next to the bundle)'
     );
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads the bundle's own build-emitted snapshot asset
   data = JSON.parse(readFileSync(artifact, 'utf8')) as EmbeddedData;
 }
 

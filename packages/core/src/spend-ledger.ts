@@ -44,6 +44,7 @@ export const SPEND_LEDGER_MAX_ROWS = 10_000;
  *  the real spend. Budget enforcement treats this as unknown. */
 export function spendLedgerTruncated(path = spendLedgerPath()): boolean {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the operator's configured ledger, read-only
     const text = readFileSync(path, 'utf8');
     return text.split('\n').filter(Boolean).length >= SPEND_LEDGER_MAX_ROWS;
   } catch {
