@@ -2530,21 +2530,22 @@ function parseBrouter(raw) {
 			configurable: true
 		});
 	}
-	const routes = routeTablePath(bag);
-	const formula = formulaPath(bag);
-	const router = decisionModel(bag.router);
-	const contextId = str$3(bag.contextId);
-	const retention = bag.taskTextRetentionDays;
-	const migration = migrationPolicy(bag.migration);
+	const optional = {
+		routes: routeTablePath(bag),
+		formula: formulaPath(bag),
+		router: decisionModel(bag.router),
+		contextId: str$3(bag.contextId),
+		taskTextRetentionDays: validRetention(bag.taskTextRetentionDays),
+		migration: migrationPolicy(bag.migration)
+	};
 	return {
 		models,
-		...routes === void 0 ? {} : { routes },
-		...formula === void 0 ? {} : { formula },
-		...router === void 0 ? {} : { router },
-		...contextId === void 0 ? {} : { contextId },
-		...typeof retention === "number" && Number.isFinite(retention) && retention >= 0 ? { taskTextRetentionDays: Math.floor(retention) } : {},
-		...migration === void 0 ? {} : { migration }
+		...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== void 0))
 	};
+}
+/** The numeric retention bound — a finite non-negative integer, or absent. */
+function validRetention(raw) {
+	return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : void 0;
 }
 /** The chains bag — a pipeline over entries: keep arrays, keep non-empty
 *  string lane names, drop everything else. Absent when nothing validates. */
@@ -2563,15 +2564,13 @@ function validMaxWait(raw) {
 function migrationPolicy(raw) {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
 	const bag = raw;
-	const auto = typeof bag.auto === "boolean" ? bag.auto : void 0;
-	const maxWaitMs = validMaxWait(bag.maxWaitMs);
-	const chains = validChains(bag.chains);
-	const out = {
-		...auto === void 0 ? {} : { auto },
-		...maxWaitMs === void 0 ? {} : { maxWaitMs },
-		...chains === void 0 ? {} : { chains }
+	const fields = {
+		auto: typeof bag.auto === "boolean" ? bag.auto : void 0,
+		maxWaitMs: validMaxWait(bag.maxWaitMs),
+		chains: validChains(bag.chains)
 	};
-	return Object.keys(out).length > 0 ? out : void 0;
+	const validated = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== void 0));
+	return Object.keys(validated).length > 0 ? validated : void 0;
 }
 /** The decision modes the table accepts. */
 const ROUTER_MODES = new Set([

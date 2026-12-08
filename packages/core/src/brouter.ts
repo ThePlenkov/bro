@@ -275,23 +275,24 @@ export function parseBrouter(raw: unknown): BrouterConfig {
       configurable: true,
     });
   }
-  const routes = routeTablePath(bag);
-  const formula = formulaPath(bag);
-  const router = decisionModel(bag.router);
-  const contextId = str(bag.contextId);
-  const retention = bag.taskTextRetentionDays;
-  const migration = migrationPolicy(bag.migration);
-  return {
-    models,
-    ...(routes === undefined ? {} : { routes }),
-    ...(formula === undefined ? {} : { formula }),
-    ...(router === undefined ? {} : { router }),
-    ...(contextId === undefined ? {} : { contextId }),
-    ...(typeof retention === 'number' && Number.isFinite(retention) && retention >= 0
-      ? { taskTextRetentionDays: Math.floor(retention) }
-      : {}),
-    ...(migration === undefined ? {} : { migration }),
+  // optional fields assemble data-driven — one validation expression per
+  // field in the table, one pipeline dropping what did not validate. Adding
+  // a field costs the table one line, not the method one branch.
+  const optional: Record<string, unknown> = {
+    routes: routeTablePath(bag),
+    formula: formulaPath(bag),
+    router: decisionModel(bag.router),
+    contextId: str(bag.contextId),
+    taskTextRetentionDays: validRetention(bag.taskTextRetentionDays),
+    migration: migrationPolicy(bag.migration),
   };
+  const validated = Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined));
+  return { models, ...validated } as BrouterConfig;
+}
+
+/** The numeric retention bound — a finite non-negative integer, or absent. */
+function validRetention(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
 }
 
 /** The chains bag — a pipeline over entries: keep arrays, keep non-empty
@@ -320,15 +321,17 @@ function validMaxWait(raw: unknown): number | undefined {
 function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
   const bag = raw as Record<string, unknown>;
-  const auto = typeof bag.auto === 'boolean' ? bag.auto : undefined;
-  const maxWaitMs = validMaxWait(bag.maxWaitMs);
-  const chains = validChains(bag.chains);
-  const out: NonNullable<BrouterConfig['migration']> = {
-    ...(auto === undefined ? {} : { auto }),
-    ...(maxWaitMs === undefined ? {} : { maxWaitMs }),
-    ...(chains === undefined ? {} : { chains }),
+  // same data-driven assembly as parseBrouter — one pipeline drops what
+  // did not validate, absent when nothing usable remains
+  const fields: Record<string, unknown> = {
+    auto: typeof bag.auto === 'boolean' ? bag.auto : undefined,
+    maxWaitMs: validMaxWait(bag.maxWaitMs),
+    chains: validChains(bag.chains),
   };
-  return Object.keys(out).length > 0 ? out : undefined;
+  const validated = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+  return Object.keys(validated).length > 0
+    ? (validated as NonNullable<BrouterConfig['migration']>)
+    : undefined;
 }
 
 /** The decision modes the table accepts. */
