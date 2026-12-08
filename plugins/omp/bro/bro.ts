@@ -2530,19 +2530,50 @@ function parseBrouter(raw) {
 			configurable: true
 		});
 	}
-	const routes = routeTablePath(bag);
-	const formula = formulaPath(bag);
-	const router = decisionModel(bag.router);
-	const contextId = str$3(bag.contextId);
-	const retention = bag.taskTextRetentionDays;
+	const optional = {
+		routes: routeTablePath(bag),
+		formula: formulaPath(bag),
+		router: decisionModel(bag.router),
+		contextId: str$3(bag.contextId),
+		taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
+		migration: migrationPolicy(bag.migration)
+	};
 	return {
 		models,
-		...routes === void 0 ? {} : { routes },
-		...formula === void 0 ? {} : { formula },
-		...router === void 0 ? {} : { router },
-		...contextId === void 0 ? {} : { contextId },
-		...typeof retention === "number" && Number.isFinite(retention) && retention >= 0 ? { taskTextRetentionDays: Math.floor(retention) } : {}
+		...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== void 0))
 	};
+}
+/** The plainshape-object guard every config bag shares — a non-array
+*  object, or absent. One conditional expression, one home. */
+function plainBag(raw) {
+	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+}
+/** The chains bag — a pipeline over entries: keep arrays, keep non-empty
+*  string lane names, drop everything else. Absent when nothing validates. */
+function validChains(raw) {
+	const bag = plainBag(raw);
+	if (bag === void 0) return void 0;
+	const valid = Object.entries(bag).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
+	return valid.length > 0 ? Object.fromEntries(valid) : void 0;
+}
+/** A finite non-negative integer bound — the shared numeric guard for
+*  retention and wait bounds alike, or absent. */
+function validMaxWait(raw) {
+	return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : void 0;
+}
+/** The migration policy bag — plainshape validation composed from per-field
+*  validators, absent when the section carries nothing usable. Anything
+*  unrecognised is dropped, not guessed. */
+function migrationPolicy(raw) {
+	const bag = plainBag(raw);
+	if (bag === void 0) return void 0;
+	const fields = {
+		auto: typeof bag.auto === "boolean" ? bag.auto : void 0,
+		maxWaitMs: validMaxWait(bag.maxWaitMs),
+		chains: validChains(bag.chains)
+	};
+	const validated = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== void 0));
+	return Object.keys(validated).length > 0 ? validated : void 0;
 }
 /** The decision modes the table accepts. */
 const ROUTER_MODES = new Set([

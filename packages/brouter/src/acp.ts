@@ -26,6 +26,10 @@ import type {
   ProviderWireOpts,
 } from '@broject/providers';
 import { acpOpen, acpSessionRetain, promptText } from '@broject/providers';
+import { renderSeed, transcodeJournalFile } from '@broject/acp-handoff';
+import { createFacadeJournal } from './facade-journal.ts';
+import { ledgerHealth, recordProviderLimit } from './ledger.ts';
+import { turnWithMigration, type Lane, type MigrationSeams } from './migration.ts';
 import { acpEntry, resolveProvider } from './ask.ts';
 
 /** The acp entry — the provider kind the facade can drive. */
@@ -108,7 +112,8 @@ async function openSession(
 
 /** Serve the ACP endpoint over stdio until the client disconnects. */
 export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Promise<void> {
-  const providers = loadConfig(dir).providers ?? {};
+  const config = loadConfig(dir);
+  const providers = config.providers ?? {};
   const provider = resolveProvider(providers, request.provider);
   const entry = acpEntry(providers, provider);
   const timeoutMs = request.timeoutMs ?? 120_000;
@@ -128,7 +133,54 @@ export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Prom
   };
 
   const { peer, session, keepAlive } = await openSession(provider, entry, wire, timeoutMs);
+
+  /** The lane adaptation — the facade's mutable current lane. Migration
+   *  swaps it; teardown closes whichever lane is current. */
+  const laneOf = (
+    p: string,
+    opened: { peer: AcpPeer; session: AcpRetainedSession; keepAlive: NodeJS.Timeout }
+  ): Lane => ({
+    provider: p,
+    prompt: (text, deadline, opts) =>
+      opened.session.prompt(text, deadline, { by: p, onUpdate: opts.onUpdate }),
+    close: () => {
+      clearInterval(opened.keepAlive);
+      try {
+        opened.session.dispose();
+      } catch {
+        // a walled lane may not close cleanly — best-effort, never blocking
+      }
+      try {
+        opened.peer.close();
+      } catch {
+        // same — teardown never throws into the act
+      }
+    },
+  });
   const sessionId = localSessionId();
+  const journal = createFacadeJournal(sessionId);
+  const migrationPolicy = config.brouter?.migration;
+  const seams: MigrationSeams = {
+    openLane: async p => {
+      const e = acpEntry(providers, p);
+      const opened = await openSession(p, e, wire, timeoutMs);
+      return laneOf(p, opened);
+    },
+    loadHealth: async () => (await ledgerHealth()).snapshot,
+    recordWall: async ({ provider: p, reason, retryAfterMs }) => {
+      const now = Date.now();
+      await recordProviderLimit({
+        provider: p,
+        model: '',
+        resetAt: now + (retryAfterMs ?? 3_600_000),
+        reason,
+        source: 'brouter-acp-facade',
+        seenAt: now,
+      });
+    },
+    renderSeed: async path => renderSeed(transcodeJournalFile(path, { archivePath: path })),
+  };
+  let currentLane = laneOf(provider, { peer, session, keepAlive });
 
   app.onRequest('initialize', async ctx => {
     downstream = ctx.client;
@@ -144,13 +196,38 @@ export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Prom
 
   app.onRequest('session/prompt', async ctx => {
     const text = promptText(ctx.params.prompt);
-    const result = await session.prompt(text, Date.now() + timeoutMs, {
-      by: provider,
-      onUpdate: update => {
-        void ctx.client.notify('session/update', { sessionId, update });
-      },
-    });
-    return { stopReason: result.stopReason };
+    const ts = () => new Date().toISOString();
+    journal.write({ kind: 'prompt', ts: ts(), text });
+    journal.write({ kind: 'turn', ts: ts(), phase: 'start' });
+    const relay = (update: unknown): void => {
+      journal.write({ kind: 'update', ts: ts(), update });
+      void ctx.client.notify('session/update', { sessionId, update });
+    };
+    try {
+      const outcome = await turnWithMigration({
+        text,
+        deadline: Date.now() + timeoutMs,
+        lane: currentLane,
+        policy: migrationPolicy,
+        journal,
+        onUpdate: relay,
+        seams,
+        onLaneChange: lane => {
+          currentLane = lane;
+        },
+      });
+      currentLane = outcome.lane; // a migration's swap propagates to later turns
+      journal.write({ kind: 'turn', ts: ts(), phase: 'end' });
+      return { stopReason: outcome.stopReason };
+    } catch (err) {
+      journal.write({
+        kind: 'turn',
+        ts: ts(),
+        phase: 'end',
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   });
 
   const stream = ndJsonStream(
@@ -164,8 +241,6 @@ export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Prom
   try {
     await connection.closed;
   } finally {
-    clearInterval(keepAlive);
-    session.dispose();
-    peer.close();
+    currentLane.close();
   }
 }
