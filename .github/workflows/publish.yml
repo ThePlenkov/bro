@@ -114,13 +114,16 @@ jobs:
             cd "$GITHUB_WORKSPACE/packages/$dir"
             # cli carries workspace @broject/* runtime deps for monorepo
             # development, all bundled into dist — the published manifest
-            # must not reference them. Stripping in the prepack hook is too
-            # late: npm reads package.json once at startup and builds the
-            # registry packument from that in-memory copy, so the metadata
-            # leaks every dep even though the tarball inside is clean
-            # (v0.3.2 — installable tarball, broken resolution metadata).
-            # Strip BEFORE npm publish starts; the hook re-runs harmlessly
-            # (re-stash guarded), postpack restores the original.
+            # must not reference them. Hook-based stripping can NEVER fix
+            # the registry metadata: npm re-reads package.json from disk
+            # after packing ("in case it changed", lib/commands/publish.js)
+            # — by then postpack has restored the original, so the uploaded
+            # packument leaks every dep even though the tarball inside is
+            # clean (v0.3.2 AND v0.3.3 both shipped installable tarballs
+            # with broken resolution metadata). The ONLY correct shape:
+            # strip on disk before npm publish, publish with
+            # --ignore-scripts so no hook restores it mid-flight, restore
+            # after the process exits.
             if [ "$dir" = "cli" ]; then
               node "$GITHUB_WORKSPACE/scripts/pack-cli.ts" pre
             fi
@@ -156,7 +159,7 @@ jobs:
             esac
             case "$dist" in
               "")
-                npm publish --access public
+                npm publish --access public --ignore-scripts
                 ;;
               latest)
                 echo "::error::prerelease id 'latest' in $EXPECTED_TAG is ambiguous — rename the preid" >&2
@@ -167,7 +170,7 @@ jobs:
                 exit 1
                 ;;
               *)
-                npm publish --access public --tag "$dist"
+                npm publish --access public --ignore-scripts --tag "$dist"
                 ;;
             esac
             if [ "$dir" = "cli" ]; then
