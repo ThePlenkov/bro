@@ -94,6 +94,10 @@ export async function journalDecision(
     migrateStore(handle.db);
     const recorded = await recordDecision(handle, {
       ...input,
+      // the id this function RETURNS is the id the row carries — minting
+      // it and letting the store mint another would hand the caller an id
+      // that resolves to nothing (spawn rows pin it on the registry entry)
+      decisionId,
       contextId,
       persistText: input.persistText ?? taskTextRetentionDays(input.dir) !== 0,
     });

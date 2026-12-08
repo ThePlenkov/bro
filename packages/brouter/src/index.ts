@@ -105,6 +105,12 @@ export {
   spawnQuestions,
 } from './spawn-decide.ts';
 export {
+  isSpawnRow,
+  journalSpawnDecision,
+  type JournalSpawnInput,
+  type SpawnJournalPayload,
+} from './spawn-journal.ts';
+export {
   orderedLane,
   parseSpawnFormulaText,
   readSpawnFormula,

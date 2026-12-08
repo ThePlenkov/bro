@@ -50,8 +50,8 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 5 — journal + replay discriminator (spawn-journal.ts, context.ts)
 
-- [ ] Test first: `journalSpawnDecision` writes one self-describing row (`kind: "spawn"` payload with questions/probabilities/filters/final); `parseReplayDecision` returns `{ skip: true, reason: "spawn-row" }` for it and route scoring skips without corrupting the denominator; exactly one row per spawn (the spawn path never calls `decideRoute`).
-- [ ] Implement; run brouter tests; commit `feat(brouter): spawn decision journal`.
+- [x] Test first: `journalSpawnDecision` writes one self-describing row (`kind: "spawn"` payload with questions/probabilities/filters/final); `parseReplayDecision` returns `{ skip: true, reason: "spawn-row" }` for it and route scoring skips without corrupting the denominator; exactly one row per spawn (the spawn path never calls `decideRoute`).
+- [x] Implement; run brouter tests; commit `feat(brouter): spawn decision journal`.
 
 ## Task 6 — card + session line (spawn-card.ts)
 
