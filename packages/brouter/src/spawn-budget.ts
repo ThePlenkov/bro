@@ -122,7 +122,14 @@ function providerCaps(raw: Record<string, unknown> | undefined): Record<string, 
 
 /** The gateway quota — `{spent, cap}`, or `{providers: {name: {spent,
  *  cap}}}` for a per-provider read. Missing/invalid JSON is unknown. */
-function gatewayQuota(): { spentUsd: number; capUsd: number; byProvider: Record<string, number>; providerCapsUsd: Record<string, number> } | BudgetUnknown {
+function gatewayQuota():
+  | {
+      spentUsd: number;
+      capUsd: number;
+      byProvider: Record<string, number>;
+      providerCapsUsd: Record<string, number>;
+    }
+  | BudgetUnknown {
   const raw = process.env['BROUTER_BUDGET_QUOTA_JSON'];
   if (raw === undefined || raw.trim() === '') {
     return unknown('BROUTER_BUDGET_QUOTA_JSON is not set');
@@ -160,6 +167,11 @@ function gatewayQuota(): { spentUsd: number; capUsd: number; byProvider: Record<
       });
     }
     const spends = Object.values(byProvider);
+    if (spends.length === 0) {
+      // an empty providers map carries NO quota data — treating it as a
+      // zero cap rejects every candidate, the opposite of unknown
+      return unknown('BROUTER_BUDGET_QUOTA_JSON.providers is empty — no quota rows');
+    }
     return {
       spentUsd: spends.reduce((sum, v) => sum + v, 0),
       capUsd: Object.values(providerCapsUsd).reduce((sum, v) => sum + v, 0),
@@ -257,7 +269,10 @@ export function budgetSnapshot(source: BudgetSource, now: number): BudgetSnapsho
     daysLeft: Math.max((period.end - now) / DAY_MS, 0),
     burnPerDayUsd: burnPerDay(base.spentUsd, period, now),
     byProvider: base.byProvider,
-    providerCapsUsd: base.providerCapsUsd,
+    // the operator's configured caps are the policy layer — they merge
+    // over whatever the source itself reported, per provider, for both
+    // source kinds alike (a gateway's aggregate data never silences them)
+    providerCapsUsd: { ...base.providerCapsUsd, ...providerCaps(source.providerCapsUsd) },
   };
 }
 
@@ -267,7 +282,12 @@ function ledgerSource(
   source: BudgetSource,
   period: BudgetPeriod
 ):
-  | { spentUsd: number; capUsd: number; byProvider: Record<string, number>; providerCapsUsd: Record<string, number> }
+  | {
+      spentUsd: number;
+      capUsd: number;
+      byProvider: Record<string, number>;
+      providerCapsUsd: Record<string, number>;
+    }
   | BudgetUnknown {
   const path = source.path;
   if (path === undefined || path.trim() === '') {
@@ -311,11 +331,22 @@ export function budgetFilter(
   if (snapshot.state === 'unknown') {
     return { pass: true, reason: 'budget unknown' };
   }
-  if (overBudget(snapshot, provider)) {
+  if (!overBudget(snapshot, provider)) {
+    return { pass: true };
+  }
+  // the reason names the numbers that actually fired — the provider's own
+  // spend against its own cap when a per-provider cap binds, the period
+  // aggregate only when no provider cap exists
+  const providerCap = at(snapshot.providerCapsUsd, provider);
+  if (providerCap !== undefined) {
+    const providerSpent = at(snapshot.byProvider, provider) ?? 0;
     return {
       pass: false,
-      reason: `over budget — $${snapshot.spentUsd.toFixed(2)} of $${snapshot.capUsd.toFixed(2)} spent`,
+      reason: `over budget — ${provider} $${providerSpent.toFixed(2)} of $${providerCap.toFixed(2)} spent`,
     };
   }
-  return { pass: true };
+  return {
+    pass: false,
+    reason: `over budget — $${snapshot.spentUsd.toFixed(2)} of $${snapshot.capUsd.toFixed(2)} spent`,
+  };
 }

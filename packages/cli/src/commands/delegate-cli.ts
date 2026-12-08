@@ -151,7 +151,10 @@ export async function runDelegateCommand(argv: string[], opts: DelegateOpts = {}
   const req = parseArgv(argv);
   let result: DelegateResult;
   try {
-    result = await delegate(dir, loadAgentEnv(dir), req, opts);
+    // --json claims stdout for the machine channel — the advisory card
+    // never corrupts it (quiet suppresses card+session line)
+    const quiet = argv.includes('--json') ? { quiet: true as const } : {};
+    result = await delegate(dir, loadAgentEnv(dir), req, { ...opts, ...quiet });
   } catch (err) {
     die(err instanceof Error ? err.message : String(err));
   }

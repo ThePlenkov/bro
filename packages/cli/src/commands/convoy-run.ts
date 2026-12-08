@@ -27,6 +27,7 @@ import {
   facade,
   loadConfig,
   readAgentRegistry,
+  SpawnError,
   type AgentConnector,
 } from '@broject/core';
 import { beadsDir, listMolecules, loadMolecule, nextStep } from '@broject/convoy';
@@ -213,6 +214,10 @@ async function spawnConvoyWorker(
   if (mode === 'off') {
     return spawnStepAgent(dir, env, req);
   }
+  // the decisioning leg alone is inside the try — a decider failure in
+  // shadow mode degrades to the original spawn, but a failure of the
+  // spawn ITSELF must propagate: shadow is advisory, not a retry licence
+  let binding: ReturnType<typeof spawnBinding> | undefined;
   try {
     const run = await runSpawnDecision({
       dir,
@@ -220,22 +225,16 @@ async function spawnConvoyWorker(
       config,
       ...(env.providers === undefined ? {} : { providers: env.providers }),
     });
-    console.log(card(run.decision, run.decisionId ?? '(unjournaled)', {
-      shadow: mode !== 'enforce',
-      taskDigest: `convoy ${molId}`,
-    }));
-    console.log(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
-    const binding = spawnBinding(run.decision, mode);
-    if (!binding.spawn) {
-      throw new Error(
-        `spawn decider refused convoy ${molId} under enforce — ${binding.reason ?? 'voided verdict'}`
-      );
-    }
-    return spawnStepAgent(dir, env, {
-      ...req,
-      ...(binding.provider === undefined ? {} : { provider: binding.provider }),
-      ...(binding.model === undefined ? {} : { model: binding.model }),
-    });
+    // advisory surfaces go to stderr — the command's stdout is the
+    // product (parseable under --json), a card never corrupts it
+    console.error(
+      card(run.decision, run.decisionId ?? '(unjournaled)', {
+        shadow: mode !== 'enforce',
+        taskDigest: `convoy ${molId}`,
+      })
+    );
+    console.error(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
+    binding = spawnBinding(run.decision, mode);
   } catch (err) {
     if (mode === 'enforce') {
       throw err;
@@ -247,6 +246,20 @@ async function spawnConvoyWorker(
     );
     return spawnStepAgent(dir, env, req);
   }
+  if (binding !== undefined && !binding.spawn) {
+    // SpawnError, never a plain Error — the refusal classifier routes
+    // SpawnError as a spawn refusal; anything else reads as
+    // infrastructure failure and gets retried, the opposite of a verdict
+    throw new SpawnError(
+      `spawn decider refused convoy ${molId} under enforce — ${binding.reason ?? 'voided verdict'}`,
+      'config'
+    );
+  }
+  return spawnStepAgent(dir, env, {
+    ...req,
+    ...(binding?.provider === undefined ? {} : { provider: binding.provider }),
+    ...(binding?.model === undefined ? {} : { model: binding.model }),
+  });
 }
 
 // --- the command ------------------------------------------------------------------------

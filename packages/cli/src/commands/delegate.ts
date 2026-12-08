@@ -23,7 +23,7 @@ import { type AcpSeam, type FetchFn } from '@broject/providers';
 import { beadsDir } from '@broject/convoy';
 import { type AgentConnectorEnv } from '../agent-connectors.ts';
 import { SpawnInputError, spawnStepAgent } from './agents.ts';
-import { delegateWorkPrompt } from './delegate-prompt.ts';
+import { delegatePrompt, delegateWorkPrompt } from './delegate-prompt.ts';
 import { delegateWait } from './delegate-wait.ts';
 import { card, sessionLine } from '@broject/brouter';
 import { runSpawnDecision, spawnBinding, spawnConfigOf } from './spawn-decide-cmd.ts';
@@ -157,17 +157,30 @@ async function spawnVerdict(
   if (mode === 'off') {
     return undefined;
   }
+  // the digest is the ask TEXT, never the filename — a file-carried
+  // prompt reads through the same bounded regular-file gate the spawn
+  // applies; when no prompt exists yet the placeholder stands (the
+  // spawn itself refuses a missing prompt downstream)
+  let taskDigest = '(no prompt)';
+  try {
+    taskDigest = delegatePrompt(req);
+  } catch {
+    // the spawn's own prompt gate rethrows with full context — the
+    // decisioning layer only needs best-effort text
+  }
   const run = await runSpawnDecision({
     dir,
-    taskDigest: req.prompt ?? req.promptFile ?? '(no prompt)',
+    taskDigest,
     config,
     ...(env.providers === undefined ? {} : { providers: env.providers }),
     ...(opts.spawnDecider === undefined ? {} : { decider: opts.spawnDecider }),
   });
   if (opts.quiet !== true) {
-    console.log(card(run.decision, run.decisionId ?? '(unjournaled)', {
-      shadow: mode !== 'enforce',
-    }));
+    console.log(
+      card(run.decision, run.decisionId ?? '(unjournaled)', {
+        shadow: mode !== 'enforce',
+      })
+    );
     console.log(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
   }
   const binding = spawnBinding(run.decision, mode, {
