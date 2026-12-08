@@ -129,6 +129,9 @@ jobs:
 
       - name: Pack the cli artifact under test
         run: |
+          # the tarball ships dist/ — a pack before the build installs a
+          # bin symlink to nowhere (the "no bin/bro" CI failure)
+          npx nx run @broject/bro:build
           mkdir -p /tmp/bro-e2e-pack
           npm pack --pack-destination /tmp/bro-e2e-pack --workspace @broject/bro 2>/dev/null || (cd packages/cli && npm pack --pack-destination /tmp/bro-e2e-pack)
           echo "BRO_PUBLISHED_SPEC=$(ls /tmp/bro-e2e-pack/*.tgz | head -1)" >> "$GITHUB_ENV"
