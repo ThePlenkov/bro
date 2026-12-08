@@ -1,10 +1,10 @@
 {
   "name": "@broject/judge",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "module",
   "dependencies": {
-    "@broject/core": "^0.3.2",
-    "@broject/providers": "^0.3.2"
+    "@broject/core": "^0.3.3",
+    "@broject/providers": "^0.3.3"
   },
   "exports": {
     ".": {

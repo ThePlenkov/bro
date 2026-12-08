@@ -1,3 +1,15 @@
+## 0.3.3 (2026-12-08)
+
+### 🩹 Fixes
+
+- **ci:** strip cli workspace deps BEFORE npm publish, not in prepack ([#1691](https://github.com/ThePlenkov/bro/pull/1691))
+- **ledger:** batch pid-start resolution — one ps call per drain ([#1689](https://github.com/ThePlenkov/bro/pull/1689))
+
+### ❤️ Thank You
+
+- Devin @devin
+- Petr Plenkov @ThePlenkov
+
 ## 0.3.2 (2026-12-08)
 
 ### 🩹 Fixes

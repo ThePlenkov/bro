@@ -1,6 +1,6 @@
 {
   "name": "@broject/spec",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "module",
   "exports": {
     ".": {
@@ -13,9 +13,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/brotocol": "^0.3.2",
-    "@broject/brose": "^0.3.2",
-    "@broject/core": "^0.3.2",
+    "@broject/brotocol": "^0.3.3",
+    "@broject/brose": "^0.3.3",
+    "@broject/core": "^0.3.3",
     "zod": "^4.6.6"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 {
   "name": "@broject/brouter",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "module",
   "bin": {
     "brouter": "dist/cli.js"
@@ -16,12 +16,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/command": "^0.3.2",
-    "@broject/core": "^0.3.2",
-    "@broject/judge": "^0.3.2",
-    "@broject/providers": "^0.3.2",
-    "@broject/router-routes": "^0.3.2",
-    "@broject/router-store": "^0.3.2"
+    "@broject/command": "^0.3.3",
+    "@broject/core": "^0.3.3",
+    "@broject/judge": "^0.3.3",
+    "@broject/providers": "^0.3.3",
+    "@broject/router-routes": "^0.3.3",
+    "@broject/router-store": "^0.3.3"
   },
   "files": [
     "dist"
