@@ -33,6 +33,23 @@ export interface SpendSummary {
 
 const MAX_ROWS = 10_000;
 
+/** The writer caps the file at this many rows — once it holds the cap,
+ *  every new row drops the oldest, so any spend read from a full ledger
+ *  is a lower bound. */
+export const SPEND_LEDGER_MAX_ROWS = 10_000;
+
+/** Whether the ledger is at (or past) its row cap — a full ledger has
+ *  already dropped older rows, so spend totals read from it understate
+ *  the real spend. Budget enforcement treats this as unknown. */
+export function spendLedgerTruncated(path = spendLedgerPath()): boolean {
+  try {
+    const text = readFileSync(path, 'utf8');
+    return text.split('\n').filter(Boolean).length >= SPEND_LEDGER_MAX_ROWS;
+  } catch {
+    return false;
+  }
+}
+
 export function spendLedgerPath(stateHome = process.env.XDG_STATE_HOME): string {
   return join(stateHome || join(homedir(), '.local', 'state'), 'bro', 'spend.jsonl');
 }

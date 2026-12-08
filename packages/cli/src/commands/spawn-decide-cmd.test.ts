@@ -150,6 +150,22 @@ describe('the spawn mode gate', () => {
     writeFileSync(join(dir, 'docs', 'brouter-spawn.formula.md'), '---\nkind: nope\n---\n');
     await assert.rejects(() => ask(dir, { decider: judge('kilo') }), /spawn-formula|kind/);
   });
+
+  test('shadow degrades a malformed formula to the fallback — never blocks the spawn', async () => {
+    const dir = repo({ mode: 'shadow' }, false);
+    writeFileSync(join(dir, 'docs', 'brouter-spawn.formula.md'), '---\nkind: nope\n---\n');
+    const run = await ask(dir, { decider: judge('kilo') });
+    assert.equal(run.decision.status, 'fallback');
+    assert.match(run.unavailable ?? '', /malformed/);
+  });
+
+  test('the shipped embedded formula answers when the repo ships no copy', async () => {
+    const dir = repo({ mode: 'shadow' }, false); // default path, no repo file
+    const run = await ask(dir, { decider: judge('kilo') });
+    assert.equal(run.decision.status, 'decided'); // the ask ran — no fallback
+    assert.equal(run.unavailable, undefined);
+    assert.equal(run.formulaPath, join(dir, 'docs', 'brouter-spawn.formula.md'));
+  });
 });
 
 describe('the enforce binding', () => {

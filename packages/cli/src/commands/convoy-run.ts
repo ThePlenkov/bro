@@ -288,12 +288,12 @@ export async function spawnConvoyWorker(
     return deps.spawnStepAgent(dir, env, req);
   }
   if (!binding.spawn) {
-    // SpawnError, never a plain Error — the refusal classifier routes
-    // SpawnError as a spawn refusal; anything else reads as
-    // infrastructure failure and gets retried, the opposite of a verdict
+    // SpawnError, never a plain Error — kind 'refused' is a verdict the
+    // machinery produced: the convoy burns the mol's attempt instead of
+    // retrying the refusal as infrastructure failure
     throw new SpawnError(
       `spawn decider refused convoy ${molId} under enforce — ${binding.reason ?? 'voided verdict'}`,
-      'config'
+      'refused'
     );
   }
   return deps.spawnStepAgent(dir, env, {

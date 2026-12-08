@@ -803,6 +803,10 @@ export type SpawnErrorKind =
   | 'input'
   /** server-side misconfiguration — no agent command, no common dir */
   | 'config'
+  /** an enforce-mode verdict refusal — the spawn decider said no. A
+   *  per-mol answer from working machinery: burn the attempt, never
+   *  retry as infrastructure */
+  | 'refused'
   /** backend tooling missing or down — the multiplexer absent, the fleet manager unreachable */
   | 'unavailable';
 

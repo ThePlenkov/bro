@@ -467,6 +467,18 @@ function refusalStep(ctx: ConvoyCtx, item: ConvoyItem, err: SpawnError): RunStep
     deps.say(`run ${item.mol}: ${capWhat} full — waiting a poll tick`);
     return { waitSec: cfg.pollSec };
   }
+  if (err.kind === 'refused') {
+    // the decider answered with a verdict — burn the mol's attempt like
+    // any other per-mol failure; never the infra streak, never a fleet
+    // wait (a refusal is not capacity)
+    ctx.infraStreak = 0;
+    const spent = item.attempts + 1;
+    if (spent >= cfg.attempts) {
+      return { mol: item.mol, verdict: 'failed', attempts: spent, detail: err.message };
+    }
+    deps.say(`run ${item.mol}: spawn refused by the decider — ${err.message} — attempt ${spent}`);
+    return { retry: true };
+  }
   // infra-class kinds produce no worker and no per-mol answer — the
   // streak owns them (unavailable/config/input are systemic in the
   // convoy shape: one shared worktree/config for every mol's spawn)

@@ -100,8 +100,6 @@ describe('the ledger source', () => {
       { ts: '2026-12-10T10:00:00Z', bead: 'b2', provider: 'kilo', costUsd: 1 },
       // previous month — outside the period
       { ts: '2026-11-30T10:00:00Z', bead: 'b3', provider: 'jev', costUsd: 99 },
-      // unpriced row — an honest unknown, contributes nothing
-      { ts: '2026-12-11T10:00:00Z', bead: 'b4', provider: 'jev' },
     ]);
     const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
     assert.equal(snap.state, 'ok');
@@ -109,6 +107,32 @@ describe('the ledger source', () => {
     assert.equal(snap.spentUsd, 4);
     assert.equal(snap.remainingUsd, 6);
     assert.deepEqual(snap.byProvider, { jev: 3, kilo: 1 });
+  });
+
+  test('an unpriced row makes the spend unknown — it may represent lost spend', () => {
+    const path = ledgerFile([
+      { ts: '2026-12-02T10:00:00Z', bead: 'b1', provider: 'jev', costUsd: 3 },
+      // a spend row that parses without a usable cost understates the total
+      { ts: '2026-12-11T10:00:00Z', bead: 'b4', provider: 'jev' },
+    ]);
+    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
+    assert.equal(snap.state, 'unknown');
+    if (snap.state !== 'unknown') return;
+    assert.match(snap.reason, /without a usable costUsd/);
+  });
+
+  test('a ledger at its row capacity reads as unknown — older rows are gone', () => {
+    const path = ledgerFile(
+      Array.from({ length: 10_000 }, () => ({
+        ts: '2026-12-10T10:00:00Z',
+        provider: 'kilo',
+        costUsd: 0.01,
+      }))
+    );
+    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
+    assert.equal(snap.state, 'unknown');
+    if (snap.state !== 'unknown') return;
+    assert.match(snap.reason, /capacity/);
   });
 
   test('a missing path is unknown, not an empty spend', () => {

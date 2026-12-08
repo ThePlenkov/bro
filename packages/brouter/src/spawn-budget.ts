@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { SPEND_LEDGER_MAX_ROWS, spendLedgerTruncated } from '@broject/core';
 
 export type BudgetPeriodKind = 'monthly';
 
@@ -193,16 +194,18 @@ function perProviderQuota(providers: Record<string, unknown>): Quota | BudgetUnk
   };
 }
 
-/** One parsed ledger row that carries a cost — rows without `costUsd`
- *  are honest unknowns and contribute nothing. */
+/** One parsed ledger row that carries a cost. Rows without a usable
+ *  `costUsd` are not skipped silently: they are counted, because a row
+ *  that represents spend but parses unpriced understates the total. */
 interface LedgerRow {
   ts: number;
   provider: string;
   costUsd: number;
 }
 
-function ledgerRows(text: string): LedgerRow[] {
+function ledgerRows(text: string): { rows: LedgerRow[]; unpriced: number } {
   const rows: LedgerRow[] = [];
+  let unpriced = 0;
   for (const line of text.split('\n')) {
     if (line.trim() === '') {
       continue;
@@ -214,10 +217,12 @@ function ledgerRows(text: string): LedgerRow[] {
       continue; // a torn line costs its own row, never the snapshot
     }
     if (!isRecord(parsed) || !finiteNonNegative(parsed.costUsd)) {
+      unpriced += 1;
       continue;
     }
     const ts = typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : Number.NaN;
     if (!Number.isFinite(ts)) {
+      unpriced += 1;
       continue;
     }
     rows.push({
@@ -226,7 +231,7 @@ function ledgerRows(text: string): LedgerRow[] {
       costUsd: parsed.costUsd,
     });
   }
-  return rows;
+  return { rows, unpriced };
 }
 
 /** The ledger spend inside the period, per provider. */
@@ -246,7 +251,18 @@ function ledgerSpend(
   }
   const byProvider: Record<string, number> = {};
   let spentUsd = 0;
-  for (const row of ledgerRows(text)) {
+  const { rows, unpriced } = ledgerRows(text);
+  if (spendLedgerTruncated(resolved)) {
+    return unknown(
+      `spend ledger ${path} is at its ${SPEND_LEDGER_MAX_ROWS}-row capacity — older spend rows are gone and the period total understates real spend`
+    );
+  }
+  if (unpriced > 0) {
+    return unknown(
+      `spend ledger ${path} holds ${unpriced} row(s) without a usable costUsd — the period total understates spend`
+    );
+  }
+  for (const row of rows) {
     if (row.ts < period.start || row.ts >= period.end) {
       continue;
     }

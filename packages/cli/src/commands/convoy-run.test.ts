@@ -159,7 +159,7 @@ test('enforce routes a labeled convoy step with its class pair, never the inferr
   assert.equal(run.provider, 'pinned');
 });
 
-test('enforce void and current verdicts do not call the convoy worker launcher', async t => {
+test('enforce void and current verdicts refuse as verdict-level SpawnErrors', async t => {
   t.mock.method(console, 'error', () => {});
   for (const decision of [
     { ...child, status: 'voided' as const },
@@ -173,7 +173,11 @@ test('enforce void and current verdicts do not call the convoy worker launcher',
           runSpawnDecision: async () => ({ mode: 'enforce', journaled: false, decision }),
           spawnStepAgent: async () => assert.fail('spawn called despite refusal'),
         }),
-      /refused convoy/
+      (err: unknown) => {
+        assert.match(err instanceof Error ? err.message : String(err), /refused convoy/);
+        assert.equal((err as { kind?: string }).kind, 'refused');
+        return true;
+      }
     );
   }
 });

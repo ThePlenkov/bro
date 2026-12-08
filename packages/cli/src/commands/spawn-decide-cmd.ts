@@ -24,7 +24,9 @@ import {
   decisionContextId,
   decideSpawn,
   journalSpawnDecision,
+  parseSpawnFormulaText,
   readSpawnFormula,
+  SpawnFormulaError,
   type SpawnCandidate,
   type SpawnDecision,
   type SpawnFormula,
@@ -39,6 +41,7 @@ import {
 } from '@broject/core';
 import { judgeConfig, providerJudge } from '@broject/judge';
 import { redactSecrets } from '@broject/router-store';
+import { SPAWN_FORMULA } from '../skills-data.ts';
 
 /** The shipped formula's default location, repo-relative. */
 export const DEFAULT_SPAWN_FORMULA = 'docs/brouter-spawn.formula.md';
@@ -73,7 +76,10 @@ export function spawnFormulaPath(dir: string, cfg: BrouterSpawnConfig): string {
 }
 
 /** Read the formula. A missing file is `unavailable` (fail-open); a
- *  malformed file THROWS (the operator's config error). */
+ *  malformed file THROWS (the operator's config error) — shadow mode
+ *  callers catch it and take the fallback; enforce must surface it.
+ *  When the operator left the path at its default and the target repo
+ *  ships no copy, the installed package's embedded formula answers. */
 export function loadSpawnFormula(
   dir: string,
   cfg: BrouterSpawnConfig
@@ -81,6 +87,12 @@ export function loadSpawnFormula(
   const formulaPath = spawnFormulaPath(dir, cfg);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the operator's configured formula location
   if (!existsSync(formulaPath)) {
+    if (cfg.formula === undefined && SPAWN_FORMULA !== '') {
+      return {
+        formula: parseSpawnFormulaText(SPAWN_FORMULA, DEFAULT_SPAWN_FORMULA),
+        formulaPath,
+      };
+    }
     return { formulaPath, unavailable: `spawn formula ${formulaPath} does not exist` };
   }
   return { formula: readSpawnFormula(formulaPath), formulaPath };
@@ -349,7 +361,20 @@ export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> 
     now: input.now ?? Date.now(),
     needs: input.needs ?? [],
   };
-  const loaded = loadSpawnFormula(input.dir, cfg);
+  let loaded: ReturnType<typeof loadSpawnFormula>;
+  try {
+    loaded = loadSpawnFormula(input.dir, cfg);
+  } catch (err) {
+    // shadow is advisory — a malformed operator formula degrades to the
+    // journaled fallback there; enforce must surface the config error
+    if (mode !== 'shadow' || !(err instanceof SpawnFormulaError)) {
+      throw err;
+    }
+    loaded = {
+      formulaPath: spawnFormulaPath(input.dir, cfg),
+      unavailable: `spawn formula malformed — ${err.message}`,
+    };
+  }
   if (loaded.formula === undefined) {
     return finishRun(ctx, {
       formulaPath: loaded.formulaPath,
