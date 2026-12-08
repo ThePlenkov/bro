@@ -7143,9 +7143,10 @@ function pidStartsMany(pids) {
 	const out = /* @__PURE__ */ new Map();
 	if (pids.length === 0) return out;
 	try {
-		const text$1 = execFileSync("ps", ["-axo", "pid=,lstart="], {
+		const text$1 = execFileSync("ps", ["-eo", "pid=,lstart="], {
 			encoding: "utf8",
 			timeout: 5e3,
+			maxBuffer: 8 * 1024 * 1024,
 			stdio: [
 				"ignore",
 				"pipe",
@@ -7161,7 +7162,9 @@ function pidStartsMany(pids) {
 			if (Number.isInteger(pid) && pid > 0 && lstart !== "") out.set(pid, lstart);
 		}
 	} catch {
-		for (const pid of pids) out.set(pid, pidStart(pid));
+		const probed = pids.slice(0, 200);
+		for (const pid of probed) out.set(pid, pidStart(pid));
+		for (const pid of pids.slice(200)) out.set(pid, void 0);
 		return out;
 	}
 	for (const pid of pids) if (!out.has(pid)) out.set(pid, void 0);

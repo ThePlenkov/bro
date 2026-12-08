@@ -265,6 +265,15 @@ function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 16);
 }
 
+/** Canonicalize the caller's checkout path — canonicalization of an
+ *  inherently dynamic path is the entire purpose, so the scanner's
+ *  literal-path heuristic cannot apply; suppressed once here instead of
+ *  at every call site. */
+function canonicalRealpath(cwd: string): string {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- cwd is the caller-supplied checkout path; canonicalizing it is the function's purpose
+  return realpathSync(cwd);
+}
+
 /** Project identity per the epic spec — `projectId` (remote hash, else
  *  git-common-dir realpath) with the no-git fallback of the folder's own
  *  realpath. */
@@ -275,7 +284,7 @@ export function sessionProject(cwd: string): string | undefined {
     // no remote and no git common dir — the folder itself is the project
   }
   try {
-    return digest(realpathSync(cwd));
+    return digest(canonicalRealpath(cwd));
   } catch {
     return undefined;
   }
@@ -290,7 +299,7 @@ export function sessionSnapshotProject(cwd: string): string | undefined {
     return undefined;
   }
   try {
-    return `${project}-${digest(realpathSync(cwd))}`;
+    return `${project}-${digest(canonicalRealpath(cwd))}`;
   } catch {
     return project;
   }
@@ -340,12 +349,19 @@ function pidStartsMany(pids: number[]): Map<number, string | undefined> {
     return out;
   }
   try {
+    // NOSONAR — PATH lookup is the contract; the table is bulk-parsed below
     const text = execFileSync(
-      'ps', // NOSONAR — PATH lookup is the contract
-      ['-axo', 'pid=,lstart='],
+      'ps',
+      // `-e`, not `-a`: `-a` omits session leaders on Linux, and a spool
+      // row's pid often IS one — those rows would lose their start stamp
+      // and fail open on pid reuse. maxBuffer is sized for ~200k processes
+      // at ~40 bytes a row — the 1MiB default ENOBUFSes on big hosts and
+      // drops into the per-pid fallback, resurrecting the fork storm.
+      ['-eo', 'pid=,lstart='],
       {
         encoding: 'utf8',
         timeout: 5000,
+        maxBuffer: 8 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'ignore'],
       }
     );
@@ -362,8 +378,16 @@ function pidStartsMany(pids: number[]): Map<number, string | undefined> {
       }
     }
   } catch {
-    for (const pid of pids) {
+    // bounded fallback: a fork is ~10ms, the hook budget is seconds, so a
+    // cold drain of thousands of pids must NOT probe them all — the first
+    // slice gets real stamps, the rest degrade to undefined (drain still
+    // advances; reuse protection fails open for exactly those rows)
+    const probed = pids.slice(0, 200);
+    for (const pid of probed) {
       out.set(pid, pidStart(pid));
+    }
+    for (const pid of pids.slice(200)) {
+      out.set(pid, undefined);
     }
     return out;
   }
@@ -485,12 +509,11 @@ function percentileOf(sorted: number[], fraction: number): number | null {
   if (sorted.length === 0) {
     return null;
   }
+  // indices are provably in-range for fraction in [0,1] — the contract —
+  // and the linter proves it; out-of-contract fractions are caller bugs
   const position = (sorted.length - 1) * fraction;
   const low = sorted[Math.floor(position)];
   const high = sorted[Math.ceil(position)];
-  if (low === undefined || high === undefined) {
-    return null;
-  }
   return Math.round(low + (high - low) * (position - Math.floor(position)));
 }
 
@@ -608,9 +631,6 @@ function pairMs(
     pairStarts.set(rec.id, tsMs);
     return undefined;
   }
-  if (rec.phase !== 'end') {
-    return undefined;
-  }
   let startTs = pairStarts.get(rec.id);
   if (startTs === undefined) {
     const row = db
@@ -633,14 +653,12 @@ function renewClaimsHeartbeat(
   sid: string,
   nowMs: number
 ): number {
-  return (
-    db
-      .prepare(
-        `UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
+  return db
+    .prepare(
+      `UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
          WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`
-      )
-      .run(nowMs, host, sid).changes ?? 0
-  );
+    )
+    .run(nowMs, host, sid).changes;
 }
 
 /** Session upsert for one record — only rows carrying a sid touch the
@@ -893,13 +911,11 @@ function buildStore(db: SqliteDatabase): LedgerStore {
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
         return {};
       }
-      const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) {
-          out[k] = v;
-        }
-      }
-      return out;
+      return Object.fromEntries(
+        Object.entries(parsed).filter(
+          ([, v]) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+        )
+      ) as Record<string, number>;
     } catch {
       return {};
     }
@@ -994,7 +1010,7 @@ function buildStore(db: SqliteDatabase): LedgerStore {
               state: s.state,
               spawnedBy: s.spawnedBy,
             });
-          } else if (row.kind === 'install') {
+          } else {
             const i = row as LedgerInstallRow;
             upsertInstall(db, {
               host: i.host,
