@@ -349,9 +349,8 @@ function pidStartsMany(pids: number[]): Map<number, string | undefined> {
     return out;
   }
   try {
-    // NOSONAR — PATH lookup is the contract; the table is bulk-parsed below
     const text = execFileSync(
-      'ps',
+      'ps', // NOSONAR — PATH lookup is the contract; the table is bulk-parsed below
       // `-e`, not `-a`: `-a` omits session leaders on Linux, and a spool
       // row's pid often IS one — those rows would lose their start stamp
       // and fail open on pid reuse. maxBuffer is sized for ~200k processes
