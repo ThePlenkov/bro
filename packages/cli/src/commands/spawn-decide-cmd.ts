@@ -42,6 +42,7 @@ import {
 import { judgeConfig, providerJudge } from '@broject/judge';
 import { redactSecrets } from '@broject/router-store';
 import { SPAWN_FORMULA } from '../skills-data.ts';
+import { flag } from './args.ts';
 
 /** The shipped formula's default location, repo-relative. */
 export const DEFAULT_SPAWN_FORMULA = 'docs/brouter-spawn.formula.md';
@@ -455,14 +456,17 @@ export const SPAWN_DECIDE_USAGE = `bro router spawn-decide (--task "<digest>" | 
   The journal row is written in shadow and enforce alike. --json prints
   the verdict object instead.`;
 
-const VALUE_FLAGS = ['--task', '--task-file', '--needs'] as const;
-type ValueFlag = (typeof VALUE_FLAGS)[number];
-type Values = ReadonlyMap<ValueFlag, string>;
-
-/** Read the task through the operator's own path. */
-function digestOf(values: Values): string {
-  const task = values.get('--task');
-  const taskFile = values.get('--task-file');
+/** The spawn-decide surface's value flags — parsed by the shared core
+ *  parser (one parser, one set of mistakes): a scalar flag given twice
+ *  fails closed instead of the old last-one-wins. */
+export function spawnDecideArgs(argv: string[]): {
+  taskDigest: string;
+  needs: string[];
+  json: boolean;
+} {
+  const json = argv.includes('--json');
+  const task = flag(argv, '--task');
+  const taskFile = flag(argv, '--task-file');
   if (task !== undefined && taskFile !== undefined) {
     throw new Error('--task and --task-file are mutually exclusive');
   }
@@ -475,48 +479,12 @@ function digestOf(values: Values): string {
   if (digest === undefined || digest.trim() === '') {
     throw new Error('spawn-decide needs --task "<digest>" or --task-file <path>');
   }
-  return digest.trim();
-}
-
-/** The needs list — comma-separated, empty segments dropped. */
-function needsOf(values: Values): string[] {
-  const raw = values.get('--needs');
-  if (raw === undefined) return [];
-  return raw
+  const needs = (flag(argv, '--needs') ?? '')
     .split(',')
     .map(s => s.trim())
     .filter(s => s !== '');
-}
-
-export function spawnDecideArgs(argv: string[]): {
-  taskDigest: string;
-  needs: string[];
-  json: boolean;
-} {
-  const { values, json } = parseFlags(argv);
   // the operator's task text is bounded and redacted at the parse seam —
   // the same contract the delegate and convoy ask paths apply before the
   // text can reach the judge or a retention-enabled journal row
-  return { taskDigest: boundedSpawnTask(digestOf(values)), needs: needsOf(values), json };
-}
-
-/** Values are read once and the last occurrence wins. */
-function parseFlags(argv: readonly string[]): { values: Values; json: boolean } {
-  const values = new Map<ValueFlag, string>();
-  let json = false;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--json') json = true;
-    const name = VALUE_FLAGS.find(flag => arg === flag || arg.startsWith(`${flag}=`));
-    if (name === undefined) continue;
-    if (arg === name) {
-      i += 1;
-      const value = argv[i];
-      if (value === undefined) throw new Error(`${name} needs a value — it is the final argument`);
-      values.set(name, value);
-    } else {
-      values.set(name, arg.slice(name.length + 1));
-    }
-  }
-  return { values, json };
+  return { taskDigest: boundedSpawnTask(digest), needs, json };
 }

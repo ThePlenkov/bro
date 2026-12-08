@@ -328,16 +328,16 @@ test('the router ask bounds and redacts the operator task text', () => {
   assert.notEqual(args.taskDigest, raw);
 });
 
-test('spawn-decide uses the router namespace, off default, and last valid flag value', () => {
+test('spawn-decide uses the router namespace, off default, and fails closed on repeats', () => {
   assert.match(SPAWN_DECIDE_USAGE, /^bro router spawn-decide/);
   assert.match(SPAWN_DECIDE_USAGE, /off by default/);
-  assert.deepEqual(
-    spawnDecideArgs(['--task', 'first', '--task=last', '--needs', 'a,b', '--json']),
-    {
-      taskDigest: 'last',
-      needs: ['a', 'b'],
-      json: true,
-    }
-  );
-  assert.throws(() => spawnDecideArgs(['--task', 'first', '--task']), /needs a value/);
+  // the shared core parser's scalar contract — a repeat is a usage
+  // error, never a silently-dropped value
+  assert.throws(() => spawnDecideArgs(['--task', 'first', '--task=last']), /only once/);
+  assert.throws(() => spawnDecideArgs(['--task', 'first', '--task']), /only once/);
+  assert.deepEqual(spawnDecideArgs(['--task', 'last', '--needs', 'a,b', '--json']), {
+    taskDigest: 'last',
+    needs: ['a', 'b'],
+    json: true,
+  });
 });
