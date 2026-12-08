@@ -50,6 +50,16 @@ export interface CommandRef {
 
 /** `npm view <spec> version` — resolved semver for a dist-tag or range. */
 function resolvedVersion(spec: NpmSpec): string {
+  // a local tarball spec never hits the registry — read the version out of
+  // the packed manifest instead (npm view on a tarball is E404)
+  if (spec.value.endsWith('.tgz')) {
+    const manifest = execFileSync('tar', ['-xOzf', spec.value, 'package/package.json'], {
+      encoding: 'utf8',
+    });
+    const version = (JSON.parse(manifest) as { version?: string }).version;
+    if (version) return version;
+    throw new Error(`${spec.value}: no version in packed manifest`);
+  }
   const out = execFileSync(NPM, ['view', spec.value, 'version'], { encoding: 'utf8' }).trim();
   // a range spec prints one line per match — the last is the highest
   const lines = out.split('\n');
@@ -102,6 +112,8 @@ export class NpmSpec {
   /** `pkg@<resolved-version>` — the install pins what `version`
    *  resolved. */
   pinned(): NpmSpec {
+    // a tarball is already pinned — it is the exact artifact under probe
+    if (this.value.endsWith('.tgz')) return this;
     return new NpmSpec(`${this.package}@${this.version}`);
   }
 
