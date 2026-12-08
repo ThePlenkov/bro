@@ -59,6 +59,32 @@ describe('the gateway source', () => {
     const snap = budgetSnapshot({ kind: 'gateway' }, MID_MONTH);
     assert.equal(overBudget(snap, 'jev'), true);
   });
+
+  test('aggregate exhaustion cannot be bypassed by a configured provider cap', () => {
+    for (const cap of [0, 10]) {
+      process.env['BROUTER_BUDGET_QUOTA_JSON'] = JSON.stringify({ spent: cap, cap });
+      const snap = budgetSnapshot({ kind: 'gateway', providerCapsUsd: { kilo: 100 } }, MID_MONTH);
+      assert.deepEqual(budgetFilter(snap, 'kilo'), {
+        pass: false,
+        reason: `over budget — $${cap.toFixed(2)} of $${cap.toFixed(2)} spent`,
+      });
+    }
+  });
+
+  test('provider overrides compare real provider spend and empty maps are unknown', () => {
+    process.env['BROUTER_BUDGET_QUOTA_JSON'] = JSON.stringify({
+      providers: { kilo: { spent: 4, cap: 20 } },
+    });
+    const source = { kind: 'gateway' as const, providerCapsUsd: { kilo: 4, absent: 0 } };
+    const snap = budgetSnapshot(source, MID_MONTH);
+    assert.deepEqual(budgetFilter(snap, 'kilo'), {
+      pass: false,
+      reason: 'over budget — kilo $4.00 of $4.00 spent',
+    });
+    assert.deepEqual(budgetFilter(snap, 'absent'), { pass: true });
+    process.env['BROUTER_BUDGET_QUOTA_JSON'] = '{"providers":{}}';
+    assert.equal(budgetSnapshot(source, MID_MONTH).state, 'unknown');
+  });
 });
 
 describe('the ledger source', () => {
@@ -99,6 +125,22 @@ describe('the ledger source', () => {
     const path = ledgerFile([]);
     const snap = budgetSnapshot({ kind: 'ledger', path }, MID_MONTH);
     assert.equal(snap.state, 'unknown');
+  });
+
+  test('a home-relative ledger path is resolved before reading', t => {
+    const home = process.env['HOME'];
+    process.env['HOME'] = scratch;
+    t.after(() => {
+      if (home === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = home;
+    });
+    const path = ledgerFile([{ ts: '2026-12-10T10:00:00Z', provider: 'kilo', costUsd: 2 }]);
+    const snapshot = budgetSnapshot(
+      { kind: 'ledger', path: `~/${path.slice(scratch.length + 1)}`, capUsd: 10 },
+      MID_MONTH
+    );
+    assert.ok(snapshot.state === 'ok');
+    assert.equal(snapshot.spentUsd, 2);
   });
 });
 

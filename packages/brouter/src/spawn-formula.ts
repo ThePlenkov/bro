@@ -130,23 +130,47 @@ export function parseSpawnFormulaText(text: string, source = 'spawn formula'): S
 
 const TOP_KEYS = new Set(['kind', 'version', 'questions', 'lanes', 'filters']);
 
+class Diagnostic {
+  constructor(
+    readonly problems: string[],
+    readonly path = ''
+  ) {}
+
+  at(field: string): Diagnostic {
+    const separator = this.path === '' || field.startsWith('[') ? '' : '.';
+    return new Diagnostic(this.problems, `${this.path}${separator}${field}`);
+  }
+
+  add(message: string): void {
+    this.problems.push(`${this.path}: ${message}`);
+  }
+}
+
+function checkKeys(
+  raw: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  diag: Diagnostic
+): void {
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) diag.at(key).add('unknown key');
+  }
+}
+
 /** The whole document — every problem collected before the throw. */
 export function spawnFormulaDoc(doc: unknown, source = 'spawn formula', prose = ''): SpawnFormula {
   const problems: string[] = [];
   if (!isRecord(doc)) {
     throw new SpawnFormulaError(['the frontmatter must be a map'], source);
   }
-  for (const key of Object.keys(doc)) {
-    if (!TOP_KEYS.has(key)) {
-      problems.push(`${key}: unknown key`);
-    }
-  }
+  const diag = new Diagnostic(problems);
+  checkKeys(doc, TOP_KEYS, diag);
   if (doc.kind !== SPAWN_FORMULA_KIND) {
     problems.push(`kind: expected "${SPAWN_FORMULA_KIND}", got ${JSON.stringify(doc.kind)}`);
   }
-  const version = versionOf(doc.version, problems);
-  const lanes = lanesOf(doc.lanes, problems);
-  const questions = questionsOf(doc.questions, lanes, problems);
+  const version = versionOf(own(doc, 'version'), diag.at('version'));
+  const lanes = lanesOf(own(doc, 'lanes'), diag.at('lanes'));
+  const questions = questionsOf(own(doc, 'questions'), diag.at('questions'));
+  validateOptions(questions, lanes, diag.at('questions'));
   const filters = filtersOf(doc.filters, problems);
   if (problems.length > 0) {
     throw new SpawnFormulaError(problems, source);
@@ -161,18 +185,20 @@ export function spawnFormulaDoc(doc: unknown, source = 'spawn formula', prose = 
   };
 }
 
-function versionOf(raw: unknown, problems: string[]): number {
+function positiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+function versionOf(raw: unknown, diag: Diagnostic): number {
   if (raw === undefined) {
     return SPAWN_FORMULA_VERSION;
   }
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
-    problems.push('version: must be a positive integer');
+  if (!positiveInt(raw)) {
+    diag.add('must be a positive integer');
     return SPAWN_FORMULA_VERSION;
   }
   if (raw > SPAWN_FORMULA_VERSION) {
-    problems.push(
-      `version: v${raw} is newer than this parser understands (v${SPAWN_FORMULA_VERSION})`
-    );
+    diag.add(`v${raw} is newer than this parser understands (v${SPAWN_FORMULA_VERSION})`);
   }
   return raw;
 }
@@ -185,43 +211,49 @@ function validCostWeight(raw: unknown): boolean {
 
 /** One lane's candidate list — provider required, costWeight finite and
  *  non-negative (default 1). */
-function laneCandidates(lane: string, raw: unknown, problems: string[]): SpawnLaneCandidate[] {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    problems.push(`lanes.${lane}: must be a non-empty array of candidates`);
-    return [];
+const CANDIDATE_KEYS = new Set(['provider', 'model', 'costWeight']);
+
+function decodeCandidate(raw: unknown, diag: Diagnostic): SpawnLaneCandidate | undefined {
+  if (!isRecord(raw) || !nonEmpty(own(raw, 'provider'))) {
+    diag.add('needs a non-empty provider');
+    return undefined;
   }
-  const out: SpawnLaneCandidate[] = [];
-  raw.forEach((entry, i) => {
-    if (!isRecord(entry) || !nonEmpty(entry.provider)) {
-      problems.push(`lanes.${lane}[${i}]: needs a non-empty provider`);
-      return;
-    }
-    const weight = entry.costWeight;
-    if (!validCostWeight(weight)) {
-      problems.push(`lanes.${lane}[${i}].costWeight: must be a finite number >= 0`);
-      return;
-    }
-    out.push({
-      provider: entry.provider.trim(),
-      ...(nonEmpty(entry.model) ? { model: entry.model.trim() } : {}),
-      costWeight: typeof weight === 'number' ? weight : 1, // validated above — number-or-absent
-    });
-  });
-  return out;
+  checkKeys(raw, CANDIDATE_KEYS, diag);
+  const model = own(raw, 'model');
+  const weight = own(raw, 'costWeight');
+  if (Object.hasOwn(raw, 'model') && !nonEmpty(model))
+    diag.at('model').add('must be a non-empty string');
+  if (!validCostWeight(weight)) diag.at('costWeight').add('must be a finite number >= 0');
+  return {
+    provider: (raw['provider'] as string).trim(),
+    ...(nonEmpty(model) ? { model: model.trim() } : {}),
+    costWeight: typeof weight === 'number' ? weight : 1,
+  };
 }
 
-function lanesOf(raw: unknown, problems: string[]): Record<string, SpawnLaneCandidate[]> {
+function laneCandidates(raw: unknown, diag: Diagnostic): SpawnLaneCandidate[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    diag.add('must be a non-empty array of candidates');
+    return [];
+  }
+  return raw.flatMap((entry, i) => {
+    const candidate = decodeCandidate(entry, diag.at(`[${i}]`));
+    return candidate === undefined ? [] : [candidate];
+  });
+}
+
+function lanesOf(raw: unknown, diag: Diagnostic): Record<string, SpawnLaneCandidate[]> {
   if (!isRecord(raw) || Object.keys(raw).length === 0) {
-    problems.push('lanes: must declare at least one lane');
+    diag.add('must declare at least one lane');
     return {};
   }
   const out: Record<string, SpawnLaneCandidate[]> = {};
   for (const [name, value] of Object.entries(raw)) {
     if (name.trim() === '' || name === '__proto__') {
-      problems.push(`lanes: "${name}" is not a usable lane name`);
+      diag.add(`"${name}" is not a usable lane name`);
       continue;
     }
-    const list = laneCandidates(name, value, problems);
+    const list = laneCandidates(value, diag.at(name));
     if (list.length > 0) {
       put(out, name, list);
     }
@@ -229,117 +261,95 @@ function lanesOf(raw: unknown, problems: string[]): Record<string, SpawnLaneCand
   return out;
 }
 
-/** The choice question — declared options validate, absent options are
- *  filled by the decider from the live candidates. */
-function choiceQuestion(
-  id: string,
-  raw: Record<string, unknown>,
-  problems: string[]
-): FormulaQuestion | undefined {
-  if (raw.options === undefined) {
-    return { type: 'choice', options: [] } as FormulaQuestion;
-  }
-  const options = optionsOf(raw.options);
-  if (options === undefined) {
-    problems.push(`questions.${id}.options: must be non-empty strings`);
-    return undefined;
-  }
-  return { type: 'choice', options } as FormulaQuestion;
-}
-
-/** The score question — 2–10 levels (the judge's bound). */
-function scoreQuestion(
-  id: string,
-  raw: Record<string, unknown>,
-  problems: string[]
-): FormulaQuestion | undefined {
-  const levels = optionsOf(raw.levels);
-  if (levels === undefined || levels.length < 2 || levels.length > 10) {
-    problems.push(`questions.${id}.levels: must be 2–10 non-empty strings`);
-    return undefined;
-  }
-  return { type: 'score', levels } as FormulaQuestion;
-}
-
-/** Per-type validators — the dispatch table. Adding a question type costs
- *  one row here, not one branch in a cascade. */
-const QUESTION_TYPES: Record<
-  string,
-  (id: string, raw: Record<string, unknown>, problems: string[]) => FormulaQuestion | undefined
-> = {
-  bool: () => ({ type: 'bool' }) as FormulaQuestion,
-  choice: choiceQuestion,
-  score: scoreQuestion,
+type QuestionSpec = { type: 'bool' } | { type: 'choice'; dynamic?: boolean };
+const QUESTION_CONTRACT: Record<SpawnQuestionId, QuestionSpec> = {
+  isolate_worthwhile: { type: 'bool' },
+  capacity: { type: 'choice' },
+  profile: { type: 'choice' },
+  agent_kind: { type: 'choice', dynamic: true },
+  lane: { type: 'choice' },
 };
+const BOOL_KEYS = new Set(['type', 'instructions']);
+const CHOICE_KEYS = new Set([...BOOL_KEYS, 'options']);
+const CAPACITY_OPTIONS = new Set(['current', 'subagent', 'worker']);
 
-/** A typed question — the type names its validator in the table; an
- *  unknown type is a problem, never a guess. */
-function questionOf(id: string, raw: unknown, problems: string[]): FormulaQuestion | undefined {
+function questionOf(
+  raw: unknown,
+  spec: QuestionSpec,
+  diag: Diagnostic
+): FormulaQuestion | undefined {
   if (!isRecord(raw)) {
-    problems.push(`questions.${id}: must be a map with a type`);
+    diag.add('must be a map with a type');
     return undefined;
   }
-  const validate = typeof raw.type === 'string' ? QUESTION_TYPES[raw.type] : undefined;
-  if (validate === undefined) {
-    problems.push(`questions.${id}.type: must be one of bool|choice|score`);
+  if (own(raw, 'type') !== spec.type) {
+    diag.at('type').add(`must be ${spec.type}`);
     return undefined;
   }
-  const parsed = validate(id, raw, problems);
-  if (parsed === undefined) return undefined;
-  const instructions = nonEmpty(raw.instructions) ? raw.instructions.trim() : undefined;
-  return (instructions === undefined ? parsed : { ...parsed, instructions }) as FormulaQuestion;
+  const text = own(raw, 'instructions');
+  if (Object.hasOwn(raw, 'instructions') && !nonEmpty(text))
+    diag.at('instructions').add('must be a non-empty string');
+  const instructions = nonEmpty(text) ? { instructions: text.trim() } : {};
+  checkKeys(raw, spec.type === 'bool' ? BOOL_KEYS : CHOICE_KEYS, diag);
+  if (spec.type === 'bool') return { type: 'bool', ...instructions };
+  const options = optionsOf(
+    own(raw, 'options'),
+    spec.dynamic === true && !Object.hasOwn(raw, 'options')
+  );
+  if (options === undefined) {
+    diag.at('options').add('must be a non-empty array of unique non-empty strings');
+    return undefined;
+  }
+  return { type: 'choice', options, ...instructions };
 }
 
-function optionsOf(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return undefined;
-  }
-  const out: string[] = [];
-  for (const item of raw) {
-    if (!nonEmpty(item)) {
-      return undefined;
-    }
-    out.push(item.trim());
-  }
-  return out;
+function optionsOf(raw: unknown, dynamic: boolean): string[] | undefined {
+  if (raw === undefined && dynamic) return [];
+  if (!Array.isArray(raw) || raw.length === 0 || !raw.every(nonEmpty)) return undefined;
+  const options = raw.map(item => item.trim());
+  return new Set(options).size === options.length ? options : undefined;
 }
 
 /** The five declared questions — missing ones are problems, extras are
  *  problems (the decider asks exactly this set). */
-function questionsOf(
-  raw: unknown,
-  lanes: Record<string, SpawnLaneCandidate[]>,
-  problems: string[]
-): Record<SpawnQuestionId, FormulaQuestion> {
+function questionsOf(raw: unknown, diag: Diagnostic): Record<SpawnQuestionId, FormulaQuestion> {
   const out = {} as Record<SpawnQuestionId, FormulaQuestion>;
   if (!isRecord(raw)) {
-    problems.push(`questions: must declare ${SPAWN_QUESTIONS.join(', ')}`);
+    diag.add(`must declare ${SPAWN_QUESTIONS.join(', ')}`);
     return out;
   }
   for (const key of Object.keys(raw)) {
-    if (!(SPAWN_QUESTIONS as readonly string[]).includes(key)) {
-      problems.push(`questions.${key}: not a spawn question (${SPAWN_QUESTIONS.join(', ')})`);
-    }
+    if (!Object.hasOwn(QUESTION_CONTRACT, key)) diag.at(key).add('not a spawn question');
   }
-  for (const id of SPAWN_QUESTIONS) {
+  for (const [id, spec] of Object.entries(QUESTION_CONTRACT)) {
+    const node = diag.at(id);
     if (!Object.hasOwn(raw, id)) {
-      problems.push(`questions.${id}: missing`);
-      continue;
+      node.add('missing');
+    } else {
+      const parsed = questionOf(own(raw, id), spec, node);
+      if (parsed !== undefined) put(out, id, parsed);
     }
-    const parsed = questionOf(id, own(raw, id), problems);
-    if (parsed === undefined) {
-      continue;
-    }
-    if (id === 'lane' && parsed.type === 'choice' && parsed.options.length > 0) {
-      for (const option of parsed.options) {
-        if (!Object.hasOwn(lanes, option)) {
-          problems.push(`questions.lane.options: "${option}" names no declared lane`);
-        }
-      }
-    }
-    put(out, id, parsed);
   }
   return out;
+}
+
+function validateOptions(
+  questions: Partial<SpawnFormula['questions']>,
+  lanes: SpawnFormula['lanes'],
+  diag: Diagnostic
+): void {
+  if (questions.capacity?.type === 'choice') {
+    for (const option of questions.capacity.options) {
+      if (!CAPACITY_OPTIONS.has(option))
+        diag.at('capacity.options').add(`"${option}" is not a capacity`);
+    }
+  }
+  if (questions.lane?.type === 'choice') {
+    for (const option of questions.lane.options) {
+      if (!Object.hasOwn(lanes, option))
+        diag.at('lane.options').add(`"${option}" names no declared lane`);
+    }
+  }
 }
 
 /** The filters — both default ON, an explicit boolean turns one off. */

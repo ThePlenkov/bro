@@ -68,9 +68,54 @@ describe('the spawn formula loader', () => {
     assert.match(f.prose, /Bounded single-file work/);
   });
 
-  test('a lane without declared options still declares its choice', () => {
+  test('only agent_kind may omit choice options', () => {
     const f = parseSpawnFormulaText(GOOD, 'good.md');
-    assert.equal(f.questions.agent_kind.type, 'choice');
+    assert.deepEqual(f.questions.agent_kind, { type: 'choice', options: [] });
+    for (const options of ['current, subagent, worker', 'sweep, feature', 'base, smart']) {
+      const bad = GOOD.replace(`    options: [${options}]\n`, '');
+      assert.throws(() => parseSpawnFormulaText(bad), {
+        name: 'SpawnFormulaError',
+        message: /\.options:/,
+      });
+    }
+  });
+
+  test('question types are fixed by ID, including inherited type and ID names', () => {
+    for (const type of ['bool', 'score', 'constructor', 'toString', '__proto__']) {
+      const bad = GOOD.replace('capacity:\n    type: choice', `capacity:\n    type: ${type}`);
+      assert.throws(() => parseSpawnFormulaText(bad), {
+        name: 'SpawnFormulaError',
+        message: /questions\.capacity\.type/,
+      });
+    }
+    const badId = GOOD.replace('  lane:\n', '  constructor: { type: bool }\n  lane:\n');
+    assert.throws(() => parseSpawnFormulaText(badId), {
+      name: 'SpawnFormulaError',
+      message: /questions\.constructor/,
+    });
+    assert.throws(() => parseSpawnFormulaText(GOOD.replace('type: bool', 'type: choice')), {
+      name: 'SpawnFormulaError',
+      message: /questions\.isolate_worthwhile\.type/,
+    });
+  });
+
+  test('capacity choices cannot name unknown capacities', () => {
+    const bad = GOOD.replace('current, subagent, worker', 'current, cluster');
+    assert.throws(() => parseSpawnFormulaText(bad), {
+      name: 'SpawnFormulaError',
+      message: /capacity\.options:.*cluster/,
+    });
+  });
+
+  test('candidate errors identify unknown fields and present invalid models', () => {
+    const bad = GOOD.replace('model: glm-5.3-flash', 'model: 42\n      costweight: 99');
+    assert.throws(
+      () => parseSpawnFormulaText(bad),
+      (err: unknown) =>
+        err instanceof SpawnFormulaError &&
+        err.problems.some(problem => problem.includes('lanes.base[0].model')) &&
+        err.problems.some(problem => problem.includes('lanes.base[0].costweight'))
+    );
   });
 
   test('reads the same contract off a file', () => {
@@ -101,7 +146,8 @@ describe('the spawn formula loader', () => {
     const bad = GOOD.replace('options: [base, smart]', 'options: [base, turbo]');
     assert.throws(
       () => parseSpawnFormulaText(bad, 'bad.md'),
-      (err: unknown) => err instanceof SpawnFormulaError && err.problems.some(p => p.includes('turbo'))
+      (err: unknown) =>
+        err instanceof SpawnFormulaError && err.problems.some(p => p.includes('turbo'))
     );
   });
 
@@ -109,7 +155,8 @@ describe('the spawn formula loader', () => {
     const bad = GOOD.replace('  lane:\n', '  vibes:\n    type: bool\n  lane:\n');
     assert.throws(
       () => parseSpawnFormulaText(bad, 'bad.md'),
-      (err: unknown) => err instanceof SpawnFormulaError && err.problems.some(p => p.includes('vibes'))
+      (err: unknown) =>
+        err instanceof SpawnFormulaError && err.problems.some(p => p.includes('vibes'))
     );
   });
 
@@ -124,7 +171,8 @@ describe('the spawn formula loader', () => {
     const bad = GOOD.replace(/lanes:\n[\s\S]*?\nfilters:/, 'lanes:\n  base: []\nfilters:');
     assert.throws(
       () => parseSpawnFormulaText(bad, 'bad.md'),
-      (err: unknown) => err instanceof SpawnFormulaError && err.problems.some(p => p.includes('lanes'))
+      (err: unknown) =>
+        err instanceof SpawnFormulaError && err.problems.some(p => p.includes('lanes'))
     );
   });
 
@@ -134,19 +182,28 @@ describe('the spawn formula loader', () => {
     const f = readSpawnFormula(shipped);
     assert.equal(f.kind, 'spawn-formula');
     assert.deepEqual(Object.keys(f.lanes).sort(), ['base', 'smart']);
-    assert.equal(f.lanes.base?.length, 2, 'two flash-class candidates');
-    assert.equal(f.lanes.smart?.length, 2, 'two high-reasoning candidates');
+    assert.deepEqual(
+      f.lanes.base?.map(candidate => candidate.provider),
+      ['opencode-free', 'pi']
+    );
+    assert.deepEqual(
+      f.lanes.smart?.map(candidate => candidate.provider),
+      ['kilo-cli', 'provider-a-acp']
+    );
     assert.deepEqual(f.filters, { budget: true, capability: true });
     assert.match(f.prose, /bounded/i);
     assert.match(f.prose, /fail-open/i);
   });
 
   test('orderedLane sorts by cost weight, keeping declaration order on ties', () => {
-    const f = parseSpawnFormulaText(GOOD, 'good.md');
-    const ordered = orderedLane(f.lanes.base ?? []);
+    const ordered = orderedLane([
+      { provider: 'omp', costWeight: 2 },
+      { provider: 'kilo', costWeight: 1 },
+      { provider: 'typesafe', costWeight: 2 },
+    ]);
     assert.deepEqual(
       ordered.map(c => c.provider),
-      ['kilo', 'omp']
+      ['kilo', 'omp', 'typesafe']
     );
   });
 });

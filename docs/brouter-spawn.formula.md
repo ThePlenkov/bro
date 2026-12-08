@@ -44,26 +44,26 @@ questions:
 
 # Lanes are the route table's spawn-shaped face: concrete (provider, model)
 # candidates with a relative cost weight. `base` first — the shipped policy
-# is to spend the cheap lane until the work says otherwise.
+# is to spend the cheap lane until the work says otherwise. These IDs
+# match this repository's providers; adapt them to your effective registry.
 lanes:
   base:
-    - provider: kilo
-      model: glm-5.3-flash
+    - provider: opencode-free
+      model: opencode/space-bunny-free
       costWeight: 1
-    - provider: omp
-      model: flash-2
+    - provider: pi
       costWeight: 1.5
   smart:
-    - provider: typesafe
-      model: jev-latest
+    - provider: kilo-cli
+      model: kilo/orcarouter/typesafe/jev-1.13
       costWeight: 9
-    - provider: devin-acp
-      model: swe-2-max
+    - provider: provider-a-acp
       costWeight: 12
 
 # Both hard filters run in code BEFORE the model is asked, and the model
 # cannot override either:
-#   budget     — period spend vs the operator's cap (per-provider caps win);
+#   budget     — UTC calendar month spend vs the operator's cap (a provider cap
+#                takes precedence only where provider spend is available);
 #                gateway quota or the local ledger; an unknown source PASSES
 #                and journals "budget unknown".
 #   capability — the task's declared `needs` against each provider entry's
@@ -111,13 +111,12 @@ carrying a cap into next month.
 - Period dates and burn arithmetic — code (the budget snapshot).
 - Which candidates are over a cap or missing a declared capability — code
   (the two hard filters, before the request).
-- Confidence thresholds — code. A `capacity` or `lane` answer below the bar
-  **voids** the decision (no spawn, journaled as voided-by-confidence). An
-  `agent_kind` or `profile` answer below the bar falls back to the chosen
-  lane's cheapest candidate — the model's unsure opinion cannot pick a
-  model, and cannot block the spawn either.
-- Operator precedence — a `--provider`, `--model`, `--class` or `--profile`
-  the operator pinned is never overridden, even under `enforce`.
+- Confidence thresholds — code. A valid `capacity` or required `lane` answer
+  below the bar **voids** the decision (no spawn under `enforce`). An untrusted
+  `agent_kind` leaves the chosen lane's cheapest candidate in place; an
+  untrusted `profile` is omitted. Profile and isolation are advisory evidence.
+- Operator precedence — `--provider`, `--model`, `--class` and convoy class
+  labels preserve their own routes even under `enforce`.
 - Fail-open — no decider, a timeout, an unreachable backend, every lane
-  emptied by the filters: today's table order stands, journaled with the
-  reason. The spawn layer must never turn into a refusal to work.
+  emptied by the filters, or malformed required answers: today's table
+  order stands, journaled with the reason.
