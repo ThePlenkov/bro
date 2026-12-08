@@ -150,7 +150,7 @@ interface ExecResult {
 
 /** The published version of this adapter — the npx fallback pin. The
  *  pin is rewritten by gen-plugins on every gen/release run. */
-const NPX_PIN = '@broject/bro@0.3.2';
+const NPX_PIN = '@broject/bro@0.3.3';
 
 /**
  * The pi binding: the host's own shape, nothing else. Every behavioral
