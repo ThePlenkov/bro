@@ -1,7 +1,7 @@
 // bro-adapter — ownership sentinel for `bro plugins` (isBroAdapter); do not remove
 import { createRequire } from "node:module";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync as readFileSync$1, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir, hostname, uptime } from "node:os";
@@ -1667,7 +1667,7 @@ function statRowToProc(line, hasPid) {
 *  from index 0 = field 3. Null where /proc is absent or unreadable. */
 function procStat(pid) {
 	if (process.platform === "linux") try {
-		const stat = readFileSync$1(`/proc/${pid}/stat`, "utf8");
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
 		const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 		return {
 			state: rest[0] ?? "",
@@ -2849,7 +2849,7 @@ function cacheKey(input) {
 /** Parse one cache record; undefined on missing/corrupt/wrong-shape. */
 function readCacheFile(file) {
 	try {
-		const raw = JSON.parse(readFileSync$1(file, "utf8"));
+		const raw = JSON.parse(readFileSync(file, "utf8"));
 		return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
 	} catch {
 		return;
@@ -4007,7 +4007,7 @@ const SYSCTL_HOSTUUID_PLATFORMS = new Set([
 function machineToken(host) {
 	let material = "";
 	try {
-		if (process.platform === "linux") material = readFileSync$1("/proc/sys/kernel/random/boot_id", "utf8").trim();
+		if (process.platform === "linux") material = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
 		else if (SYSCTL_HOSTUUID_PLATFORMS.has(process.platform)) material = execFileSync("sysctl", ["-n", "kern.hostuuid"], {
 			encoding: "utf8",
 			timeout: 1e3
@@ -6289,7 +6289,7 @@ function loadTsConfig(name, path) {
 function readConfigFile(name, path) {
 	try {
 		if (name.endsWith(".ts")) return loadTsConfig(name, path);
-		return JSON.parse(readFileSync$1(path, "utf8"));
+		return JSON.parse(readFileSync(path, "utf8"));
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
 		let hint = ` (${msg})`;
@@ -6333,7 +6333,7 @@ function mainWorktreeRoot(cwd) {
 		const gitfile = join(dir, ".git");
 		try {
 			if (!statSync(gitfile).isFile()) continue;
-			const m = /^gitdir:\s*(.+)$/m.exec(readFileSync$1(gitfile, "utf8"));
+			const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitfile, "utf8"));
 			if (m && resolve(dir, m[1].trim()) === common) return dir;
 		} catch {}
 	}
@@ -8363,7 +8363,7 @@ function claimsFromHooksDir(mine, hooks, ctx) {
 /** Raw lines of one session marker — empty on any read failure. */
 function markerLines(path) {
 	try {
-		return readFileSync$1(path, "utf8").split("\n");
+		return readFileSync(path, "utf8").split("\n");
 	} catch {
 		return [];
 	}
