@@ -19,12 +19,11 @@
  * the wrong shape — the decision degrades to `fallback` (today's
  * behavior), never to a refusal to spawn.
  */
-import type { DecideResult, JudgeAnswer, JudgeFacade, JudgeQuestion } from '@broject/core';
+import type { DecideResult, JudgeFacade, JudgeQuestion } from '@broject/core';
 import type { FormulaQuestion } from '@broject/router-routes';
-import { canonicalJson, contentHash } from '@broject/router-store';
-import { consultCache, storeCacheValue } from './decision-cache.ts';
-import { decisionContextId } from './context.ts';
+import { decodeSpawnResult, topAnswer } from './spawn-answers.ts';
 import { type BudgetSnapshot, budgetFilter } from './spawn-budget.ts';
+import { spawnCache, type SpawnCacheStore } from './spawn-cache.ts';
 import { type SpawnCandidate, capabilityFilter } from './spawn-capabilities.ts';
 import {
   orderedLane,
@@ -32,6 +31,8 @@ import {
   type SpawnLaneCandidate,
   type SpawnQuestionId,
 } from './spawn-formula.ts';
+
+export type { SpawnCacheStore } from './spawn-cache.ts';
 
 /** The decision deadline — interactive budget (design §12). */
 export const SPAWN_TIMEOUT_MS = 3000;
@@ -82,6 +83,10 @@ export interface SpawnDecideInput {
   /** the provider candidates in play (lane candidates are resolved by
    *  the formula; this is the capability matrix's input) */
   candidates: readonly SpawnCandidate[];
+  /** Formula entries the caller could not bind to a live provider/model. */
+  unavailableCandidates?: SpawnDecision['filtered'];
+  /** If the configured decision provider cannot be constructed. */
+  judgeUnavailable?: string;
   formula: SpawnFormula;
   /** the decision model — absent = fail-open to the table order */
   decider?: JudgeFacade;
@@ -95,13 +100,6 @@ export interface SpawnDecideInput {
   timeoutMs?: number;
   /** test seam — reuse a cache consult across a call, bypassing the store */
   cacheStore?: SpawnCacheStore;
-}
-
-/** The cache seam — production rides decision-cache's store; tests can
- *  inject a map-backed store. */
-export interface SpawnCacheStore {
-  get(keyHash: string): { valueJson: string } | undefined;
-  set(keyHash: string, keyJson: string, contextId: string, valueJson: string): Promise<boolean>;
 }
 
 /** The lane candidate as a filter input — its name is provider/model. */
@@ -142,17 +140,12 @@ function wireQuestion(
   if (q.type === 'score') {
     return { type: 'score', instructions, criteria: [...q.levels] };
   }
-  const options = q.options.length > 0 ? q.options : kindOptions;
-  const criteria: Record<string, null> = {};
-  for (const option of options) {
-    Object.defineProperty(criteria, option, {
-      value: null,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return { type: 'choice', instructions, criteria };
+  const options = id === 'agent_kind' ? kindOptions : q.options;
+  return {
+    type: 'choice',
+    instructions,
+    criteria: Object.fromEntries(options.map(option => [option, null])),
+  };
 }
 
 function defaultInstructions(id: SpawnQuestionId): string {
@@ -170,8 +163,8 @@ function defaultInstructions(id: SpawnQuestionId): string {
   }
 }
 
-/** The questions the decider asks — in the design's order, every one of
- *  the five. */
+/** Ask in formula order. If explicit kind choices had no survivors, omit
+ * the optional question rather than sending an empty choice to the judge. */
 export function spawnQuestions(
   formula: SpawnFormula,
   kindOptions: string[]
@@ -185,6 +178,7 @@ export function spawnQuestions(
     'lane',
   ];
   for (const id of ids) {
+    if (id === 'agent_kind' && kindOptions.length === 0) continue;
     Object.defineProperty(out, id, {
       value: wireQuestion(id, formula, kindOptions),
       enumerable: true,
@@ -193,29 +187,6 @@ export function spawnQuestions(
     });
   }
   return out;
-}
-
-/** One answer's top value + probability — undefined when the answer's
- *  shape does not match its question (drift reads as no answer). */
-function topChoice(
-  answer: JudgeAnswer | undefined
-): { value: string; probability: number } | undefined {
-  if (answer === undefined || answer.type !== 'choice') {
-    return undefined;
-  }
-  const probability = Object.hasOwn(answer.probabilities, answer.choice)
-    ? answer.probabilities[answer.choice]
-    : undefined;
-  return { value: answer.choice, probability: typeof probability === 'number' ? probability : 0 };
-}
-
-const CAPACITIES = new Set(['current', 'subagent', 'worker']);
-
-function capacityOf(answer: JudgeAnswer | undefined): SpawnDecision['capacity'] | undefined {
-  const top = topChoice(answer);
-  return top !== undefined && CAPACITIES.has(top.value)
-    ? (top.value as SpawnDecision['capacity'])
-    : undefined;
 }
 
 /** An own-key lane write — a '__proto__' lane name can never reach the
@@ -241,29 +212,34 @@ function putLane(
 /** The hard-filter pass over every lane — the surviving lanes and the
  *  facts that removed the rest. A lane whose every candidate fell is
  *  removed (the design's "an emptied lane falls to the next lane"). */
-interface FilteredLanes {
-  lanes: Record<string, SpawnLaneCandidate[]>;
+interface FilterEvidence {
   fired: string[];
   filtered: Array<{ name: string; reason: string }>;
   pending: string[];
 }
 
-function applyFilters(
-  formula: SpawnFormula,
-  candidates: readonly SpawnCandidate[],
-  budget: BudgetSnapshot,
-  needs: readonly string[]
-): FilteredLanes {
+interface FilteredLanes extends FilterEvidence {
+  lanes: Record<string, SpawnLaneCandidate[]>;
+}
+
+function applyFilters({
+  formula,
+  candidates,
+  budget,
+  needs,
+  unavailableCandidates = [],
+}: SpawnDecideInput): FilteredLanes {
   const matrix = matrixFor(candidates);
-  const acc = {
-    fired: [] as string[],
-    filtered: [] as Array<{ name: string; reason: string }>,
-    pending: [] as string[],
+  const acc: FilterEvidence = {
+    fired: unavailableCandidates.map(({ name, reason }) => `${name}: ${reason}`),
+    filtered: [...unavailableCandidates],
+    pending: [],
   };
+  const capability = { matrix, needs, acc, enabled: formula.filters.capability };
   const lanes: Record<string, SpawnLaneCandidate[]> = {};
   for (const [laneName, list] of Object.entries(formula.lanes)) {
     const kept = budgetPass(formula, orderedLane(list), budget, acc);
-    const surviving = capabilityPass(formula, kept, matrix, needs, acc);
+    const surviving = capabilityPass(kept, capability);
     putLane(lanes, laneName, surviving);
   }
   return { lanes, ...acc };
@@ -275,7 +251,7 @@ function budgetPass(
   formula: SpawnFormula,
   ordered: SpawnLaneCandidate[],
   budget: BudgetSnapshot,
-  acc: { fired: string[]; filtered: Array<{ name: string; reason: string }> }
+  acc: FilterEvidence
 ): SpawnLaneCandidate[] {
   if (!formula.filters.budget) return ordered;
   return ordered.filter(laneCandidate => {
@@ -297,14 +273,16 @@ function budgetPass(
 
 /** The capability-filter leg over one lane's survivors — the rejected
  *  drop out of the lane, the pending and the facts accumulate. */
-function capabilityPass(
-  formula: SpawnFormula,
-  kept: SpawnLaneCandidate[],
-  matrix: ReturnType<typeof matrixFor>,
-  needs: readonly string[],
-  acc: { fired: string[]; filtered: Array<{ name: string; reason: string }>; pending: string[] }
-): SpawnLaneCandidate[] {
-  if (!formula.filters.capability || needs.length === 0) return kept;
+interface CapabilityContext {
+  matrix: ReturnType<typeof matrixFor>;
+  needs: readonly string[];
+  acc: FilterEvidence;
+  enabled: boolean;
+}
+
+function capabilityPass(kept: SpawnLaneCandidate[], ctx: CapabilityContext): SpawnLaneCandidate[] {
+  const { matrix, needs, acc } = ctx;
+  if (!ctx.enabled || needs.length === 0) return kept;
   const capability = capabilityFilter(kept.map(matrix), needs);
   const rejected = new Set(capability.rejected.map(r => r.name));
   acc.filtered.push(...capability.rejected);
@@ -330,120 +308,90 @@ function cheapestLane(lanes: Record<string, SpawnLaneCandidate[]>): string | und
   return best;
 }
 
-/** The top candidate of a lane — the below-threshold kind fallback. */
-function defaultCandidate(lane: SpawnLaneCandidate[] | undefined): SpawnLaneCandidate | undefined {
-  return lane === undefined ? undefined : lane[0];
+function filterEvidence({ fired, filtered, pending }: FilterEvidence) {
+  return { filtersFired: fired, filtered, pending };
 }
 
-/** The lane the trace names when the formula left no lane option open —
- *  the cost order the design calls "next lane by cost order". */
-type LaneVerdict =
-  | { trusted: true; lane: string; probability: number }
-  | { trusted: false; probability: number };
-
-function laneAnswer(
-  answer: JudgeAnswer | undefined,
-  lanes: Record<string, SpawnLaneCandidate[]>
-): LaneVerdict {
-  const top = topChoice(answer);
-  if (top === undefined) {
-    return { trusted: false, probability: 0 };
-  }
-  if (top.probability < SPAWN_CONFIDENCE) {
-    return { trusted: false, probability: top.probability };
-  }
-  if (Object.hasOwn(lanes, top.value)) {
-    return { lane: top.value, trusted: true, probability: top.probability };
-  }
-  // the model named a lane the filters emptied — design §9: fall to the
-  // next lane by cost order rather than voiding a confident answer
-  const next = cheapestLane(lanes);
-  return next === undefined
-    ? { trusted: false, probability: top.probability }
-    : { trusted: true, lane: next, probability: top.probability };
+function fallback(filtered: FilterEvidence, reason: string, ms = 0): SpawnDecision {
+  return {
+    ...filterEvidence(filtered),
+    status: 'fallback',
+    to: 'table-order',
+    probabilities: {},
+    ms,
+    reason,
+  };
 }
 
 /** The decision — filters, then one model call, then the combine rules. */
 export async function decideSpawn(input: SpawnDecideInput): Promise<SpawnDecision> {
-  const { formula, budget, needs, candidates, decider } = input;
-  const filtered = applyFilters(formula, candidates, budget, needs);
-  if (!Object.values(filtered.lanes).some(list => list.length > 0)) {
-    return {
-      status: 'fallback',
-      to: 'table-order',
-      probabilities: {},
-      filtersFired: filtered.fired,
-      filtered: filtered.filtered,
-      pending: filtered.pending,
-      ms: 0,
-      reason: 'every lane emptied by the hard filters — the table order stands',
-    };
+  const { formula, decider } = input;
+  const filtered = applyFilters(input);
+  if (Object.keys(filtered.lanes).length === 0) {
+    return fallback(filtered, 'every lane emptied by the hard filters — the table order stands');
   }
   if (decider === undefined) {
-    return {
-      status: 'fallback',
-      to: 'table-order',
-      probabilities: {},
-      filtersFired: filtered.fired,
-      filtered: filtered.filtered,
-      pending: filtered.pending,
-      ms: 0,
-      reason: 'no decision model configured — the table order stands',
-    };
+    return fallback(
+      filtered,
+      `${input.judgeUnavailable ?? 'no decision model configured'} — the table order stands`
+    );
   }
-  const kindOptions = uniqueProviders(filtered.lanes);
-  const questions = spawnQuestions(formula, kindOptions);
-  const state = spawnState(input, formula, filtered);
   const started = Date.now();
-  const cache = await spawnCache(input, state);
-  if (cache?.hit !== undefined) {
-    return combine({ res: cache.hit, formula, filtered, started });
-  }
-  let res: DecideResult;
+  const questions = spawnQuestions(formula, offeredKinds(formula, filtered.lanes));
+  const facts = spawnFacts(input, filtered);
+  const ask = { task: input.taskDigest, questions, facts };
   try {
-    res = await askWithin(decider, state, questions, input.timeoutMs ?? SPAWN_TIMEOUT_MS);
+    const res = await loadAnswers(input, decider, ask);
+    return combine(res, filtered, Date.now() - started);
   } catch (err) {
-    return {
-      status: 'fallback',
-      to: 'table-order',
-      probabilities: {},
-      filtersFired: filtered.fired,
-      filtered: filtered.filtered,
-      pending: filtered.pending,
-      ms: Date.now() - started,
-      reason: `the decision model could not answer — ${
-        err instanceof Error ? err.message : String(err)
-      }; the table order stands`,
-    };
+    const reason = err instanceof Error ? err.message : String(err);
+    return fallback(
+      filtered,
+      `the decision model could not answer — ${reason}; the table order stands`,
+      Date.now() - started
+    );
   }
-  await cache?.store(res);
-  return combine({ res, formula, filtered, started });
 }
 
-/** The provider names a kind choice offers — the surviving candidates,
- *  in cost order, deduped. */
-function uniqueProviders(lanes: Record<string, SpawnLaneCandidate[]>): string[] {
-  const out: string[] = [];
-  for (const list of Object.values(lanes)) {
-    for (const c of list) {
-      if (!out.includes(c.provider)) {
-        out.push(c.provider);
-      }
-    }
-  }
-  return out;
-}
-
-/** The model's state — the digest, the facts, and the rubric prose. */
-function spawnState(
+async function loadAnswers(
   input: SpawnDecideInput,
-  formula: SpawnFormula,
-  filtered: FilteredLanes
-): Record<string, unknown> {
-  return {
-    task: input.taskDigest,
+  decider: JudgeFacade,
+  ask: {
+    task: string;
+    questions: Record<string, JudgeQuestion>;
+    facts: ReturnType<typeof spawnFacts>;
+  }
+): Promise<DecideResult> {
+  const cache = await spawnCache(input, ask);
+  if (cache?.hit !== undefined) return cache.hit;
+  const state = { task: ask.task, ...ask.facts.state };
+  const raw = await askWithin(decider, state, ask.questions, input.timeoutMs ?? SPAWN_TIMEOUT_MS);
+  const decoded = decodeSpawnResult(raw, ask.questions);
+  if ('problem' in decoded) throw new Error(`invalid ${decoded.problem} answer`);
+  await cache?.store(decoded.result);
+  return decoded.result;
+}
+
+/** Bare provider options in existing formulas are allowlist selectors,
+ * not ambiguous wire choices. Each offered choice is a concrete identity. */
+function offeredKinds(formula: SpawnFormula, lanes: FilteredLanes['lanes']): string[] {
+  const question = formula.questions.agent_kind;
+  const allow = new Set(question.type === 'choice' ? question.options : []);
+  const names = Object.values(lanes)
+    .flat()
+    .flatMap(candidate => {
+      const { name, provider } = candidateFor(candidate);
+      return allow.size === 0 || allow.has(name) || allow.has(provider) ? [name] : [];
+    });
+  return [...new Set(names)];
+}
+
+/** Facts whose changes invalidate cache reuse, even if they leave the
+ * same visible candidates or round to the same judge budget summary. */
+function spawnFacts(input: SpawnDecideInput, filtered: FilteredLanes) {
+  const state = {
     needs: [...input.needs],
-    rubric: formula.prose,
+    rubric: input.formula.prose,
     ...(input.budget.state === 'ok'
       ? {
           budget: {
@@ -461,104 +409,86 @@ function spawnState(
       ])
     ),
   };
-}
-
-/** The top answer's probability, whatever the answer's shape. */
-function probabilityOf(answer: JudgeAnswer): number | undefined {
-  if (answer.type === 'choice') {
-    return Object.hasOwn(answer.probabilities, answer.choice)
-      ? answer.probabilities[answer.choice]
-      : undefined;
-  }
-  if (answer.type === 'score') {
-    return Object.hasOwn(answer.probabilities, String(answer.score))
-      ? answer.probabilities[String(answer.score)]
-      : undefined;
-  }
-  return Number.isFinite(answer.noul) ? Math.max(answer.noul, 1 - answer.noul) : undefined;
-}
-
-/** The combine rules — the second half of the contract. */
-function combine(input: {
-  res: DecideResult;
-  formula: SpawnFormula;
-  filtered: FilteredLanes;
-  started: number;
-}): SpawnDecision {
-  const { res, formula, filtered, started } = input;
-  const answers = res.answers;
-  const probabilities: Record<string, number> = {};
-  for (const [id, answer] of Object.entries(answers)) {
-    const p = probabilityOf(answer);
-    if (p !== undefined) {
-      Object.defineProperty(probabilities, id, {
-        value: p,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-  }
-  const topAnswers: Record<string, string> = {};
-  for (const [id, answer] of Object.entries(answers)) {
-    const top = topChoice(answer);
-    if (top !== undefined) {
-      Object.defineProperty(topAnswers, id, {
-        value: top.value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-  }
-  const base = {
-    probabilities,
-    topAnswers,
-    filtersFired: filtered.fired,
-    filtered: filtered.filtered,
-    pending: filtered.pending,
-    modelId: res.model,
-    ms: Date.now() - started,
+  const { budget } = input;
+  const sourceFacts =
+    budget.state === 'ok'
+      ? {
+          source: budget.source,
+          scope: budget.scope,
+          period: budget.period,
+          byProvider: budget.byProvider,
+          providerCapsUsd: budget.providerCapsUsd,
+        }
+      : budget;
+  return {
+    state,
+    sourceFacts,
+    version: input.formula.version,
+    filters: input.formula.filters,
+    laneOrder: Object.keys(filtered.lanes),
+    filtered,
   };
-  const capacity = capacityOf(answers['capacity']);
-  if (capacity === undefined || (probabilities['capacity'] ?? 0) < SPAWN_CONFIDENCE) {
-    return {
-      ...base,
-      status: 'voided',
-      reason: 'capacity below the confidence bar — no spawn',
-    };
-  }
+}
+
+function answerEvidence(res: DecideResult) {
+  const tops = Object.entries(res.answers).flatMap(([id, answer]) => {
+    const top = topAnswer(answer);
+    return top === undefined ? [] : ([[id, top]] as const);
+  });
+  return {
+    probabilities: Object.fromEntries(tops.map(([id, top]) => [id, top.probability])),
+    topAnswers: Object.fromEntries(tops.map(([id, top]) => [id, top.value])),
+  };
+}
+
+type Evidence = ReturnType<typeof answerEvidence>;
+
+function trustedChoice(evidence: Evidence, id: SpawnQuestionId): string | undefined {
+  const probability: unknown = Reflect.get(evidence.probabilities, id);
+  return typeof probability === 'number' && probability >= SPAWN_CONFIDENCE
+    ? (Reflect.get(evidence.topAnswers, id) as string)
+    : undefined;
+}
+
+function combine(res: DecideResult, filtered: FilteredLanes, ms: number): SpawnDecision {
+  const base = {
+    ...answerEvidence(res),
+    ...filterEvidence(filtered),
+    modelId: res.model,
+    ms,
+  };
+  const capacity = trustedChoice(base, 'capacity') as SpawnDecision['capacity'];
+  if (capacity === undefined)
+    return { ...base, status: 'voided', reason: 'capacity below the confidence bar — no spawn' };
   if (capacity === 'current') {
     return { ...base, status: 'decided', capacity };
   }
-  const lane = laneAnswer(answers['lane'], filtered.lanes);
-  if (!lane.trusted) {
+  return { ...base, capacity, ...childVerdict(base, filtered) };
+}
+
+function childVerdict(evidence: Evidence, filtered: FilteredLanes) {
+  const selectedLane = trustedChoice(evidence, 'lane');
+  if (selectedLane === undefined)
+    return { status: 'voided' as const, reason: 'lane below the confidence bar — no spawn' };
+  // A confident answer may name a formula lane the hard filters emptied.
+  const lane = Object.hasOwn(filtered.lanes, selectedLane)
+    ? selectedLane
+    : cheapestLane(filtered.lanes);
+  const list: SpawnLaneCandidate[] | undefined =
+    lane === undefined ? undefined : Reflect.get(filtered.lanes, lane);
+  const head = list?.at(0);
+  if (lane === undefined || head === undefined)
     return {
-      ...base,
-      status: 'voided',
-      capacity,
-      reason: 'lane below the confidence bar — no spawn',
+      status: 'fallback' as const,
+      to: 'table-order' as const,
+      reason: 'no surviving lane — the table order stands',
     };
-  }
-  const list = filtered.lanes[lane.lane] ?? [];
-  const chosen =
-    kindAnswer(answers['agent_kind'], list, probabilities['agent_kind']) ?? defaultCandidate(list);
-  const profile = profileAnswer(answers['profile'], formula, probabilities['profile']);
-  if (chosen === undefined) {
-    return {
-      ...base,
-      status: 'fallback',
-      to: 'table-order',
-      capacity,
-      lane: lane.lane,
-      reason: `lane "${lane.lane}" has no surviving candidate — the table order stands`,
-    };
-  }
+  const kind = trustedChoice(evidence, 'agent_kind');
+  const chosen = list?.find(c => candidateFor(c).name === kind) ?? head;
+  const profile = trustedChoice(evidence, 'profile');
   return {
-    ...base,
-    status: 'decided',
-    capacity,
-    lane: lane.lane,
+    status: 'decided' as const,
+    lane,
     kind: chosen.provider,
     ...(chosen.model === undefined ? {} : { model: chosen.model }),
     ...(profile === undefined ? {} : { profile }),
@@ -587,137 +517,4 @@ async function askWithin(
       clearTimeout(timer);
     }
   }
-}
-
-/** The digest-keyed cache's live half — the key is the ask's identity
- *  (digest + needs + formula bytes + the offered lane candidates), so an
- *  answer is only replayed for the same QUESTION. Only the ANSWERS are
- *  cached; the filters re-run every time (budget moves). */
-interface SpawnCacheHandle {
-  hit?: DecideResult;
-  store(res: DecideResult): Promise<void>;
-}
-
-const CACHE_TTL_MS = 24 * 3_600_000;
-
-async function spawnCache(
-  input: SpawnDecideInput,
-  state: Record<string, unknown>
-): Promise<SpawnCacheHandle | undefined> {
-  if (input.cache === 'off') {
-    return undefined;
-  }
-  if (input.cacheStore !== undefined) {
-    return injectedCache(input.cacheStore, state);
-  }
-  const dir = input.dir;
-  if (dir === undefined) {
-    return undefined;
-  }
-  return storeCache(dir, state);
-}
-
-/** The test seam — a map-backed store with the same semantics. */
-async function injectedCache(
-  store: SpawnCacheStore,
-  state: Record<string, unknown>
-): Promise<SpawnCacheHandle> {
-  const keyJson = canonicalJson({ v: 1, kind: 'spawn-answers', ask: state });
-  const keyHash = contentHash(keyJson);
-  const entry = store.get(keyHash);
-  return {
-    ...(entry === undefined ? {} : { hit: decodeAnswers(entry.valueJson) }),
-    store: async res => {
-      await store.set(keyHash, keyJson, 'test', JSON.stringify({ answers: res }));
-    },
-  };
-}
-
-/** The cached answers, shape-validated — a malformed or hostile cache row
- *  is a miss, never a crash out of combine. Every answer must be a
- *  plain object carrying its string type; anything less is dropped wholesale
- *  (a half-valid answer set would decide on partial evidence). */
-function decodeAnswers(valueJson: string): DecideResult | undefined {
-  try {
-    const parsed: unknown = JSON.parse(valueJson);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
-    // the cached shape is { answers: DecideResult } — validate one level
-    // down: the result's own answers map, every entry a typed answer object
-    const res = (parsed as Record<string, unknown>).answers;
-    if (typeof res !== 'object' || res === null || Array.isArray(res)) return undefined;
-    const inner = (res as Record<string, unknown>).answers;
-    if (typeof inner !== 'object' || inner === null || Array.isArray(inner)) return undefined;
-    const valid = Object.values(inner as Record<string, unknown>).every(
-      v =>
-        typeof v === 'object' &&
-        v !== null &&
-        typeof (v as Record<string, unknown>).type === 'string'
-    );
-    if (!valid) return undefined;
-    return res as DecideResult;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The production store — decision-cache's own consult/write pair. A
- *  store that cannot answer is a miss, never a spawn failure. */
-async function storeCache(
-  dir: string,
-  state: Record<string, unknown>
-): Promise<SpawnCacheHandle | undefined> {
-  const keyJson = canonicalJson({ v: 1, kind: 'spawn-answers', ask: state });
-  const keyHash = contentHash(keyJson);
-  const contextId = decisionContextId(dir);
-  const consult = await consultCache(keyHash);
-  const hit = consult?.hit === undefined ? undefined : decodeAnswers(consult.hit.valueJson);
-  return {
-    ...(hit === undefined ? {} : { hit }),
-    store: async res => {
-      if (consult === undefined) {
-        return;
-      }
-      await storeCacheValue(
-        { keyHash, keyJson, contextId },
-        { generation: consult.generation },
-        { kind: 'answers', res, t3: false },
-        CACHE_TTL_MS
-      );
-    },
-  };
-}
-
-/** A trusted kind answer resolves to the lane candidate whose provider
- *  it names; below the bar (or naming nothing) the lane's default
- *  candidate stands. */
-function kindAnswer(
-  answer: JudgeAnswer | undefined,
-  lane: SpawnLaneCandidate[],
-  probability: number | undefined
-): SpawnLaneCandidate | undefined {
-  if (probability !== undefined && probability < SPAWN_CONFIDENCE) {
-    return undefined;
-  }
-  const top = topChoice(answer);
-  if (top === undefined) {
-    return undefined;
-  }
-  return lane.find(c => c.provider === top.value) ?? lane.find(c => c.model === top.value);
-}
-
-/** The profile — advisory metadata; an untrusted answer stays absent. */
-function profileAnswer(
-  answer: JudgeAnswer | undefined,
-  formula: SpawnFormula,
-  probability: number | undefined
-): string | undefined {
-  const q = formula.questions.profile;
-  const top = topChoice(answer);
-  if (top === undefined || probability === undefined || probability < SPAWN_CONFIDENCE) {
-    return undefined;
-  }
-  if (q.type === 'choice' && q.options.length > 0 && !q.options.includes(top.value)) {
-    return undefined;
-  }
-  return top.value;
 }

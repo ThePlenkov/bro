@@ -404,27 +404,28 @@ export function encodeCacheValue(value: CacheValue): string {
  *  write overwrites it). */
 export function decodeCacheValue(json: string): CacheValue | undefined {
   try {
-    const value = JSON.parse(json) as CacheValue;
-    if (value?.kind === 'pick' && (value.pick === null || typeof value.pick === 'string')) {
-      return value;
+    const raw: unknown = JSON.parse(json);
+    if (!cacheRecord(raw)) return undefined;
+    if (raw.kind === 'pick' && (raw.pick === null || typeof raw.pick === 'string')) {
+      return { kind: 'pick', pick: raw.pick };
     }
     if (
-      value?.kind === 'answers' &&
-      typeof value.res === 'object' &&
-      value.res !== null &&
-      // typeof null === 'object' — a corrupt entry must not decode into
-      // a hit that crashes the replay on Object.keys(null)
-      typeof value.res.answers === 'object' &&
-      value.res.answers !== null &&
-      !Array.isArray(value.res.answers) &&
-      typeof value.t3 === 'boolean'
+      raw.kind === 'answers' &&
+      typeof raw.t3 === 'boolean' &&
+      cacheRecord(raw.res) &&
+      cacheRecord(raw.res.answers)
     ) {
-      return value;
+      // Consumers validate their own question contract on the decoded result.
+      return { kind: 'answers', t3: raw.t3, res: raw.res as unknown as DecideResult };
     }
     return undefined;
   } catch {
     return undefined;
   }
+}
+
+function cacheRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** The entry's age, human — '45s', '3h', '2d' — for stage notes and
@@ -454,7 +455,8 @@ export async function storeCacheValue(
   key: { keyHash: string; keyJson: string; contextId: string },
   consult: { generation: number },
   value: CacheValue,
-  ttlMs: number
+  ttlMs: number,
+  now?: number
 ): Promise<boolean> {
   const written = await withCacheStore(store =>
     writeCacheEntry(store, {
@@ -464,6 +466,7 @@ export async function storeCacheValue(
       valueJson: encodeCacheValue(value),
       generation: consult.generation,
       ttlMs,
+      ...(now === undefined ? {} : { createdAt: now }),
     })
   );
   return written ?? false;

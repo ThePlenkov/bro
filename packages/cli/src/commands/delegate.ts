@@ -26,7 +26,12 @@ import { SpawnInputError, spawnStepAgent } from './agents.ts';
 import { delegatePrompt, delegateWorkPrompt } from './delegate-prompt.ts';
 import { delegateWait } from './delegate-wait.ts';
 import { card, sessionLine } from '@broject/brouter';
-import { runSpawnDecision, spawnBinding, spawnConfigOf } from './spawn-decide-cmd.ts';
+import {
+  boundedSpawnTask,
+  runSpawnDecision,
+  spawnBinding,
+  spawnConfigOf,
+} from './spawn-decide-cmd.ts';
 
 export { DEFAULT_TIMEOUT_SEC, MAX_TIMEOUT_SEC } from './delegate-timeout.ts';
 
@@ -151,7 +156,7 @@ async function spawnVerdict(
   env: AgentConnectorEnv,
   req: DelegateRequest,
   opts: DelegateOpts
-): Promise<{ provider?: string; model?: string; refuse?: string } | undefined> {
+): Promise<{ provider?: string; model?: string } | undefined> {
   const config = opts.config ?? loadConfig(dir);
   const mode = spawnConfigOf(config).mode;
   if (mode === 'off') {
@@ -163,7 +168,7 @@ async function spawnVerdict(
   // spawn itself refuses a missing prompt downstream)
   let taskDigest = '(no prompt)';
   try {
-    taskDigest = delegatePrompt(req);
+    taskDigest = boundedSpawnTask(delegatePrompt(req));
   } catch {
     // the spawn's own prompt gate rethrows with full context — the
     // decisioning layer only needs best-effort text
@@ -186,6 +191,7 @@ async function spawnVerdict(
   const binding = spawnBinding(run.decision, mode, {
     ...(req.provider === undefined ? {} : { provider: req.provider }),
     ...(req.model === undefined ? {} : { model: req.model }),
+    ...(req.class === undefined ? {} : { class: req.class }),
   });
   if (!binding.spawn) {
     throw new SpawnError(
@@ -220,11 +226,8 @@ async function delegateDetach(
       // here so the file read gets the same gates --wait applies
       prompt: delegateWorkPrompt(sel.req),
       beadsDir: req.beadsDir ?? beadsDir(),
-      // an operator-pinned --class is a lane pin the enforce verdict never
-      // overrides: the verdict's provider only binds when no class names
-      // the lane already (an injected provider reads as an explicit pin at
-      // the spawn resolver and would silently beat the class)
-      provider: req.provider ?? (req.class === undefined ? verdict?.provider : undefined),
+      // The verdict has already respected the caller's class/model pin.
+      provider: req.provider ?? verdict?.provider,
       model: req.model ?? verdict?.model,
       class: req.class,
       autoApprove: req.autoApprove,

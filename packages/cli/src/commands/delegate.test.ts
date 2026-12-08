@@ -704,8 +704,8 @@ describe('bro fleet delegate — CLI surface', () => {
           },
           agent_kind: {
             type: 'choice',
-            choice,
-            probabilities: { [choice]: p },
+            choice: `${choice}/glm-flash`,
+            probabilities: { [`${choice}/glm-flash`]: p },
             confidence: p,
             decidedBy: 'x',
           },
@@ -812,7 +812,10 @@ Bounded work → subagent.
       } finally {
         console.log = orig;
       }
-      assert.ok(logs.some(l => l.includes('shadow')), 'the card marks shadow');
+      assert.ok(
+        logs.some(l => l.includes('shadow')),
+        'the card marks shadow'
+      );
     } finally {
       fx.restore();
     }
@@ -850,47 +853,88 @@ Bounded work → subagent.
       );
       assert.equal(r.mode, 'detach');
       assert.equal(r.agent.provider, 'p', 'the operator pin wins');
+      assert.equal(r.agent.model, 'm-acp');
     } finally {
       fx.restore();
     }
   });
 
-  test('enforce refuses the spawn on a voided verdict', async () => {
+  test('enforce preserves both fields of an explicit class route', async () => {
     const fx = fixture();
     try {
       writeFormula(fx.main);
-      writeSpawnConfig(fx.main, 'enforce');
-      const voided: JudgeFacade = {
-        decide: async () => ({
-          answers: {
-            isolate_worthwhile: { type: 'noul', noul: 0.5, confidence: 0.5, decidedBy: 'x' },
-            capacity: {
-              type: 'choice',
-              choice: 'worker',
-              probabilities: { worker: 0.2 },
-              confidence: 0.2,
-              decidedBy: 'x',
-            },
-          },
-          model: 'jev-9.9',
-          latencyMs: 4,
-          lowConfidence: ['capacity'],
-        }),
+      const config = {
+        ...spawnConfig('enforce'),
+        fleet: { routing: { pinned: { chain: [{ provider: 'p', model: 'class-model' }] } } },
       };
-      await assert.rejects(
-        () =>
-          delegate(
-            fx.main,
-            loadAgentEnv(fx.main),
-            { prompt: LONG_RUN, mode: 'detach', beadsDir: fx.beads },
-            { config: spawnConfig('enforce'), spawnDecider: voided, quiet: true }
-          ),
-        /refused this detach under enforce/
+      writeFileSync(join(fx.main, 'bro.config.json'), JSON.stringify(config));
+      const result = await delegate(
+        fx.main,
+        loadAgentEnv(fx.main),
+        { mode: 'detach', class: 'pinned', prompt: LONG_RUN, beadsDir: fx.beads },
+        { config, spawnDecider: scriptedDecider('kilo'), quiet: true }
       );
+      assert.equal(result.mode, 'detach');
+      assert.equal(result.agent.provider, 'p');
+      assert.equal(result.agent.model, 'class-model');
     } finally {
       fx.restore();
     }
   });
+
+  for (const [capacity, probability] of [
+    ['worker', 0.2],
+    ['current', 0.9],
+  ] as const) {
+    test(`enforce ${capacity} bounds and redacts the judge prompt and starts no detach worker`, async () => {
+      const fx = fixture();
+      try {
+        writeFormula(fx.main);
+        writeSpawnConfig(fx.main, 'enforce');
+        const prompt = `Verify worker wiring. password=example-value\n${'details '.repeat(2_000)}`;
+        const promptFile = join(fx.main, 'judge-context.txt');
+        writeFileSync(promptFile, prompt);
+        const source = capacity === 'current' ? { promptFile } : { prompt };
+        const scripted = scriptedDecider('kilo');
+        const decider: JudgeFacade = {
+          decide: async (state, qs) => {
+            const task = (state as { task: string }).task;
+            assert.match(task, /^Verify worker wiring\. password:?\s*=/);
+            assert.ok(task.includes('[redacted]'));
+            assert.ok(!task.includes('example-value'));
+            assert.ok(task.length <= 8_000);
+            const result = await scripted.decide(state, qs);
+            return {
+              ...result,
+              answers: {
+                ...result.answers,
+                capacity: {
+                  type: 'choice',
+                  choice: capacity,
+                  probabilities: { [capacity]: probability },
+                  confidence: probability,
+                  decidedBy: 'x',
+                },
+              },
+            };
+          },
+        };
+        await assert.rejects(
+          () =>
+            delegate(
+              fx.main,
+              loadAgentEnv(fx.main),
+              { ...source, mode: 'detach', beadsDir: fx.beads },
+              { config: spawnConfig('enforce'), spawnDecider: decider, quiet: true }
+            ),
+          /refused this detach under enforce/
+        );
+        assert.deepEqual(Object.keys(readAgentRegistry(fx.main)), []);
+      } finally {
+        fx.restore();
+      }
+    });
+  }
 
   test('--wait plain output — reply on stdout, provenance on stderr', async () => {
     const fx = fixture();

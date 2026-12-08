@@ -71,7 +71,7 @@ export interface RunDeps {
   loadMol: (id: string) => Molecule;
   next: (mol: Molecule) => ConvoyNext;
   listOpen: () => { id: string }[];
-  spawn: (molId: string) => Promise<AgentInfo>;
+  spawn: (molId: string, next?: ConvoyNext) => Promise<AgentInfo>;
   status: (agentId: string) => Promise<AgentInfo>;
   /** The molStep's registry entry — the refusal classifier reads it. */
   entry: (molId: string) => AgentRegistryEntry | undefined;
@@ -622,7 +622,7 @@ async function molAttempt(
   let spawned = false;
   try {
     const t0 = ctx.deps.now();
-    const agent = await ctx.deps.spawn(item.mol);
+    const agent = await ctx.deps.spawn(item.mol, item.next);
     spawned = true;
     // a resolved spawn proves the machinery answered — the outage
     // streak only counts throws that produced no worker (bro-zaydc)

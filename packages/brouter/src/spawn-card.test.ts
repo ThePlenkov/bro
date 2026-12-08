@@ -10,7 +10,20 @@ const DECIDED: SpawnDecision = {
   kind: 'kilo',
   model: 'glm-5.3-flash',
   lane: 'base',
-  probabilities: { capacity: 0.88, lane: 0.8, agent_kind: 0.7 },
+  probabilities: {
+    capacity: 0.88,
+    lane: 0.8,
+    agent_kind: 0.7,
+    profile: 0.91,
+    isolate_worthwhile: 0.79,
+  },
+  topAnswers: {
+    capacity: 'worker',
+    lane: 'base',
+    agent_kind: 'kilo/glm-5.3-flash',
+    profile: 'feature',
+    isolate_worthwhile: 'no',
+  },
   filtersFired: ['omp: capability — lacks slack', 'typesafe: over budget — $10.00 of $10.00 spent'],
   modelId: 'jev-9.9',
   ms: 512,
@@ -80,7 +93,9 @@ describe('the card', () => {
     // each question with its top answer + probability (the column pads)
     assert.match(out, /capacity\s+worker\s+88%/);
     assert.match(out, /lane\s+base\s+80%/);
-    assert.match(out, /kind\s+kilo\s+70%/);
+    assert.match(out, /kind\s+kilo\/glm-5\.3-flash\s+70%/);
+    assert.match(out, /profile\s+feature\s+91%/);
+    assert.match(out, /isolate\s+no\s+79%/);
     // filters are facts with reasons, not probabilities
     assert.match(out, /FACTS/);
     assert.match(out, /lacks slack/);
@@ -109,7 +124,9 @@ describe('the card', () => {
     const out = card(
       {
         status: 'voided',
-        probabilities: { capacity: 0.3 },
+        lane: 'base',
+        probabilities: { capacity: 0.3, isolate_worthwhile: 0.55 },
+        topAnswers: { capacity: 'worker' },
         filtersFired: ['kilo: over budget — $5.00 of $5.00 spent'],
         ms: 300,
         reason: 'capacity below the confidence bar — no spawn',
@@ -118,6 +135,8 @@ describe('the card', () => {
     );
     assert.match(out, /voided/);
     assert.match(out, /no spawn/);
+    assert.match(out, /capacity\s+worker\s+30%/);
+    assert.match(out, /isolate\s+—\s+55%/);
     assert.doesNotMatch(out, /kind\s+\S+/, 'no kind row on a voided card');
   });
 
@@ -135,5 +154,29 @@ describe('the card', () => {
     );
     assert.match(out, /fallback/);
     assert.match(out, /table order/);
+  });
+
+  test('terminal controls and line separators are removed from every output surface', () => {
+    const wrapped = '\x1b[31mred\x1b[0m\x00';
+    const decision = {
+      ...DECIDED,
+      kind: wrapped,
+      model: 'model\u2028two',
+      lane: 'lane\u2029two',
+      modelId: wrapped,
+    };
+    const line = sessionLine(decision);
+    assert.match(line, /red\/model two \(lane two\)/);
+    assert.doesNotMatch(line, /[\p{Cc}\p{Zl}\p{Zp}]/u);
+    const reason = {
+      ...decision,
+      status: 'fallback' as const,
+      reason: `${wrapped}\u0085unavailable`,
+    };
+    assert.match(sessionLine(reason), /red unavailable/);
+    const output = card(reason, wrapped, { taskDigest: `${wrapped}\u2028task` });
+    assert.match(output, /red task/);
+    assert.match(output, /red unavailable/);
+    for (const row of output.split('\n')) assert.doesNotMatch(row, /[\p{Cc}\p{Zl}\p{Zp}]/u);
   });
 });

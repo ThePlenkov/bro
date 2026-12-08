@@ -28,9 +28,10 @@ import {
   loadConfig,
   readAgentRegistry,
   SpawnError,
+  stepClassInfo,
   type AgentConnector,
 } from '@broject/core';
-import { beadsDir, listMolecules, loadMolecule, nextStep } from '@broject/convoy';
+import { beadsDir, listMolecules, loadMolecule, nextStep, type ConvoyNext } from '@broject/convoy';
 import { runQueue, type RunArgs, type RunDeps } from '@broject/rig';
 import {
   fleetCapOf,
@@ -43,7 +44,12 @@ import { flag, positionals } from './args.ts';
 import { LEARN_RETRO_CLOSEOUT, SPAWN_QUOTA_POLICY } from '@broject/loop';
 import { spawnStepAgent, type StepSpawnRequest } from './agents.ts';
 import { card, sessionLine } from '@broject/brouter';
-import { runSpawnDecision, spawnBinding, spawnConfigOf } from './spawn-decide-cmd.ts';
+import {
+  boundedSpawnTask,
+  runSpawnDecision,
+  spawnBinding,
+  spawnConfigOf,
+} from './spawn-decide-cmd.ts';
 import { registryEntryState } from './drive.ts';
 import { mainWorktree } from './work.ts';
 import { dirname, join } from 'node:path';
@@ -196,32 +202,62 @@ export async function publishFailed(dir: string, molId: string, detail: string):
   return publishConvoyEvent('failed', dir, molId, detail);
 }
 
-/** One convoy worker's spawn, behind the spawn decider (design §11):
- *  `off` is today's path untouched; `shadow` decides + journals and the
- *  ORIGINAL spawn proceeds; `enforce` binds the verdict (operator flags
- *  win — the runner request carries none, so the verdict is what runs).
- *  Advisory surfaces must never block a queue: a decider failure here is
- *  logged and the original spawn proceeds. */
-async function spawnConvoyWorker(
-  dir: string,
-  env: AgentConnectorEnv,
-  molId: string,
-  beads: string
+export function convoySpawnAsk(
+  request: { molId: string; beads: string; next?: ConvoyNext },
+  read = stepClassInfo
+) {
+  const { molId, beads, next } = request;
+  const root = read(beads, molId);
+  const step = next?.step;
+  const active = step === undefined ? root : read(beads, step.id);
+  const title = step?.title || active.title || 'Run the convoy';
+  const description = step?.description || active.description;
+  return {
+    taskDigest: boundedSpawnTask([title, description].filter(Boolean).join('\n')),
+    needs: active.needs ?? [],
+    class: root.label ?? active.label,
+  };
+}
+
+interface ConvoyWorkerRequest {
+  dir: string;
+  env: AgentConnectorEnv;
+  molId: string;
+  beads: string;
+  next?: ConvoyNext;
+}
+
+interface ConvoySpawnDeps {
+  loadConfig: (dir: string) => unknown;
+  runSpawnDecision: typeof runSpawnDecision;
+  spawnStepAgent: typeof spawnStepAgent;
+  convoySpawnAsk: typeof convoySpawnAsk;
+}
+
+/** Off and shadow preserve the original spawn. Enforce can bind only
+ * the fields that a step label has not already pinned. */
+export async function spawnConvoyWorker(
+  request: ConvoyWorkerRequest,
+  deps: ConvoySpawnDeps = { loadConfig, runSpawnDecision, spawnStepAgent, convoySpawnAsk }
 ): Promise<Awaited<ReturnType<typeof spawnStepAgent>>> {
+  const { dir, env, molId, beads } = request;
   const req = runnerSpawnReq(molId, dir, beads);
-  const config = loadConfig(dir);
+  const config = deps.loadConfig(dir);
   const mode = spawnConfigOf(config).mode;
   if (mode === 'off') {
-    return spawnStepAgent(dir, env, req);
+    return deps.spawnStepAgent(dir, env, req);
   }
   // the decisioning leg alone is inside the try — a decider failure in
   // shadow mode degrades to the original spawn, but a failure of the
   // spawn ITSELF must propagate: shadow is advisory, not a retry licence
-  let binding: ReturnType<typeof spawnBinding> | undefined;
+  let binding: ReturnType<typeof spawnBinding>;
+  let pinnedClass: string | undefined;
   try {
-    const run = await runSpawnDecision({
+    const ask = deps.convoySpawnAsk(request);
+    const run = await deps.runSpawnDecision({
       dir,
-      taskDigest: `convoy ${molId}`,
+      taskDigest: ask.taskDigest,
+      needs: ask.needs,
       config,
       ...(env.providers === undefined ? {} : { providers: env.providers }),
     });
@@ -229,12 +265,17 @@ async function spawnConvoyWorker(
     // product (parseable under --json), a card never corrupts it
     console.error(
       card(run.decision, run.decisionId ?? '(unjournaled)', {
-        shadow: mode !== 'enforce',
-        taskDigest: `convoy ${molId}`,
+        shadow: run.mode === 'shadow',
+        taskDigest: ask.taskDigest,
       })
     );
-    console.error(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
-    binding = spawnBinding(run.decision, mode);
+    console.error(sessionLine(run.decision, { shadow: run.mode === 'shadow' }));
+    binding = spawnBinding(
+      run.decision,
+      run.mode,
+      ask.class === undefined ? {} : { class: ask.class }
+    );
+    if (run.mode === 'enforce' && run.decision.status === 'decided') pinnedClass = ask.class;
   } catch (err) {
     if (mode === 'enforce') {
       throw err;
@@ -244,9 +285,9 @@ async function spawnConvoyWorker(
         err instanceof Error ? err.message : String(err)
       }; spawning as before`
     );
-    return spawnStepAgent(dir, env, req);
+    return deps.spawnStepAgent(dir, env, req);
   }
-  if (binding !== undefined && !binding.spawn) {
+  if (!binding.spawn) {
     // SpawnError, never a plain Error — the refusal classifier routes
     // SpawnError as a spawn refusal; anything else reads as
     // infrastructure failure and gets retried, the opposite of a verdict
@@ -255,10 +296,11 @@ async function spawnConvoyWorker(
       'config'
     );
   }
-  return spawnStepAgent(dir, env, {
+  return deps.spawnStepAgent(dir, env, {
     ...req,
-    ...(binding?.provider === undefined ? {} : { provider: binding.provider }),
-    ...(binding?.model === undefined ? {} : { model: binding.model }),
+    ...(pinnedClass === undefined ? {} : { class: pinnedClass }),
+    ...(binding.provider === undefined ? {} : { provider: binding.provider }),
+    ...(binding.model === undefined ? {} : { model: binding.model }),
   });
 }
 
@@ -302,7 +344,8 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
     loadMol: loadMolecule,
     next: nextStep,
     listOpen: listMolecules,
-    spawn: molId => spawnConvoyWorker(dir, env, molId, beads),
+    spawn: (molId, next) =>
+      spawnConvoyWorker({ dir, env, molId, beads, ...(next === undefined ? {} : { next }) }),
     status: id => conn.status(id),
     ...entryOps(dir),
     fleetFull: () => {

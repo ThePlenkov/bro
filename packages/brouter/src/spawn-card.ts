@@ -13,6 +13,7 @@
  * - voided and fallback render their own honest lines, never a
  *   fabricated pick.
  */
+import { stripVTControlCharacters } from 'node:util';
 import type { SpawnDecision } from './spawn-decide.ts';
 
 export interface RenderOpts {
@@ -57,13 +58,13 @@ export function sessionLine(decision: SpawnDecision, opts: RenderOpts = {}): str
       decision.reason ?? 'the table order stands'
     )} · ${seconds(decision.ms)}${shadow}`;
   }
-  const capacity = decision.capacity ?? 'spawn';
+  const capacity = flat(decision.capacity ?? 'spawn');
   // a current-session decision has no kind/model — repeating the capacity
   // as the pick name renders 'current · current', so the fallback is words
   const fallbackName =
     decision.capacity === 'current' ? 'this session' : (decision.capacity ?? '?');
-  const name = pickName(decision) ?? fallbackName;
-  const lane = decision.lane === undefined ? '' : ` (${decision.lane})`;
+  const name = flat(pickName(decision) ?? fallbackName);
+  const lane = decision.lane === undefined ? '' : ` (${flat(decision.lane)})`;
   return (
     `▸ brouter: ${capacity} · ${name}${lane} — decided by Jev · ` +
     `${filtersSummary(decision)} · ${seconds(decision.ms)}${shadow}`
@@ -74,8 +75,9 @@ export function sessionLine(decision: SpawnDecision, opts: RenderOpts = {}): str
  *  bounded: a provider error or a task digest containing a newline must
  *  never break the box (or inject extra lines into the session line). */
 export function flat(text: string, max = 120): string {
-  const cleaned = text
-    .replace(/[\r\n\t]+/g, ' ')
+  const cleaned = stripVTControlCharacters(text)
+    .replace(/[\r\n\t\u0085\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')
     .replace(/ +/g, ' ')
     .trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
@@ -134,26 +136,15 @@ function pct(p: number | undefined): string {
 }
 
 /** The decision field a question id names — `agent_kind` reads `kind`. */
-function answerOf(decision: SpawnDecision, key: string): string | undefined {
-  if (key === 'capacity') {
-    return decision.capacity;
-  }
-  if (key === 'profile') {
-    return decision.profile;
-  }
-  if (key === 'agent_kind') {
-    return decision.kind;
-  }
-  return decision.lane;
-}
-
 /** The questions a decided card lists, in the design's order. */
-const QUESTION_LABELS: Array<[string, string]> = [
+const QUESTION_LABELS: ReadonlyArray<
+  readonly [string, string, ((decision: SpawnDecision) => string | undefined)?]
+> = [
   ['isolate_worthwhile', 'isolate'],
-  ['capacity', 'capacity'],
-  ['profile', 'profile'],
-  ['agent_kind', 'kind'],
-  ['lane', 'lane'],
+  ['capacity', 'capacity', decision => decision.capacity],
+  ['profile', 'profile', decision => decision.profile],
+  ['agent_kind', 'kind', decision => decision.kind],
+  ['lane', 'lane', decision => decision.lane],
 ];
 
 /** The header section — title, task, decision id. Shadow marks EVERY
@@ -204,14 +195,17 @@ function questionsSection(decision: SpawnDecision): string[] {
     return [];
   }
   const lines = [divider('QUESTIONS')];
-  for (const [key, label] of QUESTION_LABELS) {
+  for (const [key, label, fallback] of QUESTION_LABELS) {
     const p = Object.hasOwn(decision.probabilities, key)
       ? Reflect.get(decision.probabilities, key)
       : undefined;
     if (p === undefined) {
       continue;
     }
-    const value = decision.topAnswers?.[key] ?? answerOf(decision, key);
+    const answers = decision.topAnswers;
+    const evidence =
+      answers !== undefined && Object.hasOwn(answers, key) ? Reflect.get(answers, key) : undefined;
+    const value = typeof evidence === 'string' ? evidence : fallback?.(decision);
     lines.push(row(label, `${String(value ?? '—')}  ${pct(p)}`, BOX_WIDTH));
   }
   return lines;
@@ -236,15 +230,16 @@ function factsSection(decision: SpawnDecision): string[] {
 /** The full card — digest, per-question answers, filters as FACTS, the
  *  pick, latency and model id. */
 export function card(decision: SpawnDecision, id: string, opts: RenderOpts = {}): string {
-  const lines: string[] = [top()];
-  lines.push(...headerSection(decision, id, opts));
-  lines.push(divider('ANSWERS'));
-  lines.push(...verdictSection(decision));
-  lines.push(...questionsSection(decision));
-  lines.push(...factsSection(decision));
-  lines.push(divider('META'));
-  lines.push(row('latency', seconds(decision.ms), BOX_WIDTH));
-  lines.push(row('model', decision.modelId ?? '—', BOX_WIDTH));
-  lines.push(bottom());
-  return lines.join('\n');
+  return [
+    top(),
+    ...headerSection(decision, id, opts),
+    divider('ANSWERS'),
+    ...verdictSection(decision),
+    ...questionsSection(decision),
+    ...factsSection(decision),
+    divider('META'),
+    row('latency', seconds(decision.ms), BOX_WIDTH),
+    row('model', decision.modelId ?? '—', BOX_WIDTH),
+    bottom(),
+  ].join('\n');
 }

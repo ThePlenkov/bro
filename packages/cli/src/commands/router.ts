@@ -24,18 +24,12 @@
  */
 import { defineCommand, runCommand } from '@broject/command';
 import { clientAdapterPlugins } from '@broject/client-adapters';
-import { routerPlugins, routerUrl } from '@broject/brouter';
-import type { RouterEndpoint } from '@broject/brouter';
+import { card, routerPlugins, routerUrl, sessionLine, type RouterEndpoint } from '@broject/brouter';
+import type { ProviderEntry } from '@broject/core';
 import { flag } from './args.ts';
 import { loadBroConfig } from '../plugins.ts';
 import { liveServeState } from './serve.ts';
-import { card, sessionLine } from '@broject/brouter';
-import {
-  runSpawnDecision,
-  spawnConfigOf,
-  spawnDecideArgs,
-  SPAWN_DECIDE_USAGE,
-} from './spawn-decide-cmd.ts';
+import { runSpawnDecision, spawnDecideArgs, SPAWN_DECIDE_USAGE } from './spawn-decide-cmd.ts';
 
 /** The gateway's own endpoint — the live state file. */
 function broEndpoint(argv: string[]): RouterEndpoint {
@@ -94,10 +88,7 @@ async function runSpawnDecide(argv: string[]): Promise<void> {
   }
   const dir = process.cwd();
   const config = loadBroConfig(dir);
-  const mode = spawnConfigOf(config).mode;
-  const providers = (config as { providers?: Record<string, unknown> }).providers as
-    | Parameters<typeof runSpawnDecision>[0]['providers']
-    | undefined;
+  const { providers } = config as { providers?: Record<string, ProviderEntry> };
   const run = await runSpawnDecision({
     dir,
     taskDigest: args.taskDigest,
@@ -121,8 +112,11 @@ async function runSpawnDecide(argv: string[]): Promise<void> {
     );
     return;
   }
-  console.log(card(run.decision, run.decisionId ?? '(unjournaled)', { taskDigest: args.taskDigest }));
-  console.log(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
+  const shadow = run.mode === 'shadow';
+  console.log(
+    card(run.decision, run.decisionId ?? '(unjournaled)', { taskDigest: args.taskDigest, shadow })
+  );
+  console.log(sessionLine(run.decision, { shadow }));
 }
 
 export async function runRouterCommand(argv: string[]): Promise<void> {

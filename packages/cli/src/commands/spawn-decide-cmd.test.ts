@@ -4,14 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { DecideResult, JudgeFacade } from '@broject/core';
+import { getDecision, openStore, routerStorePath } from '@broject/router-store';
 import {
   runSpawnDecision,
   spawnBinding,
   spawnConfigOf,
+  spawnDecideArgs,
+  SPAWN_DECIDE_USAGE,
   type SpawnAskInput,
 } from './spawn-decide-cmd.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'spawn-cmd-'));
+process.env['XDG_STATE_HOME'] = join(scratch, 'state');
+process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const FORMULA = `---
@@ -52,10 +57,34 @@ function judge(choice: string, p = 0.9): JudgeFacade {
       ({
         answers: {
           isolate_worthwhile: { type: 'noul', noul: 0.8, confidence: 0.8, decidedBy: 'x' },
-          capacity: { type: 'choice', choice: 'worker', probabilities: { worker: p }, confidence: p, decidedBy: 'x' },
-          profile: { type: 'choice', choice: 'feature', probabilities: { feature: p }, confidence: p, decidedBy: 'x' },
-          agent_kind: { type: 'choice', choice, probabilities: { [choice]: p }, confidence: p, decidedBy: 'x' },
-          lane: { type: 'choice', choice: 'base', probabilities: { base: p }, confidence: p, decidedBy: 'x' },
+          capacity: {
+            type: 'choice',
+            choice: 'worker',
+            probabilities: { worker: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+          profile: {
+            type: 'choice',
+            choice: 'feature',
+            probabilities: { feature: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+          agent_kind: {
+            type: 'choice',
+            choice: `${choice}/glm-flash`,
+            probabilities: { [`${choice}/glm-flash`]: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+          lane: {
+            type: 'choice',
+            choice: 'base',
+            probabilities: { base: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
         },
         model: 'jev-9.9',
         latencyMs: 5,
@@ -64,12 +93,18 @@ function judge(choice: string, p = 0.9): JudgeFacade {
   };
 }
 
-function ask(dir: string, over: Partial<SpawnAskInput> = {}): Promise<Awaited<ReturnType<typeof runSpawnDecision>>> {
+function ask(
+  dir: string,
+  over: Partial<SpawnAskInput> = {}
+): Promise<Awaited<ReturnType<typeof runSpawnDecision>>> {
   return runSpawnDecision({
     dir,
     taskDigest: 'add a spawn route',
     config: readConfig(dir),
-    providers: { kilo: { type: 'cli', command: 'agent' }, typesafe: { type: 'cli', command: 'agent' } },
+    providers: {
+      kilo: { type: 'cli', command: 'agent {model}' },
+      typesafe: { type: 'acp', command: 'agent' },
+    },
     journal: false,
     ...over,
   });
@@ -78,9 +113,13 @@ function ask(dir: string, over: Partial<SpawnAskInput> = {}): Promise<Awaited<Re
 describe('the spawn mode gate', () => {
   test('mode off does not read the formula, ask, or journal', async () => {
     const dir = repo({ mode: 'off' }, false);
-    const run = await ask(dir, { decider: judge('kilo') });
+    const run = await ask(dir, {
+      journal: true,
+      decider: { decide: async () => assert.fail('judge called in off mode') },
+    });
     assert.equal(run.mode, 'off');
     assert.equal(run.journaled, false);
+    assert.equal(run.decisionId, undefined);
     assert.match(run.decision.reason ?? '', /off/);
   });
 
@@ -135,17 +174,25 @@ describe('the enforce binding', () => {
   test('an explicit provider wins over the verdict', () => {
     const b = spawnBinding(decided, 'enforce', { provider: 'omp' });
     assert.equal(b.provider, undefined, 'the operator pin is left alone');
+    assert.equal(b.model, undefined, 'the other provider model is not inherited');
+    assert.equal(spawnBinding(decided, 'enforce', { provider: 'kilo' }).model, 'glm-flash');
   });
 
   test('an explicit model wins over the verdict', () => {
     const b = spawnBinding(decided, 'enforce', { model: 'pinned-1' });
-    assert.equal(b.provider, 'kilo');
+    assert.equal(b.provider, undefined);
     assert.equal(b.model, undefined);
   });
 
   test('a voided verdict under enforce refuses the spawn', () => {
     const b = spawnBinding(
-      { status: 'voided', probabilities: {}, filtersFired: [], ms: 3, reason: 'lane below the bar' },
+      {
+        status: 'voided',
+        probabilities: {},
+        filtersFired: [],
+        ms: 3,
+        reason: 'lane below the bar',
+      },
       'enforce'
     );
     assert.equal(b.spawn, false);
@@ -189,8 +236,8 @@ describe('the ask path', () => {
       decider: judge('kilo'),
       needs: ['slack'],
       providers: {
-        kilo: { type: 'cli', command: 'agent', capabilities: [] },
-        typesafe: { type: 'cli', command: 'agent', capabilities: ['slack'] },
+        kilo: { type: 'cli', command: 'agent {model}', capabilities: [] },
+        typesafe: { type: 'acp', command: 'agent', capabilities: ['slack'] },
       },
     });
     assert.ok(
@@ -198,4 +245,69 @@ describe('the ask path', () => {
       `filters: ${run.decision.filtersFired.join(' | ')}`
     );
   });
+
+  test('missing providers and unbindable models never become judge candidates', async () => {
+    const dir = repo({ mode: 'enforce' });
+    const run = await ask(dir, {
+      providers: { kilo: { type: 'cli', command: 'agent', model: 'fixed' } },
+      decider: { decide: async () => assert.fail('judge called with no candidates') },
+    });
+    assert.equal(run.decision.status, 'fallback');
+    assert.deepEqual(
+      run.decision.filtered?.map(candidate => candidate.name),
+      ['kilo/glm-flash', 'typesafe/jev-latest']
+    );
+  });
+
+  test('judge construction failures journal the actual reason and preserve declared needs', async () => {
+    const dir = repo({ mode: 'enforce', provider: 'ambiguous' });
+    const run = await ask(dir, {
+      journal: true,
+      needs: ['browser'],
+      providers: {
+        kilo: { type: 'cli', command: 'agent {model}' },
+        ambiguous: {
+          type: 'api',
+          baseUrl: 'http://example.test',
+          models: { first: 'systemone', second: 'systemone' },
+        },
+      },
+    });
+    assert.equal(run.decision.status, 'fallback');
+    assert.match(run.decision.reason ?? '', /ambiguous.*serves 2 models/);
+    assert.match(run.unavailable ?? '', /serves 2 models/);
+    await assertJournalNeeds(run.decisionId, ['browser']);
+  });
+
+  test('missing-formula fallback journals the declared needs', async () => {
+    const dir = repo({ mode: 'shadow' }, false);
+    const run = await ask(dir, { journal: true, needs: ['slack'] });
+    await assertJournalNeeds(run.decisionId, ['slack']);
+  });
+});
+
+async function assertJournalNeeds(decisionId: string | undefined, expected: string[]) {
+  assert.ok(decisionId);
+  const handle = openStore(routerStorePath());
+  assert.ok(handle.ok);
+  try {
+    const row = await getDecision(handle.db, decisionId);
+    assert.deepEqual(JSON.parse(row?.taskJson ?? '{}').needs, expected);
+  } finally {
+    handle.close();
+  }
+}
+
+test('spawn-decide uses the router namespace, off default, and last valid flag value', () => {
+  assert.match(SPAWN_DECIDE_USAGE, /^bro router spawn-decide/);
+  assert.match(SPAWN_DECIDE_USAGE, /off by default/);
+  assert.deepEqual(
+    spawnDecideArgs(['--task', 'first', '--task=last', '--needs', 'a,b', '--json']),
+    {
+      taskDigest: 'last',
+      needs: ['a', 'b'],
+      json: true,
+    }
+  );
+  assert.throws(() => spawnDecideArgs(['--task', 'first', '--task']), /needs a value/);
 });

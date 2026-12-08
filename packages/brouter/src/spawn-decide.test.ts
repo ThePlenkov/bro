@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import type { DecideResult, JudgeAnswer, JudgeFacade, JudgeQuestion } from '@broject/core';
+import { openStore, routerStorePath } from '@broject/router-store';
 import { budgetSnapshot } from './spawn-budget.ts';
 import { capabilityFilter } from './spawn-capabilities.ts';
-import { decideSpawn, type SpawnDecision } from './spawn-decide.ts';
-import { parseSpawnFormulaText } from './spawn-formula.ts';
+import { decideSpawn, type SpawnDecideInput } from './spawn-decide.ts';
+import { parseSpawnFormulaText, type SpawnFormula } from './spawn-formula.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'brouter-spawn-decide-'));
+process.env['XDG_STATE_HOME'] = join(scratch, 'state');
+process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-const FORMULA = parseSpawnFormulaText(`---
+const FORMULA = parseSpawnFormulaText(
+  `---
 kind: spawn-formula
 questions:
   isolate_worthwhile: { type: bool }
@@ -29,11 +33,19 @@ lanes:
 filters: { budget: true, capability: true }
 ---
 Bounded single-file work → subagent. Repo-wide work → worker.
-`, 'test.md');
+`,
+  'test.md'
+);
 
 function answer(p: Partial<JudgeAnswer> & Record<string, unknown>): JudgeAnswer {
   if (p['type'] === 'noul') {
-    return { type: 'noul', noul: 0.9, confidence: 0.9, decidedBy: 'systemone', ...p } as JudgeAnswer;
+    return {
+      type: 'noul',
+      noul: 0.9,
+      confidence: 0.9,
+      decidedBy: 'systemone',
+      ...p,
+    } as JudgeAnswer;
   }
   return {
     type: 'choice',
@@ -71,13 +83,24 @@ const ANSWERS = {
   isolate_worthwhile: answer({ type: 'noul', noul: 0.81 }),
   capacity: answer({ choice: 'worker', probabilities: { worker: 0.88, subagent: 0.1 } }),
   profile: answer({ choice: 'feature', probabilities: { feature: 0.75 } }),
-  agent_kind: answer({ choice: 'kilo', probabilities: { kilo: 0.7 } }),
+  agent_kind: answer({ choice: 'kilo/glm-flash', probabilities: { 'kilo/glm-flash': 0.7 } }),
   lane: answer({ choice: 'base', probabilities: { base: 0.8 } }),
 };
 
 function knownBudget() {
   process.env['BROUTER_BUDGET_QUOTA_JSON'] = JSON.stringify({ spent: 10, cap: 100 });
   return budgetSnapshot({ kind: 'gateway' }, Date.UTC(2026, 11, 16));
+}
+
+function baseline(patch: Partial<SpawnDecideInput> = {}): SpawnDecideInput {
+  return {
+    taskDigest: 'private task text',
+    needs: [],
+    budget: knownBudget(),
+    candidates: [],
+    formula: FORMULA,
+    ...patch,
+  };
 }
 
 describe('the spawn decider', () => {
@@ -119,81 +142,67 @@ describe('the spawn decider', () => {
     assert.equal(d.lane, 'base');
     assert.equal(d.modelId, 'jev-9.9');
     assert.equal(d.probabilities['capacity'], 0.88);
+    assert.equal(d.topAnswers?.['isolate_worthwhile'], 'yes');
+    assert.equal(d.probabilities['isolate_worthwhile'], 0.81);
   });
 
-  test('a below-threshold capacity voids the decision', async () => {
-    const { judge } = fakeJudge({
-      ...ANSWERS,
-      capacity: answer({ choice: 'worker', probabilities: { worker: 0.3 } }),
+  for (const [id, value, status, field, expected] of [
+    ['capacity', 'worker', 'voided', 'reason', 'capacity below the confidence bar — no spawn'],
+    ['lane', 'base', 'voided', 'reason', 'lane below the confidence bar — no spawn'],
+    ['agent_kind', 'omp/flash-2', 'decided', 'model', 'glm-flash'],
+    ['profile', 'feature', 'decided', 'profile', undefined],
+  ] as const) {
+    test(`a valid below-threshold ${id} answer is ${status}`, async () => {
+      const { judge } = fakeJudge({
+        ...ANSWERS,
+        [id]: answer({ choice: value, probabilities: { [value]: 0.2 } }),
+      });
+      const d = await decideSpawn(baseline({ decider: judge }));
+      assert.equal(d.status, status);
+      assert.equal(d[field], expected);
     });
-    const d = await decideSpawn({
-      taskDigest: 'x',
-      needs: [],
-      budget: knownBudget(),
-      candidates: [],
-      formula: FORMULA,
-      decider: judge,
-    });
-    assert.equal(d.status, 'voided');
-    assert.match(d.reason ?? '', /capacity/);
+  }
+
+  test('malformed required live evidence falls back and never enters the cache', async () => {
+    for (const answers of [
+      { ...ANSWERS, capacity: undefined },
+      { ...ANSWERS, capacity: answer({ choice: 'unknown', probabilities: { unknown: 1 } }) },
+      { ...ANSWERS, lane: undefined },
+      { ...ANSWERS, lane: answer({ choice: 'base', probabilities: null }) },
+      { ...ANSWERS, lane: answer({ choice: 'base', probabilities: { base: Number.NaN } }) },
+    ]) {
+      const { judge } = fakeJudge(answers as Record<string, JudgeAnswer>);
+      const d = await decideSpawn(
+        baseline({
+          decider: judge,
+          cacheStore: {
+            get: () => undefined,
+            set: async () => assert.fail('cached invalid result'),
+          },
+        })
+      );
+      assert.equal(d.status, 'fallback');
+      assert.match(d.reason ?? '', /invalid (capacity|lane) answer/);
+    }
   });
 
-  test('a below-threshold lane voids the decision', async () => {
+  test('unusable optional answers cannot bind or enter evidence', async () => {
     const { judge } = fakeJudge({
       ...ANSWERS,
-      lane: answer({ choice: 'base', probabilities: { base: 0.2 } }),
+      agent_kind: answer({ choice: 'omp/flash-2', probabilities: {} }),
+      profile: answer({ choice: 'feature', probabilities: { feature: Infinity } }),
+      isolate_worthwhile: answer({ type: 'noul', noul: 1.1 }),
     });
-    const d = await decideSpawn({
-      taskDigest: 'x',
-      needs: [],
-      budget: knownBudget(),
-      candidates: [],
-      formula: FORMULA,
-      decider: judge,
-    });
-    assert.equal(d.status, 'voided');
-    assert.match(d.reason ?? '', /lane/);
-  });
-
-  test('a below-threshold kind falls back to the lane default, not a void', async () => {
-    const { judge } = fakeJudge({
-      ...ANSWERS,
-      agent_kind: answer({ choice: 'omp', probabilities: { omp: 0.1 } }),
-    });
-    const d = await decideSpawn({
-      taskDigest: 'x',
-      needs: [],
-      budget: knownBudget(),
-      candidates: [],
-      formula: FORMULA,
-      decider: judge,
-    });
-    assert.equal(d.status, 'decided');
-    assert.equal(d.kind, 'kilo', 'the lane default, not the unsure answer');
-    assert.equal(d.model, 'glm-flash');
-  });
-
-  test('a below-threshold profile drops the field but keeps the spawn', async () => {
-    const { judge } = fakeJudge({
-      ...ANSWERS,
-      profile: answer({ choice: 'feature', probabilities: { feature: 0.1 } }),
-    });
-    const d = await decideSpawn({
-      taskDigest: 'x',
-      needs: [],
-      budget: knownBudget(),
-      candidates: [],
-      formula: FORMULA,
-      decider: judge,
-    });
-    assert.equal(d.status, 'decided');
+    const d = await decideSpawn(baseline({ decider: judge }));
+    assert.equal(d.kind, 'kilo');
     assert.equal(d.profile, undefined);
+    assert.deepEqual(d.topAnswers, { capacity: 'worker', lane: 'base' });
   });
 
   test('filters run BEFORE the model and remove candidates it cannot pick', async () => {
     const { judge, calls } = fakeJudge({
       ...ANSWERS,
-      agent_kind: answer({ choice: 'kilo', probabilities: { kilo: 0.95 } }),
+      agent_kind: ANSWERS.agent_kind,
     });
     const budget = knownBudget();
     const d = await decideSpawn({
@@ -211,8 +220,8 @@ describe('the spawn decider', () => {
     const kind = calls[0]?.questions['agent_kind'];
     assert.equal(kind?.type, 'choice');
     const offered = Object.keys(kind.type === 'choice' ? kind.criteria : {});
-    assert.ok(offered.includes('kilo'), `offered: ${offered.join(',')}`);
-    assert.ok(!offered.includes('omp'), 'a filtered candidate is never offered');
+    assert.ok(offered.includes('kilo/glm-flash'), `offered: ${offered.join(',')}`);
+    assert.ok(!offered.includes('omp/flash-2'), 'a filtered candidate is never offered');
     assert.equal(d.status, 'decided');
     assert.equal(d.kind, 'kilo');
     assert.ok(d.filtersFired.some(f => f.includes('omp')));
@@ -319,21 +328,105 @@ describe('the spawn decider', () => {
     const second = await decideSpawn(input);
     assert.equal(calls.length, 1, 'the second ask is a cache hit');
     assert.deepEqual(second.probabilities, first.probabilities);
+    const changed = await decideSpawn({ ...input, budget: { state: 'unknown', reason: 'down' } });
+    assert.equal(calls.length, 2);
+    assert.ok(changed.filtersFired.some(fact => fact.includes('budget unknown')));
+  });
+
+  test('SQLite cache round-trips private asks and misses on project, question or corrupt data', async () => {
+    const dir = join(scratch, 'first');
+    const other = join(scratch, 'second');
+    mkdirSync(dir);
+    mkdirSync(other);
+    const { judge, calls } = fakeJudge(ANSWERS);
+    const ask = baseline({ dir, decider: judge });
+    assert.equal((await decideSpawn(ask)).kind, 'kilo');
+    assert.equal((await decideSpawn(ask)).kind, 'kilo');
+    assert.equal(calls.length, 1);
+    assert.equal((calls[0]?.state as { task: string }).task, ask.taskDigest);
+    const handle = openStore(routerStorePath());
+    assert.ok(handle.ok);
+    try {
+      const db = handle.db.$client;
+      const row = db.prepare('select key_json, value_json from decision_cache').get();
+      assert.ok(row);
+      assert.ok(!JSON.stringify(row).includes(ask.taskDigest));
+      assert.match(String(row['key_json']), /"taskHash":"[a-f0-9]{64}"/);
+      db.prepare('update decision_cache set value_json = ?').run(
+        JSON.stringify({
+          kind: 'answers',
+          t3: false,
+          res: { model: 'fake', answers: { capacity: null } },
+        })
+      );
+    } finally {
+      handle.close();
+    }
+    assert.equal((await decideSpawn(ask)).modelId, 'jev-9.9');
+    await decideSpawn({ ...ask, dir: other });
+    await decideSpawn({
+      ...ask,
+      formula: {
+        ...FORMULA,
+        questions: {
+          ...FORMULA.questions,
+          capacity: { ...FORMULA.questions.capacity, instructions: 'A new rubric.' },
+        },
+      },
+    });
+    assert.equal(calls.length, 4);
+  });
+
+  test('filtered explicit kind options offer concrete models and bind only inside the lane', async () => {
+    const variant = { provider: 'kilo', model: 'better', costWeight: 3 };
+    const formula: SpawnFormula = {
+      ...FORMULA,
+      lanes: { ...FORMULA.lanes, base: [...(FORMULA.lanes['base'] ?? []), variant] },
+      questions: {
+        ...FORMULA.questions,
+        agent_kind: { type: 'choice', options: ['kilo', 'omp/flash-2'] },
+      },
+    };
+    const { judge, calls } = fakeJudge({
+      ...ANSWERS,
+      agent_kind: answer({ choice: 'kilo/better', probabilities: { 'kilo/better': 1 } }),
+    });
+    const d = await decideSpawn(
+      baseline({
+        formula,
+        needs: ['slack'],
+        candidates: [{ name: 'omp/flash-2', provider: 'omp', capabilities: [] }],
+        decider: judge,
+      })
+    );
+    const kind = calls[0]?.questions['agent_kind'];
+    assert.ok(kind?.type === 'choice');
+    assert.deepEqual(Object.keys(kind.criteria), ['kilo/glm-flash', 'kilo/better']);
+    assert.equal(d.model, 'better');
+  });
+
+  test('an empty explicit kind intersection asks no empty choice and keeps the lane default', async () => {
+    const formula: SpawnFormula = {
+      ...FORMULA,
+      questions: {
+        ...FORMULA.questions,
+        agent_kind: { type: 'choice', options: ['not-a-survivor'] },
+      },
+    };
+    const { judge, calls } = fakeJudge(ANSWERS);
+    const decision = await decideSpawn(baseline({ formula, decider: judge }));
+    assert.ok(calls[0]);
+    assert.equal(Object.hasOwn(calls[0].questions, 'agent_kind'), false);
+    assert.equal(decision.status, 'decided');
+    assert.equal(decision.kind, 'kilo');
+    assert.equal(decision.topAnswers?.['agent_kind'], undefined);
   });
 
   test('current capacity needs no lane and no candidate', async () => {
     const { judge } = fakeJudge({
-      ...ANSWERS,
       capacity: answer({ choice: 'current', probabilities: { current: 0.9 } }),
     });
-    const d: SpawnDecision = await decideSpawn({
-      taskDigest: 'x',
-      needs: [],
-      budget: knownBudget(),
-      candidates: [],
-      formula: FORMULA,
-      decider: judge,
-    });
+    const d = await decideSpawn(baseline({ decider: judge }));
     assert.equal(d.status, 'decided');
     assert.equal(d.capacity, 'current');
     assert.equal(d.kind, undefined);
@@ -341,7 +434,11 @@ describe('the spawn decider', () => {
 
   test('a confident lane answer naming an emptied lane falls to the next by cost', async () => {
     process.env['BROUTER_BUDGET_QUOTA_JSON'] = JSON.stringify({
-      providers: { kilo: { spent: 10, cap: 10 }, omp: { spent: 0, cap: 10 }, typesafe: { spent: 0, cap: 10 } },
+      providers: {
+        kilo: { spent: 10, cap: 10 },
+        omp: { spent: 10, cap: 10 },
+        typesafe: { spent: 0, cap: 10 },
+      },
     });
     const { judge } = fakeJudge({
       ...ANSWERS,
@@ -350,7 +447,6 @@ describe('the spawn decider', () => {
     });
     const snap = budgetSnapshot({ kind: 'gateway' }, Date.now());
     assert.ok(snap.state === 'ok');
-    // base keeps omp (kilo is capped); the confident answer stays
     const d = await decideSpawn({
       taskDigest: 'x',
       needs: [],
@@ -360,8 +456,8 @@ describe('the spawn decider', () => {
       decider: judge,
     });
     assert.equal(d.status, 'decided');
-    assert.equal(d.lane, 'base');
-    assert.equal(d.kind, 'omp');
+    assert.equal(d.lane, 'smart');
+    assert.equal(d.kind, 'typesafe');
   });
 });
 
@@ -375,7 +471,10 @@ describe('the capability filter in the decider', () => {
       ],
       ['browser']
     );
-    assert.deepEqual(out.rejected.map(r => r.name), ['kilo/glm-flash']);
+    assert.deepEqual(
+      out.rejected.map(r => r.name),
+      ['kilo/glm-flash']
+    );
     assert.deepEqual(out.pending, ['omp/flash-2']);
   });
 });

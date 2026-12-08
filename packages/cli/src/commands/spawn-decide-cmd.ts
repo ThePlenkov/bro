@@ -16,7 +16,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
-  budgetFilter,
   budgetSnapshot,
   type BudgetSnapshot,
   type BudgetSource,
@@ -25,22 +24,35 @@ import {
   decisionContextId,
   decideSpawn,
   journalSpawnDecision,
-  parseSpawnFormulaText,
   readSpawnFormula,
   type SpawnCandidate,
   type SpawnDecision,
   type SpawnFormula,
   type SpawnLaneCandidate,
 } from '@broject/brouter';
-import type { BrouterSpawnConfig, JudgeFacade, ProviderEntry } from '@broject/core';
+import {
+  cliCommandModel,
+  requireProviderSurface,
+  type BrouterSpawnConfig,
+  type JudgeFacade,
+  type ProviderEntry,
+} from '@broject/core';
 import { judgeConfig, providerJudge } from '@broject/judge';
+import { redactSecrets } from '@broject/router-store';
 
 /** The shipped formula's default location, repo-relative. */
 export const DEFAULT_SPAWN_FORMULA = 'docs/brouter-spawn.formula.md';
+type SpawnMode = BrouterSpawnConfig['mode'];
+
+/** Free text is bounded/redacted before it reaches the judge, and its
+ * persistent cache/journal identity is computed separately downstream. */
+export function boundedSpawnTask(text: string): string {
+  return redactSecrets(text.slice(0, 8_000));
+}
 
 /** The resolved spawn posture: mode plus the decider input it implies. */
 export interface SpawnPlan {
-  mode: 'off' | 'shadow' | 'enforce';
+  mode: SpawnMode;
   formula?: SpawnFormula;
   formulaPath?: string;
   /** why the decider is unavailable — never blocks a spawn */
@@ -106,34 +118,66 @@ export function spawnBudgetOf(cfg: BrouterSpawnConfig, now: number): BudgetSnaps
   }
 }
 
-/** The capability matrix per candidate name, from the providers config.
- *  Only entries that DECLARE capabilities land; an undeclared entry is
- *  absent from the map, so the filter pends it (never rejects). */
+function candidateModel(entry: ProviderEntry, candidate: SpawnLaneCandidate): string | undefined {
+  if (entry.type !== 'cli') return candidate.model ?? entry.model;
+  return cliCommandModel(
+    entry.command,
+    entry.model,
+    candidate.model,
+    model => new Error(`CLI command cannot honor model "${model}" without {model}`),
+    () => new Error('CLI command uses {model} with no model selected')
+  ).model;
+}
+
+function resolveCandidates(formula: SpawnFormula, providers: Record<string, ProviderEntry>) {
+  const matrix = new Map<string, SpawnCandidate>();
+  const rejected = new Map<string, string>();
+  const lanes = Object.fromEntries(
+    Object.entries(formula.lanes).map(([name, list]) => [
+      name,
+      list.flatMap(candidate => resolveCandidate(candidate, { providers, matrix, rejected })),
+    ])
+  );
+  return {
+    formula: { ...formula, lanes },
+    candidates: [...matrix.values()],
+    unavailableCandidates: [...rejected].map(([name, reason]) => ({ name, reason })),
+  };
+}
+
+interface CandidateRegistry {
+  providers: Record<string, ProviderEntry>;
+  matrix: Map<string, SpawnCandidate>;
+  rejected: Map<string, string>;
+}
+
+function resolveCandidate(
+  candidate: SpawnLaneCandidate,
+  registry: CandidateRegistry
+): SpawnLaneCandidate[] {
+  try {
+    const entry = requireProviderSurface(registry.providers, candidate.provider, 'spawn');
+    const model = candidateModel(entry, candidate);
+    const resolved = { ...candidate, ...(model === undefined ? {} : { model }) };
+    const name = laneName(resolved);
+    registry.matrix.set(name, {
+      ...resolved,
+      name,
+      ...(entry.capabilities === undefined ? {} : { capabilities: entry.capabilities }),
+    });
+    return [resolved];
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    registry.rejected.set(laneName(candidate), error.message);
+    return [];
+  }
+}
+
 export function spawnCandidates(
   formula: SpawnFormula,
   providers: Record<string, ProviderEntry>
 ): SpawnCandidate[] {
-  const out: SpawnCandidate[] = [];
-  const seen = new Set<string>();
-  for (const list of Object.values(formula.lanes)) {
-    for (const lane of list) {
-      const name = laneName(lane);
-      if (seen.has(name)) {
-        continue;
-      }
-      seen.add(name);
-      const entry = providerAt(providers, lane.provider);
-      const capabilities = entry?.capabilities;
-      out.push({
-        name,
-        provider: lane.provider,
-        ...(lane.model === undefined ? {} : { model: lane.model }),
-        costWeight: lane.costWeight,
-        ...(capabilities === undefined ? {} : { capabilities }),
-      });
-    }
-  }
-  return out;
+  return resolveCandidates(formula, providers).candidates;
 }
 
 function laneName(lane: SpawnLaneCandidate): string {
@@ -158,11 +202,16 @@ export function spawnDecider(
     return { unavailable: `providers.${name} is not configured` };
   }
   const jcfg = judgeConfig(dir).judge;
-  const judge = providerJudge(name, entry, jcfg, {
-    ...(opts.fetch === undefined ? {} : { fetch: opts.fetch }),
-    keyField: `providers.${name}.apiKeyEnv`,
-  });
-  return { judge };
+  try {
+    const judge = providerJudge(name, entry, jcfg, {
+      ...(opts.fetch === undefined ? {} : { fetch: opts.fetch }),
+      keyField: `providers.${name}.apiKeyEnv`,
+    });
+    return { judge };
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return { unavailable: `spawn judge providers.${name} is unavailable: ${error.message}` };
+  }
 }
 
 /** What the wiring can say about the decider — a judge or a reason. */
@@ -184,7 +233,7 @@ function providerAt(
  *  rendering facts a caller prints. */
 export interface SpawnRun {
   decision: SpawnDecision;
-  mode: 'off' | 'shadow' | 'enforce';
+  mode: SpawnMode;
   formulaPath?: string;
   /** the journal row landed */
   journaled: boolean;
@@ -225,37 +274,61 @@ function fallbackDecision(reason: string): SpawnDecision {
   };
 }
 
-/** The formula-missing fallback — the decision IS journaled: replay and
- *  audit history cover every spawn the router touched, formula or none.
- *  Only reached for shadow/enforce — `mode: 'off'` returns earlier. */
-async function missingFormulaRun(
-  input: SpawnAskInput,
-  mode: Exclude<SpawnRun['mode'], 'off'>,
-  loaded: { formulaPath?: string; unavailable?: string }
+type EnabledMode = Exclude<SpawnMode, 'off'>;
+interface AskContext {
+  input: SpawnAskInput;
+  cfg: BrouterSpawnConfig;
+  mode: EnabledMode;
+  providers: Record<string, ProviderEntry>;
+  now: number;
+  needs: readonly string[];
+}
+
+async function finishRun(
+  ctx: AskContext,
+  run: Omit<SpawnRun, 'mode' | 'journaled' | 'decisionId'>
 ): Promise<SpawnRun> {
-  const decision = fallbackDecision(
-    `no usable spawn formula — ${loaded.unavailable ?? 'not found'}`
-  );
-  let journaled = false;
-  let decisionId: string | undefined;
-  if (input.journal !== false) {
-    const row = await journalSpawnDecision({
-      dir: input.dir,
-      taskDigest: input.taskDigest,
-      decision,
-      mode,
-    });
-    journaled = row.recorded;
-    decisionId = row.decisionId;
-  }
-  return {
+  const { input, mode, needs } = ctx;
+  if (input.journal === false) return { ...run, mode, journaled: false };
+  const row = await journalSpawnDecision({
+    dir: input.dir,
+    taskDigest: input.taskDigest,
+    needs,
+    decision: run.decision,
     mode,
-    ...(loaded.formulaPath === undefined ? {} : { formulaPath: loaded.formulaPath }),
-    journaled,
-    ...(loaded.unavailable === undefined ? {} : { unavailable: loaded.unavailable }),
+  });
+  return { ...run, mode, journaled: row.recorded, decisionId: row.decisionId };
+}
+
+async function loadedRun(
+  ctx: AskContext,
+  loaded: { formula: SpawnFormula; formulaPath: string }
+): Promise<SpawnRun> {
+  const { input, cfg, providers, now, needs } = ctx;
+  const budget = spawnBudgetOf(cfg, now);
+  const resolved = resolveCandidates(loaded.formula, providers);
+  const judge =
+    input.decider === undefined
+      ? spawnDecider(input.dir, cfg, providers)
+      : { judge: input.decider };
+  const { unavailable } = judge;
+  const decision = await decideSpawn({
+    ...resolved,
+    taskDigest: input.taskDigest,
+    needs,
+    budget,
+    dir: input.dir,
+    ...(input.now === undefined ? {} : { now: input.now }),
+    ...(judge.judge === undefined ? {} : { decider: judge.judge }),
+    ...(unavailable === undefined ? {} : { judgeUnavailable: unavailable }),
+  });
+  return finishRun(ctx, {
     decision,
-    ...(decisionId === undefined ? {} : { decisionId }),
-  };
+    budget,
+    formulaPath: loaded.formulaPath,
+    ...(needs.length === 0 ? {} : { capability: capabilityFilter(resolved.candidates, needs) }),
+    ...(unavailable === undefined ? {} : { unavailable }),
+  });
 }
 
 export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> {
@@ -268,49 +341,23 @@ export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> 
       decision: fallbackDecision('brouter.spawn.mode is off — the spawn path is untouched'),
     };
   }
-  const providers = input.providers ?? {};
+  const ctx: AskContext = {
+    input,
+    cfg,
+    mode,
+    providers: input.providers ?? {},
+    now: input.now ?? Date.now(),
+    needs: input.needs ?? [],
+  };
   const loaded = loadSpawnFormula(input.dir, cfg);
   if (loaded.formula === undefined) {
-    return missingFormulaRun(input, mode, loaded);
-  }
-  const formula = loaded.formula;
-  const now = input.now ?? Date.now();
-  const budget = spawnBudgetOf(cfg, now);
-  const candidates = spawnCandidates(formula, providers);
-  const needs = input.needs ?? [];
-  const decider = input.decider ?? spawnDecider(input.dir, cfg, providers).judge;
-  const decision = await decideSpawn({
-    taskDigest: input.taskDigest,
-    needs,
-    budget,
-    candidates,
-    formula,
-    ...(decider === undefined ? {} : { decider }),
-    dir: input.dir,
-    now,
-  });
-  const capability = needs.length === 0 ? undefined : capabilityFilter(candidates, needs);
-  let journaled = false;
-  let decisionId: string | undefined;
-  if (input.journal !== false) {
-    const row = await journalSpawnDecision({
-      dir: input.dir,
-      taskDigest: input.taskDigest,
-      decision,
-      mode,
+    return finishRun(ctx, {
+      formulaPath: loaded.formulaPath,
+      ...(loaded.unavailable === undefined ? {} : { unavailable: loaded.unavailable }),
+      decision: fallbackDecision(`no usable spawn formula — ${loaded.unavailable ?? 'not found'}`),
     });
-    journaled = row.recorded;
-    decisionId = row.decisionId;
   }
-  return {
-    mode,
-    formulaPath: loaded.formulaPath,
-    journaled,
-    decision,
-    ...(decisionId === undefined ? {} : { decisionId }),
-    ...(capability === undefined ? {} : { capability }),
-    budget,
-  };
+  return loadedRun(ctx, { formula: loaded.formula, formulaPath: loaded.formulaPath });
 }
 
 /** The decision's binding verdict for a spawn — the enforce contract
@@ -330,8 +377,8 @@ export interface SpawnBinding {
  *  already pinned — an enforce verdict never overrides them. */
 export function spawnBinding(
   decision: SpawnDecision,
-  mode: 'off' | 'shadow' | 'enforce',
-  explicit: { provider?: string; model?: string; profile?: string } = {}
+  mode: SpawnMode,
+  explicit: { provider?: string; model?: string; profile?: string; class?: string } = {}
 ): SpawnBinding {
   if (mode !== 'enforce') {
     return { spawn: true };
@@ -348,14 +395,19 @@ export function spawnBinding(
   if (decision.capacity === 'current') {
     return { spawn: false, reason: 'the decider says the current session absorbs the work' };
   }
+  // A model-only pin can select its own provider through the existing
+  // resolver. A class pin owns both fields. Neither is half a verdict.
+  if (explicit.class !== undefined || explicit.model !== undefined) return { spawn: true };
+  if (
+    decision.kind === undefined ||
+    (explicit.provider !== undefined && explicit.provider !== decision.kind)
+  ) {
+    return { spawn: true };
+  }
   return {
     spawn: true,
-    ...(explicit.provider === undefined && decision.kind !== undefined
-      ? { provider: decision.kind }
-      : {}),
-    ...(explicit.model === undefined && decision.model !== undefined
-      ? { model: decision.model }
-      : {}),
+    ...(explicit.provider === undefined ? { provider: decision.kind } : {}),
+    ...(decision.model === undefined ? {} : { model: decision.model }),
   };
 }
 
@@ -366,24 +418,26 @@ export function spawnContextId(dir: string): string {
 }
 
 /** Re-export for the command layer's own formula preview. */
-export { parseSpawnFormulaText };
+export { parseSpawnFormulaText } from '@broject/brouter';
 
 // --- the command surface ---------------------------------------------------
 
-/** The `bro brouter spawn-decide` surface's usage — one ask, the card. */
-export const SPAWN_DECIDE_USAGE = `bro brouter spawn-decide --task "<digest>" [--needs a,b] [--task-file f] [--json]
+/** The spawn-decide surface's usage — one ask, the card. */
+export const SPAWN_DECIDE_USAGE = `bro router spawn-decide (--task "<digest>" | --task-file f) [--needs a,b] [--json]
 
   Runs the spawn decider for one ask (mode from bro.config.json
-  brouter.spawn.mode; shadow is the default posture) and prints the card.
+  brouter.spawn.mode; off by default) and prints the card.
   The journal row is written in shadow and enforce alike. --json prints
   the verdict object instead.`;
 
-/** The resolved ask from argv — mutually exclusive --task/--task-file. */
-/** The digest resolution — mutually exclusive --task/--task-file, the
- *  file read through the operator's own path. */
-function digestOf(argv: string[]): string {
-  const task = flagValue(argv, '--task');
-  const taskFile = flagValue(argv, '--task-file');
+const VALUE_FLAGS = ['--task', '--task-file', '--needs'] as const;
+type ValueFlag = (typeof VALUE_FLAGS)[number];
+type Values = ReadonlyMap<ValueFlag, string>;
+
+/** Read the task through the operator's own path. */
+function digestOf(values: Values): string {
+  const task = values.get('--task');
+  const taskFile = values.get('--task-file');
   if (task !== undefined && taskFile !== undefined) {
     throw new Error('--task and --task-file are mutually exclusive');
   }
@@ -400,8 +454,8 @@ function digestOf(argv: string[]): string {
 }
 
 /** The needs list — comma-separated, empty segments dropped. */
-function needsOf(argv: string[]): string[] {
-  const raw = flagValue(argv, '--needs');
+function needsOf(values: Values): string[] {
+  const raw = values.get('--needs');
   if (raw === undefined) return [];
   return raw
     .split(',')
@@ -414,25 +468,22 @@ export function spawnDecideArgs(argv: string[]): {
   needs: string[];
   json: boolean;
 } {
-  return { taskDigest: digestOf(argv), needs: needsOf(argv), json: argv.includes('--json') };
+  const { values, json } = parseFlags(argv);
+  return { taskDigest: digestOf(values), needs: needsOf(values), json };
 }
 
-/** A `--flag value` read — the last occurrence wins (argv contract).
- *  A flag occupying the FINAL argv position has no value at all:
- *  rejecting beats overwriting an earlier valid occurrence with
- *  undefined (the silent corruption the lenient read produced). */
-function flagValue(argv: string[], name: string): string | undefined {
-  let out: string | undefined;
-  for (const [i, arg] of argv.entries()) {
-    if (arg === name) {
-      const next: unknown = Reflect.get(argv, i + 1);
-      if (next === undefined) {
-        throw new Error(`${name} needs a value — it is the final argument`);
-      }
-      out = next as string;
-    } else if (arg.startsWith(`${name}=`)) {
-      out = arg.slice(name.length + 1);
-    }
+/** Values are read once and the last occurrence wins. */
+function parseFlags(argv: readonly string[]): { values: Values; json: boolean } {
+  const values = new Map<ValueFlag, string>();
+  const args = argv[Symbol.iterator]();
+  let json = false;
+  for (const arg of args) {
+    if (arg === '--json') json = true;
+    const name = VALUE_FLAGS.find(flag => arg === flag || arg.startsWith(`${flag}=`));
+    if (name === undefined) continue;
+    const value = arg === name ? args.next().value : arg.slice(name.length + 1);
+    if (value === undefined) throw new Error(`${name} needs a value — it is the final argument`);
+    values.set(name, value);
   }
-  return out;
+  return { values, json };
 }
