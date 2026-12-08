@@ -804,7 +804,10 @@ export function runSweepCommand(argv: string[]): void {
   if (hasHelpFlag(argv)) {
     printUsage(SWEEP_USAGE, 0);
   }
-  const [sub, ...rest] = positionals(argv, new Set());
+  const [sub, ...rest] = positionals(argv, new Set(), {
+    boolFlags: new Set(['--dry-run', '--force', '--no-flatten']),
+    strict: true,
+  });
   if (rest.length > 0) {
     fail(`unexpected args: ${rest.join(' ')}`);
   }
