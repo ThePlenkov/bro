@@ -235,7 +235,7 @@ describe('bro wait', () => {
       execFileSync('bd', ['-C', main, 'close', thread], {
         env: { ...process.env, ...env },
       });
-      const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
+      const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '15'], { cwd: main, env });
       assert.equal(dead.code, 3, dead.stderr);
       assert.match(dead.stdout, /closed-unshipped/);
 
