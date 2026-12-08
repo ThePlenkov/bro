@@ -294,27 +294,40 @@ export function parseBrouter(raw: unknown): BrouterConfig {
   };
 }
 
-/** The migration policy bag — plainshape validation, absent when the
- *  section carries nothing usable. Chains validate to string arrays;
- *  anything else is dropped, not guessed. */
+/** The chains bag — a pipeline over entries: keep arrays, keep non-empty
+ *  string lane names, drop everything else. Absent when nothing validates. */
+function validChains(raw: unknown): Record<string, string[]> | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const valid = Object.entries(raw as Record<string, unknown>)
+    .map(([provider, lanes]): [string, string[]] => [
+      provider,
+      Array.isArray(lanes)
+        ? lanes.filter((l): l is string => typeof l === 'string' && l.trim() !== '')
+        : [],
+    ])
+    .filter(([, names]) => names.length > 0);
+  return valid.length > 0 ? Object.fromEntries(valid) : undefined;
+}
+
+/** The numeric wait bound — a finite non-negative integer, or absent. */
+function validMaxWait(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
+}
+
+/** The migration policy bag — plainshape validation composed from per-field
+ *  validators, absent when the section carries nothing usable. Anything
+ *  unrecognised is dropped, not guessed. */
 function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
   const bag = raw as Record<string, unknown>;
-  const out: NonNullable<BrouterConfig['migration']> = {};
-  if (typeof bag.auto === 'boolean') out.auto = bag.auto;
-  if (typeof bag.maxWaitMs === 'number' && Number.isFinite(bag.maxWaitMs) && bag.maxWaitMs >= 0)
-    out.maxWaitMs = Math.floor(bag.maxWaitMs);
-  if (typeof bag.chains === 'object' && bag.chains !== null && !Array.isArray(bag.chains)) {
-    const valid = Object.entries(bag.chains as Record<string, unknown>)
-      .map(([provider, lanes]): [string, string[]] => [
-        provider,
-        Array.isArray(lanes)
-          ? lanes.filter((l): l is string => typeof l === 'string' && l.trim() !== '')
-          : [],
-      ])
-      .filter(([, names]) => names.length > 0);
-    if (valid.length > 0) out.chains = Object.fromEntries(valid);
-  }
+  const auto = typeof bag.auto === 'boolean' ? bag.auto : undefined;
+  const maxWaitMs = validMaxWait(bag.maxWaitMs);
+  const chains = validChains(bag.chains);
+  const out: NonNullable<BrouterConfig['migration']> = {
+    ...(auto === undefined ? {} : { auto }),
+    ...(maxWaitMs === undefined ? {} : { maxWaitMs }),
+    ...(chains === undefined ? {} : { chains }),
+  };
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

@@ -2546,19 +2546,31 @@ function parseBrouter(raw) {
 		...migration === void 0 ? {} : { migration }
 	};
 }
-/** The migration policy bag — plainshape validation, absent when the
-*  section carries nothing usable. Chains validate to string arrays;
-*  anything else is dropped, not guessed. */
+/** The chains bag — a pipeline over entries: keep arrays, keep non-empty
+*  string lane names, drop everything else. Absent when nothing validates. */
+function validChains(raw) {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
+	const valid = Object.entries(raw).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
+	return valid.length > 0 ? Object.fromEntries(valid) : void 0;
+}
+/** The numeric wait bound — a finite non-negative integer, or absent. */
+function validMaxWait(raw) {
+	return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : void 0;
+}
+/** The migration policy bag — plainshape validation composed from per-field
+*  validators, absent when the section carries nothing usable. Anything
+*  unrecognised is dropped, not guessed. */
 function migrationPolicy(raw) {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
 	const bag = raw;
-	const out = {};
-	if (typeof bag.auto === "boolean") out.auto = bag.auto;
-	if (typeof bag.maxWaitMs === "number" && Number.isFinite(bag.maxWaitMs) && bag.maxWaitMs >= 0) out.maxWaitMs = Math.floor(bag.maxWaitMs);
-	if (typeof bag.chains === "object" && bag.chains !== null && !Array.isArray(bag.chains)) {
-		const valid = Object.entries(bag.chains).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
-		if (valid.length > 0) out.chains = Object.fromEntries(valid);
-	}
+	const auto = typeof bag.auto === "boolean" ? bag.auto : void 0;
+	const maxWaitMs = validMaxWait(bag.maxWaitMs);
+	const chains = validChains(bag.chains);
+	const out = {
+		...auto === void 0 ? {} : { auto },
+		...maxWaitMs === void 0 ? {} : { maxWaitMs },
+		...chains === void 0 ? {} : { chains }
+	};
 	return Object.keys(out).length > 0 ? out : void 0;
 }
 /** The decision modes the table accepts. */
