@@ -189,6 +189,7 @@ function repoRelative(root: string, path: string): string | undefined {
   // beads on foreign files). Compare realpaths — a missing target resolves
   // to itself, which is exactly the dead-file case the probe cares about.
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- root comes from dataRefRoot, the repo-confined data dir
     const realRoot = realpathSync(root);
     const target = resolve(root, rel);
     // A missing target cannot realpath — but it can sit BENEATH an in-repo
@@ -197,13 +198,17 @@ function repoRelative(root: string, path: string): string | undefined {
     // ancestor instead; the confinement verdict then reflects where the
     // probe actually lands.
     let probe = target;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- probe paths derive from repoRelative-validated input under the realpath-verified root
     if (!existsSync(probe)) {
       let dir = dirname(probe);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
       while (!existsSync(dir) && dir !== dirname(dir)) {
         dir = dirname(dir);
       }
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
       probe = existsSync(dir) ? dir : probe;
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
     const realTarget = existsSync(probe) ? realpathSync(probe) : probe;
     const realRel = relative(realRoot, realTarget);
     if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
@@ -255,8 +260,10 @@ function staleOpenCandidates(dir: string): OpenCandidate[] {
   // beads — sweep would close them. Ownership is unprovable without the
   // prefix, so the write legs refuse to run and say why.
   if (prefix === undefined) {
+    // eslint-disable-next-line xss/no-mixed-html -- fail() writes to stderr in a CLI; there is no HTML context
     fail(
       'task store has no issue_prefix — sweep cannot prove bead ownership, refusing writes. Set one: bd config set issue_prefix <prefix>',
+      // eslint-disable-next-line xss/no-mixed-html -- same: CLI exit constant, not markup
       EXIT.error
     );
   }
@@ -277,6 +284,20 @@ const closeReason = (c: OpenCandidate): string => {
   const full = sanitize(`sweep open: ${c.facts.join('; ')}`);
   return full.length <= 200 ? full : `${full.slice(0, 120)}…${full.slice(-60)}`;
 };
+
+/** existsSync cannot tell "missing" apart from "unreadable" — a
+ *  permission or I/O error answers false either way, and in a dead-file
+ *  re-probe that false is a close licence on stale evidence. Tri-state:
+ *  true = positively missing (ENOENT), false = present, undefined =
+ *  inconclusive — callers treat inconclusive as no-proof. */
+function fileMissing(p: string): boolean | undefined {
+  try {
+    statSync(p);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? true : undefined;
+  }
+}
 
 /** One candidate's conservative argv cost: id + one `--reason` token
  *  pair, with slack for separators and quoting. */
@@ -310,7 +331,9 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
   // file can reappear, between the scan and the close. The window cannot be
   // eliminated without store-level locking, but a fresh bulk re-read plus a
   // dead-file re-probe immediately before each write shrinks it to the
-  // write itself — anything that flipped is reported and skipped, not closed.
+  // write itself. A flipped candidate is reported and skipped — unless only
+  // its dead-file fact went stale, in which case independent evidence still
+  // closes it, reported as amended.
   const closed: OpenCandidate[] = [];
   const store = taskStore(dir);
   const prefix = store.prefix();
@@ -344,8 +367,15 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
         const path = typeof row.metadata?.path === 'string' ? row.metadata.path.trim() : '';
         const rel = path === '' ? undefined : repoRelative(root, path);
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
-        if (rel !== undefined && !existsSync(resolve(root, rel))) {
+        const missing = rel === undefined ? undefined : fileMissing(resolve(root, rel));
+        if (missing === true) {
           return true;
+        }
+        if (missing === undefined && rel !== undefined) {
+          console.log(
+            `skipped\t${sanitize(c.id)}\tdead-file re-probe inconclusive (unreadable path) — not closing on unproven evidence`
+          );
+          return false;
         }
         const rest = c.facts.filter(f => !f.startsWith('dead file '));
         if (rest.length === 0) {
@@ -370,6 +400,13 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
     }
     const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
     if (r.code !== 0) {
+      // Earlier chunks may already have closed beads — the operator must see
+      // them even though the run dies here, or the close report lies by
+      // omission about a partially-mutated store.
+      if (closed.length > 0) {
+        printOpenCandidates(closed, false);
+      }
+      // eslint-disable-next-line xss/no-mixed-html -- fail() writes to stderr in a CLI; there is no HTML context
       fail(`bd close failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
     }
     closed.push(...live);
@@ -380,6 +417,7 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
 /** Bead metadata is operator-uncontrolled input — a hostile or corrupted
  *  path can carry terminal control sequences into the sweep report. Strip
  *  C0/C1 controls before anything reaches the tty or a close reason. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the entire point of the sanitiser
 const sanitize = (s: string): string =>
   s.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 

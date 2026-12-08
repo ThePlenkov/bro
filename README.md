@@ -205,7 +205,7 @@ Full reference: [broject.dev/docs](https://broject.dev/docs).
 | `providers` config                               | Named model-plane registry (`api`/`acp`/`cli` kinds) consumed by judge and fleet — `bro doctor` reports it |
 | `bro status [--json\|--deep]`                    | The compact live board — beads + fleet + drill + git in one read                                           |
 | `bro serve [--port N]`                           | The fleet facade over loopback HTTP/JSON for thin clients                                                  |
-| `bro sweep open\|status\|distill\|run`           | Bead lifecycle sweep — stale-open close, gate → archive → prune → flatten                                         |
+| `bro sweep open\|status\|distill\|run`           | Bead lifecycle sweep — stale-open close, gate → archive → prune → flatten                                  |
 | `bro sync [--pull]`                              | Push or restore bro artifacts on `refs/bro/data`                                                           |
 | `bro setup [--beads] [--skills] [--pack [NAME]]` | Configure the repo and optionally install beads, skills, or a capability pack                              |
 | `bro doctor [--json]`                            | Diagnose Node, git, auth, beads, hooks, providers, and configuration                                       |
