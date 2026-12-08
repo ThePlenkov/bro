@@ -35,7 +35,13 @@ if (process.argv[2] === 'pre') {
   const orig = readFileSync('package.json', 'utf8');
   const pkg = JSON.parse(orig);
   stripUnresolvableBrojectDeps(pkg, isWorkspacePackage);
-  writeFileSync(STASH, orig);
+  // Re-entrant: publish.yml strips BEFORE `npm publish` (npm builds the
+  // registry packument from the manifest it read at startup, so a prepack
+  // mutation never reaches metadata — v0.3.2 shipped a clean tarball with
+  // a leaking packument). The prepack hook then fires a second time inside
+  // npm publish; only the FIRST run may stash, or the true original is
+  // overwritten by the already-stripped copy and post restores nothing.
+  if (!existsSync(STASH)) writeFileSync(STASH, orig);
   writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
 } else {
   for (const f of EXTRAS) rmSync(f, { force: true });
