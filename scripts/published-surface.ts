@@ -54,9 +54,17 @@ function tarballVersion(path: string): string {
   // deterministically — <scope>-<name>-<version>.tgz — and the CI gate always
   // probes a self-packed release artifact (no prerelease dashes), so the
   // segment after the last dash IS the manifest version npm will install.
+  // the version starts at the first dash-segment beginning with a digit —
+  // everything from there is semver, prerelease dashes included
+  // (`bro-0.3.1-beta.1.tgz` → `0.3.1-beta.1`); name segments never start
+  // with a digit in npm package names
   const base = path.endsWith('.tgz') ? path.slice(0, -'.tgz'.length) : '';
-  const version = base.split('-').pop() ?? '';
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${path}: not an npm-pack tarball name`);
+  const segments = base.split('-');
+  const start = segments.findIndex(s => /^\d/.test(s));
+  const version = start >= 0 ? segments.slice(start).join('-') : '';
+  if (!/^\d{1,10}\.\d{1,10}\.\d{1,10}/.test(version)) {
+    throw new Error(`${path}: not an npm-pack tarball name`);
+  }
   return version;
 }
 
