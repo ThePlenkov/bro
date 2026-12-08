@@ -21,7 +21,8 @@
     "@broject/judge": "^0.3.4",
     "@broject/providers": "^0.3.4",
     "@broject/router-routes": "^0.3.4",
-    "@broject/router-store": "^0.3.4"
+    "@broject/router-store": "^0.3.4",
+    "yaml": "^2.9.0"
   },
   "files": [
     "dist"

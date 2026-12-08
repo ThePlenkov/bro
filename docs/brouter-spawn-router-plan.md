@@ -38,9 +38,9 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 3 — spawn formula loader (spawn-formula.ts)
 
-- [ ] Test first: loads `docs/brouter-spawn.formula.md`-style file: frontmatter `questions` (ids/types), `lanes` (`base`/`smart` → arrays of `{provider, model, costWeight}`), `filters` (budget/capability declarations); rejects malformed frontmatter loudly.
-- [ ] Reuse the existing formula frontmatter conventions where they overlap; new keys are additive.
-- [ ] Implement; commit `feat(brouter): spawn formula loader`.
+- [x] Test first: loads `docs/brouter-spawn.formula.md`-style file: frontmatter `questions` (ids/types), `lanes` (`base`/`smart` → arrays of `{provider, model, costWeight}`), `filters` (budget/capability declarations); rejects malformed frontmatter loudly.
+- [x] Reuse the existing formula frontmatter conventions where they overlap; new keys are additive.
+- [x] Implement; commit `feat(brouter): spawn formula loader`.
 
 ## Task 4 — spawn decider (spawn-decide.ts)
 
