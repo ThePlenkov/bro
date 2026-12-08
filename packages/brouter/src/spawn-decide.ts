@@ -52,6 +52,10 @@ export interface SpawnDecision {
   /** the top answer per asked question, with its probability — the
    *  journal's evidence */
   probabilities: Record<string, number>;
+  /** the top answer's VALUE per asked question — the card renders these,
+   *  so a voided or low-confidence decision still shows what the model
+   *  actually said instead of a dash */
+  topAnswers?: Record<string, string>;
   /** every filter that removed or degraded a candidate, as facts */
   filtersFired: string[];
   /** the resolved model id the decision model answered as */
@@ -495,8 +499,21 @@ function combine(input: {
       });
     }
   }
+  const topAnswers: Record<string, string> = {};
+  for (const [id, answer] of Object.entries(answers)) {
+    const top = topChoice(answer);
+    if (top !== undefined) {
+      Object.defineProperty(topAnswers, id, {
+        value: top.value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
   const base = {
     probabilities,
+    topAnswers,
     filtersFired: filtered.fired,
     filtered: filtered.filtered,
     pending: filtered.pending,

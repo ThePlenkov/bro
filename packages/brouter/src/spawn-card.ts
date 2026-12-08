@@ -50,26 +50,67 @@ function filtersSummary(decision: SpawnDecision): string {
 export function sessionLine(decision: SpawnDecision, opts: RenderOpts = {}): string {
   const shadow = opts.shadow === true ? ' · shadow' : '';
   if (decision.status === 'voided') {
-    return `▸ brouter: voided — ${decision.reason ?? 'no spawn'} · ${seconds(decision.ms)}${shadow}`;
+    return `▸ brouter: voided — ${flat(decision.reason ?? 'no spawn')} · ${seconds(decision.ms)}${shadow}`;
   }
   if (decision.status === 'fallback') {
-    return `▸ brouter: fallback → table order — ${
+    return `▸ brouter: fallback → table order — ${flat(
       decision.reason ?? 'the table order stands'
-    } · ${seconds(decision.ms)}${shadow}`;
+    )} · ${seconds(decision.ms)}${shadow}`;
   }
-  const name = pickName(decision) ?? decision.capacity ?? '?';
-  const lane = decision.lane === undefined ? '' : ` (${decision.lane})`;
   const capacity = decision.capacity ?? 'spawn';
+  // a current-session decision has no kind/model — repeating the capacity
+  // as the pick name renders 'current · current', so the fallback is words
+  const fallbackName =
+    decision.capacity === 'current' ? 'this session' : (decision.capacity ?? '?');
+  const name = pickName(decision) ?? fallbackName;
+  const lane = decision.lane === undefined ? '' : ` (${decision.lane})`;
   return (
     `▸ brouter: ${capacity} · ${name}${lane} — decided by Jev · ` +
     `${filtersSummary(decision)} · ${seconds(decision.ms)}${shadow}`
   );
 }
 
-/** One card row, padded to the box. */
+/** One line of rendered text — control characters flattened, length
+ *  bounded: a provider error or a task digest containing a newline must
+ *  never break the box (or inject extra lines into the session line). */
+export function flat(text: string, max = 120): string {
+  const cleaned = text
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/ +/g, ' ')
+    .trim();
+  return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
+}
+
+/** One card row, padded to the box — the value is flattened, then WRAPPED
+ *  onto continuation rows when it outruns the width: the box keeps its
+ *  shape and the content keeps every word (an ellipsis would lose the
+ *  reason's tail — exactly the part that explains). */
 function row(label: string, value: string, width: number): string {
   const left = `  ${label}`.padEnd(14);
-  return `│${left}${value}`.padEnd(width - 1).concat('│');
+  const safe = flat(value, 400);
+  const room = width - 17;
+  if (safe.length <= room) {
+    return `│${left}${safe}`.padEnd(width - 1).concat('│');
+  }
+  // wrap at word boundaries — a mid-word break would split the very
+  // phrase the reader scans for (and any downstream match on it)
+  const chunks: string[] = [];
+  let tail = safe;
+  while (tail.length > room) {
+    const window = tail.slice(0, room + 1);
+    const cut = window.lastIndexOf(' ');
+    if (cut <= 0) {
+      chunks.push(tail.slice(0, room));
+      tail = tail.slice(room);
+    } else {
+      chunks.push(tail.slice(0, cut));
+      tail = tail.slice(cut + 1);
+    }
+  }
+  chunks.push(tail);
+  const first = `│${left}${chunks[0]}`.padEnd(width - 1).concat('│');
+  const rest = chunks.slice(1).map(c => `│${''.padEnd(14)}${c}`.padEnd(width - 1).concat('│'));
+  return [first, ...rest].join('\n');
 }
 
 const BOX_WIDTH = 72;
@@ -108,52 +149,77 @@ function answerOf(decision: SpawnDecision, key: string): string | undefined {
 
 /** The questions a decided card lists, in the design's order. */
 const QUESTION_LABELS: Array<[string, string]> = [
+  ['isolate_worthwhile', 'isolate'],
   ['capacity', 'capacity'],
   ['profile', 'profile'],
   ['agent_kind', 'kind'],
   ['lane', 'lane'],
 ];
 
-/** The full card — digest, per-question answers, filters as FACTS, the
- *  pick, latency and model id. */
-export function card(decision: SpawnDecision, id: string, opts: RenderOpts = {}): string {
-  const lines: string[] = [top()];
-  const title =
-    decision.status === 'decided'
-      ? `brouter spawn — decided${opts.shadow === true ? ' (shadow)' : ''}`
-      : `brouter spawn — ${decision.status}`;
-  lines.push(row('', title, BOX_WIDTH));
-  lines.push(row('task', opts.taskDigest ?? '(no digest)', BOX_WIDTH));
-  lines.push(row('decision', id, BOX_WIDTH));
-  lines.push(divider('ANSWERS'));
-  if (decision.status === 'decided' && decision.capacity !== undefined) {
-    lines.push(row('capacity', decision.capacity, BOX_WIDTH));
-    if (decision.lane !== undefined) {
-      lines.push(row('lane', decision.lane, BOX_WIDTH));
+/** The header section — title, task, decision id. Shadow marks EVERY
+ *  status, not only decided: a shadow voided or fallback card that reads
+ *  like an enforce one is exactly the mistake the marker exists to prevent. */
+function headerSection(decision: SpawnDecision, id: string, opts: RenderOpts): string[] {
+  const shadow = opts.shadow === true ? ' (shadow)' : '';
+  const title = `brouter spawn — ${decision.status}${shadow}`;
+  return [
+    row('', title, BOX_WIDTH),
+    row('task', opts.taskDigest ?? '(no digest)', BOX_WIDTH),
+    row('decision', id, BOX_WIDTH),
+  ];
+}
+
+/** The verdict section — the decided pick's fields, or the honest result
+ *  line for voided/fallback. */
+function verdictSection(decision: SpawnDecision): string[] {
+  if (decision.status !== 'decided' || decision.capacity === undefined) {
+    const lines = [row('result', decision.reason ?? decision.status, BOX_WIDTH)];
+    // the fallback's target is part of the verdict — a card that renders
+    // 'fallback' without naming WHERE the spawn falls back to hides the
+    // one fact the operator needs (the table order is never a refusal)
+    if (decision.to !== undefined) {
+      lines.push(row('fallback', `→ ${decision.to.replace('-', ' ')}`, BOX_WIDTH));
     }
-    if (decision.kind !== undefined) {
-      lines.push(row('kind', pickName(decision) ?? decision.kind, BOX_WIDTH));
-    }
-    if (decision.profile !== undefined) {
-      lines.push(row('profile', decision.profile, BOX_WIDTH));
-    }
-  } else {
-    lines.push(row('result', decision.reason ?? decision.status, BOX_WIDTH));
+    return lines;
   }
-  if (Object.keys(decision.probabilities).length > 0) {
-    lines.push(divider('QUESTIONS'));
-    for (const [key, label] of QUESTION_LABELS) {
-      const p = Object.hasOwn(decision.probabilities, key)
-        ? Reflect.get(decision.probabilities, key)
-        : undefined;
-      if (p === undefined) {
-        continue;
-      }
-      const value = key === 'agent_kind' ? (decision.kind ?? '—') : answerOf(decision, key);
-      lines.push(row(label, `${String(value ?? '—')}  ${pct(p)}`, BOX_WIDTH));
-    }
+  const lines = [row('capacity', decision.capacity, BOX_WIDTH)];
+  if (decision.lane !== undefined) {
+    lines.push(row('lane', decision.lane, BOX_WIDTH));
   }
-  lines.push(divider('FACTS'));
+  if (decision.kind !== undefined) {
+    lines.push(row('kind', pickName(decision) ?? decision.kind, BOX_WIDTH));
+  }
+  if (decision.profile !== undefined) {
+    lines.push(row('profile', decision.profile, BOX_WIDTH));
+  }
+  return lines;
+}
+
+/** The questions section — every asked question's top answer VALUE with
+ *  its probability. Values come from topAnswers (what the model said),
+ *  not the decision's final fields — a voided or low-confidence decision
+ *  still shows the evidence instead of a row of dashes. */
+function questionsSection(decision: SpawnDecision): string[] {
+  if (Object.keys(decision.probabilities).length === 0) {
+    return [];
+  }
+  const lines = [divider('QUESTIONS')];
+  for (const [key, label] of QUESTION_LABELS) {
+    const p = Object.hasOwn(decision.probabilities, key)
+      ? Reflect.get(decision.probabilities, key)
+      : undefined;
+    if (p === undefined) {
+      continue;
+    }
+    const value = decision.topAnswers?.[key] ?? answerOf(decision, key);
+    lines.push(row(label, `${String(value ?? '—')}  ${pct(p)}`, BOX_WIDTH));
+  }
+  return lines;
+}
+
+/** The facts section — filters as FACTS, plus the pending capabilities. */
+function factsSection(decision: SpawnDecision): string[] {
+  const lines = [divider('FACTS')];
   if (decision.filtersFired.length === 0) {
     lines.push(row('filters', 'none fired', BOX_WIDTH));
   } else {
@@ -164,6 +230,18 @@ export function card(decision: SpawnDecision, id: string, opts: RenderOpts = {})
   if (decision.pending !== undefined && decision.pending.length > 0) {
     lines.push(row('pending', decision.pending.join(', '), BOX_WIDTH));
   }
+  return lines;
+}
+
+/** The full card — digest, per-question answers, filters as FACTS, the
+ *  pick, latency and model id. */
+export function card(decision: SpawnDecision, id: string, opts: RenderOpts = {}): string {
+  const lines: string[] = [top()];
+  lines.push(...headerSection(decision, id, opts));
+  lines.push(divider('ANSWERS'));
+  lines.push(...verdictSection(decision));
+  lines.push(...questionsSection(decision));
+  lines.push(...factsSection(decision));
   lines.push(divider('META'));
   lines.push(row('latency', seconds(decision.ms), BOX_WIDTH));
   lines.push(row('model', decision.modelId ?? '—', BOX_WIDTH));
