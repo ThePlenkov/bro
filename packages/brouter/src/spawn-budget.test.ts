@@ -121,6 +121,18 @@ describe('the ledger source', () => {
     assert.match(snap.reason, /without a usable costUsd/);
   });
 
+  test('an unpriced row outside the period does not shadow the current spend', () => {
+    const path = ledgerFile([
+      { ts: '2026-12-02T10:00:00Z', bead: 'b1', provider: 'jev', costUsd: 3 },
+      // last month's costless row says nothing about this period's spend
+      { ts: '2026-11-20T10:00:00Z', bead: 'b0', provider: 'jev' },
+    ]);
+    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
+    assert.equal(snap.state, 'ok');
+    if (snap.state !== 'ok') return;
+    assert.equal(snap.spentUsd, 3);
+  });
+
   test('a ledger at its row capacity reads as unknown — older rows are gone', () => {
     const path = ledgerFile(
       Array.from({ length: 10_000 }, () => ({

@@ -494,7 +494,10 @@ export function spawnDecideArgs(argv: string[]): {
   json: boolean;
 } {
   const { values, json } = parseFlags(argv);
-  return { taskDigest: digestOf(values), needs: needsOf(values), json };
+  // the operator's task text is bounded and redacted at the parse seam —
+  // the same contract the delegate and convoy ask paths apply before the
+  // text can reach the judge or a retention-enabled journal row
+  return { taskDigest: boundedSpawnTask(digestOf(values)), needs: needsOf(values), json };
 }
 
 /** Values are read once and the last occurrence wins. */

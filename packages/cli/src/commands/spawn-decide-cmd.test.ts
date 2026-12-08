@@ -320,6 +320,14 @@ async function assertJournalNeeds(decisionId: string | undefined, expected: stri
   }
 }
 
+test('the router ask bounds and redacts the operator task text', () => {
+  const raw = `deploy token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 ${'x'.repeat(9000)}`;
+  const args = spawnDecideArgs(['--task', raw]);
+  assert.ok(args.taskDigest.length <= 8000);
+  assert.doesNotMatch(args.taskDigest, /ghp_/);
+  assert.notEqual(args.taskDigest, raw);
+});
+
 test('spawn-decide uses the router namespace, off default, and last valid flag value', () => {
   assert.match(SPAWN_DECIDE_USAGE, /^bro router spawn-decide/);
   assert.match(SPAWN_DECIDE_USAGE, /off by default/);
