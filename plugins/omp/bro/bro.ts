@@ -2543,11 +2543,17 @@ function parseBrouter(raw) {
 		...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== void 0))
 	};
 }
+/** The plainshape-object guard every config bag shares — a non-array
+*  object, or absent. One conditional expression, one home. */
+function plainBag(raw) {
+	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+}
 /** The chains bag — a pipeline over entries: keep arrays, keep non-empty
 *  string lane names, drop everything else. Absent when nothing validates. */
 function validChains(raw) {
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
-	const valid = Object.entries(raw).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
+	const bag = plainBag(raw);
+	if (bag === void 0) return void 0;
+	const valid = Object.entries(bag).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
 	return valid.length > 0 ? Object.fromEntries(valid) : void 0;
 }
 /** A finite non-negative integer bound — the shared numeric guard for
@@ -2559,8 +2565,8 @@ function validMaxWait(raw) {
 *  validators, absent when the section carries nothing usable. Anything
 *  unrecognised is dropped, not guessed. */
 function migrationPolicy(raw) {
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
-	const bag = raw;
+	const bag = plainBag(raw);
+	if (bag === void 0) return void 0;
 	const fields = {
 		auto: typeof bag.auto === "boolean" ? bag.auto : void 0,
 		maxWaitMs: validMaxWait(bag.maxWaitMs),

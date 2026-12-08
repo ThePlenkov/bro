@@ -290,11 +290,20 @@ export function parseBrouter(raw: unknown): BrouterConfig {
   return { models, ...validated } as BrouterConfig;
 }
 
+/** The plainshape-object guard every config bag shares — a non-array
+ *  object, or absent. One conditional expression, one home. */
+function plainBag(raw: unknown): Record<string, unknown> | undefined {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : undefined;
+}
+
 /** The chains bag — a pipeline over entries: keep arrays, keep non-empty
  *  string lane names, drop everything else. Absent when nothing validates. */
 function validChains(raw: unknown): Record<string, string[]> | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
-  const valid = Object.entries(raw as Record<string, unknown>)
+  const bag = plainBag(raw);
+  if (bag === undefined) return undefined;
+  const valid = Object.entries(bag)
     .map(([provider, lanes]): [string, string[]] => [
       provider,
       Array.isArray(lanes)
@@ -315,8 +324,8 @@ function validMaxWait(raw: unknown): number | undefined {
  *  validators, absent when the section carries nothing usable. Anything
  *  unrecognised is dropped, not guessed. */
 function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
-  const bag = raw as Record<string, unknown>;
+  const bag = plainBag(raw);
+  if (bag === undefined) return undefined;
   // same data-driven assembly as parseBrouter — one pipeline drops what
   // did not validate, absent when nothing usable remains
   const fields: Record<string, unknown> = {
