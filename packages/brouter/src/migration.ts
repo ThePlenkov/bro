@@ -80,30 +80,40 @@ export function survivingLanes(chain: string[], health: HealthSnapshot): string[
   });
 }
 
-/** One facade turn with the migration brain around it. The first attempt
- *  runs on the lane as given; a wall-shaped failure triggers classify →
- *  record → decide → act. Non-wall failures rethrow untouched — the brain
- *  only owns walls. */
+/** The turn context — everything the recovery phases need that is not
+ *  turn-loop state. One object, so helpers stay within the arity budget. */
+interface TurnCtx {
+  text: string;
+  deadline: number;
+  policy: MigrationPolicyInput | undefined;
+  journal: FacadeJournal;
+  seams: MigrationSeams;
+  onLaneChange?: (lane: Lane) => void;
+  now?: number;
+}
+
+/** Mutable loop state the recovery phases advance. */
+interface TurnState {
+  lane: Lane;
+  attemptText: string;
+  migratedTo: string | undefined;
+  migrationsLeft: number;
+}
+
 /** Wall bookkeeping + verdict — journaling, the best-effort ledger record,
- *  the health snapshot, and the pure decision. Extracted from the turn loop:
- *  every piece is wall bookkeeping, none of it is the prompt act. */
+ *  the health snapshot, and the pure decision. Every piece is wall
+ *  bookkeeping, none of it is the prompt act. */
 async function judgeWall(
-  args: {
-    policy: MigrationPolicyInput | undefined;
-    journal: FacadeJournal;
-    seams: MigrationSeams;
-    now?: number;
-  },
+  ctx: TurnCtx,
   lane: Lane,
-  wall: Extract<ReturnType<typeof classifyWall>, { wall: true }>,
-  wallErr: unknown,
-  deadline: number
+  failure: { wall: Extract<ReturnType<typeof classifyWall>, { wall: true }>; err: unknown }
 ) {
-  const { journal, seams } = args;
+  const { journal, seams } = ctx;
+  const { wall, err } = failure;
   journal.write({
     kind: 'error',
-    ts: new Date(args.now ?? Date.now()).toISOString(),
-    error: errorText(wallErr),
+    ts: new Date(ctx.now ?? Date.now()).toISOString(),
+    error: errorText(err),
     lane: lane.provider,
   });
   // ledger I/O is bookkeeping, not the product — a failing store must
@@ -123,21 +133,21 @@ async function judgeWall(
   } catch {
     health = {}; // empty snapshot — every lane unknown, the fail-open default
   }
-  const chain = args.policy?.chains?.[lane.provider] ?? [];
+  const chain = ctx.policy?.chains?.[lane.provider] ?? [];
   const verdict = decideMigration({
     retryAfterMs: wall.retryAfterMs,
     survivingLanes: survivingLanes(chain, health),
     policy: {
-      auto: args.policy?.auto ?? false,
-      maxWaitMs: args.policy?.maxWaitMs ?? 300_000,
-      chains: args.policy?.chains ?? {},
+      auto: ctx.policy?.auto ?? false,
+      maxWaitMs: ctx.policy?.maxWaitMs ?? 300_000,
+      chains: ctx.policy?.chains ?? {},
     },
     provider: lane.provider,
-    remainingBudgetMs: Math.max(0, deadline - (args.now ?? Date.now())),
+    remainingBudgetMs: Math.max(0, ctx.deadline - (ctx.now ?? Date.now())),
   });
   journal.write({
     kind: 'migration',
-    ts: new Date(args.now ?? Date.now()).toISOString(),
+    ts: new Date(ctx.now ?? Date.now()).toISOString(),
     lane: lane.provider,
     action: verdict.action,
     reason: verdict.reason,
@@ -150,17 +160,17 @@ async function judgeWall(
  *  turn with the ORIGINAL wall error (the migration never happened), after
  *  journaling why. */
 async function openMigrationTarget(
-  args: { journal: FacadeJournal; seams: MigrationSeams; now?: number },
+  ctx: TurnCtx,
   lane: Lane,
   target: string,
   wallErr: unknown
 ): Promise<Lane> {
   try {
-    return await args.seams.openLane(target);
+    return await ctx.seams.openLane(target);
   } catch (openErr) {
-    args.journal.write({
+    ctx.journal.write({
       kind: 'migration',
-      ts: new Date(args.now ?? Date.now()).toISOString(),
+      ts: new Date(ctx.now ?? Date.now()).toISOString(),
       lane: lane.provider,
       action: 'fail',
       reason: `migration target '${target}' failed to open: ${errorText(openErr)}`,
@@ -169,6 +179,56 @@ async function openMigrationTarget(
   }
 }
 
+/** The wait act — sleep out the wall window, bounded by the turn budget.
+ *  Throws the original error when the wait consumes the whole budget: a
+ *  retry past the deadline is a failure, not another prompt. */
+async function waitOutWall(ctx: TurnCtx, waitMs: number, err: unknown): Promise<void> {
+  await sleep(Math.min(waitMs, Math.max(0, ctx.deadline - Date.now())));
+  if (Date.now() >= ctx.deadline) throw err;
+}
+
+/** The migration act — transcode the journal into a seed, open the target,
+ *  swap the lane in the loop state, re-issue with the seed prepended. */
+async function migrateAct(
+  ctx: TurnCtx,
+  state: TurnState,
+  target: string,
+  err: unknown
+): Promise<void> {
+  const seed = await ctx.seams.renderSeed(ctx.journal.path);
+  const next = await openMigrationTarget(ctx, state.lane, target, err);
+  try {
+    state.lane.close();
+  } catch {
+    // a walled lane may not close cleanly — best-effort, never blocking
+  }
+  state.lane = next;
+  ctx.onLaneChange?.(next);
+  state.migratedTo = target;
+  state.attemptText = `${seed}\n\n---\n\n${ctx.text}`; // re-issued wholesale, seed prepended
+}
+
+/** Wall recovery — classify, judge, act. Returns only when the turn should
+ *  be retried (same lane after a wait, fresh lane after a migration);
+ *  every other outcome throws the original error untouched. */
+async function recoverFromWall(ctx: TurnCtx, state: TurnState, err: unknown): Promise<void> {
+  const wall = classifyWall(errorText(err));
+  if (!wall.wall) throw err;
+  const verdict = await judgeWall(ctx, state.lane, { wall, err });
+  if (verdict.action === 'fail') throw err;
+  if (verdict.action === 'wait') {
+    await waitOutWall(ctx, verdict.waitMs, err);
+    return; // same lane, same prompt — the wall should have lifted
+  }
+  if (state.migrationsLeft <= 0) throw err;
+  state.migrationsLeft -= 1;
+  await migrateAct(ctx, state, verdict.lane, err);
+}
+
+/** One facade turn with the migration brain around it. The first attempt
+ *  runs on the lane as given; a wall-shaped failure triggers classify →
+ *  record → decide → act. Non-wall failures rethrow untouched — the brain
+ *  only owns walls. */
 export async function turnWithMigration(args: {
   text: string;
   deadline: number;
@@ -183,48 +243,26 @@ export async function turnWithMigration(args: {
   onLaneChange?: (lane: Lane) => void;
   now?: number;
 }): Promise<TurnOutcome> {
-  const { text, deadline, journal, onUpdate, seams } = args;
-  let lane = args.lane;
-  let attemptText = text;
-  let migratedTo: string | undefined;
-  // chain lanes are finite, so migration attempts are too — a flapping
-  // fleet re-walling every lane must not spin the loop until the deadline
-  let migrationsLeft = Math.max(1, Object.values(args.policy?.chains ?? {}).flat().length);
+  const { text, deadline, onUpdate } = args;
+  const ctx: TurnCtx = args;
+  const state: TurnState = {
+    lane: args.lane,
+    attemptText: text,
+    migratedTo: undefined,
+    // chain lanes are finite, so migration attempts are too — a flapping
+    // fleet re-walling every lane must not spin the loop until the deadline
+    migrationsLeft: Math.max(1, Object.values(args.policy?.chains ?? {}).flat().length),
+  };
   for (;;) {
     try {
-      const result = await lane.prompt(attemptText, deadline, { onUpdate });
+      const result = await state.lane.prompt(state.attemptText, deadline, { onUpdate });
       return {
         stopReason: result.stopReason,
-        lane,
-        ...(migratedTo === undefined ? {} : { migratedTo }),
+        lane: state.lane,
+        ...(state.migratedTo === undefined ? {} : { migratedTo: state.migratedTo }),
       };
     } catch (err) {
-      const wall = classifyWall(errorText(err));
-      if (!wall.wall) throw err;
-      const verdict = await judgeWall(args, lane, wall, err, deadline);
-      if (verdict.action === 'fail') throw err;
-      if (verdict.action === 'wait') {
-        await sleep(Math.min(verdict.waitMs, Math.max(0, deadline - Date.now())));
-        // the wait may have consumed the whole budget — a retry past the
-        // deadline is a failure, not another prompt
-        if (Date.now() >= deadline) throw err;
-        continue; // same lane, same prompt — the wall should have lifted
-      }
-      // migrate — the act itself
-      if (migrationsLeft <= 0) throw err;
-      migrationsLeft -= 1;
-      const seed = await args.seams.renderSeed(args.journal.path);
-      const next = await openMigrationTarget(args, lane, verdict.lane, err);
-      try {
-        lane.close();
-      } catch {
-        // a walled lane may not close cleanly — best-effort, never blocking
-      }
-      lane = next;
-      args.onLaneChange?.(next);
-      migratedTo = verdict.lane;
-      attemptText = `${seed}\n\n---\n\n${text}`; // re-issued wholesale, seed prepended
-      // fall through to the retry — the loop's next iteration turns on the new lane
+      await recoverFromWall(ctx, state, err); // throws unless the turn retries
     }
   }
 }

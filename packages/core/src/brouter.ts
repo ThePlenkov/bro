@@ -305,13 +305,15 @@ function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
   if (typeof bag.maxWaitMs === 'number' && Number.isFinite(bag.maxWaitMs) && bag.maxWaitMs >= 0)
     out.maxWaitMs = Math.floor(bag.maxWaitMs);
   if (typeof bag.chains === 'object' && bag.chains !== null && !Array.isArray(bag.chains)) {
-    const chains: Record<string, string[]> = {};
-    for (const [provider, lanes] of Object.entries(bag.chains as Record<string, unknown>)) {
-      if (!Array.isArray(lanes)) continue;
-      const names = lanes.filter((l): l is string => typeof l === 'string' && l.trim() !== '');
-      if (names.length > 0) chains[provider] = names;
-    }
-    if (Object.keys(chains).length > 0) out.chains = chains;
+    const valid = Object.entries(bag.chains as Record<string, unknown>)
+      .map(([provider, lanes]): [string, string[]] => [
+        provider,
+        Array.isArray(lanes)
+          ? lanes.filter((l): l is string => typeof l === 'string' && l.trim() !== '')
+          : [],
+      ])
+      .filter(([, names]) => names.length > 0);
+    if (valid.length > 0) out.chains = Object.fromEntries(valid);
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }

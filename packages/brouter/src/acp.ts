@@ -110,18 +110,6 @@ async function openSession(
   }
 }
 
-/** The retained session's prompt shaped as the Lane's — the migration
- *  brain drives lanes through this one seam. */
-function lanePrompt(
-  session: AcpRetainedSession,
-  text: string,
-  deadline: number,
-  provider: string,
-  onUpdate: (update: unknown) => void
-) {
-  return session.prompt(text, deadline, { by: provider, onUpdate });
-}
-
 /** Serve the ACP endpoint over stdio until the client disconnects. */
 export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Promise<void> {
   const config = loadConfig(dir);
@@ -153,7 +141,8 @@ export async function runAcpFacade(request: AcpFacadeRequest, dir: string): Prom
     opened: { peer: AcpPeer; session: AcpRetainedSession; keepAlive: NodeJS.Timeout }
   ): Lane => ({
     provider: p,
-    prompt: (text, deadline, opts) => lanePrompt(opened.session, text, deadline, p, opts.onUpdate),
+    prompt: (text, deadline, opts) =>
+      opened.session.prompt(text, deadline, { by: p, onUpdate: opts.onUpdate }),
     close: () => {
       clearInterval(opened.keepAlive);
       try {

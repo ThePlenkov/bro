@@ -2556,13 +2556,8 @@ function migrationPolicy(raw) {
 	if (typeof bag.auto === "boolean") out.auto = bag.auto;
 	if (typeof bag.maxWaitMs === "number" && Number.isFinite(bag.maxWaitMs) && bag.maxWaitMs >= 0) out.maxWaitMs = Math.floor(bag.maxWaitMs);
 	if (typeof bag.chains === "object" && bag.chains !== null && !Array.isArray(bag.chains)) {
-		const chains = {};
-		for (const [provider, lanes] of Object.entries(bag.chains)) {
-			if (!Array.isArray(lanes)) continue;
-			const names = lanes.filter((l) => typeof l === "string" && l.trim() !== "");
-			if (names.length > 0) chains[provider] = names;
-		}
-		if (Object.keys(chains).length > 0) out.chains = chains;
+		const valid = Object.entries(bag.chains).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
+		if (valid.length > 0) out.chains = Object.fromEntries(valid);
 	}
 	return Object.keys(out).length > 0 ? out : void 0;
 }
