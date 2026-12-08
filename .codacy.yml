@@ -28,6 +28,12 @@ exclude_paths:
   # the path is inherently dynamic (one file per workspace package) and
   # cannot be a literal. Same intentional-boundary case as review-policy.ts.
   - 'scripts/pack-cli.ts'
+  # gen-plugins.ts is the build-time artifact generator: every readFileSync
+  # path is a compile-time constant from the repo-relative literal lists
+  # (VERSIONED_SOURCES, ADAPTER_SOURCE_ENTRIES) joined onto ROOT. The rule
+  # cannot prove join() arguments literal; nothing user-controlled ever
+  # reaches these reads — the script has no external input beyond argv flags.
+  - 'scripts/gen-plugins.ts'
   # published-surface.ts carries legacy nested-alternation help-grammar
   # regexes (ALT_SIG, SPACED_SLOT) that predate the safe-regex rule and only
   # surfaced when the file entered the bro-msah5 diff. They parse bro's own
