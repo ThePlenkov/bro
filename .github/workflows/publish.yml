@@ -112,6 +112,18 @@ jobs:
           test -n "$dirs" || { echo "publish-set emitted no packages"; exit 1; }
           for dir in $dirs; do
             cd "$GITHUB_WORKSPACE/packages/$dir"
+            # cli carries workspace @broject/* runtime deps for monorepo
+            # development, all bundled into dist — the published manifest
+            # must not reference them. Stripping in the prepack hook is too
+            # late: npm reads package.json once at startup and builds the
+            # registry packument from that in-memory copy, so the metadata
+            # leaks every dep even though the tarball inside is clean
+            # (v0.3.2 — installable tarball, broken resolution metadata).
+            # Strip BEFORE npm publish starts; the hook re-runs harmlessly
+            # (re-stash guarded), postpack restores the original.
+            if [ "$dir" = "cli" ]; then
+              node "$GITHUB_WORKSPACE/scripts/pack-cli.ts" pre
+            fi
             name=$(node -p "require('./package.json').name")
             v=$(node -p "require('./package.json').version")
             if npm view "$name@$v" version >/dev/null 2>&1; then
@@ -158,4 +170,7 @@ jobs:
                 npm publish --access public --tag "$dist"
                 ;;
             esac
+            if [ "$dir" = "cli" ]; then
+              node "$GITHUB_WORKSPACE/scripts/pack-cli.ts" post
+            fi
           done
