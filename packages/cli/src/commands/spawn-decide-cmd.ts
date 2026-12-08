@@ -226,10 +226,11 @@ function fallbackDecision(reason: string): SpawnDecision {
 }
 
 /** The formula-missing fallback — the decision IS journaled: replay and
- *  audit history cover every spawn the router touched, formula or none. */
+ *  audit history cover every spawn the router touched, formula or none.
+ *  Only reached for shadow/enforce — `mode: 'off'` returns earlier. */
 async function missingFormulaRun(
   input: SpawnAskInput,
-  mode: SpawnRun['mode'],
+  mode: Exclude<SpawnRun['mode'], 'off'>,
   loaded: { formulaPath?: string; unavailable?: string }
 ): Promise<SpawnRun> {
   const decision = fallbackDecision(
