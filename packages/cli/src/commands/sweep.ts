@@ -292,6 +292,7 @@ const closeReason = (c: OpenCandidate): string => {
  *  inconclusive — callers treat inconclusive as no-proof. */
 function fileMissing(p: string): boolean | undefined {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- callers pass repoRelative+realpath-verified confined paths only
     statSync(p);
     return false;
   } catch (e) {
@@ -417,8 +418,8 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
 /** Bead metadata is operator-uncontrolled input — a hostile or corrupted
  *  path can carry terminal control sequences into the sweep report. Strip
  *  C0/C1 controls before anything reaches the tty or a close reason. */
-// eslint-disable-next-line no-control-regex -- matching control characters is the entire point of the sanitiser
 const sanitize = (s: string): string =>
+  // eslint-disable-next-line no-control-regex -- matching control characters is the entire point of the sanitiser
   s.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 
 function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void {
