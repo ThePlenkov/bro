@@ -33,8 +33,7 @@ import {
   type SpawnLaneCandidate,
 } from '@broject/brouter';
 import type { BrouterSpawnConfig, JudgeFacade, ProviderEntry } from '@broject/core';
-import { providerJudge } from '@broject/judge';
-import { judgeConfig } from '@broject/judge';
+import { judgeConfig, providerJudge } from '@broject/judge';
 
 /** The shipped formula's default location, repo-relative. */
 export const DEFAULT_SPAWN_FORMULA = 'docs/brouter-spawn.formula.md';
@@ -234,19 +233,35 @@ export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> 
   const providers = input.providers ?? {};
   const loaded = loadSpawnFormula(input.dir, cfg);
   if (loaded.formula === undefined) {
+    const decision: SpawnDecision = {
+      status: 'fallback',
+      to: 'table-order',
+      probabilities: {},
+      filtersFired: [],
+      ms: 0,
+      reason: `no usable spawn formula — ${loaded.unavailable ?? 'not found'}`,
+    };
+    // the fallback IS a decision — replay and audit history cover every
+    // spawn the router touched, formula or no formula
+    let journaled = false;
+    let decisionId: string | undefined;
+    if (input.journal !== false) {
+      const row = await journalSpawnDecision({
+        dir: input.dir,
+        taskDigest: input.taskDigest,
+        decision,
+        mode,
+      });
+      journaled = row.recorded;
+      decisionId = row.decisionId;
+    }
     return {
       mode,
       formulaPath: loaded.formulaPath,
-      journaled: false,
+      journaled,
       unavailable: loaded.unavailable,
-      decision: {
-        status: 'fallback',
-        to: 'table-order',
-        probabilities: {},
-        filtersFired: [],
-        ms: 0,
-        reason: `no usable spawn formula — ${loaded.unavailable ?? 'not found'}`,
-      },
+      decision,
+      ...(decisionId === undefined ? {} : { decisionId }),
     };
   }
   const formula = loaded.formula;
@@ -384,12 +399,19 @@ export function spawnDecideArgs(argv: string[]): {
   return { taskDigest: digest.trim(), needs, json: argv.includes('--json') };
 }
 
-/** A `--flag value` read — the last occurrence wins (argv contract). */
+/** A `--flag value` read — the last occurrence wins (argv contract).
+ *  A flag occupying the FINAL argv position has no value at all:
+ *  rejecting beats overwriting an earlier valid occurrence with
+ *  undefined (the silent corruption the lenient read produced). */
 function flagValue(argv: string[], name: string): string | undefined {
   let out: string | undefined;
   for (const [i, arg] of argv.entries()) {
     if (arg === name) {
-      out = Reflect.get(argv, i + 1);
+      const next: unknown = Reflect.get(argv, i + 1);
+      if (next === undefined) {
+        throw new Error(`${name} needs a value — it is the final argument`);
+      }
+      out = next as string;
     } else if (arg.startsWith(`${name}=`)) {
       out = arg.slice(name.length + 1);
     }
