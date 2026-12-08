@@ -15,15 +15,19 @@
  * spawn (every ledger write is best-effort).
  */
 import type { SpawnDecision } from './spawn-decide.ts';
+import { textHash } from '@broject/router-store';
 import { journalDecision } from './context.ts';
 
 /** The payload the row carries under `stageAnswers.spawn` — the shape a
  *  card and a replay both read. */
 export interface SpawnJournalPayload {
   kind: 'spawn';
-  taskDigest: string;
+  version: 2;
+  taskHash: string;
   questions: string[];
   probabilities: Record<string, number>;
+  topAnswers?: Record<string, string>;
+  pending?: string[];
   filtersFired: string[];
   status: SpawnDecision['status'];
   capacity?: string;
@@ -41,23 +45,23 @@ export interface SpawnJournalPayload {
 export interface JournalSpawnInput {
   dir: string;
   taskDigest: string;
+  needs?: readonly string[];
   decision: SpawnDecision;
   mode: 'shadow' | 'enforce';
   /** the caller's links — the bead the spawn serves, when known */
   beadId?: string;
 }
 
-/** One row, self-describing, `kind: 'spawn'`. Fail-open: returns whether
- *  the row landed. */
-export async function journalSpawnDecision(
-  input: JournalSpawnInput
-): Promise<{ decisionId: string; recorded: boolean }> {
-  const d = input.decision;
-  const payload: SpawnJournalPayload = {
+function spawnPayload(input: JournalSpawnInput, taskHash: string): SpawnJournalPayload {
+  const { decision: d } = input;
+  return {
     kind: 'spawn',
-    taskDigest: input.taskDigest,
+    version: 2,
+    taskHash,
     questions: ['isolate_worthwhile', 'capacity', 'profile', 'agent_kind', 'lane'],
     probabilities: d.probabilities,
+    ...(d.topAnswers === undefined ? {} : { topAnswers: d.topAnswers }),
+    ...(d.pending === undefined ? {} : { pending: d.pending }),
     filtersFired: d.filtersFired,
     status: d.status,
     ms: Math.round(d.ms),
@@ -70,38 +74,60 @@ export async function journalSpawnDecision(
     ...(d.modelId === undefined ? {} : { modelId: d.modelId }),
     ...(d.reason === undefined ? {} : { reason: d.reason }),
   };
-  const row = await journalDecision({
+}
+
+function linksOf({ decision, beadId }: JournalSpawnInput) {
+  return {
+    ...(decision.kind === undefined ? {} : { provider: decision.kind }),
+    ...(decision.model === undefined ? {} : { model: decision.model }),
+    ...(beadId === undefined ? {} : { beadId }),
+  };
+}
+
+/** Write the raw task only through the retention-controlled text column. */
+export async function journalSpawnDecision(
+  input: JournalSpawnInput
+): Promise<{ decisionId: string; recorded: boolean }> {
+  const taskHash = textHash(input.taskDigest);
+  return journalDecision({
     dir: input.dir,
     kind: 'spawn',
     taskText: input.taskDigest,
-    task: { digest: input.taskDigest, needs: d.pending ?? [] },
+    task: { digest: taskHash, needs: input.needs ?? [] },
     // the spawn row is self-describing: no route candidates, no table
-    stages: { spawn: payload },
+    stages: { spawn: spawnPayload(input, taskHash) },
     // `picked` names the surface — a spawn row can never be mistaken for
     // a model/formula pick in the journal listing
     picked: 'spawn',
-    ...(d.kind === undefined ? {} : { provider: d.kind }),
-    ...(d.model === undefined ? {} : { model: d.model }),
-    ...(input.beadId === undefined ? {} : { beadId: input.beadId }),
+    ...linksOf(input),
   });
-  return row;
 }
 
-/** Whether a journaled row is a spawn decision — the replay
- *  discriminator's only question. Reads the stage-answers payload (and,
- *  defensively, the picked marker a row written by an older build may
- *  carry) without trusting either alone. */
-export function isSpawnRow(stages: string | null, picked: string | null): boolean {
-  if (picked === 'spawn') {
-    return true;
-  }
-  if (stages === null || stages.trim() === '') {
-    return false;
-  }
+function isMarker(json: string | null, matches: (value: unknown) => boolean): boolean {
+  if (json === null) return false;
   try {
-    const parsed = JSON.parse(stages) as { spawn?: { kind?: string } };
-    return parsed.spawn?.kind === 'spawn';
+    return matches(JSON.parse(json));
   } catch {
     return false;
   }
+}
+
+/** Old route-shaped rows without a durable marker are indistinguishable
+ * from ordinary route decisions; do not infer their surface. */
+export function isSpawnRow(
+  stages: string | null,
+  picked: string | null,
+  task: string | null = null
+): boolean {
+  return (
+    picked === 'spawn' ||
+    isMarker(
+      task,
+      value => (value as { decisionSurface?: string } | null)?.decisionSurface === 'spawn'
+    ) ||
+    isMarker(
+      stages,
+      value => (value as { spawn?: { kind?: string } } | null)?.spawn?.kind === 'spawn'
+    )
+  );
 }

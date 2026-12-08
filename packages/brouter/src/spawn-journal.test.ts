@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -9,14 +9,16 @@ import {
   migrateStore,
   openStore,
   routerStorePath,
+  textHash,
 } from '@broject/router-store';
 import type { DecisionRow } from '@broject/router-store';
 import { parseReplayDecision } from './bench-replay.ts';
-import { isSpawnRow, journalSpawnDecision } from './spawn-journal.ts';
+import { isSpawnRow, journalSpawnDecision, type SpawnJournalPayload } from './spawn-journal.ts';
 import type { SpawnDecision } from './spawn-decide.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'brouter-spawn-journal-'));
 process.env['XDG_STATE_HOME'] = join(scratch, 'state');
+process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const DECISION: SpawnDecision = {
@@ -27,6 +29,8 @@ const DECISION: SpawnDecision = {
   model: 'glm-flash',
   lane: 'base',
   probabilities: { capacity: 0.88, lane: 0.8, agent_kind: 0.7 },
+  topAnswers: { capacity: 'worker', lane: 'base', agent_kind: 'kilo/glm-flash' },
+  pending: ['typesafe/jev-latest'],
   filtersFired: ['omp: capability — lacks slack'],
   modelId: 'jev-9.9',
   ms: 412,
@@ -49,6 +53,7 @@ describe('the spawn journal', () => {
     const out = await journalSpawnDecision({
       dir: scratch,
       taskDigest: 'add a route to the table',
+      needs: ['slack'],
       decision: DECISION,
       mode: 'shadow',
       beadId: 'bead-1',
@@ -58,13 +63,16 @@ describe('the spawn journal', () => {
     assert.equal(all.length, before + 1, 'exactly one row');
     const row = all.at(-1);
     assert.ok(row !== undefined);
-    const payload = JSON.parse(row.stageAnswers ?? '{}') as {
-      spawn?: { kind?: string; questions?: string[]; status?: string; capacity?: string };
-    };
+    const payload = JSON.parse(row.stageAnswers ?? '{}') as { spawn?: SpawnJournalPayload };
     assert.equal(payload.spawn?.kind, 'spawn');
     assert.equal(payload.spawn?.questions?.length, 5);
     assert.equal(payload.spawn?.status, 'decided');
     assert.equal(payload.spawn?.capacity, 'worker');
+    assert.deepEqual(payload.spawn?.pending, DECISION.pending);
+    assert.equal(payload.spawn?.taskHash, textHash('add a route to the table'));
+    assert.deepEqual(JSON.parse(row.taskJson ?? '{}').needs, ['slack']);
+    assert.equal(row.taskText, 'add a route to the table');
+    assert.ok(!row.stageAnswers?.includes('add a route to the table'));
     assert.equal(row.picked, 'spawn');
     assert.equal(row.route, null, 'a spawn row claims no route');
     assert.equal(row.tableJson, null, 'no route table snapshot');
@@ -76,7 +84,13 @@ describe('the spawn journal', () => {
     const out = await journalSpawnDecision({
       dir: scratch,
       taskDigest: 'fix the flaky test',
-      decision: { ...DECISION, status: 'voided', reason: 'capacity below the bar' },
+      decision: {
+        ...DECISION,
+        status: 'voided',
+        probabilities: { capacity: 0.3 },
+        topAnswers: { capacity: 'worker' },
+        reason: 'capacity below the bar',
+      },
       mode: 'enforce',
     });
     const handle = openStore(routerStorePath());
@@ -87,12 +101,12 @@ describe('the spawn journal', () => {
       assert.equal(row.picked, 'spawn');
       assert.equal(row.provider, 'kilo');
       assert.equal(row.model, 'glm-flash');
-      const payload = JSON.parse(row.stageAnswers ?? '{}') as {
-        spawn?: { status?: string; mode?: string; reason?: string };
-      };
+      const payload = JSON.parse(row.stageAnswers ?? '{}') as { spawn?: SpawnJournalPayload };
       assert.equal(payload.spawn?.status, 'voided');
       assert.equal(payload.spawn?.mode, 'enforce');
       assert.match(payload.spawn?.reason ?? '', /capacity/);
+      assert.deepEqual(payload.spawn?.topAnswers, { capacity: 'worker' });
+      assert.deepEqual(payload.spawn?.probabilities, { capacity: 0.3 });
     } finally {
       handle.close();
     }
@@ -114,21 +128,34 @@ describe('the replay discriminator', () => {
     assert.equal(parsed.reason, 'spawn-row');
   });
 
-  test('the skip holds even with text retention off — the payload names it', async () => {
+  test('real retention-zero journal rows leave only opaque task identity and skip replay', async () => {
+    const dir = join(scratch, 'retention-zero');
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, 'bro.config.json'),
+      JSON.stringify({ brouter: { taskTextRetentionDays: 0 } })
+    );
     const out = await journalSpawnDecision({
-      dir: scratch,
+      dir,
       taskDigest: 'retention-off spawn',
+      needs: ['browser'],
       decision: DECISION,
       mode: 'shadow',
     });
-    // simulate retention 0: the store keeps the stage answers, nulls text
     const handle = openStore(routerStorePath());
     assert.ok(handle.ok);
     try {
       const row = await getDecision(handle.db, out.decisionId);
       assert.ok(row !== undefined);
-      const stripped = { ...row, taskText: null };
-      const parsed = parseReplayDecision(stripped);
+      assert.equal(row.taskText, null);
+      assert.equal(row.stageAnswers, null);
+      assert.ok(!JSON.stringify(row).includes('retention-off spawn'));
+      assert.deepEqual(JSON.parse(row.taskJson ?? '{}'), {
+        decisionSurface: 'spawn',
+        digest: textHash('retention-off spawn'),
+        needs: ['browser'],
+      });
+      const parsed = parseReplayDecision(row);
       assert.ok('reason' in parsed);
       assert.equal(parsed.reason, 'spawn-row', 'the discriminator beats missing-task-text');
     } finally {

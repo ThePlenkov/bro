@@ -303,7 +303,7 @@ export function parseReplayDecision(row: DecisionRow): ReplayDecision | SkippedD
   // a spawn row is self-describing and NOT a route decision (design §6):
   // route scoring skips it by name instead of reading its deliberately
   // empty candidate set as a failed pick — the denominator stays honest
-  if (isSpawnRow(row.stageAnswers, row.picked)) {
+  if (isSpawnRow(row.stageAnswers, row.picked, row.taskJson)) {
     return skip('spawn-row');
   }
   if (row.taskText === null || row.taskText.trim() === '') {

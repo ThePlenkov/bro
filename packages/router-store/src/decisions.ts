@@ -150,6 +150,15 @@ const jsonOrNull = (value: unknown): string | null =>
 const textOrNull = (value: string | undefined): string | null =>
   value === undefined ? null : redactSecrets(value);
 
+/** Spawn producers also include legacy route-based workers. Keep their
+ * surface independently of the picked strategy and text retention. */
+function decisionTask(input: DecisionInput): unknown {
+  if (input.kind !== 'spawn') return input.task;
+  const task = input.task;
+  const fields = task !== null && typeof task === 'object' && !Array.isArray(task) ? task : {};
+  return { ...fields, decisionSurface: 'spawn' };
+}
+
 /** Journal one decision — best-effort like every ledger write: the
  *  record is observability, never a gate, so a failure costs the row,
  *  not the decision. Returns whether the row landed. An existing id is
@@ -165,7 +174,7 @@ export async function recordDecision(store: StoreFace, input: DecisionInput): Pr
         contextId: input.contextId,
         createdAt: input.at ?? Date.now(),
         taskText: persist ? textOrNull(input.taskText) : null,
-        taskJson: jsonOrNull(input.task),
+        taskJson: jsonOrNull(decisionTask(input)),
         featuresJson: jsonOrNull(input.features),
         candidatesJson: persist ? jsonOrNull(input.candidates) : null,
         tableJson: persist ? jsonOrNull(input.table) : null,
