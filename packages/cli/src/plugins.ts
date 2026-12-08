@@ -1279,6 +1279,20 @@ export const PLUGINS: BroPlugin[] = [
     skill: 'sweep',
     configKey: 'sweep',
     configSchema: sweepSection,
+    contract: {
+      subs: {
+        open: {
+          flags: {
+            'dry-run': 'print the candidate set without writing',
+          },
+          exits: {
+            0: 'stale open beads closed (or reported, with --dry-run)',
+            1: 'store has no issue_prefix — ownership unprovable, writes refused',
+            2: 'usage',
+          },
+        },
+      },
+    },
   }),
   definePlugin({
     name: 'query',

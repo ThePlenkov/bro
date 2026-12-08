@@ -305,15 +305,24 @@ function closeChunks(candidates: OpenCandidate[]): OpenCandidate[][] {
 /** The write shape is bulk even when a huge queue chunks argv: each
  *  `bd close` carries many ids plus one positionally-mapped --reason per
  *  id — never a per-bead shell-out loop. */
-function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
+function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCandidate[] {
   // Narrow the check→write race: a worker can claim a candidate, or a dead
   // file can reappear, between the scan and the close. The window cannot be
   // eliminated without store-level locking, but a fresh bulk re-read plus a
   // dead-file re-probe immediately before each write shrinks it to the
   // write itself — anything that flipped is reported and skipped, not closed.
+  const closed: OpenCandidate[] = [];
   const store = taskStore(dir);
   const prefix = store.prefix();
   const root = dataRefRoot(dir);
+  if (prefix === undefined) {
+    // inPrefix treats an unknown prefix as a wildcard — that is the scan's
+    // fail-open fallback for read-only reporting, never a write licence.
+    for (const c of candidates) {
+      console.log(`skipped\t${sanitize(c.id)}\tstore prefix unreadable at write time — not closing`);
+    }
+    return closed;
+  }
   for (const chunk of closeChunks(candidates)) {
     const rows = new Map(
       getTasks(store, chunk.map(c => c.id), CLOSE_TIMEOUT_MS).map(row => [row.id, row])
@@ -321,24 +330,34 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
     const live = chunk.filter(c => {
       const row = rows.get(c.id);
       if (row === undefined || !writableOpen(row, prefix)) {
-        console.log(`skipped\t${c.id}\tclaim or status changed since the scan — not closing`);
+        console.log(`skipped\t${sanitize(c.id)}\tclaim or status changed since the scan — not closing`);
         return false;
       }
       if (root !== null && c.facts.some(f => f.startsWith('dead file '))) {
-        // A dead-file verdict must positively re-prove at write time. If the
-        // path metadata degraded since the scan (lost, emptied, no longer
-        // repo-relative), the evidence is stale — closing on it is exactly
-        // the race the re-probe exists to prevent, so skip instead.
+        // A dead-file verdict must positively re-prove at write time. When
+        // the re-probe fails — the file reappeared, or the path evidence
+        // degraded since the scan — only the dead-file FACT is stale: a
+        // candidate carrying independent evidence (landed work) still
+        // closes on that evidence; one whose every fact was dead-file is
+        // skipped, since closing on stale evidence is exactly the race the
+        // re-probe exists to prevent.
         const path = typeof row.metadata?.path === 'string' ? row.metadata.path.trim() : '';
         const rel = path === '' ? undefined : repoRelative(root, path);
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
         if (rel !== undefined && !existsSync(resolve(root, rel))) {
           return true;
         }
+        const rest = c.facts.filter(f => !f.startsWith('dead file '));
+        if (rest.length === 0) {
+          console.log(
+            `skipped\t${sanitize(c.id)}\t${rel === undefined ? 'dead-file evidence degraded since the scan' : 'dead file reappeared since the scan'} — not closing`
+          );
+          return false;
+        }
         console.log(
-          `skipped\t${c.id}\t${rel === undefined ? 'dead-file evidence degraded since the scan' : 'dead file reappeared since the scan'} — not closing`
+          `amended\t${sanitize(c.id)}\tdead-file evidence stale at write time — closing on the remaining facts`
         );
-        return false;
+        c.facts = rest;
       }
       return true;
     });
@@ -353,7 +372,9 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
     if (r.code !== 0) {
       fail(`bd close failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
     }
+    closed.push(...live);
   }
+  return closed;
 }
 
 /** Bead metadata is operator-uncontrolled input — a hostile or corrupted
@@ -368,7 +389,7 @@ function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void
       `${dryRun ? ' — no writes' : ''}`
   );
   for (const c of candidates) {
-    console.log(`${dryRun ? 'candidate' : 'closed'}\t${c.id}\t${sanitize(c.facts.join('; '))}`);
+    console.log(`${dryRun ? 'candidate' : 'closed'}\t${sanitize(c.id)}\t${sanitize(c.facts.join('; '))}`);
   }
 }
 
@@ -384,8 +405,7 @@ function cmdOpen(dir: string, dryRun: boolean): void {
     console.log('sweep open: nothing stale');
     return;
   }
-  closeOpenCandidates(dir, candidates);
-  printOpenCandidates(candidates, false);
+  printOpenCandidates(closeOpenCandidates(dir, candidates), false);
 }
 
 interface SweepCfg {

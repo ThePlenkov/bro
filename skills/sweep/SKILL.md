@@ -1,7 +1,7 @@
 ---
 
 name: sweep
-description: "Use when the user invokes /sweep or asks to close stale open beads, prune/dispose of closed beads, archive bead history, or run the harvest pipeline. Thin wrapper over `bro sweep` — mechanics live in the CLI (specs: specs/bro-pj2g.1.md, specs/bro-fgmf5.spec.md)."
+description: "Use when the user invokes /sweep or asks to close stale open beads, prune/dispose of closed beads, archive bead history, or run the harvest pipeline. Thin wrapper over `bro sweep` — mechanics live in the CLI (spec: specs/bro-pj2g.1.md)."
 ---
 
 # /sweep (bro)
@@ -25,7 +25,8 @@ every other closed bead.
   `bd orphans --json` (`--fix` is confirmation-interactive and cannot
   carry the write filter); dead-file detection reads only structured debt
   `metadata.path` with `existsSync` — never prose regexes. Claimed,
-  non-open, and foreign-prefix beads are never write candidates.
+  non-open, and foreign-prefix beads are filtered and rechecked before
+  each close; concurrent claim/status changes can still race the write.
 - `bro sweep distill` materializes the work instead of judging it:
   beads already cited as learn evidence auto-mark; the rest pour as an
   agent molecule (one step per bead — `bro flow convoy run` / `bro fleet agents

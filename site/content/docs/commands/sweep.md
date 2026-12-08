@@ -29,9 +29,12 @@ regex extraction from prose.
 
 Only beads in the current store's `issue_prefix` that are still
 `status=open` and unassigned are write candidates. Claimed beads,
-foreign-prefix beads, and non-open beads are never closed. Reads and writes
-are bulk `bd` operations; one multi-id close carries positionally mapped
-reasons. `--dry-run` prints the same candidate set without writing.
+foreign-prefix beads, and non-open beads are filtered and rechecked before
+each close — but the recheck and the write are not atomic, so a concurrent
+claim or status change can still race the write. Reads and writes are bulk
+`bd` operations; each close is a multi-id call (large queues split into
+argv-bounded chunks) carrying positionally mapped reasons. `--dry-run`
+prints the same candidate set without writing.
 
 ## The gate
 

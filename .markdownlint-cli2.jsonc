@@ -2,5 +2,5 @@
   // site/content/docs/reference is generated wholesale by
   // scripts/gen-command-docs.ts and guarded by check:command-docs. Lint the
   // generator and curated docs, not the mechanical snapshot formatting.
-  "ignores": ["site/content/docs/reference/"]
+  "ignores": ["site/content/docs/reference/**"]
 }

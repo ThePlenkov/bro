@@ -1592,6 +1592,20 @@
       "skill": "sweep",
       "configKey": "sweep",
       "plan": false,
+      "contract": {
+        "subs": {
+          "open": {
+            "flags": {
+              "dry-run": "print the candidate set without writing"
+            },
+            "exits": {
+              "0": "stale open beads closed (or reported, with --dry-run)",
+              "1": "store has no issue_prefix — ownership unprovable, writes refused",
+              "2": "usage"
+            }
+          }
+        }
+      },
       "external": false
     },
     "query": {
