@@ -2535,17 +2535,13 @@ function parseBrouter(raw) {
 		formula: formulaPath(bag),
 		router: decisionModel(bag.router),
 		contextId: str$3(bag.contextId),
-		taskTextRetentionDays: validRetention(bag.taskTextRetentionDays),
+		taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
 		migration: migrationPolicy(bag.migration)
 	};
 	return {
 		models,
 		...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== void 0))
 	};
-}
-/** The numeric retention bound — a finite non-negative integer, or absent. */
-function validRetention(raw) {
-	return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : void 0;
 }
 /** The chains bag — a pipeline over entries: keep arrays, keep non-empty
 *  string lane names, drop everything else. Absent when nothing validates. */
@@ -2554,7 +2550,8 @@ function validChains(raw) {
 	const valid = Object.entries(raw).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
 	return valid.length > 0 ? Object.fromEntries(valid) : void 0;
 }
-/** The numeric wait bound — a finite non-negative integer, or absent. */
+/** A finite non-negative integer bound — the shared numeric guard for
+*  retention and wait bounds alike, or absent. */
 function validMaxWait(raw) {
 	return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : void 0;
 }

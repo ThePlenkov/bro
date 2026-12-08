@@ -283,16 +283,11 @@ export function parseBrouter(raw: unknown): BrouterConfig {
     formula: formulaPath(bag),
     router: decisionModel(bag.router),
     contextId: str(bag.contextId),
-    taskTextRetentionDays: validRetention(bag.taskTextRetentionDays),
+    taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
     migration: migrationPolicy(bag.migration),
   };
   const validated = Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined));
   return { models, ...validated } as BrouterConfig;
-}
-
-/** The numeric retention bound — a finite non-negative integer, or absent. */
-function validRetention(raw: unknown): number | undefined {
-  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
 }
 
 /** The chains bag — a pipeline over entries: keep arrays, keep non-empty
@@ -310,7 +305,8 @@ function validChains(raw: unknown): Record<string, string[]> | undefined {
   return valid.length > 0 ? Object.fromEntries(valid) : undefined;
 }
 
-/** The numeric wait bound — a finite non-negative integer, or absent. */
+/** A finite non-negative integer bound — the shared numeric guard for
+ *  retention and wait bounds alike, or absent. */
 function validMaxWait(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
 }
