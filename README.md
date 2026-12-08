@@ -314,12 +314,12 @@ arithmetic and hard filters in code, semantic judgment on the TypeSafe
     "spawn": {
       "mode": "shadow", // off (default) | shadow | enforce
       "formula": "docs/brouter-spawn.formula.md",
-      "provider": "typesafe", // the systemone lane the judgment rides
+      "provider": "spawn-judge", // configure this judge entry under providers
       "budget": {
         "source": "gateway", // BROUTER_BUDGET_QUOTA_JSON, or "ledger"
         "path": "~/.local/state/bro/spend.jsonl", // ledger source
         "capUsd": 200,
-        "providerCapsUsd": { "typesafe": 60 }
+        "providerCapsUsd": { "kilo-cli": 60 }
       }
     }
   }
@@ -329,13 +329,14 @@ arithmetic and hard filters in code, semantic judgment on the TypeSafe
 **Modes.** `off` leaves the spawn path exactly as it was — the shipped
 default. `shadow` decides, journals and prints, then performs the ORIGINAL
 spawn (the card is marked `shadow` so an unspawned worker is never mistaken
-for a live one). `enforce` lets the verdict bind: `--detach` spawns the
-decided provider/model, and a voided verdict refuses the spawn. Operator
-flags (`--provider`, `--model`, `--class`, `--profile`) always win — the
-decider only fills what they leave unspecified.
+for a live one). Under `enforce`, detach and convoy workers use the decided
+provider/model unless an operator pin or routing-class label applies. A
+voided verdict or a decision of `current` launches no child. The `profile`
+and `isolate_worthwhile` answers are advisory, not execution settings.
 
 **The card.** `bro router spawn-decide --task "<digest>" [--needs a,b]`
-prints it, and both call sites print it inline:
+prints the card for a new ask, and both call sites can print it inline.
+The command does not replay a journal row by ID.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -361,17 +362,17 @@ prints it, and both call sites print it inline:
 ▸ brouter: worker · kilo/glm-5.3-flash (base) — decided by Jev · 1 filter · 0.5s
 ```
 
-**Fail-open ladder.** Every gap degrades to today's behavior, journaled with
+**Fail-open ladder.** Unavailable decision infrastructure falls back to the existing route, journaled with
 the reason: no decider, no formula, an unreachable backend, a 3s timeout, an
-untrusted `capacity`/`lane` answer (voided — no spawn), every lane emptied by
-the budget/capability filters, or an unknown budget source (the filter passes
-and records `budget unknown`). A malformed formula is the one thing that
-throws — it is the operator's config error, not a runtime outage.
+invalid required `capacity`/`lane` answer, or every lane emptied by filters.
+A usable required answer below the confidence bar is instead a deliberate
+refusal under `enforce`. A malformed formula throws a config error.
 
 **Hard filters (code, never the model).** The budget filter prices the
-period (monthly, arithmetic in code) from the gateway quota or the local
-spend ledger, with per-provider caps; an unreadable source is _unknown_ and
-passes. The capability filter matches a task's declared `needs` against each
+UTC calendar month from gateway quota or the local ledger. Provider caps
+apply when provider spend is known; aggregate-only quota uses its aggregate
+cap. An unreadable source is _unknown_ and passes with `budget unknown`.
+The capability filter matches a task's declared `needs` against each
 `providers.<name>.capabilities` list; an undeclared matrix is _pending_
 (kept and listed), never rejected.
 

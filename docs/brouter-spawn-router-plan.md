@@ -11,18 +11,18 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## File structure
 
-| File | Responsibility |
-| --- | --- |
-| `packages/brouter/src/spawn-budget.ts` | budget snapshot + period burn arithmetic; unknown-degradation |
-| `packages/brouter/src/spawn-capabilities.ts` | capability matrix parse + task `needs` matching + filter reasons |
-| `packages/brouter/src/spawn-formula.ts` | spawn formula file loader (frontmatter contract) + lane/candidate config |
-| `packages/brouter/src/spawn-decide.ts` | question assembly, systemone lane call, confidence combining, fail-open ladder |
-| `packages/brouter/src/spawn-card.ts` | session line + full card rendering (text) |
-| `packages/brouter/src/spawn-journal.ts` | spawn row build + replay discriminator |
-| `packages/cli/src/commands/spawn-decide-cmd.ts` | `bro brouter spawn-decide` surface (shadow default) |
-| `packages/cli/src/planes/agents.ts` (+ convoy call site) | consult decider behind `brouter.spawn.mode` |
-| `docs/brouter-spawn.formula.md` | the shipped example formula |
-| test files beside each source (`*.test.ts`) | vitest, same patterns as `decision-model.test.ts` |
+| File                                                            | Responsibility                                                                 |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `packages/brouter/src/spawn-budget.ts`                          | budget snapshot + period burn arithmetic; unknown-degradation                  |
+| `packages/brouter/src/spawn-capabilities.ts`                    | capability matrix parse + task `needs` matching + filter reasons               |
+| `packages/brouter/src/spawn-formula.ts`                         | spawn formula file loader (frontmatter contract) + lane/candidate config       |
+| `packages/brouter/src/spawn-decide.ts`                          | question assembly, systemone lane call, confidence combining, fail-open ladder |
+| `packages/brouter/src/spawn-card.ts`                            | session line + full card rendering (text)                                      |
+| `packages/brouter/src/spawn-journal.ts`                         | spawn row build + replay discriminator                                         |
+| `packages/cli/src/commands/router.ts` and `spawn-decide-cmd.ts` | `bro router spawn-decide` surface (`off` default)                              |
+| `packages/cli/src/commands/delegate.ts` and `convoy-run.ts`     | consult decider behind `brouter.spawn.mode`                                    |
+| `docs/brouter-spawn.formula.md`                                 | the shipped example formula                                                    |
+| test files beside each source (`*.test.ts`)                     | Node test runner                                                               |
 
 ## Task 1 — budget snapshot (spawn-budget.ts)
 
@@ -60,18 +60,18 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 7 — CLI surface + wiring
 
-- [x] `bro brouter spawn-decide --task "<digest>" [--needs a,b] [--task-file f]` → runs the decider (mode from config, shadow default) → prints the card; journal row written in shadow and enforce.
-- [x] Wire `delegate --detach` and `convoy-run`: mode `off` → untouched path; `shadow` → decide, journal, print card, proceed with the ORIGINAL spawn; `enforce` → verdict binds `--detach` (operator flag override wins per design §8).
+- [x] `bro router spawn-decide (--task "<digest>" or --task-file f) [--needs a,b]` runs a new ask (`off` default) and prints the card; shadow and enforce write a journal row.
+- [x] Wire `delegate --detach` and `convoy-run`: `off` leaves the spawn untouched; `shadow` prints and journals without binding; `enforce` binds both worker paths while preserving operator pins.
 - [x] Test first at the command layer with a fake decider (off/shadow/enforce × flag-override); run cli + brouter tests; commit `feat(cli): spawn decision surface and wiring`.
 
 ## Task 8 — shipped formula + docs
 
-- [x] `docs/brouter-spawn.formula.md`: example with lanes `base` (two flash-class candidates) and `smart` (two high-reasoning candidates), budget filter, capability filter, prose policy matching the design's intent section.
+- [x] `docs/brouter-spawn.formula.md`: example with `base` and `smart` lanes from the repository's provider registry, budget and capability filters, and prose policy.
 - [x] README section (brouter): modes, config keys, card example, fail-open ladder.
-- [x] Full gate: `npx nx run-many -t test -p brouter providers core cli` green; `npm run check:sast` on the tree; commit `docs(brouter): spawn router formula and guide`.
+- [x] Original implementation evidence: targeted brouter, providers, core and CLI wiring tests passed; the broader CLI batches did not all pass. See the [implementation report](../.evidence/spawn-router/impl-report.md) for counts and baseline comparisons.
 
 ## Completion gate
 
-All checkboxes ticked; targeted suites green; sast clean; branch `feat/brouter-spawn-router`
-carries one commit per task; `tmp/impl-report.md` summarizes diffs + test evidence; final
-message ends with IMPLEMENTATION READY
+Use the [implementation report](../.evidence/spawn-router/impl-report.md) for
+the recorded test and scanner scope. A reported local scanner result is not
+a full-repository or full-CLI green gate.

@@ -103,7 +103,7 @@ Diff: new `spawn-journal.ts` + test; `bench-replay.ts` gains `'spawn-row'` to
 
 **Defect found and fixed (pre-existing):** `journalDecision` minted a
 `decisionId`, returned it, and never passed it to `recordDecision` — which minted
-a *different* id. Every caller got an id that resolved to nothing; the spawn
+a _different_ id. Every caller got an id that resolved to nothing; the spawn
 layer pins that id on a registry entry, so the bug had to be fixed here. The
 existing journal tests stayed green (they list rows, never by the returned id).
 
@@ -181,7 +181,8 @@ guard that the shipped file parses with two lanes and both filters.
   batches of test files (the single-process full glob OOMs on this host):
 
   ```text
-  batch1: tests 1388  pass 1386  fail 1   (dogfood .files — fails on main)
+  batch1: tests 1388  pass 1386  fail 1   (dogfood .files — fails on main;
+                                          1 result not classified in the recorded output)
   batch2: tests 551   pass 545   fail 6   (serve files — flake with shared ports;
                                            each passes alone, and serve-conductor
                                            fails on main too)
@@ -190,7 +191,9 @@ guard that the shipped file parses with two lanes and both filters.
 
   New wiring tests: `delegate.test.ts` 21/21, `spawn-decide-cmd.test.ts` 13/13,
   `convoy-run.test.ts` 5/5.
-- `npm run check:sast` → **rc=0** (`Summary: 0 error(s)`, duplication 1.21%).
+- Original local `npm run check:sast` run reported rc=0 (`Summary: 0 error(s)`,
+  duplication 1.21%). The exact local patch state was not captured; this is
+  not evidence of an added-lines scan or a clean full-repository scan.
 
 ## Calls made
 
@@ -206,9 +209,9 @@ guard that the shipped file parses with two lanes and both filters.
    name); only `subagent`/`worker` consult the lane.
 6. **Confident `lane` naming a filtered-empty lane falls to the next lane by
    cost order** (design §9) rather than voiding a confident answer.
-7. **Cache stores ANSWERS ONLY, filters re-run every time** — a cached budget
-   verdict would spend past a cap. Digest-keyed key = `{task, needs, budget
-   facts, lanes offered}`, 24h TTL.
+7. **Cache stores answers only and reruns the filters.** The review fix
+   versions the key and includes project, opaque task hash, wire questions
+   and live filter facts; entries have a 24h TTL.
 8. **`spawn-decide-cmd` lives in the CLI layer**, not brouter: it is the only
    layer that owns bro.config.json, the provider registry and file paths.
    Brouter stays policy-only (shapes, arithmetic, combine rules).
@@ -218,10 +221,11 @@ guard that the shipped file parses with two lanes and both filters.
     an advisory surface must never stall a queue.
 11. **Config parse added to core** (`brouter.spawn`, `BrouterSpawnConfig`);
     a malformed section drops with a warning and defaults to `off`.
-12. **`scripts/check-sast.ts` fixed to honor its own docstring** — it claimed
-    "changed files" but reported a touched file's whole legacy backlog. It now
-    scopes findings to added/rewritten lines (and skips `.test.ts` fixtures).
-    Without this the gate could never pass: `main` itself reports 5 findings.
+12. **Committed scanner scope:** `scripts/check-sast.ts` passes entire
+    changed files to its analyzers, not just changed lines. Codacy's ESLint
+    exclusion for test files is separate from duplication scanning, which
+    still receives changed test files. The original run reported five
+    baseline findings on `main`; the raw baseline output was not retained here.
 13. **Pre-existing defect fixed in `context.ts`**: `journalDecision` returned a
     minted id it never passed to `recordDecision`, so callers got an id that
     resolved to nothing. The spawn layer pins that id on the registry entry.
