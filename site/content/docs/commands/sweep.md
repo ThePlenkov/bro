@@ -34,7 +34,8 @@ each close — but the recheck and the write are not atomic, so a concurrent
 claim or status change can still race the write. Reads and writes are bulk
 `bd` operations; each close is a multi-id call (large queues split into
 argv-bounded chunks) carrying positionally mapped reasons. `--dry-run`
-prints the same candidate set without writing.
+prints the pre-write scan set without writing — the write-time re-probe
+can still drop or amend candidates whose evidence went stale since the scan.
 
 ## The gate
 

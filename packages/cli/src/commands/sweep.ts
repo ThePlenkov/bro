@@ -15,7 +15,7 @@
  *            feature; --force overrides explicitly, never silently.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, statSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, statSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
@@ -198,15 +198,24 @@ function repoRelative(root: string, path: string): string | undefined {
     // ancestor instead; the confinement verdict then reflects where the
     // probe actually lands.
     let probe = target;
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- probe paths derive from repoRelative-validated input under the realpath-verified root
-    if (!existsSync(probe)) {
+    // lstat, not existsSync: a symlink component must count as present so
+    // the realpath resolution below evaluates IT — existsSync follows the
+    // link and a dangling one would be walked past, hiding the escape.
+    const present = (p: string): boolean => {
+      try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- probe paths derive from repoRelative-validated input under the realpath-verified root
+        lstatSync(p);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (!present(probe)) {
       let dir = dirname(probe);
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
-      while (!existsSync(dir) && dir !== dirname(dir)) {
+      while (!present(dir) && dir !== dirname(dir)) {
         dir = dirname(dir);
       }
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
-      probe = existsSync(dir) ? dir : probe;
+      probe = present(dir) ? dir : probe;
     }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
     const realTarget = existsSync(probe) ? realpathSync(probe) : probe;
@@ -234,20 +243,35 @@ function addDeadFileCandidates(
     if (!writableOpen(row, prefix)) {
       continue;
     }
-    const path = row.metadata?.path;
+    const pathRaw = row.metadata?.path;
     // Non-file debt rows (stale-PR sweep debt, thread-level findings)
     // carry no path or an empty one — absence is not a dead-file signal.
-    if (typeof path !== 'string' || path.trim() === '') {
+    if (typeof pathRaw !== 'string' || pathRaw.trim() === '') {
+      continue;
+    }
+    // Trim once so scan and write-time re-probe read the same file.
+    const path = pathRaw.trim();
+    if (path.includes('\\')) {
+      // Separator semantics are platform-dependent: a path written on
+      // Windows means something different from its POSIX reading, and we
+      // cannot tell which the bead's author meant. Unverifiable, not dead.
+      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path carries backslashes — separator semantics unverifiable`);
       continue;
     }
     const rel = repoRelative(root, path);
     if (rel === undefined) {
-      console.log(`skipped\t${row.id}\tmetadata.path is not repo-relative: ${sanitize(path)}`);
+      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path is not repo-relative: ${sanitize(path)}`);
       continue;
     }
+    // Tri-state like the write-time probe: only ENOENT-positive absence is
+    // dead-file evidence; inaccessible or inconclusive paths are skipped,
+    // never closed on a guess.
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root
-    if (!existsSync(resolve(root, rel))) {
+    const missing = fileMissing(resolve(root, rel));
+    if (missing === true) {
       addFact(candidates, row, `dead file ${path}`);
+    } else if (missing === undefined) {
+      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path unreadable — dead-file evidence inconclusive`);
     }
   }
 }
@@ -296,7 +320,10 @@ function fileMissing(p: string): boolean | undefined {
     statSync(p);
     return false;
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? true : undefined;
+    // ENOTDIR means an ancestor is a regular file — the path cannot exist,
+    // which is as positive a proof of missing as ENOENT.
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? true : undefined;
   }
 }
 
@@ -357,7 +384,24 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
         console.log(`skipped\t${sanitize(c.id)}\tclaim or status changed since the scan — not closing`);
         return false;
       }
-      if (root !== null && c.facts.some(f => f.startsWith('dead file '))) {
+      const deadFileLeg = c.facts.some(f => f.startsWith('dead file '));
+      if (root === null && deadFileLeg) {
+        // No root at write time means no re-probe is possible — and a
+        // dead-file verdict REQUIRES positive write-time proof. Independent
+        // evidence (landed work) still closes on its own merits.
+        const rest = c.facts.filter(f => !f.startsWith('dead file '));
+        if (rest.length === 0) {
+          console.log(`skipped\t${sanitize(c.id)}\troot unavailable at write time — dead-file evidence unprovable`);
+          return false;
+        }
+        console.log(`amended\t${sanitize(c.id)}\troot unavailable — dead-file facts dropped, closing on the rest`);
+        c.facts = rest;
+      }
+      if (deadFileLeg && row.labels !== undefined && !(row.labels ?? []).includes('debt')) {
+        console.log(`skipped\t${sanitize(c.id)}\tdebt label lost since the scan — not closing`);
+        return false;
+      }
+      if (root !== null && deadFileLeg) {
         // A dead-file verdict must positively re-prove at write time. When
         // the re-probe fails — the file reappeared, or the path evidence
         // degraded since the scan — only the dead-file FACT is stale: a
