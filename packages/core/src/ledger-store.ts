@@ -265,6 +265,15 @@ function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 16);
 }
 
+/** Canonicalize the caller's checkout path — canonicalization of an
+ *  inherently dynamic path is the entire purpose, so the scanner's
+ *  literal-path heuristic cannot apply; suppressed once here instead of
+ *  at every call site. */
+function canonicalRealpath(cwd: string): string {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- cwd is the caller-supplied checkout path; canonicalizing it is the function's purpose
+  return realpathSync(cwd);
+}
+
 /** Project identity per the epic spec — `projectId` (remote hash, else
  *  git-common-dir realpath) with the no-git fallback of the folder's own
  *  realpath. */
@@ -275,7 +284,7 @@ export function sessionProject(cwd: string): string | undefined {
     // no remote and no git common dir — the folder itself is the project
   }
   try {
-    return digest(realpathSync(cwd));
+    return digest(canonicalRealpath(cwd));
   } catch {
     return undefined;
   }
@@ -290,7 +299,7 @@ export function sessionSnapshotProject(cwd: string): string | undefined {
     return undefined;
   }
   try {
-    return `${project}-${digest(realpathSync(cwd))}`;
+    return `${project}-${digest(canonicalRealpath(cwd))}`;
   } catch {
     return project;
   }
@@ -323,6 +332,78 @@ function pidStart(pid: number): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Batch-resolve start stamps for many pids in ONE `ps` call. Semantics
+ *  match `pidStart`: a live pid maps to its `lstart=` string, a dead or
+ *  unresolvable one to undefined. A cold drain of a long-lived spool can
+ *  carry thousands of distinct pids — paying a fork per pid blew every
+ *  hook deadline under WSL (fork ≈ 10ms × 6.5k pids ≈ 60s, probe budget
+ *  15s), and since the drain cursor only advances on a completed drain,
+ *  the same rows were re-forked on every attempt. Falls back to per-pid
+ *  probes when the bulk listing fails wholesale — a missing `ps` must
+ *  degrade, not throw the drain. */
+function pidStartsMany(pids: number[]): Map<number, string | undefined> {
+  const out = new Map<number, string | undefined>();
+  if (pids.length === 0) {
+    return out;
+  }
+  // The bulk `ps` table lists EVERY process on the host — only the
+  // drain's requested pids may enter the map; otherwise ctx.pidStarts
+  // inflates with thousands of irrelevant rows on a busy host.
+  const wanted = new Set(pids);
+  try {
+    const text = execFileSync(
+      'ps', // NOSONAR — PATH lookup is the contract; the table is bulk-parsed below
+      // `-e`, not `-a`: `-a` omits session leaders on Linux, and a spool
+      // row's pid often IS one — those rows would lose their start stamp
+      // and fail open on pid reuse. maxBuffer is sized for ~200k processes
+      // at ~40 bytes a row — the 1MiB default ENOBUFSes on big hosts and
+      // drops into the per-pid fallback, resurrecting the fork storm.
+      ['-eo', 'pid=,lstart='],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        maxBuffer: 8 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    );
+    for (const line of text.split('\n')) {
+      const row = line.trim();
+      const sep = row.indexOf(' ');
+      if (row === '' || sep <= 0) {
+        continue;
+      }
+      const pid = Number(row.slice(0, sep));
+      const lstart = row.slice(sep + 1).trim();
+      if (Number.isInteger(pid) && pid > 0 && lstart !== '' && wanted.has(pid)) {
+        out.set(pid, lstart);
+      }
+    }
+  } catch {
+    // bounded fallback, in count AND wall-clock: a fork is ~10ms but a
+    // wedged probe can burn its full timeout, and 200 worst-case probes
+    // would blow the 15s hook deadline. Probes stop at the earlier of
+    // 200 pids or the time budget; the rest degrade to undefined (drain
+    // still advances; reuse protection fails open for exactly those rows)
+    const deadline = Date.now() + 5000;
+    let budgeted = 0;
+    for (const pid of pids) {
+      if (budgeted < 200 && Date.now() < deadline) {
+        budgeted += 1;
+        out.set(pid, pidStart(pid));
+      } else {
+        out.set(pid, undefined);
+      }
+    }
+    return out;
+  }
+  for (const pid of pids) {
+    if (!out.has(pid)) {
+      out.set(pid, undefined);
+    }
+  }
+  return out;
 }
 
 interface EventInsert {
@@ -435,12 +516,11 @@ function percentileOf(sorted: number[], fraction: number): number | null {
   if (sorted.length === 0) {
     return null;
   }
+  // indices are provably in-range for fraction in [0,1] — the contract —
+  // and the linter proves it; out-of-contract fractions are caller bugs
   const position = (sorted.length - 1) * fraction;
   const low = sorted[Math.floor(position)];
   const high = sorted[Math.ceil(position)];
-  if (low === undefined || high === undefined) {
-    return null;
-  }
   return Math.round(low + (high - low) * (position - Math.floor(position)));
 }
 
@@ -558,9 +638,6 @@ function pairMs(
     pairStarts.set(rec.id, tsMs);
     return undefined;
   }
-  if (rec.phase !== 'end') {
-    return undefined;
-  }
   let startTs = pairStarts.get(rec.id);
   if (startTs === undefined) {
     const row = db
@@ -583,14 +660,12 @@ function renewClaimsHeartbeat(
   sid: string,
   nowMs: number
 ): number {
-  return (
-    db
-      .prepare(
-        `UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
+  return db
+    .prepare(
+      `UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
          WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`
-      )
-      .run(nowMs, host, sid).changes ?? 0
-  );
+    )
+    .run(nowMs, host, sid).changes;
 }
 
 /** Session upsert for one record — only rows carrying a sid touch the
@@ -843,13 +918,11 @@ function buildStore(db: SqliteDatabase): LedgerStore {
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
         return {};
       }
-      const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) {
-          out[k] = v;
-        }
-      }
-      return out;
+      return Object.fromEntries(
+        Object.entries(parsed).filter(
+          ([, v]) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+        )
+      ) as Record<string, number>;
     } catch {
       return {};
     }
@@ -944,7 +1017,7 @@ function buildStore(db: SqliteDatabase): LedgerStore {
               state: s.state,
               spawnedBy: s.spawnedBy,
             });
-          } else if (row.kind === 'install') {
+          } else {
             const i = row as LedgerInstallRow;
             upsertInstall(db, {
               host: i.host,
@@ -1258,15 +1331,24 @@ export function drainIntoStore(
   };
   // pre-resolve project/branch/pid_start OUTSIDE the write transaction —
   // git/ps spawns must not hold the single-writer lock
+  const pids: number[] = [];
   for (const batch of batches) {
     for (const r of batch.rows) {
       if (r.cwd !== undefined && !ctx.projects.has(r.cwd)) {
         ctx.projects.set(r.cwd, { project: sessionProject(r.cwd), branch: sessionBranch(r.cwd) });
       }
       if (r.pid !== undefined && !ctx.pidStarts.has(r.pid)) {
-        ctx.pidStarts.set(r.pid, pidStart(r.pid));
+        ctx.pidStarts.set(r.pid, undefined); // placeholder — batch-resolved below
+        pids.push(r.pid);
       }
     }
+  }
+  // ONE `ps` call for every distinct pid in the drain (see pidStartsMany):
+  // the per-pid fork made a large spool unre-drainable — every probe
+  // timed out before the cursor could advance, so the same rows (and the
+  // same thousands of forks) were paid again on every attempt.
+  for (const [pid, start] of pidStartsMany(pids)) {
+    ctx.pidStarts.set(pid, start);
   }
   const counts = store.ingest(batches, ctx);
   store.checkpoint();

@@ -7081,6 +7081,13 @@ const LEDGER_MAINTENANCE_MS = 6e4;
 function digest(value) {
 	return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
+/** Canonicalize the caller's checkout path — canonicalization of an
+*  inherently dynamic path is the entire purpose, so the scanner's
+*  literal-path heuristic cannot apply; suppressed once here instead of
+*  at every call site. */
+function canonicalRealpath(cwd) {
+	return realpathSync(cwd);
+}
 /** Project identity per the epic spec — `projectId` (remote hash, else
 *  git-common-dir realpath) with the no-git fallback of the folder's own
 *  realpath. */
@@ -7089,7 +7096,7 @@ function sessionProject(cwd) {
 		return projectId(cwd);
 	} catch {}
 	try {
-		return digest(realpathSync(cwd));
+		return digest(canonicalRealpath(cwd));
 	} catch {
 		return;
 	}
@@ -7130,6 +7137,50 @@ function pidStart(pid) {
 		return;
 	}
 }
+/** Batch-resolve start stamps for many pids in ONE `ps` call. Semantics
+*  match `pidStart`: a live pid maps to its `lstart=` string, a dead or
+*  unresolvable one to undefined. A cold drain of a long-lived spool can
+*  carry thousands of distinct pids — paying a fork per pid blew every
+*  hook deadline under WSL (fork ≈ 10ms × 6.5k pids ≈ 60s, probe budget
+*  15s), and since the drain cursor only advances on a completed drain,
+*  the same rows were re-forked on every attempt. Falls back to per-pid
+*  probes when the bulk listing fails wholesale — a missing `ps` must
+*  degrade, not throw the drain. */
+function pidStartsMany(pids) {
+	const out = /* @__PURE__ */ new Map();
+	if (pids.length === 0) return out;
+	const wanted = new Set(pids);
+	try {
+		const text$1 = execFileSync("ps", ["-eo", "pid=,lstart="], {
+			encoding: "utf8",
+			timeout: 5e3,
+			maxBuffer: 8 * 1024 * 1024,
+			stdio: [
+				"ignore",
+				"pipe",
+				"ignore"
+			]
+		});
+		for (const line of text$1.split("\n")) {
+			const row = line.trim();
+			const sep$1 = row.indexOf(" ");
+			if (row === "" || sep$1 <= 0) continue;
+			const pid = Number(row.slice(0, sep$1));
+			const lstart = row.slice(sep$1 + 1).trim();
+			if (Number.isInteger(pid) && pid > 0 && lstart !== "" && wanted.has(pid)) out.set(pid, lstart);
+		}
+	} catch {
+		const deadline = Date.now() + 5e3;
+		let budgeted = 0;
+		for (const pid of pids) if (budgeted < 200 && Date.now() < deadline) {
+			budgeted += 1;
+			out.set(pid, pidStart(pid));
+		} else out.set(pid, void 0);
+		return out;
+	}
+	for (const pid of pids) if (!out.has(pid)) out.set(pid, void 0);
+	return out;
+}
 function insertEvent(db, e) {
 	db.prepare(`INSERT INTO events(ts, host, sid, project, event, phase, ms, outcome, launcher, detail_json, pair)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(e.ts, e.host, e.sid ?? null, e.project ?? null, e.event, e.phase, e.ms ?? null, e.outcome ?? null, e.launcher ?? null, e.detail === void 0 ? null : JSON.stringify(e.detail), e.pair ?? null);
@@ -7168,7 +7219,6 @@ function percentileOf(sorted, fraction) {
 	const position = (sorted.length - 1) * fraction;
 	const low = sorted[Math.floor(position)];
 	const high = sorted[Math.ceil(position)];
-	if (low === void 0 || high === void 0) return null;
 	return Math.round(low + (high - low) * (position - Math.floor(position)));
 }
 /** Recompute one UTC day's hook_stats_daily row set from the events
@@ -7235,7 +7285,6 @@ function pairMs(db, rec, pairStarts, tsMs) {
 		pairStarts.set(rec.id, tsMs);
 		return;
 	}
-	if (rec.phase !== "end") return;
 	let startTs = pairStarts.get(rec.id);
 	if (startTs === void 0) startTs = db.prepare(`SELECT ts FROM events WHERE pair = ? AND phase = 'start' ORDER BY ts LIMIT 1`).get(rec.id)?.ts;
 	return startTs !== void 0 && tsMs >= startTs ? tsMs - startTs : void 0;
@@ -7248,7 +7297,7 @@ function pairMs(db, rec, pairStarts, tsMs) {
 *  ClaimsStoreOps.renewSession — keep them on this single statement. */
 function renewClaimsHeartbeat(db, host, sid, nowMs) {
 	return db.prepare(`UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
-         WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`).run(nowMs, host, sid).changes ?? 0;
+         WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`).run(nowMs, host, sid).changes;
 }
 /** Session upsert for one record — only rows carrying a sid touch the
 *  sessions table (v1 rows and sid-less v2 rows skip it). */
@@ -7426,9 +7475,7 @@ function buildStore(db) {
 		try {
 			const parsed = JSON.parse(row.value);
 			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-			const out = {};
-			for (const [k, v] of Object.entries(parsed)) if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) out[k] = v;
-			return out;
+			return Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0));
 		} catch {
 			return {};
 		}
@@ -7511,7 +7558,7 @@ function buildStore(db) {
 						state: s.state,
 						spawnedBy: s.spawnedBy
 					});
-				} else if (row.kind === "install") {
+				} else {
 					const i = row;
 					upsertInstall(db, {
 						host: i.host,
@@ -7744,13 +7791,18 @@ function drainIntoStore(store, spoolPath, opts = {}) {
 		projects: /* @__PURE__ */ new Map(),
 		pidStarts: /* @__PURE__ */ new Map()
 	};
+	const pids = [];
 	for (const batch of batches) for (const r of batch.rows) {
 		if (r.cwd !== void 0 && !ctx.projects.has(r.cwd)) ctx.projects.set(r.cwd, {
 			project: sessionProject(r.cwd),
 			branch: sessionBranch(r.cwd)
 		});
-		if (r.pid !== void 0 && !ctx.pidStarts.has(r.pid)) ctx.pidStarts.set(r.pid, pidStart(r.pid));
+		if (r.pid !== void 0 && !ctx.pidStarts.has(r.pid)) {
+			ctx.pidStarts.set(r.pid, void 0);
+			pids.push(r.pid);
+		}
 	}
+	for (const [pid, start] of pidStartsMany(pids)) ctx.pidStarts.set(pid, start);
 	const counts = store.ingest(batches, ctx);
 	store.checkpoint();
 	return {
