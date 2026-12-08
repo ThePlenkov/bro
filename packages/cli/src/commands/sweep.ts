@@ -15,7 +15,7 @@
  *            feature; --force overrides explicitly, never silently.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
@@ -174,11 +174,29 @@ function addLandedCandidates(
  *  absolute or escaping the root is reported and skipped — never a write
  *  candidate, never a silent drop. */
 function repoRelative(root: string, path: string): string | undefined {
-  if (isAbsolute(path)) {
+  // Windows-absolute shapes (`C:\...`, `\\host\share`) are relative on
+  // POSIX but absolute in intent — a shared store crosses hosts, so reject
+  // them on every platform rather than resolving them inside the root.
+  if (isAbsolute(path) || /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('\\\\')) {
     return undefined;
   }
   const rel = relative(root, resolve(root, path));
   if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return undefined;
+  }
+  // Lexical confinement is not enough: an in-repo symlink can point outside
+  // the checkout, and probing through it leaks existence facts (and closes
+  // beads on foreign files). Compare realpaths — a missing target resolves
+  // to itself, which is exactly the dead-file case the probe cares about.
+  try {
+    const realRoot = realpathSync(root);
+    const target = resolve(root, rel);
+    const realTarget = existsSync(target) ? realpathSync(target) : target;
+    const realRel = relative(realRoot, realTarget);
+    if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+      return undefined;
+    }
+  } catch {
     return undefined;
   }
   return rel;
@@ -206,7 +224,7 @@ function addDeadFileCandidates(
     }
     const rel = repoRelative(root, path);
     if (rel === undefined) {
-      console.log(`skipped\t${row.id}\tmetadata.path is not repo-relative: ${path}`);
+      console.log(`skipped\t${row.id}\tmetadata.path is not repo-relative: ${sanitize(path)}`);
       continue;
     }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root
@@ -219,6 +237,16 @@ function addDeadFileCandidates(
 function staleOpenCandidates(dir: string): OpenCandidate[] {
   const store = taskStore(dir);
   const prefix = store.prefix();
+  // Fail closed on foreign ownership: with no issue_prefix every id passes
+  // inPrefix, and a shared/replicated store can carry another project's
+  // beads — sweep would close them. Ownership is unprovable without the
+  // prefix, so the write legs refuse to run and say why.
+  if (prefix === undefined) {
+    fail(
+      'task store has no issue_prefix — sweep cannot prove bead ownership, refusing writes. Set one: bd config set issue_prefix <prefix>',
+      EXIT.error
+    );
+  }
   const candidates = new Map<string, OpenCandidate>();
   addLandedCandidates(dir, store, prefix, candidates);
   const root = dataRefRoot(dir);
@@ -229,7 +257,13 @@ function staleOpenCandidates(dir: string): OpenCandidate[] {
   return [...candidates.values()];
 }
 
-const closeReason = (c: OpenCandidate): string => `sweep open: ${c.facts.join('; ')}`;
+// A path of unbounded length must not blow the argv budget even when the
+// bead closes alone — the reason is operator-facing evidence, not a byte
+// copy: truncate the middle, keep both ends for recognition.
+const closeReason = (c: OpenCandidate): string => {
+  const full = sanitize(`sweep open: ${c.facts.join('; ')}`);
+  return full.length <= 200 ? full : `${full.slice(0, 120)}…${full.slice(-60)}`;
+};
 
 /** One candidate's conservative argv cost: id + one `--reason` token
  *  pair, with slack for separators and quoting. */
@@ -259,9 +293,47 @@ function closeChunks(candidates: OpenCandidate[]): OpenCandidate[][] {
  *  `bd close` carries many ids plus one positionally-mapped --reason per
  *  id — never a per-bead shell-out loop. */
 function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
+  // Narrow the check→write race: a worker can claim a candidate, or a dead
+  // file can reappear, between the scan and the close. The window cannot be
+  // eliminated without store-level locking, but a fresh bulk re-read plus a
+  // dead-file re-probe immediately before each write shrinks it to the
+  // write itself — anything that flipped is reported and skipped, not closed.
+  const store = taskStore(dir);
+  const prefix = store.prefix();
+  const root = dataRefRoot(dir);
   for (const chunk of closeChunks(candidates)) {
-    const args = ['close', ...chunk.map(c => c.id)];
-    for (const c of chunk) {
+    const rows = new Map(
+      getTasks(store, chunk.map(c => c.id), CLOSE_TIMEOUT_MS).map(row => [row.id, row])
+    );
+    const live = chunk.filter(c => {
+      const row = rows.get(c.id);
+      if (row === undefined || !writableOpen(row, prefix)) {
+        console.log(`skipped\t${c.id}\tclaim or status changed since the scan — not closing`);
+        return false;
+      }
+      if (
+        root !== null &&
+        c.facts.some(f => f.startsWith('dead file ')) &&
+        typeof row.metadata?.path === 'string' &&
+        row.metadata.path.trim() !== ''
+      ) {
+        const rel = repoRelative(root, row.metadata.path);
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
+        if (rel !== undefined && !existsSync(resolve(root, rel))) {
+          return true;
+        }
+        if (rel !== undefined) {
+          console.log(`skipped\t${c.id}\tdead file reappeared since the scan — not closing`);
+          return false;
+        }
+      }
+      return true;
+    });
+    if (live.length === 0) {
+      continue;
+    }
+    const args = ['close', ...live.map(c => c.id)];
+    for (const c of live) {
       args.push('--reason', closeReason(c));
     }
     const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
@@ -271,13 +343,19 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
   }
 }
 
+/** Bead metadata is operator-uncontrolled input — a hostile or corrupted
+ *  path can carry terminal control sequences into the sweep report. Strip
+ *  C0/C1 controls before anything reaches the tty or a close reason. */
+const sanitize = (s: string): string =>
+  s.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+
 function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void {
   console.log(
     `sweep open${dryRun ? ' --dry-run' : ''}: ${candidates.length} stale bead(s)` +
       `${dryRun ? ' — no writes' : ''}`
   );
   for (const c of candidates) {
-    console.log(`${dryRun ? 'candidate' : 'closed'}\t${c.id}\t${c.facts.join('; ')}`);
+    console.log(`${dryRun ? 'candidate' : 'closed'}\t${c.id}\t${sanitize(c.facts.join('; '))}`);
   }
 }
 

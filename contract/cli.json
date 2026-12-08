@@ -108,6 +108,7 @@
     "pipeline": {
       "summary": "pipeline customer surface — accept verdicts, intake answers",
       "members": [
+        "ship",
         "pipeline"
       ]
     }
@@ -218,7 +219,7 @@
     "act": {
       "name": "act",
       "group": "review",
-      "summary": "Open-PR loop: status|annotations|threads|resolve|reply|merge|dismiss",
+      "summary": "Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss",
       "spellings": [
         "act",
         "review act"
@@ -293,6 +294,44 @@
           "0": "MERGED — cycle complete",
           "1": "blocked gate, closed-unmerged PR, timeout, or merge failure",
           "2": "usage"
+        }
+      },
+      "external": false
+    },
+    "ship": {
+      "name": "ship",
+      "group": "pipeline",
+      "summary": "Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle",
+      "spellings": [
+        "ship",
+        "pipeline ship"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "skill": "ship",
+      "configKey": "ship",
+      "plan": false,
+      "contract": {
+        "flags": {
+          "--dry-run": "print the resolved entry stage and stage plan — writes nothing",
+          "--json": "one verdict line on stdout: run, pr, verdict, stage, bundle, reasons"
+        },
+        "exits": {
+          "0": "proven — every required check green on the landed commit",
+          "1": "parked (merge did not land), red, or unverifiable",
+          "2": "usage — no/unsupported target, unknown flag (--admin is refused)"
+        },
+        "subs": {
+          "status": {
+            "flags": {
+              "--json": "machine-readable run list, or one run with its proof bundle"
+            },
+            "exits": {
+              "0": "runs listed, or the named run shown",
+              "1": "the named run is absent or unreadable",
+              "2": "usage"
+            }
+          }
         }
       },
       "external": false
@@ -424,7 +463,7 @@
     "pipeline": {
       "name": "pipeline",
       "group": "pipeline",
-      "summary": "Pipeline surface — run|accept|answer|wake: queue→run starter, verdict store, settled-run waker",
+      "summary": "Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker",
       "spellings": [
         "pipeline"
       ],
@@ -475,6 +514,19 @@
               "0": "answers recorded on the run channel",
               "1": "no run awaiting answers or an unreadable file",
               "2": "usage"
+            }
+          },
+          "delegate": {
+            "flags": {
+              "<item>": "the pipeline item whose run is parked at accept",
+              "<spec>": "judge (every stage), judge=<stage>,… (listed stages) or none (revoke)",
+              "--by <id>": "signer identity — must be the run customer for the record to bind",
+              "--run <id>": "the run to write to — default: the sole run parked at accept"
+            },
+            "exits": {
+              "0": "delegation recorded on the run channel",
+              "1": "no run awaiting, an ambiguous target, or an unresolvable signer",
+              "2": "usage or an invalid delegation spec (judge, judge=<stage>,… or none)"
             }
           },
           "wake": {
@@ -678,7 +730,7 @@
     "delegate": {
       "name": "delegate",
       "group": "fleet",
-      "summary": "Activate another agent — sync ask (--wait, pooled ACP turn) or detached registry spawn (--detach)",
+      "summary": "Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)",
       "spellings": [
         "delegate",
         "fleet delegate"
@@ -689,19 +741,19 @@
       "plan": false,
       "contract": {
         "flags": {
-          "--wait": "sync short ask — one pooled ACP turn; reply text on stdout (default)",
+          "--wait": "sync short ask — one pooled ACP or api chat turn; reply text on stdout (default)",
           "--detach": "real work — the registry spawn `bro agents run` takes; returns the agentId",
           "--prompt <text>": "literal prompt (positional text is the same channel)",
           "--prompt-file <file>": "prompt from a file",
-          "--provider <name>": "providers.<name> pin — --wait needs an acp entry",
+          "--provider <name>": "providers.<name> pin — --wait needs an acp entry or api chat model",
           "--class <name>": "fleet.routing lane — chain[0] supplies the provider (exclusive with --provider)",
-          "--model <m>": "model override — --wait pins it on the ACP session",
+          "--model <m>": "model override — --wait pins it on the ACP session or chat request",
           "--timeout <sec>": "--wait deadline (default 120)",
           "--connector <name>": "--detach backend pin",
           "--worktree <path>": "--detach worktree (default: minted <repo>--adhoc-*)",
           "--auto-approve": "--detach ACP permission policy",
           "--beads-dir <dir>": "shared store override",
-          "--json": "{mode,provider,model,class?,stopReason,text,delegatedBy?} for wait; {mode,delegatedBy?,agent} for detach"
+          "--json": "{mode,provider,model,class?,stopReason,text,delegatedBy?} for wait (stopReason is null when chat reports none); {mode,delegatedBy?,agent} for detach"
         },
         "exits": {
           "0": "delegation served — reply printed (--wait) or agent spawned (--detach)",
@@ -1260,7 +1312,7 @@
     "spec": {
       "name": "spec",
       "group": "spec",
-      "summary": "Spec-driven development policy: check|new (sdd.mode gates hooks)",
+      "summary": "Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init",
       "spellings": [
         "spec"
       ],
@@ -1562,7 +1614,7 @@
     "mesh": {
       "name": "mesh",
       "group": "mesh",
-      "summary": "Inter-rig work federation: me|peers|pull|inbox|request|claim|done|accept|reject|wait (specs/mesh)",
+      "summary": "Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings",
       "spellings": [
         "mesh"
       ],
