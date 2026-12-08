@@ -15,7 +15,7 @@
  *            feature; --force overrides explicitly, never silently.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
