@@ -44,9 +44,9 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 4 — spawn decider (spawn-decide.ts)
 
-- [ ] Test first with a fake systemone client: one request, five questions (`isolate_worthwhile` noul; `capacity` choice; `profile` choice; `agent_kind` choice; `lane` choice) → answers mapped; below-threshold `capacity`/`lane` → decision `{status:"voided", reason}`; below-threshold `kind`/`profile` → lane default; filters run BEFORE the model call; all-lanes-empty → `{status:"fallback", to:"table-order"}`.
-- [ ] Interface: `decideSpawn(input: { taskDigest, needs, budget, candidates, formula, decider }) → SpawnDecision` where `SpawnDecision = { status: "decided"|"voided"|"fallback", capacity?, profile?, kind?, model?, lane?, probabilities, filtersFired, modelId, ms }`. Uses `systemoneCall` from `@broject/providers` with the configured lane entry; timeout 3s; digest-keyed cache via `decision-cache`.
-- [ ] Implement; run brouter tests; commit `feat(brouter): spawn decider on the systemone wire`.
+- [x] Test first with a fake systemone client: one request, five questions (`isolate_worthwhile` noul; `capacity` choice; `profile` choice; `agent_kind` choice; `lane` choice) → answers mapped; below-threshold `capacity`/`lane` → decision `{status:"voided", reason}`; below-threshold `kind`/`profile` → lane default; filters run BEFORE the model call; all-lanes-empty → `{status:"fallback", to:"table-order"}`.
+- [x] Interface: `decideSpawn(input: { taskDigest, needs, budget, candidates, formula, decider }) → SpawnDecision` where `SpawnDecision = { status: "decided"|"voided"|"fallback", capacity?, profile?, kind?, model?, lane?, probabilities, filtersFired, modelId, ms }`. Uses `systemoneCall` from `@broject/providers` with the configured lane entry; timeout 3s; digest-keyed cache via `decision-cache`.
+- [x] Implement; run brouter tests; commit `feat(brouter): spawn decider on the systemone wire`.
 
 ## Task 5 — journal + replay discriminator (spawn-journal.ts, context.ts)
 

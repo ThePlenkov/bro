@@ -214,10 +214,10 @@ function questionOf(id: string, raw: unknown, problems: string[]): FormulaQuesti
     return undefined;
   }
   const instructions = nonEmpty(raw.instructions) ? raw.instructions.trim() : undefined;
-  const withText = <T extends object>(q: T): T =>
-    instructions === undefined ? q : { ...q, instructions };
+  const withText = <T extends FormulaQuestion>(q: T): T =>
+    (instructions === undefined ? q : { ...q, instructions }) as T;
   if (raw.type === 'bool') {
-    return withText({ type: 'bool' });
+    return withText({ type: 'bool' } as FormulaQuestion);
   }
   if (raw.type === 'choice') {
     if (raw.options !== undefined) {
@@ -226,10 +226,10 @@ function questionOf(id: string, raw: unknown, problems: string[]): FormulaQuesti
         problems.push(`questions.${id}.options: must be non-empty strings`);
         return undefined;
       }
-      return withText({ type: 'choice', options });
+      return withText({ type: 'choice', options } as FormulaQuestion);
     }
     // options are filled by the decider from the live candidates
-    return withText({ type: 'choice', options: [] });
+    return withText({ type: 'choice', options: [] } as FormulaQuestion);
   }
   if (raw.type === 'score') {
     const levels = optionsOf(raw.levels);
@@ -237,7 +237,7 @@ function questionOf(id: string, raw: unknown, problems: string[]): FormulaQuesti
       problems.push(`questions.${id}.levels: must be 2–10 non-empty strings`);
       return undefined;
     }
-    return withText({ type: 'score', levels });
+    return withText({ type: 'score', levels } as FormulaQuestion);
   }
   problems.push(`questions.${id}.type: must be one of bool|choice|score`);
   return undefined;
