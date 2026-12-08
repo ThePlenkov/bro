@@ -314,21 +314,6 @@ export function parseBrouter(raw: unknown): BrouterConfig {
     taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
     migration: migrationPolicy(bag.migration),
     spawn: spawnConfig(bag.spawn),
-||||||| parent of 6df11964 (feat(cli): spawn decision surface and wiring)
-  const routes = routeTablePath(bag);
-  const formula = formulaPath(bag);
-  const router = decisionModel(bag.router);
-  const contextId = str(bag.contextId);
-  const retention = bag.taskTextRetentionDays;
-  return {
-    models,
-    ...(routes === undefined ? {} : { routes }),
-    ...(formula === undefined ? {} : { formula }),
-    ...(router === undefined ? {} : { router }),
-    ...(contextId === undefined ? {} : { contextId }),
-    ...(typeof retention === 'number' && Number.isFinite(retention) && retention >= 0
-      ? { taskTextRetentionDays: Math.floor(retention) }
-      : {}),
   };
   const validated = Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined));
   return { models, ...validated } as BrouterConfig;
@@ -429,9 +414,7 @@ function spawnBudget(raw: unknown): BrouterSpawnConfig['budget'] | undefined {
     return undefined;
   }
   if (raw.source !== 'gateway' && raw.source !== 'ledger') {
-    console.error(
-      'bro.config: brouter.spawn.budget.source must be gateway|ledger — field dropped'
-    );
+    console.error('bro.config: brouter.spawn.budget.source must be gateway|ledger — field dropped');
     return undefined;
   }
   const out: NonNullable<BrouterSpawnConfig['budget']> = { source: raw.source };
