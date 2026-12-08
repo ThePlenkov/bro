@@ -446,7 +446,12 @@ function spawnBudget(raw: unknown): BrouterSpawnConfig['budget'] | undefined {
     const caps: Record<string, number> = {};
     for (const [name, cap] of Object.entries(raw.providerCapsUsd)) {
       if (typeof cap === 'number' && Number.isFinite(cap) && cap >= 0) {
-        caps[name] = cap;
+        Object.defineProperty(caps, name, {
+          value: cap,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
     if (Object.keys(caps).length > 0) {

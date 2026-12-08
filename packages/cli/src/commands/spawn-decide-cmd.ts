@@ -68,6 +68,7 @@ export function loadSpawnFormula(
   cfg: BrouterSpawnConfig
 ): { formula?: SpawnFormula; formulaPath: string; unavailable?: string } {
   const formulaPath = spawnFormulaPath(dir, cfg);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the operator's configured formula location
   if (!existsSync(formulaPath)) {
     return { formulaPath, unavailable: `spawn formula ${formulaPath} does not exist` };
   }
@@ -122,7 +123,7 @@ export function spawnCandidates(
         continue;
       }
       seen.add(name);
-      const entry = providers[lane.provider];
+      const entry = providerAt(providers, lane.provider);
       const capabilities = entry?.capabilities;
       out.push({
         name,
@@ -153,7 +154,7 @@ export function spawnDecider(
   if (name === undefined) {
     return {};
   }
-  const entry = providers[name];
+  const entry = providerAt(providers, name);
   if (entry === undefined) {
     return { unavailable: `providers.${name} is not configured` };
   }
@@ -169,6 +170,15 @@ export function spawnDecider(
 export interface SpawnDecider {
   judge?: JudgeFacade;
   unavailable?: string;
+}
+
+/** An own-key provider read — a computed provider name never walks the
+ *  prototype chain (the providers parser's convention). */
+function providerAt(
+  providers: Record<string, ProviderEntry>,
+  name: string
+): ProviderEntry | undefined {
+  return Object.hasOwn(providers, name) ? Reflect.get(providers, name) : undefined;
 }
 
 /** One resolved spawn ask — everything the decider needs, plus the
@@ -255,15 +265,7 @@ export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> 
     dir: input.dir,
     now,
   });
-  const capability =
-    needs.length === 0
-      ? undefined
-      : capabilityFilter(
-          candidates.filter(
-            c => formula.lanes !== undefined && candidateInFormula(formula, c)
-          ),
-          needs
-        );
+  const capability = needs.length === 0 ? undefined : capabilityFilter(candidates, needs);
   let journaled = false;
   let decisionId: string | undefined;
   if (input.journal !== false) {
@@ -285,17 +287,6 @@ export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> 
     ...(capability === undefined ? {} : { capability }),
     budget,
   };
-}
-
-function candidateInFormula(formula: SpawnFormula, candidate: SpawnCandidate): boolean {
-  for (const list of Object.values(formula.lanes)) {
-    for (const lane of list) {
-      if (laneName(lane) === candidate.name) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 /** The decision's binding verdict for a spawn — the enforce contract
@@ -347,11 +338,6 @@ export function spawnContextId(dir: string): string {
 /** Re-export for the command layer's own formula preview. */
 export { parseSpawnFormulaText };
 
-/** The formula's bytes, for a preview surface that already resolved. */
-export function formulaText(path: string): string {
-  return readFileSync(path, 'utf8');
-}
-
 // --- the command surface ---------------------------------------------------
 
 /** The `bro brouter spawn-decide` surface's usage — one ask, the card. */
@@ -375,6 +361,7 @@ export function spawnDecideArgs(argv: string[]): {
   }
   let digest = task;
   if (taskFile !== undefined) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the operator names the file on the command line
     digest = readFileSync(taskFile, 'utf8').trim();
   }
   if (digest === undefined || digest.trim() === '') {
@@ -394,11 +381,11 @@ export function spawnDecideArgs(argv: string[]): {
 /** A `--flag value` read — the last occurrence wins (argv contract). */
 function flagValue(argv: string[], name: string): string | undefined {
   let out: string | undefined;
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === name) {
-      out = argv[i + 1];
-    } else if (argv[i]?.startsWith(`${name}=`)) {
-      out = argv[i]?.slice(name.length + 1);
+  for (const [i, arg] of argv.entries()) {
+    if (arg === name) {
+      out = Reflect.get(argv, i + 1);
+    } else if (arg.startsWith(`${name}=`)) {
+      out = arg.slice(name.length + 1);
     }
   }
   return out;

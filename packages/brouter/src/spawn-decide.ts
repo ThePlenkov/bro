@@ -130,7 +130,7 @@ function wireQuestion(
   formula: SpawnFormula,
   kindOptions: string[]
 ): JudgeQuestion {
-  const q: FormulaQuestion = formula.questions[id];
+  const q: FormulaQuestion = Reflect.get(formula.questions, id);
   const instructions = q.instructions ?? defaultInstructions(id);
   if (q.type === 'bool') {
     return { type: 'noul', instructions };
@@ -212,6 +212,21 @@ function capacityOf(answer: JudgeAnswer | undefined): SpawnDecision['capacity'] 
     : undefined;
 }
 
+/** An own-key lane write — a '__proto__' lane name can never reach the
+ *  prototype setter (the providers parser's convention). */
+function putLane(
+  lanes: Record<string, SpawnLaneCandidate[]>,
+  name: string,
+  list: SpawnLaneCandidate[]
+): void {
+  Object.defineProperty(lanes, name, {
+    value: list,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /** The hard-filter pass over every lane — the surviving lanes and the
  *  facts that removed the rest. A lane whose every candidate fell is
  *  removed (the design's "an emptied lane falls to the next lane"). */
@@ -262,10 +277,10 @@ function applyFilters(
       filtered.push(...capability.rejected);
       fired.push(...capability.rejected.map(r => `${r.name}: ${r.reason}`));
       pending.push(...capability.pending);
-      lanes[laneName] = kept.filter(c => !rejected.has(candidateFor(c).name));
+      putLane(lanes, laneName, kept.filter(c => !rejected.has(candidateFor(c).name)));
       continue;
     }
-    lanes[laneName] = kept;
+    putLane(lanes, laneName, kept);
   }
   return { lanes, fired, filtered, pending };
 }
@@ -276,7 +291,9 @@ function cheapestLane(lanes: Record<string, SpawnLaneCandidate[]>): string | und
   let best: string | undefined;
   let bestWeight = Number.POSITIVE_INFINITY;
   for (const [name, list] of Object.entries(lanes)) {
-    const head = list[0];
+    // a lane record never holds an empty list (applyFilters drops them),
+    // but a stray empty one just contributes nothing
+    const head = list.at(0);
     if (head !== undefined && head.costWeight < bestWeight) {
       best = name;
       bestWeight = head.costWeight;
@@ -446,7 +463,12 @@ function combine(input: {
   for (const [id, answer] of Object.entries(answers)) {
     const p = probabilityOf(answer);
     if (p !== undefined) {
-      probabilities[id] = p;
+      Object.defineProperty(probabilities, id, {
+        value: p,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   const base = {

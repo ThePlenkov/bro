@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   orderedLane,
   parseSpawnFormulaText,
@@ -125,6 +126,19 @@ describe('the spawn formula loader', () => {
       () => parseSpawnFormulaText(bad, 'bad.md'),
       (err: unknown) => err instanceof SpawnFormulaError && err.problems.some(p => p.includes('lanes'))
     );
+  });
+
+  test('the shipped formula parses — base and smart lanes, both filters on', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const shipped = join(here, '..', '..', '..', 'docs', 'brouter-spawn.formula.md');
+    const f = readSpawnFormula(shipped);
+    assert.equal(f.kind, 'spawn-formula');
+    assert.deepEqual(Object.keys(f.lanes).sort(), ['base', 'smart']);
+    assert.equal(f.lanes.base?.length, 2, 'two flash-class candidates');
+    assert.equal(f.lanes.smart?.length, 2, 'two high-reasoning candidates');
+    assert.deepEqual(f.filters, { budget: true, capability: true });
+    assert.match(f.prose, /bounded/i);
+    assert.match(f.prose, /fail-open/i);
   });
 
   test('orderedLane sorts by cost weight, keeping declaration order on ties', () => {

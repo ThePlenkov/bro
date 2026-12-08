@@ -70,8 +70,25 @@ export class SpawnFormulaError extends Error {
   }
 }
 
+/** An own-key read — a computed key never reads the prototype chain. */
+function own(map: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(map, key) ? Reflect.get(map, key) : undefined;
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** An own-key write — defineProperty, not assignment: a lane or filter
+ *  literally named '__proto__' must land as an own key, never trigger the
+ *  prototype setter (the providers parser's convention). */
+function put<T>(map: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(map, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
 
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
 
@@ -79,6 +96,7 @@ const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim() 
 export function readSpawnFormula(file: string): SpawnFormula {
   let text: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the operator's configured ledger/formula, read-only
     text = readFileSync(file, 'utf8');
   } catch (err) {
     throw new SpawnFormulaError([`cannot read ${file} — ${msgOf(err)}`], file);
@@ -101,7 +119,9 @@ export function parseSpawnFormulaText(text: string, source = 'spawn formula'): S
   }
   let doc: unknown;
   try {
-    doc = parseYaml(block[1] ?? '');
+    // the regex's first capture group is always present when the block
+    // matched, so ?? '' was dead defence (and no-unnecessary-condition)
+    doc = parseYaml(block[1]);
   } catch (err) {
     throw new SpawnFormulaError([`invalid frontmatter YAML — ${msgOf(err)}`], source);
   }
@@ -199,7 +219,7 @@ function lanesOf(raw: unknown, problems: string[]): Record<string, SpawnLaneCand
     }
     const list = laneCandidates(name, value, problems);
     if (list.length > 0) {
-      out[name] = list;
+      put(out, name, list);
     }
   }
   return out;
@@ -279,7 +299,7 @@ function questionsOf(
       problems.push(`questions.${id}: missing`);
       continue;
     }
-    const parsed = questionOf(id, raw[id], problems);
+    const parsed = questionOf(id, own(raw, id), problems);
     if (parsed === undefined) {
       continue;
     }
@@ -290,7 +310,7 @@ function questionsOf(
         }
       }
     }
-    out[id] = parsed;
+    put(out, id, parsed);
   }
   return out;
 }
@@ -305,6 +325,7 @@ function filtersOf(raw: unknown, problems: string[]): SpawnFilters {
     return { budget: true, capability: true };
   }
   const out: SpawnFilters = { budget: true, capability: true };
+  // the two keys are a closed set — branch by name, never index a bag
   for (const [key, value] of Object.entries(raw)) {
     if (key !== 'budget' && key !== 'capability') {
       problems.push(`filters.${key}: unknown filter (budget, capability)`);
@@ -314,7 +335,12 @@ function filtersOf(raw: unknown, problems: string[]): SpawnFilters {
       problems.push(`filters.${key}: must be a boolean`);
       continue;
     }
-    out[key] = value;
+    // the key set is closed above — branch by name, never index a bag
+    if (key === 'budget') {
+      out.budget = value;
+    } else {
+      out.capability = value;
+    }
   }
   return out;
 }

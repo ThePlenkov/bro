@@ -93,6 +93,13 @@ function unknown(reason: string): BudgetUnknown {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** An own-key read off a string-keyed map — the one place a computed key
+ *  touches an object, so every caller avoids the raw index sink and a
+ *  '__proto__' key cannot read the prototype chain. */
+function at<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? Reflect.get(map, key) : undefined;
+}
+
 const finiteNonNegative = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0;
 
@@ -102,7 +109,12 @@ function providerCaps(raw: Record<string, unknown> | undefined): Record<string, 
   const out: Record<string, number> = {};
   for (const [name, cap] of Object.entries(raw ?? {})) {
     if (finiteNonNegative(cap)) {
-      out[name] = cap;
+      Object.defineProperty(out, name, {
+        value: cap,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return out;
@@ -134,8 +146,18 @@ function gatewayQuota(): { spentUsd: number; capUsd: number; byProvider: Record<
       if (!isRecord(entry) || !finiteNonNegative(entry.spent) || !finiteNonNegative(entry.cap)) {
         return unknown(`BROUTER_BUDGET_QUOTA_JSON.providers.${name} needs spent + cap`);
       }
-      byProvider[name] = entry.spent;
-      providerCapsUsd[name] = entry.cap;
+      Object.defineProperty(byProvider, name, {
+        value: entry.spent,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(providerCapsUsd, name, {
+        value: entry.cap,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     const spends = Object.values(byProvider);
     return {
@@ -191,6 +213,7 @@ function ledgerSpend(
 ): { spentUsd: number; byProvider: Record<string, number> } | BudgetUnknown {
   let text: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the operator's configured ledger/formula, read-only
     text = readFileSync(path, 'utf8');
   } catch (err) {
     return unknown(
@@ -204,7 +227,13 @@ function ledgerSpend(
       continue;
     }
     spentUsd += row.costUsd;
-    byProvider[row.provider] = (byProvider[row.provider] ?? 0) + row.costUsd;
+    const prior = at(byProvider, row.provider) ?? 0;
+    Object.defineProperty(byProvider, row.provider, {
+      value: prior + row.costUsd,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { spentUsd, byProvider };
 }
@@ -266,9 +295,9 @@ export function overBudget(snapshot: BudgetSnapshot, provider: string): boolean 
   if (snapshot.state !== 'ok') {
     return false;
   }
-  const cap = snapshot.providerCapsUsd[provider];
+  const cap = at(snapshot.providerCapsUsd, provider);
   if (cap !== undefined) {
-    return (snapshot.byProvider[provider] ?? 0) >= cap;
+    return (at(snapshot.byProvider, provider) ?? 0) >= cap;
   }
   return snapshot.spentUsd >= snapshot.capUsd;
 }

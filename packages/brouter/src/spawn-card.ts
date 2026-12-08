@@ -143,7 +143,9 @@ export function card(decision: SpawnDecision, id: string, opts: RenderOpts = {})
   if (Object.keys(decision.probabilities).length > 0) {
     lines.push(divider('QUESTIONS'));
     for (const [key, label] of QUESTION_LABELS) {
-      const p = decision.probabilities[key];
+      const p = Object.hasOwn(decision.probabilities, key)
+        ? Reflect.get(decision.probabilities, key)
+        : undefined;
       if (p === undefined) {
         continue;
       }

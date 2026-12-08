@@ -298,6 +298,87 @@ labels, `thread_id` is the source's stable key):
 Alert sources reconcile both ways: a finding that disappears upstream is
 marked `done` in the ledger on the next collect.
 
+## Spawn routing (brouter)
+
+When bro needs child capacity — `bro fleet delegate --detach`, convoy
+workers — _which_ capacity (the current session, a subagent, a worker),
+_which_ profile, and _which_ agent kind + model is a decision, not a habit.
+`brouter.spawn` makes it a calibrated, journaled, visually explained one:
+arithmetic and hard filters in code, semantic judgment on the TypeSafe
+(System One) wire, one journal row per spawn.
+
+```jsonc
+// bro.config.json
+{
+  "brouter": {
+    "spawn": {
+      "mode": "shadow", // off (default) | shadow | enforce
+      "formula": "docs/brouter-spawn.formula.md",
+      "provider": "typesafe", // the systemone lane the judgment rides
+      "budget": {
+        "source": "gateway", // BROUTER_BUDGET_QUOTA_JSON, or "ledger"
+        "path": "~/.local/state/bro/spend.jsonl", // ledger source
+        "capUsd": 200,
+        "providerCapsUsd": { "typesafe": 60 }
+      }
+    }
+  }
+}
+```
+
+**Modes.** `off` leaves the spawn path exactly as it was — the shipped
+default. `shadow` decides, journals and prints, then performs the ORIGINAL
+spawn (the card is marked `shadow` so an unspawned worker is never mistaken
+for a live one). `enforce` lets the verdict bind: `--detach` spawns the
+decided provider/model, and a voided verdict refuses the spawn. Operator
+flags (`--provider`, `--model`, `--class`, `--profile`) always win — the
+decider only fills what they leave unspecified.
+
+**The card.** `bro router spawn-decide --task "<digest>" [--needs a,b]`
+prints it, and both call sites print it inline:
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│              brouter spawn — decided                                 │
+│  task        add a spawn route                                       │
+│  decision    6f1c…                                                   │
+├─ ANSWERS ────────────────────────────────────────────────────────────┤
+│  capacity    worker                                                  │
+│  lane        base                                                    │
+│  kind        kilo/glm-5.3-flash                                      │
+│  profile     feature                                                 │
+├─ QUESTIONS ──────────────────────────────────────────────────────────┤
+│  capacity    worker  88%                                             │
+│  kind        kilo  70%                                               │
+│  lane        base  80%                                               │
+├─ FACTS ──────────────────────────────────────────────────────────────┤
+│  filter      omp: capability — lacks slack                           │
+│  pending     acme/gpt-x                                              │
+├─ META ───────────────────────────────────────────────────────────────┤
+│  latency     0.5s                                                    │
+│  model       jev-9.9                                                 │
+└──────────────────────────────────────────────────────────────────────┘
+▸ brouter: worker · kilo/glm-5.3-flash (base) — decided by Jev · 1 filter · 0.5s
+```
+
+**Fail-open ladder.** Every gap degrades to today's behavior, journaled with
+the reason: no decider, no formula, an unreachable backend, a 3s timeout, an
+untrusted `capacity`/`lane` answer (voided — no spawn), every lane emptied by
+the budget/capability filters, or an unknown budget source (the filter passes
+and records `budget unknown`). A malformed formula is the one thing that
+throws — it is the operator's config error, not a runtime outage.
+
+**Hard filters (code, never the model).** The budget filter prices the
+period (monthly, arithmetic in code) from the gateway quota or the local
+spend ledger, with per-provider caps; an unreadable source is _unknown_ and
+passes. The capability filter matches a task's declared `needs` against each
+`providers.<name>.capabilities` list; an undeclared matrix is _pending_
+(kept and listed), never rejected.
+
+The shipped policy — lanes, questions and prose — lives in
+[`docs/brouter-spawn.formula.md`](docs/brouter-spawn.formula.md). The design
+rationale is [`docs/brouter-spawn-router.md`](docs/brouter-spawn-router.md).
+
 ## Labels bro manages
 
 | Label            | Meaning                                     |

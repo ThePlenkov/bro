@@ -66,9 +66,9 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 8 — shipped formula + docs
 
-- [ ] `docs/brouter-spawn.formula.md`: example with lanes `base` (two flash-class candidates) and `smart` (two high-reasoning candidates), budget filter, capability filter, prose policy matching the design's intent section.
-- [ ] README section (brouter): modes, config keys, card example, fail-open ladder.
-- [ ] Full gate: `npx nx run-many -t test -p brouter providers core cli` green; `npm run check:sast` on the tree; commit `docs(brouter): spawn router formula and guide`.
+- [x] `docs/brouter-spawn.formula.md`: example with lanes `base` (two flash-class candidates) and `smart` (two high-reasoning candidates), budget filter, capability filter, prose policy matching the design's intent section.
+- [x] README section (brouter): modes, config keys, card example, fail-open ladder.
+- [x] Full gate: `npx nx run-many -t test -p brouter providers core cli` green; `npm run check:sast` on the tree; commit `docs(brouter): spawn router formula and guide`.
 
 ## Completion gate
 
