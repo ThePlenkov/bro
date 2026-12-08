@@ -49,27 +49,30 @@ export interface CommandRef {
 }
 
 /** `npm view <spec> version` — resolved semver for a dist-tag or range. */
-function resolvedVersion(spec: NpmSpec): string {
+function tarballVersion(path: string): string {
   // a local tarball spec never hits the registry — read the version out of
   // the packed manifest instead (npm view on a tarball is E404)
-  if (spec.value.endsWith('.tgz')) {
-    const manifest = execFileSync('tar', ['-xOzf', spec.value, 'package/package.json'], {
-      encoding: 'utf8',
-    });
-    const version = (JSON.parse(manifest) as { version?: string }).version;
-    if (version) return version;
-    throw new Error(`${spec.value}: no version in packed manifest`);
-  }
+  const manifest = execFileSync('tar', ['-xOzf', path, 'package/package.json'], {
+    encoding: 'utf8',
+  });
+  const version = (JSON.parse(manifest) as { version?: string }).version;
+  if (!version) throw new Error(`${path}: no version in packed manifest`);
+  return version;
+}
+
+function registryVersion(spec: NpmSpec): string {
   const out = execFileSync(NPM, ['view', spec.value, 'version'], { encoding: 'utf8' }).trim();
   // a range spec prints one line per match — the last is the highest
   const lines = out.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = /(\d+\.\d+\.\d+(?:[-+][\w.-]*)?)/.exec(lines[i]!);
-    if (m) {
-      return m[1]!;
-    }
+    if (m) return m[1]!;
   }
   throw new Error(`npm view ${spec} version: unparseable output`);
+}
+
+function resolvedVersion(spec: NpmSpec): string {
+  return spec.value.endsWith('.tgz') ? tarballVersion(spec.value) : registryVersion(spec);
 }
 
 /** The npm package spec under probe — `@broject/bro@latest`, a pinned
