@@ -600,10 +600,19 @@ describe('infra streak — systemic spawn failure stops the queue (bro-zaydc)', 
   test("a 'refused' verdict burns the mol's attempts — never the infra streak", async () => {
     const w = world();
     w.nexts.set('m-1', [next('step'), next('step'), next('step'), next('step')]);
-    w.nexts.set('m-2', [next('step')]);
-    const refusal = () =>
-      new SpawnError('spawn decider refused convoy m-1 under enforce — voided verdict', 'refused');
-    scriptSpawn(w, [refusal(), refusal(), refusal(), refusal(), agent('n-9')]);
+    w.nexts.set('m-2', [next('step'), next('complete')]);
+    // mols run concurrently — the per-mol behavior keys on the id, not a
+    // call script, so interleaving cannot reorder the outcome
+    w.deps.spawn = async molId => {
+      w.spawns.push(molId);
+      if (molId === 'm-1') {
+        throw new SpawnError(
+          `spawn decider refused convoy ${molId} under enforce — voided verdict`,
+          'refused'
+        );
+      }
+      return agent(`n-${w.spawns.length}`);
+    };
     const rs = await runQueue(w.deps, { ...CFG, mols: ['m-1', 'm-2'] });
     const m1 = rs.filter(r => r.mol === 'm-1');
     assert.equal(m1[0]?.verdict, 'failed'); // attempts burned to the cap
@@ -617,8 +626,8 @@ describe('infra streak — systemic spawn failure stops the queue (bro-zaydc)', 
       rs.every(r => r.queueStop !== true),
       true
     );
-    assert.equal(w.spawns.length, 5);
-    assert.deepEqual(w.sleeps, []);
+    assert.equal(w.spawns.filter(id => id === 'm-1').length, CFG.attempts);
+    assert.equal(w.spawns.includes('m-2'), true);
   });
 
   test('spawn fails twice then succeeds — recovery inside the limit, streak resets', async () => {

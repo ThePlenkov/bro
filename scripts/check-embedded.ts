@@ -33,6 +33,12 @@ if (
   console.error('dist/generated/skills-data.json has invalid structure — rebuild (npm run build)');
   process.exit(1);
 }
+if (typeof embedded.SPAWN_FORMULA !== 'string' || embedded.SPAWN_FORMULA === '') {
+  console.error(
+    'dist/generated/skills-data.json carries no spawn formula — rebuild (npm run build)'
+  );
+  process.exit(1);
+}
 if (JSON.stringify(embedded) !== JSON.stringify(current)) {
   console.error('dist/generated/skills-data.json is stale — rebuild (npm run build)');
   process.exit(1);

@@ -162,9 +162,15 @@ describe('the spawn mode gate', () => {
   test('the shipped embedded formula answers when the repo ships no copy', async () => {
     const dir = repo({ mode: 'shadow' }, false); // default path, no repo file
     const run = await ask(dir, { decider: judge('kilo') });
-    assert.equal(run.decision.status, 'decided'); // the ask ran — no fallback
+    // the formula came from the installed package — the ask ran without a
+    // formula-missing fallback even though this repo ships no copy. The
+    // shipped formula's lanes name the real registry's ids, not this
+    // fixture's providers, so the honest ask outcome is the candidate
+    // fallback — the assertion that matters is the absent unavailability.
     assert.equal(run.unavailable, undefined);
     assert.equal(run.formulaPath, join(dir, 'docs', 'brouter-spawn.formula.md'));
+    assert.equal(run.decision.status, 'fallback');
+    assert.doesNotMatch(run.decision.reason ?? '', /does not exist/);
   });
 });
 

@@ -10,7 +10,7 @@
  * the snapshot can never drift between them. The repo's skills/ and
  * formulas/ trees are the single source of truth.
  */
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface EmbeddedData {
@@ -24,8 +24,11 @@ export interface EmbeddedData {
 /** Reads every file under dir into {relpath: utf8}; keys are POSIX so the
  *  snapshot is byte-identical on every OS. Symlinks are never followed:
  *  recursive readdir descends into linked dirs, so a manual lstat walk
- *  keeps the snapshot inside the tree. */
-function collectDir(root: string, dir: string, prefix = ''): Record<string, string> {
+ *  keeps the snapshot inside the tree. */ function collectDir(
+  root: string,
+  dir: string,
+  prefix = ''
+): Record<string, string> {
   const files: Record<string, string> = {};
   const walk = (d: string, rel: string): void => {
     // readdir order isn't guaranteed across filesystems — sort for a
@@ -63,6 +66,11 @@ export function collectEmbedded(root: string): EmbeddedData {
   return {
     SKILL_FILES: skills,
     FORMULA_FILES: collectDir(root, 'formulas'),
-    SPAWN_FORMULA: readFileSync(join(root, 'docs', 'brouter-spawn.formula.md'), 'utf8'),
+    // synthetic roots (tests, partial checkouts) may ship no spawn formula
+    // — the collector stays tolerant; check-embedded requires it non-empty
+    // for the real repo
+    SPAWN_FORMULA: existsSync(join(root, 'docs', 'brouter-spawn.formula.md'))
+      ? readFileSync(join(root, 'docs', 'brouter-spawn.formula.md'), 'utf8')
+      : '',
   };
 }
