@@ -1,6 +1,6 @@
 {
   "name": "@broject/client-adapters",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "bin": {
     "client-adapters": "dist/cli.js"
@@ -16,9 +16,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/brouter": "^0.3.3",
-    "@broject/command": "^0.3.3",
-    "@broject/core": "^0.3.3"
+    "@broject/brouter": "^0.3.4",
+    "@broject/command": "^0.3.4",
+    "@broject/core": "^0.3.4"
   },
   "files": [
     "dist"

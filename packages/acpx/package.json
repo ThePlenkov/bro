@@ -1,6 +1,6 @@
 {
   "name": "@broject/acpx",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/acp-session": "^0.3.3",
+    "@broject/acp-session": "^0.3.4",
     "acpx": "0.21.0"
   },
   "devDependencies": {

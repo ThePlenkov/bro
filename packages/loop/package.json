@@ -1,6 +1,6 @@
 {
   "name": "@broject/loop",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "exports": {
     ".": {
@@ -28,7 +28,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@broject/core": "^0.3.3"
+    "@broject/core": "^0.3.4"
   },
   "description": "Autonomous backlog loop for bro — claim beads, spawn agents in worktrees, drive the act gate",
   "keywords": [

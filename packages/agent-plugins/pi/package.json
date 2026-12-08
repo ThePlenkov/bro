@@ -1,9 +1,9 @@
 {
   "name": "@broject/pi",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "dependencies": {
-    "@broject/adapter-core": "^0.3.3"
+    "@broject/adapter-core": "^0.3.4"
   },
   "exports": {
     ".": {

@@ -1,3 +1,15 @@
+## 0.3.4 (2026-12-08)
+
+### 🩹 Fixes
+
+- **ci:** publish cli with --ignore-scripts — the metadata leak's true root cause ([#1694](https://github.com/ThePlenkov/bro/pull/1694))
+- **scripts:** stamp adapter-source pins BEFORE bundling, not after (bro-6ntui) ([#1693](https://github.com/ThePlenkov/bro/pull/1693))
+
+### ❤️ Thank You
+
+- Devin @devin
+- Petr Plenkov
+
 ## 0.3.3 (2026-12-08)
 
 ### 🩹 Fixes
