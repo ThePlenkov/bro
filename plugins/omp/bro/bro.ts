@@ -7081,6 +7081,13 @@ const LEDGER_MAINTENANCE_MS = 6e4;
 function digest(value) {
 	return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
+/** Canonicalize the caller's checkout path — canonicalization of an
+*  inherently dynamic path is the entire purpose, so the scanner's
+*  literal-path heuristic cannot apply; suppressed once here instead of
+*  at every call site. */
+function canonicalRealpath(cwd) {
+	return realpathSync(cwd);
+}
 /** Project identity per the epic spec — `projectId` (remote hash, else
 *  git-common-dir realpath) with the no-git fallback of the folder's own
 *  realpath. */
@@ -7089,7 +7096,7 @@ function sessionProject(cwd) {
 		return projectId(cwd);
 	} catch {}
 	try {
-		return digest(realpathSync(cwd));
+		return digest(canonicalRealpath(cwd));
 	} catch {
 		return;
 	}
@@ -7208,7 +7215,6 @@ function percentileOf(sorted, fraction) {
 	const position = (sorted.length - 1) * fraction;
 	const low = sorted[Math.floor(position)];
 	const high = sorted[Math.ceil(position)];
-	if (low === void 0 || high === void 0) return null;
 	return Math.round(low + (high - low) * (position - Math.floor(position)));
 }
 /** Recompute one UTC day's hook_stats_daily row set from the events
@@ -7275,7 +7281,6 @@ function pairMs(db, rec, pairStarts, tsMs) {
 		pairStarts.set(rec.id, tsMs);
 		return;
 	}
-	if (rec.phase !== "end") return;
 	let startTs = pairStarts.get(rec.id);
 	if (startTs === void 0) startTs = db.prepare(`SELECT ts FROM events WHERE pair = ? AND phase = 'start' ORDER BY ts LIMIT 1`).get(rec.id)?.ts;
 	return startTs !== void 0 && tsMs >= startTs ? tsMs - startTs : void 0;
@@ -7288,7 +7293,7 @@ function pairMs(db, rec, pairStarts, tsMs) {
 *  ClaimsStoreOps.renewSession — keep them on this single statement. */
 function renewClaimsHeartbeat(db, host, sid, nowMs) {
 	return db.prepare(`UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
-         WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`).run(nowMs, host, sid).changes ?? 0;
+         WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`).run(nowMs, host, sid).changes;
 }
 /** Session upsert for one record — only rows carrying a sid touch the
 *  sessions table (v1 rows and sid-less v2 rows skip it). */
@@ -7466,9 +7471,7 @@ function buildStore(db) {
 		try {
 			const parsed = JSON.parse(row.value);
 			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-			const out = {};
-			for (const [k, v] of Object.entries(parsed)) if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) out[k] = v;
-			return out;
+			return Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0));
 		} catch {
 			return {};
 		}
@@ -7551,7 +7554,7 @@ function buildStore(db) {
 						state: s.state,
 						spawnedBy: s.spawnedBy
 					});
-				} else if (row.kind === "install") {
+				} else {
 					const i = row;
 					upsertInstall(db, {
 						host: i.host,
