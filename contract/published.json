@@ -3,7 +3,7 @@
   "spec": "latest",
   "version": "0.3.0",
   "next": "0.4.0",
-  "generatedAt": "2026-11-11T20:23:20.949Z",
+  "generatedAt": "2026-12-08T14:49:10.927Z",
   "commands": {
     "review": ["act", "cleanup", "debt", "drive", "watch"],
     "flow": ["convoy", "loop", "next", "stack", "watchdog"],

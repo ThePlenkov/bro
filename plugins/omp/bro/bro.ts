@@ -2530,50 +2530,73 @@ function parseBrouter(raw) {
 			configurable: true
 		});
 	}
-	const optional = {
-		routes: routeTablePath(bag),
-		formula: formulaPath(bag),
-		router: decisionModel(bag.router),
-		contextId: str$3(bag.contextId),
-		taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
-		migration: migrationPolicy(bag.migration)
-	};
+	const routes = routeTablePath(bag);
+	const formula = formulaPath(bag);
+	const router = decisionModel(bag.router);
+	const spawn$1 = spawnConfig(bag.spawn);
+	const contextId = str$3(bag.contextId);
+	const retention = bag.taskTextRetentionDays;
 	return {
 		models,
-		...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== void 0))
+		...routes === void 0 ? {} : { routes },
+		...formula === void 0 ? {} : { formula },
+		...router === void 0 ? {} : { router },
+		...spawn$1 === void 0 ? {} : { spawn: spawn$1 },
+		...contextId === void 0 ? {} : { contextId },
+		...typeof retention === "number" && Number.isFinite(retention) && retention >= 0 ? { taskTextRetentionDays: Math.floor(retention) } : {}
 	};
 }
-/** The plainshape-object guard every config bag shares — a non-array
-*  object, or absent. One conditional expression, one home. */
-function plainBag(raw) {
-	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+/** `brouter.spawn` parse — mode defaults to 'off' (the untouched spawn
+*  path is the shipped default); a malformed spawn section drops with a
+*  warning, never silently enables a decider. */
+function spawnConfig(raw) {
+	if (raw === void 0) return;
+	if (!isPlainObject$2(raw)) {
+		console.error("bro.config: brouter.spawn must be an object — section dropped");
+		return;
+	}
+	const mode = raw.mode === void 0 ? "off" : raw.mode;
+	if (mode !== "off" && mode !== "shadow" && mode !== "enforce") {
+		console.error("bro.config: brouter.spawn.mode must be off|shadow|enforce (defaults to off) — section dropped");
+		return;
+	}
+	const out = { mode };
+	const formula = str$3(raw.formula);
+	if (formula !== void 0) out.formula = formula;
+	const provider = str$3(raw.provider);
+	if (provider !== void 0) out.provider = provider;
+	const budget = spawnBudget(raw.budget);
+	if (budget !== void 0) out.budget = budget;
+	return out;
 }
-/** The chains bag — a pipeline over entries: keep arrays, keep non-empty
-*  string lane names, drop everything else. Absent when nothing validates. */
-function validChains(raw) {
-	const bag = plainBag(raw);
-	if (bag === void 0) return void 0;
-	const valid = Object.entries(bag).map(([provider, lanes]) => [provider, Array.isArray(lanes) ? lanes.filter((l) => typeof l === "string" && l.trim() !== "") : []]).filter(([, names]) => names.length > 0);
-	return valid.length > 0 ? Object.fromEntries(valid) : void 0;
-}
-/** A finite non-negative integer bound — the shared numeric guard for
-*  retention and wait bounds alike, or absent. */
-function validMaxWait(raw) {
-	return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : void 0;
-}
-/** The migration policy bag — plainshape validation composed from per-field
-*  validators, absent when the section carries nothing usable. Anything
-*  unrecognised is dropped, not guessed. */
-function migrationPolicy(raw) {
-	const bag = plainBag(raw);
-	if (bag === void 0) return void 0;
-	const fields = {
-		auto: typeof bag.auto === "boolean" ? bag.auto : void 0,
-		maxWaitMs: validMaxWait(bag.maxWaitMs),
-		chains: validChains(bag.chains)
-	};
-	const validated = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== void 0));
-	return Object.keys(validated).length > 0 ? validated : void 0;
+/** The spawn budget source — `{source: gateway}` or `{source: ledger,
+*  path, capUsd}`; a malformed bag drops the field (the filter then
+*  degrades to unknown, which is fail-open and journaled). */
+function spawnBudget(raw) {
+	if (raw === void 0) return;
+	if (!isPlainObject$2(raw)) {
+		console.error("bro.config: brouter.spawn.budget must be an object — field dropped");
+		return;
+	}
+	if (raw.source !== "gateway" && raw.source !== "ledger") {
+		console.error("bro.config: brouter.spawn.budget.source must be gateway|ledger — field dropped");
+		return;
+	}
+	const out = { source: raw.source };
+	const path = str$3(raw.path);
+	if (path !== void 0) out.path = path;
+	if (typeof raw.capUsd === "number" && Number.isFinite(raw.capUsd) && raw.capUsd >= 0) out.capUsd = raw.capUsd;
+	if (isPlainObject$2(raw.providerCapsUsd)) {
+		const caps = {};
+		for (const [name, cap] of Object.entries(raw.providerCapsUsd)) if (typeof cap === "number" && Number.isFinite(cap) && cap >= 0) Object.defineProperty(caps, name, {
+			value: cap,
+			enumerable: true,
+			writable: true,
+			configurable: true
+		});
+		if (Object.keys(caps).length > 0) out.providerCapsUsd = caps;
+	}
+	return out;
 }
 /** The decision modes the table accepts. */
 const ROUTER_MODES = new Set([
@@ -3383,10 +3406,35 @@ function parseProviderEntry(name, raw) {
 	if ("err" in gateRes) return fail(gateRes.err);
 	const mcpRes = acpMcpServersFor(kind, name, raw.mcpServers);
 	if ("err" in mcpRes) return fail(mcpRes.err);
-	return withProviderExtras({
+	const capabilities = capabilitiesOf(name, raw.capabilities);
+	if (capabilities === null) return fail("capabilities must be an array of non-empty strings");
+	return withProviderExtras(withCapabilities({
 		type: kind,
 		...picked
-	}, modelsRes.models, gateRes.rateGate, mcpRes.mcpServers);
+	}, capabilities), modelsRes.models, gateRes.rateGate, mcpRes.mcpServers);
+}
+/** The entry's declared capabilities (design §10) — the spawn filter's
+*  matrix, declared never inferred. Absent = undeclared; a present-but-
+*  malformed list is a config error, not a silent empty matrix (an empty
+*  matrix would reject every need instead of pending it). */
+function capabilitiesOf(name, raw) {
+	if (raw === void 0) return;
+	if (!Array.isArray(raw)) return null;
+	const out = [];
+	for (const item of raw) {
+		const value = str$1(item);
+		if (value === void 0) {
+			console.error(`bro.config: providers.${name}.capabilities entries must be non-empty strings — entry dropped`);
+			return null;
+		}
+		if (!out.includes(value)) out.push(value);
+	}
+	return out;
+}
+/** Attach the declared capabilities when the entry carries them. */
+function withCapabilities(entry, capabilities) {
+	if (capabilities !== void 0) entry.capabilities = capabilities;
+	return entry;
 }
 /** Attach the kind-scoped extras without ternary spreads — keeps the
 *  entry parse under the cyclomatic budget (CodeScene threshold 9). */
@@ -4391,29 +4439,6 @@ function makeStore(x) {
 				throw err;
 			}
 		},
-		getManyWithTimeout: (ids, ms) => {
-			if (ids.length === 0) return [];
-			const r = x.probe([
-				"show",
-				...ids,
-				"--json"
-			], Math.max(1, Math.floor(ms)));
-			if (r.code !== 0) {
-				if (isBdNotFound({
-					message: r.err,
-					stderr: r.err,
-					stdout: r.out
-				})) return [];
-				throw new Error(`bd show failed (${r.code}): ${r.err}`);
-			}
-			let parsed;
-			try {
-				parsed = JSON.parse(r.out);
-			} catch (err) {
-				throw new Error(`bd returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`);
-			}
-			return showRows(parsed);
-		},
 		create: (i) => {
 			const r = x.json(createArgs(i));
 			const row = taskRow(Array.isArray(r) ? r[0] : r, "create");
@@ -5089,6 +5114,7 @@ const providerApiSchema = js.obj({
 	},
 	apiKeyCommand: js.str,
 	account: js.str,
+	capabilities: js.strList,
 	models: {
 		type: "object",
 		minProperties: 1,
@@ -5141,6 +5167,7 @@ const providerAcpSchema = js.obj({
 	},
 	sessionRm: js.str,
 	account: js.str,
+	capabilities: js.strList,
 	autoApprove: js.bool,
 	wallPause: js.bool,
 	mcpServers: {
@@ -5154,6 +5181,7 @@ const providerCliSchema = js.obj({
 	model: js.str,
 	models: js.str,
 	account: js.str,
+	capabilities: js.strList,
 	wallPause: js.bool
 }, { required: ["type", "command"] });
 providersSection.jsonSchema = {
@@ -5212,6 +5240,27 @@ brouterSection.jsonSchema = js.obj({
 			exclusiveMinimum: 0
 		}
 	}, { required: ["provider", "mode"] }),
+	spawn: js.obj({
+		mode: { enum: [
+			"off",
+			"shadow",
+			"enforce"
+		] },
+		formula: js.str,
+		provider: js.str,
+		budget: js.obj({
+			source: { enum: ["gateway", "ledger"] },
+			path: js.str,
+			capUsd: {
+				type: "number",
+				minimum: 0
+			},
+			providerCapsUsd: js.map({
+				type: "number",
+				minimum: 0
+			})
+		})
+	}),
 	contextId: js.str,
 	taskTextRetentionDays: {
 		type: "integer",
