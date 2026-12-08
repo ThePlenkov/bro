@@ -213,6 +213,50 @@ export interface SpawnAskInput {
 /** Run the spawn decision for one ask: formula → budget → candidates →
  *  decider → journal. Never throws for a missing piece; a malformed
  *  formula throws (config error). */
+/** The table-order fallback every inert path shares — one shape, one home. */
+function fallbackDecision(reason: string): SpawnDecision {
+  return {
+    status: 'fallback',
+    to: 'table-order',
+    probabilities: {},
+    filtersFired: [],
+    ms: 0,
+    reason,
+  };
+}
+
+/** The formula-missing fallback — the decision IS journaled: replay and
+ *  audit history cover every spawn the router touched, formula or none. */
+async function missingFormulaRun(
+  input: SpawnAskInput,
+  mode: SpawnRun['mode'],
+  loaded: { formulaPath?: string; unavailable?: string }
+): Promise<SpawnRun> {
+  const decision = fallbackDecision(
+    `no usable spawn formula — ${loaded.unavailable ?? 'not found'}`
+  );
+  let journaled = false;
+  let decisionId: string | undefined;
+  if (input.journal !== false) {
+    const row = await journalSpawnDecision({
+      dir: input.dir,
+      taskDigest: input.taskDigest,
+      decision,
+      mode,
+    });
+    journaled = row.recorded;
+    decisionId = row.decisionId;
+  }
+  return {
+    mode,
+    ...(loaded.formulaPath === undefined ? {} : { formulaPath: loaded.formulaPath }),
+    journaled,
+    ...(loaded.unavailable === undefined ? {} : { unavailable: loaded.unavailable }),
+    decision,
+    ...(decisionId === undefined ? {} : { decisionId }),
+  };
+}
+
 export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> {
   const cfg = spawnConfigOf(input.config);
   const mode = cfg.mode;
@@ -220,49 +264,13 @@ export async function runSpawnDecision(input: SpawnAskInput): Promise<SpawnRun> 
     return {
       mode,
       journaled: false,
-      decision: {
-        status: 'fallback',
-        to: 'table-order',
-        probabilities: {},
-        filtersFired: [],
-        ms: 0,
-        reason: 'brouter.spawn.mode is off — the spawn path is untouched',
-      },
+      decision: fallbackDecision('brouter.spawn.mode is off — the spawn path is untouched'),
     };
   }
   const providers = input.providers ?? {};
   const loaded = loadSpawnFormula(input.dir, cfg);
   if (loaded.formula === undefined) {
-    const decision: SpawnDecision = {
-      status: 'fallback',
-      to: 'table-order',
-      probabilities: {},
-      filtersFired: [],
-      ms: 0,
-      reason: `no usable spawn formula — ${loaded.unavailable ?? 'not found'}`,
-    };
-    // the fallback IS a decision — replay and audit history cover every
-    // spawn the router touched, formula or no formula
-    let journaled = false;
-    let decisionId: string | undefined;
-    if (input.journal !== false) {
-      const row = await journalSpawnDecision({
-        dir: input.dir,
-        taskDigest: input.taskDigest,
-        decision,
-        mode,
-      });
-      journaled = row.recorded;
-      decisionId = row.decisionId;
-    }
-    return {
-      mode,
-      formulaPath: loaded.formulaPath,
-      journaled,
-      unavailable: loaded.unavailable,
-      decision,
-      ...(decisionId === undefined ? {} : { decisionId }),
-    };
+    return missingFormulaRun(input, mode, loaded);
   }
   const formula = loaded.formula;
   const now = input.now ?? Date.now();
@@ -370,33 +378,42 @@ export const SPAWN_DECIDE_USAGE = `bro brouter spawn-decide --task "<digest>" [-
   the verdict object instead.`;
 
 /** The resolved ask from argv — mutually exclusive --task/--task-file. */
-export function spawnDecideArgs(argv: string[]): {
-  taskDigest: string;
-  needs: string[];
-  json: boolean;
-} {
+/** The digest resolution — mutually exclusive --task/--task-file, the
+ *  file read through the operator's own path. */
+function digestOf(argv: string[]): string {
   const task = flagValue(argv, '--task');
   const taskFile = flagValue(argv, '--task-file');
   if (task !== undefined && taskFile !== undefined) {
     throw new Error('--task and --task-file are mutually exclusive');
   }
-  let digest = task;
-  if (taskFile !== undefined) {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the operator names the file on the command line
-    digest = readFileSync(taskFile, 'utf8').trim();
-  }
+  const digest =
+    task ??
+    (taskFile === undefined
+      ? undefined
+      : // eslint-disable-next-line security/detect-non-literal-fs-filename -- the operator names the file on the command line
+        readFileSync(taskFile, 'utf8').trim());
   if (digest === undefined || digest.trim() === '') {
     throw new Error('spawn-decide needs --task "<digest>" or --task-file <path>');
   }
-  const needsRaw = flagValue(argv, '--needs');
-  const needs =
-    needsRaw === undefined
-      ? []
-      : needsRaw
-          .split(',')
-          .map(s => s.trim())
-          .filter(s => s !== '');
-  return { taskDigest: digest.trim(), needs, json: argv.includes('--json') };
+  return digest.trim();
+}
+
+/** The needs list — comma-separated, empty segments dropped. */
+function needsOf(argv: string[]): string[] {
+  const raw = flagValue(argv, '--needs');
+  if (raw === undefined) return [];
+  return raw
+    .split(',')
+    .map(s => s.trim())
+    .filter(s => s !== '');
+}
+
+export function spawnDecideArgs(argv: string[]): {
+  taskDigest: string;
+  needs: string[];
+  json: boolean;
+} {
+  return { taskDigest: digestOf(argv), needs: needsOf(argv), json: argv.includes('--json') };
 }
 
 /** A `--flag value` read — the last occurrence wins (argv contract).

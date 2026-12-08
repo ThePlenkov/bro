@@ -220,7 +220,11 @@ async function delegateDetach(
       // here so the file read gets the same gates --wait applies
       prompt: delegateWorkPrompt(sel.req),
       beadsDir: req.beadsDir ?? beadsDir(),
-      provider: req.provider ?? verdict?.provider,
+      // an operator-pinned --class is a lane pin the enforce verdict never
+      // overrides: the verdict's provider only binds when no class names
+      // the lane already (an injected provider reads as an explicit pin at
+      // the spawn resolver and would silently beat the class)
+      provider: req.provider ?? (req.class === undefined ? verdict?.provider : undefined),
       model: req.model ?? verdict?.model,
       class: req.class,
       autoApprove: req.autoApprove,

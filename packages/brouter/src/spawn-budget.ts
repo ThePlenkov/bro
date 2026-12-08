@@ -147,39 +147,62 @@ function gatewayQuota():
     return { spentUsd: parsed.spent, capUsd: parsed.cap, byProvider: {}, providerCapsUsd: {} };
   }
   if (isRecord(parsed.providers)) {
-    const byProvider: Record<string, number> = {};
-    const providerCapsUsd: Record<string, number> = {};
-    for (const [name, entry] of Object.entries(parsed.providers)) {
-      if (!isRecord(entry) || !finiteNonNegative(entry.spent) || !finiteNonNegative(entry.cap)) {
-        return unknown(`BROUTER_BUDGET_QUOTA_JSON.providers.${name} needs spent + cap`);
-      }
-      Object.defineProperty(byProvider, name, {
-        value: entry.spent,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-      Object.defineProperty(providerCapsUsd, name, {
-        value: entry.cap,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-    const spends = Object.values(byProvider);
-    if (spends.length === 0) {
-      // an empty providers map carries NO quota data — treating it as a
-      // zero cap rejects every candidate, the opposite of unknown
-      return unknown('BROUTER_BUDGET_QUOTA_JSON.providers is empty — no quota rows');
-    }
-    return {
-      spentUsd: spends.reduce((sum, v) => sum + v, 0),
-      capUsd: Object.values(providerCapsUsd).reduce((sum, v) => sum + v, 0),
-      byProvider,
-      providerCapsUsd,
-    };
+    return perProviderQuota(parsed.providers);
   }
   return unknown('BROUTER_BUDGET_QUOTA_JSON needs finite spent + cap');
+}
+
+/** The per-provider quota shape — every row needs finite spent + cap; the
+ *  aggregate is the sum. An empty providers map carries NO quota data:
+ *  treating it as a zero cap would reject every candidate, the opposite
+ *  of unknown. */
+function perProviderQuota(
+  providers: Record<string, unknown>
+):
+  | {
+      spentUsd: number;
+      capUsd: number;
+      byProvider: Record<string, number>;
+      providerCapsUsd: Record<string, number>;
+    }
+  | BudgetUnknown {
+  const byProvider: Record<string, number> = {};
+  const providerCapsUsd: Record<string, number> = {};
+  for (const [name, entry] of Object.entries(providers)) {
+    const row = quotaRow(name, entry);
+    if ('state' in row) return row;
+    Object.defineProperty(byProvider, name, {
+      value: row.spent,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(providerCapsUsd, name, {
+      value: row.cap,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  const spends = Object.values(byProvider);
+  if (spends.length === 0) {
+    return unknown('BROUTER_BUDGET_QUOTA_JSON.providers is empty — no quota rows');
+  }
+  return {
+    spentUsd: spends.reduce((sum, v) => sum + v, 0),
+    capUsd: Object.values(providerCapsUsd).reduce((sum, v) => sum + v, 0),
+    byProvider,
+    providerCapsUsd,
+  };
+}
+
+/** One provider's quota row — finite spent + cap, or the unknown naming
+ *  the offending row. */
+function quotaRow(name: string, entry: unknown): { spent: number; cap: number } | BudgetUnknown {
+  if (!isRecord(entry) || !finiteNonNegative(entry.spent) || !finiteNonNegative(entry.cap)) {
+    return unknown(`BROUTER_BUDGET_QUOTA_JSON.providers.${name} needs spent + cap`);
+  }
+  return { spent: entry.spent, cap: entry.cap };
 }
 
 /** One parsed ledger row that carries a cost — rows without `costUsd`
