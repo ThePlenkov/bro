@@ -463,6 +463,7 @@ const providerApiSchema = js.obj(
     apiKeyEnv: { type: 'string', pattern: '^[A-Z_][A-Z0-9_]*$' },
     apiKeyCommand: js.str,
     account: js.str,
+    capabilities: js.strList,
     // model → wire: a wire name, {wire}, or null (wire inferred).
     // minProperties: an empty map parses to a dropped provider —
     // "models": {} must not read as valid config
@@ -507,6 +508,7 @@ const providerAcpSchema = js.obj(
     apiKeyEnv: { type: 'string', pattern: '^[A-Z_][A-Z0-9_]*$' },
     sessionRm: js.str,
     account: js.str,
+    capabilities: js.strList,
     autoApprove: js.bool,
     wallPause: js.bool,
     mcpServers: { type: 'array', items: mcpStdioSchema },
@@ -522,6 +524,7 @@ const providerCliSchema = js.obj(
     // a model-catalog command, not a map — one id per line on stdout
     models: js.str,
     account: js.str,
+    capabilities: js.strList,
     wallPause: js.bool,
   },
   { required: ['type', 'command'] }

@@ -77,6 +77,11 @@ export function isSystemoneFamily(model: string | undefined): boolean {
 export type ProviderEntry =
   | {
       type: 'api';
+      /** Declared capabilities this entry's workers carry (integrations,
+       *  connectors) — the spawn capability filter matches a task's
+       *  `needs` against them. Absent = undeclared: the filter pends the
+       *  candidate rather than claiming it lacks anything. */
+      capabilities?: string[];
       account?: string;
       /** Host root — every model is served under it on its own wire. */
       baseUrl: string;
@@ -99,6 +104,11 @@ export type ProviderEntry =
     }
   | {
       type: 'acp';
+      /** Declared capabilities this entry's workers carry (integrations,
+       *  connectors) — the spawn capability filter matches a task's
+       *  `needs` against them. Absent = undeclared: the filter pends the
+       *  candidate rather than claiming it lacks anything. */
+      capabilities?: string[];
       account?: string;
       command: string;
       profile?: string;
@@ -129,6 +139,11 @@ export type ProviderEntry =
     }
   | {
       type: 'cli';
+      /** Declared capabilities this entry's workers carry (integrations,
+       *  connectors) — the spawn capability filter matches a task's
+       *  `needs` against them. Absent = undeclared: the filter pends the
+       *  candidate rather than claiming it lacks anything. */
+      capabilities?: string[];
       account?: string;
       command: string;
       model?: string;
@@ -525,12 +540,51 @@ export function parseProviderEntry(name: string, raw: unknown): ProviderEntry | 
   if ('err' in mcpRes) {
     return fail(mcpRes.err);
   }
+  const capabilities = capabilitiesOf(name, raw.capabilities);
+  if (capabilities === null) {
+    return fail('capabilities must be an array of non-empty strings');
+  }
   return withProviderExtras(
-    { type: kind, ...picked } as ProviderEntry,
+    withCapabilities({ type: kind, ...picked } as ProviderEntry, capabilities),
     modelsRes.models,
     gateRes.rateGate,
     mcpRes.mcpServers
   );
+}
+
+/** The entry's declared capabilities (design §10) — the spawn filter's
+ *  matrix, declared never inferred. Absent = undeclared; a present-but-
+ *  malformed list is a config error, not a silent empty matrix (an empty
+ *  matrix would reject every need instead of pending it). */
+function capabilitiesOf(name: string, raw: unknown): string[] | undefined | null {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    const value = str(item);
+    if (value === undefined) {
+      console.error(
+        `bro.config: providers.${name}.capabilities entries must be non-empty strings — entry dropped`
+      );
+      return null;
+    }
+    if (!out.includes(value)) {
+      out.push(value);
+    }
+  }
+  return out;
+}
+
+/** Attach the declared capabilities when the entry carries them. */
+function withCapabilities(entry: ProviderEntry, capabilities: string[] | undefined): ProviderEntry {
+  if (capabilities !== undefined) {
+    (entry as Record<string, unknown>).capabilities = capabilities;
+  }
+  return entry;
 }
 
 /** Attach the kind-scoped extras without ternary spreads — keeps the

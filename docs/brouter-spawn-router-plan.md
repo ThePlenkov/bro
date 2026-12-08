@@ -32,9 +32,9 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 2 — capability filter (spawn-capabilities.ts)
 
-- [ ] Test first: provider entry `capabilities: ["slack","atlassian"]`; task `needs: ["slack"]` → passes with no reason; `needs: ["browser"]` → rejected with reason; unknown need on unknown provider → pending (not rejected).
-- [ ] Interface: `capabilityFilter(candidates, needs) → { kept, rejected: [{name, reason}], pending }`. `capabilities` is a new optional field on provider entries in config; the loader passes it through.
-- [ ] Implement + wire field into the providers config schema; run providers + brouter tests; commit `feat(brouter): capability filter for spawn candidates`.
+- [x] Test first: provider entry `capabilities: ["slack","atlassian"]`; task `needs: ["slack"]` → passes with no reason; `needs: ["browser"]` → rejected with reason; unknown need on unknown provider → pending (not rejected).
+- [x] Interface: `capabilityFilter(candidates, needs) → { kept, rejected: [{name, reason}], pending }`. `capabilities` is a new optional field on provider entries in config; the loader passes it through.
+- [x] Implement + wire field into the providers config schema; run providers + brouter tests; commit `feat(brouter): capability filter for spawn candidates`.
 
 ## Task 3 — spawn formula loader (spawn-formula.ts)
 
