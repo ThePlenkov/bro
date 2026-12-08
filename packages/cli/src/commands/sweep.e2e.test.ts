@@ -3,11 +3,12 @@
  *  pour), and run's gate → archive → data-ref → prune → flatten. The
  *  archive lands on refs/bro/data, never in the branch — the test repo
  *  gitignores `.agents/` exactly like a real synced repo. */
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bead,
   FAKE_BEAD,
   git,
   initRepo,
@@ -31,6 +32,22 @@ const closed = (id: string, daysAgo: number, extra: Record<string, unknown> = {}
   ...extra,
 });
 
+const open = (id: string, extra: Record<string, unknown> = {}) => ({
+  ...FAKE_BEAD,
+  id,
+  title: `open ${id}`,
+  status: 'open',
+  ...extra,
+});
+
+const orphan = (id: string, status = 'open') => ({
+  issue_id: id,
+  title: `orphan ${id}`,
+  status,
+  latest_commit: 'abc1234',
+  latest_commit_message: `landed ${id}`,
+});
+
 function fixture(
   rows: Array<Record<string, unknown>>,
   opts: {
@@ -38,6 +55,7 @@ function fixture(
     kv?: Record<string, string>;
     prov?: Record<string, unknown[]>;
     provFail?: string[];
+    orphans?: Array<Record<string, unknown>>;
   } = {}
 ) {
   const { root, main } = initRepo('bro-sweep-e2e-', dir => {
@@ -52,13 +70,19 @@ function fixture(
     kv: opts.kv ?? {},
     prov: opts.prov ?? {},
     provFail: opts.provFail ?? [],
+    orphans: opts.orphans ?? [],
   });
-  const env = { PATH: `${binDir}:${process.env.PATH ?? ''}`, FAKE_BD_DB: db };
+  const env = {
+    PATH: `${binDir}:${process.env.PATH ?? ''}`,
+    FAKE_BD_DB: db,
+    FAKE_BD_LOG: join(root, 'bd-calls.log'),
+  };
   return {
     root,
     main,
     db,
-    run: (args: string[]) => runCli(['sweep', ...args], { cwd: main, env }),
+    run: (args: string[], extraEnv: Record<string, string> = {}) =>
+      runCli(['sweep', ...args], { cwd: main, env: { ...env, ...extraEnv } }),
   };
 }
 
@@ -77,6 +101,178 @@ const lesson = (ref: string) =>
     source: 'manual',
     createdAt: '2026-01-01T00:00:00Z',
   });
+
+describe('bro sweep open', () => {
+  const closeCalls = (root: string): string[] =>
+    readFileSync(join(root, 'bd-calls.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter(l => l.startsWith('close '));
+
+  test('closes stale open unassigned beads in one bulk close — claimed, foreign, and non-open rows survive', () => {
+    const f = fixture(
+      [
+        open('fx-landed'),
+        open('fx-claimed', { status: 'in_progress', assignee: 'agent' }),
+        open('fx-assigned', { assignee: 'human' }),
+        closed('fx-closed', 5),
+        open('zz-foreign'),
+        open('zz-debt-foreign', { labels: ['debt'], metadata: { path: 'gone.ts' } }),
+        open('fx-debt-dead', { labels: ['debt'], metadata: { path: 'gone.ts', line: 9 } }),
+        open('fx-debt-live', { labels: ['debt'], metadata: { path: 'live.ts' } }),
+        open('fx-debt-no-path', { labels: ['debt'], metadata: { line: 9 } }),
+        open('fx-debt-empty-path', { labels: ['debt'], metadata: { path: '' } }),
+      ],
+      {
+        orphans: [
+          orphan('fx-landed'),
+          orphan('fx-claimed', 'in_progress'),
+          orphan('fx-assigned'),
+          orphan('fx-closed', 'closed'),
+          orphan('zz-foreign'),
+        ],
+      }
+    );
+    inside(f.main, f.root, () => {
+      writeFileSync(join(f.main, 'live.ts'), 'export {};\n');
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: 2 stale bead/);
+      assert.match(r.stdout, /closed\tfx-landed\tlanded work referenced in commit abc1234/);
+      assert.match(r.stdout, /closed\tfx-debt-dead\tdead file gone\.ts/);
+
+      assert.equal(bead(f.db, 'fx-landed')?.status, 'closed');
+      assert.match(
+        String(bead(f.db, 'fx-landed')?.close_reason),
+        /sweep open: landed work referenced in commit abc1234/
+      );
+      assert.equal(bead(f.db, 'fx-debt-dead')?.status, 'closed');
+      assert.match(
+        String(bead(f.db, 'fx-debt-dead')?.close_reason),
+        /sweep open: dead file gone\.ts/
+      );
+
+      assert.equal(bead(f.db, 'fx-claimed')?.status, 'in_progress');
+      assert.equal(bead(f.db, 'fx-assigned')?.status, 'open');
+      assert.equal(bead(f.db, 'zz-foreign')?.status, 'open');
+      assert.equal(bead(f.db, 'zz-debt-foreign')?.status, 'open');
+      assert.equal(bead(f.db, 'fx-debt-live')?.status, 'open');
+      assert.equal(bead(f.db, 'fx-debt-no-path')?.status, 'open');
+      assert.equal(bead(f.db, 'fx-debt-empty-path')?.status, 'open');
+      assert.equal(bead(f.db, 'fx-closed')?.close_reason, 'done');
+      assert.ok(!r.stdout.includes('fx-debt-empty-path'), r.stdout);
+
+      const closes = closeCalls(f.root);
+      assert.equal(closes.length, 1, closes.join('\n'));
+      assert.ok(closes[0]?.includes('fx-landed'), closes[0]);
+      assert.ok(closes[0]?.includes('fx-debt-dead'), closes[0]);
+      assert.ok(!closes[0]?.includes('zz-foreign'), closes[0]);
+      assert.ok(!closes[0]?.includes('fx-claimed'), closes[0]);
+
+      // Closing is the handoff into the existing closed-bead lifecycle:
+      // the same rows now count as unharvested input to distill/run.
+      const s = f.run(['status']);
+      assert.equal(s.code, 0, s.stderr);
+      assert.match(s.stdout, /closed: 3 {2}/);
+      assert.match(s.stdout, /unharvested: 3 {2}/);
+    });
+  });
+
+  test('--dry-run reports the same candidates without writing', () => {
+    const f = fixture(
+      [
+        open('fx-landed'),
+        open('fx-debt-dead', { labels: ['debt'], metadata: { path: 'gone.ts' } }),
+      ],
+      { orphans: [orphan('fx-landed')] }
+    );
+    inside(f.main, f.root, () => {
+      const r = f.run(['open', '--dry-run']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open --dry-run: 2 stale bead.*no writes/);
+      assert.match(r.stdout, /candidate\tfx-landed\tlanded work/);
+      assert.match(r.stdout, /candidate\tfx-debt-dead\tdead file gone\.ts/);
+      assert.equal(bead(f.db, 'fx-landed')?.status, 'open');
+      assert.equal(bead(f.db, 'fx-debt-dead')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
+  test('a bead detected by both staleness legs closes once with both facts in the reason', () => {
+    const f = fixture([open('fx-both', { labels: ['debt'], metadata: { path: 'gone.ts' } })], {
+      orphans: [orphan('fx-both')],
+    });
+    inside(f.main, f.root, () => {
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: 1 stale bead/);
+      assert.equal((r.stdout.match(/closed\tfx-both\t/g) ?? []).length, 1);
+      const reason = String(bead(f.db, 'fx-both')?.close_reason);
+      assert.match(reason, /landed work referenced in commit abc1234/);
+      assert.match(reason, /dead file gone\.ts/);
+      const closes = closeCalls(f.root);
+      assert.equal(closes.length, 1, closes.join('\n'));
+      assert.equal(closes[0]?.split('fx-both').length - 1, 1);
+    });
+  });
+
+  test('large stale queues close in argv-bounded bulk chunks, never per bead', () => {
+    const rows = Array.from({ length: 160 }, (_, i) =>
+      open(`fx-debt-${i}`, {
+        labels: ['debt'],
+        metadata: { path: `missing/${i}-${'x'.repeat(120)}.ts` },
+      })
+    );
+    const f = fixture(rows);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: 160 stale bead/);
+      const closes = closeCalls(f.root);
+      assert.ok(closes.length >= 2, `${closes.length} close call(s)`);
+      assert.ok(closes.length < 10, `${closes.length} close call(s)`);
+      assert.equal(bead(f.db, 'fx-debt-0')?.status, 'closed');
+      assert.equal(bead(f.db, 'fx-debt-159')?.status, 'closed');
+    });
+  });
+
+  test('non-repo-relative debt paths are reported and never closed', () => {
+    const f = fixture([
+      open('fx-debt-outside', { labels: ['debt'], metadata: { path: '../outside.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: nothing stale/);
+      assert.match(r.stdout, /skipped\tfx-debt-outside\tmetadata.path is not repo-relative/);
+      assert.equal(bead(f.db, 'fx-debt-outside')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
+  test('an empty dry-run still says no writes', () => {
+    const f = fixture([]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open', '--dry-run']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open --dry-run: 0 stale bead.*no writes/);
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
+  test('an orphans store failure is loud and closes nothing', () => {
+    const f = fixture([open('fx-landed')], { orphans: [orphan('fx-landed')] });
+    inside(f.main, f.root, () => {
+      const wedge = join(f.root, 'wedged.txt');
+      writeFileSync(wedge, 'orphans\n');
+      const r = f.run(['open'], { FAKE_BD_WEDGE: wedge });
+      assert.notEqual(r.code, 0);
+      assert.match(r.stderr, /orphans|no beads database/);
+      assert.equal(bead(f.db, 'fx-landed')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+});
 
 describe('bro sweep status', () => {
   test('reports closed/harvested/undated/old counts and the gate set', () => {

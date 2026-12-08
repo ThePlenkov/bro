@@ -41,6 +41,7 @@ case "$1" in
   ready) echo '[{"id":"t1"}]' ;;
   show) if [ "$FAKE_BD_SHOW" = "missing" ]; then echo 'Issue t1 not found' >&2; exit 1;
         elif [ "$FAKE_BD_SHOW" = "broken" ]; then echo 'database is locked' >&2; exit 1;
+        elif [ "$FAKE_BD_SHOW" = "slow" ]; then sleep 2; echo '[]';
         elif [ "$FAKE_BD_SHOW" = "allmiss" ]; then echo '{"error":"no issues found matching the provided IDs","schema_version":1}';
         elif [ "$FAKE_BD_SHOW" = "partial" ]; then echo '[{"id":"t2","status":"open"}]';
         elif [ "$FAKE_BD_DRIFT" = "norow" ]; then echo '[{"name":"t1"}]'; else printf '[{"id":"t1","status":"in_progress","assignee":"%s"}]\n' "$FAKE_BD_ASSIGNEE"; fi ;;
@@ -169,6 +170,28 @@ describe('taskStore', { skip: WIN32 }, () => {
     });
   });
 
+  test('getManyWithTimeout keeps the same row and miss semantics in one bulk show', () => {
+    withFakeBd({ FAKE_BD_SHOW: 'partial' }, log => {
+      const rows = taskStore().getManyWithTimeout?.(['t1', 't2'], 5_000) ?? [];
+      assert.deepEqual(
+        rows.map(r => r.id),
+        ['t2']
+      );
+      assert.equal(logLines(log).filter(l => l.startsWith('show ')).length, 1);
+    });
+    withFakeBd({ FAKE_BD_SHOW: 'allmiss' }, () => {
+      assert.deepEqual(taskStore().getManyWithTimeout?.(['t9', 't8'], 5_000), []);
+    });
+  });
+
+  test('getManyWithTimeout kills a wedged bulk show at the caller budget', () => {
+    withFakeBd({ FAKE_BD_SHOW: 'slow' }, () => {
+      const started = Date.now();
+      assert.throws(() => taskStore().getManyWithTimeout?.(['t1'], 100), /bd show failed/);
+      assert.ok(Date.now() - started < 1_500, 'the bounded read must not wait for the slow bd');
+    });
+  });
+
   test('getTasks degrades to serial get without the capability', () => {
     const calls: string[] = [];
     const serial = {
@@ -214,6 +237,54 @@ describe('taskStore', { skip: WIN32 }, () => {
     );
     // every id reached the backend exactly once, in request order
     assert.deepEqual(calls.flat(), ids);
+  });
+
+  test('getTasks with a timeout uses the bounded batch capability chunk-wise', () => {
+    const calls: { ids: string[]; ms: number }[] = [];
+    const batched = {
+      getManyWithTimeout: (ids: string[], ms: number) => {
+        calls.push({ ids, ms });
+        return ids.map(id => ({ id }));
+      },
+      getMany: () => {
+        throw new Error('plain getMany must not run when the bounded read exists');
+      },
+      get: () => {
+        throw new Error('get must not run when a batch exists');
+      },
+    } as unknown as TaskStore;
+    const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);
+    assert.equal(getTasks(batched, ids, 12_345).length, 501);
+    assert.deepEqual(
+      calls.map(c => c.ids.length),
+      [500, 1]
+    );
+    assert.deepEqual(
+      calls.map(c => c.ms),
+      [12_345, 12_345]
+    );
+    assert.deepEqual(
+      calls.flatMap(c => c.ids),
+      ids
+    );
+  });
+
+  test('getTasks with a timeout keeps the plain batch when no bounded capability exists', () => {
+    const calls: string[][] = [];
+    const batched = {
+      getMany: (ids: string[]) => {
+        calls.push(ids);
+        return ids.map(id => ({ id }));
+      },
+      get: () => {
+        throw new Error('get must not run when getMany exists');
+      },
+    } as unknown as TaskStore;
+    assert.deepEqual(
+      getTasks(batched, ['x', 'y'], 12_345).map(r => r.id),
+      ['x', 'y']
+    );
+    assert.deepEqual(calls, [['x', 'y']]);
   });
 
   test('getTasksAsync degrades to overlapping get without the capability', async () => {

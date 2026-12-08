@@ -1273,11 +1273,26 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'sweep',
     group: 'work',
-    summary: 'Gated disposal for closed beads: status|distill|run — gate → archive → prune',
+    summary:
+      'Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune',
     run: runSweepCommand,
     skill: 'sweep',
     configKey: 'sweep',
     configSchema: sweepSection,
+    contract: {
+      subs: {
+        open: {
+          flags: {
+            'dry-run': 'print the candidate set without writing',
+          },
+          exits: {
+            0: 'stale open beads closed (or reported, with --dry-run)',
+            1: 'store has no issue_prefix — ownership unprovable, writes refused',
+            2: 'usage',
+          },
+        },
+      },
+    },
   }),
   definePlugin({
     name: 'query',

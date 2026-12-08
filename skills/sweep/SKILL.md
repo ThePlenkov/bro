@@ -1,26 +1,37 @@
 ---
+
 name: sweep
-description: "Use when the user invokes /sweep or asks to prune/dispose of closed beads, archive bead history, or run the harvest pipeline. Thin wrapper over `bro work sweep` — mechanics live in the CLI (spec: specs/bro-pj2g.1.md)."
+description: "Use when the user invokes /sweep or asks to close stale open beads, prune/dispose of closed beads, archive bead history, or run the harvest pipeline. Thin wrapper over `bro sweep` — mechanics live in the CLI (spec: specs/bro-pj2g.1.md)."
 ---
 
 # /sweep (bro)
 
 **All mechanics live in the `bro` CLI.** This skill is policy only.
 
-`bro work sweep` is the bead lifecycle's outflow stage: closed beads
+`bro sweep` is the bead lifecycle's outflow stage: closed beads
 accumulate forever, and `bd prune` alone would burn lessons nobody
-harvested. Sweep gates the burn on a harvest marker.
+harvested. Sweep gates the burn on a harvest marker. Its `open` leg is
+the inflow to that pipeline: beads whose work already landed (or whose
+structured debt file disappeared) are closed, then distilled/archived like
+every other closed bead.
 
 ## The contract
 
 - A closed bead is **harvested** when it carries the `sweep:distilled`
   state label (`bd set-state <id> sweep=distilled`). The marker is the
   gate's only input — no heuristics, no second channel.
-- `bro work sweep distill` materializes the work instead of judging it:
+- `bro sweep open` closes only same-prefix beads that are still
+  `status=open` and unassigned. Landed-work detection composes
+  `bd orphans --json` (`--fix` is confirmation-interactive and cannot
+  carry the write filter); dead-file detection reads only structured debt
+  `metadata.path` with `existsSync` — never prose regexes. Claimed,
+  non-open, and foreign-prefix beads are filtered and rechecked before
+  each close; concurrent claim/status changes can still race the write.
+- `bro sweep distill` materializes the work instead of judging it:
   beads already cited as learn evidence auto-mark; the rest pour as an
   agent molecule (one step per bead — `bro flow convoy run` / `bro fleet agents
   up` executes them).
-- `bro work sweep run` refuses while unharvested closed beads are older than
+- `bro sweep run` refuses while unharvested closed beads are older than
   `sweep.olderThanDays` (default 30). `--force` is the explicit
   override — the refusal is the feature, so use it only when the burn
   is intended. A closed bead with no `closed_at` also blocks: a row
@@ -28,11 +39,12 @@ harvested. Sweep gates the burn on a harvest marker.
 
 ## Commands
 
-| Command | What it does |
-| ------- | ------------ |
-| `bro work sweep status` | Read-only: harvested/unharvested counts, age vs `olderThanDays`, the would-burn set |
-| `bro work sweep distill [--dry-run]` | Auto-mark learn-cited beads; pour an agent molecule for the rest |
-| `bro work sweep run [--dry-run] [--force] [--no-flatten]` | Gate → archive → sync-verify → `bd prune --older-than` → `bd flatten` |
+| Command                                              | What it does                                                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `bro sweep status`                                   | Read-only: harvested/unharvested counts, age vs `olderThanDays`, the would-burn set              |
+| `bro sweep open [--dry-run]`                         | Close stale open beads — landed-work orphans and dead-file debt rows — into the harvest pipeline |
+| `bro sweep distill [--dry-run]`                      | Auto-mark learn-cited beads; pour an agent molecule for the rest                                 |
+| `bro sweep run [--dry-run] [--force] [--no-flatten]` | Gate → archive → sync-verify → `bd prune --older-than` → `bd flatten`                            |
 
 ## Pipeline stages (run)
 
@@ -52,7 +64,7 @@ harvested. Sweep gates the burn on a harvest marker.
 
 ## Policy
 
-- Wire `bro work sweep run` into loop end-of-queue or scheduled flows — the
+- Wire `bro sweep run` into loop end-of-queue or scheduled flows — the
   gate makes unconditional invocation safe.
 - `BRO_SWEEP_DIR` overrides `sweep.dir`; keep it inside `.agents/` or
   archives stop syncing and `run` refuses.

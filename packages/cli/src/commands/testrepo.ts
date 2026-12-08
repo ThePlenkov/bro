@@ -252,8 +252,12 @@ for (let i = 0; i < args.length; i++) {
   if (t.startsWith('--')) {
     const k = t.slice(2)
     const valueFlags = new Set(['title', 'description', 'type', 'priority', 'labels', 'parent', 'external-ref', 'metadata', 'deps', 'reason', 'id', 'result', 'prevent', 'evidence', 'wake', 'C', 'older-than', 'dir'])
-    if (args[i + 1] !== undefined && (!args[i + 1].startsWith('-') || valueFlags.has(k))) flags[k] = args[++i]
-    else flags[k] = true
+    if (args[i + 1] !== undefined && (!args[i + 1].startsWith('-') || valueFlags.has(k))) {
+      const v = args[++i]
+      // repeated --reason flags are positional per id on multi-close;
+      // preserve them all instead of last-write-wins
+      flags[k] = k === 'reason' && flags[k] !== undefined ? [].concat(flags[k], v) : v
+    } else flags[k] = true
   } else if (/^-\\w$/.test(t)) {
     const k = t.slice(1)
     const valueFlagsShort = new Set(['d', 't', 'p', 'l', 'C'])
@@ -297,6 +301,11 @@ const row = (id) => db.rows.find((r) => r.id === id)
 const jsonOut = (v) => { process.stdout.write(JSON.stringify(v) + '\\n') }
 const cmd = pos[0]
 const cmdName = cmd === undefined && args[0] === '--version' ? '--version' : cmd
+// opt-in invocation log — bulk-shape assertions count backend spawns
+// without making every fixture pay for a trace file
+if (process.env.FAKE_BD_LOG) {
+  fs.appendFileSync(process.env.FAKE_BD_LOG, args.join(' ') + '\\n')
+}
 // FAKE_BD_WEDGE=<file> — a store-outage dial for failure-injection
 // tests (bro-cu3q8): the file lists wedged commands, one per line.
 // 'hang:<cmd>' sleeps past the caller's 15s budget so the spawn's own
@@ -450,15 +459,25 @@ switch (cmdName) {
     break
   }
   case 'close': {
-    const r = row(pos[1])
-    if (!r) fail('not found: ' + pos[1])
-    r.status = 'closed'
-    if (flags.reason) r.close_reason = flags.reason
-    // real bd stamps the close — the visibility guard's close-time
-    // comparison is vacuous when the fixture leaves the row unstamped
-    const stamp = new Date().toISOString()
-    r.updated_at = stamp
-    r.closed_at = stamp
+    // multi-id close with positional --reason mapping, stamping every row
+    // like real bd — the visibility guard's close-time comparison is
+    // vacuous when the fixture leaves rows unstamped
+    const ids = pos.slice(1)
+    if (ids.length === 0) fail('close <id>…')
+    const rows = ids.map((id) => {
+      const r = row(id)
+      if (!r) fail('not found: ' + id)
+      return r
+    })
+    const reasons = flags.reason === undefined ? [] : [].concat(flags.reason)
+    rows.forEach((r, i) => {
+      r.status = 'closed'
+      const stamp = new Date().toISOString()
+      r.updated_at = stamp
+      r.closed_at = stamp
+      if (reasons[i]) r.close_reason = reasons[i]
+      else if (typeof flags.reason === 'string') r.close_reason = flags.reason
+    })
     save(db)
     break
   }
@@ -629,6 +648,12 @@ switch (cmdName) {
     r.labels = (r.labels || []).filter((l) => !l.startsWith(dim + ':'))
     r.labels.push(dim + ':' + val)
     save(db)
+    break
+  }
+  case 'orphans': {
+    // commit scanning is bd's job even in the fixture — tests seed the
+    // verdict rows bd would answer, never reimplement the scan here
+    jsonOut(db.orphans || [])
     break
   }
   case 'export': {
