@@ -67,11 +67,17 @@ export function decideMigration(input: MigrationInput): MigrationVerdict {
       reason: `${why} — migrating to the first surviving chain lane '${lane}'`,
     };
   }
-  // no lane survives — migration is impossible, so the wait-vs-migrate
-  // tradeoff maxWaitMs encodes no longer exists. The question degrades to
-  // wait-vs-FAIL, and a wait the turn's own budget covers is never pointless
-  // (spec: fail is for when waiting is pointless). maxWaitMs does not bind
-  // here — it arbitrates waiting against migration, a choice that is gone.
+  return waitOrFail(retryAfterMs, remainingBudgetMs);
+}
+
+/** The degraded decision once no chain lane survives — migration is
+ *  impossible, so the wait-vs-migrate tradeoff maxWaitMs encodes no longer
+ *  exists. The question degrades to wait-vs-FAIL, and a wait the turn's own
+ *  budget covers is never pointless (spec: fail is for when waiting is
+ *  pointless). maxWaitMs does not bind here — it arbitrates waiting against
+ *  migration, a choice that is gone. */
+function waitOrFail(retryAfterMs: number | null, remainingBudgetMs: number): MigrationVerdict {
+  const windowKnown = retryAfterMs !== null;
   if (windowKnown && retryAfterMs <= remainingBudgetMs) {
     return {
       action: 'wait',
