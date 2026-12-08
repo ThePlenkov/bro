@@ -49,17 +49,39 @@ export interface CommandRef {
 }
 
 /** `npm view <spec> version` — resolved semver for a dist-tag or range. */
-function resolvedVersion(spec: NpmSpec): string {
+function tarballVersion(path: string): string {
+  // a local tarball spec never hits the registry. npm pack names its output
+  // deterministically — <scope>-<name>-<version>.tgz — and the CI gate always
+  // probes a self-packed release artifact (no prerelease dashes), so the
+  // segment after the last dash IS the manifest version npm will install.
+  // the version starts at the first dash-segment beginning with a digit —
+  // everything from there is semver, prerelease dashes included
+  // (`bro-0.3.1-beta.1.tgz` → `0.3.1-beta.1`); name segments never start
+  // with a digit in npm package names
+  const base = path.endsWith('.tgz') ? path.slice(0, -'.tgz'.length) : '';
+  const segments = base.split('-');
+  const start = segments.findIndex(s => /^\d/.test(s));
+  const version = start >= 0 ? segments.slice(start).join('-') : '';
+  if (!/^\d{1,10}\.\d{1,10}\.\d{1,10}/.test(version)) {
+    throw new Error(`${path}: not an npm-pack tarball name`);
+  }
+  return version;
+}
+
+function registryVersion(spec: NpmSpec): string {
   const out = execFileSync(NPM, ['view', spec.value, 'version'], { encoding: 'utf8' }).trim();
   // a range spec prints one line per match — the last is the highest
-  const lines = out.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = /(\d+\.\d+\.\d+(?:[-+][\w.-]*)?)/.exec(lines[i]!);
-    if (m) {
-      return m[1]!;
-    }
-  }
-  throw new Error(`npm view ${spec} version: unparseable output`);
+  const versions = out
+    .split('\n')
+    .map(line => /(\d+\.\d+\.\d+)/.exec(line)?.[1])
+    .filter((v): v is string => v !== undefined);
+  const version = versions.at(-1);
+  if (!version) throw new Error(`npm view ${spec} version: unparseable output`);
+  return version;
+}
+
+function resolvedVersion(spec: NpmSpec): string {
+  return spec.value.endsWith('.tgz') ? tarballVersion(spec.value) : registryVersion(spec);
 }
 
 /** The npm package spec under probe — `@broject/bro@latest`, a pinned
@@ -102,6 +124,8 @@ export class NpmSpec {
   /** `pkg@<resolved-version>` — the install pins what `version`
    *  resolved. */
   pinned(): NpmSpec {
+    // a tarball is already pinned — it is the exact artifact under probe
+    if (this.value.endsWith('.tgz')) return this;
     return new NpmSpec(`${this.package}@${this.version}`);
   }
 
@@ -114,10 +138,9 @@ export class NpmSpec {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+      // no defensive existsSync here — probe() executes the bin immediately,
+      // so a package shipping no bin surfaces as the exec failure it is
       const bin = join(prefix, 'bin', 'bro');
-      if (!existsSync(bin)) {
-        throw new Error(`${this.value}: no bin/bro under ${prefix}`);
-      }
       return new Install({ bin, dir });
     } catch (err) {
       // the fixture is ~100M of npm payload — a failed probe must not
@@ -286,12 +309,12 @@ function readBlockLine(
 ): void {
   const dt = /^\s*doc types:\s+([^—]+)/.exec(line);
   if (dt) {
-    docNouns.push(...dt[1]!.trim().split(/\s+/));
+    docNouns.push(...dt[1].trim().split(/\s+/));
     return;
   }
   const sh = /^\s*shorthand:\s+([^—]+)/.exec(line);
   if (sh) {
-    docVerbs.push(...sh[1]!.trim().split(/\s+/));
+    docVerbs.push(...sh[1].trim().split(/\s+/));
     return;
   }
   // the name is padded into a column — a name that fills the column
@@ -299,7 +322,7 @@ function readBlockLine(
   // or more spaces, not two
   const row = /^\s{2}([a-z][\w-]*)\s+(\S.*)$/.exec(line);
   if (row) {
-    commands.set(row[1]!, row[2]!);
+    commands.set(row[1], row[2]);
     return;
   }
   // the group's members, indented past the name column
@@ -451,7 +474,7 @@ export class HelpDoc {
     if (hit.at === 0) {
       return false;
     }
-    if (!/\s/.test(this.out[hit.at - 1]!)) {
+    if (!/\s/.test(this.out[hit.at - 1])) {
       return false;
     }
     if (!this.broBefore(hit)) {
@@ -477,7 +500,7 @@ export class HelpDoc {
   /** Start of the non-whitespace run ending at the hit. */
   private wordStart(hit: Hit): number {
     let s = hit.at - 1;
-    while (s > 0 && /\s/.test(this.out[s - 1]!)) {
+    while (s > 0 && /\s/.test(this.out[s - 1])) {
       s--;
     }
     return s;
@@ -494,16 +517,16 @@ export class HelpDoc {
     // can "confirm" a word from an unrelated text line below
     // (bro-e0fnw)
     const angled = ANGLED_SLOT.exec(usage.line);
-    if (angled !== null && angled[1]!.includes('|')) {
-      acc.addAlt(angled[1]!, true);
+    if (angled !== null && angled[1].includes('|')) {
+      acc.addAlt(angled[1], true);
     }
     const spaced = SPACED_SLOT.exec(usage.line);
     if (spaced !== null) {
-      acc.addAlt(spaced[1]!, true);
+      acc.addAlt(spaced[1], true);
     }
     const word = WORD_SLOT.exec(usage.line);
     if (word !== null) {
-      acc.add(word[1]!, true);
+      acc.add(word[1], true);
     }
   }
 
@@ -515,7 +538,7 @@ export class HelpDoc {
     for (const m of usage.line.matchAll(/\|\s*(?!-)([a-z][\w-]*)/g)) {
       const before = usage.line.slice(0, m.index);
       if (before.split('<').length <= before.split('>').length) {
-        acc.add(m[1]!, false);
+        acc.add(m[1], false);
       }
     }
   }
@@ -535,7 +558,7 @@ export class HelpDoc {
       }
       const m = /^\s{2}([a-z][\w-]*)\s/.exec(line);
       if (m !== null) {
-        acc.add(m[1]!, true);
+        acc.add(m[1], true);
         continue;
       }
       if (line.trim() === '') {
@@ -563,7 +586,7 @@ export class HelpDoc {
   private flagWords(): Set<string> {
     const flags = new Set<string>();
     for (const m of `${this.summary}\n${this.out}`.matchAll(/--([a-z][\w-]*)/g)) {
-      flags.add(m[1]!);
+      flags.add(m[1]);
     }
     return flags;
   }
@@ -609,7 +632,7 @@ export function extractDocLines(file: string): DocLine[] {
     if (!m) {
       continue;
     }
-    const rest = m[1]!.replace(/\s+#.*$/, '').trim();
+    const rest = m[1].replace(/\s+#.*$/, '').trim();
     out.push({ file, line: i + 1, argv: rest === '' ? [] : rest.split(/\s+/), raw: line.trim() });
   }
   return out;

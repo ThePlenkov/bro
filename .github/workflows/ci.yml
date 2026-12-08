@@ -127,6 +127,15 @@ jobs:
       - name: Generate plugin manifests
         run: node scripts/gen-plugins.ts
 
+      - name: Pack the cli artifact under test
+        run: |
+          # the tarball ships dist/ — a pack before the build installs a
+          # bin symlink to nowhere (the "no bin/bro" CI failure)
+          npx nx run @broject/bro:build
+          mkdir -p /tmp/bro-e2e-pack
+          npm pack --pack-destination /tmp/bro-e2e-pack --workspace @broject/bro 2>/dev/null || (cd packages/cli && npm pack --pack-destination /tmp/bro-e2e-pack)
+          echo "BRO_PUBLISHED_SPEC=$(ls /tmp/bro-e2e-pack/*.tgz | head -1)" >> "$GITHUB_ENV"
+
       - name: Test E2E
         env:
           NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
@@ -151,5 +160,5 @@ jobs:
 
       # network-bound (npm registry) — hermetic gates report first, a
       # registry outage can never hide a cheap local failure
-      - name: Check onboarding dispatches on npm latest
+      - name: Check onboarding dispatches on the packed artifact
         run: npm run check:onboarding
