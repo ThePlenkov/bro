@@ -25,7 +25,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { type BrouterConfig, parseBrouter } from './brouter.ts';
+import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir, gitTry } from './git.ts';
 import {
   cacheKey,
@@ -596,12 +596,15 @@ brouterSection.jsonSchema = js.obj({
     mode: { enum: ['off', 'shadow', 'enforce'] },
     formula: js.str,
     provider: js.str,
-    budget: js.obj({
-      source: { enum: ['gateway', 'ledger'] },
-      path: js.str,
-      capUsd: { type: 'number', minimum: 0 },
-      providerCapsUsd: js.map({ type: 'number', minimum: 0 }),
-    }),
+    budget: js.obj(
+      {
+        source: { enum: ['gateway', 'ledger'] },
+        path: js.str,
+        capUsd: { type: 'number', minimum: 0 },
+        providerCapsUsd: js.map({ type: 'number', minimum: 0 }),
+      },
+      { required: ['source'] }
+    ),
   }),
   // the outcome namespace for standalone callers + the task-text
   // retention window (spec bro-0ykhg.4)
@@ -2408,8 +2411,8 @@ export function probeConfigFile(path: string): 'ok' | 'broken' | null {
   return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? 'ok' : 'broken';
 }
 
-/** Runs every section schema over the raw file — a throwing schema warns
- *  and falls back to schema(undefined), never crashes the load. */
+/** Run section schemas. Ordinary section errors warn and use defaults;
+ * an explicitly pinned but invalid spawn policy must be rejected. */
 function applySections(
   config: BroConfig & Record<string, unknown>,
   raw: Record<string, unknown>,
@@ -2421,6 +2424,7 @@ function applySections(
     try {
       config[key] = schema(raw[key]);
     } catch (err) {
+      if (err instanceof SpawnFormulaConfigError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`warning: bro.config "${key}" invalid (${msg}) — using defaults`);
       config[key] = schema(undefined);

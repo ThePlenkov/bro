@@ -2577,8 +2577,14 @@ function migrationPolicy(raw) {
 	return Object.keys(validated).length > 0 ? validated : void 0;
 }
 /** `brouter.spawn` parse — mode defaults to 'off' (the untouched spawn
-*  path is the shipped default); a malformed spawn section drops with a
-*  warning, never silently enables a decider. */
+*  path is the shipped default). An explicit formula is a policy pin;
+*  a malformed path must not silently select a different policy. */
+var SpawnFormulaConfigError = class extends Error {
+	constructor() {
+		super("bro.config: brouter.spawn.formula must be a non-empty path");
+		this.name = "SpawnFormulaConfigError";
+	}
+};
 function spawnConfig(raw) {
 	if (raw === void 0) return;
 	if (!isPlainObject$2(raw)) {
@@ -2592,6 +2598,7 @@ function spawnConfig(raw) {
 	}
 	const out = { mode };
 	const formula = str$3(raw.formula);
+	if (Object.hasOwn(raw, "formula") && formula === void 0) throw new SpawnFormulaConfigError();
 	if (formula !== void 0) out.formula = formula;
 	const provider = str$3(raw.provider);
 	if (provider !== void 0) out.provider = provider;
@@ -2615,18 +2622,18 @@ function spawnBudget(raw) {
 	const out = { source: raw.source };
 	const path = str$3(raw.path);
 	if (path !== void 0) out.path = path;
-	if (typeof raw.capUsd === "number" && Number.isFinite(raw.capUsd) && raw.capUsd >= 0) out.capUsd = raw.capUsd;
-	if (isPlainObject$2(raw.providerCapsUsd)) {
-		const caps = {};
-		for (const [name, cap] of Object.entries(raw.providerCapsUsd)) if (typeof cap === "number" && Number.isFinite(cap) && cap >= 0) Object.defineProperty(caps, name, {
-			value: cap,
-			enumerable: true,
-			writable: true,
-			configurable: true
-		});
-		if (Object.keys(caps).length > 0) out.providerCapsUsd = caps;
-	}
+	if (validUsd(raw.capUsd)) out.capUsd = raw.capUsd;
+	const caps = spawnProviderCaps(raw.providerCapsUsd);
+	if (caps !== void 0) out.providerCapsUsd = caps;
 	return out;
+}
+function validUsd(value) {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function spawnProviderCaps(raw) {
+	if (!isPlainObject$2(raw)) return void 0;
+	const valid = Object.entries(raw).filter((entry) => validUsd(entry[1]));
+	return valid.length === 0 ? void 0 : Object.fromEntries(valid);
 }
 /** The decision modes the table accepts. */
 const ROUTER_MODES = new Set([
@@ -5312,7 +5319,7 @@ brouterSection.jsonSchema = js.obj({
 				type: "number",
 				minimum: 0
 			})
-		})
+		}, { required: ["source"] })
 	}),
 	contextId: js.str,
 	taskTextRetentionDays: {
@@ -6292,8 +6299,8 @@ function readConfigFile(name, path) {
 		return;
 	}
 }
-/** Runs every section schema over the raw file — a throwing schema warns
-*  and falls back to schema(undefined), never crashes the load. */
+/** Run section schemas. Ordinary section errors warn and use defaults;
+* an explicitly pinned but invalid spawn policy must be rejected. */
 function applySections(config, raw, sections) {
 	for (const [key, schema] of Object.entries({
 		...sections,
@@ -6301,6 +6308,7 @@ function applySections(config, raw, sections) {
 	})) try {
 		config[key] = schema(raw[key]);
 	} catch (err) {
+		if (err instanceof SpawnFormulaConfigError) throw err;
 		const msg = err instanceof Error ? err.message : String(err);
 		console.error(`warning: bro.config "${key}" invalid (${msg}) — using defaults`);
 		config[key] = schema(void 0);

@@ -369,8 +369,15 @@ function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
 }
 
 /** `brouter.spawn` parse — mode defaults to 'off' (the untouched spawn
- *  path is the shipped default); a malformed spawn section drops with a
- *  warning, never silently enables a decider. */
+ *  path is the shipped default). An explicit formula is a policy pin;
+ *  a malformed path must not silently select a different policy. */
+export class SpawnFormulaConfigError extends Error {
+  constructor() {
+    super('bro.config: brouter.spawn.formula must be a non-empty path');
+    this.name = 'SpawnFormulaConfigError';
+  }
+}
+
 function spawnConfig(raw: unknown): BrouterSpawnConfig | undefined {
   if (raw === undefined) {
     return undefined;
@@ -388,6 +395,9 @@ function spawnConfig(raw: unknown): BrouterSpawnConfig | undefined {
   }
   const out: BrouterSpawnConfig = { mode };
   const formula = str(raw.formula);
+  if (Object.hasOwn(raw, 'formula') && formula === undefined) {
+    throw new SpawnFormulaConfigError();
+  }
   if (formula !== undefined) {
     out.formula = formula;
   }
@@ -422,26 +432,24 @@ function spawnBudget(raw: unknown): BrouterSpawnConfig['budget'] | undefined {
   if (path !== undefined) {
     out.path = path;
   }
-  if (typeof raw.capUsd === 'number' && Number.isFinite(raw.capUsd) && raw.capUsd >= 0) {
+  if (validUsd(raw.capUsd)) {
     out.capUsd = raw.capUsd;
   }
-  if (isPlainObject(raw.providerCapsUsd)) {
-    const caps: Record<string, number> = {};
-    for (const [name, cap] of Object.entries(raw.providerCapsUsd)) {
-      if (typeof cap === 'number' && Number.isFinite(cap) && cap >= 0) {
-        Object.defineProperty(caps, name, {
-          value: cap,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      }
-    }
-    if (Object.keys(caps).length > 0) {
-      out.providerCapsUsd = caps;
-    }
-  }
+  const caps = spawnProviderCaps(raw.providerCapsUsd);
+  if (caps !== undefined) out.providerCapsUsd = caps;
   return out;
+}
+
+function validUsd(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function spawnProviderCaps(raw: unknown): Record<string, number> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const valid = Object.entries(raw).filter((entry): entry is [string, number] =>
+    validUsd(entry[1])
+  );
+  return valid.length === 0 ? undefined : Object.fromEntries(valid);
 }
 
 /** The decision modes the table accepts. */

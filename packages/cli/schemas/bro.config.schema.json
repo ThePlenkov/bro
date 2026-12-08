@@ -310,7 +310,10 @@
                   }
                 }
               },
-              "additionalProperties": false
+              "additionalProperties": false,
+              "required": [
+                "source"
+              ]
             }
           },
           "additionalProperties": false

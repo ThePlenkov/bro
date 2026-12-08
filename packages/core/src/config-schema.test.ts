@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpDir } from './testtmp.ts';
-import { meshSection } from './config.ts';
+import { brouterSection, loadConfig, meshSection } from './config.ts';
 import type { ConfigSection, JsonSchema } from './config.ts';
 import {
   configDiagnostics,
@@ -42,6 +42,37 @@ describe('meshSection', () => {
 });
 
 describe('validateSchemaValue', () => {
+  test('layered config does not turn an invalid enforce formula into a default policy', () => {
+    const dir = dirWith('bro.config.json', {
+      brouter: { spawn: { mode: 'enforce', formula: ' ' } },
+    });
+    assert.throws(() => loadConfig(dir), /brouter\.spawn\.formula must be a non-empty path/);
+  });
+
+  test('spawn budget requires its source and a configured formula is non-blank', () => {
+    const schema = brouterSection.jsonSchema!;
+    const problems = validateSchemaValue(
+      { spawn: { budget: {}, formula: ' ' } },
+      schema,
+      'brouter'
+    );
+    assert.ok(
+      problems.some(
+        problem =>
+          problem.path === 'brouter.spawn.budget' && problem.message === 'requires "source"'
+      )
+    );
+    assert.match(JSON.stringify(problems), /spawn\.formula/);
+    assert.deepEqual(
+      validateSchemaValue(
+        { spawn: { budget: { source: 'gateway', capUsd: 0 } } },
+        schema,
+        'brouter'
+      ),
+      []
+    );
+  });
+
   const check = (v: unknown, s: Parameters<typeof validateSchemaValue>[1]) =>
     validateSchemaValue(v, s, 'k');
 

@@ -6,6 +6,7 @@ import { tmpDir } from './testtmp.ts';
 import { loadConfig } from './config.ts';
 import { providersSection } from './config.ts';
 import { validateSchemaValue } from './schema-validator.ts';
+import { parsePack } from './pack.ts';
 import {
   getProvider,
   isEnvName,
@@ -26,6 +27,20 @@ import { scrubEnv } from './testkit.ts';
 // for the whole file so a dev machine's real user config can't leak in
 // (config.test.ts runs the same guard)
 after(scrubEnv());
+
+test('strict pack manifests accept only well-formed provider capabilities', () => {
+  const manifest = (capabilities: unknown) => ({
+    name: 'workers',
+    version: '1.0.0',
+    providers: { worker: { type: 'cli', command: 'worker', capabilities } },
+  });
+  const valid = parsePack(manifest(['slack', ' browser ']));
+  assert.ok(valid.ok);
+  assert.deepEqual(valid.manifest.providers?.['worker']?.capabilities, ['slack', 'browser']);
+  const invalid = parsePack(manifest([' ']));
+  assert.ok(!invalid.ok);
+  assert.match(invalid.error, /providers\.worker is invalid/);
+});
 
 function load(raw?: unknown): ReturnType<typeof loadConfig> {
   const dir = tmpDir('bro-providers-');
