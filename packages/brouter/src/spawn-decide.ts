@@ -193,7 +193,9 @@ export function spawnQuestions(
 
 /** One answer's top value + probability — undefined when the answer's
  *  shape does not match its question (drift reads as no answer). */
-function topChoice(answer: JudgeAnswer | undefined): { value: string; probability: number } | undefined {
+function topChoice(
+  answer: JudgeAnswer | undefined
+): { value: string; probability: number } | undefined {
   if (answer === undefined || answer.type !== 'choice') {
     return undefined;
   }
@@ -213,12 +215,17 @@ function capacityOf(answer: JudgeAnswer | undefined): SpawnDecision['capacity'] 
 }
 
 /** An own-key lane write — a '__proto__' lane name can never reach the
- *  prototype setter (the providers parser's convention). */
+ *  prototype setter (the providers parser's convention). An EMPTY list
+ *  is never written: the design's "an emptied lane falls to the next
+ *  lane" only holds when emptied lanes are absent from the record —
+ *  a present-but-empty lane would stay selectable and void a confident
+ *  answer that the next-lane fallback should have absorbed. */
 function putLane(
   lanes: Record<string, SpawnLaneCandidate[]>,
   name: string,
   list: SpawnLaneCandidate[]
 ): void {
+  if (list.length === 0) return;
   Object.defineProperty(lanes, name, {
     value: list,
     enumerable: true,
@@ -244,45 +251,62 @@ function applyFilters(
   needs: readonly string[]
 ): FilteredLanes {
   const matrix = matrixFor(candidates);
-  const fired: string[] = [];
-  const filtered: Array<{ name: string; reason: string }> = [];
-  const pending: string[] = [];
+  const acc = {
+    fired: [] as string[],
+    filtered: [] as Array<{ name: string; reason: string }>,
+    pending: [] as string[],
+  };
   const lanes: Record<string, SpawnLaneCandidate[]> = {};
   for (const [laneName, list] of Object.entries(formula.lanes)) {
-    const ordered = orderedLane(list);
-    const kept: SpawnLaneCandidate[] = [];
-    for (const laneCandidate of ordered) {
-      if (formula.filters.budget) {
-        const verdict = budgetFilter(budget, laneCandidate.provider);
-        if (!verdict.pass) {
-          fired.push(`${laneCandidate.provider}: ${verdict.reason ?? 'over budget'}`);
-          filtered.push({
-            name: candidateFor(laneCandidate).name,
-            reason: verdict.reason ?? 'over budget',
-          });
-          continue;
-        }
-        if (verdict.reason !== undefined) {
-          fired.push(`${laneCandidate.provider}: ${verdict.reason}`);
-        }
-      }
-      kept.push(laneCandidate);
-    }
-    const capability =
-      formula.filters.capability && needs.length > 0
-        ? capabilityFilter(kept.map(matrix), needs)
-        : undefined;
-    if (capability !== undefined) {
-      const rejected = new Set(capability.rejected.map(r => r.name));
-      filtered.push(...capability.rejected);
-      fired.push(...capability.rejected.map(r => `${r.name}: ${r.reason}`));
-      pending.push(...capability.pending);
-      putLane(lanes, laneName, kept.filter(c => !rejected.has(candidateFor(c).name)));
-      continue;
-    }
-    putLane(lanes, laneName, kept);
+    const kept = budgetPass(formula, orderedLane(list), budget, acc);
+    const surviving = capabilityPass(formula, kept, matrix, needs, acc);
+    putLane(lanes, laneName, surviving);
   }
-  return { lanes, fired, filtered, pending };
+  return { lanes, ...acc };
+}
+
+/** The budget-filter leg over one lane's candidates — survivors returned,
+ *  rejections and advisory reasons accumulated into the facts. */
+function budgetPass(
+  formula: SpawnFormula,
+  ordered: SpawnLaneCandidate[],
+  budget: BudgetSnapshot,
+  acc: { fired: string[]; filtered: Array<{ name: string; reason: string }> }
+): SpawnLaneCandidate[] {
+  if (!formula.filters.budget) return ordered;
+  return ordered.filter(laneCandidate => {
+    const verdict = budgetFilter(budget, laneCandidate.provider);
+    if (!verdict.pass) {
+      acc.fired.push(`${laneCandidate.provider}: ${verdict.reason ?? 'over budget'}`);
+      acc.filtered.push({
+        name: candidateFor(laneCandidate).name,
+        reason: verdict.reason ?? 'over budget',
+      });
+      return false;
+    }
+    if (verdict.reason !== undefined) {
+      acc.fired.push(`${laneCandidate.provider}: ${verdict.reason}`);
+    }
+    return true;
+  });
+}
+
+/** The capability-filter leg over one lane's survivors — the rejected
+ *  drop out of the lane, the pending and the facts accumulate. */
+function capabilityPass(
+  formula: SpawnFormula,
+  kept: SpawnLaneCandidate[],
+  matrix: ReturnType<typeof matrixFor>,
+  needs: readonly string[],
+  acc: { fired: string[]; filtered: Array<{ name: string; reason: string }>; pending: string[] }
+): SpawnLaneCandidate[] {
+  if (!formula.filters.capability || needs.length === 0) return kept;
+  const capability = capabilityFilter(kept.map(matrix), needs);
+  const rejected = new Set(capability.rejected.map(r => r.name));
+  acc.filtered.push(...capability.rejected);
+  acc.fired.push(...capability.rejected.map(r => `${r.name}: ${r.reason}`));
+  acc.pending.push(...capability.pending);
+  return kept.filter(c => !rejected.has(candidateFor(c).name));
 }
 
 /** A lane by cost order — the first lane with any candidate: the
@@ -500,7 +524,8 @@ function combine(input: {
     };
   }
   const list = filtered.lanes[lane.lane] ?? [];
-  const chosen = kindAnswer(answers['agent_kind'], list, probabilities['agent_kind']) ?? defaultCandidate(list);
+  const chosen =
+    kindAnswer(answers['agent_kind'], list, probabilities['agent_kind']) ?? defaultCandidate(list);
   const profile = profileAnswer(answers['profile'], formula, probabilities['profile']);
   if (chosen === undefined) {
     return {
@@ -591,10 +616,28 @@ async function injectedCache(
   };
 }
 
+/** The cached answers, shape-validated — a malformed or hostile cache row
+ *  is a miss, never a crash out of combine. Every answer must be a
+ *  plain object carrying its string type; anything less is dropped wholesale
+ *  (a half-valid answer set would decide on partial evidence). */
 function decodeAnswers(valueJson: string): DecideResult | undefined {
   try {
-    const parsed = JSON.parse(valueJson) as { answers?: DecideResult };
-    return parsed.answers;
+    const parsed: unknown = JSON.parse(valueJson);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    // the cached shape is { answers: DecideResult } — validate one level
+    // down: the result's own answers map, every entry a typed answer object
+    const res = (parsed as Record<string, unknown>).answers;
+    if (typeof res !== 'object' || res === null || Array.isArray(res)) return undefined;
+    const inner = (res as Record<string, unknown>).answers;
+    if (typeof inner !== 'object' || inner === null || Array.isArray(inner)) return undefined;
+    const valid = Object.values(inner as Record<string, unknown>).every(
+      v =>
+        typeof v === 'object' &&
+        v !== null &&
+        typeof (v as Record<string, unknown>).type === 'string'
+    );
+    if (!valid) return undefined;
+    return res as DecideResult;
   } catch {
     return undefined;
   }

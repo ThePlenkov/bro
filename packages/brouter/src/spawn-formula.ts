@@ -131,11 +131,7 @@ export function parseSpawnFormulaText(text: string, source = 'spawn formula'): S
 const TOP_KEYS = new Set(['kind', 'version', 'questions', 'lanes', 'filters']);
 
 /** The whole document — every problem collected before the throw. */
-export function spawnFormulaDoc(
-  doc: unknown,
-  source = 'spawn formula',
-  prose = ''
-): SpawnFormula {
+export function spawnFormulaDoc(doc: unknown, source = 'spawn formula', prose = ''): SpawnFormula {
   const problems: string[] = [];
   if (!isRecord(doc)) {
     throw new SpawnFormulaError(['the frontmatter must be a map'], source);
@@ -174,9 +170,17 @@ function versionOf(raw: unknown, problems: string[]): number {
     return SPAWN_FORMULA_VERSION;
   }
   if (raw > SPAWN_FORMULA_VERSION) {
-    problems.push(`version: v${raw} is newer than this parser understands (v${SPAWN_FORMULA_VERSION})`);
+    problems.push(
+      `version: v${raw} is newer than this parser understands (v${SPAWN_FORMULA_VERSION})`
+    );
   }
   return raw;
+}
+
+/** The cost weight — absent (default 1) or a finite non-negative number.
+ *  One complex conditional, one home. */
+function validCostWeight(raw: unknown): boolean {
+  return raw === undefined || (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0);
 }
 
 /** One lane's candidate list — provider required, costWeight finite and
@@ -193,14 +197,14 @@ function laneCandidates(lane: string, raw: unknown, problems: string[]): SpawnLa
       return;
     }
     const weight = entry.costWeight;
-    if (weight !== undefined && (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0)) {
+    if (!validCostWeight(weight)) {
       problems.push(`lanes.${lane}[${i}].costWeight: must be a finite number >= 0`);
       return;
     }
     out.push({
       provider: entry.provider.trim(),
       ...(nonEmpty(entry.model) ? { model: entry.model.trim() } : {}),
-      costWeight: weight === undefined ? 1 : weight,
+      costWeight: typeof weight === 'number' ? weight : 1, // validated above — number-or-absent
     });
   });
   return out;
@@ -225,42 +229,65 @@ function lanesOf(raw: unknown, problems: string[]): Record<string, SpawnLaneCand
   return out;
 }
 
-/** A typed question — choice options optional (the decider fills them
- *  from the candidates), score levels 2–10 (the judge's bound), bool
- *  carries neither. */
+/** The choice question — declared options validate, absent options are
+ *  filled by the decider from the live candidates. */
+function choiceQuestion(
+  id: string,
+  raw: Record<string, unknown>,
+  problems: string[]
+): FormulaQuestion | undefined {
+  if (raw.options === undefined) {
+    return { type: 'choice', options: [] } as FormulaQuestion;
+  }
+  const options = optionsOf(raw.options);
+  if (options === undefined) {
+    problems.push(`questions.${id}.options: must be non-empty strings`);
+    return undefined;
+  }
+  return { type: 'choice', options } as FormulaQuestion;
+}
+
+/** The score question — 2–10 levels (the judge's bound). */
+function scoreQuestion(
+  id: string,
+  raw: Record<string, unknown>,
+  problems: string[]
+): FormulaQuestion | undefined {
+  const levels = optionsOf(raw.levels);
+  if (levels === undefined || levels.length < 2 || levels.length > 10) {
+    problems.push(`questions.${id}.levels: must be 2–10 non-empty strings`);
+    return undefined;
+  }
+  return { type: 'score', levels } as FormulaQuestion;
+}
+
+/** Per-type validators — the dispatch table. Adding a question type costs
+ *  one row here, not one branch in a cascade. */
+const QUESTION_TYPES: Record<
+  string,
+  (id: string, raw: Record<string, unknown>, problems: string[]) => FormulaQuestion | undefined
+> = {
+  bool: () => ({ type: 'bool' }) as FormulaQuestion,
+  choice: choiceQuestion,
+  score: scoreQuestion,
+};
+
+/** A typed question — the type names its validator in the table; an
+ *  unknown type is a problem, never a guess. */
 function questionOf(id: string, raw: unknown, problems: string[]): FormulaQuestion | undefined {
   if (!isRecord(raw)) {
     problems.push(`questions.${id}: must be a map with a type`);
     return undefined;
   }
+  const validate = typeof raw.type === 'string' ? QUESTION_TYPES[raw.type] : undefined;
+  if (validate === undefined) {
+    problems.push(`questions.${id}.type: must be one of bool|choice|score`);
+    return undefined;
+  }
+  const parsed = validate(id, raw, problems);
+  if (parsed === undefined) return undefined;
   const instructions = nonEmpty(raw.instructions) ? raw.instructions.trim() : undefined;
-  const withText = <T extends FormulaQuestion>(q: T): T =>
-    (instructions === undefined ? q : { ...q, instructions }) as T;
-  if (raw.type === 'bool') {
-    return withText({ type: 'bool' } as FormulaQuestion);
-  }
-  if (raw.type === 'choice') {
-    if (raw.options !== undefined) {
-      const options = optionsOf(raw.options);
-      if (options === undefined) {
-        problems.push(`questions.${id}.options: must be non-empty strings`);
-        return undefined;
-      }
-      return withText({ type: 'choice', options } as FormulaQuestion);
-    }
-    // options are filled by the decider from the live candidates
-    return withText({ type: 'choice', options: [] } as FormulaQuestion);
-  }
-  if (raw.type === 'score') {
-    const levels = optionsOf(raw.levels);
-    if (levels === undefined || levels.length < 2 || levels.length > 10) {
-      problems.push(`questions.${id}.levels: must be 2–10 non-empty strings`);
-      return undefined;
-    }
-    return withText({ type: 'score', levels } as FormulaQuestion);
-  }
-  problems.push(`questions.${id}.type: must be one of bool|choice|score`);
-  return undefined;
+  return (instructions === undefined ? parsed : { ...parsed, instructions }) as FormulaQuestion;
 }
 
 function optionsOf(raw: unknown): string[] | undefined {
@@ -324,25 +351,23 @@ function filtersOf(raw: unknown, problems: string[]): SpawnFilters {
     problems.push('filters: must be a map of booleans');
     return { budget: true, capability: true };
   }
-  const out: SpawnFilters = { budget: true, capability: true };
-  // the two keys are a closed set — branch by name, never index a bag
-  for (const [key, value] of Object.entries(raw)) {
-    if (key !== 'budget' && key !== 'capability') {
+  const KEYS = ['budget', 'capability'] as const;
+  for (const key of Object.keys(raw)) {
+    if (!(KEYS as readonly string[]).includes(key)) {
       problems.push(`filters.${key}: unknown filter (budget, capability)`);
-      continue;
-    }
-    if (typeof value !== 'boolean') {
-      problems.push(`filters.${key}: must be a boolean`);
-      continue;
-    }
-    // the key set is closed above — branch by name, never index a bag
-    if (key === 'budget') {
-      out.budget = value;
-    } else {
-      out.capability = value;
     }
   }
-  return out;
+  // the key set is closed — validate each known key by name, never index a bag
+  const valueOf = (key: (typeof KEYS)[number], fallback: boolean): boolean => {
+    const value = own(raw, key);
+    if (value === undefined) return fallback;
+    if (typeof value !== 'boolean') {
+      problems.push(`filters.${key}: must be a boolean`);
+      return fallback;
+    }
+    return value;
+  };
+  return { budget: valueOf('budget', true), capability: valueOf('capability', true) };
 }
 
 /** The candidates a lane offers, cheapest first — the decider's default

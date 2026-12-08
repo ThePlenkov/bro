@@ -318,6 +318,12 @@ export function spawnBinding(
   if (decision.status !== 'decided') {
     return { spawn: true, reason: 'the decider fell back — the caller’s own pick stands' };
   }
+  // capacity: current means the current session absorbs the work — a
+  // decided verdict is not always a spawn (design: current vs subagent
+  // vs worker, and only the child capacities bind a provider/model)
+  if (decision.capacity === 'current') {
+    return { spawn: false, reason: 'the decider says the current session absorbs the work' };
+  }
   return {
     spawn: true,
     ...(explicit.provider === undefined && decision.kind !== undefined
