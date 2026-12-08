@@ -604,6 +604,28 @@ const ADAPTER_OPTS: Record<string, { skills?: boolean; runSh?: boolean }> = {
   'plugins/claude/bro': { skills: false, runSh: false },
 };
 
+// The bundles below are built from the adapter SOURCES — the npx fallback
+// pin inside them must already be the release version when rolldown reads
+// the file. Stamping sources after bundling (the pre-fix order) ships
+// bundles pinned one release behind (bro-6ntui: every release PR carried
+// bro@<previous> in its regenerated adapters). The full VERSIONED_SOURCES
+// pass further down still corrects generated artifacts; this early pass
+// covers only the four adapter entrypoints the bundler reads.
+const ADAPTER_SOURCE_ENTRIES = [
+  'packages/agent-plugins/opencode/src/opencode.ts',
+  'packages/agent-plugins/pi/src/pi.ts',
+  'packages/agent-plugins/omp/src/omp.ts',
+  'packages/agent-plugins/kilo/src/kilo.ts',
+];
+const ADAPTER_PIN_RE = /@broject\/bro@[\w.:-]+/g;
+for (const src of ADAPTER_SOURCE_ENTRIES) {
+  const p = join(ROOT, src);
+  if (!existsSync(p)) continue;
+  const text = readFileSync(p, 'utf8');
+  const synced = text.replace(ADAPTER_PIN_RE, `@broject/bro@${manifest.version}`);
+  if (!CHECK && synced !== text) writeFileSync(p, synced);
+}
+
 // files written per adapter — value is source path, [text] literal
 // content, or null for a hand-written file that must already exist
 const ADAPTERS = {
