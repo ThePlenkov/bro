@@ -348,6 +348,10 @@ function pidStartsMany(pids: number[]): Map<number, string | undefined> {
   if (pids.length === 0) {
     return out;
   }
+  // The bulk `ps` table lists EVERY process on the host — only the
+  // drain's requested pids may enter the map; otherwise ctx.pidStarts
+  // inflates with thousands of irrelevant rows on a busy host.
+  const wanted = new Set(pids);
   try {
     const text = execFileSync(
       'ps', // NOSONAR — PATH lookup is the contract; the table is bulk-parsed below
@@ -372,21 +376,25 @@ function pidStartsMany(pids: number[]): Map<number, string | undefined> {
       }
       const pid = Number(row.slice(0, sep));
       const lstart = row.slice(sep + 1).trim();
-      if (Number.isInteger(pid) && pid > 0 && lstart !== '') {
+      if (Number.isInteger(pid) && pid > 0 && lstart !== '' && wanted.has(pid)) {
         out.set(pid, lstart);
       }
     }
   } catch {
-    // bounded fallback: a fork is ~10ms, the hook budget is seconds, so a
-    // cold drain of thousands of pids must NOT probe them all — the first
-    // slice gets real stamps, the rest degrade to undefined (drain still
-    // advances; reuse protection fails open for exactly those rows)
-    const probed = pids.slice(0, 200);
-    for (const pid of probed) {
-      out.set(pid, pidStart(pid));
-    }
-    for (const pid of pids.slice(200)) {
-      out.set(pid, undefined);
+    // bounded fallback, in count AND wall-clock: a fork is ~10ms but a
+    // wedged probe can burn its full timeout, and 200 worst-case probes
+    // would blow the 15s hook deadline. Probes stop at the earlier of
+    // 200 pids or the time budget; the rest degrade to undefined (drain
+    // still advances; reuse protection fails open for exactly those rows)
+    const deadline = Date.now() + 5000;
+    let budgeted = 0;
+    for (const pid of pids) {
+      if (budgeted < 200 && Date.now() < deadline) {
+        budgeted += 1;
+        out.set(pid, pidStart(pid));
+      } else {
+        out.set(pid, undefined);
+      }
     }
     return out;
   }

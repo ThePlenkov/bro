@@ -7149,6 +7149,7 @@ function pidStart(pid) {
 function pidStartsMany(pids) {
 	const out = /* @__PURE__ */ new Map();
 	if (pids.length === 0) return out;
+	const wanted = new Set(pids);
 	try {
 		const text$1 = execFileSync("ps", ["-eo", "pid=,lstart="], {
 			encoding: "utf8",
@@ -7166,12 +7167,15 @@ function pidStartsMany(pids) {
 			if (row === "" || sep$1 <= 0) continue;
 			const pid = Number(row.slice(0, sep$1));
 			const lstart = row.slice(sep$1 + 1).trim();
-			if (Number.isInteger(pid) && pid > 0 && lstart !== "") out.set(pid, lstart);
+			if (Number.isInteger(pid) && pid > 0 && lstart !== "" && wanted.has(pid)) out.set(pid, lstart);
 		}
 	} catch {
-		const probed = pids.slice(0, 200);
-		for (const pid of probed) out.set(pid, pidStart(pid));
-		for (const pid of pids.slice(200)) out.set(pid, void 0);
+		const deadline = Date.now() + 5e3;
+		let budgeted = 0;
+		for (const pid of pids) if (budgeted < 200 && Date.now() < deadline) {
+			budgeted += 1;
+			out.set(pid, pidStart(pid));
+		} else out.set(pid, void 0);
 		return out;
 	}
 	for (const pid of pids) if (!out.has(pid)) out.set(pid, void 0);
