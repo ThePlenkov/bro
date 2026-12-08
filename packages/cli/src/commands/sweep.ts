@@ -16,7 +16,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
   bdJson,
@@ -191,7 +191,20 @@ function repoRelative(root: string, path: string): string | undefined {
   try {
     const realRoot = realpathSync(root);
     const target = resolve(root, rel);
-    const realTarget = existsSync(target) ? realpathSync(target) : target;
+    // A missing target cannot realpath — but it can sit BENEATH an in-repo
+    // symlinked directory pointing outside the checkout, and the later
+    // existence probe would follow it. Realpath the nearest existing
+    // ancestor instead; the confinement verdict then reflects where the
+    // probe actually lands.
+    let probe = target;
+    if (!existsSync(probe)) {
+      let dir = dirname(probe);
+      while (!existsSync(dir) && dir !== dirname(dir)) {
+        dir = dirname(dir);
+      }
+      probe = existsSync(dir) ? dir : probe;
+    }
+    const realTarget = existsSync(probe) ? realpathSync(probe) : probe;
     const realRel = relative(realRoot, realTarget);
     if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
       return undefined;
@@ -311,21 +324,21 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): void {
         console.log(`skipped\t${c.id}\tclaim or status changed since the scan — not closing`);
         return false;
       }
-      if (
-        root !== null &&
-        c.facts.some(f => f.startsWith('dead file ')) &&
-        typeof row.metadata?.path === 'string' &&
-        row.metadata.path.trim() !== ''
-      ) {
-        const rel = repoRelative(root, row.metadata.path);
+      if (root !== null && c.facts.some(f => f.startsWith('dead file '))) {
+        // A dead-file verdict must positively re-prove at write time. If the
+        // path metadata degraded since the scan (lost, emptied, no longer
+        // repo-relative), the evidence is stale — closing on it is exactly
+        // the race the re-probe exists to prevent, so skip instead.
+        const path = typeof row.metadata?.path === 'string' ? row.metadata.path.trim() : '';
+        const rel = path === '' ? undefined : repoRelative(root, path);
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
         if (rel !== undefined && !existsSync(resolve(root, rel))) {
           return true;
         }
-        if (rel !== undefined) {
-          console.log(`skipped\t${c.id}\tdead file reappeared since the scan — not closing`);
-          return false;
-        }
+        console.log(
+          `skipped\t${c.id}\t${rel === undefined ? 'dead-file evidence degraded since the scan' : 'dead file reappeared since the scan'} — not closing`
+        );
+        return false;
       }
       return true;
     });
