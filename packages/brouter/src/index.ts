@@ -104,6 +104,7 @@ export {
   type SpawnDecision,
   spawnQuestions,
 } from './spawn-decide.ts';
+export { card, type RenderOpts, sessionLine } from './spawn-card.ts';
 export {
   isSpawnRow,
   journalSpawnDecision,

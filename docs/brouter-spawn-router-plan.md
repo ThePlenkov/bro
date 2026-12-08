@@ -55,8 +55,8 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 6 — card + session line (spawn-card.ts)
 
-- [ ] Test first: `sessionLine(decision)` → single line: `▸ brouter: <capacity> · <kind>/<model> (<lane>) — decided by Jev · <filters summary> · <ms>`; shadow adds the `shadow` marker; `card(decision, id)` → the boxed multi-line card: task digest, per-question top answer + probability, filters as FACTS with reasons, latency, model id; `voided`/`fallback` statuses render their own honest line.
-- [ ] Implement; commit `feat(brouter): spawn decision card`.
+- [x] Test first: `sessionLine(decision)` → single line: `▸ brouter: <capacity> · <kind>/<model> (<lane>) — decided by Jev · <filters summary> · <ms>`; shadow adds the `shadow` marker; `card(decision, id)` → the boxed multi-line card: task digest, per-question top answer + probability, filters as FACTS with reasons, latency, model id; `voided`/`fallback` statuses render their own honest line.
+- [x] Implement; commit `feat(brouter): spawn decision card`.
 
 ## Task 7 — CLI surface + wiring
 
