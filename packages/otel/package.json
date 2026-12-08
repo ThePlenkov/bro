@@ -1,10 +1,10 @@
 {
   "name": "@broject/otel",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "dependencies": {
-    "@broject/core": "^0.3.1",
-    "@broject/providers": "^0.3.1"
+    "@broject/core": "^0.3.2",
+    "@broject/providers": "^0.3.2"
   },
   "exports": {
     ".": {

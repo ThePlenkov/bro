@@ -1,6 +1,6 @@
 {
   "name": "@broject/act",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "exports": {
     ".": {
@@ -13,8 +13,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/core": "^0.3.1",
-    "@broject/debt": "^0.3.1"
+    "@broject/core": "^0.3.2",
+    "@broject/debt": "^0.3.2"
   },
   "devDependencies": {
     "smol-toml": "^1.9.0"
