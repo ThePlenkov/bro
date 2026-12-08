@@ -74,6 +74,9 @@ export function collectEmbedded(root: string): EmbeddedData {
     // synthetic roots (tests, partial checkouts) may ship no spawn formula
     // — the collector stays tolerant; check-embedded requires it non-empty
     // for the real repo
+    // the repo's committed spawn formula rides the snapshot; synthetic
+    // roots collect an empty string (check-embedded demands non-empty)
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the collect root is the operator's repo; docs/ is the documented location
     SPAWN_FORMULA: existsSync(join(root, 'docs', 'brouter-spawn.formula.md'))
       ? // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads the repo's committed spawn formula for the shipped snapshot
         readFileSync(join(root, 'docs', 'brouter-spawn.formula.md'), 'utf8')

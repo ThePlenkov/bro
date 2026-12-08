@@ -34,6 +34,7 @@ function repoRoot(): string | null {
       // dynamic path the manifest reads above come from
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-root detection over the caller's own checkout
       existsSync(join(root, 'skills')) &&
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- repo-root detection over the caller's own checkout
       existsSync(join(root, 'formulas'));
     return isRepo ? root : null;
   } catch {
