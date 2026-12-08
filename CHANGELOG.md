@@ -1,3 +1,14 @@
+## 0.3.2 (2026-12-08)
+
+### 🩹 Fixes
+
+- **cli:** strip private workspace deps from published manifest + e2e probes the PR artifact (bro-msah5) ([#1687](https://github.com/ThePlenkov/bro/pull/1687))
+
+### ❤️ Thank You
+
+- Devin @devin
+- Petr Plenkov
+
 ## 0.3.1 (2026-12-06)
 
 ### 🚀 Features

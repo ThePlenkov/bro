@@ -60,7 +60,7 @@ import { installModeBridges } from './omp-modes.ts';
 
 /** The published version of this adapter — the npx fallback pin. The
  *  pin is rewritten by gen-plugins on every gen/release run. */
-const NPX_PIN = '@broject/bro@0.3.1';
+const NPX_PIN = '@broject/bro@0.3.2';
 const JSON_FLAG = '--json';
 const PREWALK_KIND = 'prewalk';
 const FLEET_COMMAND = 'fleet';

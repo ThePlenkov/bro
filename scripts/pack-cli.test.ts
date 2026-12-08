@@ -10,24 +10,24 @@ test('strips every @broject devDependency regardless of privacy', () => {
   assert.deepEqual(pkg.devDependencies, { typescript: '^5' });
 });
 
-test('strips private workspace runtime deps — the bro-msah5 leak shape', () => {
+test('strips every workspace runtime dep, private or public — the release-window ETARGET shape', () => {
   const pkg = {
     dependencies: {
-      '@broject/core': '^0.3.1',
-      '@broject/mesh': '^0.3.1',
-      '@broject/query': '^0.3.1',
+      '@broject/act': '^0.3.2',
+      '@broject/core': '^0.3.2',
+      '@broject/mesh': '^0.3.2',
       acp: '^1',
     },
   };
-  const privatePkgs = new Set(['@broject/mesh', '@broject/query']);
-  stripUnresolvableBrojectDeps(pkg, name => privatePkgs.has(name));
-  assert.deepEqual(pkg.dependencies, { '@broject/core': '^0.3.1', acp: '^1' });
+  const workspacePkgs = new Set(['@broject/act', '@broject/core', '@broject/mesh']);
+  stripUnresolvableBrojectDeps(pkg, name => workspacePkgs.has(name));
+  assert.deepEqual(pkg.dependencies, { acp: '^1' });
 });
 
-test('keeps public workspace runtime deps — published packages stay resolvable', () => {
-  const pkg = { dependencies: { '@broject/core': '^0.3.1', '@broject/brose': '^0.3.1' } };
+test('keeps @broject deps that do not resolve to a workspace package', () => {
+  const pkg = { dependencies: { '@broject/external-only': '^1' } };
   stripUnresolvableBrojectDeps(pkg, () => false);
-  assert.deepEqual(pkg.dependencies, { '@broject/core': '^0.3.1', '@broject/brose': '^0.3.1' });
+  assert.deepEqual(pkg.dependencies, { '@broject/external-only': '^1' });
 });
 
 test('never touches non-broject deps', () => {
