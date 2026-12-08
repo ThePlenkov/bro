@@ -410,7 +410,9 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
         // skipped, since closing on stale evidence is exactly the race the
         // re-probe exists to prevent.
         const path = typeof row.metadata?.path === 'string' ? row.metadata.path.trim() : '';
-        const rel = path === '' ? undefined : repoRelative(root, path);
+        // Same platform-semantics rejection as the scan — a backslash path
+        // is unverifiable evidence, never a close licence.
+        const rel = path === '' || path.includes('\\') ? undefined : repoRelative(root, path);
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
         const missing = rel === undefined ? undefined : fileMissing(resolve(root, rel));
         if (missing === true) {
