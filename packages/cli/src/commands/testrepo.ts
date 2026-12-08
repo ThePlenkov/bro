@@ -454,6 +454,11 @@ switch (cmdName) {
     if (!r) fail('not found: ' + pos[1])
     r.status = 'closed'
     if (flags.reason) r.close_reason = flags.reason
+    // real bd stamps the close — the visibility guard's close-time
+    // comparison is vacuous when the fixture leaves the row unstamped
+    const stamp = new Date().toISOString()
+    r.updated_at = stamp
+    r.closed_at = stamp
     save(db)
     break
   }
@@ -1911,6 +1916,11 @@ switch (args[0]) {
   case 'pull': {
     const src = fs.readFileSync(path.join(storeDir, '.dolt', 'remote'), 'utf8').trim()
     fs.copyFileSync(path.join(src, 'db.json'), storeFile)
+    // copying over an existing db.json never bumps the .dolt dir mtime —
+    // write the noms/manifest stamp replicaAgeMs checks first, so a pull
+    // observably refreshes the replica
+    fs.mkdirSync(path.join(storeDir, '.dolt', 'noms'), { recursive: true })
+    fs.writeFileSync(path.join(storeDir, '.dolt', 'noms', 'manifest'), String(Date.now()))
     break
   }
   case 'sql': {

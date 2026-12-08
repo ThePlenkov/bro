@@ -235,6 +235,12 @@ describe('bro wait', () => {
       execFileSync('bd', ['-C', main, 'close', thread], {
         env: { ...process.env, ...env },
       });
+      // The visibility guard compares the replica stamp against the close:
+      // a replica materialized BEFORE the close can never prove a ship did
+      // not land invisibly — the verdict is only reachable when a pull
+      // postdates the close. Without this pull the test passed only when a
+      // posting-store read accident left the close stamp unparseable.
+      assert.equal(runCli(['mesh', 'pull'], { cwd: main, env }).code, 0);
       const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '15'], { cwd: main, env });
       assert.equal(dead.code, 3, dead.stderr);
       assert.match(dead.stdout, /closed-unshipped/);
