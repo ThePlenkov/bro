@@ -8807,7 +8807,7 @@ function installModeBridges(pi, source) {
 //#region packages/agent-plugins/omp/src/omp.ts
 /** The published version of this adapter — the npx fallback pin. The
 *  pin is rewritten by gen-plugins on every gen/release run. */
-const NPX_PIN = "@broject/bro@0.3.3";
+const NPX_PIN = "@broject/bro@0.3.4";
 const JSON_FLAG = "--json";
 const PREWALK_KIND = "prewalk";
 const FLEET_COMMAND = "fleet";

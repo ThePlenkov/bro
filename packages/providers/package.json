@@ -1,10 +1,10 @@
 {
   "name": "@broject/providers",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "dependencies": {
     "@agentclientprotocol/sdk": "^1.7.0",
-    "@broject/core": "^0.3.3",
+    "@broject/core": "^0.3.4",
     "zod": "^4.6.6"
   },
   "exports": {
@@ -22,7 +22,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@broject/acp-session": "^0.3.3"
+    "@broject/acp-session": "^0.3.4"
   },
   "files": [
     "dist"

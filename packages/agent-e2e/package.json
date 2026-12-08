@@ -1,6 +1,6 @@
 {
   "name": "@broject/agent-e2e",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,6 @@
   },
   "devDependencies": {
     "@copilotkit/aimock": "^1.48.0",
-    "@broject/bro": "^0.3.3"
+    "@broject/bro": "^0.3.4"
   }
 }

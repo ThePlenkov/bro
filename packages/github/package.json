@@ -1,6 +1,6 @@
 {
   "name": "@broject/github",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "exports": {
     ".": {
@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@broject/core": "^0.3.3"
+    "@broject/core": "^0.3.4"
   },
   "files": [
     "dist"

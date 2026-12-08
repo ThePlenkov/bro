@@ -1,6 +1,6 @@
 {
   "name": "@broject/retro",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "exports": {
     ".": {
@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "smol-toml": "^1.9.0",
-    "@broject/core": "^0.3.3"
+    "@broject/core": "^0.3.4"
   },
   "files": [
     "dist"

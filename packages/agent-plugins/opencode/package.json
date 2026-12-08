@@ -1,6 +1,6 @@
 {
   "name": "@broject/opencode",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "exports": {
     ".": {
@@ -26,7 +26,7 @@
     "build": "tsdown"
   },
   "dependencies": {
-    "@broject/adapter-core": "^0.3.3"
+    "@broject/adapter-core": "^0.3.4"
   },
   "devDependencies": {
     "@opencode/plugin": "^2.1.4",
