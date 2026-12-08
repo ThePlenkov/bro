@@ -60,9 +60,9 @@ fail loudly; per-package tests via nx (`npx nx run brouter:test`, `npx nx run pr
 
 ## Task 7 — CLI surface + wiring
 
-- [ ] `bro brouter spawn-decide --task "<digest>" [--needs a,b] [--task-file f]` → runs the decider (mode from config, shadow default) → prints the card; journal row written in shadow and enforce.
-- [ ] Wire `delegate --detach` and `convoy-run`: mode `off` → untouched path; `shadow` → decide, journal, print card, proceed with the ORIGINAL spawn; `enforce` → verdict binds `--detach` (operator flag override wins per design §8).
-- [ ] Test first at the command layer with a fake decider (off/shadow/enforce × flag-override); run cli + brouter tests; commit `feat(cli): spawn decision surface and wiring`.
+- [x] `bro brouter spawn-decide --task "<digest>" [--needs a,b] [--task-file f]` → runs the decider (mode from config, shadow default) → prints the card; journal row written in shadow and enforce.
+- [x] Wire `delegate --detach` and `convoy-run`: mode `off` → untouched path; `shadow` → decide, journal, print card, proceed with the ORIGINAL spawn; `enforce` → verdict binds `--detach` (operator flag override wins per design §8).
+- [x] Test first at the command layer with a fake decider (off/shadow/enforce × flag-override); run cli + brouter tests; commit `feat(cli): spawn decision surface and wiring`.
 
 ## Task 8 — shipped formula + docs
 

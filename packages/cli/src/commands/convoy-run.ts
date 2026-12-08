@@ -41,6 +41,8 @@ import {
 import { flag, positionals } from './args.ts';
 import { LEARN_RETRO_CLOSEOUT, SPAWN_QUOTA_POLICY } from '@broject/loop';
 import { spawnStepAgent, type StepSpawnRequest } from './agents.ts';
+import { card, sessionLine } from '@broject/brouter';
+import { runSpawnDecision, spawnBinding, spawnConfigOf } from './spawn-decide-cmd.ts';
 import { registryEntryState } from './drive.ts';
 import { mainWorktree } from './work.ts';
 import { dirname, join } from 'node:path';
@@ -193,6 +195,60 @@ export async function publishFailed(dir: string, molId: string, detail: string):
   return publishConvoyEvent('failed', dir, molId, detail);
 }
 
+/** One convoy worker's spawn, behind the spawn decider (design §11):
+ *  `off` is today's path untouched; `shadow` decides + journals and the
+ *  ORIGINAL spawn proceeds; `enforce` binds the verdict (operator flags
+ *  win — the runner request carries none, so the verdict is what runs).
+ *  Advisory surfaces must never block a queue: a decider failure here is
+ *  logged and the original spawn proceeds. */
+async function spawnConvoyWorker(
+  dir: string,
+  env: AgentConnectorEnv,
+  molId: string,
+  beads: string
+): Promise<Awaited<ReturnType<typeof spawnStepAgent>>> {
+  const req = runnerSpawnReq(molId, dir, beads);
+  const config = loadConfig(dir);
+  const mode = spawnConfigOf(config).mode;
+  if (mode === 'off') {
+    return spawnStepAgent(dir, env, req);
+  }
+  try {
+    const run = await runSpawnDecision({
+      dir,
+      taskDigest: `convoy ${molId}`,
+      config,
+      ...(env.providers === undefined ? {} : { providers: env.providers }),
+    });
+    console.log(card(run.decision, run.decisionId ?? '(unjournaled)', {
+      shadow: mode !== 'enforce',
+      taskDigest: `convoy ${molId}`,
+    }));
+    console.log(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
+    const binding = spawnBinding(run.decision, mode);
+    if (!binding.spawn) {
+      throw new Error(
+        `spawn decider refused convoy ${molId} under enforce — ${binding.reason ?? 'voided verdict'}`
+      );
+    }
+    return spawnStepAgent(dir, env, {
+      ...req,
+      ...(binding.provider === undefined ? {} : { provider: binding.provider }),
+      ...(binding.model === undefined ? {} : { model: binding.model }),
+    });
+  } catch (err) {
+    if (mode === 'enforce') {
+      throw err;
+    }
+    console.error(
+      `warning: spawn decider unavailable for convoy ${molId} — ${
+        err instanceof Error ? err.message : String(err)
+      }; spawning as before`
+    );
+    return spawnStepAgent(dir, env, req);
+  }
+}
+
 // --- the command ------------------------------------------------------------------------
 
 const sleepWall = (sec: number): Promise<void> => new Promise(r => setTimeout(r, sec * 1000));
@@ -233,7 +289,7 @@ export async function runConvoyRun(argv: string[]): Promise<void> {
     loadMol: loadMolecule,
     next: nextStep,
     listOpen: listMolecules,
-    spawn: molId => spawnStepAgent(dir, env, runnerSpawnReq(molId, dir, beads)),
+    spawn: molId => spawnConvoyWorker(dir, env, molId, beads),
     status: id => conn.status(id),
     ...entryOps(dir),
     fleetFull: () => {

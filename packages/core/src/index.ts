@@ -225,6 +225,7 @@ export type {
   BrouterModels,
   BrouterRoute,
   BrouterRouter,
+  BrouterSpawnConfig,
   ModelRoute,
   RouterInvoke,
   RouterRecall,

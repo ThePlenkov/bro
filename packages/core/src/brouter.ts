@@ -70,6 +70,32 @@ export interface BrouterRouter extends FleetRouter {
   cacheTtlHours?: number;
 }
 
+/** `brouter.spawn` — the spawn decider's knobs (design brouter-spawn-router
+ *  §3): the mode (off/shadow/enforce), the formula file that declares the
+ *  questions and lanes, the budget source the hard filter reads, and the
+ *  systemone lane entry the judgment rides. Every field optional: absent
+ *  mode = 'off' (today's behavior, unchanged). */
+export interface BrouterSpawnConfig {
+  /** off = untouched spawn path; shadow = decide+journal, spawn unchanged;
+   *  enforce = the verdict binds `--detach` (operator flags win) */
+  mode: 'off' | 'shadow' | 'enforce';
+  /** the spawn formula md file — default `docs/brouter-spawn.formula.md` */
+  formula?: string;
+  /** the budget source the hard filter reads; absent = unknown/degrades */
+  budget?: {
+    source: 'gateway' | 'ledger';
+    /** the ledger JSONL path — the ledger source only */
+    path?: string;
+    /** the period's USD cap — the ledger source's cap */
+    capUsd?: number;
+    /** per-provider caps */
+    providerCapsUsd?: Record<string, number>;
+  };
+  /** the `providers.<name>` systemone entry the judgment rides — never
+   *  aliased to the serving router's provider (design §12) */
+  provider?: string;
+}
+
 /** The `brouter` config section — the model's registry plus the path of
  *  the route table that maps a task to a (provider, model) chain. */
 export interface BrouterConfig {
@@ -83,6 +109,8 @@ export interface BrouterConfig {
   /** the decision model — the judge that picks the route, plus the
    *  cascade's invoke/escalate/recall knobs (bro-0ykhg.2) */
   router?: BrouterRouter;
+  /** the spawn decider (design brouter-spawn-router) — absent = 'off' */
+  spawn?: BrouterSpawnConfig;
   /** the outcome namespace for standalone callers — the canonical repo
    *  id wins when the dir sits in a git project; this names the
    *  namespace when it does not (spec bro-0ykhg.4) */
@@ -285,6 +313,22 @@ export function parseBrouter(raw: unknown): BrouterConfig {
     contextId: str(bag.contextId),
     taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
     migration: migrationPolicy(bag.migration),
+    spawn: spawnConfig(bag.spawn),
+||||||| parent of 6df11964 (feat(cli): spawn decision surface and wiring)
+  const routes = routeTablePath(bag);
+  const formula = formulaPath(bag);
+  const router = decisionModel(bag.router);
+  const contextId = str(bag.contextId);
+  const retention = bag.taskTextRetentionDays;
+  return {
+    models,
+    ...(routes === undefined ? {} : { routes }),
+    ...(formula === undefined ? {} : { formula }),
+    ...(router === undefined ? {} : { router }),
+    ...(contextId === undefined ? {} : { contextId }),
+    ...(typeof retention === 'number' && Number.isFinite(retention) && retention >= 0
+      ? { taskTextRetentionDays: Math.floor(retention) }
+      : {}),
   };
   const validated = Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined));
   return { models, ...validated } as BrouterConfig;
@@ -337,6 +381,79 @@ function migrationPolicy(raw: unknown): BrouterConfig['migration'] | undefined {
   return Object.keys(validated).length > 0
     ? (validated as NonNullable<BrouterConfig['migration']>)
     : undefined;
+}
+
+/** `brouter.spawn` parse — mode defaults to 'off' (the untouched spawn
+ *  path is the shipped default); a malformed spawn section drops with a
+ *  warning, never silently enables a decider. */
+function spawnConfig(raw: unknown): BrouterSpawnConfig | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isPlainObject(raw)) {
+    console.error('bro.config: brouter.spawn must be an object — section dropped');
+    return undefined;
+  }
+  const mode = raw.mode === undefined ? 'off' : raw.mode;
+  if (mode !== 'off' && mode !== 'shadow' && mode !== 'enforce') {
+    console.error(
+      'bro.config: brouter.spawn.mode must be off|shadow|enforce (defaults to off) — section dropped'
+    );
+    return undefined;
+  }
+  const out: BrouterSpawnConfig = { mode };
+  const formula = str(raw.formula);
+  if (formula !== undefined) {
+    out.formula = formula;
+  }
+  const provider = str(raw.provider);
+  if (provider !== undefined) {
+    out.provider = provider;
+  }
+  const budget = spawnBudget(raw.budget);
+  if (budget !== undefined) {
+    out.budget = budget;
+  }
+  return out;
+}
+
+/** The spawn budget source — `{source: gateway}` or `{source: ledger,
+ *  path, capUsd}`; a malformed bag drops the field (the filter then
+ *  degrades to unknown, which is fail-open and journaled). */
+function spawnBudget(raw: unknown): BrouterSpawnConfig['budget'] | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isPlainObject(raw)) {
+    console.error('bro.config: brouter.spawn.budget must be an object — field dropped');
+    return undefined;
+  }
+  if (raw.source !== 'gateway' && raw.source !== 'ledger') {
+    console.error(
+      'bro.config: brouter.spawn.budget.source must be gateway|ledger — field dropped'
+    );
+    return undefined;
+  }
+  const out: NonNullable<BrouterSpawnConfig['budget']> = { source: raw.source };
+  const path = str(raw.path);
+  if (path !== undefined) {
+    out.path = path;
+  }
+  if (typeof raw.capUsd === 'number' && Number.isFinite(raw.capUsd) && raw.capUsd >= 0) {
+    out.capUsd = raw.capUsd;
+  }
+  if (isPlainObject(raw.providerCapsUsd)) {
+    const caps: Record<string, number> = {};
+    for (const [name, cap] of Object.entries(raw.providerCapsUsd)) {
+      if (typeof cap === 'number' && Number.isFinite(cap) && cap >= 0) {
+        caps[name] = cap;
+      }
+    }
+    if (Object.keys(caps).length > 0) {
+      out.providerCapsUsd = caps;
+    }
+  }
+  return out;
 }
 
 /** The decision modes the table accepts. */

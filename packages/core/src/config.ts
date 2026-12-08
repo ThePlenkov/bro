@@ -589,6 +589,20 @@ brouterSection.jsonSchema = js.obj({
     },
     { required: ['provider', 'mode'] }
   ),
+  // the spawn decider (design brouter-spawn-router) — mode defaults to
+  // off; the formula names the questions/lanes, the budget the hard
+  // filter's source, the provider the systemone lane
+  spawn: js.obj({
+    mode: { enum: ['off', 'shadow', 'enforce'] },
+    formula: js.str,
+    provider: js.str,
+    budget: js.obj({
+      source: { enum: ['gateway', 'ledger'] },
+      path: js.str,
+      capUsd: { type: 'number', minimum: 0 },
+      providerCapsUsd: js.map({ type: 'number', minimum: 0 }),
+    }),
+  }),
   // the outcome namespace for standalone callers + the task-text
   // retention window (spec bro-0ykhg.4)
   contextId: js.str,

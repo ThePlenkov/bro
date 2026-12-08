@@ -12,6 +12,7 @@ import {
 import { fakeAcpAgent, fakeFetch } from '@broject/providers/testkit';
 import { capture, initRepo, installFakeBd, killRun } from './testrepo.ts';
 import { delegate } from './delegate.ts';
+import type { JudgeFacade } from '@broject/core';
 import { runDelegateCommand } from './delegate-cli.ts';
 import { delegateWallCheck } from './delegate-provider.ts';
 
@@ -676,6 +677,216 @@ describe('bro fleet delegate — CLI surface', () => {
       assert.equal(doc['stopReason'], 'end_turn');
       assert.equal(doc['text'], 'json answer');
       assert.deepEqual(fake.prompts, ['hi there']);
+    } finally {
+      fx.restore();
+    }
+  });
+
+  /** A scripted spawn decider — the enforce/shadow wiring's seam. */
+  function scriptedDecider(choice: string, p = 0.9): JudgeFacade {
+    return {
+      decide: async () => ({
+        answers: {
+          isolate_worthwhile: { type: 'noul', noul: 0.8, confidence: 0.8, decidedBy: 'x' },
+          capacity: {
+            type: 'choice',
+            choice: 'worker',
+            probabilities: { worker: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+          profile: {
+            type: 'choice',
+            choice: 'feature',
+            probabilities: { feature: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+          agent_kind: {
+            type: 'choice',
+            choice,
+            probabilities: { [choice]: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+          lane: {
+            type: 'choice',
+            choice: 'base',
+            probabilities: { base: p },
+            confidence: p,
+            decidedBy: 'x',
+          },
+        },
+        model: 'jev-9.9',
+        latencyMs: 4,
+        lowConfidence: [],
+      }),
+    };
+  }
+
+  /** A repo with the spawn formula + a spawn section — the wiring reads
+   *  both off the passed config. */
+  function spawnConfig(mode: 'off' | 'shadow' | 'enforce'): Record<string, unknown> {
+    return {
+      agents: { native: { command: 'node -e "setTimeout(()=>{},30000)" {promptFile}' } },
+      providers: {
+        p: { type: 'acp', command: 'no-such-acp-binary', model: 'm-acp' },
+        kilo: {
+          type: 'cli',
+          command: 'node -e "setTimeout(()=>{},30000)" {promptFile} --model {model}',
+        },
+      },
+      brouter: { spawn: { mode } },
+    };
+  }
+
+  /** The repo's config file — the spawn path reads providers from disk. */
+  function writeSpawnConfig(main: string, mode: 'off' | 'shadow' | 'enforce'): void {
+    writeFileSync(join(main, 'bro.config.json'), JSON.stringify(spawnConfig(mode)));
+  }
+
+  function writeFormula(main: string): void {
+    mkdirSync(join(main, 'docs'), { recursive: true });
+    writeFileSync(
+      join(main, 'docs', 'brouter-spawn.formula.md'),
+      `---
+kind: spawn-formula
+questions:
+  isolate_worthwhile: { type: bool }
+  capacity: { type: choice, options: [current, subagent, worker] }
+  profile: { type: choice, options: [sweep, feature] }
+  agent_kind: { type: choice }
+  lane: { type: choice, options: [base] }
+lanes:
+  base:
+    - { provider: kilo, model: glm-flash, costWeight: 1 }
+filters: { budget: true, capability: true }
+---
+Bounded work → subagent.
+`
+    );
+  }
+
+  test('spawn mode off leaves --detach untouched — no card, no provider', async () => {
+    const fx = fixture();
+    try {
+      writeFormula(fx.main);
+      writeSpawnConfig(fx.main, 'off');
+      const logs: string[] = [];
+      const orig = console.log;
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      try {
+        const r = await delegate(
+          fx.main,
+          loadAgentEnv(fx.main),
+          { prompt: LONG_RUN, mode: 'detach', beadsDir: fx.beads },
+          { config: spawnConfig('off'), spawnDecider: scriptedDecider('kilo') }
+        );
+        assert.equal(r.mode, 'detach');
+      } finally {
+        console.log = orig;
+      }
+      assert.ok(!logs.some(l => l.includes('brouter')), 'no spawn card in off mode');
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('shadow decides and prints, then the ORIGINAL spawn proceeds', async () => {
+    const fx = fixture();
+    try {
+      writeFormula(fx.main);
+      writeSpawnConfig(fx.main, 'shadow');
+      const logs: string[] = [];
+      const orig = console.log;
+      console.log = (...a: unknown[]) => logs.push(a.join(' '));
+      try {
+        const r = await delegate(
+          fx.main,
+          loadAgentEnv(fx.main),
+          { prompt: LONG_RUN, mode: 'detach', beadsDir: fx.beads },
+          { config: spawnConfig('shadow'), spawnDecider: scriptedDecider('kilo') }
+        );
+        assert.equal(r.mode, 'detach');
+        assert.equal(r.agent.provider, undefined, 'shadow never binds a provider');
+      } finally {
+        console.log = orig;
+      }
+      assert.ok(logs.some(l => l.includes('shadow')), 'the card marks shadow');
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('enforce binds the verdict when no flag pinned a provider', async () => {
+    const fx = fixture();
+    try {
+      writeFormula(fx.main);
+      writeSpawnConfig(fx.main, 'enforce');
+      const r = await delegate(
+        fx.main,
+        loadAgentEnv(fx.main),
+        { prompt: LONG_RUN, mode: 'detach', beadsDir: fx.beads },
+        { config: spawnConfig('enforce'), spawnDecider: scriptedDecider('kilo'), quiet: true }
+      );
+      assert.equal(r.mode, 'detach');
+      assert.equal(r.agent.provider, 'kilo', 'the verdict binds');
+      assert.equal(r.agent.model, 'glm-flash');
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('enforce never overrides an explicit --provider', async () => {
+    const fx = fixture();
+    try {
+      writeFormula(fx.main);
+      writeSpawnConfig(fx.main, 'enforce');
+      const r = await delegate(
+        fx.main,
+        loadAgentEnv(fx.main),
+        { prompt: LONG_RUN, mode: 'detach', provider: 'p', beadsDir: fx.beads },
+        { config: spawnConfig('enforce'), spawnDecider: scriptedDecider('kilo'), quiet: true }
+      );
+      assert.equal(r.mode, 'detach');
+      assert.equal(r.agent.provider, 'p', 'the operator pin wins');
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('enforce refuses the spawn on a voided verdict', async () => {
+    const fx = fixture();
+    try {
+      writeFormula(fx.main);
+      writeSpawnConfig(fx.main, 'enforce');
+      const voided: JudgeFacade = {
+        decide: async () => ({
+          answers: {
+            isolate_worthwhile: { type: 'noul', noul: 0.5, confidence: 0.5, decidedBy: 'x' },
+            capacity: {
+              type: 'choice',
+              choice: 'worker',
+              probabilities: { worker: 0.2 },
+              confidence: 0.2,
+              decidedBy: 'x',
+            },
+          },
+          model: 'jev-9.9',
+          latencyMs: 4,
+          lowConfidence: ['capacity'],
+        }),
+      };
+      await assert.rejects(
+        () =>
+          delegate(
+            fx.main,
+            loadAgentEnv(fx.main),
+            { prompt: LONG_RUN, mode: 'detach', beadsDir: fx.beads },
+            { config: spawnConfig('enforce'), spawnDecider: voided, quiet: true }
+          ),
+        /refused this detach under enforce/
+      );
     } finally {
       fx.restore();
     }
