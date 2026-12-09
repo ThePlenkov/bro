@@ -12,9 +12,9 @@
     "@tanstack/react-router": "1.170.45",
     "@tanstack/react-start": "1.169.3",
     "@tanstack/start-static-server-functions": "1.167.43",
-    "fumadocs-core": "16.15.12",
+    "fumadocs-core": "16.20.1",
     "fumadocs-mdx": "15.4.3",
-    "fumadocs-ui": "16.15.12",
+    "fumadocs-ui": "16.20.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
