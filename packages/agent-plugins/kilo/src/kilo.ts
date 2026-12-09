@@ -240,29 +240,26 @@ const BroPlugin: Plugin = async input => {
     }
   };
 
-  const reportStopGateDiag = async (
-    failure: Parameters<typeof hookFailureText>[0]
-  ): Promise<void> => {
+  // fire-and-forget by design: an awaited log promise that stays pending
+  // would wedge the session.idle handler itself — the diagnostic must never
+  // hold the lifecycle it observes (kilo review, PR #1038)
+  const reportStopGateDiag = (failure: Parameters<typeof hookFailureText>[0]): void => {
     const now = Date.now();
     if (now - stopGateDiagAt < GATE_DIAG_INTERVAL_MS) {
       return;
     }
     stopGateDiagAt = now;
-    try {
-      await client.app
-        .log({
-          body: {
-            service: 'bro',
-            level: 'warn',
-            message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`,
-          },
-        })
-        .catch(() => {
-          // Diagnostics are best effort and must not affect the lifecycle hook.
-        });
-    } catch {
-      // Diagnostics are fail-open and must never break the lifecycle hook.
-    }
+    void client.app
+      .log({
+        body: {
+          service: 'bro',
+          level: 'warn',
+          message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`,
+        },
+      })
+      .catch(() => {
+        // Diagnostics are best effort and must not affect the lifecycle hook.
+      });
   };
 
   const runStopGate = async (event: { properties?: unknown }): Promise<void> => {
@@ -270,7 +267,7 @@ const BroPlugin: Plugin = async input => {
       session_id: asRecord(event.properties)?.sessionID,
     });
     if (failure !== null) {
-      await reportStopGateDiag(failure);
+      reportStopGateDiag(failure);
       return;
     }
     if (control?.decision === 'block') {
