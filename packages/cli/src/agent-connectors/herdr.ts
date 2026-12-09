@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { gitTry, patchAgentRegistry } from '@broject/core';
+import { mainWorktreeRoot, patchAgentRegistry } from '@broject/core';
 import { assertMutableConfig } from '../config-policy.ts';
 import type { AgentConnectorEnv } from './core.ts';
 import {
@@ -73,28 +73,15 @@ function workId(input: { value: string }): string {
   return `${safe.slice(0, 22) || 'bro-worker'}-${suffix}`;
 }
 
-/** The MAIN repo root a herdr workspace anchors to — the FIRST git
- *  worktree (`git worktree list`'s head line), which is the main
- *  checkout in every layout: standard, bro's linked-worktree siblings
- *  (`<repo>--<slug>` beside `<repo>`), and --separate-git-dir alike —
- *  dirname of the common dir breaks the last one and landed on a plain
- *  directory herdr refused (not_git_worktree). Fails loud when git
- *  cannot answer: a non-repo has no herdr workspace to anchor. */
+/** The MAIN repo root a herdr workspace anchors to — core's
+ *  mainWorktreeRoot handles every layout (standard checkout, bro's
+ *  linked-worktree siblings `<repo>--<slug>`, --separate-git-dir
+ *  back-pointers) and returns null when git cannot answer; a non-repo
+ *  has no herdr workspace to anchor, so this fails loud. */
 function mainRepoRoot(dir: string): string {
-  const r = gitTry(['-C', dir, 'worktree', 'list', '--porcelain']);
-  if (r.code !== 0) {
-    throw new SpawnError(
-      'herdr spawn requires a git repository (git worktree list failed)',
-      'config'
-    );
-  }
-  const root = r.out
-    .split('\n')
-    .find(line => line.startsWith('worktree '))
-    ?.slice('worktree '.length)
-    .trim();
-  if (root === undefined || root === '') {
-    throw new SpawnError('herdr spawn could not resolve the main worktree', 'config');
+  const root = mainWorktreeRoot(dir);
+  if (root === null) {
+    throw new SpawnError('herdr spawn requires a git repository', 'config');
   }
   return root;
 }

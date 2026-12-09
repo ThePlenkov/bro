@@ -122,6 +122,7 @@ function fixture(
 
 function cleanup(fx: Fixture): void {
   process.env.PATH = fx.prevPath;
+  delete process.env.FAKE_HERDR_FAIL;
   if (fx.prevHerdrBin === undefined) delete process.env.HERDR_BIN_PATH;
   else process.env.HERDR_BIN_PATH = fx.prevHerdrBin;
   if (fx.prevLog === undefined) delete process.env.FAKE_HERDR_LOG;
