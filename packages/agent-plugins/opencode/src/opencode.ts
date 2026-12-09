@@ -247,6 +247,19 @@ function makeCore(input: BroCoreInput) {
   };
   let lastStopWarning = 0;
 
+  /** A probe that cannot run because no cli resolved. Stop is the one
+   *  event whose absence disables a GATE — debug-level silence there is
+   *  invisible at normal log levels, so it warns, rate-limited like the
+   *  failure path (macroscope, PR #1038). */
+  const notifyProbeSkipped = (event: string): void => {
+    if (event === 'stop' && Date.now() - lastStopWarning >= 15 * 60_000) {
+      lastStopWarning = Date.now();
+      notify('warn', 'stop gate disabled — no bro cli resolved');
+      return;
+    }
+    notify('debug', `bro probe skipped (no cli) for event=${event}`);
+  };
+
   const probe = (
     event: string,
     payload: unknown,
@@ -256,7 +269,7 @@ function makeCore(input: BroCoreInput) {
       (async () => {
         const resolved = await getCommand();
         if (!resolved) {
-          notify('debug', `bro probe skipped (no cli) for event=${event}`);
+          notifyProbeSkipped(event);
           return null;
         }
         const result = await callHookDetailed(resolved, {
