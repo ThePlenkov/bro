@@ -456,13 +456,17 @@ function bundleStateAt(surface: BundleSurface, scope: PluginScope): InstallState
   if (!existsSync(dir)) {
     return 'absent';
   }
-  const comparable = surface.files.filter(f => f.artifact !== null);
+  // inline-content members (the embedded skills tree) compare too —
+  // excluding them reported 'installed' over a missing or outdated
+  // skills tree, and bro plugins list became a lie the user acts on
+  // (macroscope, PR #1038)
+  const comparable = surface.files.filter(f => surfaceContent(f) !== null);
   if (comparable.length === 0) {
     return 'present';
   }
   const all = comparable.every(f => {
     const path = join(dir, f.name);
-    return existsSync(path) && readFileSync(path, 'utf8') === readFileSync(f.artifact!, 'utf8');
+    return existsSync(path) && readFileSync(path, 'utf8') === surfaceContent(f);
   });
   return all ? 'installed' : 'stale';
 }

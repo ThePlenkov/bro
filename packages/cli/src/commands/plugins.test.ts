@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -232,6 +232,21 @@ describe('plugins install/uninstall/list', () => {
     const out = installClient('opencode', ['global'], f.opts);
     assert.equal(out[0]!.action, 'updated');
     assert.notEqual(readFileSync(skillPath, 'utf8'), '# older bro release\n');
+  });
+
+  test('list reports stale when the skills tree is missing or outdated', () => {
+    const f = fixture();
+    installClient('opencode', ['global'], f.opts);
+    const rows = () =>
+      pluginRows(f.cwd, f.opts.env).find(r => r.client === 'opencode' && r.scope === 'global');
+    assert.equal(rows()!.state, 'installed');
+    // delete one skill file — the tree is incomplete, 'installed' is a lie
+    rmSync(join(f.globalDir, 'skills', 'sdd', 'SKILL.md'));
+    assert.equal(rows()!.state, 'stale');
+    // restore, then corrupt — outdated content is stale too
+    installClient('opencode', ['global'], f.opts);
+    writeFileSync(join(f.globalDir, 'skills', 'sdd', 'SKILL.md'), '# outdated\n');
+    assert.equal(rows()!.state, 'stale');
   });
 
   test('opencode install converges a dual-scope state — the loser is removed', () => {
