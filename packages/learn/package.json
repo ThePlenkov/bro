@@ -19,7 +19,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Learn store for bro — lesson schema and bd-kv CRUD behind `bro learn`",
+  "description": "Learn store for bro \u2014 lesson schema and bd-kv CRUD behind `bro learn`",
   "keywords": [
     "lessons",
     "self-improvement",

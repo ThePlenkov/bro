@@ -20,7 +20,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -31,7 +31,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "router-store — the router's own ledger: the health facts a route decision reads",
+  "description": "router-store \u2014 the router's own ledger: the health facts a route decision reads",
   "keywords": [
     "router",
     "sqlite",

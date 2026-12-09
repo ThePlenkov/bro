@@ -19,7 +19,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Linear connector for bro — tasks facade (TaskStore) and queries facade over the Linear GraphQL API",
+  "description": "Linear connector for bro \u2014 tasks facade (TaskStore) and queries facade over the Linear GraphQL API",
   "keywords": [
     "linear",
     "connector",

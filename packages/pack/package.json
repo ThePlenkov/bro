@@ -22,7 +22,7 @@
     "pack.json"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -33,7 +33,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Default capability pack for bro — skills/ + formulas/ trees installed by `bro setup --pack`",
+  "description": "Default capability pack for bro \u2014 skills/ + formulas/ trees installed by `bro setup --pack`",
   "keywords": [
     "bro",
     "pack",

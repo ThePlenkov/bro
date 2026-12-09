@@ -23,7 +23,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "repository": {
     "type": "git",
@@ -33,7 +33,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "bro-side herdr bridge kit — pane report envelope, fleet-status doc, line-mode session lifecycle, view-convergence decisions",
+  "description": "bro-side herdr bridge kit \u2014 pane report envelope, fleet-status doc, line-mode session lifecycle, view-convergence decisions",
   "bro": {
     "kind": "capability",
     "status": "beta"

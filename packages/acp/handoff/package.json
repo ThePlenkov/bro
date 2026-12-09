@@ -23,7 +23,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "repository": {
     "type": "git",
@@ -33,7 +33,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "The handoff transcoder — journal events to a seed package for cross-agent session continuation, pure and deterministic",
+  "description": "The handoff transcoder \u2014 journal events to a seed package for cross-agent session continuation, pure and deterministic",
   "bro": {
     "kind": "capability",
     "status": "alpha"

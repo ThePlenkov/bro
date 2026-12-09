@@ -16,7 +16,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -30,7 +30,7 @@
   "dependencies": {
     "@broject/core": "^0.3.4"
   },
-  "description": "Autonomous backlog loop for bro — claim beads, spawn agents in worktrees, drive the act gate",
+  "description": "Autonomous backlog loop for bro \u2014 claim beads, spawn agents in worktrees, drive the act gate",
   "keywords": [
     "automation",
     "backlog",

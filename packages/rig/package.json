@@ -20,7 +20,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -38,7 +38,7 @@
     "@broject/drill": "^0.3.4",
     "@broject/loop": "^0.3.4"
   },
-  "description": "bro lifecycle engine — the re-entry verdict and fleet ownership plane over durable state (specs bro-oy3k1, bro-jamp7)",
+  "description": "bro lifecycle engine \u2014 the re-entry verdict and fleet ownership plane over durable state (specs bro-oy3k1, bro-jamp7)",
   "keywords": [
     "automation",
     "lifecycle",
