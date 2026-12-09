@@ -70,6 +70,11 @@ interface HookControl {
 interface Command {
   cmd: string;
   args: string[];
+  /** The entry takes the event as its FIRST argument — the slim hook entry
+   *  (dist/hooks.js) has no `hooks` subcommand; callHook must not insert
+   *  one, or the event name is read as `hooks` and the hook silently
+   *  never runs. */
+  direct?: true;
 }
 
 /** Per-probe budget for the events that ride on a turn. A wedged connector
@@ -257,8 +262,13 @@ async function resolveCommand(options: PluginOptions | undefined): Promise<Comma
       continue;
     }
     const slim = join(dirname(entry), 'hooks.js');
-    if (slim !== entry && existsSync(slim) && (await exitsZero(jsRuntime(), [slim, 'hooks']))) {
-      return { cmd: jsRuntime(), args: [slim] };
+    if (slim !== entry && existsSync(slim)) {
+      // the probe passes a synthetic event name: the slim entry takes the
+      // event directly, so this only has to prove the entry loads and
+      // dispatches — the fail-open contract covers the rest
+      if (await exitsZero(jsRuntime(), [slim, 'hooks'])) {
+        return { cmd: jsRuntime(), args: [slim], direct: true };
+      }
     }
     if (await exitsZero(jsRuntime(), [entry, 'hooks'])) {
       return { cmd: jsRuntime(), args: [entry] };
@@ -326,7 +336,10 @@ function callHook(
     }
     let child: ChildProcess;
     try {
-      child = spawn(command.cmd, [...command.args, 'hooks', event], {
+      // the slim entry takes the event as its first argument; the full CLI
+      // dispatches through the `hooks` subcommand
+      const eventArgs = command.direct ? [event] : ['hooks', event];
+      child = spawn(command.cmd, [...command.args, ...eventArgs], {
         cwd: directory,
         env: { ...process.env, ...HOOK_ENV },
         stdio: ['pipe', 'pipe', 'ignore'],
