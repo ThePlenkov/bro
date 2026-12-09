@@ -32,7 +32,7 @@
  *     advisory everywhere except the stop gate.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -438,8 +438,10 @@ export async function callHookDetailed(command: Command, call: HookCall): Promis
     const last = command.args.at(-1);
     if (typeof last === 'string' && basename(last) === 'index.js') {
       const slim = join(dirname(last), 'hooks.js');
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- the slim sibling of the resolved checkout/installed CLI; existence check only
-      if (existsSync(slim)) {
+      // a slim sibling OLDER than the entry is a stale leftover from a
+      // previous build — trusting it would shadow the validated full CLI
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- the slim sibling of the resolved checkout/installed CLI; freshness-checked below
+      if (existsSync(slim) && statSync(slim).mtimeMs > statSync(last).mtimeMs) {
         argv = [...command.args.slice(0, -1), slim, event];
       }
     }

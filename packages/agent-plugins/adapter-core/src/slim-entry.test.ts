@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { callHookDetailed, type Command } from './core.ts';
@@ -29,6 +29,10 @@ fs.appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(2)) + 
       mkdirSync(dist, { recursive: true });
       writeFileSync(join(dist, 'index.js'), argvLogger + fakeControl);
       writeFileSync(join(dist, 'hooks.js'), argvLogger + fakeControl);
+      // same-millisecond writes tie on mtime — pin the freshness order
+      // explicitly so the test exercises the guard, not the clock
+      const at = new Date(Date.now() + 20_000);
+      utimesSync(join(dist, 'hooks.js'), at, at);
       const command: Command = { cmd: process.execPath, args: [join(dist, 'index.js')] };
       await callHookDetailed(command, {
         event: 'post-tool',
@@ -48,6 +52,38 @@ fs.appendFileSync(process.env.ARGV_LOG, JSON.stringify(process.argv.slice(2)) + 
         `the hooks token must not reach the slim entry: ${logged.join(' ')}`
       );
       assert.ok(logged.includes('post-tool'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a stale slim sibling older than the entry is skipped — the full CLI keeps the hooks token', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'slim-entry-'));
+    const argvLog = join(root, 'argv.log');
+    try {
+      const dist = join(root, 'dist');
+      mkdirSync(dist, { recursive: true });
+      // creation order makes hooks.js OLDER than index.js — a leftover
+      // from a previous build must not shadow the fresh full CLI
+      writeFileSync(join(dist, 'hooks.js'), argvLogger + fakeControl);
+      writeFileSync(join(dist, 'index.js'), argvLogger + fakeControl);
+      const at = new Date(Date.now() - 20_000);
+      utimesSync(join(dist, 'hooks.js'), at, at);
+      const command: Command = { cmd: process.execPath, args: [join(dist, 'index.js')] };
+      await callHookDetailed(command, {
+        event: 'post-tool',
+        payload: { hook_event_name: 'post-tool' },
+        cwd: root,
+        timeoutMs: 10_000,
+        extraEnv: { ARGV_LOG: argvLog },
+      });
+      const logged =
+        readFileSync(argvLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line) as string[])
+          .at(-1) ?? [];
+      assert.deepEqual(logged, ['hooks', 'post-tool']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

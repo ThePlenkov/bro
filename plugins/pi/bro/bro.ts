@@ -1,6 +1,6 @@
 // bro-adapter — ownership sentinel for `bro plugins` (isBroAdapter); do not remove
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -277,7 +277,7 @@ async function callHookDetailed(command, call) {
 		const last = command.args.at(-1);
 		if (typeof last === "string" && basename(last) === "index.js") {
 			const slim = join(dirname(last), "hooks.js");
-			if (existsSync(slim)) argv = [
+			if (existsSync(slim) && statSync(slim).mtimeMs > statSync(last).mtimeMs) argv = [
 				...command.args.slice(0, -1),
 				slim,
 				event
