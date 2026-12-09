@@ -677,6 +677,13 @@ describe('armDetail', () => {
   }
 });
 
+const EXEC_SIG = deadSignature({ tool_name: 'exec', tool_input: { command: 'git push' } });
+const EDIT_SIG = deadSignature({ tool_name: 'edit', tool_input: { file_path: '/a/b.ts' } });
+const WRITE_SIG = deadSignature({
+  tool_name: 'write',
+  tool_input: { path: '/a/c.ts', files: ['/a/d.ts', 9] },
+});
+
 describe('traceEntry', () => {
   test('maps the fields each tool family carries', () => {
     assert.deepEqual(
@@ -688,13 +695,7 @@ describe('traceEntry', () => {
         },
         7
       ),
-      {
-        ts: 7,
-        tool: 'exec',
-        command: 'git push',
-        ok: true,
-        sig: deadSignature({ tool_name: 'exec', tool_input: { command: 'git push' } }),
-      }
+      { ts: 7, tool: 'exec', command: 'git push', ok: true, sig: EXEC_SIG }
     );
     assert.deepEqual(
       traceEntry(
@@ -705,13 +706,7 @@ describe('traceEntry', () => {
         },
         7
       ),
-      {
-        ts: 7,
-        tool: 'edit',
-        paths: ['/a/b.ts'],
-        ok: false,
-        sig: deadSignature({ tool_name: 'edit', tool_input: { file_path: '/a/b.ts' } }),
-      }
+      { ts: 7, tool: 'edit', paths: ['/a/b.ts'], ok: false, sig: EDIT_SIG }
     );
     assert.deepEqual(
       traceEntry(
@@ -721,15 +716,7 @@ describe('traceEntry', () => {
         },
         7
       ),
-      {
-        ts: 7,
-        tool: 'write',
-        paths: ['/a/c.ts', '/a/d.ts'],
-        sig: deadSignature({
-          tool_name: 'write',
-          tool_input: { path: '/a/c.ts', files: ['/a/d.ts', 9] },
-        }),
-      }
+      { ts: 7, tool: 'write', paths: ['/a/c.ts', '/a/d.ts'], sig: WRITE_SIG }
     );
   });
 
