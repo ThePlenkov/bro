@@ -164,8 +164,23 @@ interface DocWait {
   timeoutMs: number;
 }
 
+/** Fail fast when the spawned server cannot be the one answering:
+ *  a spawn error or a dead child means any /doc response comes from a
+ *  foreign process holding the port — trusting it crosses test suites. */
+function assertServerLive(wait: DocWait): void {
+  const err = wait.spawnError();
+  if (err !== null) {
+    throw new Error(`opencode spawn failed: ${err.message}`);
+  }
+  if (wait.child.exitCode !== null) {
+    throw new Error(
+      `opencode exited (${wait.child.exitCode}) before serving — refusing the foreign /doc answer. stderr: ${wait.stderrTail().slice(-400)}`
+    );
+  }
+}
+
 async function waitForDoc(url: string, wait: DocWait): Promise<void> {
-  const { child, stderrTail, spawnError, timeoutMs } = wait;
+  const { timeoutMs } = wait;
   // the url is the spawned server's own address — pin it to loopback so
   // no externally-controlled endpoint is ever fetched
   const docUrl = new URL('/doc', url);
@@ -174,17 +189,7 @@ async function waitForDoc(url: string, wait: DocWait): Promise<void> {
   }
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const err = spawnError();
-    if (err !== null) {
-      throw new Error(`opencode spawn failed: ${err.message}`);
-    }
-    if (child.exitCode !== null) {
-      // our server is dead — a /doc answer now can only come from a
-      // foreign process holding the port; trusting it crosses suites
-      throw new Error(
-        `opencode exited (${child.exitCode}) before serving — refusing the foreign /doc answer. stderr: ${stderrTail().slice(-400)}`
-      );
-    }
+    assertServerLive(wait);
     try {
       const r = await fetch(docUrl);
       if (r.ok) {
