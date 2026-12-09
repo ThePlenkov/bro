@@ -47,9 +47,16 @@ function herdrCall(input: HerdrCallInput): Record<string, unknown> {
     env: process.env,
   });
   if (result.status !== 0) {
-    const detail =
-      result.error?.message ?? (result.stderr && result.stderr.trim()) ?? result.status;
-    throw new SpawnError(`herdr ${args.slice(0, 2).join(' ')} failed — ${detail}`, 'unavailable');
+    const parts: string[] = [];
+    if (result.error instanceof Error) parts.push(result.error.message);
+    if (typeof result.stderr === 'string' && result.stderr.trim() !== '') {
+      parts.push(result.stderr.trim());
+    }
+    if (result.status !== null) parts.push(`exit ${String(result.status)}`);
+    throw new SpawnError(
+      `herdr ${args.slice(0, 2).join(' ')} failed — ${parts.join(' · ')}`,
+      'unavailable'
+    );
   }
   try {
     const parsed = JSON.parse(result.stdout) as HerdrResult;
@@ -185,10 +192,16 @@ function stopHerdrAgent(name: string, repoRoot: string): void {
   }
 }
 
+/** The knobs bag with its possibly-absent boundary — callers pass the
+ *  literal bag (no dynamic keys); the ?? fallback is legitimate here
+ *  because the parameter type says the key may be absent. */
+function knobsOrEmpty(bag: Record<string, unknown> | undefined): Record<string, unknown> {
+  return bag ?? {};
+}
+
 export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
   const dir = ctx.dir;
-  const knobBag: Record<string, unknown> | undefined = env.agents.herdr;
-  const knobs = knobBag ?? {};
+  const knobs = knobsOrEmpty(env.agents.herdr);
   const kind = typeof knobs.kind === 'string' && knobs.kind !== '' ? knobs.kind : 'devin';
   const parentWorkspace = typeof knobs.workspace === 'string' ? knobs.workspace : undefined;
   const find = (id: string) => findAgentEntry(dir, 'herdr', id);
@@ -223,11 +236,13 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         let startedAgent: string | null = null;
         try {
           startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind });
-          const row: AgentRegistryEntry | undefined = readAgentRegistry(dir)[spec.molStep];
-          if (row === undefined) {
+          const hit = Object.entries(readAgentRegistry(dir)).find(
+            ([step]) => step === spec.molStep
+          );
+          if (hit === undefined) {
             throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
           }
-          return agentInfo({ step: spec.molStep, entry: row });
+          return agentInfo({ step: hit[0], entry: hit[1] });
         } catch (error) {
           // stop ONLY an agent this attempt actually started — a
           // molStep-derived stop against a not-yet-started attempt
