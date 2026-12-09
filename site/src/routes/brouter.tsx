@@ -17,9 +17,11 @@ function Brouter() {
       title="Route the task. Not the request."
       intro="An independent AI-native task router for your real configured agents. Your Markdown formulas decide where work goes. Not an LLM request router — bifrost handles that layer."
     >
-      <StandaloneCli />
-      <TaskRouting />
-      <Benchmark />
+      <div className="feature-grid">
+        <StandaloneCli />
+        <TaskRouting />
+        <Benchmark />
+      </div>
     </ProductPage>
   );
 }
