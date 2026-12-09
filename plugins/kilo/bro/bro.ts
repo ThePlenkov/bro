@@ -644,11 +644,13 @@ const BroPlugin = async (input) => {
 		const now = Date.now();
 		if (now - stopGateDiagAt < GATE_DIAG_INTERVAL_MS) return;
 		stopGateDiagAt = now;
-		client.app.log({ body: {
-			service: "bro",
-			level: "warn",
-			message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`
-		} }).catch(() => {});
+		try {
+			client.app.log({ body: {
+				service: "bro",
+				level: "warn",
+				message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`
+			} }).catch(() => {});
+		} catch {}
 	};
 	const runStopGate = async (event) => {
 		const { control, failure } = await runBroHook("stop", { session_id: asRecord(event.properties)?.sessionID });

@@ -249,17 +249,21 @@ const BroPlugin: Plugin = async input => {
       return;
     }
     stopGateDiagAt = now;
-    void client.app
-      .log({
-        body: {
-          service: 'bro',
-          level: 'warn',
-          message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`,
-        },
-      })
-      .catch(() => {
-        // Diagnostics are best effort and must not affect the lifecycle hook.
-      });
+    try {
+      void client.app
+        .log({
+          body: {
+            service: 'bro',
+            level: 'warn',
+            message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`,
+          },
+        })
+        .catch(() => {
+          // Diagnostics are best effort and must not affect the lifecycle hook.
+        });
+    } catch {
+      // a synchronous throw must not escape into session.idle either
+    }
   };
 
   const runStopGate = async (event: { properties?: unknown }): Promise<void> => {
