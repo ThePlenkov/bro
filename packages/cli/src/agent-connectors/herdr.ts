@@ -168,7 +168,15 @@ function openHerdrAgent(input: HerdrOpenInput): string | null {
     args: ['agent', 'start', name, '--kind', kind, '--pane', pane, ...startAgentArgs(kind)],
     cwd: spec.repoRoot,
   });
-  herdrCall({ args: ['agent', 'prompt', name, spec.prompt], cwd: spec.repoRoot });
+  try {
+    herdrCall({ args: ['agent', 'prompt', name, spec.prompt], cwd: spec.repoRoot });
+  } catch (error) {
+    // a started agent whose prompt never landed is untracked the moment
+    // this throws — the caller keys its cleanup on the returned name it
+    // never receives. Stop it here, while the name is still known.
+    stopHerdrAgent(name, spec.repoRoot);
+    throw error;
+  }
   return name;
 }
 
@@ -218,10 +226,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
       // step is never a bead — skip parent resolution for phantoms, keep
       // it loud for every real step (claimRequired never shortcuts).
       const step = probeStep(spec.beadsDir, spec.molStep);
-      if (
-        !isPhantomAdhoc(spec, step) &&
-        stepParent(spec.beadsDir, spec.molStep) === undefined
-      ) {
+      if (!isPhantomAdhoc(spec, step) && stepParent(spec.beadsDir, spec.molStep) === undefined) {
         throw new SpawnError(`cannot resolve ${spec.molStep}`, 'input');
       }
       return withAgentRegistryLock(dir, () => {

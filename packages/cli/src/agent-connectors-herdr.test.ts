@@ -1,6 +1,14 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearExternalPlanes, readAgentRegistry, SpawnError } from '@broject/core';
@@ -115,7 +123,7 @@ function fixture(
         ? readFileSync(log, 'utf8')
             .split('\n')
             .filter(Boolean)
-            .map((line) => JSON.parse(line) as string[])
+            .map(line => JSON.parse(line) as string[])
         : [],
   };
 }
@@ -152,18 +160,18 @@ describe('herdr connector', () => {
       // the flow landed: worktree open at the spec root, cursor worker,
       // prompt delivered
       const calls = fx.herdrCalls();
-      const open = calls.find((c) => c[0] === 'worktree' && c[1] === 'open')!;
+      const open = calls.find(c => c[0] === 'worktree' && c[1] === 'open')!;
       assert.ok(open.includes('--path'));
       assert.ok(open.includes('--trust-repository'));
       assert.ok(open.join(' ').includes(fx.main));
-      const start = calls.find((c) => c[0] === 'agent' && c[1] === 'start')!;
+      const start = calls.find(c => c[0] === 'agent' && c[1] === 'start')!;
       assert.ok(start.includes('--kind'));
       assert.ok(start.includes('cursor'));
       // agent flags ride after the `--` separator, in that order — the
       // pre-fix bug shipped ['--trust'] with no separator and herdr
       // rejected it; includes() alone would pass the wrong order too
       assert.deepEqual(start.slice(-2), ['--', '--trust']);
-      assert.ok(calls.some((c) => c[0] === 'agent' && c[1] === 'prompt'));
+      assert.ok(calls.some(c => c[0] === 'agent' && c[1] === 'prompt'));
     } finally {
       cleanup(fx);
     }
@@ -208,6 +216,27 @@ describe('herdr connector', () => {
       assert.equal(fx.dbRows()[0]!.assignee, 'fx-1');
       const entry = readAgentRegistry(fx.main)['fx-1']!;
       assert.equal(entry.agentId, info.id);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  test('a prompt failure stops the started agent instead of leaking it untracked', async () => {
+    const fx = fixture([]);
+    try {
+      process.env.FAKE_HERDR_FAIL = 'prompt';
+      const conn = makeHerdrConnector({ dir: fx.main }, fx.env);
+      await assert.rejects(conn.spawn(SPEC(fx.main, fx.beadsDir, 'adhoc-abc123')));
+      // the caller keys its cleanup on the returned name — a prompt
+      // failure means it never receives one, so openHerdrAgent stops
+      // the agent it started while the name is still known
+      const calls = fx.herdrCalls();
+      const start = calls.find(c => c[0] === 'agent' && c[1] === 'start')!;
+      const name = start[2]!;
+      assert.ok(
+        calls.some(c => c[0] === 'agent' && c[1] === 'stop' && c[2] === name),
+        'started agent must be stopped when the prompt never lands'
+      );
     } finally {
       cleanup(fx);
     }
