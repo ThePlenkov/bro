@@ -33,7 +33,7 @@
     "schemas"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "scripts": {
     "test": "node scripts/run-tests.ts 'src/**/*.test.ts'",

@@ -22,7 +22,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -33,7 +33,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Inter-rig work federation for bro — mesh:// identity, mesh/1 envelopes, sovereign peers pulling requests over read federation",
+  "description": "Inter-rig work federation for bro \u2014 mesh:// identity, mesh/1 envelopes, sovereign peers pulling requests over read federation",
   "keywords": [
     "federation",
     "agents",

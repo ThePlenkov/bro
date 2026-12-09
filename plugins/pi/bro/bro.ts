@@ -3,8 +3,40 @@ import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-//#region packages/agent-plugins/adapter-core/src/core.ts
+// packages/agent-plugins/adapter-core/src/core.ts
+/**
+* bro's host-agnostic adapter core.
+*
+* Every bro client adapter (pi, omp, opencode, kilo) answers the same
+* three questions: where is the bro CLI, how do I ask it something, and
+* what did it say. That is this module — and only this module. The
+* per-client files carry the *host* half: which events exist, how a
+* context string reaches the model, how a stop is refused, which tool
+* and command to register.
+*
+* The split exists so the duplication cannot come back. The CLI ladder,
+* the spawn-and-parse protocol and the board rendering were three
+* near-verbatim copies of the same 120 lines; they live here once.
+*
+* Two constraints shape the code:
+*
+*   - **Self-contained.** A shipped adapter is loaded by its host as a
+*     plain file (pi's jiti reads the raw .ts; omp resolves relative
+*     imports inside a plugin package). Nothing here may import from
+*     @broject/*: a bundler would drag a package's worth of unrelated
+*     code into a two-hundred-line artifact, and the artifact has to
+*     keep working when the host loads it from a directory nobody
+*     installed a node_modules tree into. `broEnabled` therefore
+*     re-implements core's `repoOptedIn` — one duplication, in one
+*     place, instead of one per client. Keep the marker list in sync
+*     with CONFIG_LAYER_FILES in @broject/core.
+*
+*   - **Fail-open.** A missing CLI, a hung child, a broken pipe, a
+*     non-JSON line, a non-zero exit — every one of them resolves to
+*     "no opinion" (null), never to a thrown error. A hook that throws
+*     takes the host's session down with it, and bro's policy is
+*     advisory everywhere except the stop gate.
+*/
 /** How long a normal hook probe may take. */
 const HOOK_TIMEOUT_MS = 15e3;
 /** session-start/post-compaction list `bd ready` and scan worktrees —
@@ -16,11 +48,6 @@ const MAX_OUTPUT = 1 << 20;
 *  bro tool are interactive reads, and a wedged dolt lock can stall
 *  them forever. The kill takes the detached process group down. */
 const RUN_TIMEOUT_MS = 6e4;
-/** How long a failed CLI resolution stays cached before a retry —
-*  PATH, a local install or npx can appear mid-session, but
-*  re-probing the npx rung on every keystroke would be worse than
-*  the outage. */
-const RESOLVE_RETRY_MS = 6e4;
 const HOOKS_COMMAND = "hooks";
 const STATUS_COMMAND = "status";
 const JSON_FLAG = "--json";
@@ -561,7 +588,7 @@ function createCommandResolver(opts = {}) {
 	let failedAt;
 	const cacheFresh = () => {
 		if (resolved === void 0) return false;
-		return failedAt === void 0 || Date.now() - failedAt < RESOLVE_RETRY_MS;
+		return failedAt === void 0 || Date.now() - failedAt < 6e4;
 	};
 	return () => {
 		if (cacheFresh() && resolved !== void 0) return resolved;
@@ -573,11 +600,6 @@ function createCommandResolver(opts = {}) {
 		return resolved;
 	};
 }
-
-//#endregion
-//#region packages/agent-plugins/adapter-core/src/host.ts
-/** The board's widget key — one slot, owned by bro. */
-const BOARD_KEY = "bro";
 const CONTEXT_MESSAGE_TYPE = "bro-context";
 const TEXT_CONTENT_TYPE = "text";
 const TUI_MODE = "tui";
@@ -617,8 +639,8 @@ function hostCanPaint(ctx) {
 	return ctx.mode === TUI_MODE;
 }
 function clearBoardWidgets(ctx) {
-	ctx.ui.setWidget(BOARD_KEY, void 0);
-	ctx.ui.setStatus(BOARD_KEY, void 0);
+	ctx.ui.setWidget("bro", void 0);
+	ctx.ui.setStatus("bro", void 0);
 }
 function promptText(event) {
 	const turn = event;
@@ -864,9 +886,10 @@ function createBroDriver(host, api) {
 	bind(host.events.beforeAgentStart, async (event, ctx) => {
 		const cwd = host.cwd(ctx);
 		const sessionId = host.sessionId(ctx);
+		const prompt = host.promptOf(event);
 		const nudge = probe(PROMPT_SUBMIT_EVENT, {
 			session_id: sessionId,
-			prompt: host.promptOf(event)
+			prompt
 		}, cwd).then(contextOf);
 		const parts = [];
 		const hydrationText = await consumeHydration(sessionId, cwd);
@@ -920,11 +943,11 @@ function createBroDriver(host, api) {
 		const sessionId = host.sessionId(ctx);
 		const inFlight = stopsInFlight.get(sessionId);
 		if (inFlight !== void 0) return inFlight;
-		const run$1 = stopGate(event, ctx, sessionId).finally(() => {
+		const run = stopGate(event, ctx, sessionId).finally(() => {
 			stopsInFlight.delete(sessionId);
 		});
-		stopsInFlight.set(sessionId, run$1);
-		return run$1;
+		stopsInFlight.set(sessionId, run);
+		return run;
 	});
 	bind(host.events.turnEnd, (_event, ctx) => {
 		refreshBoard(ctx).catch(() => {});
@@ -988,7 +1011,8 @@ function createBroDriver(host, api) {
 			description: c.description,
 			getArgumentCompletions: host.argumentCompletions,
 			async handler(args, ctx) {
-				await dispatchArgs([c.verb, ...splitArgs(args)], ctx);
+				const argv = [c.verb, ...splitArgs(args)];
+				await dispatchArgs(argv, ctx);
 			}
 		});
 	}
@@ -1100,9 +1124,62 @@ function killTree(child) {
 		else child.kill("SIGKILL");
 	} catch {}
 }
-
-//#endregion
-//#region packages/agent-plugins/pi/src/pi.ts
+// packages/agent-plugins/pi/src/pi.ts
+/**
+* bro as a pi extension — the project board on pi's TUI, plus the same
+* lifecycle mechanics the shell adapters carry, over pi's in-process
+* extension API (spec: bro-1qpk.3).
+*
+* Pi loads this module with jiti (raw TS, no compile) and calls the
+* default-export factory with `ExtensionAPI`. Two surfaces come from
+* bro; none of bro's policy lives here:
+*
+*   board     `bro status --json` → ctx.ui.setWidget + setStatus,
+*             refreshed on session start, turn end and agent settle.
+*             The one-call aggregated read exists precisely so this
+*             widget never shells out N times per tick.
+*   hooks     pi lifecycle events → `bro hooks <event>` with the
+*             payload on stdin, the same contract hooks/run.sh and the
+*             opencode adapter speak. The control object on stdout is
+*             translated into pi's own result slots.
+*
+*   pi event                  → bro hook / surface
+*   session_start             → session-start  (hydrate + prime board)
+*   session_before_compact    → pre-compact    (context carried into the
+*                                              post-compaction inject)
+*   session_compact           → post-compaction (re-prime hydration)
+*   input                    → prompt-submit  (capture the prompt and
+*                                             cache its nudge)
+*   before_agent_start       → cached nudge + hydration (one hidden message)
+*   tool_result               → post-tool      (arming + nudges; nudge
+*                                               text appended to content)
+*   agent_before_settle       → stop           (block → continue + the
+*                                               blocker as a visible
+*                                               custom_message entry —
+*                                               pi's real settle gate, no
+*                                               post-hoc re-prompt needed
+*                                               like opencode's)
+*
+* `tool_call` is deliberately unwired: it can only block, and bro's
+* `permission` plane answers approve/ask — neither maps to a block.
+* When the guard plane lands (bro guard spec) it slots in here.
+*
+* `/bro <args>` is a thin passthrough — `bro act|next|fleet|drill`
+* reachable without leaving the editor. The `bro_status` tool hands the
+* model the same board JSON the widget renders.
+*
+* Fail-open is the whole contract: the CLI resolves lazily (sibling
+* dist → checkout walk-up → PATH probe → npx pin), every spawn is async,
+* a missing bro or a non-bro repo yields no widget, no context, no gate
+* — never an error thrown into pi.
+*
+* One pi-specific hazard this file is built around: **ctx goes stale.**
+* A session replace/reload invalidates the old ExtensionContext — any
+* property read on it throws, and an async handler still holding one
+* crashes the host process. Handlers snapshot cwd/sessionId
+* synchronously at event time (see snapshot()) and every ui touch is
+* wrapped — a stale ctx mid-flight degrades to "no paint".
+*/
 /** The published version of this adapter — the npx fallback pin. The
 *  pin is rewritten by gen-plugins on every gen/release run. */
 const NPX_PIN = "@broject/bro@0.3.4";
@@ -1178,8 +1255,8 @@ function binding(pi) {
 						const links = lines.slice(1).map((l) => (l.match(/\[#\d+\]\([^)]+\)/) ?? [])[0]).filter((x) => typeof x === "string");
 						one = [links.length > 0 ? `${lines[0]}  ${links.join(" ")}` : lines[0]];
 					}
-					ctx.ui.setWidget(BOARD_KEY, one, { placement: "aboveEditor" });
-					ctx.ui.setStatus(BOARD_KEY, void 0);
+					ctx.ui.setWidget("bro", one, { placement: "aboveEditor" });
+					ctx.ui.setStatus("bro", void 0);
 				} catch {}
 			}
 		}),
@@ -1233,6 +1310,4 @@ const adapter = {
 	id: "bro",
 	kind: "pi-extension"
 };
-
-//#endregion
 export { adapter, broExtension as default };

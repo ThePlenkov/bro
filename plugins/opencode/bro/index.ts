@@ -5,8 +5,40 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { Plugin } from "@opencode/plugin";
 import { Rpc } from "@opencode/plugin/rpc";
-
-//#region packages/agent-plugins/adapter-core/src/core.ts
+// packages/agent-plugins/adapter-core/src/core.ts
+/**
+* bro's host-agnostic adapter core.
+*
+* Every bro client adapter (pi, omp, opencode, kilo) answers the same
+* three questions: where is the bro CLI, how do I ask it something, and
+* what did it say. That is this module — and only this module. The
+* per-client files carry the *host* half: which events exist, how a
+* context string reaches the model, how a stop is refused, which tool
+* and command to register.
+*
+* The split exists so the duplication cannot come back. The CLI ladder,
+* the spawn-and-parse protocol and the board rendering were three
+* near-verbatim copies of the same 120 lines; they live here once.
+*
+* Two constraints shape the code:
+*
+*   - **Self-contained.** A shipped adapter is loaded by its host as a
+*     plain file (pi's jiti reads the raw .ts; omp resolves relative
+*     imports inside a plugin package). Nothing here may import from
+*     @broject/*: a bundler would drag a package's worth of unrelated
+*     code into a two-hundred-line artifact, and the artifact has to
+*     keep working when the host loads it from a directory nobody
+*     installed a node_modules tree into. `broEnabled` therefore
+*     re-implements core's `repoOptedIn` — one duplication, in one
+*     place, instead of one per client. Keep the marker list in sync
+*     with CONFIG_LAYER_FILES in @broject/core.
+*
+*   - **Fail-open.** A missing CLI, a hung child, a broken pipe, a
+*     non-JSON line, a non-zero exit — every one of them resolves to
+*     "no opinion" (null), never to a thrown error. A hook that throws
+*     takes the host's session down with it, and bro's policy is
+*     advisory everywhere except the stop gate.
+*/
 /** How long a normal hook probe may take. */
 const HOOK_TIMEOUT_MS = 15e3;
 /** session-start/post-compaction list `bd ready` and scan worktrees —
@@ -18,11 +50,6 @@ const MAX_OUTPUT = 1 << 20;
 *  bro tool are interactive reads, and a wedged dolt lock can stall
 *  them forever. The kill takes the detached process group down. */
 const RUN_TIMEOUT_MS = 6e4;
-/** How long a failed CLI resolution stays cached before a retry —
-*  PATH, a local install or npx can appear mid-session, but
-*  re-probing the npx rung on every keystroke would be worse than
-*  the outage. */
-const RESOLVE_RETRY_MS = 6e4;
 const HOOKS_COMMAND = "hooks";
 const NPX_COMMAND = "npx";
 const NPX_YES_FLAG = "-y";
@@ -482,7 +509,7 @@ function createCommandResolver(opts = {}) {
 	let failedAt;
 	const cacheFresh = () => {
 		if (resolved === void 0) return false;
-		return failedAt === void 0 || Date.now() - failedAt < RESOLVE_RETRY_MS;
+		return failedAt === void 0 || Date.now() - failedAt < 6e4;
 	};
 	return () => {
 		if (cacheFresh() && resolved !== void 0) return resolved;
@@ -494,9 +521,31 @@ function createCommandResolver(opts = {}) {
 		return resolved;
 	};
 }
-
-//#endregion
-//#region packages/agent-plugins/opencode/src/rpc.ts
+// packages/agent-plugins/opencode/src/rpc.ts
+/**
+* bro — the OpenCode RPC contract.
+*
+* One typed contract, three consumers:
+*
+*   - the server part registers it (`ctx.rpc.register(Bro, impl)`);
+*   - the TUI part calls it (`context.client.rpc(Bro)`) and subscribes to
+*     its events;
+*   - bro's CLI (or any other client) calls it over HTTP —
+*     `POST /api/rpc/bro/<method>`.
+*
+* The point of the contract is that bro can push INTO opencode, not only
+* read out of it: `notify` lands a message in a session, `prompt` runs a
+* turn, `board` returns the current orchestration state, and the
+* `changed`/`attention` events let bro announce state shifts to every
+* subscribed TUI at once.
+*
+* The contract is a plain module with no imports beyond `@opencode/plugin`
+* so that the CLI, the server part and the TUI part can all import the
+* SAME file — a drifted copy would mean a typed contract that lies.
+*
+* JSON Schema, not a validator library: the contract must be importable
+* by a client that has no dependencies at all.
+*/
 const bead = {
 	type: "object",
 	properties: {
@@ -604,6 +653,7 @@ const boardOutput = {
 const Bro = Rpc.define({
 	id: "bro",
 	methods: {
+		/** The current orchestration board. */
 		board: {
 			input: {
 				type: "object",
@@ -612,6 +662,8 @@ const Bro = Rpc.define({
 			},
 			output: boardOutput
 		},
+		/** Deliver a message to a session WITHOUT running a turn — a nudge,
+		*  a board summary, a review-thread notice. */
 		notify: {
 			input: {
 				type: "object",
@@ -645,6 +697,7 @@ const Bro = Rpc.define({
 				additionalProperties: false
 			} }
 		},
+		/** Run a turn in a session — the "bro talks to the agent" path. */
 		prompt: {
 			input: {
 				type: "object",
@@ -671,6 +724,7 @@ const Bro = Rpc.define({
 		}
 	},
 	events: {
+		/** The board changed — in-work set, ready set, fleet load. */
 		changed: { schema: {
 			type: "object",
 			properties: {
@@ -685,6 +739,7 @@ const Bro = Rpc.define({
 			],
 			additionalProperties: false
 		} },
+		/** Something wants a human — an open PR gate, a blocked drill. */
 		attention: { schema: {
 			type: "object",
 			properties: {
@@ -708,8 +763,7 @@ const Bro = Rpc.define({
 		} }
 	}
 });
-/** The RPC id as it appears in the HTTP route (`/api/rpc/bro/board`). */
-const BRO_RPC_ID = Bro.id;
+Bro.id;
 /** `bro status --json` is the raw wire format; this turns it into the
 *  board the contract publishes and the TUI renders. It lives in ONE
 *  place on purpose: the server part serves the parsed board over RPC
@@ -778,16 +832,16 @@ function parseBeads(value) {
 		const o = asObj(row);
 		if (o === null) return [];
 		if (typeof o.id !== "string" || typeof o.title !== "string") return [];
-		const bead$1 = {
+		const bead = {
 			id: o.id,
 			title: o.title
 		};
-		if (typeof o.assignee === "string") bead$1.assignee = o.assignee;
+		if (typeof o.assignee === "string") bead.assignee = o.assignee;
 		const priority = asInt(o.priority);
-		if (priority !== void 0) bead$1.priority = priority;
+		if (priority !== void 0) bead.priority = priority;
 		const createdAt = parseCreatedAt(o.created_at);
-		if (createdAt !== void 0) bead$1.createdAt = createdAt;
-		return [bead$1];
+		if (createdAt !== void 0) bead.createdAt = createdAt;
+		return [bead];
 	});
 }
 function parseAgents(value) {
@@ -893,9 +947,38 @@ function parseBoard(out) {
 	addBoardMetadata(board, o);
 	return board;
 }
-
-//#endregion
-//#region packages/agent-plugins/opencode/src/opencode.ts
+// packages/agent-plugins/opencode/src/opencode.ts
+/**
+* bro — OpenCode V2 server plugin.
+*
+* The contract is https://opencode.ai/docs/build/plugins/server/ — a
+* `Plugin.define({ id, setup })` default export. The plugin ships as the
+* SERVER part of a three-part package:
+*
+*   ./server   this module — hooks, tools, commands, skills, RPC
+*   ./tui      the terminal half (opencode-tui.ts)
+*   ./rpc      the typed contract both halves and any client share
+*
+* What it wires:
+*
+*   session hooks     rehydrate bro state into the model request
+*                     (context), into a compaction (compaction), and turn a
+*                     prompt probe into system context (prompt)
+*   tool hooks        bro's guard (execute.before) and result enrichment
+*                     (execute.after)
+*   permission hook   bro's approve/deny verdict
+*   shell hook        BRO_AGENT_ID provenance
+*   tools             bro's read-verbs as `bro_*` model tools
+*   commands          `/bro [args]` and `/act`
+*   skills            bro's skills registered into opencode's skill registry
+*   RPC               `board` / `notify` / `prompt` methods and the
+*                     `changed` / `attention` events — the channel bro uses
+*                     to push state INTO opencode
+*
+* Fail-open: every hook is wrapped; a missing bro binary, timeout, nonzero
+* exit, or bad output degrades to no context / no gate / no re-prompt.
+* Nothing here throws into opencode. Spawns are async (server event loop).
+*/
 const DEFAULT_STOP_REASON = "unfinished bro work";
 const BLOCKED_TOOL_REASON = "blocked by bro";
 const DEFAULT_COMMAND_OUTPUT = "(no output)";
@@ -1021,7 +1104,7 @@ function makeCore(input) {
 		});
 		if (result.failure !== null) {
 			const message = hookFailureText(result.failure);
-			if (event === "stop" && Date.now() - lastStopWarning >= 15 * 6e4) {
+			if (event === "stop" && Date.now() - lastStopWarning >= 9e5) {
 				lastStopWarning = Date.now();
 				notify("warn", `stop gate did not run (${message})`);
 			} else notify("debug", `probe failed (${message})`);
@@ -1595,7 +1678,7 @@ async function BroSetup(ctx) {
 				text: `${label}${suffix}:\n${body}`
 			});
 		};
-		const natives = new Set(["goal"]);
+		const natives = /* @__PURE__ */ new Set(["goal"]);
 		const slashName = (base) => natives.has(base) ? `bro:${base}` : base;
 		editor.add?.({
 			name: "bro",
@@ -1718,7 +1801,7 @@ async function BroSetup(ctx) {
 *  Every failure mode — a missing tree, an unreadable file, a file
 *  without frontmatter — drops that one skill, never the whole set. */
 async function collectBroSkills(options) {
-	const { readdirSync, readFileSync, statSync: statSync$1 } = await import("node:fs");
+	const { readdirSync, readFileSync, statSync } = await import("node:fs");
 	const out = [];
 	const seen = /* @__PURE__ */ new Set();
 	const explicit = typeof options?.skillsDir === "string" && options.skillsDir.trim() !== "";
@@ -1733,7 +1816,7 @@ async function collectBroSkills(options) {
 		}
 		for (const entry of entries) {
 			const skill = readSkillFile({
-				stat: statSync$1,
+				stat: statSync,
 				read: readFileSync
 			}, root, entry);
 			if (!skill) continue;
@@ -1754,7 +1837,4 @@ const defined = Plugin.define({
 	id: "bro",
 	setup: BroSetup
 });
-var opencode_default = defined;
-
-//#endregion
-export { BroSetup, collectBroSkills, opencode_default as default, isBroSkillsRoot, skillRoots, toolSucceeded };
+export { BroSetup, collectBroSkills, defined as default, isBroSkillsRoot, skillRoots, toolSucceeded };

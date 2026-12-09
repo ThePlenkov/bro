@@ -4,8 +4,40 @@ import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-
-//#region packages/agent-plugins/adapter-core/src/core.ts
+// packages/agent-plugins/adapter-core/src/core.ts
+/**
+* bro's host-agnostic adapter core.
+*
+* Every bro client adapter (pi, omp, opencode, kilo) answers the same
+* three questions: where is the bro CLI, how do I ask it something, and
+* what did it say. That is this module — and only this module. The
+* per-client files carry the *host* half: which events exist, how a
+* context string reaches the model, how a stop is refused, which tool
+* and command to register.
+*
+* The split exists so the duplication cannot come back. The CLI ladder,
+* the spawn-and-parse protocol and the board rendering were three
+* near-verbatim copies of the same 120 lines; they live here once.
+*
+* Two constraints shape the code:
+*
+*   - **Self-contained.** A shipped adapter is loaded by its host as a
+*     plain file (pi's jiti reads the raw .ts; omp resolves relative
+*     imports inside a plugin package). Nothing here may import from
+*     @broject/*: a bundler would drag a package's worth of unrelated
+*     code into a two-hundred-line artifact, and the artifact has to
+*     keep working when the host loads it from a directory nobody
+*     installed a node_modules tree into. `broEnabled` therefore
+*     re-implements core's `repoOptedIn` — one duplication, in one
+*     place, instead of one per client. Keep the marker list in sync
+*     with CONFIG_LAYER_FILES in @broject/core.
+*
+*   - **Fail-open.** A missing CLI, a hung child, a broken pipe, a
+*     non-JSON line, a non-zero exit — every one of them resolves to
+*     "no opinion" (null), never to a thrown error. A hook that throws
+*     takes the host's session down with it, and bro's policy is
+*     advisory everywhere except the stop gate.
+*/
 /** How long a normal hook probe may take. */
 const HOOK_TIMEOUT_MS = 15e3;
 /** Cap on a hook's stdout — a runaway child must not eat the heap. */
@@ -14,11 +46,6 @@ const MAX_OUTPUT = 1 << 20;
 *  bro tool are interactive reads, and a wedged dolt lock can stall
 *  them forever. The kill takes the detached process group down. */
 const RUN_TIMEOUT_MS = 6e4;
-/** How long a failed CLI resolution stays cached before a retry —
-*  PATH, a local install or npx can appear mid-session, but
-*  re-probing the npx rung on every keystroke would be worse than
-*  the outage. */
-const RESOLVE_RETRY_MS = 6e4;
 const HOOKS_COMMAND = "hooks";
 const NPX_COMMAND = "npx";
 const NPX_YES_FLAG = "-y";
@@ -430,7 +457,7 @@ function createCommandResolver(opts = {}) {
 	let failedAt;
 	const cacheFresh = () => {
 		if (resolved === void 0) return false;
-		return failedAt === void 0 || Date.now() - failedAt < RESOLVE_RETRY_MS;
+		return failedAt === void 0 || Date.now() - failedAt < 6e4;
 	};
 	return () => {
 		if (cacheFresh() && resolved !== void 0) return resolved;
@@ -442,9 +469,21 @@ function createCommandResolver(opts = {}) {
 		return resolved;
 	};
 }
-
-//#endregion
-//#region packages/agent-plugins/kilo/src/kilo.ts
+// packages/agent-plugins/kilo/src/kilo.ts
+/**
+* bro Kilo plugin — native adapter over the bro CLI.
+*
+* Registers bro's subcommands as a Kilo tool, maps Kilo lifecycle events
+* onto `bro hooks`, and auto-approves bro/bd shell calls. The plugin is
+* side-effect-free at import: it returns the Hooks object; the CLI entry
+* runs main() on import, so this module must never do that.
+*
+* The CLI ladder, hook protocol, spawn-and-parse and timeout discipline
+* are the shared adapter core — the same implementation pi, omp and
+* opencode ship. This file carries only Kilo's own shape: the `bro`
+* tool, the system.transform rehydration, the session.idle notify,
+* and the permission.ask auto-approve.
+*/
 /** Last-resort npx fallback specs, pinned first then latest — gen-plugins
 *  lists this file in VERSIONED_SOURCES, so the pin is rewritten to
 *  plugin.json's version on every gen/release run. */
@@ -459,7 +498,7 @@ const GATE_DIAG_INTERVAL_MS = 6e4;
 /** Auto-approve only a plain bro/bd/npx-bro invocation — no shell
 *  metacharacters in args (a metachar just means the ask goes to the
 *  user; auto-approve fails closed, never wrong). */
-const SHELL_META_CHARACTERS = new Set([
+const SHELL_META_CHARACTERS = /* @__PURE__ */ new Set([
 	";",
 	"&",
 	"|",
@@ -522,13 +561,13 @@ const BroPlugin = async (input) => {
 	const getCommand = createCommandResolver({ npxSpecs: NPX_SPECS });
 	/** Run one bro hook event; null on every failure mode (fail-open).
 	*  `bro hooks` itself no-ops in a repo that never opted in. */
-	const runBroHook = async (event, input$1) => {
+	const runBroHook = async (event, input) => {
 		if (broArgv !== void 0) return callHookDetailed({
 			cmd: broArgv[0] ?? "",
 			args: broArgv.slice(1)
 		}, {
 			event,
-			payload: input$1,
+			payload: input,
 			cwd: directory,
 			timeoutMs: HOOK_TIMEOUT_MS,
 			extraEnv: HOOK_ENV
@@ -539,7 +578,7 @@ const BroPlugin = async (input) => {
 			failure: { kind: "no-cli" }
 		} : callHookDetailed(resolved, {
 			event,
-			payload: input$1,
+			payload: input,
 			cwd: directory,
 			timeoutMs: HOOK_TIMEOUT_MS,
 			extraEnv: HOOK_ENV
@@ -636,8 +675,8 @@ const BroPlugin = async (input) => {
 				return run(args.sub, args.args ?? []);
 			}
 		}) },
-		"experimental.chat.system.transform": async (input$1, output) => {
-			const sessionKey = input$1.sessionID ?? "";
+		"experimental.chat.system.transform": async (input, output) => {
+			const sessionKey = input.sessionID ?? "";
 			if (sessionKey && !hydratedContexts.has(sessionKey)) {
 				liveSessions.add(sessionKey);
 				await hydrate(sessionKey);
@@ -652,8 +691,8 @@ const BroPlugin = async (input) => {
 			if (event.type !== "session.idle") return;
 			await runStopGate(event);
 		},
-		"permission.ask": async (input$1, output) => {
-			const pats = input$1.patterns ?? input$1.pattern;
+		"permission.ask": async (input, output) => {
+			const pats = input.patterns ?? input.pattern;
 			const cmds = pats === void 0 ? [] : Array.isArray(pats) ? pats : [pats];
 			if (cmds.length > 0 && cmds.every(isSafeCommand)) output.status = "allow";
 		}
@@ -663,6 +702,4 @@ var kilo_default = {
 	id: "bro",
 	server: BroPlugin
 };
-
-//#endregion
 export { kilo_default as default, hookOutcome };

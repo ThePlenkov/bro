@@ -19,7 +19,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "GitHub connector for bro — reviews facade over the gh CLI",
+  "description": "GitHub connector for bro \u2014 reviews facade over the gh CLI",
   "keywords": [
     "github",
     "connector",

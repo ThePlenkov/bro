@@ -16,7 +16,7 @@
     "@broject/brose": "^0.3.4"
   },
   "devDependencies": {
-    "tsdown": "^0.15.0",
+    "tsdown": "^0.23.7",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   },
@@ -25,7 +25,7 @@
     "templates"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -36,7 +36,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Filetree protocol — CRUD/search/graph ops over a configured tree of templated markdown docs; the spec protocol is the shipped specialization",
+  "description": "Filetree protocol \u2014 CRUD/search/graph ops over a configured tree of templated markdown docs; the spec protocol is the shipped specialization",
   "keywords": [
     "markdown",
     "frontmatter",

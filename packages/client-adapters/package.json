@@ -24,7 +24,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -35,7 +35,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "client-adapters — render the router's served catalog in each thin client's own vocabulary (the model block its settings file carries)",
+  "description": "client-adapters \u2014 render the router's served catalog in each thin client's own vocabulary (the model block its settings file carries)",
   "keywords": [
     "router",
     "client",

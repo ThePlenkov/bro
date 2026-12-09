@@ -56,14 +56,14 @@
     "jscpd": "5.4.3",
     "markdownlint-cli2": "0.24.2",
     "nx": "^24.1.0",
-    "rolldown": "1.0.0-beta.45",
+    "rolldown": "^1.4.0",
     "semver": "^7.8.6",
     "tsdown": "^0.23.7",
     "tsx": "^4.20.0",
     "typescript": "^6.0.3"
   },
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "overrides": {
     "axios": "^1.20.0",

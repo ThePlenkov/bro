@@ -20,7 +20,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -31,7 +31,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Hook-first telemetry for bro — emitHook facade: config-gated sampling + field allowlist over every dispatched hook event, exported to file/OTLP/stdout sinks",
+  "description": "Hook-first telemetry for bro \u2014 emitHook facade: config-gated sampling + field allowlist over every dispatched hook event, exported to file/OTLP/stdout sinks",
   "keywords": [
     "otel",
     "telemetry",

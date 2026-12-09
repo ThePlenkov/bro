@@ -20,7 +20,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "tsdown": "^0.15.0",
+    "tsdown": "^0.23.7",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   },
@@ -28,7 +28,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -39,7 +39,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Markdown template engine — frontmatter+section templates, a name@version registry, parse/render/validate/new",
+  "description": "Markdown template engine \u2014 frontmatter+section templates, a name@version registry, parse/render/validate/new",
   "keywords": [
     "markdown",
     "template",

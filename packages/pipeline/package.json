@@ -21,7 +21,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -32,7 +32,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Pipeline formulas for bro — declarative gate stages (classify→route→work→review→merge→capture) interpreted by core",
+  "description": "Pipeline formulas for bro \u2014 declarative gate stages (classify\u2192route\u2192work\u2192review\u2192merge\u2192capture) interpreted by core",
   "keywords": [
     "beads",
     "workflow",
