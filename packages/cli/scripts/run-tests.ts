@@ -44,15 +44,35 @@ function walk(dir: string, pattern: string): string[] {
   return results;
 }
 
+/** Newest mtime anywhere under src — the staleness clock for dist. */
+function newestSourceMtime(dir: string): number {
+  let newest = 0;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the package's own src tree, anchored at a constant by the caller
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      newest = Math.max(newest, newestSourceMtime(full));
+    } else if (/\.ts$/.test(entry.name)) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- full is a path inside the package's own src tree discovered by readdir
+      newest = Math.max(newest, statSync(full).mtimeMs);
+    }
+  }
+  return newest;
+}
+
 const pattern = process.argv[2] || 'src/**/*.test.ts';
 
 if (pattern.includes('.e2e')) {
   const pkgDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = join(pkgDir, '..', '..');
   // Under `nx run-many`, dependsOn already built dist — an eager rebuild
-  // here wipes dist/ while sibling e2e consumers race it. Build only when
-  // the entry point is actually missing (direct `npm run test:e2e`).
-  const needsBuild = !existsSync(join(pkgDir, '..', 'dist', 'index.js'));
+  // here wipes dist/ while sibling e2e consumers race it. Build when the
+  // entry point is missing OR older than the newest source file — a bare
+  // `npm run test:e2e` must never pass on stale bytes (macroscope #1038).
+  const distEntry = join(pkgDir, '..', 'dist', 'index.js');
+  const needsBuild =
+    !existsSync(distEntry) ||
+    newestSourceMtime(join(pkgDir, '..', 'src')) > statSync(distEntry).mtimeMs;
   if (needsBuild) {
     let build: ReturnType<typeof spawnSync>;
     try {

@@ -129,7 +129,21 @@ export async function startOpencodeServer(
     stderrTail = (stderrTail + c).slice(-4000);
   });
   child.stdout?.on('data', () => {});
-  await waitForDoc(url, child, () => stderrTail, opts.timeoutMs ?? 30_000);
+  // a failed spawn or bind error must fail fast: without it the 'error'
+  // event crashes the test worker, and worse — /doc can answer from a
+  // FOREIGN suite's server already holding the port, so this driver's
+  // api calls would hit another suite's project and fixture (macroscope,
+  // PR #1038). waitForDoc watches the child's liveness to refuse that.
+  let spawnError: Error | null = null;
+  child.on('error', err => {
+    spawnError = err;
+  });
+  await waitForDoc(url, {
+    child,
+    stderrTail: () => stderrTail,
+    spawnError: () => spawnError,
+    timeoutMs: opts.timeoutMs ?? 30_000,
+  });
   return { url, stop: () => stopServer(child) };
 }
 
@@ -143,12 +157,30 @@ function killChild(child: ChildProcess): void {
   }
 }
 
-async function waitForDoc(
-  url: string,
-  child: ChildProcess,
-  stderrTail: () => string,
-  timeoutMs: number
-): Promise<void> {
+interface DocWait {
+  child: ChildProcess;
+  stderrTail: () => string;
+  spawnError: () => Error | null;
+  timeoutMs: number;
+}
+
+/** Fail fast when the spawned server cannot be the one answering:
+ *  a spawn error or a dead child means any /doc response comes from a
+ *  foreign process holding the port — trusting it crosses test suites. */
+function assertServerLive(wait: DocWait): void {
+  const err = wait.spawnError();
+  if (err !== null) {
+    throw new Error(`opencode spawn failed: ${err.message}`);
+  }
+  if (wait.child.exitCode !== null) {
+    throw new Error(
+      `opencode exited (${wait.child.exitCode}) before serving — refusing the foreign /doc answer. stderr: ${wait.stderrTail().slice(-400)}`
+    );
+  }
+}
+
+async function waitForDoc(url: string, wait: DocWait): Promise<void> {
+  const { child, stderrTail, timeoutMs } = wait;
   // the url is the spawned server's own address — pin it to loopback so
   // no externally-controlled endpoint is ever fetched
   const docUrl = new URL('/doc', url);
@@ -157,6 +189,7 @@ async function waitForDoc(
   }
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    assertServerLive(wait);
     try {
       const r = await fetch(docUrl);
       if (r.ok) {
