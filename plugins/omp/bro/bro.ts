@@ -890,6 +890,14 @@ function createBroDriver(host, api) {
 		const reason = typeof control.reason === "string" ? control.reason.trim() : "";
 		return reason === "" ? "unfinished bro work" : reason;
 	};
+	/** One silent-gate warning per session — the host's notify surface is
+	*  the only channel a plugin has, and per-stop repetition is noise. */
+	const warnedSilentGate = /* @__PURE__ */ new Set();
+	const warnStopGateSilent = (ctx, sessionId) => {
+		if (warnedSilentGate.has(sessionId)) return;
+		warnedSilentGate.add(sessionId);
+		host.notify(ctx, "bro: stop gate did not run — the stop was allowed without a verdict", "warning");
+	};
 	const stopGate = async (event, ctx, sessionId) => {
 		if (host.stopAborted?.(event) === true) return;
 		const control = await probe(STOP_EVENT, {
@@ -897,6 +905,7 @@ function createBroDriver(host, api) {
 			stop_hook_active: alreadyGated(event, sessionId)
 		}, host.cwd(ctx));
 		if (control?.decision !== "block") {
+			if (control === null) warnStopGateSilent(ctx, sessionId);
 			notifyHint(ctx, control);
 			return;
 		}
