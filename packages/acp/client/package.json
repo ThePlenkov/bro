@@ -23,7 +23,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "repository": {
     "type": "git",
@@ -33,7 +33,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "The ACP client half — a persistent, queueing ACP session over stdio, dependency-free",
+  "description": "The ACP client half \u2014 a persistent, queueing ACP session over stdio, dependency-free",
   "bro": {
     "kind": "capability",
     "status": "beta"

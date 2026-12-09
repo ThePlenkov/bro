@@ -19,7 +19,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Jira connector for bro — tasks facade (TaskStore) over the atlassian CLI's Jira REST surface",
+  "description": "Jira connector for bro \u2014 tasks facade (TaskStore) over the atlassian CLI's Jira REST surface",
   "keywords": [
     "jira",
     "atlassian",

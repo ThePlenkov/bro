@@ -75,5 +75,5 @@ connector is not the same thing as every package that is not the CLI.
 | `@broject/client-adapters` | Render the router catalog in each thin client's configuration vocabulary |
 | `@broject/command`         | Mountable command/plugin primitive used by CLI surfaces                  |
 
-All packages are ESM-only and require Node ≥ 22.18. Versions release in
+All packages are ESM-only and require Node ≥ 26.4. Versions release in
 lockstep; each package page on npm carries its own README.

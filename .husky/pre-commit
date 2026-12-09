@@ -27,7 +27,7 @@ is_biome_ignored() {
     specs/*.md|packages/brose/*.md|packages/brotocol/*.md)
       return 0
       ;;
-    plugins/*/bro/bro.ts|plugins/*/bro/index.ts)
+    plugins/*/bro/bro.ts|plugins/*/bro/index.ts|plugins/*/bro/README.md)
       return 0
       ;;
     packages/acp/model/src/content.ts|packages/acp/model/src/index.ts|\

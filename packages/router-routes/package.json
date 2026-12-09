@@ -21,7 +21,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -32,7 +32,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "router-routes — the route table: TOML routes, the candidate builder, and the resolver",
+  "description": "router-routes \u2014 the route table: TOML routes, the candidate builder, and the resolver",
   "keywords": [
     "router",
     "routes",

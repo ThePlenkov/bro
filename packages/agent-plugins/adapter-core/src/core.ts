@@ -32,8 +32,8 @@
  *     advisory everywhere except the stop gate.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** The one control object `bro hooks <event>` prints. */
@@ -292,7 +292,7 @@ function splitCommand(command: string): string[] {
 
 async function checkoutResolved(): Promise<Command | null> {
   for (const entry of [siblingCli(), checkoutCli()]) {
-    if (entry !== null && (await exitsZero(jsRuntime(), [entry, 'hooks']))) {
+    if (entry !== null && (await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND]))) {
       return { cmd: jsRuntime(), args: [entry] };
     }
   }
@@ -428,7 +428,24 @@ export async function callHookDetailed(command: Command, call: HookCall): Promis
   const { promise, resolve } = Promise.withResolvers<HookResult>();
   let child: ChildProcess;
   try {
-    child = spawn(command.cmd, [...command.args, HOOKS_COMMAND, event], {
+    // the slim hook entry beside the resolved CLI (specs/bro-36sx7.7)
+    // skips the plugins-registry graph — ~100ms less import cost per
+    // hook event. Only a file-backed entry slims down: a PATH `bro` has
+    // no sibling file to derive and the npx spec is a package name, so
+    // both keep the full CLI. The hooks subcommand is dropped for the
+    // slim entry — it takes the event as its first argument.
+    let argv = [...command.args, HOOKS_COMMAND, event];
+    const last = command.args.at(-1);
+    if (typeof last === 'string' && basename(last) === 'index.js') {
+      const slim = join(dirname(last), 'hooks.js');
+      // a slim sibling OLDER than the entry is a stale leftover from a
+      // previous build — trusting it would shadow the validated full CLI
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- the slim sibling of the resolved checkout/installed CLI; freshness-checked below
+      if (existsSync(slim) && statSync(slim).mtimeMs > statSync(last).mtimeMs) {
+        argv = [...command.args.slice(0, -1), slim, event];
+      }
+    }
+    child = spawn(command.cmd, argv, {
       cwd,
       env: extraEnv === undefined ? undefined : { ...process.env, ...extraEnv },
       stdio: ['pipe', 'pipe', 'ignore'],

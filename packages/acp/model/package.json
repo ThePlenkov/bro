@@ -21,7 +21,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "repository": {
     "type": "git",
@@ -31,7 +31,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Framework-free ACP session model — reducer, items, sanitiser (vendored from FasterPHP/acp-tui @ 70b8a6d, Apache-2.0)",
+  "description": "Framework-free ACP session model \u2014 reducer, items, sanitiser (vendored from FasterPHP/acp-tui @ 70b8a6d, Apache-2.0)",
   "bro": {
     "kind": "capability",
     "status": "beta"

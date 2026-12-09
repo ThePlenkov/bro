@@ -21,7 +21,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=26.4"
   },
   "license": "MIT",
   "repository": {
@@ -32,7 +32,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "MCP server binding for bro's plane catalog — stdio tools generated from plane descriptors (specs/bro-9rls.1.md)",
+  "description": "MCP server binding for bro's plane catalog \u2014 stdio tools generated from plane descriptors (specs/bro-9rls.1.md)",
   "keywords": [
     "mcp",
     "planes",
