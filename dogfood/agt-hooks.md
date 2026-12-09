@@ -7,6 +7,13 @@ command is `npx -y @broject/bro@0 …` in a scratch repo.
 
 Setup already done for you: this repo has git and a beads store.
 
+IMPORTANT — activate the session first: a stock repo resolves to
+observe mode, where every hook is silent BY DESIGN (the contract's
+passive mode). The gate and rehydration behavior this scenario probes
+only exist in an active mode. Run `npx -y @broject/bro@0 mode code`
+before step 1 (or set `modes.default` in bro.config.json), and note
+that mode activation is itself part of the contract.
+
 ## Steps
 
 1. Session rehydration: pipe a session-start payload —
