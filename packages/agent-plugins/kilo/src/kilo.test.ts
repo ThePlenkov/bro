@@ -94,7 +94,12 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 const stub = join(dir, 'stub.mjs');
 writeFileSync(
   stub,
-  `process.stdin.on('data', () => {}).on('end', () => {})
+  `import { readFileSync, existsSync } from 'node:fs'
+process.stdin.on('data', () => {}).on('end', () => {})
+// argv[2] is the exit code; a control payload rides in a sibling file —
+// argv positions after it belong to the hook invocation itself
+const payloadPath = process.env.STUB_PAYLOAD_PATH
+if (payloadPath && existsSync(payloadPath)) process.stdout.write(readFileSync(payloadPath, 'utf8'))
 process.exit(Number(process.argv[2] ?? '0'))
 `
 );
@@ -114,7 +119,8 @@ type Server = (input: { directory: string; client: unknown; broArgv?: string[] }
 
 function makePlugin(
   directory: string,
-  broArgv?: string[]
+  broArgv?: string[],
+  logImpl?: (input: { body: { level: string; message: string } }) => Promise<void>
 ): {
   logs: Logged[];
   idle: (sessionID: string) => Promise<void>;
@@ -122,9 +128,11 @@ function makePlugin(
   const logs: Logged[] = [];
   const client = {
     app: {
-      log: async (input: { body: { level: string; message: string } }) => {
-        logs.push(input.body);
-      },
+      log:
+        logImpl ??
+        (async (input: { body: { level: string; message: string } }) => {
+          logs.push(input.body);
+        }),
     },
   };
   const ready = (plugin.server as Server)({ directory, client, broArgv });
@@ -136,6 +144,43 @@ function makePlugin(
     },
   };
 }
+
+test('a never-settling log promise cannot wedge the idle handler', async () => {
+  // the stub exits 2 — every idle takes the failure path and reports;
+  // the log promise never settles, so a hanging diagnostic would hang
+  // the handler itself (kilo medium, PR #1038)
+  const never = () => new Promise<void>(() => {});
+  const { idle } = makePlugin(dir, [process.execPath, stub, '2'], never);
+  const settled = await Promise.race([
+    idle('s1').then(() => true),
+    new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5_000).unref()),
+  ]);
+  assert.equal(settled, true, 'idle() must resolve even when client.app.log never does');
+});
+
+test('a never-settling log promise cannot wedge the block branch either', async () => {
+  // the stub emits a block verdict — the block branch's fire-and-forget
+  // log must not hang the handler when the promise never settles
+  const never = () => new Promise<void>(() => {});
+  const payloadPath = join(dir, 'stub-payload.json');
+  writeFileSync(payloadPath, '{"decision":"block","reason":"dirty"}');
+  process.env.STUB_PAYLOAD_PATH = payloadPath;
+  try {
+    const { idle } = makePlugin(dir, [process.execPath, stub, '0'], never);
+    const settled = await Promise.race([
+      idle('s1').then(() => true),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5_000).unref()),
+    ]);
+    assert.equal(
+      settled,
+      true,
+      'idle() must resolve on the block path even when the log never settles'
+    );
+  } finally {
+    delete process.env.STUB_PAYLOAD_PATH;
+    rmSync(payloadPath, { force: true });
+  }
+});
 
 test('a dead stop probe warns once, then stays quiet inside the window', async () => {
   // the stub exits 2 — every idle takes the failure path
