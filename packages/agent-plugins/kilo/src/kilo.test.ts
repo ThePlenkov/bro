@@ -114,7 +114,8 @@ type Server = (input: { directory: string; client: unknown; broArgv?: string[] }
 
 function makePlugin(
   directory: string,
-  broArgv?: string[]
+  broArgv?: string[],
+  logImpl?: (input: { body: { level: string; message: string } }) => Promise<void>
 ): {
   logs: Logged[];
   idle: (sessionID: string) => Promise<void>;
@@ -122,9 +123,11 @@ function makePlugin(
   const logs: Logged[] = [];
   const client = {
     app: {
-      log: async (input: { body: { level: string; message: string } }) => {
-        logs.push(input.body);
-      },
+      log:
+        logImpl ??
+        (async (input: { body: { level: string; message: string } }) => {
+          logs.push(input.body);
+        }),
     },
   };
   const ready = (plugin.server as Server)({ directory, client, broArgv });
@@ -136,6 +139,19 @@ function makePlugin(
     },
   };
 }
+
+test('a never-settling log promise cannot wedge the idle handler', async () => {
+  // the stub exits 2 — every idle takes the failure path and reports;
+  // the log promise never settles, so a hanging diagnostic would hang
+  // the handler itself (kilo medium, PR #1038)
+  const never = () => new Promise<void>(() => {});
+  const { idle } = makePlugin(dir, [process.execPath, stub, '2'], never);
+  const settled = await Promise.race([
+    idle('s1').then(() => true),
+    new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5_000)),
+  ]);
+  assert.equal(settled, true, 'idle() must resolve even when client.app.log never does');
+});
 
 test('a dead stop probe warns once, then stays quiet inside the window', async () => {
   // the stub exits 2 — every idle takes the failure path

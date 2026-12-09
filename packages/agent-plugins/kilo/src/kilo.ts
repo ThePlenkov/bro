@@ -271,13 +271,23 @@ const BroPlugin: Plugin = async input => {
       return;
     }
     if (control?.decision === 'block') {
-      await client.app.log({
-        body: {
-          service: 'bro',
-          level: 'warn',
-          message: `bro stop gate blocked: ${control.reason ?? 'unfinished work'}`,
-        },
-      });
+      // fire-and-forget like the diagnostic above — an awaited log promise
+      // that stays pending would wedge session.idle exactly the same way
+      try {
+        void client.app
+          .log({
+            body: {
+              service: 'bro',
+              level: 'warn',
+              message: `bro stop gate blocked: ${control.reason ?? 'unfinished work'}`,
+            },
+          })
+          .catch(() => {
+            // best effort — the block itself is already decided
+          });
+      } catch {
+        // a synchronous throw must not escape into session.idle either
+      }
     }
   };
 

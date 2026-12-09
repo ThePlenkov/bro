@@ -656,11 +656,13 @@ const BroPlugin = async (input) => {
 			reportStopGateDiag(failure);
 			return;
 		}
-		if (control?.decision === "block") await client.app.log({ body: {
-			service: "bro",
-			level: "warn",
-			message: `bro stop gate blocked: ${control.reason ?? "unfinished work"}`
-		} });
+		if (control?.decision === "block") try {
+			client.app.log({ body: {
+				service: "bro",
+				level: "warn",
+				message: `bro stop gate blocked: ${control.reason ?? "unfinished work"}`
+			} }).catch(() => {});
+		} catch {}
 	};
 	return {
 		tool: { bro: tool({
