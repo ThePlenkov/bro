@@ -113,6 +113,7 @@ import {
   type ProbeTiming,
 } from '@broject/core';
 import { hookHostOf } from '../hook-host.ts';
+import { deadSignature } from './dead-sig.ts';
 import {
   agentOwner,
   CHECKOUT_DETAIL_PREFIX,
@@ -1363,6 +1364,13 @@ export function traceEntry(input: HookInput, ts: number = Date.now()): Record<st
   if (typeof input.tool_response?.success === 'boolean') {
     entry.ok = input.tool_response.success;
   }
+  // the dead-loop identity is stamped once, at write time, by the same
+  // function the gate compares with — journal-side reconstruction would
+  // drift the pair and silently disarm detection. Tool-less payloads
+  // carry no identity the gate could match.
+  if (typeof input.tool_name === 'string' && input.tool_name !== '') {
+    entry.sig = deadSignature(input);
+  }
   return entry;
 }
 
@@ -2501,8 +2509,7 @@ async function emitPostTool(input: HookInput): Promise<void> {
   // journal before the probes run — a lesson triggered on this exact
   // tool landing must see its own trace line in the same event
   journalTrace(input, sessionId);
-  const deadloop = await lazyDeadloop();
-  lines.push(...deadloop.deadLoopPostTool({ dir: process.cwd(), sessionId }, input));
+  lines.push(...(await deadloopPostLines(sessionId, input)));
   // OTLP auto-flush — opt-in only, throttled, detached; a dead
   // collector can lose spans, never stall the hook (spec:
   // specs/telemetry/bro-huy5o.11.md)
@@ -2784,14 +2791,31 @@ async function emitPreTool(input: HookInput): Promise<void> {
   emitPreToolAdvisories(input, verdicts);
 }
 
+/** The dead-loop pre-tool stage. observe is fully passive — the gate is
+ *  active behavior (veto power) and stays off, same contract as the
+ *  user-declared guards. */
+async function deadloopEarlyBlock(sessionId: string, input: HookInput): Promise<string | null> {
+  if (hookMode === 'observe') return null;
+  const deadloop = await lazyDeadloop();
+  return deadloop.deadLoopPreTool({ dir: process.cwd(), sessionId }, input);
+}
+
+/** The dead-loop post-tool stage. observe never arms the marker either —
+ *  a warning line in passive mode is still active behavior (it steers
+ *  the agent). */
+async function deadloopPostLines(sessionId: string, input: HookInput): Promise<string[]> {
+  if (hookMode === 'observe') return [];
+  const deadloop = await lazyDeadloop();
+  return deadloop.deadLoopPostTool({ dir: process.cwd(), sessionId }, input);
+}
+
 async function preToolEarlyBlock(
   sessionId: string,
   input: HookInput,
   tool: string,
   toolInput: Record<string, unknown>
 ): Promise<string | null> {
-  const deadloop = await lazyDeadloop();
-  const deadLoopBlock = deadloop.deadLoopPreTool({ dir: process.cwd(), sessionId }, input);
+  const deadLoopBlock = await deadloopEarlyBlock(sessionId, input);
   if (deadLoopBlock !== null) return deadLoopBlock;
   // The waste guard runs before connector verdicts: a deterministic
   // duplicate veto costs no model call and fails open on state errors.
