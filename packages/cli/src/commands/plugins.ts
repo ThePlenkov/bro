@@ -684,6 +684,31 @@ function convergeScopeCopy(
     : convergeBundleCopy(name, scope, surface, opts);
 }
 
+/** Sentinel presence is not ownership of the bytes: a hand-edited copy
+ *  still carries the sentinel, and silent removal is data loss. Only a
+ *  byte-identical copy of what this bro ships removes quietly — drift
+ *  (stale or edited) refuses without --force, same policy uninstall
+ *  already applies (macroscope critical, PR #1038). */
+function convergeRefusal(
+  name: string,
+  scope: PluginScope,
+  path: string,
+  opts: MutateOpts,
+  drifted: boolean,
+  kind: 'adapter' | 'bundle'
+): Outcome | null {
+  if (!drifted || opts.force) {
+    return null;
+  }
+  return {
+    client: name,
+    scope,
+    action: 'refused',
+    path,
+    note: `the other scope’s copy differs from this bro’s ${kind} (stale or edited) — pass --force to converge`,
+  };
+}
+
 function convergeFileCopy(
   name: string,
   scope: PluginScope,
@@ -694,6 +719,12 @@ function convergeFileCopy(
   const target = surface.targets[scope];
   if (!broCopyAt(target)) {
     return null;
+  }
+  const shipped = surfaceBytes(surface.artifact);
+  const drifted = shipped !== null && readFileSync(target, 'utf8') !== shipped;
+  const refusal = convergeRefusal(name, scope, target, opts, drifted, 'adapter');
+  if (refusal !== null) {
+    return refusal;
   }
   if (opts.dryRun) {
     return { client: name, scope, action: 'would-remove', path: target, note };
@@ -712,6 +743,16 @@ function convergeBundleCopy(
   const dir = surface.dirs[scope];
   if (!broCopyAt(join(dir, 'index.ts'))) {
     return null;
+  }
+  const drifted = surface.files.some(f => {
+    const path = join(dir, f.name);
+    if (!existsSync(path)) return false;
+    const shipped = surfaceContent(f);
+    return shipped !== null && readFileSync(path, 'utf8') !== shipped;
+  });
+  const refusal = convergeRefusal(name, scope, dir, opts, drifted, 'bundle');
+  if (refusal !== null) {
+    return refusal;
   }
   if (opts.dryRun) {
     return { client: name, scope, action: 'would-remove', path: dir, note };

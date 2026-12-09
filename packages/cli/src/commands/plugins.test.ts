@@ -290,15 +290,21 @@ describe('plugins install/uninstall/list', () => {
 
     const out = installClient('opencode', ['global'], f.opts);
     assert.equal(out[0]!.action, 'updated');
-    // convergence removed the losing scope's stale copy — the host
-    // must never be left holding two (bro-b7mae)
+    // convergence REFUSES the losing scope's stale copy — stale and
+    // hand-edited are indistinguishable byte-wise, and silent removal of
+    // an edit is data loss (macroscope critical, PR #1038). The user
+    // converges deliberately with --force.
     assert.equal(
       pluginRows(f.cwd, f.opts.env)
         .filter(r => r.client === 'opencode')
         .map(r => `${r.scope}:${r.state}`)
         .join(','),
-      'global:installed,local:absent'
+      'global:installed,local:stale'
     );
+    assert.ok(out.some(o => o.action === 'refused'));
+    assert.ok(existsSync(join(f.localDir, 'index.ts')));
+    const forced = installClient('opencode', ['global'], { ...f.opts, force: true });
+    assert.ok(forced.some(o => o.action === 'removed'));
     assert.ok(!existsSync(join(f.localDir, 'index.ts')));
   });
 
@@ -516,6 +522,24 @@ describe('plugins install/uninstall/list', () => {
       ['installed:global', 'removed:local']
     );
     assert.ok(!existsSync(join(f.cwd, '.pi', 'extensions', 'bro.ts')));
+  });
+
+  test('convergence refuses an edited opposite-scope copy without --force', () => {
+    const f = fixture();
+    installClient('pi', ['local'], f.opts);
+    // hand-edit the local copy — the sentinel survives an edit, so
+    // sentinel-gating alone would delete user work (macroscope, #1038)
+    const localPath = join(f.cwd, '.pi', 'extensions', 'bro.ts');
+    writeFileSync(localPath, `${readFileSync(localPath, 'utf8')}\n// user tweak\n`);
+    const out = installClient('pi', ['global'], f.opts);
+    const refusal = out.find(o => o.action === 'refused');
+    assert.ok(refusal, 'edited copy must refuse silent removal');
+    assert.match(refusal!.note ?? '', /--force/);
+    assert.ok(existsSync(localPath), 'edited copy survives');
+    // --force converges: the user explicitly traded the edit away
+    const forced = installClient('pi', ['global'], { ...f.opts, force: true });
+    assert.ok(forced.some(o => o.action === 'removed' && o.scope === 'local'));
+    assert.ok(!existsSync(localPath));
   });
 
   test('omp bare install collapses to global like pi', () => {
