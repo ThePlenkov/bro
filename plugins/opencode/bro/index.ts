@@ -1094,7 +1094,7 @@ function makeCore(input) {
 	*  invisible at normal log levels, so it warns, rate-limited like the
 	*  failure path (macroscope, PR #1038). */
 	const notifyProbeSkipped = (event) => {
-		if (event === "stop" && Date.now() - lastStopWarning >= 15 * 6e4) {
+		if (event === "stop" && Date.now() - lastStopWarning >= 9e5) {
 			lastStopWarning = Date.now();
 			notify("warn", "stop gate disabled — no bro cli resolved");
 			return;
