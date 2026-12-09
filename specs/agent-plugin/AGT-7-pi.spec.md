@@ -5,10 +5,11 @@ title: pi — extension surface, /bro + bro_status, settle-gate reprompt, unwire
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/pi/
+  - packages/agent-plugins/pi/
 aliases:
   - pi
-beads: []
 ---
 
 # AGT-7 — pi: extension surface, /bro + bro_status, settle-gate reprompt, unwired tool_call

@@ -5,10 +5,10 @@ title: herdr — supervision plane, not an agent host (boundary case)
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/herdr/
 aliases:
   - herdr
-beads: []
 ---
 
 # AGT-10 — herdr: supervision plane, not an agent host (boundary case)
