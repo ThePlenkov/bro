@@ -163,7 +163,7 @@
     "opencode-free": {
       "type": "cli",
       "command": "opencode run 'Follow the attached instructions.' --model {model} --auto -f {promptFile}",
-      "model": "opencode/space-bunny-free",
+      "model": "opencode/deepseek-v4.1-flash-free",
       "models": "opencode models"
     },
     "pi": {
