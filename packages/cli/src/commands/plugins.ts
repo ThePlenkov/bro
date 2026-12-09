@@ -637,11 +637,12 @@ function installScopes(ctx: InstallCtx, scopes: PluginScope[]): Outcome[] {
       outcomes.push(installSurface(ctx, scope, surface, owner));
     }
     const refusedHere = outcomes.slice(scopeStart).some(o => o.action === 'refused');
-    if (!refusedHere) {
-      for (const legacy of ctx.client.legacy?.(ctx.opts.cwd, ctx.opts.env)[scope] ?? []) {
-        const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
-        if (outcome !== null) outcomes.push(outcome);
-      }
+    const legacies = refusedHere
+      ? []
+      : (ctx.client.legacy?.(ctx.opts.cwd, ctx.opts.env)[scope] ?? []);
+    for (const legacy of legacies) {
+      const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
+      if (outcome !== null) outcomes.push(outcome);
     }
   }
   return outcomes;
