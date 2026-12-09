@@ -2,7 +2,7 @@
 import { tool } from "@kilocode/plugin/tool";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 //#region packages/agent-plugins/adapter-core/src/core.ts
@@ -134,21 +134,10 @@ function splitCommand(command) {
 	return command.trim().split(/\s+/).filter(Boolean);
 }
 async function checkoutResolved() {
-	for (const entry of [siblingCli(), checkoutCli()]) {
-		if (entry === null) continue;
-		const slim = join(dirname(entry), "hooks.js");
-		if (slim !== entry && existsSync(slim)) {
-			if (await exitsZero(jsRuntime(), [slim, HOOKS_COMMAND])) return {
-				cmd: jsRuntime(),
-				args: [slim],
-				direct: true
-			};
-		}
-		if (await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND])) return {
-			cmd: jsRuntime(),
-			args: [entry]
-		};
-	}
+	for (const entry of [siblingCli(), checkoutCli()]) if (entry !== null && await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND])) return {
+		cmd: jsRuntime(),
+		args: [entry]
+	};
 	return null;
 }
 async function pathResolved() {
@@ -229,8 +218,21 @@ async function callHookDetailed(command, call) {
 	const { promise, resolve } = Promise.withResolvers();
 	let child;
 	try {
-		const eventArgs = command.direct ? [event] : [HOOKS_COMMAND, event];
-		child = spawn(command.cmd, [...command.args, ...eventArgs], {
+		let argv = [
+			...command.args,
+			HOOKS_COMMAND,
+			event
+		];
+		const last = command.args.at(-1);
+		if (typeof last === "string" && basename(last) === "index.js") {
+			const slim = join(dirname(last), "hooks.js");
+			if (existsSync(slim)) argv = [
+				...command.args.slice(0, -1),
+				slim,
+				event
+			];
+		}
+		child = spawn(command.cmd, argv, {
 			cwd,
 			env: extraEnv === void 0 ? void 0 : {
 				...process.env,

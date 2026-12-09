@@ -33,7 +33,7 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** The one control object `bro hooks <event>` prints. */
@@ -47,11 +47,6 @@ export interface HookControl {
 export interface Command {
   cmd: string;
   args: string[];
-  /** The entry takes the event as its FIRST argument — the slim hook entry
-   *  (dist/hooks.js) has no `hooks` subcommand; the spawn must not insert
-   *  one, or the event name is read as `hooks` and the hook silently
-   *  never runs. */
-  direct?: true;
 }
 
 /** Minimal structural read of `bro status --json` — fields the widget
@@ -297,20 +292,7 @@ function splitCommand(command: string): string[] {
 
 async function checkoutResolved(): Promise<Command | null> {
   for (const entry of [siblingCli(), checkoutCli()]) {
-    if (entry === null) {
-      continue;
-    }
-    // the slim hook entry (specs/bro-36sx7.7) skips the plugins-registry
-    // graph — ~100ms less import cost per hook event; the probe passes a
-    // synthetic event name (the entry must load and dispatch), and the
-    // full CLI stays the fallback
-    const slim = join(dirname(entry), 'hooks.js');
-    if (slim !== entry && existsSync(slim)) {
-      if (await exitsZero(jsRuntime(), [slim, HOOKS_COMMAND])) {
-        return { cmd: jsRuntime(), args: [slim], direct: true };
-      }
-    }
-    if (await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND])) {
+    if (entry !== null && (await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND]))) {
       return { cmd: jsRuntime(), args: [entry] };
     }
   }
@@ -446,10 +428,22 @@ export async function callHookDetailed(command: Command, call: HookCall): Promis
   const { promise, resolve } = Promise.withResolvers<HookResult>();
   let child: ChildProcess;
   try {
-    // the slim entry takes the event as its first argument; the full CLI
-    // dispatches through the `hooks` subcommand
-    const eventArgs = command.direct ? [event] : [HOOKS_COMMAND, event];
-    child = spawn(command.cmd, [...command.args, ...eventArgs], {
+    // the slim hook entry beside the resolved CLI (specs/bro-36sx7.7)
+    // skips the plugins-registry graph — ~100ms less import cost per
+    // hook event. Only a file-backed entry slims down: a PATH `bro` has
+    // no sibling file to derive and the npx spec is a package name, so
+    // both keep the full CLI. The hooks subcommand is dropped for the
+    // slim entry — it takes the event as its first argument.
+    let argv = [...command.args, HOOKS_COMMAND, event];
+    const last = command.args.at(-1);
+    if (typeof last === 'string' && basename(last) === 'index.js') {
+      const slim = join(dirname(last), 'hooks.js');
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- the slim sibling of the resolved checkout/installed CLI; existence check only
+      if (existsSync(slim)) {
+        argv = [...command.args.slice(0, -1), slim, event];
+      }
+    }
+    child = spawn(command.cmd, argv, {
       cwd,
       env: extraEnv === undefined ? undefined : { ...process.env, ...extraEnv },
       stdio: ['pipe', 'pipe', 'ignore'],
