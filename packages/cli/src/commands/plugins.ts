@@ -466,6 +466,7 @@ function bundleStateAt(surface: BundleSurface, scope: PluginScope): InstallState
   }
   const all = comparable.every(f => {
     const path = join(dir, f.name);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the surface's own member inside the scope dir bro owns; comparison reads only
     return existsSync(path) && readFileSync(path, 'utf8') === surfaceContent(f);
   });
   return all ? 'installed' : 'stale';
@@ -962,6 +963,7 @@ function installBundle({ name, scope, files, dir, opts }: BundleMutation): Outco
   // copy, member bytes are bro-managed content: overwriting them IS the
   // update. The per-file check applies only to a slot bro does not yet
   // own — a foreign squatter or an abandoned partial tree.
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the scope slot of bro's own install surface; existence probe reads nothing
   const owned = !existsSync(dir) || broCopyAt(join(dir, 'index.ts'));
   if (!owned) {
     const foreign = contents.find(c => isForeignBundleFile(dir, c, opts.force));
