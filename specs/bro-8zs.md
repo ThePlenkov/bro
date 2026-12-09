@@ -6,7 +6,7 @@
 --connector herdr` mint a phantom `adhoc-<hex>` step (spec bro-fqen0: no
 bead, no claim — the registry row is the only record) and then fail:
 
-```
+```text
 error: cannot resolve adhoc-4acdcb92
 ```
 
