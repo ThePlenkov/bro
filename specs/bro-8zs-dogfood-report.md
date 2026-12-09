@@ -70,8 +70,6 @@ auditable in the registry.
 
 ### Worker report (verbatim)
 
-# bro-8zs dogfood — worker 1 report (herdr connector)
-
 worker1 done.
 
 ## Phase 1 — done

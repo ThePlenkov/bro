@@ -47,13 +47,12 @@ function herdrCall(input: HerdrCallInput): Record<string, unknown> {
     env: process.env,
   });
   if (result.status !== 0) {
-    throw new SpawnError(
-      `herdr ${args.slice(0, 2).join(' ')} failed — ${result.stderr?.trim() || result.error?.message || result.status}`,
-      'unavailable'
-    );
+    const detail =
+      result.error?.message ?? (result.stderr && result.stderr.trim()) ?? result.status;
+    throw new SpawnError(`herdr ${args.slice(0, 2).join(' ')} failed — ${detail}`, 'unavailable');
   }
   try {
-    const parsed = JSON.parse(result.stdout ?? '') as HerdrResult;
+    const parsed = JSON.parse(result.stdout) as HerdrResult;
     return parsed.result ?? {};
   } catch {
     throw new SpawnError(
@@ -188,7 +187,8 @@ function stopHerdrAgent(name: string, repoRoot: string): void {
 
 export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
   const dir = ctx.dir;
-  const knobs = env.agents.herdr ?? {};
+  const knobBag: Record<string, unknown> | undefined = env.agents.herdr;
+  const knobs = knobBag ?? {};
   const kind = typeof knobs.kind === 'string' && knobs.kind !== '' ? knobs.kind : 'devin';
   const parentWorkspace = typeof knobs.workspace === 'string' ? knobs.workspace : undefined;
   const find = (id: string) => findAgentEntry(dir, 'herdr', id);
@@ -223,11 +223,11 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         let startedAgent: string | null = null;
         try {
           startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind });
-          const entry = readAgentRegistry(dir)[spec.molStep];
-          if (entry === undefined) {
+          const row: AgentRegistryEntry | undefined = readAgentRegistry(dir)[spec.molStep];
+          if (row === undefined) {
             throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
           }
-          return agentInfo({ step: spec.molStep, entry });
+          return agentInfo({ step: spec.molStep, entry: row });
         } catch (error) {
           // stop ONLY an agent this attempt actually started — a
           // molStep-derived stop against a not-yet-started attempt
