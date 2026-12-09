@@ -248,9 +248,19 @@ async function resolveCommand(options: PluginOptions | undefined): Promise<Comma
   // also pass on a stale dist that predates `bro hooks`, shadowing a
   // working PATH `bro` while every hook fails open into silence. Each
   // candidate is probed in order: a sibling that fails must not hide a
-  // working checkout build behind it.
+  // working checkout build behind it. Within a tier the slim hook entry
+  // (specs/bro-36sx7.7) is preferred: it never evaluates the plugins
+  // registry graph, cutting the import cost off every hook event; the
+  // full CLI stays the fallback when the slim file is absent or broken.
   for (const entry of [siblingCli(), checkoutCli()]) {
-    if (entry !== null && (await exitsZero(jsRuntime(), [entry, 'hooks']))) {
+    if (entry === null) {
+      continue;
+    }
+    const slim = join(dirname(entry), 'hooks.js');
+    if (slim !== entry && existsSync(slim) && (await exitsZero(jsRuntime(), [slim, 'hooks']))) {
+      return { cmd: jsRuntime(), args: [slim] };
+    }
+    if (await exitsZero(jsRuntime(), [entry, 'hooks'])) {
       return { cmd: jsRuntime(), args: [entry] };
     }
   }
