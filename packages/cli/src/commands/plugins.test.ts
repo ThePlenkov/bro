@@ -220,6 +220,20 @@ describe('plugins install/uninstall/list', () => {
     );
   });
 
+  test('a changed skill file does not refuse the bundle update — the slot is bro-owned', () => {
+    const f = fixture();
+    installClient('opencode', ['global'], f.opts);
+    // simulate version drift: the installed skill file differs from what
+    // this bro ships (an older release's bytes). Before the directory-
+    // level ownership fix this refused the entire update without
+    // --force, because skill markdown carries no sentinel (macroscope).
+    const skillPath = join(f.globalDir, 'skills', 'sdd', 'SKILL.md');
+    writeFileSync(skillPath, '# older bro release\n');
+    const out = installClient('opencode', ['global'], f.opts);
+    assert.equal(out[0]!.action, 'updated');
+    assert.notEqual(readFileSync(skillPath, 'utf8'), '# older bro release\n');
+  });
+
   test('opencode install converges a dual-scope state — the loser is removed', () => {
     const f = fixture();
     // seed BOTH scopes the way an old installer left them — installClient

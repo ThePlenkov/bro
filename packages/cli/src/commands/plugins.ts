@@ -949,11 +949,19 @@ function installBundle({ name, scope, files, dir, opts }: BundleMutation): Outco
     .map(f => ({ name: f.name, content: surfaceContent(f) }))
     .filter((c): c is { name: string; content: string } => c.content !== null);
   ensureBundleContents(name, contents);
-  // a file already holding the slot that carries no bro sentinel is a
-  // foreign plugin under our name — clobbering it needs --force
-  const foreign = contents.find(c => isForeignBundleFile(dir, c, opts.force));
-  if (foreign !== undefined) {
-    return refusedOutcome(name, scope, join(dir, foreign.name));
+  // Ownership is directory-level. Skill members are data files — they
+  // carry no sentinel by construction, so per-file foreign checks make
+  // every version upgrade that touches a skill refuse the whole bundle
+  // (macroscope high, PR #1038). Once the slot holds a verified bro
+  // copy, member bytes are bro-managed content: overwriting them IS the
+  // update. The per-file check applies only to a slot bro does not yet
+  // own — a foreign squatter or an abandoned partial tree.
+  const owned = !existsSync(dir) || broCopyAt(join(dir, 'index.ts'));
+  if (!owned) {
+    const foreign = contents.find(c => isForeignBundleFile(dir, c, opts.force));
+    if (foreign !== undefined) {
+      return refusedOutcome(name, scope, join(dir, foreign.name));
+    }
   }
   const existed = existsSync(dir);
   if (opts.dryRun) {
