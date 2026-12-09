@@ -31,8 +31,8 @@
  * Nothing here throws into opencode. Spawns are async (server event loop).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Plugin } from '@opencode/plugin';
 import { Bro, type BroBoard, emptyBoard, parseBoard } from './rpc.ts';
@@ -248,7 +248,9 @@ async function resolveCommand(options: PluginOptions | undefined): Promise<Comma
   // also pass on a stale dist that predates `bro hooks`, shadowing a
   // working PATH `bro` while every hook fails open into silence. Each
   // candidate is probed in order: a sibling that fails must not hide a
-  // working checkout build behind it.
+  // working checkout build behind it. The slim preference happens at the
+  // spawn site (callHook), not here — the same resolved command serves
+  // the read-verb tool path, which needs the full CLI.
   for (const entry of [siblingCli(), checkoutCli()]) {
     if (entry !== null && (await exitsZero(jsRuntime(), [entry, 'hooks']))) {
       return { cmd: jsRuntime(), args: [entry] };
@@ -316,7 +318,23 @@ function callHook(
     }
     let child: ChildProcess;
     try {
-      child = spawn(command.cmd, [...command.args, 'hooks', event], {
+      // the slim hook entry beside the resolved CLI (specs/bro-36sx7.7)
+      // skips the plugins-registry graph — ~100ms less import cost per
+      // hook event. Only a file-backed entry slims down: a PATH `bro`
+      // has no sibling file to derive. The hooks subcommand is dropped
+      // for the slim entry — it takes the event as its first argument.
+      let hookArgv = [...command.args, 'hooks', event];
+      const last = command.args.at(-1);
+      if (typeof last === 'string' && basename(last) === 'index.js') {
+        const slim = join(dirname(last), 'hooks.js');
+        // a slim sibling OLDER than the entry is a stale leftover from a
+        // previous build — trusting it would shadow the validated full CLI
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- the slim sibling of the resolved checkout/installed CLI; freshness-checked below
+        if (existsSync(slim) && statSync(slim).mtimeMs > statSync(last).mtimeMs) {
+          hookArgv = [...command.args.slice(0, -1), slim, event];
+        }
+      }
+      child = spawn(command.cmd, hookArgv, {
         cwd: directory,
         env: { ...process.env, ...HOOK_ENV },
         stdio: ['pipe', 'pipe', 'ignore'],

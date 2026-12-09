@@ -196,7 +196,7 @@ function splitCommand(command) {
 	return command.trim().split(/\s+/).filter(Boolean);
 }
 async function checkoutResolved() {
-	for (const entry of [siblingCli(), checkoutCli()]) if (entry !== null && await exitsZero(jsRuntime(), [entry, "hooks"])) return {
+	for (const entry of [siblingCli(), checkoutCli()]) if (entry !== null && await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND])) return {
 		cmd: jsRuntime(),
 		args: [entry]
 	};
@@ -272,11 +272,21 @@ async function callHookDetailed(command, call) {
 	const { promise, resolve: resolve$1 } = Promise.withResolvers();
 	let child;
 	try {
-		child = spawn(command.cmd, [
+		let argv = [
 			...command.args,
 			HOOKS_COMMAND,
 			event
-		], {
+		];
+		const last = command.args.at(-1);
+		if (typeof last === "string" && basename(last) === "index.js") {
+			const slim = join(dirname(last), "hooks.js");
+			if (existsSync(slim) && statSync(slim).mtimeMs > statSync(last).mtimeMs) argv = [
+				...command.args.slice(0, -1),
+				slim,
+				event
+			];
+		}
+		child = spawn(command.cmd, argv, {
 			cwd,
 			env: extraEnv === void 0 ? void 0 : {
 				...process.env,
