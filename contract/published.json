@@ -3,12 +3,29 @@
   "spec": "latest",
   "version": "0.3.0",
   "next": "0.4.0",
-  "generatedAt": "2026-11-11T20:23:20.949Z",
+  "generatedAt": "2026-12-08T21:44:01.558Z",
   "commands": {
-    "review": ["act", "cleanup", "debt", "drive", "watch"],
-    "flow": ["convoy", "loop", "next", "stack", "watchdog"],
+    "review": [
+      "act",
+      "cleanup",
+      "debt",
+      "drive",
+      "watch"
+    ],
+    "flow": [
+      "convoy",
+      "loop",
+      "next",
+      "stack",
+      "watchdog"
+    ],
     "fleet": [],
-    "work": ["enter", "leave", "list", "prune"],
+    "work": [
+      "enter",
+      "leave",
+      "list",
+      "prune"
+    ],
     "self": [
       "benchmark",
       "dogfood",
@@ -20,17 +37,53 @@
       "skills",
       "wtf"
     ],
-    "comms": ["bus", "notify", "sinks"],
-    "plan": ["list", "validate"],
-    "mesh": ["claim", "done", "inbox", "me", "peers", "pull", "request", "wait"],
-    "spec": ["check", "drift", "init", "new", "tree"],
-    "pipeline": ["accept", "answer"],
+    "comms": [
+      "bus",
+      "notify",
+      "sinks"
+    ],
+    "plan": [
+      "list",
+      "validate"
+    ],
+    "mesh": [
+      "claim",
+      "done",
+      "inbox",
+      "me",
+      "peers",
+      "pull",
+      "request",
+      "wait"
+    ],
+    "spec": [
+      "check",
+      "drift",
+      "init",
+      "new",
+      "tree"
+    ],
+    "pipeline": [
+      "accept",
+      "answer"
+    ],
     "check": [],
-    "router": ["client", "clients", "help", "models"],
+    "router": [
+      "client",
+      "clients",
+      "help",
+      "models"
+    ],
     "setup": [],
     "doctor": [],
-    "wait": ["external"],
-    "plugins": ["install", "list", "uninstall"],
+    "wait": [
+      "external"
+    ],
+    "plugins": [
+      "install",
+      "list",
+      "uninstall"
+    ],
     "debt": [
       "collect",
       "list",
@@ -44,30 +97,97 @@
       "trend",
       "watch"
     ],
-    "act": ["merge", "rearm", "reply", "resolve", "status", "threads", "wait"],
-    "watch": ["bro", "install", "uninstall"],
-    "drive": ["install", "uninstall"],
+    "act": [
+      "merge",
+      "rearm",
+      "reply",
+      "resolve",
+      "status",
+      "threads",
+      "wait"
+    ],
+    "watch": [
+      "bro",
+      "install",
+      "uninstall"
+    ],
+    "drive": [
+      "install",
+      "uninstall"
+    ],
     "cleanup": [],
-    "convoy": ["claim", "done", "list", "next", "pour", "run", "status", "wait"],
+    "convoy": [
+      "claim",
+      "done",
+      "list",
+      "next",
+      "pour",
+      "run",
+      "status",
+      "wait"
+    ],
     "next": [],
-    "loop": ["install", "uninstall"],
+    "loop": [
+      "install",
+      "uninstall"
+    ],
     "watchdog": [],
-    "stack": ["list", "merge", "publish", "push", "sync"],
+    "stack": [
+      "list",
+      "merge",
+      "publish",
+      "push",
+      "sync"
+    ],
     "delegate": [],
-    "agents": ["down", "log", "prune", "run", "status", "up"],
+    "agents": [
+      "down",
+      "log",
+      "prune",
+      "run",
+      "status",
+      "up"
+    ],
     "status": [],
-    "daemon": ["down", "run", "status", "up"],
+    "daemon": [
+      "down",
+      "run",
+      "status",
+      "up"
+    ],
     "resume": [],
-    "serve": ["ensure", "watchdog"],
-    "provider": ["ensure", "env", "serve", "token", "url"],
-    "mcp": ["stdio"],
+    "serve": [
+      "ensure",
+      "watchdog"
+    ],
+    "provider": [
+      "ensure",
+      "env",
+      "serve",
+      "token",
+      "url"
+    ],
+    "mcp": [
+      "stdio"
+    ],
     "pulse": [],
     "telemetry": [],
     "hooks": [],
     "perf": [],
-    "trace": ["branch", "export", "pr", "stamp"],
-    "otel": ["on", "status", "test"],
-    "acp": ["proxy"],
+    "trace": [
+      "branch",
+      "export",
+      "pr",
+      "stamp"
+    ],
+    "otel": [
+      "on",
+      "status",
+      "test"
+    ],
+    "acp": [
+      "proxy"
+    ],
     "rig": [
       "blocked",
       "done",
@@ -105,30 +225,88 @@
       "wake"
     ],
     "up": [],
-    "queue": ["bro", "bump", "drill", "ls", "rm"],
-    "goal": ["clear", "pause", "resume", "status"],
+    "queue": [
+      "bro",
+      "bump",
+      "drill",
+      "ls",
+      "rm"
+    ],
+    "goal": [
+      "clear",
+      "pause",
+      "resume",
+      "status"
+    ],
     "stamp": [],
     "sync": [],
-    "sweep": ["distill", "run", "status"],
+    "sweep": [
+      "distill",
+      "run",
+      "status"
+    ],
     "exec": [],
-    "retrospect": ["capture", "list", "record", "schema", "status"],
-    "wtf": ["capture", "list", "record", "schema", "status"],
+    "retrospect": [
+      "capture",
+      "list",
+      "record",
+      "schema",
+      "status"
+    ],
+    "wtf": [
+      "capture",
+      "list",
+      "record",
+      "schema",
+      "status"
+    ],
     "capture": [],
-    "learn": ["add", "capture", "forget", "list", "probe", "show"],
-    "skills": ["list", "sync"],
-    "judge": ["decide", "replay", "stats"],
+    "learn": [
+      "add",
+      "capture",
+      "forget",
+      "list",
+      "probe",
+      "show"
+    ],
+    "skills": [
+      "list",
+      "sync"
+    ],
+    "judge": [
+      "decide",
+      "replay",
+      "stats"
+    ],
     "dogfood": [],
     "benchmark": [],
-    "guard": ["list", "test"],
-    "providers": ["models", "route"],
+    "guard": [
+      "list",
+      "test"
+    ],
+    "providers": [
+      "models",
+      "route"
+    ],
     "notify": [],
-    "sinks": ["list", "test"],
-    "bus": ["publish", "serve", "status", "subscribe"],
+    "sinks": [
+      "list",
+      "test"
+    ],
+    "bus": [
+      "publish",
+      "serve",
+      "status",
+      "subscribe"
+    ],
     "query": [],
     "run": [],
     "request": []
   },
-  "docNouns": ["task", "store"],
+  "docNouns": [
+    "task",
+    "store"
+  ],
   "docVerbs": [
     "close",
     "create",

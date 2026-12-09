@@ -24,11 +24,12 @@
  */
 import { defineCommand, runCommand } from '@broject/command';
 import { clientAdapterPlugins } from '@broject/client-adapters';
-import { routerPlugins, routerUrl } from '@broject/brouter';
-import type { RouterEndpoint } from '@broject/brouter';
+import { card, routerPlugins, routerUrl, sessionLine, type RouterEndpoint } from '@broject/brouter';
+import type { ProviderEntry } from '@broject/core';
 import { flag } from './args.ts';
 import { loadBroConfig } from '../plugins.ts';
 import { liveServeState } from './serve.ts';
+import { runSpawnDecision, spawnDecideArgs, SPAWN_DECIDE_USAGE } from './spawn-decide-cmd.ts';
 
 /** The gateway's own endpoint — the live state file. */
 function broEndpoint(argv: string[]): RouterEndpoint {
@@ -72,6 +73,55 @@ const router = defineCommand(
   'bro'
 );
 
+/** `spawn-decide` runs OUTSIDE the mounted router command: it reads the
+ *  repo's own bro.config.json and the local journal, where the mounts
+ *  read a live gateway's state. One implementation, two surfaces — the
+ *  decider is the same module either way. */
+async function runSpawnDecide(argv: string[]): Promise<void> {
+  let args: ReturnType<typeof spawnDecideArgs>;
+  try {
+    args = spawnDecideArgs(argv);
+  } catch (err) {
+    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(SPAWN_DECIDE_USAGE);
+    process.exit(2);
+  }
+  const dir = process.cwd();
+  const config = loadBroConfig(dir);
+  const { providers } = config as { providers?: Record<string, ProviderEntry> };
+  const run = await runSpawnDecision({
+    dir,
+    taskDigest: args.taskDigest,
+    needs: args.needs,
+    config,
+    ...(providers === undefined ? {} : { providers }),
+  });
+  if (args.json) {
+    console.log(
+      JSON.stringify(
+        {
+          mode: run.mode,
+          status: run.decision.status,
+          decision: run.decision,
+          journaled: run.journaled,
+          ...(run.decisionId === undefined ? {} : { decisionId: run.decisionId }),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  const shadow = run.mode === 'shadow';
+  console.log(
+    card(run.decision, run.decisionId ?? '(unjournaled)', { taskDigest: args.taskDigest, shadow })
+  );
+  console.log(sessionLine(run.decision, { shadow }));
+}
+
 export async function runRouterCommand(argv: string[]): Promise<void> {
+  if (argv[0] === 'spawn-decide') {
+    return runSpawnDecide(argv.slice(1));
+  }
   await runCommand(router, argv);
 }

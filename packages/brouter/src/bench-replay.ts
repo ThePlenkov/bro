@@ -29,6 +29,7 @@
 import { performance } from 'node:perf_hooks';
 import type { JudgeFacade, ProviderEntry } from '@broject/core';
 import { compareCodeUnits, loadConfig } from '@broject/core';
+import { isSpawnRow } from './spawn-journal.ts';
 import {
   chainedJudge,
   judgeConfig,
@@ -72,6 +73,7 @@ export interface ReplayCandidate {
 
 /** Why a journaled row cannot be replayed — the skip ledger's keys. */
 export type ReplaySkipReason =
+  | 'spawn-row'
   | 'missing-task-text'
   | 'missing-candidates'
   | 'unparseable-candidates'
@@ -298,6 +300,12 @@ export function parseReplayDecision(row: DecisionRow): ReplayDecision | SkippedD
     decisionId: row.decisionId,
     reason,
   });
+  // a spawn row is self-describing and NOT a route decision (design §6):
+  // route scoring skips it by name instead of reading its deliberately
+  // empty candidate set as a failed pick — the denominator stays honest
+  if (isSpawnRow(row.stageAnswers, row.picked, row.taskJson)) {
+    return skip('spawn-row');
+  }
   if (row.taskText === null || row.taskText.trim() === '') {
     return skip('missing-task-text');
   }

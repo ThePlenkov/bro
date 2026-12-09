@@ -1,0 +1,380 @@
+/**
+ * The spawn budget snapshot — the hard FACT a spawn decision filters on.
+ *
+ * Arithmetic is code, never the model: a period (operator-declared,
+ * monthly by default), the spend already in it, and the cap the
+ * operator set. Two sources feed the same shape (design §4):
+ *
+ * - `gateway` — the gateway's quota read, env `BROUTER_BUDGET_QUOTA_JSON`
+ *   (`{"spent":1,"cap":2}`, per-provider keyed variant accepted).
+ * - `ledger` — the local spend ledger (JSONL rows carrying `costUsd`),
+ *   path from config; the cap is the source's own `capUsd`.
+ *
+ * A missing or unreadable source answers `unknown`, never zero: the
+ * spawn filter degrades to pass-through and the journal records that
+ * explicitly. Fail-open is the spawn layer's rule.
+ */
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { SPEND_LEDGER_MAX_ROWS, spendLedgerTruncated } from '@broject/core';
+
+export type BudgetPeriodKind = 'monthly';
+
+/** Where the budget numbers come from — the config's own declaration. */
+export interface BudgetSource {
+  kind: 'gateway' | 'ledger';
+  /** the spend ledger's JSONL path — the ledger source only */
+  path?: string;
+  /** the period's USD cap — required by the ledger source */
+  capUsd?: number;
+  /** per-provider caps — an entry may be over while the total is not */
+  providerCapsUsd?: Record<string, number>;
+  /** the period — monthly is the only v1 period */
+  period?: BudgetPeriodKind;
+}
+
+/** The period a snapshot prices — start inclusive, end exclusive. */
+export interface BudgetPeriod {
+  start: number;
+  end: number;
+}
+
+/** A snapshot that could be read — the numbers the filter compares. */
+export interface BudgetOk {
+  state: 'ok';
+  source: BudgetSource['kind'];
+  /** Aggregate-only gateway replies have no per-provider spend signal. */
+  scope?: 'aggregate' | 'provider';
+  period: BudgetPeriod;
+  spentUsd: number;
+  capUsd: number;
+  remainingUsd: number;
+  /** fractional days from `now` to the period's end (never negative) */
+  daysLeft: number;
+  /** the period's spend rate so far, USD/day */
+  burnPerDayUsd: number;
+  /** the period's spend per provider — the per-provider cap's input */
+  byProvider: Record<string, number>;
+  providerCapsUsd: Record<string, number>;
+}
+
+/** A snapshot that could not be read — an honest unknown, never zero. */
+export interface BudgetUnknown {
+  state: 'unknown';
+  reason: string;
+}
+
+export type BudgetSnapshot = BudgetOk | BudgetUnknown;
+
+const DAY_MS = 86_400_000;
+
+/** The monthly period containing `now` — UTC calendar months. */
+export function monthlyPeriod(now: number): BudgetPeriod {
+  const d = new Date(now);
+  return {
+    start: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1),
+    end: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1),
+  };
+}
+
+function periodOf(now: number): BudgetPeriod {
+  // monthly is the only v1 period (design §4); every spelling prices the
+  // same calendar month until a second period lands
+  return monthlyPeriod(now);
+}
+
+/** The unit rate — elapsed days floor at one, so the period's first
+ *  day projects that day's own rate instead of dividing by zero. */
+function burnPerDay(spentUsd: number, period: BudgetPeriod, now: number): number {
+  const elapsedDays = Math.max((now - period.start) / DAY_MS, 1);
+  return spentUsd / elapsedDays;
+}
+
+function unknown(reason: string): BudgetUnknown {
+  return { state: 'unknown', reason };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** An own-key read off a string-keyed map — the one place a computed key
+ *  touches an object, so every caller avoids the raw index sink and a
+ *  '__proto__' key cannot read the prototype chain. */
+function at<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? Reflect.get(map, key) : undefined;
+}
+
+const finiteNonNegative = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/** Per-provider caps off the source — non-finite or negative entries
+ *  never reach the arithmetic. */
+function providerCaps(raw: Record<string, unknown> | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [name, cap] of Object.entries(raw ?? {})) {
+    if (finiteNonNegative(cap)) {
+      Object.defineProperty(out, name, {
+        value: cap,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return out;
+}
+
+interface QuotaAmount {
+  spentUsd: number;
+  capUsd: number;
+}
+interface Quota extends QuotaAmount {
+  scope: NonNullable<BudgetOk['scope']>;
+  byProvider: Record<string, number>;
+  providerCapsUsd: Record<string, number>;
+}
+
+function quotaAmount(raw: unknown): QuotaAmount | undefined {
+  if (!isRecord(raw)) return undefined;
+  const { spent, cap } = raw;
+  return finiteNonNegative(spent) && finiteNonNegative(cap)
+    ? { spentUsd: spent, capUsd: cap }
+    : undefined;
+}
+
+/** The gateway quota — aggregate or provider rows. */
+function gatewayQuota(): Quota | BudgetUnknown {
+  const raw = process.env['BROUTER_BUDGET_QUOTA_JSON'];
+  if (raw === undefined || raw.trim() === '') {
+    return unknown('BROUTER_BUDGET_QUOTA_JSON is not set');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return unknown('BROUTER_BUDGET_QUOTA_JSON is not valid JSON');
+  }
+  if (!isRecord(parsed)) {
+    return unknown('BROUTER_BUDGET_QUOTA_JSON is not an object');
+  }
+  const amount = quotaAmount(parsed);
+  if (amount !== undefined) {
+    return { ...amount, scope: 'aggregate', byProvider: {}, providerCapsUsd: {} };
+  }
+  if (isRecord(parsed.providers)) {
+    return perProviderQuota(parsed.providers);
+  }
+  return unknown('BROUTER_BUDGET_QUOTA_JSON needs finite spent + cap');
+}
+
+/** The per-provider quota shape — every row needs finite spent + cap; the
+ *  aggregate is the sum. An empty providers map carries NO quota data:
+ *  treating it as a zero cap would reject every candidate, the opposite
+ *  of unknown. */
+function perProviderQuota(providers: Record<string, unknown>): Quota | BudgetUnknown {
+  const rows = new Map<string, QuotaAmount>();
+  for (const [name, entry] of Object.entries(providers)) {
+    const row = quotaAmount(entry);
+    if (row === undefined)
+      return unknown(`BROUTER_BUDGET_QUOTA_JSON.providers.${name} needs spent + cap`);
+    rows.set(name, row);
+  }
+  if (rows.size === 0) {
+    return unknown('BROUTER_BUDGET_QUOTA_JSON.providers is empty — no quota rows');
+  }
+  const byProvider = Object.fromEntries([...rows].map(([name, row]) => [name, row.spentUsd]));
+  const providerCapsUsd = Object.fromEntries([...rows].map(([name, row]) => [name, row.capUsd]));
+  return {
+    scope: 'provider',
+    spentUsd: Object.values(byProvider).reduce((sum, v) => sum + v, 0),
+    capUsd: Object.values(providerCapsUsd).reduce((sum, v) => sum + v, 0),
+    byProvider,
+    providerCapsUsd,
+  };
+}
+
+/** One parsed ledger row that carries a cost. Rows without a usable
+ *  `costUsd` are not skipped silently: they are collected with their
+ *  timestamp, because a spend row that parses unpriced understates the
+ *  total for whatever period it falls in. */
+interface LedgerRow {
+  ts: number;
+  provider: string;
+  costUsd: number;
+}
+
+function ledgerRows(text: string): { rows: LedgerRow[]; unpriced: Array<{ ts?: number }> } {
+  const rows: LedgerRow[] = [];
+  const unpriced: Array<{ ts?: number }> = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue; // a torn line costs its own row, never the snapshot
+    }
+    if (!isRecord(parsed) || !finiteNonNegative(parsed.costUsd)) {
+      const ts =
+        isRecord(parsed) && typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : Number.NaN;
+      unpriced.push(Number.isFinite(ts) ? { ts } : {});
+      continue;
+    }
+    const ts = typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : Number.NaN;
+    if (!Number.isFinite(ts)) {
+      unpriced.push({});
+      continue;
+    }
+    rows.push({
+      ts,
+      provider: typeof parsed.provider === 'string' ? parsed.provider : '',
+      costUsd: parsed.costUsd,
+    });
+  }
+  return { rows, unpriced };
+}
+
+/** The ledger spend inside the period, per provider. */
+function ledgerSpend(
+  path: string,
+  period: BudgetPeriod
+): { spentUsd: number; byProvider: Record<string, number> } | BudgetUnknown {
+  let text: string;
+  const resolved = path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the operator's configured ledger/formula, read-only
+    text = readFileSync(resolved, 'utf8');
+  } catch (err) {
+    return unknown(
+      `spend ledger ${path} is unreadable — ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const byProvider: Record<string, number> = {};
+  let spentUsd = 0;
+  const { rows, unpriced } = ledgerRows(text);
+  if (spendLedgerTruncated(resolved)) {
+    return unknown(
+      `spend ledger ${path} is at its ${SPEND_LEDGER_MAX_ROWS}-row capacity — older spend rows are gone and the period total understates real spend`
+    );
+  }
+  // only unpriced rows that could fall inside the period shadow the
+  // snapshot — an old month's costless row says nothing about this one
+  const unpricedInPeriod = unpriced.filter(
+    r => r.ts === undefined || (r.ts >= period.start && r.ts < period.end)
+  ).length;
+  if (unpricedInPeriod > 0) {
+    return unknown(
+      `spend ledger ${path} holds ${unpricedInPeriod} row(s) without a usable costUsd — the period total understates spend`
+    );
+  }
+  for (const row of rows) {
+    if (row.ts < period.start || row.ts >= period.end) {
+      continue;
+    }
+    spentUsd += row.costUsd;
+    const prior = at(byProvider, row.provider) ?? 0;
+    Object.defineProperty(byProvider, row.provider, {
+      value: prior + row.costUsd,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return { spentUsd, byProvider };
+}
+
+/** Read the configured source at `now` — `unknown` on any gap, never a
+ *  guessed zero. */
+export function budgetSnapshot(source: BudgetSource, now: number): BudgetSnapshot {
+  const period = periodOf(now);
+  const base = source.kind === 'gateway' ? gatewayQuota() : ledgerSource(source, period);
+  if ('state' in base) {
+    return base;
+  }
+  const remainingUsd = Math.max(base.capUsd - base.spentUsd, 0);
+  return {
+    state: 'ok',
+    source: source.kind,
+    scope: base.scope,
+    period,
+    spentUsd: base.spentUsd,
+    capUsd: base.capUsd,
+    remainingUsd,
+    daysLeft: Math.max((period.end - now) / DAY_MS, 0),
+    burnPerDayUsd: burnPerDay(base.spentUsd, period, now),
+    byProvider: base.byProvider,
+    // Keep configured caps as facts even when the source has no spend
+    // signal against which to evaluate them.
+    providerCapsUsd: { ...base.providerCapsUsd, ...providerCaps(source.providerCapsUsd) },
+  };
+}
+
+/** The ledger source's numbers — the cap is configuration, the spend is
+ *  the file's period rows. */
+function ledgerSource(source: BudgetSource, period: BudgetPeriod): Quota | BudgetUnknown {
+  const path = source.path;
+  if (path === undefined || path.trim() === '') {
+    return unknown('ledger budget source has no path');
+  }
+  if (!finiteNonNegative(source.capUsd)) {
+    return unknown('ledger budget source has no finite capUsd');
+  }
+  const spend = ledgerSpend(path, period);
+  if ('state' in spend) {
+    return spend;
+  }
+  return {
+    scope: 'provider',
+    spentUsd: spend.spentUsd,
+    capUsd: source.capUsd,
+    byProvider: spend.byProvider,
+    providerCapsUsd: providerCaps(source.providerCapsUsd),
+  };
+}
+
+/** Whether one provider is over its cap — the provider's own cap when
+ *  declared, else the period's total. An unknown snapshot is never
+ *  over: the filter's own contract handles the unknown. */
+function quotaFor({
+  snapshot,
+  provider,
+}: {
+  snapshot: BudgetOk;
+  provider: string;
+}): QuotaAmount & { provider?: string } {
+  const capUsd = at(snapshot.providerCapsUsd, provider);
+  const spend = at(snapshot.byProvider, provider);
+  const providerSpend = snapshot.source === 'ledger' ? (spend ?? 0) : spend;
+  return snapshot.scope !== 'aggregate' && capUsd !== undefined && providerSpend !== undefined
+    ? { spentUsd: providerSpend, capUsd, provider }
+    : { spentUsd: snapshot.spentUsd, capUsd: snapshot.capUsd };
+}
+
+export function overBudget(snapshot: BudgetSnapshot, provider: string): boolean {
+  if (snapshot.state !== 'ok') return false;
+  const { spentUsd, capUsd } = quotaFor({ snapshot, provider });
+  return spentUsd >= capUsd;
+}
+
+/** The budget filter's verdict — unknown passes WITH its reason (the
+ *  journal records the degradation, the spawn proceeds). */
+export function budgetFilter(
+  snapshot: BudgetSnapshot,
+  provider: string
+): { pass: boolean; reason?: string } {
+  if (snapshot.state === 'unknown') {
+    return { pass: true, reason: 'budget unknown' };
+  }
+  const quota = quotaFor({ snapshot, provider });
+  if (quota.spentUsd < quota.capUsd) {
+    return { pass: true };
+  }
+  const scope = quota.provider === undefined ? '' : `${quota.provider} `;
+  return {
+    pass: false,
+    reason: `over budget — ${scope}$${quota.spentUsd.toFixed(2)} of $${quota.capUsd.toFixed(2)} spent`,
+  };
+}

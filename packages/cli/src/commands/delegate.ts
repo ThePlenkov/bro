@@ -11,13 +11,27 @@
  *  The caller's BRO_AGENT_ID rides as delegatedBy provenance on both.
  *  The CLI surface lives in delegate-cli.ts; both it and the agents
  *  plane's exec('delegate') run the delegate() dispatcher here. */
-import { mintAdhocStep, resolveStepClass, type AgentInfo, type ResolvedClass } from '@broject/core';
+import {
+  loadConfig,
+  mintAdhocStep,
+  resolveStepClass,
+  SpawnError,
+  type AgentInfo,
+  type ResolvedClass,
+} from '@broject/core';
 import { type AcpSeam, type FetchFn } from '@broject/providers';
 import { beadsDir } from '@broject/convoy';
 import { type AgentConnectorEnv } from '../agent-connectors.ts';
 import { SpawnInputError, spawnStepAgent } from './agents.ts';
-import { delegateWorkPrompt } from './delegate-prompt.ts';
+import { delegatePrompt, delegateWorkPrompt } from './delegate-prompt.ts';
 import { delegateWait } from './delegate-wait.ts';
+import { card, sessionLine } from '@broject/brouter';
+import {
+  boundedSpawnTask,
+  runSpawnDecision,
+  spawnBinding,
+  spawnConfigOf,
+} from './spawn-decide-cmd.ts';
 
 export { DEFAULT_TIMEOUT_SEC, MAX_TIMEOUT_SEC } from './delegate-timeout.ts';
 
@@ -81,6 +95,12 @@ export type DelegateOpts = {
    *  mint (mintAdhocStep's re-mint loop consumes them in order), so a
    *  registry hit is exercised without brute-forcing randomBytes. */
   mintStep?: () => string;
+  /** Test seam — the loaded config (the spawn decider reads it) */
+  config?: unknown;
+  /** Test seam — a scripted decider replacing the configured lane */
+  spawnDecider?: Parameters<typeof runSpawnDecision>[0]['decider'];
+  /** Suppress the session line + card (JSON surfaces) */
+  quiet?: boolean;
 };
 
 /** fleet.routing is "declared" only when it holds at least one lane —
@@ -128,6 +148,63 @@ function routedLane(env: AgentConnectorEnv, req: DelegateRequest): ResolvedClass
  *  all ride spawnStepAgent. BRO_BATCH marks the fleet's lane (wall
  *  refusal + batch budget); delegatedBy stamps via the spec's
  *  provenance pin. */
+/** The spawn decider's verdict for this detach — 'off' returns nothing.
+ *  Shadow journals + renders, the ORIGINAL spawn proceeds. Enforce binds
+ *  what the operator left unpinned (design §8, §11). */
+async function spawnVerdict(
+  dir: string,
+  env: AgentConnectorEnv,
+  req: DelegateRequest,
+  opts: DelegateOpts
+): Promise<{ provider?: string; model?: string } | undefined> {
+  const config = opts.config ?? loadConfig(dir);
+  const mode = spawnConfigOf(config).mode;
+  if (mode === 'off') {
+    return undefined;
+  }
+  // the digest is the ask TEXT, never the filename — a file-carried
+  // prompt reads through the same bounded regular-file gate the spawn
+  // applies; when no prompt exists yet the placeholder stands (the
+  // spawn itself refuses a missing prompt downstream)
+  let taskDigest = '(no prompt)';
+  try {
+    taskDigest = boundedSpawnTask(delegatePrompt(req));
+  } catch {
+    // the spawn's own prompt gate rethrows with full context — the
+    // decisioning layer only needs best-effort text
+  }
+  const run = await runSpawnDecision({
+    dir,
+    taskDigest,
+    config,
+    ...(env.providers === undefined ? {} : { providers: env.providers }),
+    ...(opts.spawnDecider === undefined ? {} : { decider: opts.spawnDecider }),
+  });
+  if (opts.quiet !== true) {
+    console.log(
+      card(run.decision, run.decisionId ?? '(unjournaled)', {
+        shadow: mode !== 'enforce',
+      })
+    );
+    console.log(sessionLine(run.decision, { shadow: mode !== 'enforce' }));
+  }
+  const binding = spawnBinding(run.decision, mode, {
+    ...(req.provider === undefined ? {} : { provider: req.provider }),
+    ...(req.model === undefined ? {} : { model: req.model }),
+    ...(req.class === undefined ? {} : { class: req.class }),
+  });
+  if (!binding.spawn) {
+    throw new SpawnError(
+      `spawn decider refused this detach under enforce — ${binding.reason ?? 'voided verdict'}`,
+      'config'
+    );
+  }
+  return {
+    ...(binding.provider === undefined ? {} : { provider: binding.provider }),
+    ...(binding.model === undefined ? {} : { model: binding.model }),
+  };
+}
+
 async function delegateDetach(
   dir: string,
   env: AgentConnectorEnv,
@@ -135,6 +212,7 @@ async function delegateDetach(
   opts: DelegateOpts
 ): Promise<DelegateDetachResult> {
   const { req, delegatedBy } = sel;
+  const verdict = await spawnVerdict(dir, env, req, opts);
   const agent = await spawnStepAgent(
     dir,
     env,
@@ -148,8 +226,9 @@ async function delegateDetach(
       // here so the file read gets the same gates --wait applies
       prompt: delegateWorkPrompt(sel.req),
       beadsDir: req.beadsDir ?? beadsDir(),
-      provider: req.provider,
-      model: req.model,
+      // The verdict has already respected the caller's class/model pin.
+      provider: req.provider ?? verdict?.provider,
+      model: req.model ?? verdict?.model,
       class: req.class,
       autoApprove: req.autoApprove,
       delegatedBy,

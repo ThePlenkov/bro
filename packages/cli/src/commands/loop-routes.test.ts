@@ -4,13 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { SpawnError } from '@broject/core';
-import { migrateStore, openStore, recordLimit, routerStorePath } from '@broject/router-store';
+import {
+  getDecision,
+  migrateStore,
+  openStore,
+  recordLimit,
+  routerStorePath,
+} from '@broject/router-store';
+import { parseReplayDecision } from '@broject/brouter';
 import { routeTableLane } from './loop-routes.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'bro-loop-routes-'));
 // the ledger is the operator's own — the test's state dir keeps it out
 process.env['XDG_STATE_HOME'] = join(scratch, 'state');
 after(() => rmSync(scratch, { recursive: true, force: true }));
+process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');
 
 /** A wall on one lane — the ledger says that model is rate-limited. */
 async function wall(provider: string, model: string): Promise<void> {
@@ -48,6 +56,43 @@ const TABLE = [
   'chain = [{ provider = "kilo-free" }]',
   '',
 ].join('\n');
+
+test('both legacy spawn producers tag their real retention-zero rows for route replay', async () => {
+  const dir = mkdtempSync(join(scratch, 'legacy-'));
+  writeFileSync(
+    join(dir, 'bro.config.json'),
+    JSON.stringify({ brouter: { taskTextRetentionDays: 0 } })
+  );
+  const table = tableFile(TABLE);
+  for (const router of [
+    undefined,
+    { provider: 'does-not-call-in-off-mode', mode: 'off' as const },
+  ]) {
+    const lane = await routeTableLane({
+      table,
+      dir,
+      text: 'transient worker task',
+      ...(router === undefined ? {} : { router }),
+    });
+    assert.ok(lane?.decisionId);
+    const handle = openStore(routerStorePath());
+    assert.ok(handle.ok);
+    try {
+      const row = await getDecision(handle.db, lane.decisionId);
+      assert.ok(row);
+      assert.equal(row.taskText, null);
+      assert.equal(row.stageAnswers, null);
+      assert.ok(row.route, 'legacy rows still carry route evidence');
+      assert.notEqual(row.picked, 'spawn', 'retain original selection strategy');
+      assert.deepEqual(parseReplayDecision(row), {
+        decisionId: lane.decisionId,
+        reason: 'spawn-row',
+      });
+    } finally {
+      handle.close();
+    }
+  }
+});
 
 test("no table means no route — the fleet's own routing stands", async () => {
   assert.equal(await routeTableLane({}), undefined);

@@ -78,3 +78,50 @@ export { routerUrl } from './router-url.ts';
 export { routeTablePath, runRoutesCommand } from './routes-cmd.ts';
 export { runStatsOutcomesCommand } from './stats-cmd.ts';
 export { runStoreCommand } from './store-cmd.ts';
+export {
+  budgetFilter,
+  budgetSnapshot,
+  type BudgetOk,
+  type BudgetPeriod,
+  type BudgetSnapshot,
+  type BudgetSource,
+  type BudgetUnknown,
+  monthlyPeriod,
+  overBudget,
+} from './spawn-budget.ts';
+export {
+  capabilityFilter,
+  type CapabilityReject,
+  type CapabilityVerdict,
+  type SpawnCandidate,
+} from './spawn-capabilities.ts';
+export {
+  decideSpawn,
+  SPAWN_CONFIDENCE,
+  SPAWN_TIMEOUT_MS,
+  type SpawnCacheStore,
+  type SpawnDecideInput,
+  type SpawnDecision,
+  spawnQuestions,
+} from './spawn-decide.ts';
+export { card, type RenderOpts, sessionLine } from './spawn-card.ts';
+export {
+  isSpawnRow,
+  journalSpawnDecision,
+  type JournalSpawnInput,
+  type SpawnJournalPayload,
+} from './spawn-journal.ts';
+export {
+  orderedLane,
+  parseSpawnFormulaText,
+  readSpawnFormula,
+  SPAWN_FORMULA_KIND,
+  SPAWN_FORMULA_VERSION,
+  SPAWN_QUESTIONS,
+  type SpawnFilters,
+  type SpawnFormula,
+  SpawnFormulaError,
+  type SpawnLaneCandidate,
+  type SpawnQuestionId,
+  spawnFormulaDoc,
+} from './spawn-formula.ts';

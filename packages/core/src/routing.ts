@@ -263,7 +263,7 @@ export const CLASS_LABEL_PREFIX = 'class:';
 export function stepClassInfo(
   beadsDir: string,
   molStep: string
-): { label?: string; priority?: number; title?: string; description?: string } {
+): { label?: string; priority?: number; title?: string; description?: string; needs?: string[] } {
   try {
     const row = taskStoreAt(beadsDir).get(molStep);
     const labels = Array.isArray(row?.labels) ? row.labels : [];
@@ -271,11 +271,16 @@ export function stepClassInfo(
       (l): l is string => typeof l === 'string' && l.startsWith(CLASS_LABEL_PREFIX)
     );
     const name = hit === undefined ? undefined : hit.slice(CLASS_LABEL_PREFIX.length).trim();
+    const rawNeeds = row?.metadata?.['needs'];
+    const needs = Array.isArray(rawNeeds)
+      ? rawNeeds.filter((need): need is string => typeof need === 'string' && need.trim() !== '')
+      : undefined;
     return {
       ...(name === undefined || name === '' ? {} : { label: name }),
       ...(typeof row?.priority === 'number' ? { priority: row.priority } : {}),
       ...(str(row?.title) === undefined ? {} : { title: str(row?.title) }),
       ...(str(row?.description) === undefined ? {} : { description: str(row?.description) }),
+      ...(needs === undefined ? {} : { needs }),
     };
   } catch {
     return {};

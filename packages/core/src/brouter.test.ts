@@ -39,6 +39,27 @@ const err = (fn: () => unknown): string[] => {
 };
 
 describe('parseBrouter', () => {
+  test('an invalid explicit spawn formula cannot select the default policy under enforce', () => {
+    for (const formula of [42, null, '', '  ']) {
+      assert.throws(
+        () => parseBrouter({ spawn: { mode: 'enforce', formula } }),
+        /brouter\.spawn\.formula/
+      );
+    }
+    assert.deepEqual(parseBrouter({ spawn: { mode: 'enforce' } }).spawn, { mode: 'enforce' });
+  });
+
+  test('spawn budget keeps zero caps and drops malformed provider caps', () => {
+    const config = parseBrouter({
+      spawn: { budget: { source: 'gateway', capUsd: 0, providerCapsUsd: { keep: 0, drop: -1 } } },
+    });
+    assert.deepEqual(config.spawn?.budget, {
+      source: 'gateway',
+      capUsd: 0,
+      providerCapsUsd: { keep: 0 },
+    });
+  });
+
   test('absent/garbage section parses to an empty registry', () => {
     assert.deepEqual(parseBrouter(undefined), { models: {} });
     assert.deepEqual(parseBrouter('x'), { models: {} });

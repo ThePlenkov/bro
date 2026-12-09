@@ -70,6 +70,7 @@ const PROVIDER_ALLOWED_KEYS = new Set([
   'profile',
   'sessionRm',
   'autoApprove',
+  'capabilities',
 ]);
 
 function checkProviderUnknownKeys(name: string, raw: Record<string, unknown>): string | null {

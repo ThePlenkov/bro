@@ -71,7 +71,7 @@ export interface RunDeps {
   loadMol: (id: string) => Molecule;
   next: (mol: Molecule) => ConvoyNext;
   listOpen: () => { id: string }[];
-  spawn: (molId: string) => Promise<AgentInfo>;
+  spawn: (molId: string, next?: ConvoyNext) => Promise<AgentInfo>;
   status: (agentId: string) => Promise<AgentInfo>;
   /** The molStep's registry entry — the refusal classifier reads it. */
   entry: (molId: string) => AgentRegistryEntry | undefined;
@@ -467,6 +467,18 @@ function refusalStep(ctx: ConvoyCtx, item: ConvoyItem, err: SpawnError): RunStep
     deps.say(`run ${item.mol}: ${capWhat} full — waiting a poll tick`);
     return { waitSec: cfg.pollSec };
   }
+  if (err.kind === 'refused') {
+    // the decider answered with a verdict — burn the mol's attempt like
+    // any other per-mol failure; never the infra streak, never a fleet
+    // wait (a refusal is not capacity)
+    ctx.infraStreak = 0;
+    const spent = item.attempts + 1;
+    if (spent >= cfg.attempts) {
+      return { mol: item.mol, verdict: 'failed', attempts: spent, detail: err.message };
+    }
+    deps.say(`run ${item.mol}: spawn refused by the decider — ${err.message} — attempt ${spent}`);
+    return { retry: true };
+  }
   // infra-class kinds produce no worker and no per-mol answer — the
   // streak owns them (unavailable/config/input are systemic in the
   // convoy shape: one shared worktree/config for every mol's spawn)
@@ -622,7 +634,7 @@ async function molAttempt(
   let spawned = false;
   try {
     const t0 = ctx.deps.now();
-    const agent = await ctx.deps.spawn(item.mol);
+    const agent = await ctx.deps.spawn(item.mol, item.next);
     spawned = true;
     // a resolved spawn proves the machinery answered — the outage
     // streak only counts throws that produced no worker (bro-zaydc)

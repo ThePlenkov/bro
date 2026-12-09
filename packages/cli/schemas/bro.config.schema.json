@@ -264,6 +264,60 @@
             "mode"
           ]
         },
+        "spawn": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "off",
+                "shadow",
+                "enforce"
+              ]
+            },
+            "formula": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "budget": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "enum": [
+                    "gateway",
+                    "ledger"
+                  ]
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "capUsd": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "providerCapsUsd": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "contextId": {
           "type": "string",
           "minLength": 1,
@@ -1652,6 +1706,14 @@
                   "minLength": 1,
                   "pattern": "\\S"
                 },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
                 "models": {
                   "type": "object",
                   "minProperties": 1,
@@ -1723,6 +1785,14 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "\\S"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
                 },
                 "autoApprove": {
                   "type": "boolean"
@@ -1821,6 +1891,14 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "\\S"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
                 },
                 "wallPause": {
                   "type": "boolean"

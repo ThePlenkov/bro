@@ -2536,7 +2536,8 @@ function parseBrouter(raw) {
 		router: decisionModel(bag.router),
 		contextId: str$3(bag.contextId),
 		taskTextRetentionDays: validMaxWait(bag.taskTextRetentionDays),
-		migration: migrationPolicy(bag.migration)
+		migration: migrationPolicy(bag.migration),
+		spawn: spawnConfig(bag.spawn)
 	};
 	return {
 		models,
@@ -2574,6 +2575,65 @@ function migrationPolicy(raw) {
 	};
 	const validated = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== void 0));
 	return Object.keys(validated).length > 0 ? validated : void 0;
+}
+/** `brouter.spawn` parse — mode defaults to 'off' (the untouched spawn
+*  path is the shipped default). An explicit formula is a policy pin;
+*  a malformed path must not silently select a different policy. */
+var SpawnFormulaConfigError = class extends Error {
+	constructor() {
+		super("bro.config: brouter.spawn.formula must be a non-empty path");
+		this.name = "SpawnFormulaConfigError";
+	}
+};
+function spawnConfig(raw) {
+	if (raw === void 0) return;
+	if (!isPlainObject$2(raw)) {
+		console.error("bro.config: brouter.spawn must be an object — section dropped");
+		return;
+	}
+	const mode = raw.mode === void 0 ? "off" : raw.mode;
+	if (mode !== "off" && mode !== "shadow" && mode !== "enforce") {
+		console.error("bro.config: brouter.spawn.mode must be off|shadow|enforce (defaults to off) — section dropped");
+		return;
+	}
+	const out = { mode };
+	const formula = str$3(raw.formula);
+	if (Object.hasOwn(raw, "formula") && formula === void 0) throw new SpawnFormulaConfigError();
+	if (formula !== void 0) out.formula = formula;
+	const provider = str$3(raw.provider);
+	if (provider !== void 0) out.provider = provider;
+	const budget = spawnBudget(raw.budget);
+	if (budget !== void 0) out.budget = budget;
+	return out;
+}
+/** The spawn budget source — `{source: gateway}` or `{source: ledger,
+*  path, capUsd}`; a malformed bag drops the field (the filter then
+*  degrades to unknown, which is fail-open and journaled). */
+function spawnBudget(raw) {
+	if (raw === void 0) return;
+	if (!isPlainObject$2(raw)) {
+		console.error("bro.config: brouter.spawn.budget must be an object — field dropped");
+		return;
+	}
+	if (raw.source !== "gateway" && raw.source !== "ledger") {
+		console.error("bro.config: brouter.spawn.budget.source must be gateway|ledger — field dropped");
+		return;
+	}
+	const out = { source: raw.source };
+	const path = str$3(raw.path);
+	if (path !== void 0) out.path = path;
+	if (validUsd(raw.capUsd)) out.capUsd = raw.capUsd;
+	const caps = spawnProviderCaps(raw.providerCapsUsd);
+	if (caps !== void 0) out.providerCapsUsd = caps;
+	return out;
+}
+function validUsd(value) {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function spawnProviderCaps(raw) {
+	if (!isPlainObject$2(raw)) return void 0;
+	const valid = Object.entries(raw).filter((entry) => validUsd(entry[1]));
+	return valid.length === 0 ? void 0 : Object.fromEntries(valid);
 }
 /** The decision modes the table accepts. */
 const ROUTER_MODES = new Set([
@@ -3383,10 +3443,35 @@ function parseProviderEntry(name, raw) {
 	if ("err" in gateRes) return fail(gateRes.err);
 	const mcpRes = acpMcpServersFor(kind, name, raw.mcpServers);
 	if ("err" in mcpRes) return fail(mcpRes.err);
-	return withProviderExtras({
+	const capabilities = capabilitiesOf(name, raw.capabilities);
+	if (capabilities === null) return fail("capabilities must be an array of non-empty strings");
+	return withProviderExtras(withCapabilities({
 		type: kind,
 		...picked
-	}, modelsRes.models, gateRes.rateGate, mcpRes.mcpServers);
+	}, capabilities), modelsRes.models, gateRes.rateGate, mcpRes.mcpServers);
+}
+/** The entry's declared capabilities (design §10) — the spawn filter's
+*  matrix, declared never inferred. Absent = undeclared; a present-but-
+*  malformed list is a config error, not a silent empty matrix (an empty
+*  matrix would reject every need instead of pending it). */
+function capabilitiesOf(name, raw) {
+	if (raw === void 0) return;
+	if (!Array.isArray(raw)) return null;
+	const out = [];
+	for (const item of raw) {
+		const value = str$1(item);
+		if (value === void 0) {
+			console.error(`bro.config: providers.${name}.capabilities entries must be non-empty strings — entry dropped`);
+			return null;
+		}
+		if (!out.includes(value)) out.push(value);
+	}
+	return out;
+}
+/** Attach the declared capabilities when the entry carries them. */
+function withCapabilities(entry, capabilities) {
+	if (capabilities !== void 0) entry.capabilities = capabilities;
+	return entry;
 }
 /** Attach the kind-scoped extras without ternary spreads — keeps the
 *  entry parse under the cyclomatic budget (CodeScene threshold 9). */
@@ -5089,6 +5174,7 @@ const providerApiSchema = js.obj({
 	},
 	apiKeyCommand: js.str,
 	account: js.str,
+	capabilities: js.strList,
 	models: {
 		type: "object",
 		minProperties: 1,
@@ -5141,6 +5227,7 @@ const providerAcpSchema = js.obj({
 	},
 	sessionRm: js.str,
 	account: js.str,
+	capabilities: js.strList,
 	autoApprove: js.bool,
 	wallPause: js.bool,
 	mcpServers: {
@@ -5154,6 +5241,7 @@ const providerCliSchema = js.obj({
 	model: js.str,
 	models: js.str,
 	account: js.str,
+	capabilities: js.strList,
 	wallPause: js.bool
 }, { required: ["type", "command"] });
 providersSection.jsonSchema = {
@@ -5212,6 +5300,27 @@ brouterSection.jsonSchema = js.obj({
 			exclusiveMinimum: 0
 		}
 	}, { required: ["provider", "mode"] }),
+	spawn: js.obj({
+		mode: { enum: [
+			"off",
+			"shadow",
+			"enforce"
+		] },
+		formula: js.str,
+		provider: js.str,
+		budget: js.obj({
+			source: { enum: ["gateway", "ledger"] },
+			path: js.str,
+			capUsd: {
+				type: "number",
+				minimum: 0
+			},
+			providerCapsUsd: js.map({
+				type: "number",
+				minimum: 0
+			})
+		}, { required: ["source"] })
+	}),
 	contextId: js.str,
 	taskTextRetentionDays: {
 		type: "integer",
@@ -6190,8 +6299,8 @@ function readConfigFile(name, path) {
 		return;
 	}
 }
-/** Runs every section schema over the raw file — a throwing schema warns
-*  and falls back to schema(undefined), never crashes the load. */
+/** Run section schemas. Ordinary section errors warn and use defaults;
+* an explicitly pinned but invalid spawn policy must be rejected. */
 function applySections(config, raw, sections) {
 	for (const [key, schema] of Object.entries({
 		...sections,
@@ -6199,6 +6308,7 @@ function applySections(config, raw, sections) {
 	})) try {
 		config[key] = schema(raw[key]);
 	} catch (err) {
+		if (err instanceof SpawnFormulaConfigError) throw err;
 		const msg = err instanceof Error ? err.message : String(err);
 		console.error(`warning: bro.config "${key}" invalid (${msg}) — using defaults`);
 		config[key] = schema(void 0);

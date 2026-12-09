@@ -605,6 +605,8 @@ const SPAWN_ERROR_STATUS: Record<SpawnErrorKind, number> = {
   cap: 503,
   input: 400,
   config: 500,
+  // a decider verdict — the mol's own answer, not the server's state
+  refused: 422,
   unavailable: 503,
 };
 
