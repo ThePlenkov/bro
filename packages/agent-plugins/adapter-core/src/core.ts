@@ -47,6 +47,11 @@ export interface HookControl {
 export interface Command {
   cmd: string;
   args: string[];
+  /** The entry takes the event as its FIRST argument — the slim hook entry
+   *  (dist/hooks.js) has no `hooks` subcommand; the spawn must not insert
+   *  one, or the event name is read as `hooks` and the hook silently
+   *  never runs. */
+  direct?: true;
 }
 
 /** Minimal structural read of `bro status --json` — fields the widget
@@ -292,7 +297,20 @@ function splitCommand(command: string): string[] {
 
 async function checkoutResolved(): Promise<Command | null> {
   for (const entry of [siblingCli(), checkoutCli()]) {
-    if (entry !== null && (await exitsZero(jsRuntime(), [entry, 'hooks']))) {
+    if (entry === null) {
+      continue;
+    }
+    // the slim hook entry (specs/bro-36sx7.7) skips the plugins-registry
+    // graph — ~100ms less import cost per hook event; the probe passes a
+    // synthetic event name (the entry must load and dispatch), and the
+    // full CLI stays the fallback
+    const slim = join(dirname(entry), 'hooks.js');
+    if (slim !== entry && existsSync(slim)) {
+      if (await exitsZero(jsRuntime(), [slim, HOOKS_COMMAND])) {
+        return { cmd: jsRuntime(), args: [slim], direct: true };
+      }
+    }
+    if (await exitsZero(jsRuntime(), [entry, HOOKS_COMMAND])) {
       return { cmd: jsRuntime(), args: [entry] };
     }
   }
@@ -428,7 +446,10 @@ export async function callHookDetailed(command: Command, call: HookCall): Promis
   const { promise, resolve } = Promise.withResolvers<HookResult>();
   let child: ChildProcess;
   try {
-    child = spawn(command.cmd, [...command.args, HOOKS_COMMAND, event], {
+    // the slim entry takes the event as its first argument; the full CLI
+    // dispatches through the `hooks` subcommand
+    const eventArgs = command.direct ? [event] : [HOOKS_COMMAND, event];
+    child = spawn(command.cmd, [...command.args, ...eventArgs], {
       cwd,
       env: extraEnv === undefined ? undefined : { ...process.env, ...extraEnv },
       stdio: ['pipe', 'pipe', 'ignore'],
