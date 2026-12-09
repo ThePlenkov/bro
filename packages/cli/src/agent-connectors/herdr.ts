@@ -132,7 +132,12 @@ interface HerdrOpenInput {
   kind: string;
 }
 
-function openHerdrAgent(input: HerdrOpenInput): void {
+/** Opens the workspace, starts the agent, delivers the prompt. Returns
+ *  the started agent's NAME — null until `agent start` succeeded, so
+ *  the failure path stops only an agent that actually exists (a
+ *  molStep-derived stop against a not-yet-started attempt can hit a
+ *  live agent of an earlier broken run under the same name). */
+function openHerdrAgent(input: HerdrOpenInput): string | null {
   const { spec, main, parentWorkspace, kind } = input;
   const opened = herdrCall({
     args: [
@@ -158,6 +163,7 @@ function openHerdrAgent(input: HerdrOpenInput): void {
     cwd: spec.repoRoot,
   });
   herdrCall({ args: ['agent', 'prompt', name, spec.prompt], cwd: spec.repoRoot });
+  return name;
 }
 
 /** Argv appended after `--` for the started agent, per kind. `cursor`
@@ -172,12 +178,9 @@ function startAgentArgs(kind: string): string[] {
 /** Best-effort stop of a herdr agent whose start outlived its spawn —
  *  the registry row it would belong to was never written, so without
  *  this the pane agent runs unregistered until its TTL. */
-function stopHerdrAgentOrphan(spec: SpawnSpec): void {
+function stopHerdrAgent(name: string, repoRoot: string): void {
   try {
-    herdrCall({
-      args: ['agent', 'stop', workId({ value: spec.molStep })],
-      cwd: spec.repoRoot,
-    });
+    herdrCall({ args: ['agent', 'stop', name], cwd: repoRoot });
   } catch {
     return; // the agent never started or already exited
   }
@@ -217,21 +220,28 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
           env,
           external: externalGuardOf(env),
         });
+        let startedAgent: string | null = null;
         try {
-          openHerdrAgent({ spec, main, parentWorkspace, kind });
+          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind });
           const entry = readAgentRegistry(dir)[spec.molStep];
           if (entry === undefined) {
             throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
           }
           return agentInfo({ step: spec.molStep, entry });
         } catch (error) {
-          // agent start can succeed before a later herdr call fails —
-          // stop the orphan best-effort so no pane agent outlives its
-          // registry row, and never leak the fleet-cap lease
-          stopHerdrAgentOrphan(spec);
+          // stop ONLY an agent this attempt actually started — a
+          // molStep-derived stop against a not-yet-started attempt
+          // could hit an earlier broken run's live agent
+          if (startedAgent !== null) {
+            stopHerdrAgent(startedAgent, spec.repoRoot);
+          }
           releaseSpawnLease(dir, prepared.lease);
+          // the row prepareSpawn wrote reads live unless stopped — mark
+          // it terminal so the fleet neither counts it against the cap
+          // nor refuses a respawn over it
           patchAgentRegistry(dir, spec.molStep, {
             spawnError: error instanceof Error ? error.message : String(error),
+            stopped: true,
           });
           throw error;
         }

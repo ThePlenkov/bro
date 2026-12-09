@@ -159,10 +159,10 @@ describe('herdr connector', () => {
       const start = calls.find((c) => c[0] === 'agent' && c[1] === 'start')!;
       assert.ok(start.includes('--kind'));
       assert.ok(start.includes('cursor'));
-      // agent flags ride after the `--` separator — herdr rejects its
-      // own unknown options before it
-      assert.ok(start.includes('--'));
-      assert.ok(start.includes('--trust'));
+      // agent flags ride after the `--` separator, in that order — the
+      // pre-fix bug shipped ['--trust'] with no separator and herdr
+      // rejected it; includes() alone would pass the wrong order too
+      assert.deepEqual(start.slice(-2), ['--', '--trust']);
       assert.ok(calls.some((c) => c[0] === 'agent' && c[1] === 'prompt'));
     } finally {
       cleanup(fx);
