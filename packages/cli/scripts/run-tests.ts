@@ -47,11 +47,13 @@ function walk(dir: string, pattern: string): string[] {
 /** Newest mtime anywhere under src — the staleness clock for dist. */
 function newestSourceMtime(dir: string): number {
   let newest = 0;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the package's own src tree, anchored at a constant by the caller
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       newest = Math.max(newest, newestSourceMtime(full));
     } else if (/\.ts$/.test(entry.name)) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- full is a path inside the package's own src tree discovered by readdir
       newest = Math.max(newest, statSync(full).mtimeMs);
     }
   }
