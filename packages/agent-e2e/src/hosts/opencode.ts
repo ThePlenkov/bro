@@ -138,13 +138,12 @@ export async function startOpencodeServer(
   child.on('error', err => {
     spawnError = err;
   });
-  await waitForDoc(
-    url,
+  await waitForDoc(url, {
     child,
-    () => stderrTail,
-    () => spawnError,
-    opts.timeoutMs ?? 30_000
-  );
+    stderrTail: () => stderrTail,
+    spawnError: () => spawnError,
+    timeoutMs: opts.timeoutMs ?? 30_000,
+  });
   return { url, stop: () => stopServer(child) };
 }
 
@@ -158,13 +157,15 @@ function killChild(child: ChildProcess): void {
   }
 }
 
-async function waitForDoc(
-  url: string,
-  child: ChildProcess,
-  stderrTail: () => string,
-  spawnError: () => Error | null,
-  timeoutMs: number
-): Promise<void> {
+interface DocWait {
+  child: ChildProcess;
+  stderrTail: () => string;
+  spawnError: () => Error | null;
+  timeoutMs: number;
+}
+
+async function waitForDoc(url: string, wait: DocWait): Promise<void> {
+  const { child, stderrTail, spawnError, timeoutMs } = wait;
   // the url is the spawned server's own address — pin it to loopback so
   // no externally-controlled endpoint is ever fetched
   const docUrl = new URL('/doc', url);

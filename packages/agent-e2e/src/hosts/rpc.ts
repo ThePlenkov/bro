@@ -86,9 +86,10 @@ export async function runRpcPrompt(
   // wait for the prompt answer (or a model turn to settle), then a
   // grace window so async hook spawns can land in the journal
   while (Date.now() < deadline && !(st.answered || st.settled)) {
-    if (spawnError !== null) {
+    const err = spawnError as Error | null;
+    if (err !== null) {
       clearTimeout(guard);
-      throw new Error(`rpc host spawn failed: ${spawnError.message}`);
+      throw new Error(`rpc host spawn failed: ${err.message}`);
     }
     if (child.exitCode !== null && !st.answered) {
       // the child exited before answering — waiting to the deadline
