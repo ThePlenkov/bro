@@ -42,6 +42,7 @@ import {
   traceEntry,
   type GateAspect,
 } from './hooks.ts';
+import { deadSignature } from './dead-sig.ts';
 import {
   procStat,
   registerConnector,
@@ -687,7 +688,13 @@ describe('traceEntry', () => {
         },
         7
       ),
-      { ts: 7, tool: 'exec', command: 'git push', ok: true }
+      {
+        ts: 7,
+        tool: 'exec',
+        command: 'git push',
+        ok: true,
+        sig: deadSignature({ tool_name: 'exec', tool_input: { command: 'git push' } }),
+      }
     );
     assert.deepEqual(
       traceEntry(
@@ -698,7 +705,13 @@ describe('traceEntry', () => {
         },
         7
       ),
-      { ts: 7, tool: 'edit', paths: ['/a/b.ts'], ok: false }
+      {
+        ts: 7,
+        tool: 'edit',
+        paths: ['/a/b.ts'],
+        ok: false,
+        sig: deadSignature({ tool_name: 'edit', tool_input: { file_path: '/a/b.ts' } }),
+      }
     );
     assert.deepEqual(
       traceEntry(
@@ -708,7 +721,15 @@ describe('traceEntry', () => {
         },
         7
       ),
-      { ts: 7, tool: 'write', paths: ['/a/c.ts', '/a/d.ts'] }
+      {
+        ts: 7,
+        tool: 'write',
+        paths: ['/a/c.ts', '/a/d.ts'],
+        sig: deadSignature({
+          tool_name: 'write',
+          tool_input: { path: '/a/c.ts', files: ['/a/d.ts', 9] },
+        }),
+      }
     );
   });
 

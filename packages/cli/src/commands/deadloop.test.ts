@@ -24,9 +24,9 @@ function markerFile(main: string, session: string): string {
 }
 
 describe('deadloop', () => {
-  test('signature: command whitespace collapses, paths sort, tool prefixes', () => {
+  test('signature: stable for identical input, distinct for distinct payloads', () => {
     assert.equal(
-      deadSignature({ tool_name: 'Bash', tool_input: { command: 'a  b\tc' } }),
+      deadSignature({ tool_name: 'Bash', tool_input: { command: 'a b c' } }),
       deadSignature({ tool_name: 'Bash', tool_input: { command: 'a b c' } })
     );
     assert.notEqual(
@@ -34,8 +34,40 @@ describe('deadloop', () => {
       deadSignature({ tool_name: 'Bash', tool_input: { command: 'b' } })
     );
     assert.notEqual(deadSignature(BASH), deadSignature(EDIT));
-    // file_path lands in the detail slot for edit-family tools
-    assert.match(deadSignature(EDIT), /^Edit\|src\/a\.ts$/);
+    // shell-significant whitespace must not collapse away — `printf 'a b'`
+    // and `printf 'a  b'` are different programs (macroscope, PR #1038)
+    assert.notEqual(
+      deadSignature({ tool_name: 'Bash', tool_input: { command: "printf 'a b'" } }),
+      deadSignature({ tool_name: 'Bash', tool_input: { command: "printf 'a  b'" } })
+    );
+    // long commands sharing a 400-char prefix are distinct — no truncation window
+    const prefix = 'x'.repeat(500);
+    assert.notEqual(
+      deadSignature({ tool_name: 'Bash', tool_input: { command: `${prefix}1` } }),
+      deadSignature({ tool_name: 'Bash', tool_input: { command: `${prefix}2` } })
+    );
+    // two edits to the same file with different content are different calls
+    assert.notEqual(
+      deadSignature({
+        tool_name: 'Edit',
+        tool_input: { file_path: 'a.ts', old_string: 'x', new_string: 'y' },
+      }),
+      deadSignature({
+        tool_name: 'Edit',
+        tool_input: { file_path: 'a.ts', old_string: 'x', new_string: 'z' },
+      })
+    );
+    // object key order is not part of the identity
+    assert.equal(
+      deadSignature({
+        tool_name: 'Edit',
+        tool_input: { file_path: 'a.ts', new_string: 'y', old_string: 'x' },
+      }),
+      deadSignature({
+        tool_name: 'Edit',
+        tool_input: { old_string: 'x', new_string: 'y', file_path: 'a.ts' },
+      })
+    );
   });
 
   test('trailingLoop counts only the identical tail run', async () => {
@@ -50,7 +82,7 @@ describe('deadloop', () => {
       const loop = trailingLoop({ dir: main, sessionId: 's1' });
       assert.ok(loop);
       assert.equal(loop.count, DEAD_LOOP_REPEAT);
-      assert.match(loop.signature, /^Bash\|npm test$/);
+      assert.equal(loop.signature, deadSignature(BASH));
     });
   });
 
@@ -64,7 +96,10 @@ describe('deadloop', () => {
       });
       // a mixed-success run never arms — probing is not a wedge
       journalTrace(fail('try-a'), 's9');
-      journalTrace({ tool_name: 'Bash', tool_input: { command: 'check' }, tool_response: { success: true } }, 's9');
+      journalTrace(
+        { tool_name: 'Bash', tool_input: { command: 'check' }, tool_response: { success: true } },
+        's9'
+      );
       assert.equal(trailingFailingStreak({ dir: main, sessionId: 's9' }), null);
 
       // a failing run with varying args — the semantic loop the exact
@@ -89,7 +124,10 @@ describe('deadloop', () => {
 
       // a different tool is untouched
       assert.deepEqual(
-        deadLoopPostTool({ dir: main, sessionId: 's9' }, { tool_name: 'Read', tool_input: { path: 'x' } }),
+        deadLoopPostTool(
+          { dir: main, sessionId: 's9' },
+          { tool_name: 'Read', tool_input: { path: 'x' } }
+        ),
         []
       );
     });

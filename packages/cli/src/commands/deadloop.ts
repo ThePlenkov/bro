@@ -28,6 +28,9 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from '@broject/core';
+import { deadSignature } from './dead-sig.ts';
+
+export { deadSignature };
 
 /** `<git-common>/bro/hooks` — the same state root hooks.ts resolves
  *  (worktree-shared markers); duplicated here rather than imported so
@@ -51,6 +54,7 @@ export const DEAD_LOOP_TTL_MS = 15 * 60_000;
 
 interface TraceEntry {
   ts?: number;
+  sig?: string;
   tool?: string;
   command?: string;
   paths?: string[];
@@ -61,39 +65,6 @@ interface DeadLoopMarker {
   signature: string;
   count: number;
   ts: number;
-}
-
-/** The identity of "the same call again": tool plus its distinguishing
- *  payload — `command` for exec-family, sorted `paths` for
- *  edit/write, a stable stringify of tool_input for everything else.
- *  Whitespace collapses so `cmd  -x` and `cmd -x` are one signature. */
-export function deadSignature(input: { tool_name?: unknown; tool_input?: unknown }): string {
-  const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
-  const ti = (input.tool_input ?? {}) as Record<string, unknown>;
-  return `${tool}|${detailOf(ti)}`.slice(0, 400);
-}
-
-function detailOf(ti: Record<string, unknown>): string {
-  if (typeof ti.command === 'string' && ti.command !== '') {
-    return ti.command.replace(/\s+/g, ' ').trim();
-  }
-  if (Array.isArray(ti.paths) && ti.paths.length > 0) {
-    return [...ti.paths].sort((a, b) => a.localeCompare(b)).join(',');
-  }
-  const fp =
-    typeof ti.file_path === 'string' ? ti.file_path : typeof ti.path === 'string' ? ti.path : '';
-  return fp !== '' ? fp : stableStringify(ti);
-}
-
-function stableStringify(v: unknown): string {
-  try {
-    return JSON.stringify(
-      v,
-      Object.keys(v as object).sort((a, b) => a.localeCompare(b))
-    );
-  } catch {
-    return String(v);
-  }
 }
 
 interface DeadTarget {
@@ -217,17 +188,11 @@ function countTailRun(
 }
 
 function signatureOfEntry(e: TraceEntry): string {
-  const tool = typeof e.tool === 'string' ? e.tool : '';
-  if (tool === '') {
-    return '';
-  }
-  const detail =
-    typeof e.command === 'string' && e.command !== ''
-      ? e.command.replace(/\s+/g, ' ').trim()
-      : Array.isArray(e.paths) && e.paths.length > 0
-        ? [...e.paths].sort((a, b) => a.localeCompare(b)).join(',')
-        : '';
-  return `${tool}|${detail}`.slice(0, 400);
+  // the writer stamps the live signature at journal time — one function,
+  // no drift. Entries predating the stamp carry no sig and degrade to
+  // never-match: detection resumes as fresh entries append, and the
+  // 15-minute marker TTL bounds the upgrade window.
+  return typeof e.sig === 'string' ? e.sig : '';
 }
 
 function readMarker(t: DeadTarget): DeadLoopMarker | null {
@@ -305,10 +270,7 @@ function matchingLoop(
  *  success breaks the run and a later wedge re-detects from scratch.
  *  Marker-less on purpose — the exact-signature marker is the veto's
  *  state, and sharing it would couple the two detections. */
-function failingStreakWarning(
-  t: DeadTarget,
-  input: { tool_name?: unknown }
-): string[] {
+function failingStreakWarning(t: DeadTarget, input: { tool_name?: unknown }): string[] {
   if (t.sessionId === '') {
     return [];
   }
