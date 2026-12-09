@@ -256,7 +256,16 @@ function makeCore(input: BroCoreInput) {
       (async () => {
         const resolved = await getCommand();
         if (!resolved) {
-          notify('debug', `bro probe skipped (no cli) for event=${event}`);
+          // a stop probe that cannot run disables the gate SILENTLY —
+          // debug-level is invisible at normal log levels, so the one
+          // event whose absence blocks nothing but means something
+          // warns, rate-limited like the failure path (macroscope #1038)
+          if (event === 'stop' && Date.now() - lastStopWarning >= 15 * 60_000) {
+            lastStopWarning = Date.now();
+            notify('warn', 'stop gate disabled — no bro cli resolved');
+          } else {
+            notify('debug', `bro probe skipped (no cli) for event=${event}`);
+          }
           return null;
         }
         const result = await callHookDetailed(resolved, {

@@ -686,6 +686,21 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     return reason === '' ? 'unfinished bro work' : reason;
   };
 
+  /** One silent-gate warning per session — the host's notify surface is
+   *  the only channel a plugin has, and per-stop repetition is noise. */
+  const warnedSilentGate = new Set<string>();
+  const warnStopGateSilent = (ctx: Ctx, sessionId: string): void => {
+    if (warnedSilentGate.has(sessionId)) {
+      return;
+    }
+    warnedSilentGate.add(sessionId);
+    host.notify(
+      ctx,
+      'bro: stop gate did not run — the stop was allowed without a verdict',
+      'warning'
+    );
+  };
+
   const stopGate = async (event: unknown, ctx: Ctx, sessionId: string): Promise<unknown> => {
     // an aborted or errored turn ends — the gate exists to keep
     // unfinished WORK in the session, never to resurrect a cancelled turn
@@ -701,6 +716,13 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
       host.cwd(ctx)
     );
     if (control?.decision !== 'block') {
+      // a null control is ambiguous: the gate may have run and allowed,
+      // or never run at all (no cli, timeout, nonzero exit). Silence here
+      // is how a disabled gate masquerades as a passing one — surface it
+      // once per session instead of per stop (macroscope, PR #1038)
+      if (control === null) {
+        warnStopGateSilent(ctx, sessionId);
+      }
       notifyHint(ctx, control);
       return undefined;
     }
