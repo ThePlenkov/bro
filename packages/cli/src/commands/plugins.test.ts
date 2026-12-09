@@ -542,6 +542,25 @@ describe('plugins install/uninstall/list', () => {
     assert.ok(!existsSync(localPath));
   });
 
+  test('a refused install leaves the working opposite-scope copy untouched', () => {
+    const f = fixture();
+    // working local copy, foreign squatter in the global slot
+    installClient('pi', ['local'], f.opts);
+    const localPath = join(f.cwd, '.pi', 'extensions', 'bro.ts');
+    const globalPath = join(f.opts.env.PI_CODING_AGENT_DIR!, 'extensions', 'bro.ts');
+    mkdirSync(dirname(globalPath), { recursive: true });
+    writeFileSync(globalPath, '// not bro at all\n');
+    const out = installClient('pi', ['global'], f.opts);
+    assert.ok(
+      out.some(o => o.action === 'refused'),
+      'foreign file refuses'
+    );
+    // the refusal must not cascade into deleting the working copy —
+    // otherwise a no-op install becomes an uninstall (macroscope, #1038)
+    assert.ok(!out.some(o => o.action === 'removed'), 'no convergence after refusal');
+    assert.ok(existsSync(localPath), 'working copy survives');
+  });
+
   test('omp bare install collapses to global like pi', () => {
     const f = fixture();
     const out = installClient('omp', ['global', 'local'], f.opts);

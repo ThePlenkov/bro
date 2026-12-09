@@ -557,7 +557,11 @@ export function installClient(name: string, scopes: PluginScope[], opts: MutateO
   const collapsed = effective !== scopes;
   const ctx: InstallCtx = { name, client, surfaces, opts };
   const outcomes = installScopes(ctx, effective);
-  if (client.singleScope !== undefined) {
+  // a refused install must leave the host untouched end-to-end:
+  // converging (or even sweeping legacy) after a refusal can delete the
+  // user's last WORKING copy, turning a no-op into an uninstall
+  // (macroscope high, PR #1038)
+  if (client.singleScope !== undefined && !outcomes.some(o => o.action === 'refused')) {
     convergeSingleScope(ctx, effective, collapsed, outcomes);
   }
   return outcomes;
@@ -627,13 +631,17 @@ function pruneScopeCopies(ctx: InstallCtx, scope: PluginScope, outcomes: Outcome
 function installScopes(ctx: InstallCtx, scopes: PluginScope[]): Outcome[] {
   const outcomes: Outcome[] = [];
   for (const scope of scopes) {
+    const scopeStart = outcomes.length;
     for (const [idx, surface] of ctx.surfaces.entries()) {
       const owner = idx === 0 ? ctx.client : { ...ctx.client, registration: undefined };
       outcomes.push(installSurface(ctx, scope, surface, owner));
     }
-    for (const legacy of ctx.client.legacy?.(ctx.opts.cwd, ctx.opts.env)[scope] ?? []) {
-      const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
-      if (outcome !== null) outcomes.push(outcome);
+    const refusedHere = outcomes.slice(scopeStart).some(o => o.action === 'refused');
+    if (!refusedHere) {
+      for (const legacy of ctx.client.legacy?.(ctx.opts.cwd, ctx.opts.env)[scope] ?? []) {
+        const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
+        if (outcome !== null) outcomes.push(outcome);
+      }
     }
   }
   return outcomes;
