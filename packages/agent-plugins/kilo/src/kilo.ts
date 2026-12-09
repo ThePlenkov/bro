@@ -242,28 +242,32 @@ const BroPlugin: Plugin = async input => {
 
   // fire-and-forget by design: an awaited log promise that stays pending
   // would wedge the session.idle handler itself — the diagnostic must never
-  // hold the lifecycle it observes (kilo review, PR #1038)
+  // hold the lifecycle it observes (kilo review, PR #1038). void discards
+  // only the type-level value; try/catch contains a synchronous throw and
+  // .catch a rejection — neither may escape into session.idle
+  const logBestEffort = (message: string): void => {
+    try {
+      void client.app
+        .log({
+          body: { service: 'bro', level: 'warn', message },
+        })
+        .catch(() => {
+          // best effort — nothing more can be done when the log transport itself fails
+        });
+    } catch {
+      // a synchronous throw must not escape into session.idle either
+    }
+  };
+
   const reportStopGateDiag = (failure: Parameters<typeof hookFailureText>[0]): void => {
     const now = Date.now();
     if (now - stopGateDiagAt < GATE_DIAG_INTERVAL_MS) {
       return;
     }
     stopGateDiagAt = now;
-    try {
-      void client.app
-        .log({
-          body: {
-            service: 'bro',
-            level: 'warn',
-            message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`,
-          },
-        })
-        .catch(() => {
-          // Diagnostics are best effort and must not affect the lifecycle hook.
-        });
-    } catch {
-      // a synchronous throw must not escape into session.idle either
-    }
+    logBestEffort(
+      `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`
+    );
   };
 
   const runStopGate = async (event: { properties?: unknown }): Promise<void> => {
@@ -275,23 +279,7 @@ const BroPlugin: Plugin = async input => {
       return;
     }
     if (control?.decision === 'block') {
-      // fire-and-forget like the diagnostic above — an awaited log promise
-      // that stays pending would wedge session.idle exactly the same way
-      try {
-        void client.app
-          .log({
-            body: {
-              service: 'bro',
-              level: 'warn',
-              message: `bro stop gate blocked: ${control.reason ?? 'unfinished work'}`,
-            },
-          })
-          .catch(() => {
-            // best effort — the block itself is already decided
-          });
-      } catch {
-        // a synchronous throw must not escape into session.idle either
-      }
+      logBestEffort(`bro stop gate blocked: ${control.reason ?? 'unfinished work'}`);
     }
   };
 

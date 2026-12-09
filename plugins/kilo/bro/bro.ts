@@ -640,17 +640,20 @@ const BroPlugin = async (input) => {
 		if (sid === null) hydratedContexts.clear();
 		else hydratedContexts.delete(sid);
 	};
-	const reportStopGateDiag = (failure) => {
-		const now = Date.now();
-		if (now - stopGateDiagAt < GATE_DIAG_INTERVAL_MS) return;
-		stopGateDiagAt = now;
+	const logBestEffort = (message) => {
 		try {
 			client.app.log({ body: {
 				service: "bro",
 				level: "warn",
-				message: `bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`
+				message
 			} }).catch(() => {});
 		} catch {}
+	};
+	const reportStopGateDiag = (failure) => {
+		const now = Date.now();
+		if (now - stopGateDiagAt < GATE_DIAG_INTERVAL_MS) return;
+		stopGateDiagAt = now;
+		logBestEffort(`bro stop gate did not run (${hookFailureText(failure)}) — the stop is unguarded`);
 	};
 	const runStopGate = async (event) => {
 		const { control, failure } = await runBroHook("stop", { session_id: asRecord(event.properties)?.sessionID });
@@ -658,13 +661,7 @@ const BroPlugin = async (input) => {
 			reportStopGateDiag(failure);
 			return;
 		}
-		if (control?.decision === "block") try {
-			client.app.log({ body: {
-				service: "bro",
-				level: "warn",
-				message: `bro stop gate blocked: ${control.reason ?? "unfinished work"}`
-			} }).catch(() => {});
-		} catch {}
+		if (control?.decision === "block") logBestEffort(`bro stop gate blocked: ${control.reason ?? "unfinished work"}`);
 	};
 	return {
 		tool: { bro: tool({
