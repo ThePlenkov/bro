@@ -669,6 +669,9 @@ describe('armDetail', () => {
     ['gh pr create --fill', 'act', ''],
     ['bro drill down bro-x', 'drill', ''],
     ['bd update bro-x1 --claim', 'task', 'bro-x1'],
+    // multi-hyphen ids keep their tail — truncation at the second
+    // hyphen arms the gate on a marker nothing wrote (bro-qj1jo)
+    ['bd update run-dMVHOz-6w9 --claim', 'task', 'run-dMVHOz-6w9'],
     ['npm test', 'work', ''],
   ] as const) {
     test(`${cmd} → "${want}"`, () => {
