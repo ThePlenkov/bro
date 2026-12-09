@@ -13,6 +13,18 @@ export const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 /** The built CLI the PATH shim points at — e2e requires `npm run build`. */
 export const BRO_DIST = join(REPO, 'packages', 'cli', 'dist', 'index.js');
 
+/** Ambient scrub for fixture hermeticity. DEVIN_* rides with GIT_/BRO_:
+ *  inside a Devin-run suite the hooks' mode lookup would classify a
+ *  PLUGIN_ROOT invocation against the OUTER project (macroscope #1038). */
+function fixtureVisible(key: string): boolean {
+  return (
+    !AMBIENT_GIT.test(key) &&
+    !key.startsWith('BRO_') &&
+    !key.startsWith('DEVIN_') &&
+    key !== 'GIT_CONFIG_GLOBAL'
+  );
+}
+
 const AMBIENT_GIT =
   /^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_CONFIG($|_)|GIT_TEMPLATE_DIR$)/;
 
@@ -99,17 +111,8 @@ export function makeEnv(opts: MakeEnvOpts = {}): E2eEnv {
   chmodSync(shim, 0o755);
 
   // scrub ambient GIT_*/BRO_* — a host child must see only fixture state
-  // DEVIN_PROJECT_DIR rides too: inside a Devin-run suite the hooks'
-  // mode lookup would classify a PLUGIN_ROOT invocation against the
-  // OUTER project — the fixture must be hermetic (macroscope, PR #1038)
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([k]) =>
-        !AMBIENT_GIT.test(k) &&
-        !k.startsWith('BRO_') &&
-        !k.startsWith('DEVIN_') &&
-        k !== 'GIT_CONFIG_GLOBAL'
-    )
+    Object.entries(process.env).filter(([k]) => fixtureVisible(k))
   ) as NodeJS.ProcessEnv;
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_CONFIG_GLOBAL = devNull;

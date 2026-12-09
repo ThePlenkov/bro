@@ -180,7 +180,7 @@ function assertServerLive(wait: DocWait): void {
 }
 
 async function waitForDoc(url: string, wait: DocWait): Promise<void> {
-  const { timeoutMs } = wait;
+  const { child, stderrTail, timeoutMs } = wait;
   // the url is the spawned server's own address — pin it to loopback so
   // no externally-controlled endpoint is ever fetched
   const docUrl = new URL('/doc', url);
