@@ -65,6 +65,8 @@ interface DeadLoopMarker {
   signature: string;
   count: number;
   ts: number;
+  tool?: string;
+  detail?: string;
 }
 
 interface DeadTarget {
@@ -87,10 +89,7 @@ function markerPath(t: DeadTarget): string | null {
  *  from the LAST entry backwards. Returns the signature and run
  *  length, or null under the threshold / on any read failure —
  *  detection is advisory, a torn journal means no opinion. */
-export function trailingLoop(
-  t: DeadTarget,
-  threshold = DEAD_LOOP_REPEAT
-): { signature: string; count: number; failing: boolean } | null {
+export function trailingLoop(t: DeadTarget, threshold = DEAD_LOOP_REPEAT): TailRun | null {
   const path = tracePath(t);
   if (path === null || !existsSync(path)) {
     return null;
@@ -155,13 +154,20 @@ export function trailingFailingStreak(
   return { tool, count };
 }
 
-function countTailRun(
-  tail: string[],
-  threshold: number
-): { signature: string; count: number; failing: boolean } | null {
+interface TailRun {
+  signature: string;
+  count: number;
+  failing: boolean;
+  tool: string;
+  detail: string;
+}
+
+function countTailRun(tail: string[], threshold: number): TailRun | null {
   let sig: string | null = null;
   let count = 0;
   let failing = false;
+  let tool = '';
+  let detail = '';
   for (let i = tail.length - 1; i >= 0; i--) {
     let entry: TraceEntry;
     try {
@@ -176,6 +182,8 @@ function countTailRun(
     if (sig === null) {
       sig = s;
       failing = entry.ok === false;
+      tool = typeof entry.tool === 'string' ? entry.tool : '';
+      detail = detailOfEntry(entry);
     } else if (s !== sig) {
       break;
     }
@@ -184,7 +192,20 @@ function countTailRun(
   if (sig === null || count < threshold) {
     return null;
   }
-  return { signature: sig, count, failing };
+  return { signature: sig, count, failing, tool, detail };
+}
+
+/** The human-readable face of a journal entry — command or paths,
+ *  display-truncated. Lives beside the hash signature: the hash is the
+ *  identity, this is what the warning names. */
+function detailOfEntry(e: TraceEntry): string {
+  const raw =
+    typeof e.command === 'string' && e.command !== ''
+      ? e.command
+      : Array.isArray(e.paths) && e.paths.length > 0
+        ? e.paths.join(',')
+        : '';
+  return raw.length > 80 ? `${raw.slice(0, 77)}…` : raw;
 }
 
 function signatureOfEntry(e: TraceEntry): string {
@@ -205,7 +226,13 @@ function readMarker(t: DeadTarget): DeadLoopMarker | null {
     if (typeof raw.signature !== 'string' || typeof raw.ts !== 'number') {
       return null;
     }
-    return { signature: raw.signature, count: raw.count ?? 0, ts: raw.ts };
+    return {
+      signature: raw.signature,
+      count: raw.count ?? 0,
+      ts: raw.ts,
+      tool: typeof raw.tool === 'string' ? raw.tool : undefined,
+      detail: typeof raw.detail === 'string' ? raw.detail : undefined,
+    };
   } catch {
     return null;
   }
@@ -241,6 +268,8 @@ export function deadLoopPostTool(
     signature: loop.signature,
     count: loop.count,
     ts: Date.now(),
+    tool: loop.tool,
+    detail: loop.detail,
   });
   // warn once per detection cycle — a marker already fresh for this
   // signature means the agent was already told; repeating the warning
@@ -254,7 +283,7 @@ export function deadLoopPostTool(
 function matchingLoop(
   t: DeadTarget,
   input: { tool_name?: unknown; tool_input?: unknown }
-): { signature: string; count: number; failing: boolean } | null {
+): TailRun | null {
   if (t.sessionId === '') {
     return null;
   }
@@ -288,12 +317,11 @@ function failingStreakWarning(t: DeadTarget, input: { tool_name?: unknown }): st
   ];
 }
 
-function loopWarning(loop: { signature: string; count: number; failing: boolean }): string {
-  const [tool, ...detail] = loop.signature.split('|');
-  const what = detail.join('|') || loop.signature;
+function loopWarning(loop: TailRun): string {
   const fail = loop.failing ? ' (failing)' : '';
+  const what = loop.detail !== '' ? `\`${loop.detail}\` ` : '';
   return (
-    `⚠ dead loop detected: the same ${tool} call\`${what}\`${fail} repeated ${loop.count}× in a row. ` +
+    `⚠ dead loop detected: the same ${loop.tool} call${what}${fail}repeated ${loop.count}× in a row. ` +
     'Stop retrying it — change approach, gather missing info, or ask the user.'
   );
 }
@@ -314,7 +342,7 @@ export function deadLoopPreTool(
   if (deadSignature(input) !== marker.signature) {
     return null;
   }
-  const what = marker.signature.split('|').slice(1).join('|') || marker.signature;
+  const what = marker.detail ?? 'this call';
   return (
     `dead loop gate: \`${what}\` already repeated ${Math.max(marker.count, DEAD_LOOP_REPEAT)}× ` +
     `with no progress — this call was vetoed. Do something different: ` +

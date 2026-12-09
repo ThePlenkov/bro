@@ -29,8 +29,12 @@ function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
   // Object.entries over key-indexing — a runtime-keyed `obj[k]` read
   // trips object-injection scanners; the entries walk never indexes.
+  // code-unit order, not localeCompare: locale collation can return 0
+  // for DISTINCT keys (é vs e\u0301), and then order depends on
+  // insertion — the same object would hash differently by key order,
+  // exactly what canonicalization exists to prevent (cubic, PR #1719)
   const entries = Object.entries(v as Record<string, unknown>)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([k, val]) => `${JSON.stringify(k)}:${canonical(val)}`);
   return `{${entries.join(',')}}`;
 }
