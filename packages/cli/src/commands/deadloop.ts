@@ -319,9 +319,9 @@ function failingStreakWarning(t: DeadTarget, input: { tool_name?: unknown }): st
 
 function loopWarning(loop: TailRun): string {
   const fail = loop.failing ? ' (failing)' : '';
-  const what = loop.detail !== '' ? `\`${loop.detail}\` ` : '';
+  const what = loop.detail !== '' ? ` \`${loop.detail}\`` : '';
   return (
-    `⚠ dead loop detected: the same ${loop.tool} call${what}${fail}repeated ${loop.count}× in a row. ` +
+    `⚠ dead loop detected: the same ${loop.tool} call${what}${fail} repeated ${loop.count}× in a row. ` +
     'Stop retrying it — change approach, gather missing info, or ask the user.'
   );
 }
@@ -342,7 +342,7 @@ export function deadLoopPreTool(
   if (deadSignature(input) !== marker.signature) {
     return null;
   }
-  const what = marker.detail ?? 'this call';
+  const what = marker.detail !== undefined && marker.detail !== '' ? marker.detail : 'this call';
   return (
     `dead loop gate: \`${what}\` already repeated ${Math.max(marker.count, DEAD_LOOP_REPEAT)}× ` +
     `with no progress — this call was vetoed. Do something different: ` +
