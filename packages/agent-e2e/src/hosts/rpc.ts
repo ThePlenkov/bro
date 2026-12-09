@@ -43,6 +43,15 @@ export async function runRpcPrompt(
     settled: false,
     answered: false,
   };
+  // a failed spawn (missing/broken binary) emits 'error' on the child —
+  // without a listener that is an unhandled error event and kills the
+  // test worker instead of failing THIS run. Capture it as state so the
+  // wait loop can fail fast with the real cause (macroscope, PR #1038).
+  let spawnError: Error | null = null;
+  child.on('error', err => {
+    spawnError = err;
+    poke();
+  });
   let stderr = '';
   let buf = '';
   const state = { changed: Promise.withResolvers<void>() };
@@ -77,6 +86,18 @@ export async function runRpcPrompt(
   // wait for the prompt answer (or a model turn to settle), then a
   // grace window so async hook spawns can land in the journal
   while (Date.now() < deadline && !(st.answered || st.settled)) {
+    if (spawnError !== null) {
+      clearTimeout(guard);
+      throw new Error(`rpc host spawn failed: ${spawnError.message}`);
+    }
+    if (child.exitCode !== null && !st.answered) {
+      // the child exited before answering — waiting to the deadline
+      // only burns the timeout for a verdict that can never arrive
+      clearTimeout(guard);
+      throw new Error(
+        `rpc host exited (${child.exitCode}) before answering — ${stderr.slice(-400)}`
+      );
+    }
     await Promise.race([state.changed.promise, sleep(250)]);
   }
   await sleep(opts.graceMs ?? 2_500);

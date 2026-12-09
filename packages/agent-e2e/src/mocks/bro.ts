@@ -158,9 +158,13 @@ export class FakeBro {
     const scriptPath = join(target, 'bro.ts');
     this.journalPath = join(target, 'journal.jsonl');
     this.countersPath = join(target, 'counters.json');
-    const script = SCRIPT.replace('__CONFIG__', JSON.stringify(this.config))
-      .replace('__JOURNAL__', JSON.stringify(this.journalPath))
-      .replace('__COUNTERS__', JSON.stringify(this.countersPath));
+    // replacer FUNCTIONS, not replacement strings: a config value
+    // containing `$` patterns (`$$`, `$&`, `$'`) is literal data, but
+    // String.replace interprets them in the replacement — `'$$'` would
+    // bake as `$` and corrupt the fixture (macroscope, PR #1038)
+    const script = SCRIPT.replace('__CONFIG__', () => JSON.stringify(this.config))
+      .replace('__JOURNAL__', () => JSON.stringify(this.journalPath))
+      .replace('__COUNTERS__', () => JSON.stringify(this.countersPath));
     writeFileSync(scriptPath, script);
     const shim = join(e.binDir, 'bro');
     writeFileSync(shim, `#!/bin/sh\nexec node "${scriptPath}" "$@"\n`);

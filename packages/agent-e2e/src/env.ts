@@ -99,9 +99,16 @@ export function makeEnv(opts: MakeEnvOpts = {}): E2eEnv {
   chmodSync(shim, 0o755);
 
   // scrub ambient GIT_*/BRO_* — a host child must see only fixture state
+  // DEVIN_PROJECT_DIR rides too: inside a Devin-run suite the hooks'
+  // mode lookup would classify a PLUGIN_ROOT invocation against the
+  // OUTER project — the fixture must be hermetic (macroscope, PR #1038)
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
-      ([k]) => !AMBIENT_GIT.test(k) && !k.startsWith('BRO_') && k !== 'GIT_CONFIG_GLOBAL'
+      ([k]) =>
+        !AMBIENT_GIT.test(k) &&
+        !k.startsWith('BRO_') &&
+        !k.startsWith('DEVIN_') &&
+        k !== 'GIT_CONFIG_GLOBAL'
     )
   ) as NodeJS.ProcessEnv;
   env.GIT_CONFIG_NOSYSTEM = '1';

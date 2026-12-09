@@ -129,7 +129,22 @@ export async function startOpencodeServer(
     stderrTail = (stderrTail + c).slice(-4000);
   });
   child.stdout?.on('data', () => {});
-  await waitForDoc(url, child, () => stderrTail, opts.timeoutMs ?? 30_000);
+  // a failed spawn or bind error must fail fast: without it the 'error'
+  // event crashes the test worker, and worse — /doc can answer from a
+  // FOREIGN suite's server already holding the port, so this driver's
+  // api calls would hit another suite's project and fixture (macroscope,
+  // PR #1038). waitForDoc watches the child's liveness to refuse that.
+  let spawnError: Error | null = null;
+  child.on('error', err => {
+    spawnError = err;
+  });
+  await waitForDoc(
+    url,
+    child,
+    () => stderrTail,
+    () => spawnError,
+    opts.timeoutMs ?? 30_000
+  );
   return { url, stop: () => stopServer(child) };
 }
 
@@ -147,6 +162,7 @@ async function waitForDoc(
   url: string,
   child: ChildProcess,
   stderrTail: () => string,
+  spawnError: () => Error | null,
   timeoutMs: number
 ): Promise<void> {
   // the url is the spawned server's own address — pin it to loopback so
@@ -157,6 +173,17 @@ async function waitForDoc(
   }
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    const err = spawnError();
+    if (err !== null) {
+      throw new Error(`opencode spawn failed: ${err.message}`);
+    }
+    if (child.exitCode !== null) {
+      // our server is dead — a /doc answer now can only come from a
+      // foreign process holding the port; trusting it crosses suites
+      throw new Error(
+        `opencode exited (${child.exitCode}) before serving — refusing the foreign /doc answer. stderr: ${stderrTail().slice(-400)}`
+      );
+    }
     try {
       const r = await fetch(docUrl);
       if (r.ok) {
