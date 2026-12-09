@@ -775,6 +775,12 @@ export function createWorktree(opts: EnterWorktreeOpts): WorktreeCreateResult {
   if (res.code !== 0) {
     fail(`git worktree add failed — ${res.err}`);
   }
+  // the mint is the hazard window — git may have planted the base's
+  // tracking config on the new branch (bro-48j); clear it before anything
+  // else reads the branch as pushable
+  if (!branchExists) {
+    clearInheritedUpstream(branch);
+  }
   // a stack edge is only a real edge when the base is a local branch —
   // a raw commit-ish (--base abc123 / origin/main) yields no merge order.
   // The edge records HERE, right after the add: it is part of the
@@ -832,6 +838,35 @@ function worktreeAddArgs(
     args.push(base);
   }
   return args;
+}
+
+/** bro-48j — a fresh work branch must not inherit the base branch's
+ *  tracking config. git auto-plants `branch.<branch>.remote`/`.merge`
+ *  off the start point: a remote-tracking base (origin/main — the enter
+ *  default since bro-k0kzv) under the stock autoSetupMerge=true, or a
+ *  local base under inherit/always. With push.default=upstream a bare
+ *  `git push` then follows that merge target and lands the work branch
+ *  ONTO the base branch. A work branch has no remote life of its own
+ *  until its first explicit `push -u`, so both keys go: the bare push
+ *  fails loudly with "no upstream branch" under every push.default
+ *  instead of silently targeting the base. Fresh mints only — an
+ *  existing branch checked out by name may legitimately track its own
+ *  remote ref. Best-effort, like the stack edge: a failed unset must
+ *  not break enter. */
+function clearInheritedUpstream(branch: string): void {
+  const merge = gitTry(['config', '--get', `branch.${branch}.merge`]);
+  if (merge.code !== 0) {
+    return;
+  }
+  if (merge.out.trim() === `refs/heads/${branch}`) {
+    return; // tracks its own remote ref — a legit upstream, keep it
+  }
+  gitTry(['config', '--unset', `branch.${branch}.merge`]);
+  gitTry(['config', '--unset', `branch.${branch}.remote`]);
+  console.error(
+    `work: note — cleared inherited tracking for ${branch}; ` +
+      'a bare push must not target the base branch — push -u <remote> to set its own upstream'
+  );
 }
 
 /** The base ref when it records a real stack edge — a local branch
