@@ -58,6 +58,7 @@ function Home() {
         <Scenario />
         <OptionalOrchestration />
         <Dogfood />
+        <InstallSection />
       </main>
       <footer className="foot">
         <p>bro doesn't fix your code. bro makes sure it gets fixed.</p>
@@ -88,10 +89,6 @@ function CliHero() {
         ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is optional
         and progressive, not a replacement runtime. <em>Done is a verdict, not a vibe.</em>
       </p>
-      <Install />
-      <pre className="code-block">
-        {'npm i -g @broject/bro\n# Or run without installing\nnpx @broject/bro --help'}
-      </pre>
       <p>
         Continue with the <a href={`${DOCS}/commands/spec`}>spec verbs</a>,{' '}
         <a href={`${DOCS}/commands/mesh`}>mesh transport and inbox</a>,{' '}
@@ -148,6 +145,15 @@ function OptionalOrchestration() {
         even a subagent: zero tokens while the gate settles, and your agent keeps working.{' '}
         <strong>Gates, not loops.</strong>
       </p>
+    </section>
+  );
+}
+
+function InstallSection() {
+  return (
+    <section className="install-section">
+      <h2>Pick your client — one install, same bro inside.</h2>
+      <Install />
     </section>
   );
 }

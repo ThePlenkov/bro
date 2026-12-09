@@ -50,8 +50,8 @@ export function Install() {
       </div>
       <div className="install-cmd">
         <pre>
-          {cmd.split('\n').map(l => (
-            <div key={l}>
+          {cmd.split('\n').map((l, i) => (
+            <div key={`${i}-${l.slice(0, 12)}`}>
               {file ? (
                 l
               ) : (
