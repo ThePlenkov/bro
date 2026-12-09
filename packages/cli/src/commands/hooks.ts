@@ -1044,8 +1044,11 @@ function worktreeTarget(args: string): string {
 export function armDetail(cmd: string, aspect: GateAspect): string {
   const c = unquoted(cmd);
   if (aspect === 'task') {
-    // the claimed bead id — `bd update bro-x --claim`, `bro work enter bro-x`
-    const m = /\b([a-z]+-[\w.]+)\b/i.exec(c);
+    // the claimed bead id — `bd update bro-x --claim`, `bro work enter bro-x`.
+    // hyphenated tails stay whole: `run-dMVHOz-6w9` truncated to
+    // `run-dMVHOz` arms the stop-gate on a marker nothing wrote
+    // (dogfood df-agt-hooks verdict, bro-qj1jo)
+    const m = /\b([a-z]+-[\w.-]+)\b/i.exec(c);
     return m ? m[1]! : '';
   }
   if (aspect === 'work') {
