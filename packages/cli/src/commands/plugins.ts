@@ -642,7 +642,7 @@ function installScopes(ctx: InstallCtx, scopes: PluginScope[]): Outcome[] {
     }
     const refusedHere = outcomes.slice(scopeStart).some(o => o.action === 'refused');
     const legacies = refusedHere
-      ? []
+      ? [] // eslint-disable-next-line security/detect-object-injection -- scope is the PluginScope union indexing a record typed over exactly that union
       : (ctx.client.legacy?.(ctx.opts.cwd, ctx.opts.env)[scope] ?? []);
     for (const legacy of legacies) {
       const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
@@ -734,6 +734,7 @@ function convergeFileCopy(
     return null;
   }
   const shipped = surfaceBytes(surface.artifact);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- target is the scope slot of bro's own install surface; comparison reads only
   const drifted = shipped !== null && readFileSync(target, 'utf8') !== shipped;
   const refusal = convergeRefusal(name, scope, target, opts, drifted, 'adapter');
   if (refusal !== null) {
@@ -761,6 +762,7 @@ function convergeBundleCopy(
     const path = join(dir, f.name);
     if (!existsSync(path)) return false;
     const shipped = surfaceContent(f);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the surface's own member inside the scope dir bro owns; comparison reads only
     return shipped !== null && readFileSync(path, 'utf8') !== shipped;
   });
   const refusal = convergeRefusal(name, scope, dir, opts, drifted, 'bundle');
