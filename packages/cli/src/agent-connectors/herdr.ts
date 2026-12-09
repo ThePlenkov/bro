@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { gitTry, patchAgentRegistry } from '@broject/core';
 import { assertMutableConfig } from '../config-policy.ts';
 import type { AgentConnectorEnv } from './core.ts';
@@ -73,13 +73,30 @@ function workId(input: { value: string }): string {
   return `${safe.slice(0, 22) || 'bro-worker'}-${suffix}`;
 }
 
-/** The main repo root a herdr workspace anchors to — the git common
- *  dir's parent. Falls back to dirname(dir) when git itself fails (the
- *  spawn already refuses non-repos downstream). */
+/** The MAIN repo root a herdr workspace anchors to — the FIRST git
+ *  worktree (`git worktree list`'s head line), which is the main
+ *  checkout in every layout: standard, bro's linked-worktree siblings
+ *  (`<repo>--<slug>` beside `<repo>`), and --separate-git-dir alike —
+ *  dirname of the common dir breaks the last one and landed on a plain
+ *  directory herdr refused (not_git_worktree). Fails loud when git
+ *  cannot answer: a non-repo has no herdr workspace to anchor. */
 function mainRepoRoot(dir: string): string {
-  const r = gitTry(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const common = r.code === 0 ? r.out.trim() : '';
-  return common === '' ? dirname(dir) : dirname(common);
+  const r = gitTry(['-C', dir, 'worktree', 'list', '--porcelain']);
+  if (r.code !== 0) {
+    throw new SpawnError(
+      'herdr spawn requires a git repository (git worktree list failed)',
+      'config'
+    );
+  }
+  const root = r.out
+    .split('\n')
+    .find(line => line.startsWith('worktree '))
+    ?.slice('worktree '.length)
+    .trim();
+  if (root === undefined || root === '') {
+    throw new SpawnError('herdr spawn could not resolve the main worktree', 'config');
+  }
+  return root;
 }
 
 function agentInfo(input: { step: string; entry: AgentRegistryEntry }): AgentInfo {
@@ -165,18 +182,25 @@ function startAgentArgs(kind: string): string[] {
   return kind === 'cursor' ? ['--', '--trust'] : [];
 }
 
+/** Best-effort stop of a herdr agent whose start outlived its spawn —
+ *  the registry row it would belong to was never written, so without
+ *  this the pane agent runs unregistered until its TTL. */
+function stopHerdrAgentOrphan(spec: SpawnSpec): void {
+  try {
+    herdrCall({
+      args: ['agent', 'stop', workId({ value: spec.molStep })],
+      cwd: spec.repoRoot,
+    });
+  } catch {
+    return; // the agent never started or already exited
+  }
+}
+
 export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
   const dir = ctx.dir;
   const knobs = env.agents.herdr ?? {};
   const kind = typeof knobs.kind === 'string' && knobs.kind !== '' ? knobs.kind : 'devin';
   const parentWorkspace = typeof knobs.workspace === 'string' ? knobs.workspace : undefined;
-  /** The MAIN repo root the herdr workspace anchors to — the git common
-   *  dir's parent, not dirname(dir): bro's linked worktrees are SIBLINGS
-   *  of the main checkout (`<repo>--<slug>` beside `<repo>`), so the old
-   *  dirname walk landed on a plain directory herdr refused
-   *  (not_git_worktree). Works for spawns from the main checkout and
-   *  from any linked worktree alike. */
-  const main = mainRepoRoot(dir);
   const find = (id: string) => findAgentEntry(dir, 'herdr', id);
 
   return {
@@ -186,6 +210,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
       assertMutableConfig(dir);
       const home = agentsHome(dir);
       if (home === null) throw new SpawnError('herdr requires a git worktree', 'config');
+      const main = mainRepoRoot(dir);
       // agents-run adhoc contract (spec bro-fqen0): a minted adhoc-<hex>
       // step is never a bead — skip parent resolution for phantoms, keep
       // it loud for every real step (claimRequired never shortcuts).
@@ -207,18 +232,22 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         });
         try {
           openHerdrAgent({ spec, main, parentWorkspace, kind });
+          const entry = readAgentRegistry(dir)[spec.molStep];
+          if (entry === undefined) {
+            throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
+          }
+          return agentInfo({ step: spec.molStep, entry });
         } catch (error) {
+          // agent start can succeed before a later herdr call fails —
+          // stop the orphan best-effort so no pane agent outlives its
+          // registry row, and never leak the fleet-cap lease
+          stopHerdrAgentOrphan(spec);
           releaseSpawnLease(dir, prepared.lease);
           patchAgentRegistry(dir, spec.molStep, {
             spawnError: error instanceof Error ? error.message : String(error),
           });
           throw error;
         }
-        const entry = readAgentRegistry(dir)[spec.molStep];
-        if (entry === undefined) {
-          throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
-        }
-        return agentInfo({ step: spec.molStep, entry });
       });
     },
 

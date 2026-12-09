@@ -1,6 +1,6 @@
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clearExternalPlanes, readAgentRegistry, SpawnError } from '@broject/core';
@@ -22,39 +22,28 @@ after(() => {
 });
 
 /** bd shim — JSON store at $BEADS_DIR/store.json; same coverage as the
- *  gascity connector tests (show, update --claim/--assignee, actor). */
+ *  gascity connector tests (show, update --claim/--assignee, actor).
+ *  Guard-style dispatch: single store read, early exits, no else chains. */
 const FAKE_BD = `#!/usr/bin/env node
 const fs = require('node:fs')
 const DB = process.env.BEADS_DIR + '/store.json'
-const load = () => { try { return JSON.parse(fs.readFileSync(DB, 'utf8')) } catch { return { rows: [] } } }
-const save = (db) => fs.writeFileSync(DB, JSON.stringify(db))
+const db = (() => { try { return JSON.parse(fs.readFileSync(DB, 'utf8')) } catch { return { rows: [] } } })()
 const args = process.argv.slice(2).filter((a) => a !== '--json')
-if (args[0] === 'config' && args[1] === 'get' && args[2] === 'actor') {
-  console.log('actor = tester'); process.exit(0)
+const r = db.rows.find((x) => x.id === args[1])
+if (args[0] === 'config') { console.log('actor = tester'); process.exit(0) }
+if (args[0] !== 'show' && args[0] !== 'update') { console.error('unhandled: ' + args.join(' ')); process.exit(1) }
+if (!r) { console.error('not found: ' + args[1]); process.exit(1) }
+if (args[0] === 'show') { process.stdout.write(JSON.stringify([r]) + '\\n'); process.exit(0) }
+if (args.includes('--claim')) {
+  if (r.status !== 'open') { console.error('already claimed'); process.exit(1) }
+  r.status = 'in_progress'
+  r.assignee = 'tester'
 }
-const row = (id) => load().rows.find((r) => r.id === id)
-if (args[0] === 'show') {
-  const r = row(args[1])
-  if (!r) { console.error('not found: ' + args[1]); process.exit(1) }
-  process.stdout.write(JSON.stringify([r]) + '\\n')
-} else if (args[0] === 'update') {
-  const db = load()
-  const r = db.rows.find((x) => x.id === args[1])
-  if (!r) { console.error('not found: ' + args[1]); process.exit(1) }
-  for (let i = 2; i < args.length; i++) {
-    const k = args[i].slice(2)
-    if (k === 'claim') {
-      if (r.status !== 'open') { console.error('already claimed'); process.exit(1) }
-      r.status = 'in_progress'
-      r.assignee = 'tester'
-    } else {
-      r[k] = args[++i]
-    }
-  }
-  save(db)
-} else {
-  console.error('unhandled: ' + args.join(' ')); process.exit(1)
+for (let i = 2; i < args.length; i++) {
+  if (args[i] === '--claim') continue
+  r[args[i].slice(2)] = args[++i]
 }
+fs.writeFileSync(DB, JSON.stringify(db))
 `;
 
 /** herdr shim — every call appends argv to $FAKE_HERDR_LOG and answers
@@ -69,15 +58,10 @@ if (fails.some((f) => argv.join(' ').includes(f))) {
   console.error('fake herdr failure'); process.exit(1)
 }
 if (process.env.FAKE_HERDR_LOG) fs.appendFileSync(process.env.FAKE_HERDR_LOG, JSON.stringify(argv) + '\\n')
-if (argv[0] === 'worktree' && argv[1] === 'open') {
-  console.log(JSON.stringify({ result: { workspace_id: 'wT' } }))
-} else if (argv[0] === 'pane' && argv[1] === 'list') {
-  console.log(JSON.stringify({ result: { panes: [{ pane_id: 'wT:p1' }] } }))
-} else if (argv[0] === 'agent' && ['start', 'prompt', 'stop'].includes(argv[1])) {
-  console.log(JSON.stringify({ result: {} }))
-} else {
-  console.error('unhandled: ' + argv.join(' ')); process.exit(1)
-}
+if (argv[0] === 'worktree' && argv[1] === 'open') { console.log(JSON.stringify({ result: { workspace_id: 'wT' } })); process.exit(0) }
+if (argv[0] === 'pane' && argv[1] === 'list') { console.log(JSON.stringify({ result: { panes: [{ pane_id: 'wT:p1' }] } })); process.exit(0) }
+if (argv[0] === 'agent' && ['start', 'prompt', 'stop'].includes(argv[1])) { console.log(JSON.stringify({ result: {} })); process.exit(0) }
+console.error('unhandled: ' + argv.join(' ')); process.exit(1)
 `;
 
 interface Fixture {
@@ -127,10 +111,12 @@ function fixture(
     prevLog,
     dbRows: () => JSON.parse(readFileSync(join(beadsDir, 'store.json'), 'utf8')).rows,
     herdrCalls: () =>
-      readFileSync(log, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as string[]),
+      existsSync(log)
+        ? readFileSync(log, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as string[])
+        : [],
   };
 }
 
