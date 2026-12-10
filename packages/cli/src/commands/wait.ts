@@ -357,7 +357,7 @@ function rejected(w: Watch, read: DepRead, thread: ReturnType<typeof meshThread>
  *  honest verdict (the stamp is best-effort; absent or unparseable it
  *  falls back to the poll grace). */
 function shipCouldBeVisible(w: Watch, read: DepRead): boolean {
-  if (!w.plane.replica || read.replicaAgeMs === undefined) {
+  if (!w.plane.replica || read.replicaSyncedAtMs === undefined) {
     return true;
   }
   const stamp = read.request?.closed_at ?? read.request?.updated_at;
@@ -365,7 +365,12 @@ function shipCouldBeVisible(w: Watch, read: DepRead): boolean {
   if (Number.isNaN(closeMs)) {
     return true;
   }
-  return Date.now() - read.replicaAgeMs > closeMs;
+  // Compare the stamp captured when the replica was read — never
+  // Date.now() minus an age measured earlier in the poll. On a slow
+  // ship/thread read that reconstruction drifts forward and can make a
+  // pre-close replica look visible without any pull ever postdating the
+  // close.
+  return read.replicaSyncedAtMs > closeMs;
 }
 
 /** closed-without-provides — the dep's own release rule failed. Not a
