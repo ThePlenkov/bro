@@ -79,15 +79,27 @@ nothing. Otherwise it stamps the host identity WORKTREE-LOCAL:
   identity (`<git-common-dir>/worktrees/<id>/config.worktree`), so sibling
   worktrees and the main checkout never see it — a plain `git config` in a
   worktree would write the shared config and is never used;
+- a failed name write rolls the email write back — a half-stamped identity
+  is worse than none, and the caller degrades to the remedy;
 - the output prints which identity was stamped and why. The github noreply
   identity is public by construction and printed; a gitlab verified email
   is private context, so the line names it as the verified primary email
   from glab auth instead of echoing the value.
 
+The host-CLI probe only fires when action is needed — a locally-aligned
+enter never touches the network: github when every ambient identity is the
+host noreply form, gitlab when none is a noreply identity (noreply does not
+verify on the mirror). An empty ambient identity set is never aligned —
+stamping gives a fresh worktree a working identity. After the probe, an
+ambient identity that satisfies the FULL policy (for example the account's
+public email on github) needs no stamp.
+
 When detection itself fails (no gh/glab auth, unparsable output), enter
 stays usable and prints the exact stamp remedy as a warning — the failure
 surface moves BEFORE the first commit instead of after the push. Offline
 and air-gapped rigs still enter; the push-time guard backstops the residual.
+The remedy command carries no interpolated filesystem text: it runs inside
+the worktree (the enter output already prints `cd <path>`).
 
 ### What each host judges at push time
 
@@ -142,8 +154,11 @@ Unit tests on the seam with a scripted runner (no network, no real gh):
   committer in the pack.
 - enter alignment: an off-policy ambient identity produces the extension
   enable + `--worktree` stamp calls and the printed line; an aligned
-  identity stays silent; detection failure prints the remedy without
-  stamping; a failed stamp degrades to the same remedy warning.
+  identity stays silent AND spawns no host CLI; a fresh worktree with no
+  ambient identity stamps; an ambient identity equal to the account's
+  public email needs no stamp; a failed name write rolls the email write
+  back and degrades to the remedy; detection failure prints the remedy
+  without stamping; a failed stamp degrades to the same remedy warning.
 - the guard's fail-fast message and its silent skip paths (unclassified
   host, unresolvable policy or range, empty range, override env) and the
   no-emails-in-output invariant.

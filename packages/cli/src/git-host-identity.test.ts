@@ -290,6 +290,14 @@ describe('alignWorktreeIdentity', () => {
   const stampCalls = (calls: string[]): string[] =>
     calls.filter(key => key.includes('--worktree') || key.includes('extensions.worktreeConfig'));
 
+  /** The aligned-outcome assertion — silent result, no stamp writes, and
+   *  no host-CLI probe anywhere in the probe log. */
+  const assertSilentNoProbe = (outcome: { result: string | undefined; calls: string[] }): void => {
+    assert.equal(outcome.result, undefined);
+    assert.deepEqual(stampCalls(outcome.calls), []);
+    assert.ok(outcome.calls.every(key => !key.startsWith('gh ') && !key.startsWith('glab ')));
+  };
+
   test('stamps the noreply identity worktree-local for a github origin', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
@@ -309,14 +317,51 @@ describe('alignWorktreeIdentity', () => {
     assert.ok(calls.includes('git config --worktree user.name octo'));
   });
 
-  test('an aligned ambient identity stays silent and writes nothing', () => {
+  test('an aligned ambient identity stays silent, writes nothing, never probes', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': '1234+octo@users.noreply.github.com\n',
       'gh api user': GH_USER,
     });
+    assertSilentNoProbe({ result: alignWorktreeIdentity('/wt', 'origin', run), calls });
+  });
+
+  test('an empty ambient identity stamps — a fresh worktree gets a working identity', () => {
+    const { run, calls } = fakeRun({
+      ...REMOTE_OF,
+      'git config --get-all user.email': { code: 1, out: '', err: 'unset' },
+      'gh api user': GH_USER,
+      'git config extensions.worktreeConfig true': '',
+      'git config --worktree user.email 1234+octo@users.noreply.github.com': '',
+      'git config --worktree user.name octo': '',
+    });
+    const line = alignWorktreeIdentity('/wt', 'origin', run);
+    assert.match(line ?? '', /stamped worktree-local identity for github\.com/);
+    assert.ok(calls.includes('git config --worktree user.name octo'));
+  });
+
+  test('an ambient identity equal to the account public email needs no stamp', () => {
+    const { run, calls } = fakeRun({
+      ...REMOTE_OF,
+      'git config --get-all user.email': 'octo@public.example\n',
+      'gh api user': GH_USER_PUBLIC,
+    });
     assert.equal(alignWorktreeIdentity('/wt', 'origin', run), undefined);
     assert.deepEqual(stampCalls(calls), []);
+  });
+
+  test('a failed name write rolls the email stamp back', () => {
+    const { run, calls } = fakeRun({
+      ...REMOTE_OF,
+      'git config --get-all user.email': `${CORP}\n`,
+      'gh api user': GH_USER,
+      'git config extensions.worktreeConfig true': '',
+      'git config --worktree user.email 1234+octo@users.noreply.github.com': '',
+      'git config --worktree user.name octo': { code: 1, out: '', err: 'denied' },
+    });
+    const line = alignWorktreeIdentity('/wt', 'origin', run);
+    assert.match(line ?? '', /warning: origin is a github remote/);
+    assert.ok(calls.includes('git config --worktree --unset user.email'));
   });
 
   test('an unresolvable host identity degrades to the printed remedy', () => {
@@ -357,14 +402,13 @@ describe('alignWorktreeIdentity', () => {
     assert.ok(!line?.includes('u1@corp.example'));
   });
 
-  test('a corporate identity already satisfies a gitlab origin', () => {
+  test('a corporate identity already satisfies a gitlab origin, probe-free', () => {
     const { run, calls } = fakeRun({
       'git remote get-url origin': 'https://gitlab.com/mirror/repo.git',
       'git config --get-all user.email': `${CORP}\n`,
       'glab api user': '{"id":7,"username":"u1","email":"corp@biz.example"}',
     });
-    assert.equal(alignWorktreeIdentity('/wt', 'origin', run), undefined);
-    assert.deepEqual(stampCalls(calls), []);
+    assertSilentNoProbe({ result: alignWorktreeIdentity('/wt', 'origin', run), calls });
   });
 
   test('an unclassified remote stays silent', () => {
@@ -372,7 +416,6 @@ describe('alignWorktreeIdentity', () => {
       'git remote get-url origin': 'https://bitbucket.org/octo/repo.git',
       'git config --get-all user.email': `${CORP}\n`,
     });
-    assert.equal(alignWorktreeIdentity('/wt', 'origin', run), undefined);
-    assert.ok(calls.every(key => !key.startsWith('gh ') && !key.startsWith('glab ')));
+    assertSilentNoProbe({ result: alignWorktreeIdentity('/wt', 'origin', run), calls });
   });
 });
