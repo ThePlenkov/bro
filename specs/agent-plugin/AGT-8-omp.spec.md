@@ -10,7 +10,7 @@ owns:
   - packages/agent-plugins/omp/
 aliases:
   - omp
----
+beads: []---
 
 # AGT-8 — omp: extension surface, mode bridges, native stop block, /bro + bro_status
 

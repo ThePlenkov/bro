@@ -10,7 +10,7 @@ owns:
   - packages/agent-plugins/kilo/
 aliases:
   - kilo
----
+beads: []---
 
 # AGT-9 — Kilo: plugin bus, write-capable bro tool, notify-only stop, context transform
 

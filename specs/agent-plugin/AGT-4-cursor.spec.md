@@ -9,7 +9,7 @@ owns:
   - plugins/cursor/
 aliases:
   - cursor
----
+beads: []---
 
 # AGT-4 — Cursor: generated manifest, reprompt-only stop, mandatory permission answer
 

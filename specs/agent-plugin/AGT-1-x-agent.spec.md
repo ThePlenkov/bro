@@ -10,15 +10,14 @@ owns:
   - hooks.json
   - plugin.json
   - skills/
-  - packages/agent-plugins/
-  - plugins/
+  - packages/agent-plugins/adapter-core/
   - scripts/gen-plugins.ts
   - packages/cli/src/commands/plugins.ts
   - packages/cli/src/commands/hooks.ts
 aliases:
   - agent-plugin
   - x-agent
----
+beads: []---
 
 # AGT-1 — One bro, any agent X: the host-neutral agent-plugin contract
 

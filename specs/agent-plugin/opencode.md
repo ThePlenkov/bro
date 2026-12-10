@@ -19,8 +19,10 @@ an agent polls into something that arrives.
   `bro clients install opencode` → `~/.config/opencode/plugins/bro`
   (global) / `.opencode/plugins/bro` (local). This directory is a
   **catalog plugin** — the three modules belong together.
-- **`index.ts`** — the server half, a verbatim copy of
-  `packages/agent-plugins/opencode/src/opencode.ts`: the
+- **`index.ts`** — the server half, a `bundleAdapter` bundle of
+  `packages/agent-plugins/opencode/src/opencode.ts` — the shared
+  adapter core folded in, `@opencode/plugin` kept external, `rpc.ts`
+  inlined: the
   context/compaction/prompt session hooks, the tool guard + result
   enrichment, the permission evaluate hook, the shell env, the bro tool
   namespace (`bro_status`, `bro_convoy_status`, `bro_act_status`,
@@ -36,14 +38,17 @@ an agent polls into something that arrives.
   `bro skills sync` puts them (`--root <dir>`, default the current
   directory) — so the plugin-side registration and the agents-skills
   plane never double-register.
-- Generated-adapter direction: the verbatim-copy modules fold into the
-  shared core (`packages/agent-plugins/adapter-core/`) the way pi and omp did;
-  a divergence between the copy and the core is drift to repair, not a
-  fork to maintain.
+- Generated-adapter direction: the server half already folds the shared
+  core (`packages/agent-plugins/adapter-core/`) via bundling, the way pi
+  and omp do; a divergence between the emitted artifact and a fresh
+  bundle is drift to regenerate, not a fork to maintain.
 
 ## Verify
 
-- `bro clients list` shows the opencode global and local rows installed.
+- `bro clients list` shows opencode installed in exactly one scope —
+  opencode loads both scopes' plugin dirs without dedupe, so the
+  singleScope convergence (AGT-6 §Install, bro-b7mae) installs to one
+  scope and removes the losing copy.
 - RPC board state pushes (`changed` / `attention`) reach an open TUI
   without the agent polling.
 - Skills register exactly once across both paths (plugin-adjacent and

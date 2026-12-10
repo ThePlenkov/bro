@@ -4,6 +4,9 @@ parent: agent-plugin
 
 # agent-plugin/codex — the Codex adapter
 
+> The normative contract is [AGT-3-codex.spec.md](./AGT-3-codex.spec.md);
+> this note is the design narrative. Where they disagree, AGT-3 wins.
+
 ## Problem
 
 Codex discovers plugins through configured marketplaces

@@ -9,7 +9,7 @@ owns:
   - plugins/devin/
 aliases:
   - devin
----
+beads: []---
 
 # AGT-5 — Devin: manifest surface, project-local hook-chain ownership, PostCompaction
 

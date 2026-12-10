@@ -34,6 +34,11 @@ files that client needs on top — a hook event map, a client manifest, an
 extension shim. They do not get a `skills/` tree, a symlink to one, or a
 second portable manifest. A client that cannot see `skills/` until the
 plugin root is the repo root is installed from the repo root.
+Transition exception: a client whose marketplace cannot yet install the
+repo root MAY carry a single `skills/` symlink inside its adapter (e.g.
+`plugins/cursor/bro/skills` → repo `skills/`); the link must resolve
+inside the checkout, is generated and drift-checked with the bundle, and
+retires the moment the marketplace accepts a repo-root install.
 
 ### Shared core, client vocabulary
 
@@ -128,7 +133,8 @@ client's story no longer fits a table row.
 
 ## Verify
 
-- An adapter ships the same skills and lifecycle hooks as every other;
+- An adapter ships the same skills as every other and covers the same
+  lifecycle events, either wired or as a documented gap in its child spec;
   `bro clients list` reports install state per client and `bro doctor`'s
   plugins row agrees with it. Manifest clients (claude, codex, cursor)
   are probed read-only — marketplace registration plus a version-compared

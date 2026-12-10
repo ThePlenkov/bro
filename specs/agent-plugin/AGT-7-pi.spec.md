@@ -10,7 +10,7 @@ owns:
   - packages/agent-plugins/pi/
 aliases:
   - pi
----
+beads: []---
 
 # AGT-7 — pi: extension surface, /bro + bro_status, settle-gate reprompt, unwired tool_call
 

@@ -311,6 +311,11 @@ and the drift must be visible, not silent.
 - Version drift between the plugin cache and `bro --version` is
   advisory: reportable, never a gate — hooks fail open either way.
 
+<!-- SUPERSEDED: the normative Codex adapter contract moved to
+specs/agent-plugin/AGT-3-codex.spec.md. The text below is frozen migration
+history; the hooks path it names (integrations/codex/) is the pre-rename
+location — the live surface is plugins/codex/bro/. -->
+
 <!-- Migrated source: specs/agent-plugin/codex.md; preserved verbatim. -->
 
 <!-- Migrated source metadata: parent: agent-plugin -->

@@ -10,7 +10,7 @@ owns:
   - packages/agent-plugins/opencode/
 aliases:
   - opencode
----
+beads: []---
 
 # AGT-6 — OpenCode: v2 plugin bus, RPC channel, 8 bro_* tools, /bro + /act, TUI slots
 
@@ -51,7 +51,7 @@ tools on one truth.
 
 | asset | mechanism |
 | ----- | --------- |
-| `/bro [args]` | quote-aware `splitArgs` (`"…"`/`'…'` hold multiword) → `core.exec(bro <args>)` → output submitted via `ctx.session.prompt` — **opencode's command idiom is prompt-submission, so the verb's output becomes the next turn's input**; bare defaults to `status`. Nonzero exit appends `(exit N)` |
+| `/bro [args]` | quote-aware `splitArgs` (`"…"`/`'…'` hold multiword) → `core.exec(bro <args>)` → output submitted via `ctx.session.prompt` — **opencode's command idiom is prompt-submission, so the verb's output becomes the next turn's input**; bare `/bro` and the bare help forms (`help`, `--help`, `-h` as the only argument) render a plugin-scoped help generated from the `BRO_COMMANDS` table — the bounded command set stays discoverable and the full CLI help never dumps into the session; `/bro help <topic>` passes through to the CLI. Nonzero exit appends `(exit N)` |
 | `/act` | `/bro act` shortcut — same prompt-submit path with `act` prepended |
 | `bro_*` tools ×8 | read-verbs pinned to fixed argv: `status --json`, `convoy status`, `act status --json`, `fleet`, `next --list`, `work drill status`, `review act threads`, `status --json` (worktree) — model gets reads, never arbitrary bro |
 | skills | registered into opencode's skill registry from plugin dir; installed copies also reach `~/.agents/skills/` (`bro skills sync`) — deduplicated by design |
@@ -196,3 +196,7 @@ legacy loose modules included); explicit scope flags honored.
   plugin hosts — bare install collapses to the scope already
   holding bro, and convergence removes the losing copy (including
   v1-era loose modules) instead of only warning.
++ 2026-12-04 — v12: bare `/bro` renders plugin-scoped help instead
+  of a silent `bro status` run (bro-jw2tg) — the bounded BRO_COMMANDS
+  set stays discoverable inside the host; `/bro help`/`--help`/`-h`
+  join the same surface.
