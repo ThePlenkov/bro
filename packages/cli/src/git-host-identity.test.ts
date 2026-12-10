@@ -91,7 +91,7 @@ describe('ghProbeArgs', () => {
 describe('resolveHostPolicy', () => {
   test('github stamps the noreply identity and trusts only it when private', () => {
     const { run } = fakeRun({ 'gh api user': GH_USER });
-    const policy = resolveHostPolicy('github', 'github.com', run);
+    const policy = resolveHostPolicy({ kind: 'github', host: 'github.com' }, run);
     assert.deepEqual(policy, {
       kind: 'github',
       host: 'github.com',
@@ -103,29 +103,35 @@ describe('resolveHostPolicy', () => {
 
   test('github adds the account public email to the safe set', () => {
     const { run } = fakeRun({ 'gh api user': GH_USER_PUBLIC });
-    const policy = resolveHostPolicy('github', 'github.com', run);
+    const policy = resolveHostPolicy({ kind: 'github', host: 'github.com' }, run);
     assert.deepEqual(policy?.safe, ['1234+octo@users.noreply.github.com', 'octo@public.example']);
   });
 
   test('github probe failure is no policy', () => {
     const { run } = fakeRun({});
-    assert.equal(resolveHostPolicy('github', 'github.com', run), undefined);
+    assert.equal(resolveHostPolicy({ kind: 'github', host: 'github.com' }, run), undefined);
   });
 
   test('github junk json or a bare login is no policy', () => {
     assert.equal(
-      resolveHostPolicy('github', 'github.com', fakeRun({ 'gh api user': 'not json' }).run),
+      resolveHostPolicy(
+        { kind: 'github', host: 'github.com' },
+        fakeRun({ 'gh api user': 'not json' }).run
+      ),
       undefined
     );
     assert.equal(
-      resolveHostPolicy('github', 'github.com', fakeRun({ 'gh api user': '{"login":"octo"}' }).run),
+      resolveHostPolicy(
+        { kind: 'github', host: 'github.com' },
+        fakeRun({ 'gh api user': '{"login":"octo"}' }).run
+      ),
       undefined
     );
   });
 
   test('gitlab stamps the verified primary email', () => {
     const { run } = fakeRun({ 'glab api user': GLAB_USER });
-    const policy = resolveHostPolicy('gitlab', 'gitlab.com', run);
+    const policy = resolveHostPolicy({ kind: 'gitlab', host: 'gitlab.com' }, run);
     assert.deepEqual(policy, {
       kind: 'gitlab',
       host: 'gitlab.com',
@@ -137,15 +143,14 @@ describe('resolveHostPolicy', () => {
 
   test('gitlab without a resolvable verified email is no policy', () => {
     const { run } = fakeRun({ 'glab api user': '{"id":7,"username":"u1","email":null}' });
-    assert.equal(resolveHostPolicy('gitlab', 'gitlab.com', run), undefined);
+    assert.equal(resolveHostPolicy({ kind: 'gitlab', host: 'gitlab.com' }, run), undefined);
   });
 });
 
 describe('isSafeEmail', () => {
   test('the host noreply suffix is safe, a foreign host noreply is not', () => {
     const policy = resolveHostPolicy(
-      'github',
-      'github.com',
+      { kind: 'github', host: 'github.com' },
       fakeRun({ 'gh api user': GH_USER }).run
     );
     assert.ok(policy !== undefined);
@@ -156,8 +161,7 @@ describe('isSafeEmail', () => {
 
   test('a gitlab safe set is exact — another account noreply is unverified for the pusher', () => {
     const policy = resolveHostPolicy(
-      'gitlab',
-      'gitlab.com',
+      { kind: 'gitlab', host: 'gitlab.com' },
       fakeRun({ 'glab api user': GLAB_USER }).run
     );
     assert.ok(policy !== undefined);
@@ -198,9 +202,15 @@ describe('readPushedCommits', () => {
 
 describe('offPolicyCommits', () => {
   const githubPolicy = () =>
-    resolveHostPolicy('github', 'github.com', fakeRun({ 'gh api user': GH_USER }).run);
+    resolveHostPolicy(
+      { kind: 'github', host: 'github.com' },
+      fakeRun({ 'gh api user': GH_USER }).run
+    );
   const gitlabPolicy = () =>
-    resolveHostPolicy('gitlab', 'gitlab.com', fakeRun({ 'glab api user': GLAB_USER }).run);
+    resolveHostPolicy(
+      { kind: 'gitlab', host: 'gitlab.com' },
+      fakeRun({ 'glab api user': GLAB_USER }).run
+    );
   const commits = [
     { sha: 'aaa', author: CORP, committer: CORP },
     { sha: 'bbb', author: 'other@x.example', committer: 'other@x.example' },
@@ -263,6 +273,19 @@ describe('guardWorkBranchPush', () => {
     assert.match(refusal ?? '', new RegExp(IDENTITY_GUARD_ALLOW_ENV));
     // the offending email must never reach the guidance
     assert.ok(!refusal?.includes(CORP));
+  });
+
+  test('a hostile base ref is shell-quoted in the remedy', () => {
+    const { run } = fakeRun({
+      ...REMOTE_OF,
+      'git branch --show-current': 'work/a;boom\n',
+      'git rev-parse --verify --quiet refs/remotes/origin/work/a;boom': 'deadbeef\n',
+      'git log --format=%H%x09%ae%x09%ce refs/remotes/origin/work/a;boom..HEAD': RANGE_COMMIT,
+      'git config --get-all user.email': `${CORP}\n`,
+      'gh api user': GH_USER,
+    });
+    const refusal = guardWorkBranchPush('/wt', 'origin', run);
+    assert.match(refusal ?? '', /'refs\/remotes\/origin\/work\/a;boom'/);
   });
 
   test('a clean noreply pack pushes', () => {
@@ -439,13 +462,18 @@ describe('alignWorktreeIdentity', () => {
     assert.ok(!line?.includes('u1@corp.example'));
   });
 
-  test('a corporate identity already satisfies a gitlab origin, probe-free', () => {
+  test('a corporate identity satisfies a gitlab origin after the policy resolves', () => {
     const { run, calls } = fakeRun({
       'git remote get-url --push origin': 'https://gitlab.com/mirror/repo.git',
       'git config --get-all user.email': `${CORP}\n`,
       'glab api user': '{"id":7,"username":"u1","email":"corp@biz.example"}',
     });
-    assertSilentNoProbe({ result: alignWorktreeIdentity('/wt', 'origin', run), calls });
+    // a non-noreply gitlab address proves nothing locally, so the policy
+    // DOES resolve here — and the verified primary needs no stamp
+    const result = alignWorktreeIdentity('/wt', 'origin', run);
+    assert.equal(result, undefined);
+    assert.deepEqual(stampCalls(calls), []);
+    assert.ok(calls.some(key => key.startsWith('glab ')));
   });
 
   test('a bare common repository skips the stamp and prints the remedy', () => {

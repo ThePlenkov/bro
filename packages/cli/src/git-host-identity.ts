@@ -10,7 +10,7 @@
  * commands only, so the guidance stays paste-safe on public hosts.
  */
 import { spawnSync } from 'node:child_process';
-import { gitTry } from '@broject/core';
+import { gitTry, shQuote } from '@broject/core';
 import { remoteHost } from './commands/watch-clock.ts';
 
 export type HostKind = 'github' | 'gitlab';
@@ -134,14 +134,22 @@ export function hostRun(cwd: string, remote: string): HostRun {
   };
 }
 
+/** The classified remote — one typed shape instead of (kind, host)
+ *  primitive pairs threaded through every helper. */
+interface ClassifiedRemote {
+  readonly kind: HostKind;
+  readonly host: string;
+}
+
 /** The host's identity policy, or undefined when the host CLI probe
  *  cannot resolve one — undefined always means the caller skips. */
 export function resolveHostPolicy(
-  kind: HostKind,
-  host: string,
+  classified: ClassifiedRemote,
   run: HostRun
 ): HostPolicy | undefined {
-  return kind === 'github' ? githubPolicy(host, run) : gitlabPolicy(host, run);
+  return classified.kind === 'github'
+    ? githubPolicy(classified, run)
+    : gitlabPolicy(classified, run);
 }
 
 /** The host CLI probe's user shape — parsed once, validated once, so the
@@ -182,30 +190,30 @@ function gitlabUser(run: HostRun): { id: number; username: string; email: string
   return { id: user.id, username: user.username, email: user.email };
 }
 
-function githubPolicy(host: string, run: HostRun): HostPolicy | undefined {
+function githubPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | undefined {
   const user = githubUser(run);
   if (user === undefined) {
     return undefined;
   }
-  const noreply = `${user.id}+${user.login}@users.noreply.${host}`;
+  const noreply = `${user.id}+${user.login}@users.noreply.${classified.host}`;
   return {
     kind: 'github',
-    host,
+    host: classified.host,
     safe: user.email === undefined ? [noreply] : [noreply, user.email],
     identity: { name: user.login, email: noreply },
     scope: 'self',
   };
 }
 
-function gitlabPolicy(host: string, run: HostRun): HostPolicy | undefined {
+function gitlabPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | undefined {
   const user = gitlabUser(run);
   if (user === undefined) {
     return undefined;
   }
   return {
     kind: 'gitlab',
-    host,
-    safe: [user.email, `${user.id}-${user.username}@users.noreply.${host}`],
+    host: classified.host,
+    safe: [user.email, `${user.id}-${user.username}@users.noreply.${classified.host}`],
     identity: { name: user.username, email: user.email },
     scope: 'pack',
   };
@@ -358,12 +366,12 @@ export function guardWorkBranchPush(
   if (classified === undefined) {
     return undefined;
   }
-  const policy = resolveHostPolicy(classified.kind, classified.host, run);
+  const policy = resolveHostPolicy(classified, run);
   if (policy === undefined) {
     return undefined;
   }
   const own = policy.scope === 'self' ? readLocalEmails(run) : [];
-  return pushRefusalReason(run, remote, policy, own);
+  return pushRefusalReason(run, { policy, remote }, own);
 }
 
 function overrideAllowed(): boolean {
@@ -373,14 +381,19 @@ function overrideAllowed(): boolean {
   return allowOverride === 'allow';
 }
 
+/** The judged push — the classified policy plus the destination it arms. */
+interface PushTarget {
+  readonly policy: HostPolicy;
+  readonly remote: string;
+}
+
 /** The first reason this push must not run — range, pack, judgment. */
 function pushRefusalReason(
   run: HostRun,
-  remote: string,
-  policy: HostPolicy,
+  target: PushTarget,
   own: readonly string[]
 ): string | undefined {
-  const base = pushRangeRef(run, remote);
+  const base = pushRangeRef(run, target.remote);
   if (base === undefined) {
     return undefined;
   }
@@ -388,8 +401,10 @@ function pushRefusalReason(
   if (commits.length === 0) {
     return undefined;
   }
-  const offenders = offPolicyCommits(policy, own, commits);
-  return offenders.length === 0 ? undefined : pushRefusal({ policy, remote, base }, offenders);
+  const offenders = offPolicyCommits(target.policy, own, commits);
+  return offenders.length === 0
+    ? undefined
+    : pushRefusal({ policy: target.policy, remote: target.remote, base }, offenders);
 }
 
 /** The refusal context — one shape instead of loose string parameters. */
@@ -407,7 +422,7 @@ function pushRefusal(ctx: PushRefusalCtx, offenders: OffendingCommit[]): string 
     `offending commit(s) [${shas}] — ${offenderNote(policy)}`,
     'remedy — run in the pushed worktree: stamp the host identity worktree-local, convert the range, push again:',
     `  git config extensions.worktreeConfig true && git config --worktree user.email ${stampEmail(policy)}`,
-    `  git rebase --exec 'git commit --amend --reset-author --no-edit' ${base}`,
+    `  git rebase --exec 'git commit --amend --reset-author --no-edit' ${shQuote(base)}`,
     `  git push --set-upstream ${remote} HEAD`,
     `deliberate override (this push only): ${IDENTITY_GUARD_ALLOW_ENV}=allow`,
   ];
@@ -450,33 +465,33 @@ export function alignWorktreeIdentity(
   if (classified === undefined) {
     return undefined;
   }
-  const { kind, host } = classified;
   const ambient = readLocalEmails(run);
-  if (plausiblyAligned(kind, host, ambient)) {
+  if (plausiblyAligned(classified, ambient)) {
     return undefined;
   }
-  const policy = resolveHostPolicy(kind, host, run);
+  const policy = resolveHostPolicy(classified, run);
   if (policy === undefined) {
-    return remedyLine(kind, host);
+    return remedyLine(classified);
   }
   if (ambientSatisfies(policy, ambient)) {
     return undefined;
   }
-  return stampLocalIdentity(policy, run) ? stampedLine(policy, kind) : remedyLine(kind, host);
+  return stampLocalIdentity(policy, run) ? stampedLine(policy) : remedyLine(classified);
 }
 
 /** The local-only pre-test — a remote whose ambient identity passes it
- *  never pays the host-CLI probe. github: every ambient identity is the
- *  host noreply form; gitlab: none is a noreply identity (noreply does
- *  not verify on the mirror). An empty ambient set is never aligned —
- *  stamping gives a fresh worktree a working identity. */
-function plausiblyAligned(kind: HostKind, host: string, ambient: readonly string[]): boolean {
-  if (ambient.length === 0) {
+ *  never pays the host-CLI probe. Only github has a locally provable
+ *  aligned form: every ambient identity being the host noreply identity
+ *  IS the host's safe form. A gitlab address that merely looks like a
+ *  real email proves nothing about verification, so gitlab always
+ *  resolves its policy (bounded, fail-open probe). An empty ambient set
+ *  is never aligned — stamping gives a fresh worktree a working
+ *  identity. */
+function plausiblyAligned(classified: ClassifiedRemote, ambient: readonly string[]): boolean {
+  if (classified.kind !== 'github' || ambient.length === 0) {
     return false;
   }
-  return kind === 'github'
-    ? ambient.every(email => email.endsWith(`${NOREPLY_MARK}${host}`))
-    : ambient.every(email => !email.includes(NOREPLY_MARK));
+  return ambient.every(email => email.endsWith(`${NOREPLY_MARK}${classified.host}`));
 }
 
 /** The full-policy check after the probe — catches identities only the
@@ -523,29 +538,30 @@ function stampLocalIdentity(policy: HostPolicy, run: HostRun): boolean {
   return true;
 }
 
-function stampedLine(policy: HostPolicy, kind: HostKind): string {
+function stampedLine(policy: HostPolicy): string {
   const what =
     policy.kind === 'github' ? policy.identity.email : 'the verified primary email from glab auth';
   return (
     `stamped worktree-local identity for ${policy.host}: ${policy.identity.name} <${what}> — ` +
-    `origin is a ${kind} remote and the ambient identity does not satisfy its policy`
+    `origin is a ${policy.kind} remote and the ambient identity does not satisfy its policy`
   );
 }
 
-function remedyLine(kind: HostKind, host: string): string {
+function remedyLine(classified: ClassifiedRemote): string {
   return (
-    `warning: origin is a ${kind} remote (${host}) but the host identity could not be resolved — ` +
-    `stamp before the first commit (run inside the worktree):\n  ${stampCommand(kind, host)}`
+    `warning: origin is a ${classified.kind} remote (${classified.host}) but the host identity ` +
+    `could not be resolved — stamp before the first commit (run inside the worktree):\n  ` +
+    stampCommand(classified)
   );
 }
 
-function stampCommand(kind: HostKind, host: string): string {
+function stampCommand(classified: ClassifiedRemote): string {
   // worktree-scoped exactly like the automatic stamp, and no -C path
   // interpolation: the enter output already prints `cd <path>`, so no
   // filesystem text is embedded in the printed command
   const at = 'git config extensions.worktreeConfig true && git config --worktree user.email';
-  return kind === 'github'
-    ? `${at} "$(gh api user --jq '${jqNoreply(host)}')"`
+  return classified.kind === 'github'
+    ? `${at} "$(gh api user --jq '${jqNoreply(classified.host)}')"`
     : `${at} "$(glab api user | jq -r .email)"`;
 }
 
