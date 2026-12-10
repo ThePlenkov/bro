@@ -20,7 +20,7 @@
   "overrides": {
     "seroval": "^1.8.4",
     "seroval-plugins": "^1.8.1",
-    "marked": "^17.0.5"
+    "marked": "^18.0.0"
   },
   "devDependencies": {
     "tsx": "^4.20.0",
