@@ -3,7 +3,14 @@
  *  pour), and run's gate → archive → data-ref → prune → flatten. The
  *  archive lands on refs/bro/data, never in the branch — the test repo
  *  gitignores `.agents/` exactly like a real synced repo. */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,6 +97,29 @@ const labels = (db: string, id: string): string[] => {
   const row = readBeads(db).find(r => r.id === id);
   return Array.isArray(row?.labels) ? (row.labels as string[]) : [];
 };
+
+const dirLink = (link: { target: string; path: string }): void => {
+  symlinkSync(link.target, link.path, process.platform === 'win32' ? 'junction' : 'dir');
+};
+
+/** The deterministic scan→write race fixture: the first `show` is the
+ *  landed leg's scan read, the second its write-time re-read. Mutate exactly
+ *  there — after the scan selected all three candidates, before
+ *  closeOpenCandidates re-probes them. */
+function writeReprobeHook(paths: { hook: string; main: string; loopPath: string }): void {
+  writeFileSync(
+    paths.hook,
+    JSON.stringify({
+      command: 'show',
+      occurrence: 2,
+      actions: [
+        { op: 'writeFile', path: join(paths.main, 'amend-gone.ts'), content: 'export {};\n' },
+        { op: 'writeFile', path: join(paths.main, 'skip-gone.ts'), content: 'export {};\n' },
+        { op: 'setMetadataPath', id: 'fx-loop', value: paths.loopPath },
+      ],
+    })
+  );
+}
 
 const lesson = (ref: string) =>
   JSON.stringify({
@@ -244,6 +274,46 @@ describe('bro sweep open', () => {
     });
   });
 
+  test('write-time re-probe amends independent evidence, skips reappeared files, and refuses inconclusive proof', () => {
+    const longPath = `${'x/'.repeat(2200)}f`;
+    const f = fixture(
+      [
+        open('fx-amend', { labels: ['debt'], metadata: { path: 'amend-gone.ts' } }),
+        open('fx-skip', { labels: ['debt'], metadata: { path: 'skip-gone.ts' } }),
+        open('fx-loop', { labels: ['debt'], metadata: { path: 'loop-gone.ts' } }),
+      ],
+      { orphans: [orphan('fx-amend')] }
+    );
+    inside(f.main, f.root, () => {
+      const hook = join(f.root, 'bd-hook.json');
+      writeReprobeHook({ hook, main: f.main, loopPath: longPath });
+      const r = f.run(['open'], { FAKE_BD_HOOK: hook });
+      assert.equal(r.code, 0, r.stderr);
+
+      // independent landed evidence survives the dead-file fact going stale
+      assert.equal(bead(f.db, 'fx-amend')?.status, 'closed');
+      const reason = String(bead(f.db, 'fx-amend')?.close_reason);
+      assert.match(reason, /landed work referenced in commit abc1234/);
+      assert.doesNotMatch(reason, /dead file/);
+      assert.match(r.stdout, /amended\tfx-amend\tdead-file evidence stale at write time/);
+
+      // dead-file-only evidence going stale is no close licence
+      assert.equal(bead(f.db, 'fx-skip')?.status, 'open');
+      assert.match(r.stdout, /skipped\tfx-skip\tdead file reappeared since the scan/);
+
+      // an overlong write-time path makes stat inconclusive (ENAMETOOLONG),
+      // which must also refuse the close rather than reading it as absence
+      assert.equal(bead(f.db, 'fx-loop')?.status, 'open');
+      assert.match(r.stdout, /skipped\tfx-loop\tdead-file re-probe inconclusive/);
+
+      const closes = closeCalls(f.root);
+      assert.equal(closes.length, 1, closes.join('\n'));
+      assert.ok(closes[0]?.includes('fx-amend'), closes[0]);
+      assert.ok(!closes[0]?.includes('fx-skip'), closes[0]);
+      assert.ok(!closes[0]?.includes('fx-loop'), closes[0]);
+    });
+  });
+
   test('large stale queues close in argv-bounded bulk chunks, never per bead', () => {
     const rows = Array.from({ length: 160 }, (_, i) =>
       open(`fx-debt-${i}`, {
@@ -274,6 +344,44 @@ describe('bro sweep open', () => {
       assert.match(r.stdout, /sweep open: nothing stale/);
       assert.match(r.stdout, /skipped\tfx-debt-outside\tmetadata.path is not repo-relative/);
       assert.equal(bead(f.db, 'fx-debt-outside')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
+  test('debt paths through symlinks escaping the repo are rejected, even when the link target is missing', () => {
+    const f = fixture([
+      open('fx-link-live', { labels: ['debt'], metadata: { path: 'escape/live.ts' } }),
+      open('fx-link-missing', { labels: ['debt'], metadata: { path: 'escape/missing.ts' } }),
+      open('fx-link-dangling', { labels: ['debt'], metadata: { path: 'dangling/missing.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const outside = join(f.root, 'outside-checkout');
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, 'live.ts'), 'export {};\n');
+      dirLink({ target: outside, path: join(f.main, 'escape') });
+      // A dangling symlink is still a symlink: realpath resolution must not
+      // fall back to its lexical in-repo location merely because the outside
+      // target does not exist yet.
+      dirLink({
+        target: join(f.root, 'outside-target-not-created'),
+        path: join(f.main, 'dangling'),
+      });
+
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: nothing stale/);
+      assert.equal(
+        (r.stdout.match(/metadata\.path is not repo-relative/g) ?? []).length,
+        3,
+        r.stdout
+      );
+      for (const id of ['fx-link-live', 'fx-link-missing', 'fx-link-dangling']) {
+        assert.equal(bead(f.db, id)?.status, 'open', id);
+        assert.ok(
+          r.stdout.includes(`skipped\t${id}\tmetadata.path is not repo-relative`),
+          `${id}: ${r.stdout}`
+        );
+      }
       assert.equal(closeCalls(f.root).length, 0);
     });
   });

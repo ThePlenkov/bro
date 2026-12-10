@@ -279,6 +279,37 @@ const ownDb = path.join(dir, '.beads', 'beads.json')
 const DB = process.env.BEADS_DIR
   ? path.join(process.env.BEADS_DIR, 'beads.json')
   : fs.existsSync(ownDb) ? ownDb : ENV_DB
+// FAKE_BD_HOOK=<json file> — deterministic mid-command mutation for
+// check→write race tests. The hook counts matching command invocations
+// across separate bd processes in <hook>.count; on the requested occurrence
+// it applies declarative fixture actions BEFORE this process reads the store.
+// Supported ops: writeFile {path,content}, setMetadataPath {id,value}.
+const hookCmd = pos[0] === undefined && args[0] === '--version' ? '--version' : pos[0]
+const HOOK = process.env.FAKE_BD_HOOK
+if (HOOK && fs.existsSync(HOOK)) {
+  const spec = JSON.parse(fs.readFileSync(HOOK, 'utf8'))
+  if (spec.command === hookCmd) {
+    const counter = HOOK + '.count'
+    let seen = 0
+    try { seen = Number(fs.readFileSync(counter, 'utf8')) } catch {}
+    seen += 1
+    fs.writeFileSync(counter, String(seen))
+    if (seen === spec.occurrence) {
+      for (const action of spec.actions || []) {
+        if (action.op === 'writeFile') {
+          fs.mkdirSync(path.dirname(action.path), { recursive: true })
+          fs.writeFileSync(action.path, action.content || '')
+        } else if (action.op === 'setMetadataPath') {
+          const raw = load()
+          const target = raw.rows.find((r) => r.id === action.id)
+          if (!target) fail('hook row missing: ' + action.id)
+          target.metadata = { ...(target.metadata || {}), path: action.value }
+          save(raw)
+        } else fail('hook op ' + action.op)
+      }
+    }
+  }
+}
 const db = load()
 // mkdir is the fixture store's atomic compare-and-set primitive: a
 // merge-slot acquire must serialize load+write, not just rename the

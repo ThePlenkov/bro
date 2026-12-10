@@ -86,15 +86,21 @@ describe('bro wait', () => {
       const pending = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
       assert.equal(pending.code, 4, pending.stderr);
       assert.match(pending.stdout, /unsettled.*external:mesh:\/\/acme\/sibling/);
-      // progress went to stderr — stage + shipped per poll
-      assert.match(pending.stderr, /stage=posted shipped=no/);
+      // progress went to stderr — stage + shipped per poll. The exact
+      // reduced stage is meshThread's unit surface; a timeout probe must
+      // not depend on every scan subprocess fitting a 1s wall budget on
+      // a loaded CI host.
+      assert.match(pending.stderr, /stage=\S+ shipped=no/);
 
       // the far side closed the request bead without shipping it —
       // the dep will never release on its own: actionable, not waiting
       execFileSync('bd', ['-C', target.dir, 'close', thread], {
         env: { ...process.env, ...env },
       });
-      const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
+      // the closed state already exists — the wait exits as soon as the
+      // three live-store sightings land, so the larger value is only a
+      // wedge deadline, never a sleep
+      const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(dead.code, 3, dead.stderr);
       assert.match(dead.stdout, /closed-unshipped/);
 
@@ -102,12 +108,12 @@ describe('bro wait', () => {
       execFileSync('bd', ['-C', target.dir, 'ship', thread], {
         env: { ...process.env, ...env },
       });
-      const free = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
+      const free = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(free.code, 0, free.stderr);
       assert.match(free.stdout, /wait: free/);
 
       // --json carries the machine summary
-      const j = runCli(['wait', ref, '--every', '0.1', '--timeout', '1', '--json'], {
+      const j = runCli(['wait', ref, '--every', '0.1', '--timeout', '5', '--json'], {
         cwd: main,
         env,
       });
@@ -138,7 +144,7 @@ describe('bro wait', () => {
         ...readBeads(target.db),
         envelope({ id: 'v-rej', kind: 'reject', thread, from: me, to: 'mesh://acme/sibling' }),
       ]);
-      const rej = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
+      const rej = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(rej.code, 3, rej.stderr);
       assert.match(rej.stdout, /rejected/);
 
@@ -148,7 +154,7 @@ describe('bro wait', () => {
         ...readBeads(target.db),
         envelope({ id: 'v-acc', kind: 'accept', thread, from: me, to: 'mesh://acme/sibling' }),
       ]);
-      const both = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
+      const both = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(both.code, 3, both.stderr);
     });
   });
@@ -228,10 +234,9 @@ describe('bro wait', () => {
       assert.equal(pending.code, 4, pending.stderr);
 
       // the request bead closed on OUR store without provides: —
-      // own-posted closed-unshipped is actionable too. The grace needs
-      // three full polls — each turn's store/replica reads now carry
-      // deadline slices (bro-zr29z), so the budget must fit ~3 turns
-      // of subprocess work, not just the verdict
+      // own-posted closed-unshipped is actionable too. On a replica the
+      // verdict is condition-driven (a pull provably postdating the
+      // close), not three rereads of immutable evidence.
       execFileSync('bd', ['-C', main, 'close', thread], {
         env: { ...process.env, ...env },
       });
@@ -241,7 +246,7 @@ describe('bro wait', () => {
       // postdates the close. Without this pull the test passed only when a
       // posting-store read accident left the close stamp unparseable.
       assert.equal(runCli(['mesh', 'pull'], { cwd: main, env }).code, 0);
-      const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '15'], { cwd: main, env });
+      const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(dead.code, 3, dead.stderr);
       assert.match(dead.stdout, /closed-unshipped/);
 
@@ -254,7 +259,7 @@ describe('bro wait', () => {
       // later the replica says free — annotated with source + age
       publish([{ id: 'cap-1', status: 'closed', labels: [`provides:${thread}`] }]);
       assert.equal(runCli(['mesh', 'pull'], { cwd: main, env }).code, 0);
-      const free = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
+      const free = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(free.code, 0, free.stderr);
       assert.match(free.stdout, /free.*replica far, synced/);
     });
