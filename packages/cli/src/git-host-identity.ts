@@ -340,7 +340,9 @@ export function offPolicyCommits(
 export type PushGuard = (cwd: string, remote: string) => string | undefined;
 
 /** The remote's classification — local git probes only, no host CLI;
- *  undefined = the remote does not classify and the caller skips. */
+ *  every push destination classifies (a remote can push to several
+ *  URLs), so an EMPTY array means the remote does not classify and the
+ *  caller skips. */
 function classifyRemote(run: HostRun, remote: string): ClassifiedRemote[] {
   // the push destinations classify — a fetch URL pointed at one host and
   // a pushurl pointed at another must not stamp the wrong identity; git

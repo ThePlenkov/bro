@@ -519,7 +519,7 @@ describe('alignWorktreeIdentity', () => {
     });
     const line = alignWorktreeIdentity('/wt', 'origin', run);
     assert.match(line ?? '', /for github\.com/);
-    assert.ok(!line?.includes('GITHUB.COM'));
+    assert.doesNotMatch(line ?? '', /GITHUB\.COM/);
   });
 
   test('an unclassified remote stays silent', () => {
