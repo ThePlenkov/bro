@@ -56,18 +56,19 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync,
-  existsSync,
-  linkSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
+  appendFileSync as nodeAppendFileSync,
+  existsSync as nodeExistsSync,
+  linkSync as nodeLinkSync,
+  mkdirSync as nodeMkdirSync,
+  readFileSync as nodeReadFileSync,
+  readdirSync as nodeReaddirSync,
+  renameSync as nodeRenameSync,
   rmSync,
-  statSync,
-  writeFileSync,
+  statSync as nodeStatSync,
+  writeFileSync as nodeWriteFileSync,
   writeSync,
 } from 'node:fs';
+import type { Stats, WriteFileOptions } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as nodeSetTimeout } from 'node:timers';
@@ -137,6 +138,7 @@ import { sessionCapRefusalForHook } from './session-cap.ts';
 import {
   classifyArmCommands,
   classifyExecCommand,
+  shellCommandSegments,
   type GateAspect,
 } from './hook-command-classifiers.ts';
 export {
@@ -158,6 +160,63 @@ import {
   toCursorHookOutput,
 } from '../cursor-hook.ts';
 import { deriveToolSuccess } from '../host-matrix.ts';
+
+// --- hook filesystem boundary -------------------------------------------------
+//
+// Hooks are filesystem mechanics: marker, journal, cache, and guard-coverage
+// paths are dynamic by design. Their provenance is narrow — bro-owned state
+// below the repository's common git dir with session/skill names normalized to
+// `[\w.-]`, directory entries re-joined beneath the scanned dir, plus trusted
+// local process/plugin paths supplied by the host or operator. The scanner
+// cannot prove that chain, so the justified non-literal seams live here once
+// instead of being repeated across every marker and journal mutation. These
+// helpers are intentionally private to this entrypoint, not a general-purpose
+// filesystem API.
+
+function readHookText(path: string | number, encoding: 'utf8'): string {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: bro-owned local state path or the explicit stdin descriptor
+  return nodeReadFileSync(path, encoding);
+}
+
+function readHookDir(path: string): string[] {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: scans only bro-owned local state directories
+  return nodeReaddirSync(path);
+}
+
+function statHookPath(path: string): Stats {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: stats only bro-owned local state files
+  return nodeStatSync(path);
+}
+
+function hookPathExists(path: string): boolean {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: existence probe on a bro-owned state file or trusted local executable path
+  return nodeExistsSync(path);
+}
+
+function mkdirHookPath(path: string, options: { recursive: true }): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: creates only bro-owned local state directories
+  nodeMkdirSync(path, options);
+}
+
+function writeHookFile(path: string, data: string, options?: WriteFileOptions): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: writes only bro-owned local state files
+  nodeWriteFileSync(path, data, options);
+}
+
+function appendHookFile(path: string, data: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: appends only bro-owned local journal files
+  nodeAppendFileSync(path, data);
+}
+
+function renameHookFile(oldPath: string, newPath: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: atomic rename within bro-owned local state directories
+  nodeRenameSync(oldPath, newPath);
+}
+
+function linkHookFile(existingPath: string, newPath: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- hook boundary: atomic restore within bro-owned local state directories
+  nodeLinkSync(existingPath, newPath);
+}
 
 // Lazy-loaded heavy deps to cut hook startup time
 // (@broject/guard is imported inline in guardLines — runGuards and
@@ -192,8 +251,8 @@ interface HookInput {
     file_path?: unknown;
     path?: unknown;
     files?: unknown;
-  };
-  tool_response?: { success?: unknown };
+  } | null;
+  tool_response?: { success?: unknown } | null;
   /** The firing event verbatim — Claude requires emitted
    *  `hookSpecificOutput.hookEventName` to match it (PostToolUse and
    *  PostToolUseFailure reach the same bro event). */
@@ -210,7 +269,7 @@ const broEnabled = repoOptedIn;
 
 function readRaw(): unknown {
   try {
-    return JSON.parse(readFileSync(0, 'utf8')) as unknown;
+    return JSON.parse(readHookText(0, 'utf8')) as unknown;
   } catch {
     return {};
   }
@@ -303,7 +362,7 @@ export function readCodexInstructions(pluginRoot: string | undefined): string | 
     return undefined;
   }
   try {
-    const text = readFileSync(join(pluginRoot, CODEX_INSTRUCTIONS), 'utf8').trim();
+    const text = readHookText(join(pluginRoot, CODEX_INSTRUCTIONS), 'utf8').trim();
     return text === '' ? undefined : text;
   } catch {
     return undefined;
@@ -325,8 +384,65 @@ function unquoted(cmd: string): string {
 
 // GateAspect is defined by the pure classifier module.
 
-/** Shared with the skill-mutation classifier below. */
-const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)?bro(?:@[\w.:-]+)?(?![\w./-]))`;
+const NPX_FLAG_TOKEN_RE = /^--?[\w-]+(?:$|=\S)/;
+const SKILL_BRO_PACKAGE_RE = /^(?:@broject\/)?bro(?:$|@[\w.:-]+$)/;
+const BRO_PACKAGE_SPEC_RE = /^(?:@broject\/)?bro(?:$|@[\w.-]+$)/;
+const LOWERCASE_PLUGIN_PREFIX_RE = /^([a-z]+)\b/;
+
+/** One token in the `npx` flag run accepted by the mutation classifier.
+ *  Tokens are already whitespace-split, so a nonempty `=` suffix is
+ *  exactly `\S+` here. */
+function isNpxFlagToken(word: string): boolean {
+  return NPX_FLAG_TOKEN_RE.test(word);
+}
+
+/** The package spelling the skill classifier recognizes. Unlike the
+ *  permission auto-approver this historical classifier admits ':' in the
+ *  version charset; keep that behavior — its output is only a hint. */
+function isSkillBroPackage(word: string | undefined): boolean {
+  return word !== undefined && SKILL_BRO_PACKAGE_RE.test(word);
+}
+
+/** Lowercase plugin prefix at a word boundary. A following word character
+ *  means no boundary; punctuation stays as the first byte of the rest text. */
+function lowercasePluginPrefix(token: string): { plugin: string; suffix: string } | undefined {
+  const m = LOWERCASE_PLUGIN_PREFIX_RE.exec(token);
+  if (m === null) {
+    return undefined;
+  }
+  const [, plugin] = m;
+  return { plugin, suffix: token.slice(plugin.length) };
+}
+
+/** Resolve one shell segment to the bro plugin token and its remainder,
+ *  or null when the command position is not a supported bro/npx spelling. */
+function skillInvocation(words: readonly string[]): { plugin: string; rest: string } | null {
+  let packageIndex = 0;
+  const first = words.at(0);
+  if (first !== 'bro') {
+    if (first !== 'npx') {
+      return null;
+    }
+    let index = 1;
+    while (isNpxFlagToken(words.at(index) ?? '')) {
+      index++;
+    }
+    if (!isSkillBroPackage(words.at(index))) {
+      return null;
+    }
+    packageIndex = index;
+  }
+  const pluginToken = words.at(packageIndex + 1);
+  if (pluginToken === undefined) {
+    return null;
+  }
+  const parsed = lowercasePluginPrefix(pluginToken);
+  if (parsed === undefined) {
+    return null;
+  }
+  const restWords = [parsed.suffix, ...words.slice(packageIndex + 2)].filter(word => word !== '');
+  return { plugin: parsed.plugin, rest: restWords.join(' ') };
+}
 
 // --- governing-skill citation ---------------------------------------------------
 //
@@ -338,40 +454,40 @@ const BRO_CMD = String.raw`(?:bro|npx(?:\s+--?[\w-]+(?:=\S+)?)*\s+(?:@broject\/)
 
 /** plugin name → mutating verbs (the verb is the first token after the
  *  subcommand; reads like status/list/threads are absent by design). */
-const MUTATION_VERBS: Record<string, ReadonlySet<string>> = {
-  act: new Set(['resolve', 'reply', 'merge']),
-  drill: new Set(['down', 'up', 'distill']),
-  retrospect: new Set(['capture', 'record']),
-  debt: new Set(['collect', 'mark', 'set', 'sync']),
-  work: new Set(['enter', 'leave', 'prune']),
-  convoy: new Set(['pour', 'claim', 'done']),
-  spec: new Set(['new']),
-};
+const MUTATION_VERBS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['act', new Set(['resolve', 'reply', 'merge'])],
+  ['drill', new Set(['down', 'up', 'distill'])],
+  ['retrospect', new Set(['capture', 'record'])],
+  ['debt', new Set(['collect', 'mark', 'set', 'sync'])],
+  ['work', new Set(['enter', 'leave', 'prune'])],
+  ['convoy', new Set(['pour', 'claim', 'done'])],
+  ['spec', new Set(['new'])],
+]);
 
 /** plugin → skill where the cited name differs from argv[0] —
  *  aliases (unwind → drill) and shared skills (retrospect → wtf). */
-const PLUGIN_SKILL: Record<string, string> = {
-  retrospect: 'wtf',
-  wtf: 'wtf',
-  unwind: 'drill',
-  spec: 'sdd',
-};
+const PLUGIN_SKILL: ReadonlyMap<string, string> = new Map([
+  ['retrospect', 'wtf'],
+  ['wtf', 'wtf'],
+  ['unwind', 'drill'],
+  ['spec', 'sdd'],
+]);
 
 /** Plugins whose bare invocation mutates — `next` claims the top bead,
  *  `loop` runs claim→agent→gate→close, `sync` writes the data ref,
  *  `unwind` is `drill up`. A listed read flag suppresses the hint. */
 const BARE_MUTATIONS = new Set(['next', 'loop', 'sync', 'unwind']);
-const BARE_READ_FLAGS: Record<string, RegExp> = {
-  next: /--list\b/,
-  loop: /--dry-run\b/,
-};
+const BARE_READ_FLAGS: ReadonlyMap<string, RegExp> = new Map([
+  ['next', /--list\b/],
+  ['loop', /--dry-run\b/],
+]);
 
 /** Verbs that mutate only under a flag — `act wait` reads until
  *  --merge/--cleanup, `debt next` lists until --claim CAS-claims. */
-const FLAG_MUTATIONS: Record<string, Record<string, RegExp>> = {
-  act: { wait: /--(?:merge|cleanup)\b/ },
-  debt: { next: /--claim\b/ },
-};
+const FLAG_MUTATIONS: ReadonlyMap<string, ReadonlyMap<string, RegExp>> = new Map([
+  ['act', new Map([['wait', /--(?:merge|cleanup)\b/]])],
+  ['debt', new Map([['next', /--claim\b/]])],
+]);
 
 /** One `bro <plugin> <verb>` invocation → the cite it earns, or null for
  *  a read. Per-plugin quirks live here so the matchAll scan stays flat:
@@ -383,20 +499,21 @@ function mutationCite(
   rest: string,
   cmd: string
 ): { plugin: string; skill: string } | null {
-  const cite = { plugin, skill: PLUGIN_SKILL[plugin] ?? plugin };
+  const cite = { plugin, skill: PLUGIN_SKILL.get(plugin) ?? plugin };
   // `bro wtf <arg>` captures; bare `bro wtf` reports status. Quoted args
   // are stripped from `c`, so an empty rest falls back to spotting the
   // quote in the raw command — the real command position is proven.
   if (plugin === 'wtf') {
     return verb !== undefined || /wtf\s+["']/.test(cmd) ? cite : null;
   }
-  const verbs = MUTATION_VERBS[plugin];
-  if (verbs) {
-    const flagRe = FLAG_MUTATIONS[plugin]?.[verb ?? ''];
+  const verbs = MUTATION_VERBS.get(plugin);
+  if (verbs !== undefined) {
+    const flagRe = FLAG_MUTATIONS.get(plugin)?.get(verb ?? '');
     const hit = flagRe ? flagRe.test(rest) : verb !== undefined && verbs.has(verb);
     return hit ? cite : null;
   }
-  return BARE_MUTATIONS.has(plugin) && !BARE_READ_FLAGS[plugin]?.test(rest) ? cite : null;
+  const bareReadFlag = BARE_READ_FLAGS.get(plugin);
+  return BARE_MUTATIONS.has(plugin) && bareReadFlag?.test(rest) !== true ? cite : null;
 }
 
 /** The mutating `bro <cmd>` in a shell command → { plugin, skill } to
@@ -405,15 +522,14 @@ function mutationCite(
  *  bare words — quoting only ever hides argument values). */
 export function classifySkillMutation(cmd: string): { plugin: string; skill: string } | null {
   const c = unquoted(cmd);
-  // non-capturing position group — m[1] must stay the plugin name
-  const at = String.raw`(?:^|[;&|\n])\s*`;
-  const bro = BRO_CMD;
   // chained commands may carry several bro calls — the first mutation wins
-  for (const m of c.matchAll(new RegExp(String.raw`${at}${bro}\s+([a-z]+)\b`, 'g'))) {
-    // the command segment ends at the next separator — a later segment's
-    // flags must not turn this read into a mutation
-    const rest = /[^;&|\n]*/.exec(c.slice(m.index + m[0].length))?.[0] ?? '';
-    const cite = mutationCite(m[1]!, /\S+/.exec(rest)?.[0], rest, cmd);
+  for (const words of shellCommandSegments(c)) {
+    const invocation = skillInvocation(words);
+    if (invocation === null) {
+      continue;
+    }
+    const verb = /\S+/.exec(invocation.rest)?.[0];
+    const cite = mutationCite(invocation.plugin, verb, invocation.rest, cmd);
     if (cite) {
       return cite;
     }
@@ -435,10 +551,15 @@ export function isSelfToolCommand(cmd: string): boolean {
     return false;
   }
   const exec = npxExecutable(cmd.trim().split(/\s+/).slice(1));
-  // ':' is excluded from the version charset — npm protocol aliases
-  // (`bro@npm:other`) resolve to a DIFFERENT package and must fall
-  // through to a prompt, never an auto-approve
-  return exec !== undefined && /^(?:@broject\/)?bro(?:@[\w.-]+)?$/.test(exec);
+  return exec !== undefined && isBroPackageSpec(exec);
+}
+
+/** Exact npx executable-spec acceptance. ':' stays excluded from the
+ *  version charset because npm protocol aliases (`bro@npm:other`) resolve
+ *  to a DIFFERENT package and must fall through to a prompt, never an
+ *  auto-approve. */
+function isBroPackageSpec(exec: string): boolean {
+  return BRO_PACKAGE_SPEC_RE.test(exec);
 }
 
 /** `-p`/`--package` in every spelling npx accepts — the package-set
@@ -521,12 +642,12 @@ export function readArmed(sessionId: string, repoDir: string = process.cwd()): S
   }
   const cutoff = Date.now() - MARKER_TTL_MS;
   try {
-    for (const f of readdirSync(dir)) {
+    for (const f of readHookDir(dir)) {
       if (!f.startsWith(`${safe}.`)) {
         continue;
       }
       try {
-        if (statSync(join(dir, f)).mtimeMs >= cutoff) {
+        if (statHookPath(join(dir, f)).mtimeMs >= cutoff) {
           armed.add(f.slice(safe.length + 1));
         }
       } catch {
@@ -553,19 +674,23 @@ export function otherLiveWork(
   const out: Array<{ session: string; detail: string; ageMs: number }> = [];
   let files: string[];
   try {
-    files = readdirSync(dir);
+    files = readHookDir(dir);
   } catch {
     return out; // no marker dir yet — nothing armed
   }
   for (const f of files) {
     const m = /^([\w.-]+)\.work$/.exec(f);
-    if (!m || m[1] === selfId) {
+    if (m === null) {
+      continue;
+    }
+    const [, session] = m;
+    if (session === selfId) {
       continue;
     }
     try {
       const path = join(dir, f);
-      const st = statSync(path);
-      const lines = readFileSync(path, 'utf8').split('\n');
+      const st = statHookPath(path);
+      const lines = readHookText(path, 'utf8').split('\n');
       if (!markerLive(lines[0], st.mtimeMs, LIVE_SESSION_MS, now)) {
         continue;
       }
@@ -587,7 +712,7 @@ export function otherLiveWork(
       if (!detail) {
         continue;
       }
-      out.push({ session: m[1]!, detail, ageMs: now - st.mtimeMs });
+      out.push({ session, detail, ageMs: now - st.mtimeMs });
     } catch {
       // unreadable marker — skip
     }
@@ -632,7 +757,7 @@ function hookCtx(dir: string, sessionId: string, toolUseId?: string): ConnectorC
  *  is ever materialized). */
 function hookModesDefault(dir: string): Mode | undefined {
   try {
-    const d = loadConfig(dir).modes?.default;
+    const d = loadConfig(dir).modes.default;
     return isMode(d) ? d : undefined;
   } catch {
     return undefined;
@@ -853,8 +978,8 @@ function maybeSpawnSnapshotRender(dir: string, mode: Mode): void {
   if (projectId === null || mode === 'observe') {
     return;
   }
-  const entry = process.argv[1];
-  if (entry === undefined || !existsSync(entry)) {
+  const entry = process.argv.at(1);
+  if (entry === undefined || !hookPathExists(entry)) {
     return;
   }
   const modeDir = snapshotModeDir(process.env, projectId, mode);
@@ -864,15 +989,15 @@ function maybeSpawnSnapshotRender(dir: string, mode: Mode): void {
   const cursor = join(modeDir, '.spawned');
   const now = Date.now();
   try {
-    if (now - statSync(cursor).mtimeMs < SNAPSHOT_SPAWN_MIN_MS) {
+    if (now - statHookPath(cursor).mtimeMs < SNAPSHOT_SPAWN_MIN_MS) {
       return;
     }
   } catch {
     // no cursor yet — this miss spawns the render
   }
   try {
-    mkdirSync(modeDir, { recursive: true });
-    writeFileSync(cursor, `${now}\n`);
+    mkdirHookPath(modeDir, { recursive: true });
+    writeHookFile(cursor, `${now}\n`);
   } catch {
     // cursor is best-effort — a failed write just re-spawns next miss
   }
@@ -1028,7 +1153,10 @@ const WORKTREE_VALUE_FLAGS = new Set(['-b', '--orphan', '--lock-reason']);
 function worktreeTarget(args: string): string {
   const toks = args.split(/\s+/);
   for (let i = 0; i < toks.length; i++) {
-    const t = toks[i]!;
+    const t = toks.at(i);
+    if (t === undefined) {
+      break;
+    }
     if (!t.startsWith('-')) {
       return t;
     }
@@ -1039,44 +1167,64 @@ function worktreeTarget(args: string): string {
   return '';
 }
 
+function taskArmDetail(c: string): string {
+  // the claimed bead id — `bd update bro-x --claim`, `bro work enter bro-x`.
+  // hyphenated tails stay whole: `run-dMVHOz-6w9` truncated to
+  // `run-dMVHOz` arms the stop-gate on a marker nothing wrote
+  // (dogfood df-agt-hooks verdict, bro-qj1jo)
+  const m = /\b([a-z]+-[\w.-]+)\b/i.exec(c);
+  if (m === null) {
+    return '';
+  }
+  const [, bead] = m;
+  return bead;
+}
+
+function workArmDetail(c: string): string {
+  const enter = /\bwork\s+enter\s+(\w[\w.-]*)/.exec(c);
+  if (enter !== null) {
+    const [, slug] = enter;
+    return slug;
+  }
+  const add = /\bworktree\s+(?:add|create)\s+/.exec(c);
+  return add ? worktreeTarget(c.slice(add.index + add[0].length)) : '';
+}
+
+function actArmDetail(c: string): string {
+  // The PR the command names — and ONLY that. The first number in the
+  // command is not it: `bro act wait --interval 60` names a poll
+  // interval, and a marker that claims PR #60 for it is a lie the
+  // bus would act on.
+  // both spellings: `bro act wait 599` and `bro act wait --pr 599`
+  const m =
+    /\bact\s+(?:status|wait|threads|resolve|reply|merge|rearm)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
+      c
+    );
+  if (m !== null) {
+    const pr = m.at(1) ?? m.at(2);
+    return pr === undefined ? '' : `#${pr}`;
+  }
+  const gh =
+    /\bgh\s+pr\s+(?:view|checks|diff|merge|comment|edit|ready|close|reopen)\s+(\d{1,7})\b/.exec(c);
+  if (gh === null) {
+    return '';
+  }
+  const [, pr] = gh;
+  return `#${pr}`;
+}
+
 /** What a session armed — recorded in the marker so a parallel session
  *  can name the bead/worktree it would collide with. */
 export function armDetail(cmd: string, aspect: GateAspect): string {
   const c = unquoted(cmd);
   if (aspect === 'task') {
-    // the claimed bead id — `bd update bro-x --claim`, `bro work enter bro-x`.
-    // hyphenated tails stay whole: `run-dMVHOz-6w9` truncated to
-    // `run-dMVHOz` arms the stop-gate on a marker nothing wrote
-    // (dogfood df-agt-hooks verdict, bro-qj1jo)
-    const m = /\b([a-z]+-[\w.-]+)\b/i.exec(c);
-    return m ? m[1]! : '';
+    return taskArmDetail(c);
   }
   if (aspect === 'work') {
-    const enter = /\bwork\s+enter\s+(\w[\w.-]*)/.exec(c);
-    if (enter) {
-      return enter[1]!;
-    }
-    const add = /\bworktree\s+(?:add|create)\s+/.exec(c);
-    return add ? worktreeTarget(c.slice(add.index + add[0].length)) : '';
+    return workArmDetail(c);
   }
   if (aspect === 'act') {
-    // The PR the command names — and ONLY that. The first number in the
-    // command is not it: `bro act wait --interval 60` names a poll
-    // interval, and a marker that claims PR #60 for it is a lie the
-    // bus would act on.
-    // both spellings: `bro act wait 599` and `bro act wait --pr 599`
-    const m =
-      /\bact\s+(?:status|wait|threads|resolve|reply|merge|rearm)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
-        c
-      );
-    if (m !== null) {
-      return `#${m[1] ?? m[2]}`;
-    }
-    const gh =
-      /\bgh\s+pr\s+(?:view|checks|diff|merge|comment|edit|ready|close|reopen)\s+(\d{1,7})\b/.exec(
-        c
-      );
-    return gh !== null ? `#${gh[1]}` : '';
+    return actArmDetail(c);
   }
   return '';
 }
@@ -1114,12 +1262,12 @@ export function armSession(
     if (!path) {
       return;
     }
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirHookPath(dirname(path), { recursive: true });
     // line 2+ are the arming details (slug/branch/PR/bead) — accumulated
     // so a session claiming two beads keeps both
     let rest = '';
     try {
-      rest = readFileSync(path, 'utf8').split('\n').slice(1).join('\n');
+      rest = readHookText(path, 'utf8').split('\n').slice(1).join('\n');
     } catch {
       // fresh marker — no details yet
     }
@@ -1149,14 +1297,14 @@ export function armSession(
       }
     }
     try {
-      writeFileSync(path, body);
+      writeHookFile(path, body);
     } finally {
       release();
     }
     const cutoff = Date.now() - MARKER_TTL_MS;
-    for (const f of readdirSync(dirname(path))) {
+    for (const f of readHookDir(dirname(path))) {
       try {
-        if (statSync(join(dirname(path), f)).mtimeMs < cutoff) {
+        if (statHookPath(join(dirname(path), f)).mtimeMs < cutoff) {
           rmSync(join(dirname(path), f));
         }
       } catch {
@@ -1189,15 +1337,15 @@ function stopHintsChanged(sessionId: string, hints: string[], dir?: string): boo
   }
   const digest = createHash('sha256').update(hints.join('\n')).digest('hex');
   try {
-    if (readFileSync(path, 'utf8').trim() === digest) {
+    if (readHookText(path, 'utf8').trim() === digest) {
       return false;
     }
   } catch {
     // no marker yet — first stop of the session
   }
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${digest}\n`);
+    mkdirHookPath(dirname(path), { recursive: true });
+    writeHookFile(path, `${digest}\n`);
   } catch {
     // dedup is best-effort — a failed marker must never stall the hook
   }
@@ -1247,7 +1395,7 @@ export function takeStopGateBlock(sessionId: string, aspect: string, dir?: strin
   const now = Date.now();
   const fresh = (mtimeMs: number): boolean => mtimeMs >= now - MARKER_TTL_MS;
   try {
-    if (fresh(statSync(path).mtimeMs)) {
+    if (fresh(statHookPath(path).mtimeMs)) {
       return false;
     }
     // a stale marker is a session that left and came back — re-arm by
@@ -1255,13 +1403,13 @@ export function takeStopGateBlock(sessionId: string, aspect: string, dir?: strin
     // loser's ENOENT falls through to the exclusive create below
     const stolen = `${path}.stolen.${process.pid}`;
     try {
-      renameSync(path, stolen);
+      renameHookFile(path, stolen);
       // the steal took whatever the path held — if a fresher marker
       // landed between our stat and the rename, restore it and demote:
       // the block is already spent
-      if (fresh(statSync(stolen).mtimeMs)) {
+      if (fresh(statHookPath(stolen).mtimeMs)) {
         try {
-          linkSync(stolen, path);
+          linkHookFile(stolen, path);
         } catch {
           // another stop armed the marker while it sat aside
         }
@@ -1276,8 +1424,8 @@ export function takeStopGateBlock(sessionId: string, aspect: string, dir?: strin
     // no marker yet — this aspect's first block of the session
   }
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${now}\n`, { flag: 'wx' });
+    mkdirHookPath(dirname(path), { recursive: true });
+    writeHookFile(path, `${now}\n`, { flag: 'wx' });
     return true;
   } catch {
     // a concurrent stop took the block, or a stale marker could not be
@@ -1296,7 +1444,7 @@ function skillHinted(sessionId: string, skill: string, dir?: string): boolean {
     return false;
   }
   try {
-    return statSync(path).mtimeMs >= Date.now() - MARKER_TTL_MS;
+    return statHookPath(path).mtimeMs >= Date.now() - MARKER_TTL_MS;
   } catch {
     return false;
   }
@@ -1308,21 +1456,21 @@ function markSkillHinted(sessionId: string, skill: string, dir?: string): void {
     if (!path) {
       return;
     }
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirHookPath(dirname(path), { recursive: true });
     // exclusive create — concurrent post-tool hooks in the same session
     // both see no marker; only the first write wins, the loser's EEXIST
     // skips the prune too
     try {
-      writeFileSync(path, `${Date.now()}\n`, { flag: 'wx' });
+      writeHookFile(path, `${Date.now()}\n`, { flag: 'wx' });
     } catch {
       return;
     }
     // hinted/ sits below the dir armSession prunes, so stale markers
     // need their own sweep — same TTL, same best-effort
     const cutoff = Date.now() - MARKER_TTL_MS;
-    for (const f of readdirSync(dirname(path))) {
+    for (const f of readHookDir(dirname(path))) {
       try {
-        if (statSync(join(dirname(path), f)).mtimeMs < cutoff) {
+        if (statHookPath(join(dirname(path), f)).mtimeMs < cutoff) {
           rmSync(join(dirname(path), f));
         }
       } catch {
@@ -1409,8 +1557,8 @@ export function journalTrace(
     if (!path) {
       return;
     }
-    mkdirSync(dirname(path), { recursive: true });
-    const fresh = !existsSync(path);
+    mkdirHookPath(dirname(path), { recursive: true });
+    const fresh = !hookPathExists(path);
     // append + cap-check + trim is one critical section: concurrent
     // post-tool hooks are separate processes, and an append landing
     // between the snapshot read and the rewrite would be silently
@@ -1428,13 +1576,13 @@ export function journalTrace(
       if (process.env.BRO_AGENT_ID !== undefined && process.env.BRO_AGENT_ID !== '') {
         entry.agent = process.env.BRO_AGENT_ID;
       }
-      appendFileSync(path, `${JSON.stringify(entry)}\n`);
-      if (statSync(path).size > TRACE_JOURNAL_MAX_BYTES) {
-        const kept = readFileSync(path, 'utf8')
+      appendHookFile(path, `${JSON.stringify(entry)}\n`);
+      if (statHookPath(path).size > TRACE_JOURNAL_MAX_BYTES) {
+        const kept = readHookText(path, 'utf8')
           .split('\n')
           .filter(l => l !== '')
           .slice(-TRACE_JOURNAL_KEEP_LINES);
-        writeFileSync(path, `${kept.join('\n')}\n`);
+        writeHookFile(path, `${kept.join('\n')}\n`);
       }
     };
     try {
@@ -1449,9 +1597,9 @@ export function journalTrace(
       return;
     }
     const cutoff = Date.now() - MARKER_TTL_MS;
-    for (const f of readdirSync(dirname(path))) {
+    for (const f of readHookDir(dirname(path))) {
       try {
-        if (statSync(join(dirname(path), f)).mtimeMs < cutoff) {
+        if (statHookPath(join(dirname(path), f)).mtimeMs < cutoff) {
           rmSync(join(dirname(path), f));
         }
       } catch {
@@ -1553,15 +1701,15 @@ function probeReporter(event: string, probe: string): ProbeReporter {
  *  are separate processes); a lock timeout degrades to the plain
  *  append, never a stall. */
 function appendJournal(path: string, line: string, waitMs = 0): void {
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirHookPath(dirname(path), { recursive: true });
   const append = (): void => {
-    appendFileSync(path, line);
-    if (statSync(path).size > TRACE_JOURNAL_MAX_BYTES) {
-      const kept = readFileSync(path, 'utf8')
+    appendHookFile(path, line);
+    if (statHookPath(path).size > TRACE_JOURNAL_MAX_BYTES) {
+      const kept = readHookText(path, 'utf8')
         .split('\n')
         .filter(l => l !== '')
         .slice(-TRACE_JOURNAL_KEEP_LINES);
-      writeFileSync(path, `${kept.join('\n')}\n`);
+      writeHookFile(path, `${kept.join('\n')}\n`);
     }
   };
   try {
@@ -1637,13 +1785,13 @@ function flushPerf(sessionId: string, event: string, t0: number, deadline = fals
       ...(deadline ? { deadline: true } : {}),
     });
     emitBytesTotal = 0;
-    const fresh = !existsSync(path);
+    const fresh = !hookPathExists(path);
     appendJournal(path, `${rows.map(r => JSON.stringify(r)).join('\n')}\n`);
     if (fresh) {
       const cutoff = Date.now() - MARKER_TTL_MS;
-      for (const f of readdirSync(dirname(path))) {
+      for (const f of readHookDir(dirname(path))) {
         try {
-          if (statSync(join(dirname(path), f)).mtimeMs < cutoff) {
+          if (statHookPath(join(dirname(path), f)).mtimeMs < cutoff) {
             rmSync(join(dirname(path), f));
           }
         } catch {
@@ -1702,7 +1850,7 @@ const CONTEXT_CACHE_TTL_MS = 30_000;
 
 function cachedContextRead(file: string): string | undefined {
   try {
-    const row = JSON.parse(readFileSync(file, 'utf8')) as { ts?: number; text?: string };
+    const row = JSON.parse(readHookText(file, 'utf8')) as { ts?: number; text?: string };
     if (
       typeof row.ts === 'number' &&
       typeof row.text === 'string' &&
@@ -1718,7 +1866,7 @@ function cachedContextRead(file: string): string | undefined {
 
 function cachedContextWrite(file: string, text: string, t0: number): void {
   try {
-    const existing = JSON.parse(readFileSync(file, 'utf8')) as { ts?: number };
+    const existing = JSON.parse(readHookText(file, 'utf8')) as { ts?: number };
     if (typeof existing.ts === 'number' && existing.ts >= t0) {
       return;
     }
@@ -1726,17 +1874,17 @@ function cachedContextWrite(file: string, text: string, t0: number): void {
     // absent/torn — proceed to write
   }
   try {
-    mkdirSync(dirname(file), { recursive: true });
+    mkdirHookPath(dirname(file), { recursive: true });
     // tmp+rename — a torn write never poisons a later reader
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ ts: Date.now(), text }));
-    renameSync(tmp, file);
+    writeHookFile(tmp, JSON.stringify({ ts: Date.now(), text }));
+    renameHookFile(tmp, file);
     // opportunistic sweep — past-TTL entries are garbage anyway
-    for (const f of readdirSync(dirname(file))) {
+    for (const f of readHookDir(dirname(file))) {
       try {
         if (
           f.startsWith('ctx-') &&
-          statSync(join(dirname(file), f)).mtimeMs < Date.now() - CONTEXT_CACHE_TTL_MS
+          statHookPath(join(dirname(file), f)).mtimeMs < Date.now() - CONTEXT_CACHE_TTL_MS
         ) {
           rmSync(join(dirname(file), f));
         }
@@ -1840,17 +1988,17 @@ export function recordGuardEvents(
       }
       return;
     }
-    mkdirSync(gdir, { recursive: true });
+    mkdirHookPath(gdir, { recursive: true });
     for (const ev of coverage.events) {
-      writeFileSync(join(gdir, ev), '');
+      writeHookFile(join(gdir, ev), '');
     }
     if (coverage.trace) {
-      writeFileSync(join(gdir, '.trace'), '');
+      writeHookFile(join(gdir, '.trace'), '');
     }
     const body = [...coverage.events, ...(coverage.trace ? ['.trace'] : [])].join('\n') + '\n';
     const tmp = join(gdir, `.stamp-${process.pid}`);
-    writeFileSync(tmp, body);
-    renameSync(tmp, join(gdir, '.stamp'));
+    writeHookFile(tmp, body);
+    renameHookFile(tmp, join(gdir, '.stamp'));
     pruneStaleGuardEvents(gdir, coverage.events);
     if (!coverage.trace) {
       try {
@@ -2632,6 +2780,54 @@ async function emitStopGate(input: HookInput): Promise<void> {
   await Promise.all([emitStopGateBody(sessionId, goalP, eventName), contextP]);
 }
 
+/** Group same-aspect contributions in first-seen aspect order. */
+function groupGateContributions(
+  contributions: readonly GateContribution[]
+): Map<string, GateContribution[]> {
+  const byAspect = new Map<string, GateContribution[]>();
+  for (const c of contributions) {
+    let group = byAspect.get(c.aspect);
+    if (group === undefined) {
+      group = [];
+      byAspect.set(c.aspect, group);
+    }
+    group.push(c);
+  }
+  return byAspect;
+}
+
+function pushDefinedHint(hints: string[], hint: string | undefined): void {
+  if (hint !== undefined) {
+    hints.push(hint);
+  }
+}
+
+function passiveGateHints(group: readonly GateContribution[], hints: string[]): void {
+  for (const c of group) {
+    pushDefinedHint(hints, c.passive);
+  }
+}
+
+function unblockedGateHints(group: readonly GateContribution[], hints: string[]): void {
+  for (const c of group) {
+    pushDefinedHint(hints, c.armedHint ?? c.passive);
+  }
+}
+
+function spentBlockGateHints(group: readonly GateContribution[], hints: string[]): void {
+  for (const c of group) {
+    pushDefinedHint(hints, c.block ?? c.armedHint ?? c.passive);
+  }
+}
+
+function gateBlockMessages(group: readonly GateContribution[]): string[] {
+  const blockers: string[] = [];
+  for (const c of group) {
+    pushDefinedHint(blockers, c.block);
+  }
+  return blockers;
+}
+
 /** The contribution walk of the stop gate — the first ASPECT (in
  *  GATE_PRIORITY order) holding an armed block wins the emit, and
  *  every block that aspect produced rides ONE reason: the session
@@ -2651,46 +2847,22 @@ export function stopGateOutcome(
   dir?: string
 ): { block?: string; hints: string[] } {
   const hints: string[] = [];
-  const aspects: string[] = [];
-  const byAspect = new Map<string, GateContribution[]>();
-  for (const c of contributions) {
-    let group = byAspect.get(c.aspect);
-    if (group === undefined) {
-      group = [];
-      byAspect.set(c.aspect, group);
-      aspects.push(c.aspect);
-    }
-    group.push(c);
-  }
-  for (const aspect of aspects) {
-    const group = byAspect.get(aspect)!;
+  // Map iteration is insertion-ordered — the same first-seen aspect order
+  // the retired parallel array encoded, without an unchecked re-lookup.
+  for (const [aspect, group] of groupGateContributions(contributions)) {
     if (!armed.has(aspect)) {
-      for (const c of group) {
-        if (c.passive !== undefined) {
-          hints.push(c.passive);
-        }
-      }
+      passiveGateHints(group, hints);
       continue;
     }
-    const blockers = group.filter(c => c.block !== undefined);
+    const blockers = gateBlockMessages(group);
     if (blockers.length === 0) {
-      for (const c of group) {
-        const hint = c.armedHint ?? c.passive;
-        if (hint !== undefined) {
-          hints.push(hint);
-        }
-      }
+      unblockedGateHints(group, hints);
       continue;
     }
     if (takeStopGateBlock(sessionId, aspect, dir)) {
-      return { block: blockers.map(c => c.block!).join('\n'), hints };
+      return { block: blockers.join('\n'), hints };
     }
-    for (const c of group) {
-      const hint = c.block ?? c.armedHint ?? c.passive;
-      if (hint !== undefined) {
-        hints.push(hint);
-      }
-    }
+    spentBlockGateHints(group, hints);
   }
   return { hints };
 }
@@ -2976,10 +3148,10 @@ async function runPrepareCommitMsg(argv: string[]): Promise<void> {
 
 /** The ref guard reads its update list from stdin — but only when a
  *  pipe actually fed it. A bare `bro hooks reference-transaction` on a
- *  terminal must not block on readFileSync(0). */
+ *  terminal must not block on readHookText(0). */
 async function runRefGuard(argv: string[]): Promise<void> {
   try {
-    const stdinText = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
+    const stdinText = process.stdin.isTTY ? '' : readHookText(0, 'utf8');
     const { emitRefGuard } = await lazyRefguard();
     emitRefGuard(argv.slice(1), stdinText);
   } catch {
@@ -3260,16 +3432,16 @@ function parsePerfRow(line: string): PerfRow | undefined {
  *  that session's file; a torn write skips itself, not the report. */
 function readPerfRows(perfDir: string | null, sessionFilter?: string): PerfRow[] {
   const rows: PerfRow[] = [];
-  if (!perfDir || !existsSync(perfDir)) {
+  if (!perfDir || !hookPathExists(perfDir)) {
     return rows;
   }
   const wanted =
     sessionFilter === undefined ? undefined : `${sessionFilter.replace(/[^\w.-]/g, '_')}.jsonl`;
-  for (const f of readdirSync(perfDir)) {
+  for (const f of readHookDir(perfDir)) {
     if (!f.endsWith('.jsonl') || (wanted !== undefined && f !== wanted)) {
       continue;
     }
-    for (const line of readFileSync(join(perfDir, f), 'utf8').split('\n')) {
+    for (const line of readHookText(join(perfDir, f), 'utf8').split('\n')) {
       const row = line.trim() === '' ? undefined : parsePerfRow(line);
       if (row !== undefined) {
         rows.push(row);
