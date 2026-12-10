@@ -20,10 +20,12 @@ a CLI client over configured agents such as OpenCode and provider-a.
 
 `bro clients` installs bro _into_ agent clients — the native-plugin
 clients ship an adapter module the CLI writes to the client's own plugin
-directory. (`bro plugins` is the registry — plugins FOR bro; the agents
-that USE bro live under `bro clients`. The old
-`bro plugins install|uninstall|list` forms still route there with a
-stderr note naming the move.)
+directory. `bro plugins` is the registry — plugins FOR bro — while the
+agents that USE bro live under `bro clients`. The adapter mutation surface
+is duplicated rather than forwarded: `bro plugins install|uninstall|list`
+still runs the same client-adapter implementation in-process, with no
+stderr redirect note. New documentation uses the canonical `bro clients`
+spelling; do not read the legacy spelling as proof of a routing layer.
 
 | Command                                                                    | What it does                                                                       |
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |

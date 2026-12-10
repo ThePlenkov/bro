@@ -82,7 +82,7 @@ the host registry rather than a parallel list.
 ### Install
 
 `"plugin": ["@broject/bro"]` in `opencode.json`, or
-`bro plugins install opencode [--global|--local]` → catalog dir in
+`bro clients install opencode [--global|--local]` → catalog dir in
 `$XDG_CONFIG_HOME/opencode/plugins/bro/` or `.opencode/plugins/bro/`.
 CLI resolution: local dist → `bro` PATH → `npx @broject/bro@0.3.0`.
 **Single-scope contract (bro-b7mae):** verified on opencode 2.3.0
