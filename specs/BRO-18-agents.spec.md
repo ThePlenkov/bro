@@ -313,8 +313,9 @@ and the drift must be visible, not silent.
 
 <!-- SUPERSEDED: the normative Codex adapter contract moved to
 specs/agent-plugin/AGT-3-codex.spec.md. The text below is frozen migration
-history; the hooks path it names (integrations/codex/) is the pre-rename
-location — the live surface is plugins/codex/bro/. -->
+history; the hooks path it names (integrations/codex/) still exists in the
+tree but is the stale pre-migration copy — the live surface is
+plugins/codex/bro/ per AGT-3. -->
 
 <!-- Migrated source: specs/agent-plugin/codex.md; preserved verbatim. -->
 

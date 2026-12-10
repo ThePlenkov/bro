@@ -9,7 +9,8 @@ owns:
   - plugins/claude/
 aliases:
   - claude
-beads: []---
+beads: []
+---
 
 # AGT-2 — Claude Code: manifest surface, split post-tool, real stop block, skills-only assets
 

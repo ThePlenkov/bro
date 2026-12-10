@@ -9,7 +9,8 @@ owns:
   - plugins/herdr/
 aliases:
   - herdr
-beads: []---
+beads: []
+---
 
 # AGT-10 — herdr: supervision plane, not an agent host (boundary case)
 

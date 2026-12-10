@@ -17,7 +17,8 @@ owns:
 aliases:
   - agent-plugin
   - x-agent
-beads: []---
+beads: []
+---
 
 # AGT-1 — One bro, any agent X: the host-neutral agent-plugin contract
 

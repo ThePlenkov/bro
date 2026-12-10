@@ -9,7 +9,8 @@ owns:
   - plugins/codex/
 aliases:
   - codex
-beads: []---
+beads: []
+---
 
 # AGT-3 — Codex: manifest surface, all eight events, INSTRUCTIONS.md ownership map
 

@@ -10,7 +10,8 @@ owns:
   - packages/agent-plugins/opencode/
 aliases:
   - opencode
-beads: []---
+beads: []
+---
 
 # AGT-6 — OpenCode: v2 plugin bus, RPC channel, 8 bro_* tools, /bro + /act, TUI slots
 
