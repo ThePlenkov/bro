@@ -127,7 +127,7 @@ test('the pi type fixture is pinned to the supported release', () => {
   const pin = pkg.devDependencies?.['@earendil-works/pi-coding-agent'];
   assert.equal(
     pin,
-    '1.8.0',
+    '1.9.0',
     'the dev-time pi fixture must be an exact pin of the supported release — bump it deliberately, with this test, when the adapter is re-checked'
   );
   // the production surface never gains a pi dependency — the shipped
