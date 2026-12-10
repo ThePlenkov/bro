@@ -68,7 +68,7 @@
   "overrides": {
     "axios": "^1.20.0",
     "babel-plugin-module-resolver": {
-      "glob": "^14.0.6",
+      "glob": "^15.0.0",
       "minimatch": "11.0.12"
     },
     "body-parser": {
@@ -94,10 +94,10 @@
     "effect": "^4.1.5",
     "seroval": "^1.8.4",
     "seroval-plugins": "^1.8.1",
-    "glob": "^14.0.6",
+    "glob": "^15.0.0",
     "@opencode/util": {
       "minimatch": "11.0.12",
-      "glob": "^14.0.6"
+      "glob": "^15.0.0"
     },
     "cross-spawn": "^8.0.0",
     "@opentelemetry/resources": "^3.0.0",
