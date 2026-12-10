@@ -9,6 +9,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { gitBin, type MaybePromise, type ReviewFacade, withFileLock } from '@broject/core';
+import { guardWorkBranchPush, type PushGuard } from './git-host-identity.ts';
 import {
   activeDelegation,
   type ChildOutcome,
@@ -528,9 +529,14 @@ export const gitRun: GitRun = (args, cwd) =>
   execFileSync(gitBin(), args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8');
 
 /** bound-e2e's `push`: the verified slice's HEAD to its upstream branch.
- *  Hooks run (no `--no-verify`, ever); a refused push throws. */
-export function worktreePush(git: GitRun = gitRun) {
+ *  Hooks run (no `--no-verify`, ever); a refused push throws — the
+ *  identity guard refuses first, before the network sees the pack. */
+export function worktreePush(git: GitRun = gitRun, guard: PushGuard = guardWorkBranchPush) {
   return (_call: StageCall, worktree: string): MaybePromise<void> => {
+    const refused = guard(worktree, 'origin');
+    if (refused !== undefined) {
+      throw new Error(refused);
+    }
     git(['push', '--set-upstream', 'origin', 'HEAD'], worktree);
   };
 }

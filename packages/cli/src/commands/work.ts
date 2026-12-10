@@ -93,6 +93,7 @@ import {
 } from '@broject/rig';
 import { parseStackBranch } from '@broject/stack';
 import { assertMutableConfig } from '../config-policy.ts';
+import { alignWorktreeIdentity } from '../git-host-identity.ts';
 import { flag, positionals } from './args.ts';
 import { collectLoopRuns, type LoopRunView } from './loop-state.ts';
 import { cleanupTmpDirs, workerTmpRoots } from './tmp-sweep.ts';
@@ -994,6 +995,17 @@ function cmdEnter(argv: string[]): void {
 note: gitignored dirs (node_modules, dist) are not shared — install deps there`);
   if (r.stacked) {
     console.log(`stacked on ${base} — merge order runs bottom-up`);
+  }
+  // bro-16l — the first commit is the cheapest place to carry the right
+  // identity; the alignment is best-effort and skips silently when the
+  // remote does not classify
+  const identityLine = alignWorktreeIdentity(r.path, 'origin');
+  if (identityLine !== undefined) {
+    if (identityLine.startsWith('warning:')) {
+      console.error(identityLine);
+    } else {
+      console.log(identityLine);
+    }
   }
   if (r.claim.claimed) {
     console.log(`claimed bead ${r.claim.claimed} for this session`);

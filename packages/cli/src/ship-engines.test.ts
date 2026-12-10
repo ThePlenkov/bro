@@ -813,6 +813,22 @@ describe('bound-e2e push seam (bro-vzatz)', () => {
     assert.deepEqual(ran, [[['push', '--set-upstream', 'origin', 'HEAD'], '/wt']]);
     assert.ok(!ran[0]?.[0].includes('--no-verify'));
   });
+
+  test('a refusing identity guard throws before any push (bro-16l)', () => {
+    const ran: [string[], string][] = [];
+    assert.throws(
+      () =>
+        worktreePush(
+          (args, cwd) => {
+            ran.push([args, cwd]);
+            return '';
+          },
+          () => 'push refused by the identity guard: github.com would decline these commits'
+        )(call, '/wt'),
+      /push refused by the identity guard/
+    );
+    assert.deepEqual(ran, []);
+  });
 });
 
 /** Run/item/customer identities the fanout-drive fixtures share — one
