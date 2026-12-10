@@ -289,7 +289,6 @@ function fileMissingAcrossWorktrees(roots: string[], path: string): boolean | un
       inconclusive = true;
       continue;
     }
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside this root, realpath-verified
     const missing = fileMissing(resolve(root, rel));
     if (missing === false) {
       return false;
@@ -436,6 +435,111 @@ function closeChunks(candidates: OpenCandidate[]): OpenCandidate[][] {
   return out;
 }
 
+/** Rows `bd update --json` printed for the conditional close prep. Only a
+ *  row the mutation itself reports as blocked+unassigned is close-prepared;
+ *  malformed output is backend contract drift, never an empty success. */
+function closePreparedRow(row: unknown): TaskRow {
+  if (typeof row !== 'object') {
+    throw new BdCompatError('bd update --json rows lack a string `id` — output shape drifted');
+  }
+  if (row === null) {
+    throw new BdCompatError('bd update --json rows lack a string `id` — output shape drifted');
+  }
+  const r = row as TaskRow;
+  if (typeof r.id !== 'string') {
+    throw new BdCompatError('bd update --json rows lack a string `id` — output shape drifted');
+  }
+  return r;
+}
+
+/** The prepared close marker is the state the guarded update itself
+ *  reports: blocked and still unassigned. */
+function closePreparedId(row: unknown): string | undefined {
+  const r = closePreparedRow(row);
+  if ((r.status ?? '').toLowerCase() !== 'blocked') {
+    return undefined;
+  }
+  if ((r.assignee ?? '').trim() !== '') {
+    return undefined;
+  }
+  return r.id;
+}
+
+function parseClosePreparedIds(out: string): Set<string> {
+  if (out.trim() === '') {
+    return new Set();
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(out) as unknown;
+  } catch (err) {
+    throw new BdCompatError(
+      `bd update returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (!Array.isArray(payload)) {
+    throw new BdCompatError('bd update --json returned a non-array shape — output drifted');
+  }
+  const ids = payload.flatMap(row => {
+    const id = closePreparedId(row);
+    return id === undefined ? [] : [id];
+  });
+  return new Set(ids);
+}
+
+/** Best-effort compensation for the close prep's intermediate state. The
+ *  same CAS shape means rows already closed by a partial `bd close` (or
+ *  independently mutated) are untouched; only still-blocked+unassigned rows
+ *  return to open. */
+function rollbackClosePrepared(dir: string, ids: string[]): void {
+  if (ids.length === 0) {
+    return;
+  }
+  const r = bdTry(
+    ['update', ...ids, '--status', 'open', '--if-status', 'blocked', '--if-assignee', ''],
+    CLOSE_TIMEOUT_MS,
+    dir
+  );
+  if (r.code !== 0 && r.code !== 13) {
+    console.error(
+      `warning: rollback of prepared sweep closes failed — ${r.err || `exit ${r.code}`}; ` +
+        'rows may be left blocked; inspect and reopen them manually'
+    );
+  }
+}
+
+/** `bd close` has no compare-and-set guard, so the close is two-phase.
+ *  First one bulk guarded update moves rows that are STILL open+unassigned
+ *  to blocked; bd's claim CAS requires status open, so a successful
+ *  transition closes the claim race before the reason-carrying close write.
+ *  Exit 13 is bd's documented all-guard-mismatch result — those racers are
+ *  skips, while rows whose own mutation succeeded are still close-prepared. */
+function prepareOpenClose(dir: string, candidates: OpenCandidate[]): Set<string> {
+  const ids = candidates.map(c => c.id);
+  const args = [
+    'update',
+    ...ids,
+    '--status',
+    'blocked',
+    '--if-status',
+    'open',
+    '--if-assignee',
+    '',
+    '--json',
+  ];
+  const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
+  if (r.code !== 0 && r.code !== 13) {
+    rollbackClosePrepared(dir, ids);
+    fail(`bd conditional close prepare failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
+  }
+  try {
+    return parseClosePreparedIds(r.out);
+  } catch (err) {
+    rollbackClosePrepared(dir, ids);
+    throw err;
+  }
+}
+
 /** The write shape is bulk even when a huge queue chunks argv: each
  *  `bd close` carries many ids plus one positionally-mapped --reason per
  *  id — never a per-bead shell-out loop. */
@@ -539,12 +643,29 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
     if (live.length === 0) {
       continue;
     }
-    const args = ['close', ...live.map(c => c.id)];
-    for (const c of live) {
+    const prepared = prepareOpenClose(dir, live);
+    const closeable = live.filter(c => {
+      if (prepared.has(c.id)) {
+        return true;
+      }
+      console.log(
+        `skipped\t${sanitize(c.id)}\tclaim or status changed while closing — not closing`
+      );
+      return false;
+    });
+    if (closeable.length === 0) {
+      continue;
+    }
+    const args = ['close', ...closeable.map(c => c.id)];
+    for (const c of closeable) {
       args.push('--reason', closeReason(c));
     }
     const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
     if (r.code !== 0) {
+      rollbackClosePrepared(
+        dir,
+        closeable.map(c => c.id)
+      );
       // Earlier chunks may already have closed beads — the operator must see
       // them even though the run dies here, or the close report lies by
       // omission about a partially-mutated store.
@@ -554,7 +675,7 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
       // eslint-disable-next-line xss/no-mixed-html -- fail() writes to stderr in a CLI; there is no HTML context
       fail(`bd close failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
     }
-    closed.push(...live);
+    closed.push(...closeable);
   }
   return closed;
 }
