@@ -41,6 +41,12 @@ exclude_paths:
   # cannot prove join() arguments literal; nothing user-controlled ever
   # reaches these reads — the script has no external input beyond argv flags.
   - 'scripts/gen-plugins.ts'
+  # check-release-pins.ts is the release-time verification scanner: every
+  # fs path derives from the compile-time constant SCAN_ROOTS/VERSION_FILES
+  # lists joined onto the repo root, and the pin regex scans bro's own
+  # committed tree — the script has no external input beyond the version
+  # argv. Same intentional-boundary class as gen-plugins.ts.
+  - 'scripts/check-release-pins.ts'
   # published-surface.ts carries legacy nested-alternation help-grammar
   # regexes (ALT_SIG, SPACED_SLOT) that predate the safe-regex rule and only
   # surfaced when the file entered the bro-msah5 diff. They parse bro's own
