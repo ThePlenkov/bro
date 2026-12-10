@@ -178,6 +178,34 @@ describe('bro sweep open', () => {
     });
   });
 
+  test('a file present in a sibling worktree is live — absence here is not dead-file evidence', () => {
+    const f = fixture([
+      open('fx-debt-sibling', { labels: ['debt'], metadata: { path: 'live.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const sibling = join(f.root, 'sibling');
+      git(['worktree', 'add', sibling, '-b', 'side'], f.main);
+      writeFileSync(join(sibling, 'live.ts'), 'export {};\\n');
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: nothing stale/);
+      assert.equal(bead(f.db, 'fx-debt-sibling')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
+  test('a claim landing after the write-time reread beats the close — the CAS refuses it', () => {
+    const f = fixture([open('fx-debt-race', { labels: ['debt'], metadata: { path: 'gone.ts' } })]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open'], { FAKE_BD_CLAIM_BEFORE_GUARD: 'fx-debt-race' });
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /skipped\tfx-debt-race\tclaim or status changed while closing/);
+      assert.equal(bead(f.db, 'fx-debt-race')?.status, 'in_progress');
+      assert.equal(bead(f.db, 'fx-debt-race')?.assignee, 'racer');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
   test('--dry-run reports the same candidates without writing', () => {
     const f = fixture(
       [

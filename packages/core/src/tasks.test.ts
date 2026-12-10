@@ -86,6 +86,33 @@ function logLines(log: string): string[] {
   return readFileSync(log, 'utf8').trim().split('\n');
 }
 
+/** Row-shaped fixture data without repeating the id-string mapping at every
+ *  fake store boundary. */
+function rowsOf<T>(ids: readonly T[]): { id: T }[] {
+  return ids.map(id => ({ id }));
+}
+
+type BoundedReadCall = { ids: string[]; ms: number };
+
+/** One recording fake for bounded batch reads — the tests vary the clock
+ *  interaction through `onRead` rather than duplicating the store seam. */
+function boundedReadStore(calls: BoundedReadCall[], onRead?: () => void): TaskStore {
+  const readBounded = (ids: string[], ms: number) => {
+    calls.push({ ids, ms });
+    onRead?.();
+    return rowsOf(ids);
+  };
+  return {
+    getManyWithTimeout: readBounded,
+    getMany: () => {
+      throw new Error('plain getMany must not run when the bounded read exists');
+    },
+    get: () => {
+      throw new Error('get must not run when a batch exists');
+    },
+  } as unknown as TaskStore;
+}
+
 describe('taskStore', { skip: WIN32 }, () => {
   test('list maps the filter onto bd list args', () => {
     withFakeBd({}, log => {
@@ -207,7 +234,7 @@ describe('taskStore', { skip: WIN32 }, () => {
     assert.deepEqual(calls, ['a', 'gone', 'b']);
     // and a store WITH the verb never falls back to get
     const batched = {
-      getMany: (ids: string[]) => ids.map(id => ({ id })),
+      getMany: (ids: string[]) => rowsOf(ids),
       get: () => {
         throw new Error('get must not run when getMany exists');
       },
@@ -223,7 +250,7 @@ describe('taskStore', { skip: WIN32 }, () => {
     const batched = {
       getMany: (ids: string[]) => {
         calls.push(ids);
-        return ids.map(id => ({ id }));
+        return rowsOf(ids);
       },
       get: () => {
         throw new Error('get must not run when getMany exists');
@@ -240,33 +267,38 @@ describe('taskStore', { skip: WIN32 }, () => {
   });
 
   test('getTasks with a timeout uses the bounded batch capability chunk-wise', () => {
-    const calls: { ids: string[]; ms: number }[] = [];
-    const batched = {
-      getManyWithTimeout: (ids: string[], ms: number) => {
-        calls.push({ ids, ms });
-        return ids.map(id => ({ id }));
-      },
-      getMany: () => {
-        throw new Error('plain getMany must not run when the bounded read exists');
-      },
-      get: () => {
-        throw new Error('get must not run when a batch exists');
-      },
-    } as unknown as TaskStore;
+    const calls: BoundedReadCall[] = [];
+    const batched = boundedReadStore(calls);
     const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);
     assert.equal(getTasks(batched, ids, 12_345).length, 501);
     assert.deepEqual(
       calls.map(c => c.ids.length),
       [500, 1]
     );
-    assert.deepEqual(
-      calls.map(c => c.ms),
-      [12_345, 12_345]
-    );
+    assert.equal(calls[0]?.ms, 12_345);
+    assert.ok((calls[1]?.ms ?? 0) <= 12_345);
     assert.deepEqual(
       calls.flatMap(c => c.ids),
       ids
     );
+  });
+
+  test('getTasks timeout is one batch deadline across chunks, not a per-chunk budget', () => {
+    const realNow = Date.now;
+    let now = 1_000;
+    Date.now = () => now;
+    const calls: BoundedReadCall[] = [];
+    const batched = boundedReadStore(calls, () => {
+      now += 4_000;
+    });
+    try {
+      const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);
+      assert.equal(getTasks(batched, ids, 10_000).length, 501);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(calls[0]?.ms, 10_000);
+    assert.equal(calls[1]?.ms, 6_000);
   });
 
   test('getTasks with a timeout keeps the plain batch when no bounded capability exists', () => {
@@ -274,7 +306,7 @@ describe('taskStore', { skip: WIN32 }, () => {
     const batched = {
       getMany: (ids: string[]) => {
         calls.push(ids);
-        return ids.map(id => ({ id }));
+        return rowsOf(ids);
       },
       get: () => {
         throw new Error('get must not run when getMany exists');
@@ -302,7 +334,7 @@ describe('taskStore', { skip: WIN32 }, () => {
     assert.deepEqual(calls, ['a', 'gone', 'b']);
     // and a store WITH the verb never falls back to get
     const batched = {
-      getMany: (ids: string[]) => Promise.resolve(ids.map(id => ({ id }))),
+      getMany: (ids: string[]) => Promise.resolve(rowsOf(ids)),
       get: () => Promise.reject(new Error('get must not run when getMany exists')),
     } as unknown as TaskStoreAsync;
     assert.deepEqual(
@@ -316,7 +348,7 @@ describe('taskStore', { skip: WIN32 }, () => {
     const batched = {
       getMany: (ids: string[]) => {
         calls.push(ids);
-        return Promise.resolve(ids.map(id => ({ id })));
+        return Promise.resolve(rowsOf(ids));
       },
       get: () => Promise.reject(new Error('get must not run when getMany exists')),
     } as unknown as TaskStoreAsync;
