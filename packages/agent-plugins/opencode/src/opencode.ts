@@ -174,6 +174,12 @@ async function finishStopGate(options: StopGateOptions): Promise<void> {
   try {
     await reprompt(sessionID, message);
   } catch (err) {
+    // the one-shot is a DELIVERY guard, not an attempt counter: when the
+    // reprompt never reached the host, release it so the next stop event
+    // gets exactly one retry. Success stays sticky — this must not become
+    // a retry loop.
+    gated.delete(sessionID);
+    persistGated();
     await log('error', `stop gate could not re-prompt: ${errorText(err)}`);
   }
 }
@@ -1002,6 +1008,7 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
     }
     return Promise.resolve(undefined);
   };
+  let lastMissingRepromptWarning = 0;
   const core = makeCore({
     // ctx.location is where this plugin instance loaded — the right cwd
     // for hook spawns; cwd() is the floor when a runtime omits it.
@@ -1011,7 +1018,16 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
     reprompt: (sessionID, text) => {
       const session = ctx.session;
       const fn = session?.prompt?.bind(session) ?? session?.synthetic?.bind(session);
-      return fn ? fn({ sessionID, text }) : Promise.resolve(undefined);
+      if (!fn) {
+        // same loud-once cadence as the dead stop probe: a host without
+        // either reprompt API consumes the gate silently otherwise
+        if (Date.now() - lastMissingRepromptWarning >= 15 * 60_000) {
+          lastMissingRepromptWarning = Date.now();
+          void log('warn', 'stop gate re-prompt unavailable — host exposes no session prompt API');
+        }
+        return Promise.resolve(undefined);
+      }
+      return fn({ sessionID, text });
     },
     persist: makePersistence(ctx.storage),
   });
@@ -1350,7 +1366,17 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
             .catch(() => {});
         }
       }
-    })().catch(() => {});
+    })()
+      .then(() => {
+        if (!controller.signal.aborted) {
+          void log('warn', 'bro event stream ended — stop gate inactive');
+        }
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          void log('warn', `bro event stream ended — stop gate inactive (${errorText(err)})`);
+        }
+      });
   }
 
   // one line that says the plugin is LIVE — the host's own log carries
