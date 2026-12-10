@@ -222,13 +222,17 @@ describe('bro work e2e — enter uses the remote default base (bro-k0kzv)', () =
 });
 
 describe('bro work e2e — enter clears inherited tracking (bro-48j)', () => {
-  /** `git config --get` exits 1 on an unset key — the miss is the pass
-   *  condition, so the throwing git() is probed, not called. */
+  /** `git config --get` exits 1 on an unset key — only that miss is the
+   *  pass condition, so the throwing git() is probed, not called; any
+   *  other failure rethrows (a broken git call must not read as unset). */
   const configGet = (dir: string, key: string): string | null => {
     try {
       return git(['config', '--get', key], dir).trim();
-    } catch {
-      return null; // rc=1 — the key is unset
+    } catch (e) {
+      if ((e as { status?: number }).status === 1) {
+        return null; // rc=1 — the key is unset
+      }
+      throw e;
     }
   };
 
@@ -272,6 +276,23 @@ describe('bro work e2e — enter clears inherited tracking (bro-48j)', () => {
       assert.match(r.stderr, /cleared inherited tracking for work\/fix-inherit/);
       assert.equal(configGet(main, 'branch.work/fix-inherit.merge'), null);
       assert.equal(configGet(main, 'branch.work/fix-inherit.remote'), null);
+    });
+  });
+
+  test('an existing branch checked out by name keeps its config', () => {
+    const { root, main } = workFixture();
+    inside(main, root, () => {
+      originRemote(root, main);
+      // a pre-existing branch polluted with the base's merge target —
+      // enter checks it out rather than minting, and must not rewrite
+      // config it does not own
+      git(['branch', 'work/fix-existing', 'main'], main);
+      git(['config', 'branch.work/fix-existing.merge', 'refs/heads/main'], main);
+      git(['config', 'branch.work/fix-existing.remote', 'origin'], main);
+      const r = runCli(['work', 'enter', 'fix-existing'], { cwd: main });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(configGet(main, 'branch.work/fix-existing.merge'), 'refs/heads/main');
+      assert.equal(configGet(main, 'branch.work/fix-existing.remote'), 'origin');
     });
   });
 });

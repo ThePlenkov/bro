@@ -52,13 +52,19 @@ branch already safe):
   self-tracking upstream, keep it.
 - Anything else → `git config --unset` both `branch.<branch>.merge` and
   `branch.<branch>.remote`, and print the house-style `work: note —`
-  line on stderr naming the branch and the `push -u <remote>` remedy.
-- Best-effort: an unset that fails leaves enter unaffected; the note is
-  the operator's signal. This mirrors `recordStackEdge`'s advisory
-  posture — enter must not fail because a config write did.
+  line on stderr naming the branch and the `push -u REMOTE` remedy.
+- Best-effort: an unset that fails leaves enter unaffected, but the
+  note must not claim a clear that did not land — a failed unset prints
+  a `work: warning —` naming the residual risk instead. This mirrors
+  `recordStackEdge`'s advisory posture — enter must not fail because a
+  config write did.
 
-After the fix, a bare `git push` on a fresh work branch fails with "no
-upstream branch" under every `push.default` — loud, never silent-main.
+After the fix, the inherited base target is gone. For the `push.default`
+modes that require an upstream (`upstream`, `simple` with
+`push.autoSetupRemote` unset), a bare `git push` on a fresh work branch
+then fails loudly with "no upstream branch" — loud, never silent-main.
+`current`/`matching` follow their own branch-name rules and never
+inherited the base target in the first place.
 
 ### Non-goals
 
@@ -66,7 +72,8 @@ upstream branch" under every `push.default` — loud, never silent-main.
   tracking config; the mint-time guard stops the bug at its source and
   retroactive sweeps mutate config bro does not own.
 - bro does not change or document the user's `push.default` — the
-  neutralization removes the hazard for every `push.default` value.
+  neutralization removes the inherited-upstream routing; bare-push
+  behavior for modes that do not require an upstream remains git's own.
 
 ## Tests
 

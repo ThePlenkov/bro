@@ -847,12 +847,16 @@ function worktreeAddArgs(
  *  local base under inherit/always. With push.default=upstream a bare
  *  `git push` then follows that merge target and lands the work branch
  *  ONTO the base branch. A work branch has no remote life of its own
- *  until its first explicit `push -u`, so both keys go: the bare push
- *  fails loudly with "no upstream branch" under every push.default
- *  instead of silently targeting the base. Fresh mints only — an
- *  existing branch checked out by name may legitimately track its own
- *  remote ref. Best-effort, like the stack edge: a failed unset must
- *  not break enter. */
+ *  until its first explicit `push -u`, so both keys go: the inherited
+ *  base target is removed, and the push.default modes that require an
+ *  upstream (upstream/simple without push.autoSetupRemote) then fail
+ *  loudly with "no upstream branch" instead of silently targeting the
+ *  base — current/matching follow their own branch-name rules and never
+ *  inherit the base. Fresh mints only — an existing branch checked out
+ *  by name may legitimately track its own remote ref. Best-effort, like
+ *  the stack edge: a failed unset must not break enter, but the note
+ *  must not claim a clear that did not land — a surviving merge target
+ *  still routes upstream-mode pushes onto the base. */
 function clearInheritedUpstream(branch: string): void {
   const merge = gitTry(['config', '--get', `branch.${branch}.merge`]);
   if (merge.code !== 0) {
@@ -861,11 +865,18 @@ function clearInheritedUpstream(branch: string): void {
   if (merge.out.trim() === `refs/heads/${branch}`) {
     return; // tracks its own remote ref — a legit upstream, keep it
   }
-  gitTry(['config', '--unset', `branch.${branch}.merge`]);
+  const cleared = gitTry(['config', '--unset', `branch.${branch}.merge`]);
   gitTry(['config', '--unset', `branch.${branch}.remote`]);
+  if (cleared.code === 0) {
+    console.error(
+      `work: note — cleared inherited tracking for ${branch}; ` +
+        'a bare push must not target the base branch — set its own upstream with git push -u REMOTE'
+    );
+    return;
+  }
   console.error(
-    `work: note — cleared inherited tracking for ${branch}; ` +
-      'a bare push must not target the base branch — push -u <remote> to set its own upstream'
+    `work: warning — could not clear inherited tracking for ${branch} (${cleared.err.trim()}); ` +
+      'a bare push may still target the base branch — set its own upstream with git push -u REMOTE'
   );
 }
 
