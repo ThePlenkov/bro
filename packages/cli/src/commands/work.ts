@@ -870,13 +870,13 @@ function clearInheritedUpstream(branch: string): void {
   if (cleared.code === 0) {
     console.error(
       `work: note — cleared inherited tracking for ${branch}; ` +
-        'a bare push must not target the base branch — set its own upstream with git push -u REMOTE'
+        'a bare push must not target the base branch — set its own upstream with git push -u REMOTE HEAD'
     );
     return;
   }
   console.error(
     `work: warning — could not clear inherited tracking for ${branch} (${cleared.err.trim()}); ` +
-      'a bare push may still target the base branch — set its own upstream with git push -u REMOTE'
+      'a bare push may still target the base branch — set its own upstream with git push -u REMOTE HEAD'
   );
 }
 

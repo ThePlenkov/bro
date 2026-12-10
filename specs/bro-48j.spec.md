@@ -64,7 +64,7 @@ modes that require an upstream (`upstream`, `simple` with
 `push.autoSetupRemote` unset), a bare `git push` on a fresh work branch
 then fails loudly with "no upstream branch" — loud, never silent-main.
 `current`/`matching` follow their own branch-name rules and never
-inherited the base target in the first place.
+inherit the base target in the first place.
 
 ### Non-goals
 
