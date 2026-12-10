@@ -1054,6 +1054,8 @@ async function finishStopGate(options) {
 	try {
 		await reprompt(sessionID, message);
 	} catch (err) {
+		gated.delete(sessionID);
+		persistGated();
 		await log("error", `stop gate could not re-prompt: ${errorText(err)}`);
 	}
 }
@@ -1067,6 +1069,22 @@ async function finishStopGate(options) {
 function toolSucceeded(metadata) {
 	if (metadata?.error !== void 0) return false;
 	return typeof metadata?.exit === "number" ? metadata.exit === 0 : true;
+}
+/** Per-session runtime state is bounded independently of server uptime. */
+const MAX_SESSION_CACHE_ENTRIES = 200;
+/** Read an insertion-ordered LRU entry and refresh its recency. */
+function lruGet(cache, key) {
+	if (!cache.has(key)) return;
+	const value = cache.get(key);
+	cache.delete(key);
+	cache.set(key, value);
+	return value;
+}
+/** Insert at the newest end and evict the oldest entry past the cap. */
+function lruSet(cache, key, value) {
+	if (cache.has(key)) cache.delete(key);
+	cache.set(key, value);
+	if (cache.size > 200) cache.delete(cache.keys().next().value);
 }
 function makeCore(input) {
 	const directory = input.directory;
@@ -1154,7 +1172,7 @@ function makeCore(input) {
 	* answer (including an empty one) is sticky. */
 	const rehydration = /* @__PURE__ */ new Map();
 	const hydrate = (sessionID, event) => {
-		const pending = rehydration.get(sessionID);
+		const pending = lruGet(rehydration, sessionID);
 		if (pending) return pending;
 		notify("debug", `bro hydrate starting for session=${sessionID} event=${event}`);
 		const started = probe(event, { session_id: sessionID }, REHYDRATION_TIMEOUT_MS).then((control) => {
@@ -1163,7 +1181,7 @@ function makeCore(input) {
 			if (ctx) notify("debug", `bro hydrate injected context for session=${sessionID} len=${ctx.length}`);
 			return ctx;
 		});
-		rehydration.set(sessionID, started);
+		lruSet(rehydration, sessionID, started);
 		return started;
 	};
 	/** Sessions that already got their one re-prompt. */
@@ -1256,7 +1274,9 @@ function makeCore(input) {
 	*  gate in one step. */
 	const onEvent = async (type, props) => {
 		const sessionID = typeof props.sessionID === "string" ? props.sessionID : void 0;
-		if (sessionID !== void 0 && !live.has(sessionID)) live.set(sessionID, ++liveSeq);
+		if (sessionID !== void 0) {
+			if (lruGet(live, sessionID) === void 0) lruSet(live, sessionID, ++liveSeq);
+		}
 		switch (type) {
 			case "session.execution.started":
 				if (sessionID !== void 0) hydrate(sessionID, "session-start");
@@ -1572,6 +1592,7 @@ async function BroSetup(ctx) {
 		} catch {}
 		return Promise.resolve(void 0);
 	};
+	let lastMissingRepromptWarning = 0;
 	const core = makeCore({
 		directory: ctx.location?.directory ?? process.cwd(),
 		options: ctx.options,
@@ -1579,10 +1600,17 @@ async function BroSetup(ctx) {
 		reprompt: (sessionID, text) => {
 			const session = ctx.session;
 			const fn = session?.prompt?.bind(session) ?? session?.synthetic?.bind(session);
-			return fn ? fn({
+			if (!fn) {
+				if (Date.now() - lastMissingRepromptWarning >= 9e5) {
+					lastMissingRepromptWarning = Date.now();
+					log("warn", "stop gate re-prompt unavailable — host exposes no session prompt API");
+				}
+				return Promise.resolve(void 0);
+			}
+			return fn({
 				sessionID,
 				text
-			}) : Promise.resolve(void 0);
+			});
 		},
 		persist: makePersistence(ctx.storage)
 	});
@@ -1798,7 +1826,11 @@ async function BroSetup(ctx) {
 			const type = typeof e?.type === "string" ? e.type : "";
 			if (type) core.onEvent(type, asRecord(e?.properties) ?? asRecord(e?.data) ?? {}).catch(() => {});
 		}
-	})().catch(() => {});
+	})().then(() => {
+		if (!controller.signal.aborted) log("warn", "bro event stream ended — stop gate inactive");
+	}).catch((err) => {
+		if (!controller.signal.aborted) log("warn", `bro event stream ended — stop gate inactive (${errorText(err)})`);
+	});
 	await log("info", `plugin ready — ${skills.length} bro skill(s), RPC 'bro' registered`);
 	return async () => {
 		controller.abort();
@@ -1849,4 +1881,4 @@ const defined = Plugin.define({
 	id: "bro",
 	setup: BroSetup
 });
-export { BroSetup, collectBroSkills, defined as default, isBroSkillsRoot, skillRoots, toolSucceeded };
+export { BroSetup, MAX_SESSION_CACHE_ENTRIES, collectBroSkills, defined as default, isBroSkillsRoot, lruGet, lruSet, skillRoots, toolSucceeded };

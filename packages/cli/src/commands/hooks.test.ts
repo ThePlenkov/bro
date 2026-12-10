@@ -30,7 +30,9 @@ import {
   isSelfToolCommand,
   journalCommand,
   journalTrace,
+  MAX_CONNECTOR_OUTPUT_BYTES,
   readArmed,
+  runExternalCommand,
   readCodexInstructions,
   armDetail,
   claimNudgeLines,
@@ -175,6 +177,27 @@ describe('hook journal and occupancy lock bounds', () => {
         else process.env.BRO_TELEMETRY = telemetry;
       }
     });
+  });
+});
+
+describe('external hook connector output cap', () => {
+  test('an endless connector is killed and truncated at the byte cap', async () => {
+    const root = tmpDir('bro-hooks-cap-');
+    const script = join(root, 'endless.js');
+    writeFileSync(
+      script,
+      'setInterval(() => process.stdout.write("x".repeat(65536)), 1)\n'
+    );
+    const result = await runExternalCommand({
+      command: `node "${script}"`,
+      input: '{}\n',
+      timeoutMs: 10_000,
+      cwd: root,
+    });
+    assert.equal(result.truncated, true);
+    assert.equal(result.timedOut, false);
+    assert.equal(Buffer.byteLength(result.stdout), MAX_CONNECTOR_OUTPUT_BYTES);
+    assert.notEqual(result.code, 0);
   });
 });
 

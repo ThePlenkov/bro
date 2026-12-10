@@ -3071,7 +3071,18 @@ async function dispatchHook(
   }
 }
 
-type ExternalRun = { stdout: string; code: number | null; timedOut: boolean };
+type ExternalRun = {
+  stdout: string;
+  code: number | null;
+  timedOut: boolean;
+  truncated: boolean;
+};
+
+/** Connector stdout is context, not a log file: cap the accumulated bytes
+ *  so an endless or wedged connector cannot grow the hook process without
+ *  bound. One MiB is far above a legitimate hook answer and small enough
+ *  to keep the failure cheap. */
+export const MAX_CONNECTOR_OUTPUT_BYTES = 1024 * 1024;
 
 interface ExternalCommandOptions {
   command: string;
@@ -3080,7 +3091,7 @@ interface ExternalCommandOptions {
   cwd: string;
 }
 
-function runExternalCommand({
+export function runExternalCommand({
   command,
   input,
   timeoutMs,
@@ -3101,26 +3112,52 @@ function runExternalCommand({
       }
     );
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
     let timedOut = false;
+    let truncated = false;
+    let settled = false;
+    const finish = (code: number | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code, timedOut, truncated });
+    };
+    const killProcessGroup = (): void => {
+      if (child.pid === undefined) {
+        return;
+      }
+      try {
+        process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      if (child.pid !== undefined) {
-        try {
-          process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL');
-        } catch {
-          child.kill('SIGKILL');
-        }
-      }
+      killProcessGroup();
     }, timeoutMs);
-    child.stdout.on('data', chunk => chunks.push(Buffer.from(chunk)));
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code: null, timedOut });
+    child.stdout.on('data', chunk => {
+      if (truncated) {
+        return;
+      }
+      const buf = Buffer.from(chunk);
+      const remaining = MAX_CONNECTOR_OUTPUT_BYTES - totalBytes;
+      if (buf.length <= remaining) {
+        chunks.push(buf);
+        totalBytes += buf.length;
+        return;
+      }
+      if (remaining > 0) {
+        chunks.push(buf.subarray(0, remaining));
+        totalBytes += remaining;
+      }
+      truncated = true;
+      killProcessGroup();
     });
-    child.on('close', code => {
-      clearTimeout(timer);
-      resolve({ stdout: Buffer.concat(chunks).toString('utf8'), code, timedOut });
-    });
+    child.on('error', () => finish(null));
+    child.on('close', code => finish(code));
     child.stdin.end(input);
   });
 }
@@ -3157,6 +3194,7 @@ function reportExternalConnectorRun(
       connector: connector.command,
       ms: Date.now() - startedAt,
       ...(result.timedOut ? { timedOut: true as const } : {}),
+      ...(result.truncated ? { truncated: true as const } : {}),
       ...(failed && !result.timedOut ? { failed: true as const } : {}),
     },
   ]);

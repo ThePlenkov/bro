@@ -174,6 +174,12 @@ async function finishStopGate(options: StopGateOptions): Promise<void> {
   try {
     await reprompt(sessionID, message);
   } catch (err) {
+    // the one-shot is a DELIVERY guard, not an attempt counter: when the
+    // reprompt never reached the host, release it so the next stop event
+    // gets exactly one retry. Success stays sticky — this must not become
+    // a retry loop.
+    gated.delete(sessionID);
+    persistGated();
     await log('error', `stop gate could not re-prompt: ${errorText(err)}`);
   }
 }
@@ -190,6 +196,31 @@ export function toolSucceeded(metadata: Record<string, unknown> | null): boolean
     return false;
   }
   return typeof metadata?.exit === 'number' ? metadata.exit === 0 : true;
+}
+
+/** Per-session runtime state is bounded independently of server uptime. */
+export const MAX_SESSION_CACHE_ENTRIES = 200;
+
+/** Read an insertion-ordered LRU entry and refresh its recency. */
+export function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  if (!cache.has(key)) {
+    return undefined;
+  }
+  const value = cache.get(key) as V;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+/** Insert at the newest end and evict the oldest entry past the cap. */
+export function lruSet<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  if (cache.size > MAX_SESSION_CACHE_ENTRIES) {
+    cache.delete(cache.keys().next().value as K);
+  }
 }
 
 /** Everything both majors share: lazy command resolution, the probe, the
@@ -333,7 +364,7 @@ function makeCore(input: BroCoreInput) {
     sessionID: string,
     event: 'session-start' | 'post-compaction'
   ): Promise<string | undefined> => {
-    const pending = rehydration.get(sessionID);
+    const pending = lruGet(rehydration, sessionID);
     if (pending) {
       return pending;
     }
@@ -356,7 +387,7 @@ function makeCore(input: BroCoreInput) {
         return ctx;
       }
     );
-    rehydration.set(sessionID, started);
+    lruSet(rehydration, sessionID, started);
     return started;
   };
   /** Sessions that already got their one re-prompt. */
@@ -489,8 +520,11 @@ function makeCore(input: BroCoreInput) {
     const sessionID = typeof props.sessionID === 'string' ? props.sessionID : undefined;
     // any session-scoped event proves liveness — mint the token only
     // once, or every event would invalidate an in-flight idle gate
-    if (sessionID !== undefined && !live.has(sessionID)) {
-      live.set(sessionID, ++liveSeq);
+    if (sessionID !== undefined) {
+      const instance = lruGet(live, sessionID);
+      if (instance === undefined) {
+        lruSet(live, sessionID, ++liveSeq);
+      }
     }
     switch (type) {
       case 'session.execution.started':
@@ -1002,6 +1036,7 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
     }
     return Promise.resolve(undefined);
   };
+  let lastMissingRepromptWarning = 0;
   const core = makeCore({
     // ctx.location is where this plugin instance loaded — the right cwd
     // for hook spawns; cwd() is the floor when a runtime omits it.
@@ -1011,7 +1046,16 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
     reprompt: (sessionID, text) => {
       const session = ctx.session;
       const fn = session?.prompt?.bind(session) ?? session?.synthetic?.bind(session);
-      return fn ? fn({ sessionID, text }) : Promise.resolve(undefined);
+      if (!fn) {
+        // same loud-once cadence as the dead stop probe: a host without
+        // either reprompt API consumes the gate silently otherwise
+        if (Date.now() - lastMissingRepromptWarning >= 15 * 60_000) {
+          lastMissingRepromptWarning = Date.now();
+          void log('warn', 'stop gate re-prompt unavailable — host exposes no session prompt API');
+        }
+        return Promise.resolve(undefined);
+      }
+      return fn({ sessionID, text });
     },
     persist: makePersistence(ctx.storage),
   });
@@ -1350,7 +1394,17 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
             .catch(() => {});
         }
       }
-    })().catch(() => {});
+    })()
+      .then(() => {
+        if (!controller.signal.aborted) {
+          void log('warn', 'bro event stream ended — stop gate inactive');
+        }
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          void log('warn', `bro event stream ended — stop gate inactive (${errorText(err)})`);
+        }
+      });
   }
 
   // one line that says the plugin is LIVE — the host's own log carries

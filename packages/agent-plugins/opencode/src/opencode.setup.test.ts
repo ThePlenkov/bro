@@ -87,9 +87,12 @@ type AnyCb = (event: any) => any;
 /** A structural plugin ctx: hook domains record callbacks, transforms record
  *  the editors' edits, `event.subscribe` serves a test-driven queue, and
  *  storage is a Map — the shape opencode hands `setup`, nothing more. */
+type PromptImpl = (input: { sessionID: string; text: string }) => Promise<void>;
+
 async function makeSetup(
   options?: Record<string, unknown>,
-  storageGet?: (key: string) => Promise<unknown>
+  storageGet?: (key: string) => Promise<unknown>,
+  promptImpl?: PromptImpl
 ) {
   const logs: Logged[] = [];
   const prompts: { sessionID: string; text: string }[] = [];
@@ -125,9 +128,11 @@ async function makeSetup(
     },
     session: {
       hook: registerHook(sessionHooks, 'session'),
-      prompt: async (input: { sessionID: string; text: string }) => {
-        prompts.push({ sessionID: input.sessionID, text: input.text });
-      },
+      prompt:
+        promptImpl ??
+        (async (input: { sessionID: string; text: string }) => {
+          prompts.push({ sessionID: input.sessionID, text: input.text });
+        }),
     },
     tool: {
       hook: registerHook(toolHooks, 'tool'),
@@ -601,6 +606,55 @@ describe('event stream', () => {
     assert.deepEqual(prompts, [{ sessionID: 'ses_1', text: 'dirty worktree' }]);
   });
 
+  test('a failed re-prompt releases the one-shot for exactly one retry', async () => {
+    respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty worktree' }) });
+    let attempts = 0;
+    const delivered: string[] = [];
+    const prompt: PromptImpl = async input => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error('host rejected the turn');
+      }
+      delivered.push(input.sessionID);
+    };
+    const { emit, teardown } = await makeSetup(undefined, undefined, prompt);
+
+    emit('session.execution.started', { sessionID: 'ses_retry' });
+    emit('session.execution.succeeded', { sessionID: 'ses_retry' });
+    await waitFor(() => attempts === 1);
+    // let the catch release+persist the gate before the next stop lands
+    await new Promise(r => setTimeout(r, 20));
+
+    emit('session.execution.succeeded', { sessionID: 'ses_retry' });
+    await waitFor(() => attempts === 2);
+    assert.deepEqual(delivered, ['ses_retry']);
+
+    emit('session.execution.succeeded', { sessionID: 'ses_retry' });
+    await waitFor(() => calls().filter(c => c.event === 'stop').length >= 3);
+    assert.equal(attempts, 2);
+    await teardown();
+  });
+
+  test('a successful re-prompt consumes the one-shot — no retry loop', async () => {
+    respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty worktree' }) });
+    let attempts = 0;
+    const { emit, teardown } = await makeSetup(undefined, undefined, async () => {
+      attempts += 1;
+    });
+
+    emit('session.execution.started', { sessionID: 'ses_once' });
+    for (let i = 1; i <= 3; i++) {
+      emit('session.execution.succeeded', { sessionID: 'ses_once' });
+      await waitFor(() => calls().filter(c => c.event === 'stop').length >= i);
+    }
+    await waitFor(() => attempts === 1);
+    // the two stop events after the successful delivery saw the consumed
+    // one-shot and stopped at the already-gated log line
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(attempts, 1);
+    await teardown();
+  });
+
   test('v2 failed/interrupted executions never gate', async () => {
     respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty worktree' }) });
     const { emit, prompts } = await makeSetup();
@@ -712,6 +766,60 @@ describe('event stream', () => {
       await waitFor(() => l.some(line => /probe returned null for event=stop/.test(line)));
     });
     assert.equal(silent.filter(l => l.includes('[bro] warn:')).length, 0);
+  });
+
+  test('a host with no prompt API warns instead of consuming the gate silently', async () => {
+    respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty' }) });
+    const events: unknown[] = [];
+    let teardown: (() => Promise<void>) | undefined;
+    const lines = await captureBroErr(async l => {
+      teardown = await plugin.setup({
+        location: { directory: dir },
+        options: { command: { cmd: process.execPath, args: [stub] } },
+        session: {},
+        event: {
+          subscribe: () => ({
+            [Symbol.asyncIterator]() {
+              return {
+                next: () =>
+                  new Promise(r => {
+                    const check = (): void => {
+                      if (events.length > 0) r({ value: events.shift(), done: false });
+                      else setTimeout(check, 5).unref();
+                    };
+                    check();
+                  }),
+                return: () => Promise.resolve({ value: undefined, done: true }),
+              };
+            },
+          }),
+        },
+      });
+      events.push(
+        { type: 'session.execution.started', properties: { sessionID: 'no_prompt' } },
+        { type: 'session.execution.succeeded', properties: { sessionID: 'no_prompt' } }
+      );
+      await waitFor(() => l.some(line => /no session prompt API/.test(line)));
+    });
+    assert.equal(lines.filter(line => /no session prompt API/.test(line)).length, 1);
+    await teardown?.();
+  });
+
+  test('an event stream that ends without teardown warns that the stop gate is inactive', async () => {
+    let teardown: (() => Promise<void>) | undefined;
+    const lines = await captureBroErr(async l => {
+      teardown = await plugin.setup({
+        event: {
+          subscribe: () =>
+            (async function* () {
+              // an immediately ending host stream — abnormal outside teardown
+            })(),
+        },
+      });
+      await waitFor(() => l.some(line => /bro event stream ended — stop gate inactive/.test(line)));
+    });
+    assert.ok(lines.some(line => line.includes('[bro] warn:')));
+    await teardown?.();
   });
 
   test('teardown disposes registrations and stops the stream', async () => {
