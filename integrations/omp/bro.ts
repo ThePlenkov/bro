@@ -7899,7 +7899,7 @@ const OMP_SUPERVISION_HOST = "omp";
 //#region packages/agent-plugins/omp/src/omp.ts
 /** The published version of this adapter — the npx fallback pin. The
 *  pin is rewritten by gen-plugins on every gen/release run. */
-const NPX_PIN = "@broject/bro@0.3.0";
+const NPX_PIN = "@broject/bro@0.3.4";
 /**
 * The omp binding: the host's own shape, nothing else. Every
 * behavioral decision lives in the shared driver, so this file is the

@@ -711,6 +711,20 @@ const VERSIONED_SOURCES = [
   'packages/agent-plugins/pi/src/pi.ts',
   'packages/agent-plugins/omp/src/omp.ts',
   'packages/agent-plugins/kilo/src/kilo.ts',
+  // the integrations/ install surface (`bro plugins install` copies from
+  // here) carries exact npx fallback pins and README install examples —
+  // nothing else regenerates these committed files, so a release must
+  // stamp them or documented install paths serve the ancient CLI
+  // (bro-5q2ev)
+  'integrations/opencode/index.ts',
+  'integrations/opencode/README.md',
+  'integrations/omp/bro.ts',
+  'integrations/omp/README.md',
+  'integrations/pi/bro.ts',
+  'integrations/pi/README.md',
+  'integrations/cursor/README.md',
+  'integrations/kilo/bro.ts',
+  'integrations/kilo/README.md',
 ];
 const PIN_RE = /@broject\/bro@[\w.:-]+/g;
 
