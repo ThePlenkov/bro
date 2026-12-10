@@ -23,8 +23,19 @@ permissions:
 env:
   NX_NO_CLOUD: true
 
+# Per-tag queueing (bro-r4djq): every workflow_dispatch arrives on
+# github.ref=main, so grouping by github.ref collapses ALL dispatches
+# into one group — and GitHub keeps only ONE pending run per group: a
+# newer release-tag dispatch silently replaces the still-queued older
+# one, and the replaced version is tagged+released on GitHub but never
+# published to npm (a lost version). Keying on the tag gives each
+# version its own durable group: distinct tags never displace each
+# other, while a re-dispatch of the SAME tag still dedupes correctly.
+# cancel-in-progress stays false — killing a publish mid-loop is a
+# half-published lockstep (core out, cli missing), strictly worse than
+# queueing behind the in-flight run.
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
