@@ -221,6 +221,82 @@ describe('bro work e2e — enter uses the remote default base (bro-k0kzv)', () =
   });
 });
 
+describe('bro work e2e — enter clears inherited tracking (bro-48j)', () => {
+  /** `git config --get` exits 1 on an unset key — only that miss is the
+   *  pass condition, so the throwing git() is probed, not called; any
+   *  other failure rethrows (a broken git call must not read as unset). */
+  const configGet = (dir: string, key: string): string | null => {
+    try {
+      return git(['config', '--get', key], dir).trim();
+    } catch (e) {
+      if ((e as { status?: number }).status === 1) {
+        return null; // rc=1 — the key is unset
+      }
+      throw e;
+    }
+  };
+
+  /** bare-push probe — returns rc + stderr without throwing: a refused
+   *  push is the expected outcome, not an error. */
+  const pushProbe = (wt: string): { code: number; stderr: string } => {
+    try {
+      git(['push', '--dry-run'], wt);
+      return { code: 0, stderr: '' };
+    } catch (e) {
+      const err = e as { status?: number; stderr?: string | Buffer };
+      return { code: err.status ?? -1, stderr: String(err.stderr ?? '') };
+    }
+  };
+
+  test('a fresh branch off a remote-tracking base tracks nothing (stock git config)', () => {
+    const { root, main } = workFixture();
+    inside(main, root, () => {
+      originRemote(root, main);
+      git(['config', 'push.default', 'upstream'], main);
+      const r = runCli(['work', 'enter', '--base', 'origin/main', 'fix-track'], { cwd: main });
+      assert.equal(r.code, 0, r.stderr);
+      const wt = worktreeOf(root, 'fix-track');
+      assert.equal(configGet(main, 'branch.work/fix-track.merge'), null);
+      assert.equal(configGet(main, 'branch.work/fix-track.remote'), null);
+      // the hazard, end to end: with the inherited merge target a bare
+      // push walks onto origin/main; cleared, it refuses loudly
+      const p = pushProbe(wt);
+      assert.notEqual(p.code, 0);
+      assert.match(p.stderr, /no upstream/);
+    });
+  });
+
+  test('a local --base main under autoSetupMerge=inherit tracks nothing', () => {
+    const { root, main } = workFixture();
+    inside(main, root, () => {
+      originRemote(root, main);
+      git(['config', 'branch.autoSetupMerge', 'inherit'], main);
+      const r = runCli(['work', 'enter', '--base', 'main', 'fix-inherit'], { cwd: main });
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /cleared inherited tracking for work\/fix-inherit/);
+      assert.equal(configGet(main, 'branch.work/fix-inherit.merge'), null);
+      assert.equal(configGet(main, 'branch.work/fix-inherit.remote'), null);
+    });
+  });
+
+  test('an existing branch checked out by name keeps its config', () => {
+    const { root, main } = workFixture();
+    inside(main, root, () => {
+      originRemote(root, main);
+      // a pre-existing branch polluted with the base's merge target —
+      // enter checks it out rather than minting, and must not rewrite
+      // config it does not own
+      git(['branch', 'work/fix-existing', 'main'], main);
+      git(['config', 'branch.work/fix-existing.merge', 'refs/heads/main'], main);
+      git(['config', 'branch.work/fix-existing.remote', 'origin'], main);
+      const r = runCli(['work', 'enter', 'fix-existing'], { cwd: main });
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(configGet(main, 'branch.work/fix-existing.merge'), 'refs/heads/main');
+      assert.equal(configGet(main, 'branch.work/fix-existing.remote'), 'origin');
+    });
+  });
+});
+
 describe('bro work e2e — leave', () => {
   /** Fixture with a linked worktree already entered. */
   const entered = (root: string, main: string, slug = 'fix-x'): string => {
@@ -1272,7 +1348,10 @@ describe('bro work e2e — daemon tick litter sweep (bro-7dgu3)', () => {
       assert.match(r.stdout, /drive litter: kept loop\/fx-unpublished \(unpublished commits\)/);
       assert.equal(existsSync(wt), false);
       assert.equal(
-        git(['branch', '--list', 'loop/fx-unpublished', '--format=%(refname:short)'], f.main).trim(),
+        git(
+          ['branch', '--list', 'loop/fx-unpublished', '--format=%(refname:short)'],
+          f.main
+        ).trim(),
         'loop/fx-unpublished'
       );
     });
