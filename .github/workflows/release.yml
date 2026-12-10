@@ -99,9 +99,14 @@ jobs:
           # stamp the new version into plugin.json + marketplaces and
           # regen adapters — check:plugins fails the release PR otherwise
           node scripts/gen-plugins.ts --sync-version
-          # regen pack.json too — publish runs --ignore-scripts so the
-          # prepack hook no longer fires; committed truth is the only truth
+          # nx release bumped packages/pack/package.json but nothing else
+          # in this flow re-renders the committed pack.json manifest —
+          # check:pack fails the release PR on a stale version field
           node scripts/gen-pack.ts
+          # fail loud when any exact @broject/bro@<x.y.z> pin or manifest
+          # version field still lags the bump — a silent generator miss
+          # must never ship users the previous release (bro-zfkem)
+          node scripts/check-release-pins.ts "$v"
           git checkout -B "release/v$v"
           # Everything the steps above touched is intentional release
           # content — version-stamped VERSIONED_SOURCES, per-client
