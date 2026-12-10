@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 import {
   getDecision,
   listDecisions,
@@ -13,13 +12,18 @@ import {
 } from '@broject/router-store';
 import type { DecisionRow } from '@broject/router-store';
 import { parseReplayDecision } from './bench-replay.ts';
-import { isSpawnRow, journalSpawnDecision, type SpawnJournalPayload } from './spawn-journal.ts';
+import {
+  isSpawnRow,
+  journalSpawnDecision,
+  type JournalSpawnInput,
+  type SpawnJournalPayload,
+} from './spawn-journal.ts';
 import type { SpawnDecision } from './spawn-decide.ts';
+import { scratchDir } from './test-fixtures.ts';
 
-const scratch = mkdtempSync(join(tmpdir(), 'brouter-spawn-journal-'));
+const scratch = scratchDir('brouter-spawn-journal-');
 process.env['XDG_STATE_HOME'] = join(scratch, 'state');
 process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');
-after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const DECISION: SpawnDecision = {
   status: 'decided',
@@ -47,32 +51,64 @@ async function rows(): Promise<DecisionRow[]> {
   }
 }
 
+async function storedDecision(decisionId: string): Promise<DecisionRow> {
+  const handle = openStore(routerStorePath());
+  assert.ok(handle.ok);
+  try {
+    const row = await getDecision(handle.db, decisionId);
+    assert.ok(row !== undefined);
+    return row;
+  } finally {
+    handle.close();
+  }
+}
+
+type SpawnRowInput = Pick<JournalSpawnInput, 'taskDigest'> & Partial<JournalSpawnInput>;
+
+async function journalLastRow(input: SpawnRowInput) {
+  const out = await journalSpawnDecision({
+    dir: scratch,
+    decision: DECISION,
+    mode: 'shadow',
+    ...input,
+  });
+  const row = (await rows()).at(-1);
+  assert.ok(row !== undefined);
+  return { out, row };
+}
+
+function stageAnswers(row: DecisionRow): string {
+  assert.ok(row.stageAnswers !== null);
+  return row.stageAnswers;
+}
+
+function payloadOf(row: DecisionRow): SpawnJournalPayload {
+  const payload = (JSON.parse(stageAnswers(row)) as { spawn?: SpawnJournalPayload }).spawn;
+  assert.ok(payload !== undefined);
+  return payload;
+}
+
 describe('the spawn journal', () => {
   test('one self-describing row per spawn — kind spawn, the payload under stages', async () => {
     const before = (await rows()).length;
-    const out = await journalSpawnDecision({
-      dir: scratch,
+    const { out, row } = await journalLastRow({
       taskDigest: 'add a route to the table',
       needs: ['slack'],
-      decision: DECISION,
-      mode: 'shadow',
       beadId: 'bead-1',
     });
     assert.equal(out.recorded, true);
     const all = await rows();
     assert.equal(all.length, before + 1, 'exactly one row');
-    const row = all.at(-1);
-    assert.ok(row !== undefined);
-    const payload = JSON.parse(row.stageAnswers ?? '{}') as { spawn?: SpawnJournalPayload };
-    assert.equal(payload.spawn?.kind, 'spawn');
-    assert.equal(payload.spawn?.questions?.length, 5);
-    assert.equal(payload.spawn?.status, 'decided');
-    assert.equal(payload.spawn?.capacity, 'worker');
-    assert.deepEqual(payload.spawn?.pending, DECISION.pending);
-    assert.equal(payload.spawn?.taskHash, textHash('add a route to the table'));
+    const payload = payloadOf(row);
+    assert.equal(payload.kind, 'spawn');
+    assert.equal(payload.questions.length, 5);
+    assert.equal(payload.status, 'decided');
+    assert.equal(payload.capacity, 'worker');
+    assert.deepEqual(payload.pending, DECISION.pending);
+    assert.equal(payload.taskHash, textHash('add a route to the table'));
     assert.deepEqual(JSON.parse(row.taskJson ?? '{}').needs, ['slack']);
     assert.equal(row.taskText, 'add a route to the table');
-    assert.ok(!row.stageAnswers?.includes('add a route to the table'));
+    assert.ok(!stageAnswers(row).includes('add a route to the table'));
     assert.equal(row.picked, 'spawn');
     assert.equal(row.route, null, 'a spawn row claims no route');
     assert.equal(row.tableJson, null, 'no route table snapshot');
@@ -93,23 +129,16 @@ describe('the spawn journal', () => {
       },
       mode: 'enforce',
     });
-    const handle = openStore(routerStorePath());
-    assert.ok(handle.ok);
-    try {
-      const row = await getDecision(handle.db, out.decisionId);
-      assert.ok(row !== undefined);
-      assert.equal(row.picked, 'spawn');
-      assert.equal(row.provider, 'kilo');
-      assert.equal(row.model, 'glm-flash');
-      const payload = JSON.parse(row.stageAnswers ?? '{}') as { spawn?: SpawnJournalPayload };
-      assert.equal(payload.spawn?.status, 'voided');
-      assert.equal(payload.spawn?.mode, 'enforce');
-      assert.match(payload.spawn?.reason ?? '', /capacity/);
-      assert.deepEqual(payload.spawn?.topAnswers, { capacity: 'worker' });
-      assert.deepEqual(payload.spawn?.probabilities, { capacity: 0.3 });
-    } finally {
-      handle.close();
-    }
+    const row = await storedDecision(out.decisionId);
+    assert.equal(row.picked, 'spawn');
+    assert.equal(row.provider, 'kilo');
+    assert.equal(row.model, 'glm-flash');
+    const payload = payloadOf(row);
+    assert.equal(payload.status, 'voided');
+    assert.equal(payload.mode, 'enforce');
+    assert.match(payload.reason ?? '', /capacity/);
+    assert.deepEqual(payload.topAnswers, { capacity: 'worker' });
+    assert.deepEqual(payload.probabilities, { capacity: 0.3 });
   });
 });
 
@@ -142,25 +171,18 @@ describe('the replay discriminator', () => {
       decision: DECISION,
       mode: 'shadow',
     });
-    const handle = openStore(routerStorePath());
-    assert.ok(handle.ok);
-    try {
-      const row = await getDecision(handle.db, out.decisionId);
-      assert.ok(row !== undefined);
-      assert.equal(row.taskText, null);
-      assert.equal(row.stageAnswers, null);
-      assert.ok(!JSON.stringify(row).includes('retention-off spawn'));
-      assert.deepEqual(JSON.parse(row.taskJson ?? '{}'), {
-        decisionSurface: 'spawn',
-        digest: textHash('retention-off spawn'),
-        needs: ['browser'],
-      });
-      const parsed = parseReplayDecision(row);
-      assert.ok('reason' in parsed);
-      assert.equal(parsed.reason, 'spawn-row', 'the discriminator beats missing-task-text');
-    } finally {
-      handle.close();
-    }
+    const row = await storedDecision(out.decisionId);
+    assert.equal(row.taskText, null);
+    assert.equal(row.stageAnswers, null);
+    assert.ok(!JSON.stringify(row).includes('retention-off spawn'));
+    assert.deepEqual(JSON.parse(row.taskJson ?? '{}'), {
+      decisionSurface: 'spawn',
+      digest: textHash('retention-off spawn'),
+      needs: ['browser'],
+    });
+    const parsed = parseReplayDecision(row);
+    assert.ok('reason' in parsed);
+    assert.equal(parsed.reason, 'spawn-row', 'the discriminator beats missing-task-text');
   });
 
   test('isSpawnRow reads the payload and the picked marker', () => {
