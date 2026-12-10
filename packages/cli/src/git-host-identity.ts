@@ -106,9 +106,10 @@ function cliProbe(
 
 /** The pinned gh argv — the API host must match the remote being judged,
  *  not gh's ambient default host (an unauthenticated or differently
- *  hosted default would resolve the WRONG account's noreply). */
+ *  hosted default would resolve the WRONG account's noreply). The flag
+ *  trails the api subcommand and its endpoint, the form gh accepts. */
 export function ghProbeArgs(host: string | undefined, args: string[]): string[] {
-  return host !== undefined && hostKind(host) === 'github' ? ['--hostname', host, ...args] : args;
+  return host !== undefined && hostKind(host) === 'github' ? [...args, '--hostname', host] : args;
 }
 
 /** Production runner — git probes run inside the worktree; the host CLI
@@ -340,18 +341,23 @@ export type PushGuard = (cwd: string, remote: string) => string | undefined;
 
 /** The remote's classification — local git probes only, no host CLI;
  *  undefined = the remote does not classify and the caller skips. */
-function classifyRemote(
-  run: HostRun,
-  remote: string
-): { kind: HostKind; host: string } | undefined {
-  // the push destination classifies — a fetch URL pointed at one host
-  // and a pushurl pointed at another must not stamp the wrong identity
-  const url = firstLine(run('git', ['remote', 'get-url', '--push', remote]).out);
-  const kind = hostKindOf(url);
-  if (kind === undefined) {
-    return undefined;
+function classifyRemote(run: HostRun, remote: string): ClassifiedRemote[] {
+  // the push destinations classify — a fetch URL pointed at one host and
+  // a pushurl pointed at another must not stamp the wrong identity; git
+  // pushes to EVERY configured pushurl, so every destination judges
+  const urls = run('git', ['remote', 'get-url', '--push', remote])
+    .out.split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '');
+  const classified: ClassifiedRemote[] = [];
+  for (const url of urls) {
+    const kind = hostKindOf(url);
+    if (kind === undefined) {
+      continue;
+    }
+    classified.push({ kind, host: (remoteHost(url) ?? '').toLowerCase() });
   }
-  return { kind, host: remoteHost(url) ?? '' };
+  return classified;
 }
 
 export function guardWorkBranchPush(
@@ -363,15 +369,21 @@ export function guardWorkBranchPush(
     return undefined;
   }
   const classified = classifyRemote(run, remote);
-  if (classified === undefined) {
+  if (classified.length === 0) {
     return undefined;
   }
-  const policy = resolveHostPolicy(classified, run);
-  if (policy === undefined) {
-    return undefined;
+  for (const destination of classified) {
+    const policy = resolveHostPolicy(destination, run);
+    if (policy === undefined) {
+      continue;
+    }
+    const own = policy.scope === 'self' ? readLocalEmails(run) : [];
+    const refusal = pushRefusalReason(run, { policy, remote }, own);
+    if (refusal !== undefined) {
+      return refusal;
+    }
   }
-  const own = policy.scope === 'self' ? readLocalEmails(run) : [];
-  return pushRefusalReason(run, { policy, remote }, own);
+  return undefined;
 }
 
 function overrideAllowed(): boolean {
@@ -461,7 +473,9 @@ export function alignWorktreeIdentity(
   remote: string,
   run: HostRun = hostRun(cwd, remote)
 ): string | undefined {
-  const classified = classifyRemote(run, remote);
+  // the stamp serves the first classified destination — the primary push
+  // target; every destination is still judged at push time by the guard
+  const classified = classifyRemote(run, remote).at(0);
   if (classified === undefined) {
     return undefined;
   }
@@ -471,12 +485,13 @@ export function alignWorktreeIdentity(
   }
   const policy = resolveHostPolicy(classified, run);
   if (policy === undefined) {
-    return remedyLine(classified);
+    return remedyLine(classified, false);
   }
   if (ambientSatisfies(policy, ambient)) {
     return undefined;
   }
-  return stampLocalIdentity(policy, run) ? stampedLine(policy) : remedyLine(classified);
+  const outcome = stampLocalIdentity(policy, run);
+  return outcome.ok ? stampedLine(policy) : remedyLine(classified, outcome.bare);
 }
 
 /** The local-only pre-test — a remote whose ambient identity passes it
@@ -502,6 +517,10 @@ function ambientSatisfies(policy: HostPolicy, ambient: readonly string[]): boole
   return ambient.length > 0 && ambient.every(email => isSafeEmail(policy, email));
 }
 
+/** The stamp's outcome — a bare common repository is a distinct refusal
+ *  because its remedy must NOT enable the extension the check avoided. */
+type StampOutcome = { readonly ok: true } | { readonly ok: false; readonly bare: boolean };
+
 /** A bare common repository must not gain the worktree config extension —
  *  linked worktrees would read its core.bare and break. The probe reads
  *  the shared config file directly, untouched by the worktree layer. */
@@ -521,21 +540,21 @@ function stampableWorktree(run: HostRun): boolean {
  *  `config.worktree` only, never the shared repo config. A failed name
  *  write rolls the email write back — a half-stamped identity is worse
  *  than none. */
-function stampLocalIdentity(policy: HostPolicy, run: HostRun): boolean {
-  if (
-    !stampableWorktree(run) ||
-    run('git', ['config', 'extensions.worktreeConfig', 'true']).code !== 0
-  ) {
-    return false;
+function stampLocalIdentity(policy: HostPolicy, run: HostRun): StampOutcome {
+  if (!stampableWorktree(run)) {
+    return { ok: false, bare: true };
+  }
+  if (run('git', ['config', 'extensions.worktreeConfig', 'true']).code !== 0) {
+    return { ok: false, bare: false };
   }
   if (run('git', ['config', '--worktree', 'user.email', policy.identity.email]).code !== 0) {
-    return false;
+    return { ok: false, bare: false };
   }
   if (run('git', ['config', '--worktree', 'user.name', policy.identity.name]).code !== 0) {
     run('git', ['config', '--worktree', '--unset', 'user.email']);
-    return false;
+    return { ok: false, bare: false };
   }
-  return true;
+  return { ok: true };
 }
 
 function stampedLine(policy: HostPolicy): string {
@@ -547,7 +566,17 @@ function stampedLine(policy: HostPolicy): string {
   );
 }
 
-function remedyLine(classified: ClassifiedRemote): string {
+function remedyLine(classified: ClassifiedRemote, bare: boolean): string {
+  if (bare) {
+    // the extension step is deliberately absent — enabling it on a bare
+    // common repository is exactly what the stamp refused to do
+    return (
+      `warning: origin is a ${classified.kind} remote (${classified.host}) and the shared ` +
+      'repository is bare — the worktree config extension is deliberately not enabled; ' +
+      'stamp the identity manually before the first commit (a plain git config user.email ' +
+      'writes the shared repo config — decide the scope yourself)'
+    );
+  }
   return (
     `warning: origin is a ${classified.kind} remote (${classified.host}) but the host identity ` +
     `could not be resolved — stamp before the first commit (run inside the worktree):\n  ` +
@@ -556,12 +585,12 @@ function remedyLine(classified: ClassifiedRemote): string {
 }
 
 function stampCommand(classified: ClassifiedRemote): string {
-  // worktree-scoped exactly like the automatic stamp, and no -C path
-  // interpolation: the enter output already prints `cd <path>`, so no
-  // filesystem text is embedded in the printed command
+  // worktree-scoped exactly like the automatic stamp, pinned to the
+  // remote's own host, and with no -C path interpolation: the enter
+  // output already prints `cd <path>`
   const at = 'git config extensions.worktreeConfig true && git config --worktree user.email';
   return classified.kind === 'github'
-    ? `${at} "$(gh api user --jq '${jqNoreply(classified.host)}')"`
+    ? `${at} "$(gh api user --hostname ${classified.host} --jq '${jqNoreply(classified.host)}')"`
     : `${at} "$(glab api user | jq -r .email)"`;
 }
 
