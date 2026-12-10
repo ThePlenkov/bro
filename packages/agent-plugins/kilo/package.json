@@ -34,5 +34,6 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "bro's Kilo agent plugin adapter"
+  "description": "bro's Kilo agent plugin adapter",
+  "private": true
 }

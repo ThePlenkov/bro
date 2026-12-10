@@ -34,5 +34,6 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "bro's Pi agent plugin adapter"
+  "description": "bro's Pi agent plugin adapter",
+  "private": true
 }

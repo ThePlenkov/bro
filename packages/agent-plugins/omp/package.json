@@ -33,5 +33,6 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "bro's OMP agent plugin adapter"
+  "description": "bro's OMP agent plugin adapter",
+  "private": true
 }
