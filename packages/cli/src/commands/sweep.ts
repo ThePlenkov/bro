@@ -15,7 +15,15 @@
  *            feature; --force overrides explicitly, never silently.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, statSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  statSync,
+  realpathSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
@@ -41,6 +49,7 @@ import { beadsDir, inlineFormulaDoc, pourFormula } from '@broject/convoy';
 import { listLessons } from '@broject/learn';
 import { stringify } from 'smol-toml';
 import { positionals } from './args.ts';
+import { parseWorktreePorcelain, type WorktreeInfo } from './work.ts';
 import { loadBroConfig } from '../plugins.ts';
 
 const DAY_MS = 86_400_000;
@@ -229,10 +238,74 @@ function repoRelative(root: string, path: string): string | undefined {
   return rel;
 }
 
+/** Every live checkout sharing this repository — bd discovers the store
+ *  through the git common dir, so a debt file present in ANY linked
+ *  worktree is live even when this checkout does not carry that branch's
+ *  files. Prunable/missing entries contribute no evidence; a failed list
+ *  is undefined, which callers treat as unprovable rather than falling
+ *  back to the current checkout alone. */
+type WorktreeRootProbe = { path?: string; inaccessible: boolean };
+
+/** Probe one porcelain entry without letting a missing checkout masquerade
+ *  as evidence either way. */
+function probeWorktreeRoot(w: WorktreeInfo): WorktreeRootProbe {
+  if (w.bare || w.prunable !== undefined) {
+    return { inaccessible: false };
+  }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- git's own worktree-list output names checkout roots
+    lstatSync(w.path);
+    return { path: w.path, inaccessible: false };
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    // An inaccessible checkout is not an empty one — it may still hold the
+    // live file, so sibling evidence as a whole is unprovable.
+    return { inaccessible: code !== 'ENOENT' && code !== 'ENOTDIR' };
+  }
+}
+
+function sharedWorktreeRoots(dir: string, timeoutMs: number): string[] | undefined {
+  const wt = gitTry(['-C', dir, 'worktree', 'list', '--porcelain'], timeoutMs);
+  if (wt.code !== 0) {
+    return undefined;
+  }
+  const probes = parseWorktreePorcelain(wt.out).map(probeWorktreeRoot);
+  if (probes.some(p => p.inaccessible)) {
+    return undefined;
+  }
+  const roots = probes.flatMap(p => (p.path === undefined ? [] : [p.path]));
+  return roots.length === 0 ? undefined : [...new Set(roots)];
+}
+
+/** Dead-file proof across every live sibling checkout: present anywhere
+ *  means live; missing everywhere means dead. One unreadable or
+ *  unconfinable checkout makes the verdict inconclusive — never close on
+ *  evidence only the current worktree could not disprove. */
+function fileMissingAcrossWorktrees(roots: string[], path: string): boolean | undefined {
+  let inconclusive = false;
+  for (const root of roots) {
+    const rel = repoRelative(root, path);
+    if (rel === undefined) {
+      inconclusive = true;
+      continue;
+    }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside this root, realpath-verified
+    const missing = fileMissing(resolve(root, rel));
+    if (missing === false) {
+      return false;
+    }
+    if (missing === undefined) {
+      inconclusive = true;
+    }
+  }
+  return inconclusive ? undefined : true;
+}
+
 /** Dead-file leg — one bulk open debt-bead read; the filesystem check is
- *  existsSync on metadata.path alone (never prose extraction). */
+ *  a positive missing proof on metadata.path alone (never prose extraction),
+ *  swept across every worktree sharing the bead store. */
 function addDeadFileCandidates(
-  root: string,
+  roots: string[],
   store: TaskStore,
   prefix: string | undefined,
   candidates: Map<string, OpenCandidate>
@@ -255,23 +328,28 @@ function addDeadFileCandidates(
       // Separator semantics are platform-dependent: a path written on
       // Windows means something different from its POSIX reading, and we
       // cannot tell which the bead's author meant. Unverifiable, not dead.
-      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path carries backslashes — separator semantics unverifiable`);
+      console.log(
+        `skipped\t${sanitize(row.id)}\tmetadata.path carries backslashes — separator semantics unverifiable`
+      );
       continue;
     }
-    const rel = repoRelative(root, path);
+    const rel = repoRelative(roots[0] ?? '', path);
     if (rel === undefined) {
-      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path is not repo-relative: ${sanitize(path)}`);
+      console.log(
+        `skipped\t${sanitize(row.id)}\tmetadata.path is not repo-relative: ${sanitize(path)}`
+      );
       continue;
     }
-    // Tri-state like the write-time probe: only ENOENT-positive absence is
-    // dead-file evidence; inaccessible or inconclusive paths are skipped,
-    // never closed on a guess.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root
-    const missing = fileMissing(resolve(root, rel));
+    // Tri-state like the write-time probe: only ENOENT-positive absence in
+    // every sibling checkout is dead-file evidence; a live file anywhere —
+    // or one inconclusive checkout — is never a close licence.
+    const missing = fileMissingAcrossWorktrees(roots, path);
     if (missing === true) {
       addFact(candidates, row, `dead file ${path}`);
     } else if (missing === undefined) {
-      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path unreadable — dead-file evidence inconclusive`);
+      console.log(
+        `skipped\t${sanitize(row.id)}\tmetadata.path unreadable — dead-file evidence inconclusive`
+      );
     }
   }
 }
@@ -297,7 +375,14 @@ function staleOpenCandidates(dir: string): OpenCandidate[] {
   if (root === null) {
     fail('not inside a git worktree — the dead-file check needs the repo root', EXIT.error);
   }
-  addDeadFileCandidates(root, store, prefix, candidates);
+  const roots = sharedWorktreeRoots(dir, SWEEP_READ_TIMEOUT_MS);
+  if (roots === undefined) {
+    fail(
+      'git worktree list failed — dead-file evidence across sibling checkouts is unprovable',
+      EXIT.error
+    );
+  }
+  addDeadFileCandidates(roots, store, prefix, candidates);
   return [...candidates.values()];
 }
 
@@ -366,42 +451,55 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
   const store = taskStore(dir);
   const prefix = store.prefix();
   const root = dataRefRoot(dir);
+  const roots = root === null ? undefined : sharedWorktreeRoots(dir, CLOSE_TIMEOUT_MS);
   if (prefix === undefined) {
     // inPrefix treats an unknown prefix as a wildcard — that is the scan's
     // fail-open fallback for read-only reporting, never a write licence.
     for (const c of candidates) {
-      console.log(`skipped\t${sanitize(c.id)}\tstore prefix unreadable at write time — not closing`);
+      console.log(
+        `skipped\t${sanitize(c.id)}\tstore prefix unreadable at write time — not closing`
+      );
     }
     return closed;
   }
   for (const chunk of closeChunks(candidates)) {
     const rows = new Map(
-      getTasks(store, chunk.map(c => c.id), CLOSE_TIMEOUT_MS).map(row => [row.id, row])
+      getTasks(
+        store,
+        chunk.map(c => c.id),
+        CLOSE_TIMEOUT_MS
+      ).map(row => [row.id, row])
     );
     const live = chunk.filter(c => {
       const row = rows.get(c.id);
       if (row === undefined || !writableOpen(row, prefix)) {
-        console.log(`skipped\t${sanitize(c.id)}\tclaim or status changed since the scan — not closing`);
+        console.log(
+          `skipped\t${sanitize(c.id)}\tclaim or status changed since the scan — not closing`
+        );
         return false;
       }
       const deadFileLeg = c.facts.some(f => f.startsWith('dead file '));
-      if (root === null && deadFileLeg) {
+      if (roots === undefined && deadFileLeg) {
         // No root at write time means no re-probe is possible — and a
         // dead-file verdict REQUIRES positive write-time proof. Independent
         // evidence (landed work) still closes on its own merits.
         const rest = c.facts.filter(f => !f.startsWith('dead file '));
         if (rest.length === 0) {
-          console.log(`skipped\t${sanitize(c.id)}\troot unavailable at write time — dead-file evidence unprovable`);
+          console.log(
+            `skipped\t${sanitize(c.id)}\troot unavailable at write time — dead-file evidence unprovable`
+          );
           return false;
         }
-        console.log(`amended\t${sanitize(c.id)}\troot unavailable — dead-file facts dropped, closing on the rest`);
+        console.log(
+          `amended\t${sanitize(c.id)}\troot unavailable — dead-file facts dropped, closing on the rest`
+        );
         c.facts = rest;
       }
       if (deadFileLeg && row.labels !== undefined && !(row.labels ?? []).includes('debt')) {
         console.log(`skipped\t${sanitize(c.id)}\tdebt label lost since the scan — not closing`);
         return false;
       }
-      if (root !== null && deadFileLeg) {
+      if (roots !== undefined && deadFileLeg) {
         // A dead-file verdict must positively re-prove at write time. When
         // the re-probe fails — the file reappeared, or the path evidence
         // degraded since the scan — only the dead-file FACT is stale: a
@@ -412,9 +510,9 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
         const path = typeof row.metadata?.path === 'string' ? row.metadata.path.trim() : '';
         // Same platform-semantics rejection as the scan — a backslash path
         // is unverifiable evidence, never a close licence.
-        const rel = path === '' || path.includes('\\') ? undefined : repoRelative(root, path);
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
-        const missing = rel === undefined ? undefined : fileMissing(resolve(root, rel));
+        const rel =
+          path === '' || path.includes('\\') ? undefined : repoRelative(roots[0] ?? '', path);
+        const missing = rel === undefined ? undefined : fileMissingAcrossWorktrees(roots, path);
         if (missing === true) {
           return true;
         }
@@ -474,7 +572,9 @@ function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void
       `${dryRun ? ' — no writes' : ''}`
   );
   for (const c of candidates) {
-    console.log(`${dryRun ? 'candidate' : 'closed'}\t${sanitize(c.id)}\t${sanitize(c.facts.join('; '))}`);
+    console.log(
+      `${dryRun ? 'candidate' : 'closed'}\t${sanitize(c.id)}\t${sanitize(c.facts.join('; '))}`
+    );
   }
 }
 
