@@ -5,7 +5,9 @@ title: OpenCode — v2 plugin bus, RPC channel, 8 bro_* tools, /bro + /act, TUI 
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/opencode/
+  - packages/agent-plugins/opencode/
 aliases:
   - opencode
 beads: []
@@ -196,8 +198,6 @@ legacy loose modules included); explicit scope flags honored.
   holding bro, and convergence removes the losing copy (including
   v1-era loose modules) instead of only warning.
 + 2026-12-04 — v12: bare `/bro` renders plugin-scoped help instead
-  of a silent `bro status` run (bro-jw2tg, salvaged from
-  fix/opencode-plugin-help). Help is generated from `BRO_COMMANDS` so
-  it cannot drift from the registered family; the legacy
-  `integrations/opencode` shim carries the same behavior with its
-  small static wired set.
+  of a silent `bro status` run (bro-jw2tg) — the bounded BRO_COMMANDS
+  set stays discoverable inside the host; `/bro help`/`--help`/`-h`
+  join the same surface.

@@ -5,7 +5,9 @@ title: omp — extension surface, mode bridges, native stop block, /bro + bro_st
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/omp/
+  - packages/agent-plugins/omp/
 aliases:
   - omp
 beads: []

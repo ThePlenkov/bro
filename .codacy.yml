@@ -17,6 +17,13 @@ exclude_paths:
   # that markdownlint reads as HTML elements. Generated content is not
   # hand-edited; lint noise here has no signal.
   - 'CHANGELOG.md'
+  # specs/**/*.spec.md are structured spec@2 documents whose format is
+  # enforced by bro's own spec tooling (frontmatter shape, owns lists,
+  # changelog conventions). markdownlint's generic MD007/MD032 rules fire on
+  # the spec's intentional nested indentation — 32 Info-level findings on
+  # this family alone, all format-internal, zero signal. Lint is for prose;
+  # the spec format has its own checker.
+  - 'specs/**/*.spec.md'
   - '**/*.test.ts'
   # review-policy.ts deliberately accepts the caller-selected REVIEW.md path
   # so the spec command can operate in any checkout. The path is not used as

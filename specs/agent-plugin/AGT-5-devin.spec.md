@@ -5,7 +5,8 @@ title: Devin — manifest surface, project-local hook-chain ownership, PostCompa
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/devin/
 aliases:
   - devin
 beads: []

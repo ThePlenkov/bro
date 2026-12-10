@@ -4,7 +4,16 @@ id: AGT-1
 title: One bro, any agent X — the host-neutral agent-plugin contract
 status: draft
 area: agents
-owns: []
+owns:
+  - packages/cli/src/host-matrix.ts
+  - hooks/
+  - hooks.json
+  - plugin.json
+  - skills/
+  - packages/agent-plugins/adapter-core/
+  - scripts/gen-plugins.ts
+  - packages/cli/src/commands/plugins.ts
+  - packages/cli/src/commands/hooks.ts
 aliases:
   - agent-plugin
   - x-agent
