@@ -226,8 +226,12 @@ function repoRelative(root: string, path: string): string | undefined {
       }
       probe = present(dir) ? dir : probe;
     }
+    // probe is present by lstat (possibly a dangling symlink), so realpath
+    // must resolve IT rather than falling back to the lexical in-repo path:
+    // a dangling symlink to an outside directory is still an escape, and a
+    // realpath failure makes the evidence unverifiable rather than confined.
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
-    const realTarget = existsSync(probe) ? realpathSync(probe) : probe;
+    const realTarget = realpathSync(probe);
     const realRel = relative(realRoot, realTarget);
     if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
       return undefined;
