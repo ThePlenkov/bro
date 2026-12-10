@@ -1318,8 +1318,14 @@ export function getTasks<T extends TaskRow = TaskRow>(
 ): T[] {
   if (timeoutMs !== undefined && store.getManyWithTimeout !== undefined) {
     const out: T[] = [];
+    // `timeoutMs` is the batch deadline, not a per-chunk allowance: a
+    // 1201-id sweep read must still fit the caller's one budget after
+    // argv chunking. Each backend call receives what remains; the
+    // bounded capability clamps a spent slice to a minimal probe rather
+    // than silently degrading to an unbounded spawn.
+    const deadline = Date.now() + timeoutMs;
     for (const chunk of chunks(ids, GET_MANY_CHUNK)) {
-      out.push(...store.getManyWithTimeout<T>(chunk, timeoutMs));
+      out.push(...store.getManyWithTimeout<T>(chunk, Math.max(0, deadline - Date.now())));
     }
     return out;
   }
