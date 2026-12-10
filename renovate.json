@@ -5,11 +5,17 @@
     {
       "matchPackageNames": ["fumadocs-core", "fumadocs-ui", "fumadocs-mdx"],
       "groupName": "fumadocs monorepo",
-      "description": "fumadocs-ui declares an exact peer on fumadocs-core — they must move in lockstep or npm ci rejects the tree"
+      "description": "fumadocs-ui declares an exact peer on fumadocs-core \u2014 they must move in lockstep or npm ci rejects the tree"
     },
     {
       "matchPackageNames": ["tailwindcss", "@tailwindcss/vite", "@tailwindcss/postcss"],
       "groupName": "tailwindcss monorepo"
+    },
+    {
+      "matchPackageNames": ["fast-uri"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "fast-uri is pinned at root only as a transitive security override (GHSA-w74x-v6f9-j3xg) for ajv, whose 8.x line caps fast-uri at ^3.0.1 \u2014 a v4 root pin conflicts with ajv's range and the lockfile update breaks (renovate/fast-uri-4.x dropped the package from the tree entirely, CI 'Cannot find module fast-uri'). Re-enable when ajv accepts fast-uri v4."
     }
   ]
 }
