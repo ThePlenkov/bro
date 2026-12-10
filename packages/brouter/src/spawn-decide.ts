@@ -466,33 +466,52 @@ function combine(res: DecideResult, filtered: FilteredLanes, ms: number): SpawnD
   return { ...base, capacity, ...childVerdict(base, filtered) };
 }
 
-function childVerdict(evidence: Evidence, filtered: FilteredLanes) {
-  const selectedLane = trustedChoice(evidence, 'lane');
-  if (selectedLane === undefined)
-    return { status: 'voided' as const, reason: 'lane below the confidence bar — no spawn' };
-  // A confident answer may name a formula lane the hard filters emptied.
+interface SurvivingLane {
+  lane: string;
+  list: SpawnLaneCandidate[];
+  head: SpawnLaneCandidate;
+}
+
+/** A confident answer may name a formula lane the hard filters emptied. */
+function survivingLane(selectedLane: string, filtered: FilteredLanes): SurvivingLane | undefined {
   const lane = Object.hasOwn(filtered.lanes, selectedLane)
     ? selectedLane
     : cheapestLane(filtered.lanes);
-  const list: SpawnLaneCandidate[] | undefined =
-    lane === undefined ? undefined : Reflect.get(filtered.lanes, lane);
-  const head = list?.at(0);
-  if (lane === undefined || head === undefined)
-    return {
-      status: 'fallback' as const,
-      to: 'table-order' as const,
-      reason: 'no surviving lane — the table order stands',
-    };
+  if (lane === undefined) return undefined;
+  const list: SpawnLaneCandidate[] = Reflect.get(filtered.lanes, lane);
+  const head = list.at(0);
+  if (head === undefined) return undefined;
+  return { lane, list, head };
+}
+
+function noSurvivingLane() {
+  return {
+    status: 'fallback' as const,
+    to: 'table-order' as const,
+    reason: 'no surviving lane — the table order stands',
+  };
+}
+
+function decidedChild(evidence: Evidence, surviving: SurvivingLane) {
   const kind = trustedChoice(evidence, 'agent_kind');
-  const chosen = list?.find(c => candidateFor(c).name === kind) ?? head;
+  const chosen = surviving.list.find(c => candidateFor(c).name === kind) ?? surviving.head;
   const profile = trustedChoice(evidence, 'profile');
   return {
     status: 'decided' as const,
-    lane,
+    lane: surviving.lane,
     kind: chosen.provider,
     ...(chosen.model === undefined ? {} : { model: chosen.model }),
     ...(profile === undefined ? {} : { profile }),
   };
+}
+
+function childVerdict(evidence: Evidence, filtered: FilteredLanes) {
+  const selectedLane = trustedChoice(evidence, 'lane');
+  if (selectedLane === undefined)
+    return { status: 'voided' as const, reason: 'lane below the confidence bar — no spawn' };
+  const surviving = survivingLane(selectedLane, filtered);
+  if (surviving === undefined) return noSurvivingLane();
+  return decidedChild(evidence, surviving);
 }
 
 /** One decide() under the deadline — a model that outlives the budget

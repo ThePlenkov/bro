@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 import { testRepoInit } from '@broject/core';
 import type { DecideResult, JudgeAnswer, JudgeFacade } from '@broject/core';
 import {
@@ -15,17 +14,11 @@ import {
 } from '@broject/router-routes';
 import { routeFacts } from './explain.ts';
 import { decideByFormula } from './formula-decide.ts';
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
+import { scratchDir as makeScratchDir } from './test-fixtures.ts';
 
 /** A scratch dir — no .git, so the verdict journal's appendRow no-ops. */
 function scratchDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'brouter-formula-'));
-  dirs.push(dir);
-  return dir;
+  return makeScratchDir('brouter-formula-');
 }
 
 /** The fake judge — fixed answers, recorded calls. */

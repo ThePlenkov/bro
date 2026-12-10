@@ -204,76 +204,100 @@ interface LedgerRow {
   costUsd: number;
 }
 
+type LedgerLine =
+  | { kind: 'skip' }
+  | { kind: 'unpriced'; ts?: number }
+  | { kind: 'priced'; row: LedgerRow };
+
+function ledgerTimestamp(row: Record<string, unknown>): number | undefined {
+  if (typeof row.ts !== 'string') return undefined;
+  const ts = Date.parse(row.ts);
+  return Number.isFinite(ts) ? ts : undefined;
+}
+
+function unpricedLine(ts: number | undefined): LedgerLine {
+  return ts === undefined ? { kind: 'unpriced' } : { kind: 'unpriced', ts };
+}
+
+/** One JSONL line, classified once: a torn line is skipped, a parsed row
+ *  without a usable price/timestamp is evidence of undercounted spend, and
+ *  a complete row joins the period arithmetic. */
+function ledgerLine(line: string): LedgerLine {
+  if (line.trim() === '') return { kind: 'skip' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return { kind: 'skip' }; // a torn line costs its own row, never the snapshot
+  }
+  if (!isRecord(parsed)) return unpricedLine(undefined);
+  const ts = ledgerTimestamp(parsed);
+  if (!finiteNonNegative(parsed.costUsd)) return unpricedLine(ts);
+  if (ts === undefined) return unpricedLine(undefined);
+  return {
+    kind: 'priced',
+    row: {
+      ts,
+      provider: typeof parsed.provider === 'string' ? parsed.provider : '',
+      costUsd: parsed.costUsd,
+    },
+  };
+}
+
 function ledgerRows(text: string): { rows: LedgerRow[]; unpriced: Array<{ ts?: number }> } {
   const rows: LedgerRow[] = [];
   const unpriced: Array<{ ts?: number }> = [];
   for (const line of text.split('\n')) {
-    if (line.trim() === '') {
-      continue;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue; // a torn line costs its own row, never the snapshot
-    }
-    if (!isRecord(parsed) || !finiteNonNegative(parsed.costUsd)) {
-      const ts =
-        isRecord(parsed) && typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : Number.NaN;
-      unpriced.push(Number.isFinite(ts) ? { ts } : {});
-      continue;
-    }
-    const ts = typeof parsed.ts === 'string' ? Date.parse(parsed.ts) : Number.NaN;
-    if (!Number.isFinite(ts)) {
-      unpriced.push({});
-      continue;
-    }
-    rows.push({
-      ts,
-      provider: typeof parsed.provider === 'string' ? parsed.provider : '',
-      costUsd: parsed.costUsd,
-    });
+    const item = ledgerLine(line);
+    if (item.kind === 'priced') rows.push(item.row);
+    if (item.kind === 'unpriced') unpriced.push(item.ts === undefined ? {} : { ts: item.ts });
   }
   return { rows, unpriced };
 }
 
-/** The ledger spend inside the period, per provider. */
-function ledgerSpend(
-  path: string,
-  period: BudgetPeriod
-): { spentUsd: number; byProvider: Record<string, number> } | BudgetUnknown {
-  let text: string;
+interface LedgerScan {
+  path: string;
+  resolved: string;
+  period: BudgetPeriod;
+  rows: LedgerRow[];
+  unpriced: Array<{ ts?: number }>;
+}
+
+function scanLedger(path: string, period: BudgetPeriod): LedgerScan | BudgetUnknown {
   const resolved = path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the operator's configured ledger/formula, read-only
-    text = readFileSync(resolved, 'utf8');
+    const parsed = ledgerRows(readFileSync(resolved, 'utf8'));
+    return { path, resolved, period, ...parsed };
   } catch (err) {
     return unknown(
       `spend ledger ${path} is unreadable — ${err instanceof Error ? err.message : String(err)}`
     );
   }
-  const byProvider: Record<string, number> = {};
-  let spentUsd = 0;
-  const { rows, unpriced } = ledgerRows(text);
-  if (spendLedgerTruncated(resolved)) {
+}
+
+function ledgerProblem(scan: LedgerScan): BudgetUnknown | undefined {
+  if (spendLedgerTruncated(scan.resolved)) {
     return unknown(
-      `spend ledger ${path} is at its ${SPEND_LEDGER_MAX_ROWS}-row capacity — older spend rows are gone and the period total understates real spend`
+      `spend ledger ${scan.path} is at its ${SPEND_LEDGER_MAX_ROWS}-row capacity — older spend rows are gone and the period total understates real spend`
     );
   }
   // only unpriced rows that could fall inside the period shadow the
   // snapshot — an old month's costless row says nothing about this one
-  const unpricedInPeriod = unpriced.filter(
-    r => r.ts === undefined || (r.ts >= period.start && r.ts < period.end)
+  const count = scan.unpriced.filter(
+    r => r.ts === undefined || (r.ts >= scan.period.start && r.ts < scan.period.end)
   ).length;
-  if (unpricedInPeriod > 0) {
-    return unknown(
-      `spend ledger ${path} holds ${unpricedInPeriod} row(s) without a usable costUsd — the period total understates spend`
-    );
-  }
-  for (const row of rows) {
-    if (row.ts < period.start || row.ts >= period.end) {
-      continue;
-    }
+  if (count === 0) return undefined;
+  return unknown(
+    `spend ledger ${scan.path} holds ${count} row(s) without a usable costUsd — the period total understates spend`
+  );
+}
+
+function periodSpend(scan: LedgerScan) {
+  const byProvider: Record<string, number> = {};
+  let spentUsd = 0;
+  for (const row of scan.rows) {
+    if (row.ts < scan.period.start || row.ts >= scan.period.end) continue;
     spentUsd += row.costUsd;
     const prior = at(byProvider, row.provider) ?? 0;
     Object.defineProperty(byProvider, row.provider, {
@@ -284,6 +308,18 @@ function ledgerSpend(
     });
   }
   return { spentUsd, byProvider };
+}
+
+/** The ledger spend inside the period, per provider. */
+function ledgerSpend(
+  path: string,
+  period: BudgetPeriod
+): { spentUsd: number; byProvider: Record<string, number> } | BudgetUnknown {
+  const scan = scanLedger(path, period);
+  if ('state' in scan) return scan;
+  const problem = ledgerProblem(scan);
+  if (problem !== undefined) return problem;
+  return periodSpend(scan);
 }
 
 /** Read the configured source at `now` — `unknown` on any gap, never a

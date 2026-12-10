@@ -186,6 +186,24 @@ function verdictSection(decision: SpawnDecision): string[] {
   return lines;
 }
 
+function ownNumber(map: Record<string, number>, key: string): number | undefined {
+  const value = Object.hasOwn(map, key) ? Reflect.get(map, key) : undefined;
+  return typeof value === 'number' ? value : undefined;
+}
+
+function ownString(map: Record<string, string> | undefined, key: string): string | undefined {
+  const value = map !== undefined && Object.hasOwn(map, key) ? Reflect.get(map, key) : undefined;
+  return typeof value === 'string' ? value : undefined;
+}
+
+function questionAnswer(
+  decision: SpawnDecision,
+  key: string,
+  fallback: ((decision: SpawnDecision) => string | undefined) | undefined
+): string | undefined {
+  return ownString(decision.topAnswers, key) ?? fallback?.(decision);
+}
+
 /** The questions section — every asked question's top answer VALUE with
  *  its probability. Values come from topAnswers (what the model said),
  *  not the decision's final fields — a voided or low-confidence decision
@@ -196,16 +214,9 @@ function questionsSection(decision: SpawnDecision): string[] {
   }
   const lines = [divider('QUESTIONS')];
   for (const [key, label, fallback] of QUESTION_LABELS) {
-    const p = Object.hasOwn(decision.probabilities, key)
-      ? Reflect.get(decision.probabilities, key)
-      : undefined;
-    if (p === undefined) {
-      continue;
-    }
-    const answers = decision.topAnswers;
-    const evidence =
-      answers !== undefined && Object.hasOwn(answers, key) ? Reflect.get(answers, key) : undefined;
-    const value = typeof evidence === 'string' ? evidence : fallback?.(decision);
+    const p = ownNumber(decision.probabilities, key);
+    if (p === undefined) continue;
+    const value = questionAnswer(decision, key, fallback);
     lines.push(row(label, `${String(value ?? '—')}  ${pct(p)}`, BOX_WIDTH));
   }
   return lines;

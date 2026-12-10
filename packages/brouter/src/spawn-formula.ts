@@ -273,6 +273,30 @@ const BOOL_KEYS = new Set(['type', 'instructions']);
 const CHOICE_KEYS = new Set([...BOOL_KEYS, 'options']);
 const CAPACITY_OPTIONS = new Set(['current', 'subagent', 'worker']);
 
+type Instructions = { instructions?: string };
+
+function instructionsOf(raw: Record<string, unknown>, diag: Diagnostic): Instructions {
+  const text = own(raw, 'instructions');
+  if (Object.hasOwn(raw, 'instructions') && !nonEmpty(text))
+    diag.at('instructions').add('must be a non-empty string');
+  return nonEmpty(text) ? { instructions: text.trim() } : {};
+}
+
+function choiceQuestionOf(
+  raw: Record<string, unknown>,
+  spec: Extract<QuestionSpec, { type: 'choice' }>,
+  diag: Diagnostic,
+  instructions: Instructions
+): FormulaQuestion | undefined {
+  const dynamic = spec.dynamic === true && !Object.hasOwn(raw, 'options');
+  const options = optionsOf(own(raw, 'options'), dynamic);
+  if (options === undefined) {
+    diag.at('options').add('must be a non-empty array of unique non-empty strings');
+    return undefined;
+  }
+  return { type: 'choice', options, ...instructions };
+}
+
 function questionOf(
   raw: unknown,
   spec: QuestionSpec,
@@ -286,21 +310,10 @@ function questionOf(
     diag.at('type').add(`must be ${spec.type}`);
     return undefined;
   }
-  const text = own(raw, 'instructions');
-  if (Object.hasOwn(raw, 'instructions') && !nonEmpty(text))
-    diag.at('instructions').add('must be a non-empty string');
-  const instructions = nonEmpty(text) ? { instructions: text.trim() } : {};
+  const instructions = instructionsOf(raw, diag);
   checkKeys(raw, spec.type === 'bool' ? BOOL_KEYS : CHOICE_KEYS, diag);
   if (spec.type === 'bool') return { type: 'bool', ...instructions };
-  const options = optionsOf(
-    own(raw, 'options'),
-    spec.dynamic === true && !Object.hasOwn(raw, 'options')
-  );
-  if (options === undefined) {
-    diag.at('options').add('must be a non-empty array of unique non-empty strings');
-    return undefined;
-  }
-  return { type: 'choice', options, ...instructions };
+  return choiceQuestionOf(raw, spec, diag, instructions);
 }
 
 function optionsOf(raw: unknown, dynamic: boolean): string[] | undefined {
@@ -368,7 +381,7 @@ function filtersOf(raw: unknown, problems: string[]): SpawnFilters {
     }
   }
   // the key set is closed — validate each known key by name, never index a bag
-  const valueOf = (key: (typeof KEYS)[number], fallback: boolean): boolean => {
+  const flagOf = (key: (typeof KEYS)[number], fallback: boolean): boolean => {
     const value = own(raw, key);
     if (value === undefined) return fallback;
     if (typeof value !== 'boolean') {
@@ -377,7 +390,7 @@ function filtersOf(raw: unknown, problems: string[]): SpawnFilters {
     }
     return value;
   };
-  return { budget: valueOf('budget', true), capability: valueOf('capability', true) };
+  return { budget: flagOf('budget', true), capability: flagOf('capability', true) };
 }
 
 /** The candidates a lane offers, cheapest first — the decider's default

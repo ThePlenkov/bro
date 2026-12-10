@@ -693,9 +693,9 @@ function convergeScopeCopy(
   surface: Surface,
   opts: MutateOpts
 ): Outcome | null {
-  return surface.kind === 'file'
-    ? convergeFileCopy(name, scope, surface, opts)
-    : convergeBundleCopy(name, scope, surface, opts);
+  const facts =
+    surface.kind === 'file' ? fileCopyFacts(surface, scope) : bundleCopyFacts(surface, scope);
+  return convergeOwnedCopy({ name, scope, opts, ...facts });
 }
 
 /** Sentinel presence is not ownership of the bytes: a hand-edited copy
@@ -723,89 +723,80 @@ function convergeRefusal(
   };
 }
 
-function convergeFileCopy(
-  name: string,
-  scope: PluginScope,
-  surface: Extract<Surface, { kind: 'file' }>,
-  opts: MutateOpts
-): Outcome | null {
-  const note = 'single-scope convergence (bro-b7mae)';
+/** One member's drift comparison — missing members do not count as drift
+ *  (convergence can remove them cleanly), unresolvable shipped bytes have
+ *  nothing to compare against. */
+function memberDrifted(path: string, shipped: string | null): boolean {
+  if (shipped === null) return false;
+  if (!existsSync(path)) return false;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the surface's own member inside the scope dir bro owns; comparison reads only
+  return readFileSync(path, 'utf8') !== shipped;
+}
+
+function fileDrifted(path: string, artifact: string | null): boolean {
+  return memberDrifted(path, surfaceBytes(artifact));
+}
+
+function bundleDrifted(dir: string, files: SurfaceFile[]): boolean {
+  return files.some(f => memberDrifted(join(dir, f.name), surfaceContent(f)));
+}
+
+interface CopyFacts {
+  path: string;
+  kind: 'adapter' | 'bundle';
+  owned: boolean;
+  drifted: () => boolean;
+  remove: () => void;
+}
+
+function fileCopyFacts(surface: Extract<Surface, { kind: 'file' }>, scope: PluginScope): CopyFacts {
   const target = surface.targets[scope];
-  if (!broCopyAt(target)) {
-    return null;
-  }
-  const shipped = surfaceBytes(surface.artifact);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- target is the scope slot of bro's own install surface; comparison reads only
-  const drifted = shipped !== null && readFileSync(target, 'utf8') !== shipped;
-  const refusal = convergeRefusal(name, scope, target, opts, drifted, 'adapter');
-  if (refusal !== null) {
-    return refusal;
-  }
-  if (opts.dryRun) {
-    return { client: name, scope, action: 'would-remove', path: target, note };
-  }
-  rmSync(target);
-  return { client: name, scope, action: 'removed', path: target, note };
+  return {
+    path: target,
+    kind: 'adapter',
+    owned: broCopyAt(target),
+    drifted: () => fileDrifted(target, surface.artifact),
+    remove: () => {
+      rmSync(target);
+    },
+  };
 }
 
-function convergeBundleCopy(
-  name: string,
-  scope: PluginScope,
+function bundleCopyFacts(
   surface: Extract<Surface, { kind: 'bundle' }>,
-  opts: MutateOpts
-): Outcome | null {
-  const note = 'single-scope convergence (bro-b7mae)';
+  scope: PluginScope
+): CopyFacts {
   const dir = surface.dirs[scope];
-  if (!broCopyAt(join(dir, 'index.ts'))) {
-    return null;
-  }
-  const drifted = surface.files.some(f => {
-    const path = join(dir, f.name);
-    if (!existsSync(path)) return false;
-    const shipped = surfaceContent(f);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the surface's own member inside the scope dir bro owns; comparison reads only
-    return shipped !== null && readFileSync(path, 'utf8') !== shipped;
-  });
-  const refusal = convergeRefusal(name, scope, dir, opts, drifted, 'bundle');
-  if (refusal !== null) {
-    return refusal;
-  }
-  if (opts.dryRun) {
-    return { client: name, scope, action: 'would-remove', path: dir, note };
-  }
-  for (const f of surface.files) {
-    const path = join(dir, f.name);
-    if (existsSync(path)) {
-      rmSync(path);
-    }
-  }
-  pruneEmptyDirs(dir, surface);
-  try {
-    rmdirSync(dir);
-  } catch {
-    // not empty — something of the user's lives here, leave the directory
-  }
-  return { client: name, scope, action: 'removed', path: dir, note };
+  return {
+    path: dir,
+    kind: 'bundle',
+    owned: broCopyAt(join(dir, 'index.ts')),
+    drifted: () => bundleDrifted(dir, surface.files),
+    remove: () => {
+      removeBundleTree(dir, surface.files);
+    },
+  };
 }
 
-/** nested bundle members (skills/<name>/…) leave empty dirs behind —
- *  rmdir deepest-first so a foreign file keeps its directory alive. */
-function pruneEmptyDirs(dir: string, surface: Extract<Surface, { kind: 'bundle' }>): void {
-  const dirs = new Set<string>();
-  for (const f of surface.files) {
-    let rel = dirname(f.name);
-    while (rel !== '.' && rel !== '') {
-      dirs.add(rel);
-      rel = dirname(rel);
-    }
+interface OwnedConvergence extends CopyFacts {
+  name: string;
+  scope: PluginScope;
+  opts: MutateOpts;
+}
+
+/** The convergence path every copy shares: ownership first, drift policy
+ *  second, dry-run before the destructive edge, then the removal seam. */
+function convergeOwnedCopy(input: OwnedConvergence): Outcome | null {
+  const { name, scope, path, opts } = input;
+  if (!input.owned) return null;
+  const refusal = convergeRefusal(name, scope, path, opts, input.drifted(), input.kind);
+  if (refusal !== null) return refusal;
+  const note = 'single-scope convergence (bro-b7mae)';
+  if (opts.dryRun) {
+    return { client: name, scope, action: 'would-remove', path, note };
   }
-  for (const rel of [...dirs].sort((a, b) => b.length - a.length)) {
-    try {
-      rmdirSync(join(dir, rel));
-    } catch {
-      // not empty — something of the user's lives here, leave it
-    }
-  }
+  input.remove();
+  return { client: name, scope, action: 'removed', path, note };
 }
 
 /** Which scope a collapsed singleScope install lands in: the scope
@@ -1134,8 +1125,7 @@ function uninstallBundle({ name, scope, files, dir, opts }: BundleMutation): Out
   if (opts.dryRun) {
     return { client: name, scope, action: 'would-remove', path: dir };
   }
-  removeBundleContents(dir, files);
-  pruneBundleDir(dir, files);
+  removeBundleTree(dir, files);
   return { client: name, scope, action: 'removed', path: dir };
 }
 
@@ -1180,7 +1170,19 @@ function removeBundleContents(dir: string, files: SurfaceFile[]): void {
   }
 }
 
-function pruneBundleDir(dir: string, files: SurfaceFile[]): void {
+/** Remove the members bro shipped, then prune their empty directories
+ *  deepest-first — a foreign file keeps its own directory alive. */
+function removeBundleTree(dir: string, files: SurfaceFile[]): void {
+  removeBundleContents(dir, files);
+  pruneEmptyMemberDirs(dir, files);
+  try {
+    rmdirSync(dir);
+  } catch {
+    // not empty — something of the user's lives here, leave the directory
+  }
+}
+
+function pruneEmptyMemberDirs(dir: string, files: SurfaceFile[]): void {
   const dirs = new Set<string>();
   for (const file of files) {
     let rel = dirname(file.name);
@@ -1195,11 +1197,6 @@ function pruneBundleDir(dir: string, files: SurfaceFile[]): void {
     } catch {
       // not empty — something of the user's lives here, leave it
     }
-  }
-  try {
-    rmdirSync(dir);
-  } catch {
-    // not empty — something of the user's lives here, leave the directory
   }
 }
 
