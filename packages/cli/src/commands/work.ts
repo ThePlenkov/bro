@@ -93,6 +93,7 @@ import {
 } from '@broject/rig';
 import { parseStackBranch } from '@broject/stack';
 import { assertMutableConfig } from '../config-policy.ts';
+import { alignWorktreeIdentity } from '../git-host-identity.ts';
 import { flag, positionals } from './args.ts';
 import { collectLoopRuns, type LoopRunView } from './loop-state.ts';
 import { cleanupTmpDirs, workerTmpRoots } from './tmp-sweep.ts';
@@ -999,6 +1000,19 @@ export function enterWorktree(opts: EnterWorktreeOpts): EnterWorktreeResult {
   return finishWorktreeEnter(opts, createWorktree(opts));
 }
 
+/** The enter-time identity alignment's one output line — warnings go to
+ *  stderr, everything else to stdout (bro-16l). */
+function printIdentityOutcome(line: string | undefined): void {
+  if (line === undefined) {
+    return;
+  }
+  if (line.startsWith('warning:')) {
+    console.error(line);
+    return;
+  }
+  console.log(line);
+}
+
 function cmdEnter(argv: string[]): void {
   const pos = positionals(argv, new Set(['--branch', '--base']));
   const slug = pos[0];
@@ -1041,6 +1055,10 @@ note: gitignored dirs (node_modules, dist) are not shared — install deps there
   if (r.stacked) {
     console.log(`stacked on ${base} — merge order runs bottom-up`);
   }
+  // bro-16l — the first commit is the cheapest place to carry the right
+  // identity; the alignment is best-effort and skips silently when the
+  // remote does not classify
+  printIdentityOutcome(alignWorktreeIdentity(r.path, 'origin'));
   if (r.claim.claimed) {
     console.log(`claimed bead ${r.claim.claimed} for this session`);
     if (r.claim.leaseWarning !== undefined) {
