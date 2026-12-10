@@ -103,6 +103,41 @@ jobs:
             exit 1
           fi
 
+      # Installability gate (bro-5p8cs) — unknown is never green. Packs
+      # the cli exactly as publish produces it: manifest stripped on
+      # disk first, then npm pack --ignore-scripts so no hook restores
+      # it mid-flight (same shape as the publish loop below — a plain
+      # `npm pack` would exercise the prepack hook path instead, which
+      # is NOT what publish uploads). The tarball is installed into a
+      # clean room WITH --ignore-scripts — an artifact that only works
+      # when lifecycle scripts run is not installable — and the bin must
+      # answer --version with the release version. Catches: missing dist
+      # files (bin symlink to nowhere), a broken bin, private-dep leaks
+      # (bro-msah5: mesh/query in the published manifest — caught
+      # manually before), and version-pin leaks that cannot resolve
+      # inside the release window (v0.3.2 ETARGET on @broject/act). Runs
+      # BEFORE any npm publish — a failure past the first publish is a
+      # half-published lockstep.
+      - name: Preflight — packed cli installs and runs clean-room
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/packages/cli"
+          node "$GITHUB_WORKSPACE/scripts/pack-cli.ts" pre
+          mkdir -p /tmp/bro-preflight-pack
+          npm pack --ignore-scripts --pack-destination /tmp/bro-preflight-pack
+          node "$GITHUB_WORKSPACE/scripts/pack-cli.ts" post
+          tarball=$(ls /tmp/bro-preflight-pack/*.tgz 2>/dev/null | head -1)
+          test -n "$tarball" || { echo "::error::npm pack produced no tarball"; exit 1; }
+          expected=$(node -p "require('./package.json').version")
+          rm -rf /tmp/bro-cleanroom
+          mkdir -p /tmp/bro-cleanroom
+          cd /tmp/bro-cleanroom
+          npm init -y >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund "$tarball"
+          out=$(./node_modules/.bin/bro --version 2>&1) || { echo "::error::bro --version failed in clean room: $out"; exit 1; }
+          grep -q "$expected" <<<"$out" || { echo "::error::bro --version printed '$out', expected $expected"; exit 1; }
+          echo "clean-room install ok: $out"
+
       # LTS node ships npm >= 11.5.1 — OIDC trusted publishing built in.
       # Publish order follows the internal dep graph (core first, cli last)
       # so a consumer never resolves a dep that isn't on the registry yet.
