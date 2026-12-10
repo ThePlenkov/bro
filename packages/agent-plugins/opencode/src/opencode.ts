@@ -198,6 +198,31 @@ export function toolSucceeded(metadata: Record<string, unknown> | null): boolean
   return typeof metadata?.exit === 'number' ? metadata.exit === 0 : true;
 }
 
+/** Per-session runtime state is bounded independently of server uptime. */
+export const MAX_SESSION_CACHE_ENTRIES = 200;
+
+/** Read an insertion-ordered LRU entry and refresh its recency. */
+export function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  if (!cache.has(key)) {
+    return undefined;
+  }
+  const value = cache.get(key) as V;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+/** Insert at the newest end and evict the oldest entry past the cap. */
+export function lruSet<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  if (cache.size > MAX_SESSION_CACHE_ENTRIES) {
+    cache.delete(cache.keys().next().value as K);
+  }
+}
+
 /** Everything both majors share: lazy command resolution, the probe, the
  * per-session rehydration cache, the stop-gate state, and the bus-event
  * handlers. `log` and `reprompt` are the client-shaped seams. */
@@ -339,7 +364,7 @@ function makeCore(input: BroCoreInput) {
     sessionID: string,
     event: 'session-start' | 'post-compaction'
   ): Promise<string | undefined> => {
-    const pending = rehydration.get(sessionID);
+    const pending = lruGet(rehydration, sessionID);
     if (pending) {
       return pending;
     }
@@ -362,7 +387,7 @@ function makeCore(input: BroCoreInput) {
         return ctx;
       }
     );
-    rehydration.set(sessionID, started);
+    lruSet(rehydration, sessionID, started);
     return started;
   };
   /** Sessions that already got their one re-prompt. */
@@ -495,8 +520,11 @@ function makeCore(input: BroCoreInput) {
     const sessionID = typeof props.sessionID === 'string' ? props.sessionID : undefined;
     // any session-scoped event proves liveness — mint the token only
     // once, or every event would invalidate an in-flight idle gate
-    if (sessionID !== undefined && !live.has(sessionID)) {
-      live.set(sessionID, ++liveSeq);
+    if (sessionID !== undefined) {
+      const instance = lruGet(live, sessionID);
+      if (instance === undefined) {
+        lruSet(live, sessionID, ++liveSeq);
+      }
     }
     switch (type) {
       case 'session.execution.started':
