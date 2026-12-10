@@ -244,6 +244,68 @@ describe('bro sweep open', () => {
     });
   });
 
+  test('write-time re-probe amends independent evidence, skips reappeared files, and refuses inconclusive proof', () => {
+    const longPath = `${'x/'.repeat(2200)}f`;
+    const f = fixture(
+      [
+        open('fx-amend', { labels: ['debt'], metadata: { path: 'amend-gone.ts' } }),
+        open('fx-skip', { labels: ['debt'], metadata: { path: 'skip-gone.ts' } }),
+        open('fx-loop', { labels: ['debt'], metadata: { path: 'loop-gone.ts' } }),
+      ],
+      { orphans: [orphan('fx-amend')] }
+    );
+    inside(f.main, f.root, () => {
+      // The first `show` is the landed leg's scan read; the second is the
+      // write-time re-read. Mutate exactly there — after the scan selected
+      // all three candidates, before closeOpenCandidates re-probes them.
+      const hook = join(f.root, 'bd-hook.json');
+      writeFileSync(
+        hook,
+        JSON.stringify({
+          command: 'show',
+          occurrence: 2,
+          actions: [
+            {
+              op: 'writeFile',
+              path: join(f.main, 'amend-gone.ts'),
+              content: 'export {};\n',
+            },
+            {
+              op: 'writeFile',
+              path: join(f.main, 'skip-gone.ts'),
+              content: 'export {};\n',
+            },
+            { op: 'setMetadataPath', id: 'fx-loop', value: longPath },
+          ],
+        })
+      );
+      const r = f.run(['open'], { FAKE_BD_HOOK: hook });
+      assert.equal(r.code, 0, r.stderr);
+
+      // independent landed evidence survives the dead-file fact going stale
+      assert.equal(bead(f.db, 'fx-amend')?.status, 'closed');
+      const reason = String(bead(f.db, 'fx-amend')?.close_reason);
+      assert.match(reason, /landed work referenced in commit abc1234/);
+      assert.doesNotMatch(reason, /dead file/);
+      assert.match(r.stdout, /amended\tfx-amend\tdead-file evidence stale at write time/);
+
+      // dead-file-only evidence going stale is no close licence
+      assert.equal(bead(f.db, 'fx-skip')?.status, 'open');
+      assert.match(r.stdout, /skipped\tfx-skip\tdead file reappeared since the scan/);
+
+      // an overlong write-time path makes stat inconclusive (ENAMETOOLONG),
+      // which must also refuse the close rather than reading it as absence
+      assert.equal(bead(f.db, 'fx-loop')?.status, 'open');
+      assert.match(r.stdout, /skipped\tfx-loop\tdead-file re-probe inconclusive/);
+
+      const closes = closeCalls(f.root);
+      assert.equal(closes.length, 1, closes.join('\n'));
+      assert.ok(closes[0]?.includes('fx-amend'), closes[0]);
+      assert.ok(!closes[0]?.includes('fx-skip'), closes[0]);
+      assert.ok(!closes[0]?.includes('fx-loop'), closes[0]);
+    });
+  });
+
   test('large stale queues close in argv-bounded bulk chunks, never per bead', () => {
     const rows = Array.from({ length: 160 }, (_, i) =>
       open(`fx-debt-${i}`, {
