@@ -399,42 +399,59 @@ export interface SpawnBinding {
   reason?: string;
 }
 
-/** What the verdict binds. `explicit` names the fields the operator
- *  already pinned — an enforce verdict never overrides them. */
-export function spawnBinding(
-  decision: SpawnDecision,
-  mode: SpawnMode,
-  explicit: { provider?: string; model?: string; profile?: string; class?: string } = {}
-): SpawnBinding {
-  if (mode !== 'enforce') {
-    return { spawn: true };
-  }
+type ExplicitSpawnPick = {
+  provider?: string;
+  model?: string;
+  profile?: string;
+  class?: string;
+};
+
+function inertBinding(decision: SpawnDecision, mode: SpawnMode): SpawnBinding | undefined {
+  if (mode !== 'enforce') return { spawn: true };
   if (decision.status === 'voided') {
     return { spawn: false, reason: decision.reason ?? 'voided by the spawn decider' };
   }
   if (decision.status !== 'decided') {
     return { spawn: true, reason: 'the decider fell back — the caller’s own pick stands' };
   }
+  return undefined;
+}
+
+/** A profile- or model-only pin can select its own provider through the
+ *  existing resolver. A class pin owns both fields. None is half a verdict. */
+function callerPinned(explicit: ExplicitSpawnPick): boolean {
+  return [explicit.class, explicit.model, explicit.profile].some(pin => pin !== undefined);
+}
+
+function verdictBindsProvider(decision: SpawnDecision, explicit: ExplicitSpawnPick): boolean {
+  if (decision.kind === undefined) return false;
+  if (explicit.provider === undefined) return true;
+  return explicit.provider === decision.kind;
+}
+
+function enforceBinding(decision: SpawnDecision, explicit: ExplicitSpawnPick): SpawnBinding {
   // capacity: current means the current session absorbs the work — a
   // decided verdict is not always a spawn (design: current vs subagent
   // vs worker, and only the child capacities bind a provider/model)
   if (decision.capacity === 'current') {
     return { spawn: false, reason: 'the decider says the current session absorbs the work' };
   }
-  // A model-only pin can select its own provider through the existing
-  // resolver. A class pin owns both fields. Neither is half a verdict.
-  if (explicit.class !== undefined || explicit.model !== undefined) return { spawn: true };
-  if (
-    decision.kind === undefined ||
-    (explicit.provider !== undefined && explicit.provider !== decision.kind)
-  ) {
-    return { spawn: true };
-  }
+  if (callerPinned(explicit) || !verdictBindsProvider(decision, explicit)) return { spawn: true };
   return {
     spawn: true,
     ...(explicit.provider === undefined ? { provider: decision.kind } : {}),
     ...(decision.model === undefined ? {} : { model: decision.model }),
   };
+}
+
+/** What the verdict binds. `explicit` names the fields the operator
+ *  already pinned — an enforce verdict never overrides them. */
+export function spawnBinding(
+  decision: SpawnDecision,
+  mode: SpawnMode,
+  explicit: ExplicitSpawnPick = {}
+): SpawnBinding {
+  return inertBinding(decision, mode) ?? enforceBinding(decision, explicit);
 }
 
 /** The text one session line carries — the plan's `--json`/plain split

@@ -206,6 +206,12 @@ describe('the enforce binding', () => {
     assert.equal(b.model, undefined);
   });
 
+  test('an explicit profile wins over the verdict', () => {
+    const b = spawnBinding(decided, 'enforce', { profile: 'sweep' });
+    assert.equal(b.provider, undefined);
+    assert.equal(b.model, undefined);
+  });
+
   test('a voided verdict under enforce refuses the spawn', () => {
     const b = spawnBinding(
       {
