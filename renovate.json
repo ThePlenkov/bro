@@ -16,6 +16,12 @@
       "matchUpdateTypes": ["major"],
       "enabled": false,
       "description": "fast-uri is pinned at root only as a transitive security override (GHSA-w74x-v6f9-j3xg) for ajv, whose 8.x line caps fast-uri at ^3.0.1 \u2014 a v4 root pin conflicts with ajv's range and the lockfile update breaks (renovate/fast-uri-4.x dropped the package from the tree entirely, CI 'Cannot find module fast-uri'). Re-enable when ajv accepts fast-uri v4."
+    },
+    {
+      "matchPackageNames": ["typescript"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "TypeScript majors are deliberate migrations (pin doctrine, same class as the Node engines pin) \u2014 the TS7 native-port line changes the tsdown/rolldown emission and typescript-eslint compat surface and must go through verification, not a renovate drive-by (see #1757 closure analysis)."
     }
   ]
 }
