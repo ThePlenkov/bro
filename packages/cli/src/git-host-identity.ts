@@ -10,7 +10,7 @@
  * commands only, so the guidance stays paste-safe on public hosts.
  */
 import { spawnSync } from 'node:child_process';
-import { ghTry, gitTry } from '@broject/core';
+import { gitTry } from '@broject/core';
 import { remoteHost } from './commands/watch-clock.ts';
 
 export type HostKind = 'github' | 'gitlab';
@@ -72,49 +72,65 @@ export function hostKind(host: string | undefined): HostKind | undefined {
   if (host === undefined) {
     return undefined;
   }
-  if (host.includes('github')) {
+  const normalized = host.toLowerCase();
+  if (normalized.includes('github')) {
     return 'github';
   }
-  if (host.includes('gitlab')) {
+  if (normalized.includes('gitlab')) {
     return 'gitlab';
   }
   return undefined;
 }
 
-/** The cli's own gitlab probe — @broject/gitlab's glabTry is not on the
- *  package's public surface (exports map carries the root only), and
- *  widening that export is outside this bead's allowed paths. Same
- *  contract as the connector's probe: user-installed CLI, PATH lookup;
- *  GITLAB_HOST pins the remote's instance so self-hosted setups are hit
- *  deterministically. */
-function glabProbe(args: string[], cwd: string, host: string | undefined): ProcResult {
-  const proc = /* NOSONAR */ spawnSync('glab', args, {
+/** Ceiling for one host-CLI probe on the enter/push paths — a wedged
+ *  child is killed, never a silent hang; the probe degrades to
+ *  no-policy and every seam skips (fail-open). */
+export const HOST_PROBE_TIMEOUT_MS = 10_000;
+
+function cliProbe(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv | undefined
+): ProcResult {
+  const proc = /* NOSONAR */ spawnSync(cmd, args, {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     encoding: 'utf8',
-    env: host === undefined ? undefined : { ...process.env, GITLAB_HOST: host },
+    timeout: HOST_PROBE_TIMEOUT_MS,
+    env,
   });
-  return {
-    code: proc.status ?? 1,
-    out: proc.stdout || '',
-    err: (proc.stderr || '').trim(),
-  };
+  return { code: proc.status ?? 1, out: proc.stdout || '', err: (proc.stderr || '').trim() };
 }
 
-/** Production runner — git probes run inside the worktree, gh resolves
- *  its own host off the repo remotes, glab pins GITLAB_HOST to the
- *  remote's hostname so self-hosted instances are hit deterministically. */
+/** The pinned gh argv — the API host must match the remote being judged,
+ *  not gh's ambient default host (an unauthenticated or differently
+ *  hosted default would resolve the WRONG account's noreply). */
+export function ghProbeArgs(host: string | undefined, args: string[]): string[] {
+  return host !== undefined && hostKind(host) === 'github' ? ['--hostname', host, ...args] : args;
+}
+
+/** Production runner — git probes run inside the worktree; the host CLI
+ *  probes are bounded and pinned to the remote's own host: gh resolves
+ *  its API host off the push URL (--hostname), glab pins GITLAB_HOST, so
+ *  self-hosted instances are hit deterministically. */
 export function hostRun(cwd: string, remote: string): HostRun {
   return (tool, args) => {
     if (tool === 'git') {
       return gitTry(['-C', cwd, ...args]);
     }
+    const url = gitTry(['-C', cwd, 'remote', 'get-url', '--push', remote]).out.trim();
+    const host = remoteHost(url);
     if (tool === 'gh') {
-      return ghTry(args, cwd);
+      return cliProbe('gh', ghProbeArgs(host, args), cwd, undefined);
     }
-    const url = gitTry(['-C', cwd, 'remote', 'get-url', remote]).out.trim();
-    return glabProbe(args, cwd, remoteHost(url));
+    return cliProbe(
+      'glab',
+      args,
+      cwd,
+      host === undefined ? undefined : { ...process.env, GITLAB_HOST: host }
+    );
   };
 }
 
@@ -204,11 +220,16 @@ function probeJson(out: string): ProbeUser | undefined {
   }
 }
 
-/** Membership in the host's accepted set — the exact safe list plus the
- *  host's own noreply form (suffix match covers legacy noreply shapes;
- *  a foreign host's noreply never matches). */
+/** Membership in the host's accepted set — the exact safe list, plus the
+ *  host's own noreply form for github only (any account's github noreply
+ *  identity is public; a gitlab noreply is verified for nobody but its
+ *  owner, so the gitlab set stays exact — the pusher's own noreply form
+ *  is already in the safe list verbatim). */
 export function isSafeEmail(policy: HostPolicy, email: string): boolean {
-  return policy.safe.includes(email) || email.endsWith(`${NOREPLY_MARK}${policy.host}`);
+  return (
+    policy.safe.includes(email) ||
+    (policy.kind === 'github' && email.endsWith(`${NOREPLY_MARK}${policy.host}`))
+  );
 }
 
 /** Every identity this clone configures — the pusher's own identities,
@@ -315,7 +336,9 @@ function classifyRemote(
   run: HostRun,
   remote: string
 ): { kind: HostKind; host: string } | undefined {
-  const url = firstLine(run('git', ['remote', 'get-url', remote]).out);
+  // the push destination classifies — a fetch URL pointed at one host
+  // and a pushurl pointed at another must not stamp the wrong identity
+  const url = firstLine(run('git', ['remote', 'get-url', '--push', remote]).out);
   const kind = hostKindOf(url);
   if (kind === undefined) {
     return undefined;
@@ -382,8 +405,8 @@ function pushRefusal(ctx: PushRefusalCtx, offenders: OffendingCommit[]): string 
   const lines = [
     `push refused by the identity guard: ${policy.host} would decline these commits`,
     `offending commit(s) [${shas}] — ${offenderNote(policy)}`,
-    'remedy — run in the pushed worktree: stamp the host identity, convert the range, push again:',
-    `  git config user.email ${stampEmail(policy)}`,
+    'remedy — run in the pushed worktree: stamp the host identity worktree-local, convert the range, push again:',
+    `  git config extensions.worktreeConfig true && git config --worktree user.email ${stampEmail(policy)}`,
     `  git rebase --exec 'git commit --amend --reset-author --no-edit' ${base}`,
     `  git push --set-upstream ${remote} HEAD`,
     `deliberate override (this push only): ${IDENTITY_GUARD_ALLOW_ENV}=allow`,
@@ -464,13 +487,30 @@ function ambientSatisfies(policy: HostPolicy, ambient: readonly string[]): boole
   return ambient.length > 0 && ambient.every(email => isSafeEmail(policy, email));
 }
 
+/** A bare common repository must not gain the worktree config extension —
+ *  linked worktrees would read its core.bare and break. The probe reads
+ *  the shared config file directly, untouched by the worktree layer. */
+function stampableWorktree(run: HostRun): boolean {
+  const common = firstLine(
+    run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']).out
+  );
+  if (common === '') {
+    return true;
+  }
+  const bare = run('git', ['config', '--file', `${common}/config`, '--get', 'core.bare']);
+  return bare.code !== 0 || bare.out.trim() !== 'true';
+}
+
 /** The one shared-config write is the worktree config extension itself —
  *  inert and identity-free; the identity lands in the per-worktree
  *  `config.worktree` only, never the shared repo config. A failed name
  *  write rolls the email write back — a half-stamped identity is worse
  *  than none. */
 function stampLocalIdentity(policy: HostPolicy, run: HostRun): boolean {
-  if (run('git', ['config', 'extensions.worktreeConfig', 'true']).code !== 0) {
+  if (
+    !stampableWorktree(run) ||
+    run('git', ['config', 'extensions.worktreeConfig', 'true']).code !== 0
+  ) {
     return false;
   }
   if (run('git', ['config', '--worktree', 'user.email', policy.identity.email]).code !== 0) {
@@ -500,12 +540,20 @@ function remedyLine(kind: HostKind, host: string): string {
 }
 
 function stampCommand(kind: HostKind, host: string): string {
-  // no -C path interpolation: the enter output already prints `cd <path>`,
-  // so the remedy runs inside the worktree — nothing shell-relevant is
-  // embedded from the filesystem
+  // worktree-scoped exactly like the automatic stamp, and no -C path
+  // interpolation: the enter output already prints `cd <path>`, so no
+  // filesystem text is embedded in the printed command
+  const at = 'git config extensions.worktreeConfig true && git config --worktree user.email';
   return kind === 'github'
-    ? `git config user.email "$(gh api user --jq '.id|tostring + "+" + .login + "@users.noreply.${host}'")"`
-    : `git config user.email "$(glab api user | jq -r .email)"`;
+    ? `${at} "$(gh api user --jq '${jqNoreply(host)}')"`
+    : `${at} "$(glab api user | jq -r .email)"`;
+}
+
+/** The jq builds the noreply identity — `.id|tostring` is parenthesized
+ *  so the pipe does not feed the whole concatenation, and the program is
+ *  single-quoted in shell with its double quotes intact. */
+function jqNoreply(host: string): string {
+  return `(.id|tostring) + "+" + .login + "@users.noreply.${host}"`;
 }
 
 function firstLine(text: string): string {

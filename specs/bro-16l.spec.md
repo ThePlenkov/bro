@@ -47,22 +47,34 @@ sites consume it:
 
 The remote URL classifies through the existing `remoteHost()` parser
 (https with or without userinfo, ssh, `git@` forms — userinfo never leaks
-into the hostname). Hostname containing `github` → github; containing
-`gitlab` → gitlab; anything else (or an unparsable URL) → unclassified, and
-both seams skip silently.
+into the hostname; the PUSH url is classified, so a fetch/push remote
+split across hosts stamps and judges the destination, not the source).
+Classification is keyword-based by design — hostname containing `github`
+→ github, containing `gitlab` → gitlab, case-insensitively. A host whose
+name carries neither keyword (a forge with a neutral name, self-hosted or
+not) is unclassified, and both seams skip silently for it; covering such
+hosts would require probing unknown hosts and is intentionally out of
+scope.
 
 ### Host policy resolution (best-effort, fail-open)
 
-- **github**: `gh api user` (gh resolves the API host off the repo's
-  remotes, so GitHub Enterprise instances resolve too). The stampable
-  identity is `<id>+<login>@users.noreply.<host>`; safe emails are that
-  noreply form (suffix match covers the legacy form) plus the account's
-  public email when one is set.
+- **github**: `gh api user` pinned to the remote's own host with
+  `--hostname`, so the account whose noreply identity is built is the
+  account the push actually authenticates as — never gh's ambient default
+  host. The stampable identity is `<id>+<login>@users.noreply.<host>`;
+  safe emails are that noreply form (suffix match covers the legacy form)
+  plus the account's public email when one is set.
 - **gitlab**: `glab api user` with `GITLAB_HOST` pinned to the remote's
   hostname so self-hosted instances are hit deterministically. The
   stampable identity is the verified primary email + username; safe emails
-  are the primary email plus the `<id>-<username>@users.noreply.<host>`
-  form. Without a resolvable email-shaped primary email there is no policy.
+  are the primary email plus the pusher's own
+  `<id>-<username>@users.noreply.<host>` form — matched exactly, never by
+  suffix, so another account's noreply identity is correctly judged
+  unverified. Secondary verified emails of the pusher are intentionally
+  not enumerated (the API surface needs a token scope beyond the default);
+  a push carrying one is refused by the guard with the printed remedy and
+  the deliberate override, which is the recoverable path. Without a
+  resolvable email-shaped primary email there is no policy.
 
 No policy means the push proceeds exactly as before — the seams add no new
 failure mode on the push path.
@@ -125,9 +137,14 @@ The guard returns (and `worktreePush` throws) a message that names the host,
 the offending commit SHAs, the stamp command, the range-conversion rebase
 (`git rebase --exec 'git commit --amend --reset-author --no-edit' <resolved
 base>`), the retry push with an explicit refspec, and the deliberate
-override (`BRO_IDENTITY_GUARD=allow`). Emails never appear in the output —
-the guidance must stay paste-safe on public hosts; gitlab's stamp command
-resolves the verified email through a `glab` subshell instead of echoing it.
+override (`BRO_IDENTITY_GUARD=allow`). No PRIVATE email ever appears in the
+output — the guidance must stay paste-safe on public hosts. The github
+stamp command names the account's noreply identity, which is public by
+construction; verified private emails are never echoed — both remedies
+resolve the identity worktree-scoped (the same
+`extensions.worktreeConfig` + `--worktree` form the automatic stamp uses)
+and through a `glab` subshell on the gitlab side instead of echoing the
+value.
 
 ## Non-goals
 
