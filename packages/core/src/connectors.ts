@@ -1405,6 +1405,9 @@ export interface ProbeTiming {
   ms: number;
   timedOut?: true;
   failed?: true;
+  /** Output hit the connector byte cap — the child was killed and the
+   *  retained stdout is a prefix, not the probe's full answer. */
+  truncated?: true;
 }
 
 /** Report one timing row per probe — wired to the perf journal by the
