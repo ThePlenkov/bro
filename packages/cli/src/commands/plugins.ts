@@ -22,6 +22,21 @@
  * PLUGINS is injected by the registry — importing it here would close
  * an import cycle (the registry imports this module for `run`).
  */
+/* eslint-disable security/detect-non-literal-fs-filename --
+ * plugins.ts is the adapter installer: every path it touches is composed
+ * at runtime from the client's own config home, the package root and the
+ * repo root (checkout, tarball and adapter-package layouts all resolve
+ * differently), so no literal can express it; every deletion is guarded
+ * by a byte-equal or sentinel probe before any rm, and the probe reads
+ * are the row verdict's whole subject. Scoped to this one pattern in
+ * this one file — every other rule keeps scanning (cubic on #1773
+ * rejected the broader .codacy.yml file exclusion).
+ */
+/* eslint-disable security/detect-object-injection --
+ * keyed lookups here are typed records over the known-client/PluginScope
+ * universe (CLIENTS, the skills map) reached only after knownClient or
+ * Object.hasOwn validation; the rule cannot see the type-bound key set.
+ */
 import {
   chmodSync,
   existsSync,
@@ -300,11 +315,18 @@ function kiloConfigDir(env: NodeJS.ProcessEnv): string {
  *  (or plain path) of the legacy target is removed — an unrelated
  *  entry, and a kilo.json we cannot parse, is left alone (the file is
  *  user-owned). While the legacy file still exists its entry matches a
- *  live file and stays. */
+ *  live file and stays — except under --dry-run, where a sentinel-
+ *  verified file previews as gone (see the gate below). */
 function kiloLegacySweep(_scopes: PluginScope[], opts: MutateOpts): Outcome[] {
   const legacyPath = join(kiloConfigDir(opts.env), 'bro', 'bro.ts');
   if (existsSync(legacyPath)) {
-    return [];
+    // dry-run reports the legacy file as would-remove without deleting
+    // it — a sentinel-verified file previews as gone so the manifest's
+    // matching would-remove outcome is not suppressed; a foreign file
+    // will survive the real run, so its entry stays
+    if (!opts.dryRun || !isBroAdapter(readFileSync(legacyPath, 'utf8'))) {
+      return [];
+    }
   }
   const manifest = join(kiloConfigDir(opts.env), 'kilo.json');
   if (!existsSync(manifest)) {
@@ -522,7 +544,7 @@ function bundleStateAt(surface: BundleSurface, scope: PluginScope): InstallState
   }
   const all = comparable.every(f => {
     const path = join(dir, f.name);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the surface's own member inside the scope dir bro owns; comparison reads only
+    // path is the surface's own member inside the scope dir bro owns; comparison reads only
     return existsSync(path) && readFileSync(path, 'utf8') === surfaceContent(f);
   });
   return all ? 'installed' : 'stale';
@@ -593,6 +615,9 @@ export interface Outcome {
 
 function knownClient(name: string): ClientSpec {
   const client = CLIENTS[name];
+  // the undefined check IS the unknown-client test — the sweep's
+  // type-level rule cannot see that a plain record's index type lies
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- runtime values are not compile-time records: name is user argv
   if (client === undefined) {
     throw new CommandError(
       `plugins: unknown client "${name}" — known: ${clientNames().join(', ')}`,
@@ -622,8 +647,17 @@ export function installClient(name: string, scopes: PluginScope[], opts: MutateO
   // converging (or even sweeping legacy) after a refusal can delete the
   // user's last WORKING copy, turning a no-op into an uninstall
   // (macroscope high, PR #1038)
-  if (client.singleScope !== undefined && !outcomes.some(o => o.action === 'refused')) {
+  const refusedBeforeConvergence = outcomes.some(o => o.action === 'refused');
+  if (client.singleScope !== undefined && !refusedBeforeConvergence) {
     convergeSingleScope(ctx, effective, collapsed, outcomes);
+  }
+  // the residue sweep runs after convergence: a singleScope --local
+  // install prunes the global legacy file inside convergence, so only
+  // the full outcome set knows whether the entry went stale. The same
+  // refusal rule shields it — a convergence refusal (an edited
+  // opposite-scope copy without --force) also leaves the host untouched.
+  if (!outcomes.some(o => o.action === 'refused')) {
+    outcomes.push(...(client.sweep?.(effective, opts) ?? []));
   }
   return outcomes;
 }
@@ -667,6 +701,9 @@ function convergeSingleScope(
     notes.push(conflict);
   }
   const first = outcomes[0];
+  // same runtime-record case as knownClient: outcomes[0] is typed
+  // non-optional but a caller passing no outcomes is a real state
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- runtime values are not compile-time records
   if (notes.length > 0 && first !== undefined) {
     first.note = first.note === undefined ? notes.join('; ') : `${first.note}; ${notes.join('; ')}`;
   }
@@ -699,19 +736,12 @@ function installScopes(ctx: InstallCtx, scopes: PluginScope[]): Outcome[] {
     }
     const refusedHere = outcomes.slice(scopeStart).some(o => o.action === 'refused');
     const legacies = refusedHere
-      ? [] // eslint-disable-next-line security/detect-object-injection -- scope is the PluginScope union indexing a record typed over exactly that union
+      ? [] // scope is the PluginScope union indexing a record typed over exactly that union
       : (ctx.client.legacy?.(ctx.opts.cwd, ctx.opts.env)[scope] ?? []);
     for (const legacy of legacies) {
       const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
       if (outcome !== null) outcomes.push(outcome);
     }
-  }
-  // the sweep mirrors uninstall's: when no surface refused, any legacy
-  // layout file this install removed leaves its manifest entry pointing
-  // at a missing file. A refused install must leave the host untouched
-  // end-to-end (PR #1038), so the sweep skips it too.
-  if (!outcomes.some(o => o.action === 'refused')) {
-    outcomes.push(...(ctx.client.sweep?.(scopes, ctx.opts) ?? []));
   }
   return outcomes;
 }
@@ -792,7 +822,7 @@ function convergeRefusal(
 function memberDrifted(path: string, shipped: string | null): boolean {
   if (shipped === null) return false;
   if (!existsSync(path)) return false;
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the surface's own member inside the scope dir bro owns; comparison reads only
+  // path is the surface's own member inside the scope dir bro owns; comparison reads only
   return readFileSync(path, 'utf8') !== shipped;
 }
 
@@ -1017,7 +1047,7 @@ function installBundle({ name, scope, files, dir, opts }: BundleMutation): Outco
   // copy, member bytes are bro-managed content: overwriting them IS the
   // update. The per-file check applies only to a slot bro does not yet
   // own — a foreign squatter or an abandoned partial tree.
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the scope slot of bro's own install surface; existence probe reads nothing
+  // dir is the scope slot of bro's own install surface; existence probe reads nothing
   const owned = !existsSync(dir) || broCopyAt(join(dir, 'index.ts'));
   if (!owned) {
     const foreign = contents.find(c => isForeignBundleFile(dir, c, opts.force));
@@ -1159,6 +1189,7 @@ function uninstallOne({ name, scope, surface, client, opts }: FileMutation): Out
   }
   rmSync(path);
   if (wasRegistered) {
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- wasRegistered is exactly reg's presence, one line above
     reg!.unregister();
   }
   return {
@@ -1281,6 +1312,7 @@ function absentOutcome({
 }): Outcome {
   const wasRegistered = reg?.registered ?? false;
   if (wasRegistered && !dryRun) {
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- wasRegistered is exactly reg's presence, one line above
     reg!.unregister();
   }
   return {
@@ -1313,6 +1345,7 @@ function clientArg(rest: string[]): string {
       EXIT.usage
     );
   }
+  // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- the length check above proves pos[0] exists
   return pos[0]!;
 }
 

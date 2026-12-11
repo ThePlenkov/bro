@@ -7,11 +7,13 @@ Status: implemented
 
 - 2026-12-10: initial spec; decision + contract written before code.
 - 2026-12-11: review round — kilo legacy sweep (install + uninstall), the
-  manifest lookup as an own-property check, the cache-version regex
-  anchored; scope grows by `.codacy.yml`: the diff-scoped SAST sweep
-  re-exposes plugins.ts's inherent dynamic-path findings (the bro-s78
-  class) on any touch, so the installer file joins the adjudicated
-  exclusion ledger with justification.
+  manifest lookup as an own-property check, the cache-version filter as
+  full SemVer (prerelease tags count; a combined-quantifier pattern was
+  rejected by detect-unsafe-regex, so the check is core + bounded
+  suffix). The sweep's plugins.ts findings are adjudicated in-file via
+  scoped eslint-disables (a .codacy.yml whole-file exclusion was
+  proposed and withdrawn after review: the file deletes user files, so
+  the security rules keep running on it).
 
 ## Problem
 
@@ -69,17 +71,21 @@ read-only probes — and delegates everything adapter-shaped to `plugins.ts`:
    and their install/uninstall refusal with the marketplace hint.
 4. Behavior visible to users after the fix:
    - `bro doctor` agrees with `bro plugins list` for opencode/kilo/pi/omp.
-   - `bro clients install kilo` lands `~/.kilo/plugin/bro.ts` (the dir kilo
-     actually scans, verified against kilo 7.8.x in #1382) and no longer
-     writes a kilo.json `plugin` entry kilo ignores for file paths.
+   - `bro clients install kilo` lands `<XDG_CONFIG_HOME>/kilo/plugin/bro.ts`
+     globally (the dir kilo actually scans, verified against kilo 7.8.x in
+     #1382) and `.kilo/plugin/bro.ts` locally, and no longer writes a
+     kilo.json `plugin` entry kilo ignores for file paths.
    - `bro clients install opencode` ships the bundled catalog bytes (plus
      the embedded skills tree), not the raw adapter sources, and collapses
      to one scope like every singleScope host.
    - a kilo mutation (install or uninstall) sweeps the pre-#1382 global
      layout — the sentinel-checked legacy file `<XDG>/kilo/bro/bro.ts`
      and the exact `file://` entry the old implementation registered in
-     kilo.json; unrelated entries, unparsable manifests and a refused
-     install are left untouched.
+     kilo.json. The install-side sweep runs after single-scope
+     convergence (a `--local` install prunes the global legacy file
+     there) and any refusal leaves the host untouched end-to-end
+     (PR #1038); `--dry-run` previews the manifest rewrite without
+     writing; unrelated entries and unparsable manifests are left alone.
 
 ## Gates
 
@@ -87,7 +93,6 @@ read-only probes — and delegates everything adapter-shaped to `plugins.ts`:
   plugins/doctor unit files, then the full `@broject/bro` test target.
 - `npm run typecheck`, `npm run lint`, format check, `@broject/bro` build.
 - Scope guard: diff vs base stays inside `packages/cli/` +
-  `specs/bro-kur.spec.md` + `.codacy.yml` (the SAST adjudication seam the
-  plugins.ts touch requires — see the 2026-12-11 changelog entry).
+  `specs/bro-kur.spec.md`.
 - The rig-local OSS guard (a script outside this repo, run before push)
   exits 0; no push until every local gate is green.

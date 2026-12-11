@@ -89,9 +89,25 @@ function newestCachedVersion(cacheDir: string): string | null {
   } catch {
     return null;
   }
+  // full SemVer only — a prerelease tag (release.yml cuts 0.3.5-beta.0)
+  // must still count as a cached version, while 1.2.3.4 / 1.2.3_rc1
+  // suffixes that would mislead the segment compare must not. The core
+  // match plus a bounded suffix check avoids the combined-quantifier
+  // shape detect-unsafe-regex flags in one pattern.
+  const isFullSemver = (e: string): boolean => {
+    const core = /^\d+\.\d+\.\d+/.exec(e);
+    if (core === null || core.index !== 0) {
+      return false;
+    }
+    const suffix = e.slice(core[0].length);
+    if (suffix === '') {
+      return true;
+    }
+    return (suffix[0] === '-' || suffix[0] === '+') && /^[0-9A-Za-z.-]+$/.test(suffix.slice(1));
+  };
   for (const e of entries) {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- e is an entry of the client's own cache dir; the manifest probe reads only
-    if (!/^\d+\.\d+\.\d+$/.test(e) || !existsSync(join(cacheDir, e, 'plugin.json'))) {
+    if (!isFullSemver(e) || !existsSync(join(cacheDir, e, 'plugin.json'))) {
       continue;
     }
     if (best === null || newerThan(e, best)) {

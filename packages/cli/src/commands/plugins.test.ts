@@ -630,6 +630,29 @@ function kiloFixture(): {
   };
 }
 
+/** The pre-#1382 kilo global layout: the legacy module plus the exact
+ *  file:// entry the old implementation registered in kilo.json, beside
+ *  an unrelated entry a real user manifest would carry. */
+function seedLegacyLayout(xdg: string): { legacyPath: string; manifest: string } {
+  const legacyPath = join(xdg, 'kilo', 'bro', 'bro.ts');
+  mkdirSync(dirname(legacyPath), { recursive: true });
+  writeFileSync(legacyPath, readFileSync(join(repoRoot, 'plugins/kilo/bro/bro.ts'), 'utf8'));
+  const manifest = join(xdg, 'kilo', 'kilo.json');
+  mkdirSync(dirname(manifest), { recursive: true });
+  writeFileSync(
+    manifest,
+    `${JSON.stringify(
+      {
+        $schema: 'https://app.kilo.ai/config.json',
+        plugin: [pathToFileURL(legacyPath).href, 'file:///unrelated/user-plugin.ts'],
+      },
+      null,
+      2
+    )}\n`
+  );
+  return { legacyPath, manifest };
+}
+
 describe('plugins install/uninstall/list — kilo', () => {
   test('global install materializes the module into the scanned plugin dir', () => {
     const f = kiloFixture();
@@ -688,22 +711,7 @@ describe('plugins install/uninstall/list — kilo', () => {
     // the manifest entry only when it is the exact legacy path URL —
     // unrelated entries are preserved.
     const f = kiloFixture();
-    const legacyPath = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'bro', 'bro.ts');
-    mkdirSync(dirname(legacyPath), { recursive: true });
-    writeFileSync(legacyPath, readFileSync(join(repoRoot, 'plugins/kilo/bro/bro.ts'), 'utf8'));
-    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
-    mkdirSync(dirname(manifest), { recursive: true });
-    writeFileSync(
-      manifest,
-      `${JSON.stringify(
-        {
-          $schema: 'https://app.kilo.ai/config.json',
-          plugin: [pathToFileURL(legacyPath).href, 'file:///unrelated/user-plugin.ts'],
-        },
-        null,
-        2
-      )}\n`
-    );
+    const { legacyPath, manifest } = seedLegacyLayout(f.opts.env.XDG_CONFIG_HOME!);
     const out = uninstallClient('kilo', ['global'], f.opts);
     assert.ok(!existsSync(legacyPath), 'the legacy module must go');
     const kept = JSON.parse(readFileSync(manifest, 'utf8')) as { plugin: string[] };
@@ -725,19 +733,7 @@ describe('plugins install/uninstall/list — kilo', () => {
     // normal install deleted the pre-#1382 file while kilo.json kept
     // pointing at it. Install now takes the entry with the file.
     const f = kiloFixture();
-    const legacyPath = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'bro', 'bro.ts');
-    mkdirSync(dirname(legacyPath), { recursive: true });
-    writeFileSync(legacyPath, readFileSync(join(repoRoot, 'plugins/kilo/bro/bro.ts'), 'utf8'));
-    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
-    mkdirSync(dirname(manifest), { recursive: true });
-    writeFileSync(
-      manifest,
-      `${JSON.stringify(
-        { plugin: [pathToFileURL(legacyPath).href, 'file:///unrelated/user-plugin.ts'] },
-        null,
-        2
-      )}\n`
-    );
+    const { legacyPath, manifest } = seedLegacyLayout(f.opts.env.XDG_CONFIG_HOME!);
     const out = installClient('kilo', ['global'], f.opts);
     assert.equal(out[0]!.action, 'installed');
     assert.ok(!existsSync(legacyPath));
@@ -746,15 +742,32 @@ describe('plugins install/uninstall/list — kilo', () => {
   });
 
   test('a refused install leaves the legacy layout untouched end-to-end', () => {
-    // PR #1038's rule: a refusal must not mutate the host — the sweep
-    // would otherwise strip an entry whose file is still in place.
+    // kilo-code-bot + cubic on the review round: the first version of
+    // this test seeded nothing, so it could not catch a sweep that
+    // wrongly runs on refusal. PR #1038's rule: a refusal must not
+    // mutate the host — the seeded legacy file AND manifest entry must
+    // both survive byte-for-byte.
     const f = kiloFixture();
+    const { legacyPath, manifest } = seedLegacyLayout(f.opts.env.XDG_CONFIG_HOME!);
+    const before = readFileSync(manifest, 'utf8');
     mkdirSync(dirname(f.globalPath), { recursive: true });
     writeFileSync(f.globalPath, 'not a bro module\n'); // no sentinel → foreign → refusal
     const out = installClient('kilo', ['global'], f.opts);
     assert.equal(out[0]!.action, 'refused');
-    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
-    assert.ok(!existsSync(manifest), 'nothing may be written on refusal');
+    assert.ok(existsSync(legacyPath), 'the legacy module must stay');
+    assert.equal(readFileSync(manifest, 'utf8'), before, 'the manifest must stay untouched');
+  });
+
+  test('dry-run previews the legacy kilo.json sweep without writing', () => {
+    // kilo-code-bot + cubic + coderabbit: the existence gate suppressed
+    // the manifest's would-remove preview because dry-run leaves the
+    // legacy file on disk — a sentinel-verified file previews as gone.
+    const f = kiloFixture();
+    const { manifest } = seedLegacyLayout(f.opts.env.XDG_CONFIG_HOME!);
+    const before = readFileSync(manifest, 'utf8');
+    const out = uninstallClient('kilo', ['global'], { ...f.opts, dryRun: true });
+    assert.ok(out.some(o => o.action === 'would-remove' && o.path === manifest));
+    assert.equal(readFileSync(manifest, 'utf8'), before, 'dry-run writes nothing');
   });
 
   test('a foreign file holding the slot is refused without --force', () => {

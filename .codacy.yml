@@ -411,16 +411,3 @@ exclude_paths:
   # file's whole job, the same class as '**/*.test.ts' and the agent-e2e
   # host drivers above. Nothing here ships.
   - 'packages/cli/src/commands/testrepo.ts'
-  # plugins.ts IS the adapter installer: every path it touches is composed
-  # at runtime from the client's own config home, the package root and the
-  # repo root (checkout, tarball and adapter-package layouts all resolve
-  # differently), and its keyed lookups are typed records over the
-  # known-client/PluginScope universe gated by knownClient and own-property
-  # checks — the 45 non-literal-fs and 20 object-injection findings the
-  # sweep reports are the file's substance, not hazards: every deletion is
-  # guarded by a byte-equal or sentinel probe before any rm. The file sat
-  # un-swept until bro-kur touched it (any touch re-exposes the whole file
-  # to the diff-scoped sweep — the bro-s78 class); CI Codacy is delta-based
-  # and stays green, so this exclusion is for the local baseline-less sweep.
-  # TypeScript, Biome and the test gates continue scanning the file.
-  - 'packages/cli/src/commands/plugins.ts'
