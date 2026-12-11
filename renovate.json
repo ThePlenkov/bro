@@ -27,6 +27,12 @@
       "matchFileNames": ["site/package.json"],
       "skipInstalls": false,
       "description": "site/ is outside npm workspaces; regenerating its lockfile needs a full npm install because package-lock-only cannot fetch tailwind oxide wasm artifacts under the hosted runner’s non-root remote-fetch gate"
+    },
+    {
+      "matchPackageNames": ["solid-js"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "solid-js majors are deliberate migrations — v2 breaks JSX typing ('Show' cannot be used as a JSX component in cards.tsx, evidence run 48719773733 on #1778). Re-enable when someone owns the migration."
     }
   ]
 }
