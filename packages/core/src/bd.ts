@@ -89,6 +89,20 @@ async function supervisedAsync(
   };
 }
 
+
+/** The default bd call budget. BRO_BD_TIMEOUT_MS is an escape hatch for
+ *  constrained operators and fast failure-injection tests; invalid input
+ *  fails loud rather than silently widening or narrowing the budget. */
+export function bdTimeoutMs(): number {
+  const raw = process.env.BRO_BD_TIMEOUT_MS;
+  if (raw === undefined) return 15_000;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`BRO_BD_TIMEOUT_MS must be a positive millisecond number, got "${raw}"`);
+  }
+  return n;
+}
+
 /** A missing `bd` reads "ENOENT" on a bare spawn but
  *  "failed to run command 'bd': No such file or directory" under the
  *  timeout supervisor — normalize so every consumer's ENOENT check
@@ -107,7 +121,8 @@ function normalizeSpawnErr(err: string): string {
 }
 
 export function bd(args: string[], cwd?: string): string {
-  const s = supervised(args, 15_000);
+  const timeoutMs = bdTimeoutMs();
+  const s = supervised(args, timeoutMs);
   return execFileSync(s.cmd, s.argv, {
     // NOSONAR — user-installed CLI; PATH lookup is the contract (same as gh)
     encoding: 'utf8',
@@ -120,7 +135,7 @@ export function bd(args: string[], cwd?: string): string {
     windowsHide: true,
     // a wedged bd must degrade, not stall — hooks call this inline in the
     // agent lifecycle
-    timeout: 15_000,
+    timeout: timeoutMs,
   });
 }
 
@@ -129,7 +144,7 @@ export function bd(args: string[], cwd?: string): string {
  *  degrade, not stall. */
 export function bdTry(
   args: string[],
-  timeoutMs = 15_000,
+  timeoutMs = bdTimeoutMs(),
   /** Run bd against another store dir — the global queue lives outside
    *  the project checkout, so callers pass it explicitly. */
   cwd?: string
@@ -172,7 +187,7 @@ export function bdJson<T>(args: string[], cwd?: string): T {
 export function bdAt(
   beadsDir: string,
   args: string[],
-  timeoutMs = 15_000
+  timeoutMs = bdTimeoutMs()
 ): { code: number; out: string; err: string; ran: boolean } {
   const proc = spawnSync('bd', args, {
     // NOSONAR — PATH lookup is the contract (same as gh/git/bd)
@@ -205,20 +220,21 @@ export function bdAt(
  *  execFileSync-style shape (`.code/.stdout/.stderr`) so isBdNotFound
  *  and friends classify async failures exactly like sync ones. */
 export function bdAsync(args: string[], cwd?: string): Promise<string> {
-  return supervisedAsync(args, 15_000).then(s => {
+  const timeoutMs = bdTimeoutMs();
+  return supervisedAsync(args, timeoutMs).then(s => {
     const { proc, done } = spawnCollect(s.cmd, s.argv, cwd, undefined, { detached: true });
     return new Promise((resolve, reject) => {
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
         killGroup(proc);
-      }, 15_000);
+      }, timeoutMs);
       timer.unref?.();
       void done.then(({ code, out, err, error }) => {
         clearTimeout(timer);
         if (timedOut) {
           reject(
-            Object.assign(new Error(`bd ${args[0] ?? ''} timed out after 15000ms`), {
+            Object.assign(new Error(`bd ${args[0] ?? ''} timed out after ${timeoutMs}ms`), {
               code: 'ETIMEDOUT',
               stdout: out,
               stderr: err,
@@ -252,7 +268,7 @@ export function bdAsync(args: string[], cwd?: string): Promise<string> {
  *  where beads is optional and must degrade, never stall. */
 export function bdTryAsync(
   args: string[],
-  timeoutMs = 15_000,
+  timeoutMs = bdTimeoutMs(),
   cwd?: string
 ): Promise<{ code: number; out: string; err: string }> {
   return supervisedAsync(args, timeoutMs).then(s => {
