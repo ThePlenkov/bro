@@ -91,7 +91,7 @@ function newestCachedVersion(cacheDir: string): string | null {
   }
   for (const e of entries) {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- e is an entry of the client's own cache dir; the manifest probe reads only
-    if (!/^\d+\.\d+\.\d+/.test(e) || !existsSync(join(cacheDir, e, 'plugin.json'))) {
+    if (!/^\d+\.\d+\.\d+$/.test(e) || !existsSync(join(cacheDir, e, 'plugin.json'))) {
       continue;
     }
     if (best === null || newerThan(e, best)) {
@@ -301,8 +301,10 @@ function refuseManifestMutation(name: string): void {
  *  narrows away undefined on direct assignment, which would make the
  *  caller's check a type error. */
 function manifestClient(name: string): ManifestClientSpec | undefined {
-  // eslint-disable-next-line security/detect-object-injection -- name is user argv; the record lookup IS the known-client test, its result drives the refusal
-  return MANIFEST_CLIENTS[name];
+  // the own-property test IS the known-client check — inherited members
+  // like `constructor` must not pass as manifest clients (their hint
+  // would print as undefined); name is user argv
+  return Object.hasOwn(MANIFEST_CLIENTS, name) ? MANIFEST_CLIENTS[name] : undefined;
 }
 
 export function installClient(name: string, scopes: PluginScope[], opts: MutateOpts): Outcome[] {

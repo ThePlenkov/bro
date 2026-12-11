@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -678,6 +678,46 @@ describe('plugins install/uninstall/list — kilo', () => {
     const out = uninstallClient('kilo', ['global'], f.opts);
     assert.equal(out[0]!.action, 'removed');
     assert.ok(!existsSync(f.globalPath));
+  });
+
+  test('uninstall sweeps the pre-#1382 global layout and its kilo.json entry', () => {
+    // cubic + coderabbit on bro-kur: the delegation left a pre-change
+    // install behind — the old global target <XDG>/kilo/bro/bro.ts and
+    // the file:// entry the old implementation registered in kilo.json.
+    // Uninstall now takes both: the legacy file via the sentinel check,
+    // the manifest entry only when it is the exact legacy path URL —
+    // unrelated entries are preserved.
+    const f = kiloFixture();
+    const legacyPath = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'bro', 'bro.ts');
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, readFileSync(join(repoRoot, 'plugins/kilo/bro/bro.ts'), 'utf8'));
+    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
+    mkdirSync(dirname(manifest), { recursive: true });
+    writeFileSync(
+      manifest,
+      `${JSON.stringify(
+        {
+          $schema: 'https://app.kilo.ai/config.json',
+          plugin: [pathToFileURL(legacyPath).href, 'file:///unrelated/user-plugin.ts'],
+        },
+        null,
+        2
+      )}\n`
+    );
+    const out = uninstallClient('kilo', ['global'], f.opts);
+    assert.ok(!existsSync(legacyPath), 'the legacy module must go');
+    const kept = JSON.parse(readFileSync(manifest, 'utf8')) as { plugin: string[] };
+    assert.deepEqual(kept.plugin, ['file:///unrelated/user-plugin.ts']);
+    assert.ok(out.some(o => o.action === 'removed' && o.path === manifest));
+  });
+
+  test('uninstall never rewrites an unparsable kilo.json', () => {
+    const f = kiloFixture();
+    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
+    mkdirSync(dirname(manifest), { recursive: true });
+    writeFileSync(manifest, '{ not json\n');
+    uninstallClient('kilo', ['global'], f.opts);
+    assert.equal(readFileSync(manifest, 'utf8'), '{ not json\n');
   });
 
   test('a foreign file holding the slot is refused without --force', () => {

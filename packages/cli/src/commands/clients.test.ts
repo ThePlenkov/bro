@@ -13,7 +13,7 @@ import {
   uninstallClient,
   type MutateOpts,
 } from './clients.ts';
-import { pluginRows as adapterPluginRows } from './plugins.ts';
+import { clientNames, pluginRows as adapterPluginRows } from './plugins.ts';
 
 /** tmp cwd (non-repo → local target lands under it) + tmp XDG home. */
 function fixture(): { cwd: string; opts: MutateOpts; globalDir: string; localDir: string } {
@@ -97,7 +97,10 @@ describe('clients list — one row implementation (bro-kur)', () => {
     // installed catalog bundle as stale while `bro plugins list` read
     // it installed. The adapter rows are now plugins.ts's rows verbatim.
     const f = fixture();
-    const adapterClients = new Set(['opencode', 'kilo', 'pi', 'omp']);
+    // the universe comes from plugins.ts itself — a future adapter client
+    // joins the agreement assertion automatically instead of being
+    // silently excluded by a hard-coded list
+    const adapterClients = new Set(clientNames());
     assert.deepEqual(
       pluginRows(f.cwd, f.opts.env).filter(r => adapterClients.has(r.client)),
       adapterPluginRows(f.cwd, f.opts.env)
@@ -312,6 +315,23 @@ describe('manifest client probes', () => {
           env: process.env,
         }),
       (err: unknown) => /marketplace/.test(String((err as Error).message))
+    );
+  });
+
+  test('prototype keys are not manifest clients (kilo-code-bot on bro-kur)', () => {
+    // `MANIFEST_CLIENTS[name]` on a plain record returns inherited
+    // members — `constructor` would pass the lookup and print
+    // "undefined" as its install hint instead of the unknown-client
+    // error. The lookup is an own-property check.
+    assert.throws(
+      () =>
+        installClient('constructor', ['global'], {
+          dryRun: false,
+          force: false,
+          cwd: '.',
+          env: process.env,
+        }),
+      (err: unknown) => /unknown client "constructor"/.test(String((err as Error).message))
     );
   });
 });

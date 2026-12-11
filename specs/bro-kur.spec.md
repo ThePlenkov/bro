@@ -48,8 +48,9 @@ read-only probes — and delegates everything adapter-shaped to `plugins.ts`:
 - `installClient` / `uninstallClient` delegate after the manifest-client
   refusal gate (the marketplace install hint is clients.ts's own surface).
 - `clientNames`, `scopesOf`, `isBroAdapter` re-export from `plugins.ts`.
-- `packageRoot` is exported by `plugins.ts` and reused by the manifest
-  probes' version check — one copy of the package-root walk.
+- The manifest probes' version bar reuses githooks' `cliVersion` — one
+  copy of the version arithmetic; the package-root walk stays private
+  to `plugins.ts`.
 
 ## Contract
 
@@ -76,4 +77,5 @@ read-only probes — and delegates everything adapter-shaped to `plugins.ts`:
 - `npm run typecheck`, `npm run lint`, format check, `@broject/bro` build.
 - Scope guard: diff vs base stays inside `packages/cli/` +
   `specs/bro-kur.spec.md`.
-- `scripts/oss-github-guard.sh` exits 0 locally; no push, no PR.
+- The rig-local OSS guard (a script outside this repo, run before push)
+  exits 0; no push until every local gate is green.

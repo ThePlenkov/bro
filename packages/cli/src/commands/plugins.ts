@@ -35,7 +35,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type BroPlugin, CommandError, EXIT, gitTry, hasHelpFlag, printUsage } from '@broject/core';
 import { collectEmbedded, type EmbeddedData } from '../embedded.ts';
 import { positionals } from './args.ts';
@@ -102,6 +102,10 @@ interface ClientSpec {
    *  an explicit single scope still installs, with a warning when the
    *  other scope already holds a bro copy. */
   singleScope?: string;
+  /** Uninstall-only residue beyond surfaces and legacy files — a client
+   *  whose earlier layout also wrote a manifest entry. Called only from
+   *  uninstall; install never writes it back. */
+  sweep?(scopes: PluginScope[], opts: MutateOpts): Outcome[];
 }
 
 /** The bro package root — this module sits at src/commands/ in a
@@ -287,6 +291,47 @@ function kiloConfigDir(env: NodeJS.ProcessEnv): string {
   return join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'kilo');
 }
 
+/** The pre-#1382 kilo global layout also registered the installed file
+ *  as a file:// entry in kilo.json's `plugin` array. kilo 7.8.x loads
+ *  neither that path nor manifest entries, so uninstall sweeps the
+ *  entry: only the exact file URL (or plain path) of the legacy target
+ *  is removed — an unrelated entry, and a kilo.json we cannot parse,
+ *  is left alone (the file is user-owned). */
+function kiloLegacySweep(scopes: PluginScope[], opts: MutateOpts): Outcome[] {
+  if (!scopes.includes('global')) {
+    return [];
+  }
+  const manifest = join(kiloConfigDir(opts.env), 'kilo.json');
+  if (!existsSync(manifest)) {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(manifest, 'utf8'));
+  } catch {
+    return []; // unreadable — not ours to rewrite
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return [];
+  }
+  const plugin = (parsed as Record<string, unknown>).plugin;
+  if (!Array.isArray(plugin)) {
+    return [];
+  }
+  const legacyPath = join(kiloConfigDir(opts.env), 'bro', 'bro.ts');
+  const stale = [pathToFileURL(legacyPath).href, legacyPath];
+  const kept = plugin.filter(e => !stale.includes(e));
+  if (kept.length === plugin.length) {
+    return [];
+  }
+  const note = 'legacy kilo.json entry';
+  if (opts.dryRun) {
+    return [{ client: 'kilo', scope: 'global', action: 'would-remove', path: manifest, note }];
+  }
+  atomicWrite(manifest, `${JSON.stringify({ ...(parsed as object), plugin: kept }, null, 2)}\n`);
+  return [{ client: 'kilo', scope: 'global', action: 'removed', path: manifest, note }];
+}
+
 function piArtifact(_cwd: string): string | null {
   return adapterArtifact('pi', ['repo', 'apDist', 'apSrc', 'pkgDist', 'pkgPlugins']);
 }
@@ -338,6 +383,12 @@ const CLIENTS: Record<string, ClientSpec> = {
         },
       },
     ],
+    // the pre-catalog global layout (<config>/kilo/bro/bro.ts) is still
+    // on disk for pre-#1382 installs — kilo would load it as a stray
+    // second copy once the current layout lands elsewhere, so uninstall
+    // takes the file (sentinel-checked) and its kilo.json entry with it
+    legacy: (_cwd, env) => ({ global: [join(kiloConfigDir(env), 'bro', 'bro.ts')], local: [] }),
+    sweep: (scopes, opts) => kiloLegacySweep(scopes, opts),
     // verified on kilo 7.8.27: `kilo run` executes BOTH the config-dir
     // and the project plugin files — the same no-dedupe collision class
     // as pi/omp (probe plugins logged GLOBAL+LOCAL on one load)
@@ -1071,6 +1122,7 @@ export function uninstallClient(name: string, scopes: PluginScope[], opts: Mutat
       }
     }
   }
+  outcomes.push(...(client.sweep?.(scopes, opts) ?? []));
   return outcomes;
 }
 
