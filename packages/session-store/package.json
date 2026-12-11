@@ -1,0 +1,45 @@
+{
+  "name": "@broject/session-store",
+  "version": "0.3.4",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@microsoft/agent-host-protocol": "~1.1.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=26.4"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ThePlenkov/bro.git",
+    "directory": "packages/session-store"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "session-store facade — backend-neutral bro session storage contract",
+  "keywords": [
+    "session",
+    "storage",
+    "facade",
+    "bro"
+  ],
+  "homepage": "https://broject.dev/docs",
+  "bro": {
+    "kind": "capability",
+    "status": "beta"
+  }
+}

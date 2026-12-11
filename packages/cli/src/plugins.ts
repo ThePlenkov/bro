@@ -53,6 +53,7 @@ import {
   type QueryPlan,
 } from '@broject/query';
 import { parsePlanDoc, RETRO_PLAN_VERSION, type RetroPlan } from '@broject/retro';
+import { sessionStoreSection } from '@broject/session-store';
 import { runAcpCommand } from './commands/acp.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
@@ -596,6 +597,8 @@ export const PLUGINS: BroPlugin[] = [
     summary:
       'Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]',
     run: argv => runSessionsCommand(argv),
+    configKey: 'sessionStore',
+    configSchema: sessionStoreSection,
     contract: {
       flags: {
         '--json': '{sessions, warnings} — epoch-ms times, full sids',

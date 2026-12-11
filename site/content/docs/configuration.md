@@ -47,6 +47,17 @@ lands in git) and projects debt into `bd`.
 `gitref` pushes artifact dirs to the data ref.
 Explicit `"stores": ["jsonl"]` is the beads opt-out.
 
+### `sessionStore`
+
+Durable session-transcript storage. The default is exactly the legacy
+append-only JSONL journal behavior; `ahp` opts in to versioned Agent Host
+Protocol chat documents.
+
+| Key       | Default   | What                                                                                              |
+| --------- | --------- | ------------------------------------------------------------------------------------------------- |
+| `backend` | `"jsonl"` | `"jsonl"` keeps existing journals unchanged; `"ahp"` composes the AHP document session store      |
+| `dir`     | unset     | Optional document directory. Unset resolves the shared archive layout (`<git-common>/bro/agents`) |
+
 ### `debt`
 
 | Key   | Default               | What                                       |

@@ -5,12 +5,17 @@
  *  convention is how contracts rot — the shapes live here once. */
 import { join } from 'node:path';
 
+/** The agent archive directory — `<common>/bro/agents`. Every sibling
+ *  artifact (journals, prompt seeds, exported session documents) derives
+ *  from this one owner instead of re-spelling the layout. */
+export const eventsDir = (common: string): string => join(common, 'bro', 'agents');
+
 /** The session-owning agent's durable journal —
  *  `<common>/bro/agents/<agentId>.events.jsonl`. The id rides a file
  *  path — sanitize like proxyEventsFile does so a registry-carried
  *  id cannot escape `bro/agents/`. */
 export const eventsFile = (common: string, agentId: string): string =>
-  join(common, 'bro', 'agents', `${agentId.replace(/[^\w.-]/g, '_')}.events.jsonl`);
+  join(eventsDir(common), `${agentId.replace(/[^\w.-]/g, '_')}.events.jsonl`);
 
 /** The proxy-scope journal — `<common>/bro/proxy/acp-<sid>-p<pid>
  *  .events.jsonl`. `-p<pid>` keeps two concurrent proxy runs of the
