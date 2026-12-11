@@ -720,6 +720,43 @@ describe('plugins install/uninstall/list — kilo', () => {
     assert.equal(readFileSync(manifest, 'utf8'), '{ not json\n');
   });
 
+  test('install sweeps the legacy file and its stale kilo.json entry too', () => {
+    // cubic on the review round: the sweep ran on uninstall only, so a
+    // normal install deleted the pre-#1382 file while kilo.json kept
+    // pointing at it. Install now takes the entry with the file.
+    const f = kiloFixture();
+    const legacyPath = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'bro', 'bro.ts');
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, readFileSync(join(repoRoot, 'plugins/kilo/bro/bro.ts'), 'utf8'));
+    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
+    mkdirSync(dirname(manifest), { recursive: true });
+    writeFileSync(
+      manifest,
+      `${JSON.stringify(
+        { plugin: [pathToFileURL(legacyPath).href, 'file:///unrelated/user-plugin.ts'] },
+        null,
+        2
+      )}\n`
+    );
+    const out = installClient('kilo', ['global'], f.opts);
+    assert.equal(out[0]!.action, 'installed');
+    assert.ok(!existsSync(legacyPath));
+    const kept = JSON.parse(readFileSync(manifest, 'utf8')) as { plugin: string[] };
+    assert.deepEqual(kept.plugin, ['file:///unrelated/user-plugin.ts']);
+  });
+
+  test('a refused install leaves the legacy layout untouched end-to-end', () => {
+    // PR #1038's rule: a refusal must not mutate the host — the sweep
+    // would otherwise strip an entry whose file is still in place.
+    const f = kiloFixture();
+    mkdirSync(dirname(f.globalPath), { recursive: true });
+    writeFileSync(f.globalPath, 'not a bro module\n'); // no sentinel → foreign → refusal
+    const out = installClient('kilo', ['global'], f.opts);
+    assert.equal(out[0]!.action, 'refused');
+    const manifest = join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'kilo.json');
+    assert.ok(!existsSync(manifest), 'nothing may be written on refusal');
+  });
+
   test('a foreign file holding the slot is refused without --force', () => {
     const f = kiloFixture();
     mkdirSync(join(f.opts.env.XDG_CONFIG_HOME!, 'kilo', 'plugin'), { recursive: true });

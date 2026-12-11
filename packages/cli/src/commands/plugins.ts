@@ -102,9 +102,11 @@ interface ClientSpec {
    *  an explicit single scope still installs, with a warning when the
    *  other scope already holds a bro copy. */
   singleScope?: string;
-  /** Uninstall-only residue beyond surfaces and legacy files — a client
-   *  whose earlier layout also wrote a manifest entry. Called only from
-   *  uninstall; install never writes it back. */
+  /** Residue cleanup beyond surfaces and legacy files — a client whose
+   *  earlier layout also wrote a manifest entry. Called after both
+   *  install (only when nothing refused) and uninstall; the kilo
+   *  implementation self-gates on the legacy file being gone, so it
+   *  fires exactly when the entry it pair-cleans has gone stale. */
   sweep?(scopes: PluginScope[], opts: MutateOpts): Outcome[];
 }
 
@@ -293,12 +295,15 @@ function kiloConfigDir(env: NodeJS.ProcessEnv): string {
 
 /** The pre-#1382 kilo global layout also registered the installed file
  *  as a file:// entry in kilo.json's `plugin` array. kilo 7.8.x loads
- *  neither that path nor manifest entries, so uninstall sweeps the
- *  entry: only the exact file URL (or plain path) of the legacy target
- *  is removed — an unrelated entry, and a kilo.json we cannot parse,
- *  is left alone (the file is user-owned). */
-function kiloLegacySweep(scopes: PluginScope[], opts: MutateOpts): Outcome[] {
-  if (!scopes.includes('global')) {
+ *  neither that path nor manifest entries, so any mutation that removes
+ *  the legacy file sweeps the entry with it: only the exact file URL
+ *  (or plain path) of the legacy target is removed — an unrelated
+ *  entry, and a kilo.json we cannot parse, is left alone (the file is
+ *  user-owned). While the legacy file still exists its entry matches a
+ *  live file and stays. */
+function kiloLegacySweep(_scopes: PluginScope[], opts: MutateOpts): Outcome[] {
+  const legacyPath = join(kiloConfigDir(opts.env), 'bro', 'bro.ts');
+  if (existsSync(legacyPath)) {
     return [];
   }
   const manifest = join(kiloConfigDir(opts.env), 'kilo.json');
@@ -318,7 +323,6 @@ function kiloLegacySweep(scopes: PluginScope[], opts: MutateOpts): Outcome[] {
   if (!Array.isArray(plugin)) {
     return [];
   }
-  const legacyPath = join(kiloConfigDir(opts.env), 'bro', 'bro.ts');
   const stale = [pathToFileURL(legacyPath).href, legacyPath];
   const kept = plugin.filter(e => !stale.includes(e));
   if (kept.length === plugin.length) {
@@ -385,8 +389,9 @@ const CLIENTS: Record<string, ClientSpec> = {
     ],
     // the pre-catalog global layout (<config>/kilo/bro/bro.ts) is still
     // on disk for pre-#1382 installs — kilo would load it as a stray
-    // second copy once the current layout lands elsewhere, so uninstall
-    // takes the file (sentinel-checked) and its kilo.json entry with it
+    // second copy once the current layout lands elsewhere, so a
+    // mutation takes the file (sentinel-checked) and its kilo.json
+    // entry with it
     legacy: (_cwd, env) => ({ global: [join(kiloConfigDir(env), 'bro', 'bro.ts')], local: [] }),
     sweep: (scopes, opts) => kiloLegacySweep(scopes, opts),
     // verified on kilo 7.8.27: `kilo run` executes BOTH the config-dir
@@ -700,6 +705,13 @@ function installScopes(ctx: InstallCtx, scopes: PluginScope[]): Outcome[] {
       const outcome = legacyOutcome(ctx.name, scope, legacy, ctx.opts);
       if (outcome !== null) outcomes.push(outcome);
     }
+  }
+  // the sweep mirrors uninstall's: when no surface refused, any legacy
+  // layout file this install removed leaves its manifest entry pointing
+  // at a missing file. A refused install must leave the host untouched
+  // end-to-end (PR #1038), so the sweep skips it too.
+  if (!outcomes.some(o => o.action === 'refused')) {
+    outcomes.push(...(ctx.client.sweep?.(scopes, ctx.opts) ?? []));
   }
   return outcomes;
 }

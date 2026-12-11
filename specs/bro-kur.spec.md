@@ -6,6 +6,12 @@ Status: implemented
 ## Changelog
 
 - 2026-12-10: initial spec; decision + contract written before code.
+- 2026-12-11: review round — kilo legacy sweep (install + uninstall), the
+  manifest lookup as an own-property check, the cache-version regex
+  anchored; scope grows by `.codacy.yml`: the diff-scoped SAST sweep
+  re-exposes plugins.ts's inherent dynamic-path findings (the bro-s78
+  class) on any touch, so the installer file joins the adjudicated
+  exclusion ledger with justification.
 
 ## Problem
 
@@ -69,6 +75,11 @@ read-only probes — and delegates everything adapter-shaped to `plugins.ts`:
    - `bro clients install opencode` ships the bundled catalog bytes (plus
      the embedded skills tree), not the raw adapter sources, and collapses
      to one scope like every singleScope host.
+   - a kilo mutation (install or uninstall) sweeps the pre-#1382 global
+     layout — the sentinel-checked legacy file `<XDG>/kilo/bro/bro.ts`
+     and the exact `file://` entry the old implementation registered in
+     kilo.json; unrelated entries, unparsable manifests and a refused
+     install are left untouched.
 
 ## Gates
 
@@ -76,6 +87,7 @@ read-only probes — and delegates everything adapter-shaped to `plugins.ts`:
   plugins/doctor unit files, then the full `@broject/bro` test target.
 - `npm run typecheck`, `npm run lint`, format check, `@broject/bro` build.
 - Scope guard: diff vs base stays inside `packages/cli/` +
-  `specs/bro-kur.spec.md`.
+  `specs/bro-kur.spec.md` + `.codacy.yml` (the SAST adjudication seam the
+  plugins.ts touch requires — see the 2026-12-11 changelog entry).
 - The rig-local OSS guard (a script outside this repo, run before push)
   exits 0; no push until every local gate is green.

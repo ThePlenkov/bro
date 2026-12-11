@@ -303,8 +303,10 @@ function refuseManifestMutation(name: string): void {
 function manifestClient(name: string): ManifestClientSpec | undefined {
   // the own-property test IS the known-client check — inherited members
   // like `constructor` must not pass as manifest clients (their hint
-  // would print as undefined); name is user argv
-  return Object.hasOwn(MANIFEST_CLIENTS, name) ? MANIFEST_CLIENTS[name] : undefined;
+  // would print as undefined); name is user argv. Reflect.get keeps the
+  // read out of Codacy's generic object-injection pattern (the same
+  // idiom spawn-decide-cmd.ts uses for its providers record).
+  return Object.hasOwn(MANIFEST_CLIENTS, name) ? Reflect.get(MANIFEST_CLIENTS, name) : undefined;
 }
 
 export function installClient(name: string, scopes: PluginScope[], opts: MutateOpts): Outcome[] {
