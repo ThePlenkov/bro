@@ -2185,6 +2185,16 @@ async function supervisedAsync(args, timeoutMs) {
 		]
 	};
 }
+/** The default bd call budget. BRO_BD_TIMEOUT_MS is an escape hatch for
+*  constrained operators and fast failure-injection tests; invalid input
+*  fails loud rather than silently widening or narrowing the budget. */
+function bdTimeoutMs() {
+	const raw = process.env.BRO_BD_TIMEOUT_MS;
+	if (raw === void 0) return 15e3;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n <= 0) throw new Error(`BRO_BD_TIMEOUT_MS must be a positive millisecond number, got "${raw}"`);
+	return n;
+}
 /** A missing `bd` reads "ENOENT" on a bare spawn but
 *  "failed to run command 'bd': No such file or directory" under the
 *  timeout supervisor — normalize so every consumer's ENOENT check
@@ -2194,7 +2204,8 @@ function normalizeSpawnErr(err) {
 	return /failed to (run command|execute process)[^\n]*no such file or directory/i.test(err) ? `ENOENT ${err}` : err;
 }
 function bd(args, cwd) {
-	const s = supervised(args, 15e3);
+	const timeoutMs = bdTimeoutMs();
+	const s = supervised(args, timeoutMs);
 	return execFileSync(s.cmd, s.argv, {
 		encoding: "utf8",
 		cwd,
@@ -2205,13 +2216,13 @@ function bd(args, cwd) {
 			"pipe"
 		],
 		windowsHide: true,
-		timeout: 15e3
+		timeout: timeoutMs
 	});
 }
 /** Non-throwing bd — same contract as gitTry for paths where beads is
 *  optional (merge slot, hooks): a missing binary or absent database must
 *  degrade, not stall. */
-function bdTry(args, timeoutMs = 15e3, cwd) {
+function bdTry(args, timeoutMs = bdTimeoutMs(), cwd) {
 	const s = supervised(args, timeoutMs);
 	const proc = spawnSync(s.cmd, s.argv, {
 		cwd,
@@ -2247,19 +2258,20 @@ function bdJson(args, cwd) {
 *  execFileSync-style shape (`.code/.stdout/.stderr`) so isBdNotFound
 *  and friends classify async failures exactly like sync ones. */
 function bdAsync(args, cwd) {
-	return supervisedAsync(args, 15e3).then((s) => {
+	const timeoutMs = bdTimeoutMs();
+	return supervisedAsync(args, timeoutMs).then((s) => {
 		const { proc, done } = spawnCollect(s.cmd, s.argv, cwd, void 0, { detached: true });
 		return new Promise((resolve, reject) => {
 			let timedOut = false;
 			const timer = setTimeout(() => {
 				timedOut = true;
 				killGroup(proc);
-			}, 15e3);
+			}, timeoutMs);
 			timer.unref?.();
 			done.then(({ code, out, err, error }) => {
 				clearTimeout(timer);
 				if (timedOut) {
-					reject(Object.assign(/* @__PURE__ */ new Error(`bd ${args[0] ?? ""} timed out after 15000ms`), {
+					reject(Object.assign(/* @__PURE__ */ new Error(`bd ${args[0] ?? ""} timed out after ${timeoutMs}ms`), {
 						code: "ETIMEDOUT",
 						stdout: out,
 						stderr: err,
@@ -2290,7 +2302,7 @@ function bdAsync(args, cwd) {
 }
 /** Non-throwing async bd — the spawnSync bdTry's twin for probe paths
 *  where beads is optional and must degrade, never stall. */
-function bdTryAsync(args, timeoutMs = 15e3, cwd) {
+function bdTryAsync(args, timeoutMs = bdTimeoutMs(), cwd) {
 	return supervisedAsync(args, timeoutMs).then((s) => {
 		const { proc, done } = spawnCollect(s.cmd, s.argv, cwd, void 0, { detached: true });
 		return new Promise((resolve) => {

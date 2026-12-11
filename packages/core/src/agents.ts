@@ -913,6 +913,19 @@ export const INSTANT_DEATH_MS = 60_000;
 export const RATE_BACKOFF_BASE_MS = 30_000;
 export const RATE_BACKOFF_CAP_MS = 30 * 60_000;
 
+/** The first instant-rate-death backoff unit. BRO_RATE_BACKOFF_BASE_MS
+ *  is the operator/test escape hatch; invalid input fails loud rather
+ *  than silently discarding the wall-protection ramp. */
+export function rateBackoffBaseMs(): number {
+  const raw = process.env.BRO_RATE_BACKOFF_BASE_MS;
+  if (raw === undefined) return RATE_BACKOFF_BASE_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`BRO_RATE_BACKOFF_BASE_MS must be a positive millisecond number, got "${raw}"`);
+  }
+  return n;
+}
+
 /** The recorded hold after a rate_limited death (spec bro-9eeld). A run
  *  dead inside INSTANT_DEATH_MS of spawn proves the last-reported mark
  *  undershot — consecutive instant deaths escalate the added wait
@@ -946,7 +959,7 @@ export function rateDeathBackoff(
   if (resetAt === undefined) {
     return { streak, resetAt };
   }
-  const extra = Math.min(RATE_BACKOFF_BASE_MS * 2 ** (streak - 1), RATE_BACKOFF_CAP_MS);
+  const extra = Math.min(rateBackoffBaseMs() * 2 ** (streak - 1), RATE_BACKOFF_CAP_MS);
   const reported = Date.parse(resetAt);
   const base = Number.isNaN(reported) ? exitAt : Math.max(reported, exitAt);
   return { streak, resetAt: toIso(base + extra) ?? resetAt };

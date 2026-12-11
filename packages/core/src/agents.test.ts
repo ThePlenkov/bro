@@ -26,6 +26,7 @@ import {
   mintAgentId,
   patchAgentRegistry,
   probeStep,
+  rateBackoffBaseMs,
   rateDeathBackoff,
   readAgentRegistry,
   removeAgentRegistryEntries,
@@ -800,6 +801,23 @@ describe('classifyExitCause', () => {
   });
 });
 
+describe('rateBackoffBaseMs', () => {
+  test('BRO_RATE_BACKOFF_BASE_MS overrides the ramp unit and invalid input fails loud', () => {
+    const prev = process.env.BRO_RATE_BACKOFF_BASE_MS;
+    try {
+      delete process.env.BRO_RATE_BACKOFF_BASE_MS;
+      assert.equal(rateBackoffBaseMs(), 30_000);
+      process.env.BRO_RATE_BACKOFF_BASE_MS = '250';
+      assert.equal(rateBackoffBaseMs(), 250);
+      process.env.BRO_RATE_BACKOFF_BASE_MS = 'fast';
+      assert.throws(() => rateBackoffBaseMs(), /positive millisecond number/);
+    } finally {
+      if (prev === undefined) delete process.env.BRO_RATE_BACKOFF_BASE_MS;
+      else process.env.BRO_RATE_BACKOFF_BASE_MS = prev;
+    }
+  });
+});
+
 describe('rateDeathBackoff', () => {
   const spawnedAt = '2026-10-27T18:05:33Z';
   const spawned = Date.parse(spawnedAt);
@@ -810,6 +828,23 @@ describe('rateDeathBackoff', () => {
     const b = rateDeathBackoff({ spawnedAt }, 'rate_limited', reported, exit);
     assert.equal(b.streak, 1);
     assert.equal(b.resetAt, '2026-10-27T19:03:00.000Z'); // reported + 30s
+  });
+
+  test('the configured ramp unit drives the recorded hold', () => {
+    const prev = process.env.BRO_RATE_BACKOFF_BASE_MS;
+    process.env.BRO_RATE_BACKOFF_BASE_MS = '250';
+    try {
+      const spawned = '2026-10-27T17:59:59.000Z';
+      const exit = Date.parse(spawned) + 1_000;
+      const b = rateDeathBackoff({ spawnedAt: spawned }, 'rate_limited', undefined, exit);
+      assert.equal(b.resetAt, undefined);
+      const reported = '2026-10-27T18:00:01.000Z';
+      const c = rateDeathBackoff({ spawnedAt: spawned }, 'rate_limited', reported, exit);
+      assert.equal(Date.parse(c.resetAt!), Date.parse(reported) + 250);
+    } finally {
+      if (prev === undefined) delete process.env.BRO_RATE_BACKOFF_BASE_MS;
+      else process.env.BRO_RATE_BACKOFF_BASE_MS = prev;
+    }
   });
 
   test('the second consecutive instant death doubles the added wait', () => {

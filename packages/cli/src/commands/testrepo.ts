@@ -1672,6 +1672,19 @@ const markPrOpened = (s) => {
 // one sleeps (bro-zpa93)
 const delayMs = Number((load().delays ?? {})[process.env.BRO_BEAD_ID] ?? 0)
 if (delayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs)
+// Event-shaped holds beat wall-clock delays under a saturated shard: the
+// fairness test's long worker waits until the fast member's merge exists,
+// so CPU starvation cannot erase the overlap the assertion proves.
+const holdForMerges = Number((load().holdForMerges ?? {})[process.env.BRO_BEAD_ID] ?? 0)
+if (holdForMerges > 0) {
+  const deadline = Date.now() + 15000
+  for (;;) {
+    const events = load().events ?? []
+    if (events.filter((e) => e.merge !== undefined).length >= holdForMerges) break
+    if (Date.now() >= deadline) throw new Error('timed out waiting for the fast member merge')
+    pause(25)
+  }
+}
 if (prompt.includes('review-threads')) {
   // fix round — resolve the threads and stop
   withState((s) => { s.threads = [] })
@@ -1802,7 +1815,7 @@ switch (scenario) {
       return true
     })
     if (walled) {
-      const resetAt = new Date(Date.now() + 1200).toISOString()
+      const resetAt = new Date(Date.now() + 500).toISOString()
       withState((s) => {
         s.events = (s.events ?? []).concat([
           { wallSpawn: process.env.BRO_BEAD_ID || null, branch, at: Date.now(), resetAt },

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, test } from 'node:test';
 import { agentExitFileName, claimsFacade, sessionProject } from '@broject/core';
 import {
@@ -92,6 +93,9 @@ function loopFixture(
     FAKE_BD_DB: db,
     FAKE_HOST_STATE: host.state,
     E2E_SCENARIO: scenario,
+    // provider-wall backoff is the production ramp with the clock
+    // compressed: same escalation logic, a test-scale unit
+    BRO_RATE_BACKOFF_BASE_MS: '2000',
   };
   return {
     root,
@@ -217,7 +221,8 @@ const cliDebtPair = (): Array<Record<string, unknown>> => [
   { ...FAKE_BEAD, id: 'fx-b', title: 'cli drift 2', priority: 3, labels: ['debt', 'area:cli'] },
 ];
 
-describe('bro loop e2e', () => {
+export function registerLoopCoreTests(): void {
+describe('bro loop e2e — core pipeline', () => {
   test('land: claim → agent → green gate → merge → close → cleanup', () => {
     const f = loopFixture([{ ...FAKE_BEAD, id: 'fx-a', title: 'ship it' }]);
     inside(f.main, f.root, () => {
@@ -471,7 +476,11 @@ describe('bro loop e2e', () => {
       assert.match(r.stdout, /done — 0 landed, 0 closed, 0 parked, 0 failed/);
     });
   });
+});
+}
 
+export function registerLoopInfraTests(): void {
+describe('bro loop e2e — infra holds', () => {
   test('a wedged task store holds the pick as infra — never a dead supervisor (bro-cu3q8)', () => {
     // the 2026-10-25 incident: the dolt store wedged mid-run and a
     // thrown `bd()` inside the claim pass killed the supervisor while
@@ -488,8 +497,9 @@ describe('bro loop e2e', () => {
         env: e2eEnv({ ...f.env, FAKE_BD_WEDGE: wedge }),
         encoding: 'utf8',
         // each held re-pick still pays the worktree+spawn probe — ~2.5s
-        // a cycle — so the >1-warning assertion wants several cycles
-        timeout: 15_000,
+        // a cycle — so the >1-warning assertion wants two cycles plus
+        // enough margin for a saturated shard runner
+        timeout: 12_000,
       });
       // killed by the test clock, not the wedge — the run held
       assert.equal(proc.status, null, 'run should have held until the test timeout');
@@ -514,7 +524,7 @@ describe('bro loop e2e', () => {
 
   test('a bd spawn timeout lands the incident signature as a held tick (bro-cu3q8)', () => {
     // 'spawnSync <bin> ETIMEDOUT' is the incident's own signature — the
-    // fake bd sleeps past the claim probe's 15s budget so the failure
+    // fake bd sleeps past the claim probe's compressed budget so the failure
     // shape is exact ('bd' on this probe path, the supervised
     // 'timeout' wrapper in the incident — both classify unavailable,
     // never a claim race).
@@ -524,9 +534,9 @@ describe('bro loop e2e', () => {
       writeFileSync(wedge, 'hang:update\n');
       const proc = spawnSync(process.execPath, [CLI_DIST, 'loop', '--interval', '0.1'], {
         cwd: f.main,
-        env: e2eEnv({ ...f.env, FAKE_BD_WEDGE: wedge }),
+        env: e2eEnv({ ...f.env, FAKE_BD_WEDGE: wedge, BRO_BD_TIMEOUT_MS: '5000' }),
         encoding: 'utf8',
-        timeout: 19_000,
+        timeout: 12_000,
       });
       assert.equal(proc.status, null, 'run should have held until the test timeout');
       assert.match(
@@ -560,7 +570,11 @@ describe('bro loop e2e', () => {
       assertLandedBead(f.db, 'fx-a');
     });
   });
+});
+}
 
+export function registerLoopExitWallTests(): void {
+describe('bro loop e2e — exits and walls', () => {
   test('agent exit != 0 without a PR → bead reopened + noted, worktree kept', () => {
     // crashExitMs:0 disables the crash-park guard — this tests the
     // legacy reopen path for a genuine mid-work failure
@@ -698,7 +712,11 @@ describe('bro loop e2e', () => {
       assert.equal(row?.close_reason, 'nothing to ship');
     });
   });
+});
+}
 
+export function registerLoopGateTests(): void {
+describe('bro loop e2e — gate verdicts', () => {
   test('open threads with fixRounds=0 → parked, claim snoozed + worktree kept', () => {
     const f = loopFixture([{ ...FAKE_BEAD, id: 'fx-a', title: 'contested' }], { fixRounds: 0 });
     writeHostState(f.hostState, {
@@ -848,7 +866,11 @@ describe('bro loop e2e', () => {
       assert.match(r.stdout, /clean — no loop tails/);
     });
   });
+});
+}
 
+export function registerLoopBatchTests(): void {
+describe('bro loop e2e — batch and close-out', () => {
   test('batch: same-affinity beads clump — one worker, one PR closes all', () => {
     // the motivating shape: a queue of same-area debt — one claim pulls
     // the compatible tail into a single worktree + worker + PR
@@ -1013,12 +1035,14 @@ describe('bro loop e2e', () => {
     });
   });
 });
+}
 
 /** The liveness contract (spec bro-snga4) — verified against a running
  *  loop, not spawnSync's finished result: a hung agent must stall the
  *  loop visibly (heartbeat lines name the stage), and a mid-run exit
  *  must audit itself. `inside` isn't used — it reaps the fixture root
  *  synchronously while the spawned CLI still runs. */
+export function registerLoopLivenessTests(): void {
 describe('bro loop liveness', () => {
   const spawnLoop = (f: Fixture, extra: string[] = []) =>
     spawn(process.execPath, [CLI_DIST, 'loop', ...extra], {
@@ -1090,6 +1114,7 @@ describe('bro loop liveness', () => {
     }
   });
 });
+}
 
 /** Fixture presets for the provider-lane tests — `agent: 'false'` in
  *  loopCfg proves the provider's command ran, not the template. */
@@ -1110,6 +1135,7 @@ const acpLane = (
     ...extra,
   }));
 
+export function registerLoopProviderLaneTests(): void {
 describe('bro loop provider lane', () => {
   test('loop.provider config routes the spawn — loop.agent is not consulted', () => {
     // loop.agent would fail (`false`) — the provider's command must win
@@ -1264,6 +1290,7 @@ describe('bro loop provider lane', () => {
     });
   });
 });
+}
 
 /** Routing fixture — two cli providers over the same fake agent, a
  *  `default` chain and a `sweep` chain. loop.agent is 'false' so only a
@@ -1284,6 +1311,7 @@ const routedLane = (
     fleet: { routing },
   }));
 
+export function registerLoopFleetRoutingTests(): void {
 describe('bro loop fleet.routing', () => {
   test('each bead resolves its class — the class: label and default pick different providers', () => {
     const f = routedLane([
@@ -1416,6 +1444,7 @@ describe('bro loop fleet.routing', () => {
     });
   });
 });
+}
 
 /** fleet.matrix e2e (bro-v0pvd.1.1) — an `api` judge provider answers
  *  the router's decide() over a local systemone-wire stub, so enforce
@@ -1425,6 +1454,7 @@ describe('bro loop fleet.routing', () => {
  *  never `regular`. loop.agent is 'false' so only a provider command
  *  can land anything; `agents.native.provider` is the static lane the
  *  pick must beat. */
+export function registerLoopFleetMatrixTests(): void {
 describe('bro loop fleet.matrix', () => {
   /** The wire's two-question reply — score 0 = 'low', score 2 = 'high'
    *  on the default scale; the mode choice names a declared mode. */
@@ -1669,6 +1699,7 @@ http.createServer((req, res) => {
     });
   });
 });
+}
 
 /** Provider-wall settle (bro-36bhc) — the loop honors the exit-cause
  *  taxonomy the registry records instead of respawning into the wall:
@@ -1678,6 +1709,7 @@ http.createServer((req, res) => {
  *  the reset instead of re-claiming every interval. The cli provider
  *  lane is required — a raw template spawn carries no `provider` the
  *  derived wall can be attributed to. */
+export function registerLoopProviderWallTests(): void {
 describe('bro loop provider walls (bro-36bhc)', () => {
   const walledLane = (loopCfg: Record<string, unknown> = {}): Fixture =>
     cliLane({ provider: 'fakecli', ...loopCfg });
@@ -1895,7 +1927,9 @@ describe('bro loop provider walls (bro-36bhc)', () => {
     });
   });
 });
+}
 
+export function registerLoopArgvTests(): void {
 describe('bro loop argv parse', () => {
   test('an unquoted --agent tail is rejected — never silently dropped', () => {
     // the incident shape: --agent devin -p --prompt-file {promptFile} …
@@ -1975,6 +2009,7 @@ describe('bro loop argv parse', () => {
     });
   });
 });
+}
 
 /** Two-bead fixtures seed `prs: {}` so the per-branch map is
  *  authoritative — the agent registers each loop branch's PR as it
@@ -1982,6 +2017,7 @@ describe('bro loop argv parse', () => {
 const events = (f: Fixture): Array<Record<string, unknown>> =>
   (readHostState(f.hostState).events ?? []) as Array<Record<string, unknown>>;
 
+export function registerLoopGateStackTests(): void {
 describe('bro loop gate-stack round-robin', () => {
   test('a long first worker does not starve the stack — B lands inside A\u2019s worker window', () => {
     // the starvation shape bro-zpa93 fixes: pushItem used to await the
@@ -1999,7 +2035,7 @@ describe('bro loop gate-stack round-robin', () => {
       // slot — the serial-by-default cap (bro-jis0c) is opted out of
       { maxOpen: 2 }
     );
-    writeHostState(f.hostState, { prs: {}, delays: { 'fx-a': 5000 } });
+    writeHostState(f.hostState, { prs: {}, holdForMerges: { 'fx-a': 1 } });
     inside(f.main, f.root, () => {
       const r = f.run();
       assert.match(r.stdout, /2 landed/, r.stderr);
@@ -2189,3 +2225,11 @@ describe('bro loop gate-stack round-robin', () => {
     });
   });
 });
+}
+
+// node:test runs this file directly as the core shard. Every other wrapper
+// imports the registry as a module, so only the direct entry registers the
+// core suite — importing must never duplicate it.
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  registerLoopCoreTests();
+}
