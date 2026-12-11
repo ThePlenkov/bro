@@ -985,18 +985,29 @@ interface BundleMutation {
   opts: MutateOpts;
 }
 
+interface FileInstall {
+  name: string;
+  scope: PluginScope;
+  path: string;
+  content: string;
+  reg: Registration | null;
+  needsRegistration: boolean;
+  prior: string | null;
+}
+
 function installOne({ name, scope, surface, client, opts }: FileMutation): Outcome {
   const { path, content, reg } = fileInstallInputs({ name, scope, surface, client, opts });
-  const needsRegistration = reg !== null && !reg.registered;
-  const prior = existsSync(path) ? readFileSync(path, 'utf8') : null;
-  const current = currentInstall({ name, scope, path, prior, content, needsRegistration });
+  const input: FileInstall = {
+    name,
+    scope,
+    path,
+    content,
+    reg,
+    needsRegistration: reg !== null && !reg.registered,
+    prior: existsSync(path) ? readFileSync(path, 'utf8') : null,
+  };
+  const current = currentFileInstall(input, opts.dryRun);
   if (current !== null) {
-    // a content-current install still repairs missing provenance — the
-    // receipt is what lets a later uninstall tell these bytes apart
-    // from a hand edit
-    if (!opts.dryRun) {
-      ensureReceipt(fileReceiptPath(path), [{ name: 'file', content }]);
-    }
     return current;
   }
   // Overwrite protection is symmetric with delete protection: bytes are
@@ -1007,36 +1018,61 @@ function installOne({ name, scope, surface, client, opts }: FileMutation): Outco
     name,
     scope,
     path,
-    prior,
+    prior: input.prior,
     content,
     force: opts.force,
-    receipted: prior !== null && receiptMatches(fileReceiptPath(path), 'file', prior),
+    receipted: input.prior !== null && receiptMatches(fileReceiptPath(path), 'file', input.prior),
     ownedSlot: false,
   });
   if (refusal !== null) {
     return refusal;
   }
-  if (opts.dryRun) {
+  return writeFileInstall(input, opts.dryRun);
+}
+
+/** The no-op case: bytes already current. Provenance is still repaired —
+ *  the receipt is what lets a later uninstall tell these bytes apart
+ *  from a hand edit. */
+function currentFileInstall(input: FileInstall, dryRun: boolean): Outcome | null {
+  const current = currentInstall({
+    name: input.name,
+    scope: input.scope,
+    path: input.path,
+    prior: input.prior,
+    content: input.content,
+    needsRegistration: input.needsRegistration,
+  });
+  if (current === null) {
+    return null;
+  }
+  if (!dryRun) {
+    ensureReceipt(fileReceiptPath(input.path), [{ name: 'file', content: input.content }]);
+  }
+  return current;
+}
+
+function writeFileInstall(input: FileInstall, dryRun: boolean): Outcome {
+  if (dryRun) {
     return {
-      client: name,
-      scope,
-      action: prior === null ? 'would-install' : 'would-update',
-      path,
+      client: input.name,
+      scope: input.scope,
+      action: input.prior === null ? 'would-install' : 'would-update',
+      path: input.path,
     };
   }
-  if (prior !== content) {
-    atomicWrite(path, content);
+  if (input.prior !== input.content) {
+    atomicWrite(input.path, input.content);
   }
-  ensureReceipt(fileReceiptPath(path), [{ name: 'file', content }]);
-  if (needsRegistration) {
-    reg.register();
+  ensureReceipt(fileReceiptPath(input.path), [{ name: 'file', content: input.content }]);
+  if (input.needsRegistration) {
+    input.reg?.register();
   }
   return {
-    client: name,
-    scope,
-    action: prior === null ? 'installed' : 'updated',
-    path,
-    note: needsRegistration ? 'registered in host config' : undefined,
+    client: input.name,
+    scope: input.scope,
+    action: input.prior === null ? 'installed' : 'updated',
+    path: input.path,
+    note: input.needsRegistration ? 'registered in host config' : undefined,
   };
 }
 
