@@ -33,6 +33,12 @@
       "matchUpdateTypes": ["major"],
       "enabled": false,
       "description": "solid-js majors are deliberate migrations — v2 breaks JSX typing ('Show' cannot be used as a JSX component in cards.tsx, evidence run 48719773733 on #1778). Re-enable when someone owns the migration."
+    },
+    {
+      "matchPackageNames": ["@agentclientprotocol/sdk"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "ACP SDK majors are deliberate protocol migrations — v2 splits stable/unstable entrypoints and this integration uses unstable session/config surfaces; the v2 renovate PR wedged Typecheck + Test and failed acp-model exhaustiveness (see #1775 closure analysis). Re-enable when someone owns the migration."
     }
   ]
 }
