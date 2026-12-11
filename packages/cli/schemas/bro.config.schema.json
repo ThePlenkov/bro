@@ -2101,6 +2101,23 @@
       },
       "additionalProperties": false
     },
+    "sessionStore": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "enum": [
+            "jsonl",
+            "ahp"
+          ]
+        },
+        "dir": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false
+    },
     "ship": {
       "type": "object",
       "properties": {

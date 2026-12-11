@@ -92,6 +92,7 @@
   },
   "dependencies": {
     "@broject/act": "^0.3.4",
+    "@broject/ahp-session-store": "^0.3.4",
     "@broject/bro-pack": "^0.3.4",
     "@broject/brose": "^0.3.4",
     "@broject/brotocol": "^0.3.4",
@@ -122,6 +123,7 @@
     "@broject/rig": "^0.3.4",
     "@broject/router-routes": "^0.3.4",
     "@broject/router-store": "^0.3.4",
+    "@broject/session-store": "^0.3.4",
     "@broject/spec": "^0.3.4",
     "@broject/stack": "^0.3.4",
     "@modelcontextprotocol/sdk": "^1.31.0",

@@ -625,6 +625,7 @@
       ],
       "aliases": [],
       "hidden": false,
+      "configKey": "sessionStore",
       "plan": false,
       "contract": {
         "flags": {
