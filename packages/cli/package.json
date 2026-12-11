@@ -79,6 +79,9 @@
         "inputs": [
           "default",
           "envGates",
+          {
+            "env": "BRO_E2E_SHARD"
+          },
           "pluginSurface",
           {
             "dependentTasksOutputFiles": "**/*"

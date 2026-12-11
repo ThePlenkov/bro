@@ -105,9 +105,14 @@ jobs:
           source scripts/nx-ci-env.sh
           node scripts/nx-parallel.ts run-many -t typecheck test --projects=@broject/core,@broject/bro
 
-  # the 4.8m e2e suite is the tail of the critical path — it needs only
-  # cli's dep-tree builds (dependsOn pulls them; Nx Cloud serves the rest)
-  test-e2e:
+  # the e2e suite is the tail of the critical path — shards run the same
+  # packed artifact in parallel; dependsOn pulls cli's dep-tree builds
+  test_e2e_shard:
+    name: test-e2e (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -138,11 +143,61 @@ jobs:
 
       - name: Test E2E
         env:
+          BRO_E2E_SHARD: ${{ matrix.shard }}/4
           NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
           NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
           source scripts/nx-ci-env.sh
-          node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
+          node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*' --output-style=static
+
+      # network-bound (npm registry) — hermetic gates report first, a
+      # registry outage can never hide a cheap local failure
+      - name: Check onboarding dispatches on the packed artifact
+        run: npm run check:onboarding
+
+  # The branch ruleset requires the exact check context `test-e2e`; the
+  # matrix children are named `test-e2e (shard N)`, so this fan-in is the
+  # single required green check. `always()` keeps it visible when a shard
+  # fails, and the needs result is what turns shard failure into red here.
+  test-e2e:
+    needs: test_e2e_shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all e2e shards green
+        env:
+          SHARD_RESULT: ${{ needs.test_e2e_shard.result }}
+        run: |
+          echo "test_e2e_shard result: ${SHARD_RESULT}"
+          test "$SHARD_RESULT" = "success"
+
+  # Hook latency is observability, not a merge gate. Keep it off the e2e
+  # critical path; the cli rebuild is cheap when Nx cache hits.
+  hook-latency:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "lts/*"
+          check-latest: true
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Generate plugin manifests
+        run: node scripts/gen-plugins.ts
+
+      - name: Build cli for hook latency
+        env:
+          NX_CI_TOKEN_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.NX_CLOUD_ACCESS_TOKEN_RW || '' }}
+          NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
+        run: |
+          source scripts/nx-ci-env.sh
+          npx nx run @broject/bro:build
 
       - name: Hook latency baseline
         # earlier steps may fail after the build — run anyway when the
@@ -157,8 +212,3 @@ jobs:
           name: hooks-latency
           path: hooks-latency.json
           if-no-files-found: warn
-
-      # network-bound (npm registry) — hermetic gates report first, a
-      # registry outage can never hide a cheap local failure
-      - name: Check onboarding dispatches on the packed artifact
-        run: npm run check:onboarding
