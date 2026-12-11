@@ -322,10 +322,13 @@ function scanJournalMtimes(cwd: string): number[] {
  *  wiring plus the journal scan over the shared events dir. */
 function archiveEdgesLazy(): ArchiveEligibleEdges {
   const git = defaultGitEdges();
+  // arrow closures, not method extraction — an unbound method reference
+  // drops the receiver and linters (correctly) cannot prove the body
+  // never touches `this`
   return {
-    gitClean: git.gitClean,
-    hasUnpushed: git.hasUnpushed,
-    openPr: git.openPr,
+    gitClean: cwd => git.gitClean(cwd),
+    hasUnpushed: cwd => git.hasUnpushed(cwd),
+    openPr: (cwd, branch) => git.openPr(cwd, branch),
     branch(cwd) {
       const r = gitTryProbe(['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD']);
       return r === undefined || r === 'HEAD' ? undefined : r;
