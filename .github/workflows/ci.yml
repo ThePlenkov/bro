@@ -148,7 +148,7 @@ jobs:
           NX_CI_TOKEN_RO: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && secrets.NX_CLOUD_ACCESS_TOKEN_RO || '' }}
         run: |
           source scripts/nx-ci-env.sh
-          node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*'
+          node scripts/nx-parallel.ts run-many -t test:e2e --exclude='skills-*,plugins-*-skills-*,.devin-*' --output-style=static
 
       # network-bound (npm registry) — hermetic gates report first, a
       # registry outage can never hide a cheap local failure
