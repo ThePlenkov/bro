@@ -156,19 +156,22 @@ export function createAhpSessionStore(options: AhpSessionStoreOptions): SessionS
         if (isRecord(error) && error.code === 'ENOENT') return [];
         throw error;
       }
-      const entries: SessionStoreEntry[] = [];
-      for (const name of names.filter(name => name.endsWith('.ahp.json')).sort()) {
-        const path = join(dir, name);
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the validated store root with one readdir entry filtered to the .ahp.json suffix
-        const doc = parseAhpDocument(JSON.parse(await readFile(path, 'utf8')));
-        entries.push({
-          sessionId: sessionIdFromResource(doc.chatState.resource),
-          title: doc.chatState.title,
-          modifiedAt: doc.chatState.modifiedAt,
-          path,
-        });
-      }
-      return entries;
+      const ahpNames = names
+        .filter(name => name.endsWith('.ahp.json'))
+        .sort((left, right) => left.localeCompare(right));
+      return Promise.all(
+        ahpNames.map(async name => {
+          const path = join(dir, name);
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the validated store root with one readdir entry filtered to the .ahp.json suffix
+          const doc = parseAhpDocument(JSON.parse(await readFile(path, 'utf8')));
+          return {
+            sessionId: sessionIdFromResource(doc.chatState.resource),
+            title: doc.chatState.title,
+            modifiedAt: doc.chatState.modifiedAt,
+            path,
+          };
+        })
+      );
     },
   };
 }

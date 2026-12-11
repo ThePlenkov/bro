@@ -110,11 +110,20 @@ const uriOrPath = (value: string): string => (hasUriScheme(value) ? value : path
 /** Stable JSON for producer input — object keys sort recursively so the
  *  same semantic tool input cannot serialize differently by insertion
  *  order. Undefined members are omitted exactly as JSON.stringify does. */
+/** Canonical key order for stableJson — code-point order, NOT locale order:
+ *  this comparison is serialization semantics, so it must be identical on
+ *  every host regardless of the runner locale. */
+function compareKeys(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 export function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (isRecord(value)) {
     const body = Object.entries(value)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .sort(([left], [right]) => compareKeys(left, right))
       .filter(([, member]) => member !== undefined)
       .map(([key, member]) => `${JSON.stringify(key)}:${stableJson(member)}`)
       .join(',');
@@ -444,11 +453,11 @@ function applyUsageValues(
   }
 ): void {
   const usage: UsageInfo = {
-    ...(turn.usage ?? {}),
+    ...turn.usage,
     ...(values.inputTokens === undefined ? {} : { inputTokens: values.inputTokens }),
     ...(values.outputTokens === undefined ? {} : { outputTokens: values.outputTokens }),
     ...(values.model === undefined ? {} : { model: values.model }),
-    _meta: { ...(turn.usage?._meta ?? {}), ...values.meta },
+    _meta: { ...turn.usage?._meta, ...values.meta },
   };
   turn.usage = usage;
 }
@@ -1067,7 +1076,7 @@ function buildExtensions(
   worktree: string | undefined,
   beads: readonly string[] | undefined
 ): Record<string, unknown> {
-  const extensions: Record<string, unknown> = { ...(input.extensions ?? {}) };
+  const extensions: Record<string, unknown> = { ...input.extensions };
   if (agentId !== undefined) extensions['x-bro-agent-id'] = agentId;
   if (worktree !== undefined) extensions['x-bro-worktree'] = worktree;
   if (beads !== undefined && beads.length > 0) extensions['x-bro-beads'] = [...beads];

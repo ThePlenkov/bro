@@ -155,9 +155,8 @@ const backendOrDefault = (value: unknown): SessionStoreBackend => {
   if (typeof value === 'string' && (SESSION_STORE_BACKENDS as readonly string[]).includes(value)) {
     return value as SessionStoreBackend;
   }
-  return failConfig(
-    `backend must be one of ${SESSION_STORE_BACKENDS.map(backend => `"${backend}"`).join(', ')}`
-  );
+  const choices = SESSION_STORE_BACKENDS.map(backend => `"${backend}"`).join(', ');
+  return failConfig(`backend must be one of ${choices}`);
 };
 
 const dirOrUndefined = (value: unknown): string | undefined => {
