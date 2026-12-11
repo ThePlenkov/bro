@@ -31,7 +31,7 @@ unwired state.
 `plugins/pi/bro/bro.ts` generated from
 `packages/agent-plugins/pi/src/pi.ts` (adapter-core folded by
 bundle-adapter — node builtins only). Pi loads raw `.ts` via jiti —
-no build, no node_modules. Install: `bro plugins install pi` → one
+no build, no node_modules. Install: `bro clients install pi` → one
 scope only (bro-b7mae — pi can't dedupe project+global copies, so a
 bare install collapses to the scope already holding bro, global by
 default, and convergence removes the loser); ad hoc
@@ -76,7 +76,7 @@ bridges (omp owns that pattern).
 
 ### Install
 
-`bro plugins install pi [--global|--local]`; CLI ladder: local
+`bro clients install pi [--global|--local]`; CLI ladder: local
 dist → `bro` PATH → `npx -y --prefer-offline @broject/bro@<pin>`.
 All calls async + fail-open. **Single-scope contract (bro-b7mae):**
 pi loads project and global copies of the same extension without

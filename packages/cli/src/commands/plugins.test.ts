@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
 import { describe, test } from 'node:test';
+import { bundleReceiptPath, ensureReceipt, fileReceiptPath } from './install-receipt.ts';
 import {
   installClient,
   isBroAdapter,
@@ -220,18 +221,41 @@ describe('plugins install/uninstall/list', () => {
     );
   });
 
-  test('a changed skill file does not refuse the bundle update — the slot is bro-owned', () => {
+  test('a changed skill file refuses the bundle update — member edits are sacred', () => {
     const f = fixture();
     installClient('opencode', ['global'], f.opts);
-    // simulate version drift: the installed skill file differs from what
-    // this bro ships (an older release's bytes). Before the directory-
-    // level ownership fix this refused the entire update without
-    // --force, because skill markdown carries no sentinel (macroscope).
+    // Skill markdown carries no sentinel, so only the install receipt can
+    // distinguish an older bro-written artifact from a user's edit. Bytes
+    // diverging from both are never silently overwritten (bro-agc36) —
+    // the directory-level ownership that macroscope asked for lives in
+    // the receipt, not in a blank license to overwrite the slot.
     const skillPath = join(f.globalDir, 'skills', 'sdd', 'SKILL.md');
-    writeFileSync(skillPath, '# older bro release\n');
+    writeFileSync(skillPath, '# user edit\n');
     const out = installClient('opencode', ['global'], f.opts);
+    assert.equal(out[0]!.action, 'refused');
+    assert.match(out[0]!.note ?? '', /stale or edited/);
+    assert.equal(readFileSync(skillPath, 'utf8'), '# user edit\n');
+    const forced = installClient('opencode', ['global'], { ...f.opts, force: true });
+    assert.equal(forced[0]!.action, 'updated');
+    assert.notEqual(readFileSync(skillPath, 'utf8'), '# user edit\n');
+  });
+
+  test('a version upgrade over a receipted install updates without --force', () => {
+    const f = fixture();
+    installClient('opencode', ['global'], f.opts);
+    // simulate the legitimate upgrade path: the on-disk bytes are an
+    // older release's, but the receipt the install wrote proves bro put
+    // them there — no hand edit is being clobbered, so no --force
+    const skillPath = join(f.globalDir, 'skills', 'sdd', 'SKILL.md');
+    const installed = readFileSync(skillPath, 'utf8');
+    writeFileSync(skillPath, '# older bro release\n');
+    ensureReceipt(bundleReceiptPath(f.globalDir), [
+      { name: 'index.ts', content: readFileSync(join(f.globalDir, 'index.ts'), 'utf8') },
+      { name: 'skills/sdd/SKILL.md', content: '# older bro release\n' },
+    ]);
+    const out = installClient('opencode', ['global'], { ...f.opts, force: false });
     assert.equal(out[0]!.action, 'updated');
-    assert.notEqual(readFileSync(skillPath, 'utf8'), '# older bro release\n');
+    assert.equal(readFileSync(skillPath, 'utf8'), installed);
   });
 
   test('list reports stale when the skills tree is missing or outdated', () => {
@@ -302,8 +326,10 @@ describe('plugins install/uninstall/list', () => {
     const f = fixture();
     mkdirSync(f.globalDir, { recursive: true });
     writeFileSync(join(f.globalDir, 'index.ts'), staleAdapter);
+    ensureReceipt(bundleReceiptPath(f.globalDir), [{ name: 'index.ts', content: staleAdapter }]);
     mkdirSync(f.localDir, { recursive: true });
     writeFileSync(join(f.localDir, 'index.ts'), staleAdapter);
+    ensureReceipt(bundleReceiptPath(f.localDir), [{ name: 'index.ts', content: staleAdapter }]);
 
     const rows = pluginRows(f.cwd, f.opts.env).filter(r => r.client === 'opencode');
     assert.deepEqual(
@@ -319,21 +345,16 @@ describe('plugins install/uninstall/list', () => {
 
     const out = installClient('opencode', ['global'], f.opts);
     assert.equal(out[0]!.action, 'updated');
-    // convergence REFUSES the losing scope's stale copy — stale and
-    // hand-edited are indistinguishable byte-wise, and silent removal of
-    // an edit is data loss (macroscope critical, PR #1038). The user
-    // converges deliberately with --force.
+    // the losing scope's copy is byte-exact against its receipt, so
+    // convergence can remove it without guessing stale apart from edited
     assert.equal(
       pluginRows(f.cwd, f.opts.env)
         .filter(r => r.client === 'opencode')
         .map(r => `${r.scope}:${r.state}`)
         .join(','),
-      'global:installed,local:stale'
+      'global:installed,local:absent'
     );
-    assert.ok(out.some(o => o.action === 'refused'));
-    assert.ok(existsSync(join(f.localDir, 'index.ts')));
-    const forced = installClient('opencode', ['global'], { ...f.opts, force: true });
-    assert.ok(forced.some(o => o.action === 'removed'));
+    assert.ok(out.some(o => o.action === 'removed'));
     assert.ok(!existsSync(join(f.localDir, 'index.ts')));
   });
 
@@ -386,18 +407,23 @@ describe('plugins install/uninstall/list', () => {
     assert.equal(readFileSync(f.globalPath, 'utf8'), '// user-written plugin, no bro sentinel');
   });
 
-  test('a stale adapter with a moved identifier still updates without --force', () => {
+  test('a stale adapter with a moved identifier is recognized — and still refuses overwrite while unreceipted', () => {
     // retro bro-g2f9: the shipped kilo adapter once wrote `server: bro`;
     // the old ownership regex wanted `server: BroPlugin` literally and
-    // refused the slot as foreign
+    // refused the slot as foreign. The shape is recognized as bro's —
+    // but recognition is not provenance: unreceipted drift is byte-
+    // indistinguishable from a hand edit, so the overwrite refuses
+    // without --force (bro-agc36) instead of clobbering silently.
     const f = fixture();
     mkdirSync(f.globalDir, { recursive: true });
-    writeFileSync(
-      join(f.globalDir, 'index.ts'),
-      '// older bro build\nexport default {id:"bro",server:bro}\n'
-    );
+    const seeded = '// older bro build\nexport default {id:"bro",server:bro}\n';
+    writeFileSync(join(f.globalDir, 'index.ts'), seeded);
     const out = installClient('opencode', ['global'], f.opts);
-    assert.equal(out[0]!.action, 'updated');
+    assert.equal(out[0]!.action, 'refused');
+    assert.match(out[0]!.note ?? '', /stale or edited/);
+    assert.equal(readFileSync(join(f.globalDir, 'index.ts'), 'utf8'), seeded);
+    const forced = installClient('opencode', ['global'], { ...f.opts, force: true });
+    assert.equal(forced[0]!.action, 'updated');
   });
 
   test('--dry-run writes nothing', () => {

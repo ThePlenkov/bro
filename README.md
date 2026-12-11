@@ -104,14 +104,14 @@ per client:
 
 | Client        | Install                                                                                |
 | ------------- | -------------------------------------------------------------------------------------- |
-| Other clients | `bro plugins install <client>`                                                         |
+| Other clients | `bro clients install <client>`                                                         |
 | Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
 | Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
 | Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
-| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro plugins install opencode` |
-| Kilo          | `bro plugins install kilo`                                                             |
-| pi            | `bro plugins install pi`                                                               |
-| omp           | `omp plugin install ./integrations/omp`, or `bro plugins install omp`                  |
+| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode` |
+| Kilo          | `bro clients install kilo`                                                             |
+| pi            | `bro clients install pi`                                                               |
+| omp           | `omp plugin install ./integrations/omp`, or `bro clients install omp`                  |
 
 Every adapter ships the same skills and lifecycle hooks (session
 rehydration, review-gate stop, self-approve for `bro`/`bd`) wired through
@@ -130,8 +130,8 @@ supplies the durable state they lack (claims, specs, the judge, the
 debt ledger). See [specs/bro-omp-plugin.md](specs/bro-omp-plugin.md).
 
 OpenCode, Kilo, and pi are native plugins the CLI installs itself —
-`bro plugins install <client>` writes the adapter to the client's own
-plugin dir (`bro plugins list` prints the client × scope matrix).
+`bro clients install <client>` writes the adapter to the client's own
+plugin dir (`bro clients list` prints the client × scope matrix).
 OpenCode loads JS/TS modules instead of a hook manifest, and v2 loads a
 plugin as a _directory_: bro's adapter is the catalog plugin
 `packages/agent-plugins/opencode` — `index.ts` the server entrypoint,
@@ -139,7 +139,7 @@ plugin as a _directory_: bro's adapter is the catalog plugin
 opencode raises the TUI half only for a package that also has a server,
 so the three land together in `plugins/bro/`. Two consequences:
 
-- **Install by directory.** `bro plugins install opencode` materializes
+- **Install by directory.** `bro clients install opencode` materializes
   the three modules into `~/.config/opencode/plugins/bro/` (or
   `<repo>/.opencode/plugins/bro/`). The v1-era loose `bro.ts` /
   `bro-cli.ts` files are swept away by the same command — opencode
@@ -211,7 +211,8 @@ Full reference: [broject.dev/docs](https://broject.dev/docs).
 | `bro doctor [--json]`                            | Diagnose Node, git, auth, beads, hooks, providers, and configuration                                       |
 | `bro check [--evaluate] [--json]`                | Run the repo's Sverka workflow; `--evaluate` applies its policy gate                                       |
 | `bro run <plan.toml>` / `bro plan validate`      | Execute or check a validated plan                                                                          |
-| `bro plugins [list\|install\|uninstall]`         | Print the registry, or install client adapters (opencode, kilo, pi, omp)                                   |
+| `bro plugins`                                    | Print the live plugin registry                                                                             |
+| `bro clients list\|install\|uninstall`           | Inspect, install, or remove client adapters (opencode, kilo, pi, omp)                                      |
 | `bro task\|store …`                              | Document verbs; `--global` targets the user-level store                                                    |
 | `bro cleanup [--remote] [--dry-run]`             | Delete local branches whose PR merged and stale temp dirs                                                  |
 

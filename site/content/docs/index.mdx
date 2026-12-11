@@ -107,7 +107,7 @@ host — see the [capability matrix](/docs/integrations#capability-matrix):
 
 | Client | Install |
 | ------ | ------- |
-| Other clients | `bro plugins install <client>` |
+| Other clients | `bro clients install <client>` |
 | Claude Code | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro` |
 | Codex | `codex plugin marketplace add ThePlenkov/bro` → install `bro` |
 | Cursor | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro` |
@@ -119,7 +119,7 @@ The shell adapters ship session rehydration, the review-gate stop hook,
 and self-approve for `bro`/`bd` — wired through `hooks/run.sh`, always
 fail-open. Cursor uses that bus with its own hook schema: context comes
 back as `additional_context`, and the stop gate is a single follow-up.
-OpenCode, Kilo, and pi are native plugins installed by `bro plugins
-install` — `bro plugins list` prints the client × scope matrix. OpenCode
+OpenCode, Kilo, and pi are native plugins installed by `bro clients
+install` — `bro clients list` prints the client × scope matrix. OpenCode
 has no pre-stop hook, so its stop gate re-prompts once rather than
 blocking.

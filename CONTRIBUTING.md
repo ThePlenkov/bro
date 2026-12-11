@@ -81,7 +81,7 @@ modules copied from `packages/agent-plugins/opencode/src/` — `index.ts`
 (the server entrypoint), `tui.tsx` (the terminal half) and `rpc.ts` (the
 contract both halves share). opencode raises the TUI half only for a
 package that also has a server, so the three must stay together — and
-`bro plugins install opencode` materializes them as one directory. The
+`bro clients install opencode` materializes them as one directory. The
 sources live in their own package (`@broject/opencode`) because a TUI
 half cannot ship without its server. The adapter speaks the same
 `bro hooks <event>` stdin/stdout contract as `hooks/run.sh` rather than
