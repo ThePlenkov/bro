@@ -336,6 +336,73 @@ describe('acpProxy — verbatim forwarding', () => {
     }
   });
 
+  test('_bro/ methods never cross downstream — the pump answers locally', async () => {
+    const seen: { method?: string; params?: unknown; session?: unknown } = {};
+    const r = rig(
+      { replyText: 'ok' },
+      {
+        broLocal: async (method, params, session) => {
+          seen.method = method;
+          seen.params = params;
+          seen.session = session;
+          if (method === '_bro/archiveStatus') {
+            return { archivable: false, blockedBy: ['dirty'], led: { state: 'working' } };
+          }
+          if (method === '_bro/archive') {
+            return { exportPath: '/archive/s.json' };
+          }
+          throw new Error(`unknown local method ${method}`);
+        },
+      }
+    );
+    try {
+      await openSession(r.acp, '/tmp/proxy-repo');
+      const status = await r.acp.request<{ archivable: boolean; blockedBy: string[] }>(
+        '_bro/archiveStatus',
+        { sessionId: 'sess-1' }
+      );
+      assert.equal(status.archivable, false);
+      assert.deepEqual(status.blockedBy, ['dirty']);
+      // the interception binds the session's cwd — never the proxy's own
+      assert.deepEqual(seen.session, { cwd: '/tmp/proxy-repo', sessionId: 'sess-1' });
+      const archived = await r.acp.request<{ exportPath: string }>('_bro/archive', {
+        sessionId: 'sess-1',
+      });
+      assert.equal(archived.exportPath, '/archive/s.json');
+      // nothing reached the downstream agent — the fake served no
+      // _bro/ method, yet the client was answered: the answer was local
+      await assert.rejects(r.acp.request('_bro/nope', {}), (e: unknown) => {
+        return e instanceof RequestError && e.code === -32603;
+      });
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
+  test('_bro/ without a local handler answers method-not-found — never a hang, never forwarded', async () => {
+    const r = rig({ replyText: 'ok' });
+    try {
+      await openSession(r.acp);
+      await assert.rejects(
+        r.acp.request('_bro/archiveStatus', { sessionId: 'sess-1' }),
+        (e: unknown) => e instanceof RequestError && e.code === -32601
+      );
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
+  test('non-bro _-methods still cross verbatim past the interception', async () => {
+    const r = bespokeProxyRig();
+    try {
+      await r.conn.agent.request('initialize', INIT_PARAMS);
+      const echoed = await r.conn.agent.request<{ echoed: unknown }>('_acpx/echo', { q: 7 });
+      assert.deepEqual(echoed, { echoed: { q: 7 } });
+    } finally {
+      await closeBespokeProxyRig(r);
+    }
+  });
+
   test('a downstream error crosses verbatim — code and message, no rewrite', async () => {
     const r = rig({ failPrompt: 'auth-gateway-504' });
     try {

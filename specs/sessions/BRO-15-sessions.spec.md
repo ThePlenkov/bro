@@ -245,16 +245,16 @@ prefix set (`_bro/`), not a handler list that can rot.
 
 ## Plan
 
-- [ ] verdict module (pure; git/review/acpx edges injected) + tests
+- [x] verdict module (pure; git/review/acpx edges injected) + tests
       per blocked leg and the fail-closed paths
-- [ ] `packages/acpx` facade: runtime reads, CLI export/import/prune
+- [x] `packages/acpx` facade: runtime reads, CLI export/import/prune
       wrappers (all `--format json`), sidecar writer
-- [ ] `bro archive status|run|prune` + `--dry-run` + exit codes
-- [ ] `archive-eligible` probe in `GUARD_PROBES` + config example +
+- [x] `bro archive status|run|prune` + `--dry-run` + exit codes
+- [x] `archive-eligible` probe in `GUARD_PROBES` + config example +
       `bro guard test` coverage
-- [ ] `_bro/*` prefix interception in acp-proxy + tests beside the
+- [x] `_bro/*` prefix interception in acp-proxy + tests beside the
       `_acpx/echo` ones
-- [ ] CHANGELOG + site docs (`bro archive` reference)
+- [x] CHANGELOG + site docs (`bro archive` reference)
 
 
 <!-- Migrated source: specs/sessions/bro-b3om.md; preserved verbatim. -->

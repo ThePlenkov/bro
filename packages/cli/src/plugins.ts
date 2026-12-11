@@ -58,6 +58,7 @@ import { runAcpCommand } from './commands/acp.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
 import { runAgentsCommand } from './commands/agents.ts';
+import { archivePlugin } from './plugin-archive.ts';
 import { runStampCommand } from './commands/buildstamp.ts';
 import { runBusCommand } from './commands/bus.ts';
 import { runCheckCommand } from './commands/check.ts';
@@ -591,6 +592,7 @@ export const PLUGINS: BroPlugin[] = [
       },
     },
   }),
+  archivePlugin,
   definePlugin({
     name: 'sessions',
     group: 'fleet',

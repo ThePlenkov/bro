@@ -15,7 +15,15 @@ import {
   type TaskRow,
   type TaskStoreAsync,
 } from '@broject/core';
+import { readdirSync as readdirSyncFs, statSync as statSyncFs } from 'node:fs';
+import { join as joinPath } from 'node:path';
+import {
+  gitTry as gitTryCore,
+  GIT_SYNC_PROBE_TIMEOUT_MS as PROBE_TIMEOUT_MS,
+  gitCommonDir as gitCommonDirCore,
+} from '@broject/core';
 import type { NamedProbe, ProbeResult } from '@broject/guard';
+import { defaultGitEdges } from './commands/archive.ts';
 import {
   driftEnv,
   driftRow,
@@ -216,6 +224,201 @@ const coreVendor: NamedProbe = (args, dir): ProbeResult => {
       };
 };
 
+/** `archive-eligible` — the bro-acpx retention verdict as a guard
+ *  predicate (spec bro-acpx §4). ONE probe, never a stop-gate: ok=true
+ *  means the worktree's sessions may leave the store, and the guard's
+ *  `say` is a suggestion — archival never blocks a Stop.
+ *
+ *  The legs are the archive command's own, fail closed: unverifiably
+ *  clean is dirty, no upstream is unpushed, an unreachable review host
+ *  is an open PR. `args.minIdle` (`<N>d`) is an age floor on the newest
+ *  bro journal activity under the git-common dir — age alone never
+ *  qualifies, it only holds a finished session back. */
+export interface ArchiveEligibleEdges {
+  gitClean(cwd: string): boolean | undefined;
+  hasUnpushed(cwd: string): boolean | undefined;
+  openPr(cwd: string, branch: string): number | null | undefined;
+  /** Current branch — undefined when unverifiable (detached, no git). */
+  branch(cwd: string): string | undefined;
+  /** Epoch-ms mtimes of the worktree project's session journals —
+   *  the idle clock. Unverifiable/absent is an empty list (no activity
+   *  evidence → the floor passes; the git legs carry the safety). */
+  journalMtimes(cwd: string): number[];
+  now(): number;
+}
+
+const DAY_MS = 86_400_000;
+
+/** Parse the `<N>d` age floor — same spelling `bro agents prune
+ *  --older-than` uses. Invalid input fails loud: a restriction that
+ *  silently drops becomes a no-op. */
+export function parseIdleFloor(raw: unknown): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'string') {
+    throw new Error(`archive-eligible args.minIdle must be "<N>d", got ${typeof raw}`);
+  }
+  const m = /^(\d+)d$/.exec(raw);
+  if (m === null) {
+    throw new Error(`archive-eligible args.minIdle must be "<N>d", got "${raw}"`);
+  }
+  return Number(m[1]) * DAY_MS;
+}
+
+/** The production edges — the archive command's own git probes plus
+ *  the journal scan; injected in tests. */
+export function defaultArchiveEligibleEdges(): ArchiveEligibleEdges {
+  // the archive command module owns the git-edge wiring — the probe
+  // composes it rather than reimplementing a single probe leg
+  return {
+    gitClean(cwd) {
+      return archiveEdgesLazy().gitClean(cwd);
+    },
+    hasUnpushed(cwd) {
+      return archiveEdgesLazy().hasUnpushed(cwd);
+    },
+    openPr(cwd, branch) {
+      return archiveEdgesLazy().openPr(cwd, branch);
+    },
+    branch(cwd) {
+      return archiveEdgesLazy().branch(cwd);
+    },
+    journalMtimes(cwd) {
+      return archiveEdgesLazy().journalMtimes(cwd);
+    },
+    now: () => Date.now(),
+  };
+}
+
+/** One journal entry's mtime — a vanished file carries no activity
+ *  evidence (the journal is append-only and concurrently written). */
+function journalMtime(dir: string, name: string): number | undefined {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- joins the journal root with one readdir entry filtered to the .events.jsonl suffix
+    return statSyncFs(joinPath(dir, name)).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The newest-activity clock the minIdle floor reads: mtimes of the
+ *  project's bro event journals. Every failure mode is an empty list —
+ *  no evidence of activity; the git legs carry the safety. */
+function scanJournalMtimes(cwd: string): number[] {
+  try {
+    const common = gitCommonDirCore(cwd, PROBE_TIMEOUT_MS);
+    if (common === null) return [];
+    const dir = joinPath(common, 'bro', 'agents');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the git-common-derived bro/agents journal root, never caller input
+    return readdirSyncFs(dir)
+      .filter(name => name.endsWith('.events.jsonl'))
+      .map(name => journalMtime(dir, name))
+      .filter((mtime): mtime is number => mtime !== undefined);
+  } catch {
+    return [];
+  }
+}
+
+/** Production edge implementations — the archive command's own git
+ *  wiring plus the journal scan over the shared events dir. */
+function archiveEdgesLazy(): ArchiveEligibleEdges {
+  const git = defaultGitEdges();
+  return {
+    gitClean: git.gitClean,
+    hasUnpushed: git.hasUnpushed,
+    openPr: git.openPr,
+    branch(cwd) {
+      const r = gitTryProbe(['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD']);
+      return r === undefined || r === 'HEAD' ? undefined : r;
+    },
+    journalMtimes: scanJournalMtimes,
+    now: () => Date.now(),
+  };
+}
+
+/** One bounded git probe — undefined when the read fails. */
+function gitTryProbe(args: string[]): string | undefined {
+  const r = gitTryCore(args, PROBE_TIMEOUT_MS);
+  return r.code === 0 ? r.out.trim() : undefined;
+}
+
+/** One leg of the eligibility verdict — a probe the archive command
+ *  already owns, re-read as a pass/fail row with its refusal detail. */
+interface EligibilityLeg {
+  eligible: boolean;
+  detail: string;
+}
+
+interface LegContext {
+  edges: ArchiveEligibleEdges;
+  dir: string;
+  floorMs: number;
+}
+
+function cleanLeg(ctx: LegContext): EligibilityLeg {
+  const clean = ctx.edges.gitClean(ctx.dir);
+  if (clean === true) return { eligible: true, detail: 'worktree clean' };
+  return {
+    eligible: false,
+    detail: clean === undefined ? 'worktree cleanliness unverifiable' : 'worktree dirty',
+  };
+}
+
+function unpushedLeg(ctx: LegContext): EligibilityLeg {
+  return ctx.edges.hasUnpushed(ctx.dir) === false
+    ? { eligible: true, detail: 'nothing unpushed' }
+    : { eligible: false, detail: 'unpushed commits or no upstream' };
+}
+
+function prLeg(ctx: LegContext): EligibilityLeg {
+  const branch = ctx.edges.branch(ctx.dir);
+  if (branch === undefined) {
+    return { eligible: false, detail: 'branch unverifiable' };
+  }
+  const pr = ctx.edges.openPr(ctx.dir, branch);
+  if (pr === null) return { eligible: true, detail: 'no open PR' };
+  return {
+    eligible: false,
+    detail: pr === undefined ? 'review host unreachable — unverifiable' : `open PR #${pr}`,
+  };
+}
+
+function idleLeg(ctx: LegContext): EligibilityLeg {
+  const newest = ctx.edges.journalMtimes(ctx.dir).reduce((a, b) => Math.max(a, b), 0);
+  const idleMs = newest === 0 ? Number.POSITIVE_INFINITY : ctx.edges.now() - newest;
+  if (idleMs < ctx.floorMs) {
+    return {
+      eligible: false,
+      detail: `idle ${Math.floor(idleMs / DAY_MS)}d < minIdle ${Math.floor(ctx.floorMs / DAY_MS)}d`,
+    };
+  }
+  return { eligible: true, detail: `idle ≥${Math.floor(ctx.floorMs / DAY_MS)}d` };
+}
+
+/** The dir-binding factory — the registry entry. A probe fires
+ *  (ok=true) only when every leg verifies: clean worktree, nothing
+ *  unpushed, no open PR, and the idle floor satisfied — one table of
+ *  legs, the first failure is the detail. */
+export function archiveEligibleProbeFor(edges: ArchiveEligibleEdges): NamedProbe {
+  return (args, dir): ProbeResult => {
+    let floorMs: number;
+    try {
+      floorMs = parseIdleFloor(args?.minIdle);
+    } catch (err) {
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+    const ctx: LegContext = { edges, dir, floorMs };
+    const legs = [idleLeg(ctx), cleanLeg(ctx), unpushedLeg(ctx), prLeg(ctx)];
+    const refusal = legs.find(leg => !leg.eligible);
+    if (refusal !== undefined) {
+      return { ok: false, detail: refusal.detail };
+    }
+    return {
+      ok: true,
+      detail: `idle ≥${Math.floor(floorMs / DAY_MS)}d, worktree clean, nothing unpushed, no open PR`,
+    };
+  };
+}
+
 /** The registry — closed on purpose (spec: unknown names fail their
  *  clause, so an engine that doesn't get this map can't silently
  *  approve a spec-drift guard). `guard test` and the hook emit paths
@@ -223,4 +426,5 @@ const coreVendor: NamedProbe = (args, dir): ProbeResult => {
 export const GUARD_PROBES: Readonly<Record<string, NamedProbe>> = {
   'spec-drift': specDrift,
   'core-vendor': coreVendor,
+  'archive-eligible': archiveEligibleProbeFor(defaultArchiveEligibleEdges()),
 };

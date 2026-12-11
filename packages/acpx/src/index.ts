@@ -97,3 +97,5 @@ export function createAcpxFacade(
     verdict: value => value,
   };
 }
+
+export * from './sidecar.ts';

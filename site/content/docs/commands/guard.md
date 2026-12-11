@@ -38,3 +38,27 @@ One builtin ships — `test-coverage-on-stop` nudges at `stop` when
 `src/**` moved and no test file did. Bro's own repo config adds
 `retro-on-stop`, `spec-drift`, and vendor-boundary defs as living
 examples.
+
+### Named probes
+
+The closed probe registry ships three entries — `spec-drift`,
+`core-vendor`, and `archive-eligible`. The last is the bro-acpx
+retention verdict as a guard predicate: it fires when the worktree is
+clean, nothing is unpushed, no PR is open, and the optional `minIdle`
+age floor (newest bro journal activity) holds. Every leg fails closed —
+an unreachable review host or a missing upstream reads as _not
+eligible_. Archival is a suggestion, never a stop-gate:
+
+```json
+{
+  "name": "archive-eligible",
+  "when": {
+    "on": ["stop"],
+    "state": { "probes": [{ "name": "archive-eligible", "args": { "minIdle": "7d" } }] }
+  },
+  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` reclaims it"
+}
+```
+
+`bro guard test archive-eligible` exercises the probe against the
+current repo exactly like any other def.
