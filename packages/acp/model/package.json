@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^1.7.0"
+    "@agentclientprotocol/sdk": "^2.0.0"
   },
   "files": [
     "dist"
