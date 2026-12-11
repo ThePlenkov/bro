@@ -54,6 +54,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type BroPlugin, CommandError, EXIT, gitTry, hasHelpFlag, printUsage } from '@broject/core';
 import { collectEmbedded, type EmbeddedData } from '../embedded.ts';
 import { positionals } from './args.ts';
+import {
+  bundleReceiptPath,
+  ensureReceipt,
+  fileReceiptPath,
+  receiptMatches,
+  removeReceipt,
+} from './install-receipt.ts';
 
 export type PluginScope = 'global' | 'local';
 /** installed = bytes match the shipped artifact; stale = bytes differ;
@@ -817,21 +824,35 @@ function convergeRefusal(
 }
 
 /** One member's drift comparison — missing members do not count as drift
- *  (convergence can remove them cleanly), unresolvable shipped bytes have
- *  nothing to compare against. */
-function memberDrifted(path: string, shipped: string | null): boolean {
-  if (shipped === null) return false;
+ *  (convergence can remove them cleanly). Bytes equal to what this bro
+ *  ships are not drift; bytes equal to what a previous install's receipt
+ *  recorded are not drift either — the receipt is byte provenance, so
+ *  convergence can remove a verifiably bro-written stale copy without
+ *  guessing it apart from a hand edit. Everything else (including copies
+ *  whose shipped artifact cannot be resolved) fails closed. */
+function memberDrifted(
+  path: string,
+  shipped: string | null,
+  receiptPath: string,
+  receiptName: string
+): boolean {
   if (!existsSync(path)) return false;
   // path is the surface's own member inside the scope dir bro owns; comparison reads only
-  return readFileSync(path, 'utf8') !== shipped;
+  const prior = readFileSync(path, 'utf8');
+  if (shipped !== null && prior === shipped) {
+    return false;
+  }
+  return !receiptMatches(receiptPath, receiptName, prior);
 }
 
 function fileDrifted(path: string, artifact: string | null): boolean {
-  return memberDrifted(path, surfaceBytes(artifact));
+  return memberDrifted(path, surfaceBytes(artifact), fileReceiptPath(path), 'file');
 }
 
 function bundleDrifted(dir: string, files: SurfaceFile[]): boolean {
-  return files.some(f => memberDrifted(join(dir, f.name), surfaceContent(f)));
+  return files.some(f =>
+    memberDrifted(join(dir, f.name), surfaceContent(f), bundleReceiptPath(dir), f.name)
+  );
 }
 
 interface CopyFacts {
@@ -851,6 +872,7 @@ function fileCopyFacts(surface: Extract<Surface, { kind: 'file' }>, scope: Plugi
     drifted: () => fileDrifted(target, surface.artifact),
     remove: () => {
       rmSync(target);
+      removeReceipt(fileReceiptPath(target));
     },
   };
 }
@@ -968,12 +990,31 @@ function installOne({ name, scope, surface, client, opts }: FileMutation): Outco
   const needsRegistration = reg !== null && !reg.registered;
   const prior = existsSync(path) ? readFileSync(path, 'utf8') : null;
   const current = currentInstall({ name, scope, path, prior, content, needsRegistration });
-  if (current !== null) return current;
-  // a file already holding the slot that carries no bro sentinel is a
-  // foreign plugin under our name — clobbering it needs --force. A
-  // sentinel-bearing difference is a shipped version → plain update.
-  if (isForeignFile(prior, content, opts.force)) {
-    return refusedOutcome(name, scope, path);
+  if (current !== null) {
+    // a content-current install still repairs missing provenance — the
+    // receipt is what lets a later uninstall tell these bytes apart
+    // from a hand edit
+    if (!opts.dryRun) {
+      ensureReceipt(fileReceiptPath(path), [{ name: 'file', content }]);
+    }
+    return current;
+  }
+  // Overwrite protection is symmetric with delete protection: bytes are
+  // replaceable when they are the new artifact or the byte-exact artifact
+  // a previous bro install wrote. Sentinel-bearing drift can be a user
+  // edit, and unreceipted drift is indistinguishable from one (bro-agc36).
+  const refusal = overwriteRefusal({
+    name,
+    scope,
+    path,
+    prior,
+    content,
+    force: opts.force,
+    receipted: prior !== null && receiptMatches(fileReceiptPath(path), 'file', prior),
+    ownedSlot: false,
+  });
+  if (refusal !== null) {
+    return refusal;
   }
   if (opts.dryRun) {
     return {
@@ -986,6 +1027,7 @@ function installOne({ name, scope, surface, client, opts }: FileMutation): Outco
   if (prior !== content) {
     atomicWrite(path, content);
   }
+  ensureReceipt(fileReceiptPath(path), [{ name: 'file', content }]);
   if (needsRegistration) {
     reg.register();
   }
@@ -1040,19 +1082,29 @@ function installBundle({ name, scope, files, dir, opts }: BundleMutation): Outco
     .map(f => ({ name: f.name, content: surfaceContent(f) }))
     .filter((c): c is { name: string; content: string } => c.content !== null);
   ensureBundleContents(name, contents);
-  // Ownership is directory-level. Skill members are data files — they
-  // carry no sentinel by construction, so per-file foreign checks make
-  // every version upgrade that touches a skill refuse the whole bundle
-  // (macroscope high, PR #1038). Once the slot holds a verified bro
-  // copy, member bytes are bro-managed content: overwriting them IS the
-  // update. The per-file check applies only to a slot bro does not yet
-  // own — a foreign squatter or an abandoned partial tree.
+  // Ownership is directory-level because skill members are data files
+  // with no sentinel — but ownership is not a license to overwrite
+  // edits: every differing member must be byte-equal to the artifact the
+  // last bro install recorded, or the write refuses without --force
+  // (bro-agc36). A version upgrade over a receipted install still
+  // updates cleanly, because the receipt proves the older bytes.
   // dir is the scope slot of bro's own install surface; existence probe reads nothing
   const owned = !existsSync(dir) || broCopyAt(join(dir, 'index.ts'));
-  if (!owned) {
-    const foreign = contents.find(c => isForeignBundleFile(dir, c, opts.force));
-    if (foreign !== undefined) {
-      return refusedOutcome(name, scope, join(dir, foreign.name));
+  for (const c of contents) {
+    const path = join(dir, c.name);
+    const prior = existsSync(path) ? readFileSync(path, 'utf8') : null;
+    const refusal = overwriteRefusal({
+      name,
+      scope,
+      path,
+      prior,
+      content: c.content,
+      force: opts.force,
+      receipted: prior !== null && receiptMatches(bundleReceiptPath(dir), c.name, prior),
+      ownedSlot: owned,
+    });
+    if (refusal !== null) {
+      return refusal;
     }
   }
   const existed = existsSync(dir);
@@ -1066,6 +1118,7 @@ function installBundle({ name, scope, files, dir, opts }: BundleMutation): Outco
   }
   let changed = !existed;
   changed = writeBundleContents(dir, contents, changed);
+  ensureReceipt(bundleReceiptPath(dir), contents);
   return {
     client: name,
     scope,
@@ -1083,29 +1136,44 @@ function ensureBundleContents(name: string, contents: { name: string; content: s
   }
 }
 
-function isForeignFile(prior: string | null, content: string, force: boolean): boolean {
-  return prior !== null && prior !== content && !isBroAdapter(prior) && !force;
-}
-
-function refusedOutcome(name: string, scope: PluginScope, path: string): Outcome {
+/** Bytes already holding a slot license their own replacement only when
+ *  they are provably bro-written: the new artifact itself (a no-op
+ *  write), or the byte-exact artifact a previous install receipt
+ *  recorded. Everything else refuses without --force — a foreign
+ *  squatter because it was never ours, a sentinel-bearing divergence
+ *  because stale and hand-edited are byte-indistinguishable. */
+function overwriteRefusal(input: {
+  name: string;
+  scope: PluginScope;
+  path: string;
+  prior: string | null;
+  content: string;
+  force: boolean;
+  receipted: boolean;
+  ownedSlot: boolean;
+}): Outcome | null {
+  if (input.prior === null) {
+    return null;
+  }
+  if (input.prior === input.content) {
+    return null;
+  }
+  if (input.force) {
+    return null;
+  }
+  if (input.receipted) {
+    return null;
+  }
+  const broOwned = input.ownedSlot || isBroAdapter(input.prior);
   return {
-    client: name,
-    scope,
+    client: input.name,
+    scope: input.scope,
     action: 'refused',
-    path,
-    note: 'a foreign file holds this slot — pass --force to overwrite',
+    path: input.path,
+    note: broOwned
+      ? 'differs from the artifact bro last installed (stale or edited) — pass --force to overwrite'
+      : 'a foreign file holds this slot — pass --force to overwrite',
   };
-}
-
-function isForeignBundleFile(
-  dir: string,
-  file: { name: string; content: string },
-  force: boolean
-): boolean {
-  const path = join(dir, file.name);
-  if (!existsSync(path)) return false;
-  const prior = readFileSync(path, 'utf8');
-  return isForeignFile(prior, file.content, force);
 }
 
 function writeBundleContents(
@@ -1177,17 +1245,20 @@ function uninstallOne({ name, scope, surface, client, opts }: FileMutation): Out
   }
   const wasRegistered = reg?.registered ?? false;
   const prior = readFileSync(path, 'utf8');
-  // provably ours = byte-equal to this bro's artifact. A sentinel-only
-  // match is a different version or a hand edit — indistinguishable by
-  // shape, and deletion is irreversible, so it refuses without --force
-  // (sentinel alone only suffices when no artifact resolves to compare)
-  const ours = clean === null ? isBroAdapter(prior) : prior === clean;
+  // provably ours = byte-equal to this bro's artifact OR to the bytes a
+  // previous install receipt recorded. Sentinel-only ownership never
+  // licenses deletion: a sentinel survives a hand edit, so when the
+  // bytes diverge from every provenance bro holds there is no shape test
+  // that tells a stale copy apart from user work — deletion refuses
+  // without --force even when no artifact resolves to compare (bro-xs48w)
+  const ours = provenBroBytes(prior, clean, fileReceiptPath(path), 'file');
   const refusal = removalRefusal({ name, scope, path, prior, force: opts.force, ours });
   if (refusal !== null) return refusal;
   if (opts.dryRun) {
     return { client: name, scope, action: 'would-remove', path };
   }
   rmSync(path);
+  removeReceipt(fileReceiptPath(path));
   if (wasRegistered) {
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- wasRegistered is exactly reg's presence, one line above
     reg!.unregister();
@@ -1254,8 +1325,24 @@ function foreignRemoval(dir: string, file: SurfaceFile, force: boolean): boolean
   if (!existsSync(path)) return false;
   const prior = readFileSync(path, 'utf8');
   const clean = surfaceContent(file);
-  const ours = clean === null ? isBroAdapter(prior) : prior === clean;
+  const ours = provenBroBytes(prior, clean, bundleReceiptPath(dir), file.name);
   return !force && !ours;
+}
+
+/** provably ours = byte-equal to this bro's artifact OR to the bytes a
+ *  previous install receipt recorded. Sentinel-only ownership never
+ *  licenses deletion: when the reference artifact is missing there is no
+ *  shape test that can tell a stale copy apart from a hand edit. */
+function provenBroBytes(
+  prior: string,
+  clean: string | null,
+  receiptPath: string,
+  receiptName: string
+): boolean {
+  if (clean !== null && prior === clean) {
+    return true;
+  }
+  return receiptMatches(receiptPath, receiptName, prior);
 }
 
 function removeBundleContents(dir: string, files: SurfaceFile[]): void {
@@ -1263,6 +1350,9 @@ function removeBundleContents(dir: string, files: SurfaceFile[]): void {
     const path = join(dir, file.name);
     if (existsSync(path)) rmSync(path);
   }
+  // the surface's provenance goes with it — a leftover receipt would
+  // license deletion of whatever the user writes here next
+  removeReceipt(bundleReceiptPath(dir));
 }
 
 /** Remove the members bro shipped, then prune their empty directories
