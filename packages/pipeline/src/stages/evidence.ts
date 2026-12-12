@@ -170,8 +170,12 @@ function inheritedRow(row: EvidenceCheckRow, obs: EvidenceObservation, landedSha
   const tree = sharedTree(inherit);
   if (tree === undefined) return row;
   if (inherit.checks === undefined) return row;
-  const head = rowFor(row.name, inherit.checks);
-  if (head.status !== 'pass' && head.bucket !== 'fail') return row;
+  // Aggregate only settled duplicate head rows: cancellation noise must
+  // not mask a genuine exact-bucket failure, and pending/skipped runs
+  // carry no content proof either way.
+  const settled = inherit.checks.filter(c => c.name === row.name && (c.bucket === 'pass' || c.bucket === 'fail'));
+  if (settled.length === 0) return row;
+  const head = rowFor(row.name, settled);
   return {
     ...head,
     proof: {

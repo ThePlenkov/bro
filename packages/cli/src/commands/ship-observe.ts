@@ -72,8 +72,8 @@ function commitTreePair(
   if (rev.commitTree === undefined) return undefined;
   try {
     const landedTree = rev.commitTree(repo, landedSha);
-    const headTree = rev.commitTree(repo, headSha);
     if (!presentTree(landedTree)) return undefined;
+    const headTree = rev.commitTree(repo, headSha);
     if (!presentTree(headTree)) return undefined;
     if (landedTree !== headTree) return undefined;
     return { landedTree, headTree };
