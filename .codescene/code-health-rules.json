@@ -1,9 +1,9 @@
 {
-  "usage": "Code Health bar for bro, version-controlled with the code. The warning thresholds pinned here are bro's ceilings: constructor_max_arguments = 5, file_mean_cyclomatic_complexity_warning = 4, file_primitive_obsession_percentage_for_warning = 30, function_bumpy_road_bumps_for_warning = 2, function_bumpy_road_nesting_level_depth = 2, function_complex_conditional_branches_warning = 2, function_cyclomatic_complexity_warning = 9, function_duplication_min_lines_of_code_for_check = 10, function_duplication_min_similarity_percentage = 75, function_lines_of_code_warning = 50, function_max_arguments = 4, function_nesting_depth_warning = 4, unit_test_consecutive_asserts_for_large_block = 4, unit_test_suite_number_of_large_assertion_blocks = 4. The alert thresholds (and every threshold bro does not name) stay at CodeScene's configured value: the alerts are what the PR integration gates on, and moving them moves the gate for the whole repo — a deliberate wave decision, not a default. The rule weights are listed at their default (1.0) so a CodeScene default change cannot silently move bro's bar either. Keep this list COMPLETE: an omitted threshold falls back to a stricter value, not the default (measured: serve-conductor.ts scored 3.80 without this file and 1.84 with 8 thresholds left out). Keep in sync with the ceilings in the codescene skill.",
+  "usage": "Code Health bar for bro, version-controlled with the code. The warning thresholds pinned here are bro's ceilings: constructor_max_arguments = 5, file_mean_cyclomatic_complexity_warning = 4, file_primitive_obsession_percentage_for_warning = 30, function_bumpy_road_bumps_for_warning = 2, function_bumpy_road_nesting_level_depth = 2, function_complex_conditional_branches_warning = 2, function_cyclomatic_complexity_warning = 9, function_duplication_min_lines_of_code_for_check = 10, function_duplication_min_similarity_percentage = 75, function_lines_of_code_warning = 50, function_max_arguments = 4, function_nesting_depth_warning = 4, unit_test_consecutive_asserts_for_large_block = 4, unit_test_suite_number_of_large_assertion_blocks = 4. The alert thresholds (and every threshold bro does not name) stay at CodeScene's configured value: the alerts are what the PR integration gates on, and moving them moves the gate for the whole repo \u2014 a deliberate wave decision, not a default. The rule weights are listed at their default (1.0) so a CodeScene default change cannot silently move bro's bar either. Keep this list COMPLETE: an omitted threshold falls back to a stricter value, not the default (measured: serve-conductor.ts scored 3.80 without this file and 1.84 with 8 thresholds left out). Keep in sync with the ceilings in the codescene skill.",
   "rule_sets": [
     {
       "matching_content_path": "packages/core/src/private-files.ts",
-      "matching_content_path_doc": "The fs syscall seam — fd/path primitives ARE the contract here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The fs syscall seam \u2014 fd/path primitives ARE the contract here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -191,7 +191,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/dogfood.test.ts",
-      "matching_content_path_doc": "A CLI harness test — the domain under test IS argv strings, fs paths, and fixture file bytes, so string-typed arguments are the contract here, not a missing domain type. The metric also anti-correlates with health in this file: deduplicating the seeded-scenario mechanics (a sonar-driven fix) REMOVED non-string arguments and thereby raised the string ratio past the detection boundary — no honest rewrite of a path/argv-driven test can satisfy it. String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "A CLI harness test \u2014 the domain under test IS argv strings, fs paths, and fixture file bytes, so string-typed arguments are the contract here, not a missing domain type. The metric also anti-correlates with health in this file: deduplicating the seeded-scenario mechanics (a sonar-driven fix) REMOVED non-string arguments and thereby raised the string ratio past the detection boundary \u2014 no honest rewrite of a path/argv-driven test can satisfy it. String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -379,7 +379,7 @@
     },
     {
       "matching_content_path": "packages/core/src/leases-git.ts",
-      "matching_content_path_doc": "The git-ref CAS seam — keys, refs, shas and paths ARE the contract here (every op is a stringly-typed git plumbing invocation), so Primitive Obsession is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The git-ref CAS seam \u2014 keys, refs, shas and paths ARE the contract here (every op is a stringly-typed git plumbing invocation), so Primitive Obsession is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -477,7 +477,7 @@
     },
     {
       "matching_content_path": "plugins/herdr/src/lib.ts",
-      "matching_content_path_doc": "The herdr CLI seam — pane ids, labels, paths and argv strings ARE the domain here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The herdr CLI seam \u2014 pane ids, labels, paths and argv strings ARE the domain here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -665,7 +665,7 @@
     },
     {
       "matching_content_path": "plugins/herdr/src/mirror-pane.ts",
-      "matching_content_path_doc": "Herdr pane mechanics — pane ids and label strings ARE the domain (same seam as lib.ts), so Primitive Obsession is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "Herdr pane mechanics \u2014 pane ids and label strings ARE the domain (same seam as lib.ts), so Primitive Obsession is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -853,7 +853,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/skills*.ts",
-      "matching_content_path_doc": "The bro skills connector seam — source strings, bin paths, argv, skill names and link targets ARE the domain (same seam as plugins/herdr/src/lib.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for these files only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The bro skills connector seam \u2014 source strings, bin paths, argv, skill names and link targets ARE the domain (same seam as plugins/herdr/src/lib.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for these files only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -1415,7 +1415,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/fleet-state.ts",
-      "matching_content_path_doc": "The state-file wire contract — path, seq and content primitives ARE the domain here, so String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The state-file wire contract \u2014 path, seq and content primitives ARE the domain here, so String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -1791,7 +1791,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/herdr-session-view.ts",
-      "matching_content_path_doc": "The herdr CLI seam — pane ids, env names and argv strings ARE the domain here (sibling of herdr-status-view.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The herdr CLI seam \u2014 pane ids, env names and argv strings ARE the domain here (sibling of herdr-status-view.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -1979,7 +1979,7 @@
     },
     {
       "matching_content_path": "packages/providers/src/acp-render.ts",
-      "matching_content_path_doc": "ACP update → terminal-line renderer — sanitized text lines ARE the domain (string primitives in/out are the contract), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "ACP update \u2192 terminal-line renderer \u2014 sanitized text lines ARE the domain (string primitives in/out are the contract), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -2167,7 +2167,7 @@
     },
     {
       "matching_content_path": "packages/pipeline/src/trace.ts",
-      "matching_content_path_doc": "The attestation seam — run ids, formula@sha refs, session ids and registry keys ARE the domain here (stamps are opaque claim tokens the resolver compares against registry strings, not domain objects to box), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar. The resolver's remaining complexity debt is filed as bro-a920w.",
+      "matching_content_path_doc": "The attestation seam \u2014 run ids, formula@sha refs, session ids and registry keys ARE the domain here (stamps are opaque claim tokens the resolver compares against registry strings, not domain objects to box), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar. The resolver's remaining complexity debt is filed as bro-a920w.",
       "rules": [
         {
           "name": "Brain Method",
@@ -2265,7 +2265,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/trace-resolve.ts",
-      "matching_content_path_doc": "The gh/git/env seam behind bro trace — argv tokens, env pin names, gh probe args and stamp strings ARE the domain here (the command binds external string contracts, it does not own domain objects), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The gh/git/env seam behind bro trace \u2014 argv tokens, env pin names, gh probe args and stamp strings ARE the domain here (the command binds external string contracts, it does not own domain objects), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -2363,7 +2363,7 @@
     },
     {
       "matching_content_path": "packages/core/src/taskspec.ts",
-      "matching_content_path_doc": "The TaskSpec spec-text seam — section headings, body lines and field names are strings by contract here (a markdown parser: text primitives ARE the domain, same seam as providers/acp-render.ts and pipeline/trace.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The TaskSpec spec-text seam \u2014 section headings, body lines and field names are strings by contract here (a markdown parser: text primitives ARE the domain, same seam as providers/acp-render.ts and pipeline/trace.ts), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -2551,7 +2551,7 @@
     },
     {
       "matching_content_path": "packages/pipeline/src/**/*.test.ts",
-      "matching_content_path_doc": "Test modules — test names, AC text, verdict names and fixture strings are string arguments by design (a test file's vocabulary IS strings), so String Heavy Function Arguments is disabled for pipeline test files only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "Test modules \u2014 test names, AC text, verdict names and fixture strings are string arguments by design (a test file's vocabulary IS strings), so String Heavy Function Arguments is disabled for pipeline test files only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -2739,7 +2739,7 @@
     },
     {
       "matching_content_path": "packages/brouter/src/gateway.ts",
-      "matching_content_path_doc": "The router's own seam — the state file's path and the router's url ARE the contract here (the fs and http boundary), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The router's own seam \u2014 the state file's path and the router's url ARE the contract here (the fs and http boundary), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -2927,7 +2927,7 @@
     },
     {
       "matching_content_path": "scripts/archive-specs.ts",
-      "matching_content_path_doc": "A filesystem-scanning maintenance utility — path/string primitives ARE the domain (a file archiver cannot abstract paths behind domain types without parodying itself), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar. Same doctrine as packages/core/src/private-files.ts.",
+      "matching_content_path_doc": "A filesystem-scanning maintenance utility \u2014 path/string primitives ARE the domain (a file archiver cannot abstract paths behind domain types without parodying itself), so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar. Same doctrine as packages/core/src/private-files.ts.",
       "rules": [
         {
           "name": "Brain Method",
@@ -3115,7 +3115,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/act-annotations.ts",
-      "matching_content_path_doc": "The check-run annotations seam — annotation titles, paths, levels and messages ARE the domain here, so String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The check-run annotations seam \u2014 annotation titles, paths, levels and messages ARE the domain here, so String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -3303,7 +3303,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/status-budget.ts",
-      "matching_content_path_doc": "The journal-parsing seam — JSONL text lines, paths, ISO timestamps and agent/bead ids ARE the input format here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The journal-parsing seam \u2014 JSONL text lines, paths, ISO timestamps and agent/bead ids ARE the input format here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -3539,7 +3539,7 @@
     },
     {
       "matching_content_path": "site/src/routes/debt.tsx",
-      "matching_content_path_doc": "The raw-content URL seam — ref strings, harvest path segments and JSONL artifact names ARE the domain here (the dashboard builds fetch URLs from validated strings, not domain objects to box), so String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The raw-content URL seam \u2014 ref strings, harvest path segments and JSONL artifact names ARE the domain here (the dashboard builds fetch URLs from validated strings, not domain objects to box), so String Heavy Function Arguments is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -3727,7 +3727,7 @@
     },
     {
       "matching_content_path": "packages/brouter/src/spawn-budget.ts",
-      "matching_content_path_doc": "The budget wire/arithmetic seam — ledger JSONL text, quota JSON, timestamps, USD amounts, paths and provider ids ARE the external contract here (same doctrine as packages/cli/src/status-budget.ts), so Primitive Obsession is disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The budget wire/arithmetic seam \u2014 ledger JSONL text, quota JSON, timestamps, USD amounts, paths and provider ids ARE the external contract here (same doctrine as packages/cli/src/status-budget.ts), so Primitive Obsession is disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",
@@ -3914,8 +3914,384 @@
       ]
     },
     {
+      "matching_content_path": "packages/cli/src/commands/archive.ts",
+      "matching_content_path_doc": "The git/review-edge boundary of the archive command \u2014 worktree paths, branch names, and SHAs are necessarily strings at the git CLI and review-host edge (same class as core/leases-git and mesh/nats-bridge); the domain encapsulation lives one layer up in RetentionLegs/ArchiveSession, so Primitive Obsession and String Heavy Function Arguments are categorical here. Every other rule keeps bro's bar.",
+      "rules": [
+        {
+          "name": "Brain Method",
+          "weight": 1
+        },
+        {
+          "name": "Bumpy Road Ahead",
+          "weight": 1
+        },
+        {
+          "name": "Code Duplication",
+          "weight": 1
+        },
+        {
+          "name": "Complex Conditional",
+          "weight": 1
+        },
+        {
+          "name": "Complex Method",
+          "weight": 1
+        },
+        {
+          "name": "Constructor Over-Injection",
+          "weight": 1
+        },
+        {
+          "name": "Deep, Global Nested Complexity",
+          "weight": 1
+        },
+        {
+          "name": "Deep, Nested Complexity",
+          "weight": 1
+        },
+        {
+          "name": "Duplicated Assertion Blocks",
+          "weight": 1
+        },
+        {
+          "name": "Excess Number of Function Arguments",
+          "weight": 1
+        },
+        {
+          "name": "Global Conditionals",
+          "weight": 1
+        },
+        {
+          "name": "Large Assertion Blocks",
+          "weight": 1
+        },
+        {
+          "name": "Large Embedded Code Block",
+          "weight": 1
+        },
+        {
+          "name": "Large Method",
+          "weight": 1
+        },
+        {
+          "name": "Lines of Code in a Single File",
+          "weight": 1
+        },
+        {
+          "name": "Lines of Declarations in a Single File",
+          "weight": 1
+        },
+        {
+          "name": "Low Cohesion",
+          "weight": 1
+        },
+        {
+          "name": "Missing Arguments Abstractions",
+          "weight": 1
+        },
+        {
+          "name": "Number of Functions in a Single Module",
+          "weight": 1
+        },
+        {
+          "name": "Overall Code Complexity",
+          "weight": 1
+        },
+        {
+          "name": "Overall Function Size",
+          "weight": 1
+        },
+        {
+          "name": "Primitive Obsession",
+          "weight": 0
+        },
+        {
+          "name": "String Heavy Function Arguments",
+          "weight": 0
+        }
+      ],
+      "thresholds": [
+        {
+          "name": "constructor_max_arguments",
+          "value": "5"
+        },
+        {
+          "name": "file_lines_of_code_for_alert",
+          "value": "-"
+        },
+        {
+          "name": "file_lines_of_code_for_critical_alert",
+          "value": "-"
+        },
+        {
+          "name": "file_lines_of_code_for_warning",
+          "value": "-"
+        },
+        {
+          "name": "file_mean_cyclomatic_complexity_warning",
+          "value": "4"
+        },
+        {
+          "name": "file_primitive_obsession_percentage_for_warning",
+          "value": "30"
+        },
+        {
+          "name": "function_bumpy_road_bumps_for_warning",
+          "value": "2"
+        },
+        {
+          "name": "function_bumpy_road_nesting_level_depth",
+          "value": "2"
+        },
+        {
+          "name": "function_complex_conditional_branches_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_complex_conditional_branches_warning",
+          "value": "2"
+        },
+        {
+          "name": "function_cyclomatic_complexity_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_cyclomatic_complexity_warning",
+          "value": "9"
+        },
+        {
+          "name": "function_duplication_min_lines_of_code_for_check",
+          "value": "10"
+        },
+        {
+          "name": "function_duplication_min_similarity_percentage",
+          "value": "75"
+        },
+        {
+          "name": "function_embedded_content_lines_of_code_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_embedded_content_lines_of_code_warning",
+          "value": "-"
+        },
+        {
+          "name": "function_lines_of_code_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_lines_of_code_warning",
+          "value": "50"
+        },
+        {
+          "name": "function_max_arguments",
+          "value": "4"
+        },
+        {
+          "name": "function_nesting_depth_warning",
+          "value": "4"
+        },
+        {
+          "name": "unit_test_consecutive_asserts_for_large_block",
+          "value": "4"
+        },
+        {
+          "name": "unit_test_suite_number_of_large_assertion_blocks",
+          "value": "4"
+        }
+      ]
+    },
+    {
+      "matching_content_path": "packages/cli/src/guard-probes.ts",
+      "matching_content_path_doc": "The named-probe boundary \u2014 the guard engine's own NamedProbe contract is (args, dir) primitives, and every probe arg is config-carried text by design; the verdict types live in the guard package. Primitive Obsession/String Heavy are categorical at this boundary (same class as the git/fs edges); every other rule keeps bro's bar.",
+      "rules": [
+        {
+          "name": "Brain Method",
+          "weight": 1
+        },
+        {
+          "name": "Bumpy Road Ahead",
+          "weight": 1
+        },
+        {
+          "name": "Code Duplication",
+          "weight": 1
+        },
+        {
+          "name": "Complex Conditional",
+          "weight": 1
+        },
+        {
+          "name": "Complex Method",
+          "weight": 1
+        },
+        {
+          "name": "Constructor Over-Injection",
+          "weight": 1
+        },
+        {
+          "name": "Deep, Global Nested Complexity",
+          "weight": 1
+        },
+        {
+          "name": "Deep, Nested Complexity",
+          "weight": 1
+        },
+        {
+          "name": "Duplicated Assertion Blocks",
+          "weight": 1
+        },
+        {
+          "name": "Excess Number of Function Arguments",
+          "weight": 1
+        },
+        {
+          "name": "Global Conditionals",
+          "weight": 1
+        },
+        {
+          "name": "Large Assertion Blocks",
+          "weight": 1
+        },
+        {
+          "name": "Large Embedded Code Block",
+          "weight": 1
+        },
+        {
+          "name": "Large Method",
+          "weight": 1
+        },
+        {
+          "name": "Lines of Code in a Single File",
+          "weight": 1
+        },
+        {
+          "name": "Lines of Declarations in a Single File",
+          "weight": 1
+        },
+        {
+          "name": "Low Cohesion",
+          "weight": 1
+        },
+        {
+          "name": "Missing Arguments Abstractions",
+          "weight": 1
+        },
+        {
+          "name": "Number of Functions in a Single Module",
+          "weight": 1
+        },
+        {
+          "name": "Overall Code Complexity",
+          "weight": 1
+        },
+        {
+          "name": "Overall Function Size",
+          "weight": 1
+        },
+        {
+          "name": "Primitive Obsession",
+          "weight": 0
+        },
+        {
+          "name": "String Heavy Function Arguments",
+          "weight": 0
+        }
+      ],
+      "thresholds": [
+        {
+          "name": "constructor_max_arguments",
+          "value": "5"
+        },
+        {
+          "name": "file_lines_of_code_for_alert",
+          "value": "-"
+        },
+        {
+          "name": "file_lines_of_code_for_critical_alert",
+          "value": "-"
+        },
+        {
+          "name": "file_lines_of_code_for_warning",
+          "value": "-"
+        },
+        {
+          "name": "file_mean_cyclomatic_complexity_warning",
+          "value": "4"
+        },
+        {
+          "name": "file_primitive_obsession_percentage_for_warning",
+          "value": "30"
+        },
+        {
+          "name": "function_bumpy_road_bumps_for_warning",
+          "value": "2"
+        },
+        {
+          "name": "function_bumpy_road_nesting_level_depth",
+          "value": "2"
+        },
+        {
+          "name": "function_complex_conditional_branches_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_complex_conditional_branches_warning",
+          "value": "2"
+        },
+        {
+          "name": "function_cyclomatic_complexity_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_cyclomatic_complexity_warning",
+          "value": "9"
+        },
+        {
+          "name": "function_duplication_min_lines_of_code_for_check",
+          "value": "10"
+        },
+        {
+          "name": "function_duplication_min_similarity_percentage",
+          "value": "75"
+        },
+        {
+          "name": "function_embedded_content_lines_of_code_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_embedded_content_lines_of_code_warning",
+          "value": "-"
+        },
+        {
+          "name": "function_lines_of_code_alert",
+          "value": "-"
+        },
+        {
+          "name": "function_lines_of_code_warning",
+          "value": "50"
+        },
+        {
+          "name": "function_max_arguments",
+          "value": "4"
+        },
+        {
+          "name": "function_nesting_depth_warning",
+          "value": "4"
+        },
+        {
+          "name": "unit_test_consecutive_asserts_for_large_block",
+          "value": "4"
+        },
+        {
+          "name": "unit_test_suite_number_of_large_assertion_blocks",
+          "value": "4"
+        }
+      ]
+    },
+    {
       "matching_content_path": "**/*",
-      "matching_content_path_doc": "All bro source — one bar for the whole repo, so a file's rung in .codescene/custom-quality-gates.json measures the file, not its directory.",
+      "matching_content_path_doc": "All bro source \u2014 one bar for the whole repo, so a file's rung in .codescene/custom-quality-gates.json measures the file, not its directory.",
       "rules": [
         {
           "name": "Brain Method",
@@ -4103,7 +4479,7 @@
     },
     {
       "matching_content_path": "packages/cli/src/commands/install-receipt.ts",
-      "matching_content_path_doc": "The install-provenance sidecar seam — filesystem paths, artifact names, and sha256 digest strings ARE the receipt contract here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
+      "matching_content_path_doc": "The install-provenance sidecar seam \u2014 filesystem paths, artifact names, and sha256 digest strings ARE the receipt contract here, so Primitive Obsession and String Heavy Function Arguments are disabled for this file only; every other rule keeps bro's bar.",
       "rules": [
         {
           "name": "Brain Method",

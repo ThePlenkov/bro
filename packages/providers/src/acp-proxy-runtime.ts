@@ -48,13 +48,32 @@ import { acpChildEnv } from './acp.ts';
 import { agentTurnPlane, type AgentTurnPlane } from './acp-events.ts';
 
 import {
-  ACP_PROXY_READ_HIGH_WATER, ACP_PROXY_WRITE_HIGH_WATER, ACP_PROXY_WRITE_STALL_MS,
-  CLOSE_GRACE_MS, latch, wire, isRecord, isRequest, isNotification, isResponse, str, errText,
-  paramsOf, sessionIdOf, promptText, runStopGateProbe,
+  ACP_PROXY_READ_HIGH_WATER,
+  ACP_PROXY_WRITE_STALL_MS,
+  CLOSE_GRACE_MS,
+  latch,
+  wire,
+  isRecord,
+  isRequest,
+  isNotification,
+  isResponse,
+  str,
+  errText,
+  paramsOf,
+  sessionIdOf,
+  promptText,
+  runStopGateProbe,
 } from './acp-proxy-types.ts';
 import type {
-  AcpProxyOptions, AcpProxySeam, AcpProxyPermissionCall, AcpProxyPermissionVerdict,
-  AcpProxyToolCall, AcpAgentTurn, AcpAgentOverlay, ProxySession, PendingRequest, PendingA2C,
+  AcpProxyOptions,
+  AcpProxySeam,
+  AcpProxyPermissionCall,
+  AcpProxyPermissionVerdict,
+  AcpProxyToolCall,
+  AcpAgentOverlay,
+  ProxySession,
+  PendingRequest,
+  PendingA2C,
   OverlayPrompt,
 } from './acp-proxy-types.ts';
 import { outbound, type Outbound } from './acp-proxy-outbound.ts';
@@ -71,9 +90,11 @@ export async function acpProxy(
   downstream: Stream,
   opts: AcpProxyOptions = {}
 ): Promise<number> {
-  const log = opts.log ?? ((line: string) => {
-    console.error(line);
-  });
+  const log =
+    opts.log ??
+    ((line: string) => {
+      console.error(line);
+    });
   const sessions = new Map<string, ProxySession>();
   const pending = new Map<JsonRpcId, PendingRequest>();
   /** a2c requests in flight — the second pending table (spec
@@ -142,6 +163,49 @@ export async function acpProxy(
    *  cancel path uses this; the proxy never synthesizes success. */
   const answerUpstream = (id: JsonRpcId, result: unknown): void => {
     writeUp({ jsonrpc: '2.0', id, result } as AnyMessage);
+  };
+
+  /** The `_bro/` interception (spec bro-acpx §5) — the pump's ONE
+   *  deliberate deviation from verbatim forwarding. The prefix is a
+   *  closed set, not a handler list that can rot: every `_bro/` method
+   *  is answered locally, none ever crosses downstream. The seam's
+   *  `broLocal` leg owns the archive surface behind it; absent or
+   *  throwing, the client still gets an answer — a hang is the one
+   *  outcome a local intercept may never produce. */
+  const BRO_PREFIX = '_bro/';
+  const answerBroLocal = (m: AnyMessage, id: JsonRpcId): void => {
+    const method = wire(m).method as string;
+    const params = paramsOf(m);
+    const sessionId = sessionIdOf(m);
+    const ses = sessionId === undefined ? undefined : sessions.get(sessionId);
+    const fail = (code: number, message: string): void => {
+      writeUp({ jsonrpc: '2.0', id, error: { code, message } } as AnyMessage);
+    };
+    const local = seamCallback('broLocal');
+    if (local === undefined) {
+      fail(-32601, `${method}: no local handler`);
+      return;
+    }
+    // Invoke through a promise chain even though the seam type says it
+    // returns Promise: a JavaScript implementation can still throw before
+    // returning, and a synchronous escape here would strand the client's
+    // request inside the pump. The throw becomes an ordinary rejection —
+    // no try/catch around a non-awaited promise invocation.
+    void Promise.resolve()
+      .then(() =>
+        local(method, params, {
+          ...(ses?.cwd === undefined ? {} : { cwd: ses.cwd }),
+          ...(sessionId === undefined ? {} : { sessionId }),
+        })
+      )
+      .then(
+        result => {
+          answerUpstream(id, result ?? null);
+        },
+        (err: unknown) => {
+          fail(-32603, errText(err));
+        }
+      );
   };
 
   /** Session-scoped downstream writes queue through the session's
@@ -275,10 +339,17 @@ export async function acpProxy(
     writeDownFor(sessionId, m);
   };
 
-  /** c2a request — verbatim forward plus the session/prompt seam. */
+  /** c2a request — verbatim forward plus the session/prompt seam. The
+   *  `_bro/` prefix never reaches this path's forwarding: it is the
+   *  closed local surface, answered upstream and never registered on
+   *  the pending table (nothing downstream will ever respond). */
   const onClientRequest = (m: AnyMessage): void => {
     const method = wire(m).method as string;
     const id = wire(m).id as JsonRpcId;
+    if (method.startsWith(BRO_PREFIX)) {
+      answerBroLocal(m, id);
+      return;
+    }
     if (method === 'session/prompt') {
       onPromptRequest(m, id);
       return;
@@ -1861,9 +1932,11 @@ export async function acpProxy(
  * exec'd directly — never through a shell.
  */
 export async function runAcpProxy(command: string[], opts: AcpProxyOptions = {}): Promise<number> {
-  const log = opts.log ?? ((line: string) => {
-    console.error(line);
-  });
+  const log =
+    opts.log ??
+    ((line: string) => {
+      console.error(line);
+    });
   if (command.length === 0) {
     log('acp proxy: empty downstream command');
     return 2;

@@ -205,9 +205,10 @@ bro archive prune [--dry-run]  # delete ONLY sessions with a completed
                                # export + sidecar — no archive, no prune
 ```
 
-Sidecar `<session>.git.json` next to the export: worktree, branch,
-base/head SHAs, PR, verdict legs, archived-at — so a restored import
-can be re-dated and re-audited later.
+Sidecar `sidecars/<session>.git.json` inside the archive root, with the
+export document itself at that root: worktree, branch, base/head SHAs,
+PR, verdict legs, archived-at — so a restored import can be re-dated
+and re-audited later.
 
 ### 4. Hooks — one probe, one guard, no new hot-path cost
 
@@ -221,7 +222,7 @@ qualifies, it only holds a finished session back). Declared in
 { "name": "archive-eligible",
   "when": { "on": ["stop"], "state": { "probes": [
     { "name": "archive-eligible", "args": { "minIdle": "7d" } } ] } },
-  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` reclaims it" }
+  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` exports it; `bro archive prune` reclaims it" }
 ```
 
 Zero cost where the repo doesn't declare it. No stop-gate:
@@ -245,16 +246,16 @@ prefix set (`_bro/`), not a handler list that can rot.
 
 ## Plan
 
-- [ ] verdict module (pure; git/review/acpx edges injected) + tests
+- [x] verdict module (pure; git/review/acpx edges injected) + tests
       per blocked leg and the fail-closed paths
-- [ ] `packages/acpx` facade: runtime reads, CLI export/import/prune
+- [x] `packages/acpx` facade: runtime reads, CLI export/import/prune
       wrappers (all `--format json`), sidecar writer
-- [ ] `bro archive status|run|prune` + `--dry-run` + exit codes
-- [ ] `archive-eligible` probe in `GUARD_PROBES` + config example +
+- [x] `bro archive status|run|prune` + `--dry-run` + exit codes
+- [x] `archive-eligible` probe in `GUARD_PROBES` + config example +
       `bro guard test` coverage
-- [ ] `_bro/*` prefix interception in acp-proxy + tests beside the
+- [x] `_bro/*` prefix interception in acp-proxy + tests beside the
       `_acpx/echo` ones
-- [ ] CHANGELOG + site docs (`bro archive` reference)
+- [x] CHANGELOG + site docs (`bro archive` reference)
 
 
 <!-- Migrated source: specs/sessions/bro-b3om.md; preserved verbatim. -->

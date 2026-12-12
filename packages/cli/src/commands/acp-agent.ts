@@ -488,6 +488,14 @@ export function acpHookSeam(): AcpProxySeam {
     // proxy's AcpProxyPermissionCall shape; AcpPermissionCall is the
     // same structure declared on this side of the module edge.
     permission: async (cwd, sessionId, call) => collectPermission(cwd, sessionId, call),
+    // the `_bro/` prefix surface (spec bro-acpx §5) — the pump answers
+    // `_bro/archiveStatus` / `_bro/archive` locally instead of
+    // forwarding; the archive module owns the verdicts, the proxy
+    // owns the interception mechanics
+    broLocal: async (method, params, session) => {
+      const { broLocalMethod } = await import('./archive-local.ts');
+      return broLocalMethod(method, params, session);
+    },
   };
 }
 

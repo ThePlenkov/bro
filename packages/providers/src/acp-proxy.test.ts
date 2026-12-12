@@ -179,34 +179,70 @@ function bespokeAgent(stream: Stream, seen: { clientProbe?: unknown; echoParams?
     .connect(stream);
 }
 
+function rawEchoResponse(
+  m: { method?: string; params?: { prompt?: unknown } },
+  seen: { prompts?: unknown }
+): unknown {
+  if (m.method === 'initialize') return { protocolVersion: 1 };
+  if (m.method === 'session/new') return { sessionId: 's-nc' };
+  if (m.method !== 'session/prompt') return undefined;
+  seen.prompts = m.params?.prompt;
+  return { stopReason: 'end_turn' };
+}
+
+function rawEchoFailureTarget(m: {
+  id?: JsonRpcId;
+  method?: string;
+}): { id: JsonRpcId; method: string } | undefined {
+  if (m.method === undefined) return undefined;
+  if (m.id === undefined) return undefined;
+  return { id: m.id, method: m.method };
+}
+
+/** The raw responder loop, held outside the factory so test-helper control
+ *  flow stays inspectable instead of nesting inside the wire setup. */
+async function rawEchoServe(
+  stream: Stream,
+  seen: { prompts?: unknown; methods?: string[] }
+): Promise<void> {
+  const reader = stream.readable.getReader();
+  const writer = stream.writable.getWriter();
+  const answer = (id: JsonRpcId | undefined, result: unknown) =>
+    writer.write({ jsonrpc: '2.0', id, result } as AnyMessage);
+  const fail = (id: JsonRpcId | undefined, method: string) =>
+    writer.write({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `${method}: method not found` },
+    } as AnyMessage);
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      await writer.close().catch(() => {});
+      return;
+    }
+    const m = value as { id?: JsonRpcId; method?: string; params?: { prompt?: unknown } };
+    if (m.method !== undefined) seen.methods?.push(m.method);
+    const result = rawEchoResponse(m, seen);
+    if (result !== undefined) {
+      await answer(m.id, result);
+      continue;
+    }
+    const failure = rawEchoFailureTarget(m);
+    if (failure !== undefined) await fail(failure.id, failure.method);
+  }
+}
+
 /** A raw object-level responder — the wire's echo agent minus schema
  *  narrowing: answers by method shape, records each prompt's params.
  *  Used where a typed agent() app's inbound validation would reject
  *  the wire shape under test before the pump's behavior is even
  *  observable (a cwd-less session/new). */
-function rawEchoAgent(stream: Stream, seen: { prompts?: unknown }): Promise<void> {
-  const reader = stream.readable.getReader();
-  const writer = stream.writable.getWriter();
-  const answer = (id: JsonRpcId | undefined, result: unknown) =>
-    writer.write({ jsonrpc: '2.0', id, result } as AnyMessage);
-  return (async () => {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        await writer.close().catch(() => {});
-        return;
-      }
-      const m = value as { id?: JsonRpcId; method?: string; params?: { prompt?: unknown } };
-      if (m.method === 'initialize') {
-        await answer(m.id, { protocolVersion: 1 });
-      } else if (m.method === 'session/new') {
-        await answer(m.id, { sessionId: 's-nc' });
-      } else if (m.method === 'session/prompt') {
-        seen.prompts = m.params?.prompt;
-        await answer(m.id, { stopReason: 'end_turn' });
-      }
-    }
-  })();
+function rawEchoAgent(
+  stream: Stream,
+  seen: { prompts?: unknown; methods?: string[] }
+): Promise<void> {
+  return rawEchoServe(stream, seen);
 }
 
 interface BespokeProxyRig {
@@ -331,6 +367,144 @@ describe('acpProxy — verbatim forwarding', () => {
         r.conn.agent.request('_acpx/missing', {}),
         (e: unknown) => e instanceof RequestError && e.code === -32601
       );
+    } finally {
+      await closeBespokeProxyRig(r);
+    }
+  });
+
+  test('_bro/ methods never cross downstream — the pump answers locally', async () => {
+    const seen: { method?: string; params?: unknown; session?: unknown } = {};
+    const r = rig(
+      { replyText: 'ok' },
+      {
+        broLocal: async (method, params, session) => {
+          seen.method = method;
+          seen.params = params;
+          seen.session = session;
+          if (method === '_bro/archiveStatus') {
+            return { archivable: false, blockedBy: ['dirty'], led: { state: 'working' } };
+          }
+          if (method === '_bro/archive') {
+            return { exportPath: '/archive/s.json' };
+          }
+          throw new Error(`unknown local method ${method}`);
+        },
+      }
+    );
+    try {
+      await openSession(r.acp, '/tmp/proxy-repo');
+      const status = await r.acp.request<{ archivable: boolean; blockedBy: string[] }>(
+        '_bro/archiveStatus',
+        { sessionId: 'sess-1' }
+      );
+      assert.equal(status.archivable, false);
+      assert.deepEqual(status.blockedBy, ['dirty']);
+      // the interception binds the session's cwd — never the proxy's own
+      assert.deepEqual(seen.session, { cwd: '/tmp/proxy-repo', sessionId: 'sess-1' });
+      const archived = await r.acp.request<{ exportPath: string }>('_bro/archive', {
+        sessionId: 'sess-1',
+      });
+      assert.equal(archived.exportPath, '/archive/s.json');
+      // nothing reached the downstream agent — the fake served no
+      // _bro/ method, yet the client was answered: the answer was local
+      await assert.rejects(r.acp.request('_bro/nope', {}), (e: unknown) => {
+        return e instanceof RequestError && e.code === -32603;
+      });
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
+  test('_bro/archiveStatus never reaches a recording downstream agent', async () => {
+    const downstreamMethods: string[] = [];
+    const seen: { methods?: string[] } = { methods: downstreamMethods };
+    const [clientSide, proxyUp] = streamPair();
+    const [proxyDown, agentSide] = streamPair();
+    const responder = rawEchoAgent(agentSide, seen);
+    const conn = client({ name: 'test-client' }).connect(clientSide);
+    const localCalls: unknown[] = [];
+    const proxyDone = acpProxy(proxyUp, proxyDown, {
+      seam: {
+        broLocal: async (method, params, session) => {
+          localCalls.push({ method, params, session });
+          return { archivable: false, blockedBy: ['dirty'] };
+        },
+      },
+      log: () => {},
+    });
+    try {
+      await conn.agent.request('initialize', INIT_PARAMS);
+      const ses = (await conn.agent.request('session/new', {
+        cwd: '/tmp/proxy-repo',
+        mcpServers: [],
+      })) as { sessionId: string };
+      const status = await conn.agent.request<{ archivable: boolean; blockedBy: string[] }>(
+        '_bro/archiveStatus',
+        { sessionId: ses.sessionId }
+      );
+      assert.equal(status.archivable, false);
+      assert.deepEqual(localCalls[0], {
+        method: '_bro/archiveStatus',
+        params: { sessionId: ses.sessionId },
+        session: { cwd: '/tmp/proxy-repo', sessionId: ses.sessionId },
+      });
+      // prove the downstream leg is live and recording: a non-bro extension
+      // does cross (and gets the raw responder's method-not-found), while the
+      // intercepted method never appears in the downstream method log.
+      await assert.rejects(conn.agent.request('_acpx/echo', {}));
+      assert.ok(downstreamMethods.includes('_acpx/echo'));
+      assert.equal(downstreamMethods.includes('_bro/archiveStatus'), false);
+    } finally {
+      conn.close();
+      await clientSide.writable
+        .getWriter()
+        .close()
+        .catch(() => {});
+      assert.equal(await proxyDone, 0);
+      await responder;
+    }
+  });
+
+  test('a synchronous broLocal throw is answered as a JSON-RPC error, never a pump escape', async () => {
+    const r = rig(
+      { replyText: 'ok' },
+      {
+        broLocal: (() => {
+          throw new Error('sync validation failed');
+        }) as never,
+      }
+    );
+    try {
+      const sessionId = await openSession(r.acp, '/tmp/proxy-repo');
+      await assert.rejects(
+        r.acp.request('_bro/archiveStatus', { sessionId }),
+        (e: unknown) =>
+          e instanceof RequestError && e.code === -32603 && /sync validation failed/.test(e.message)
+      );
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
+  test('_bro/ without a local handler answers method-not-found — never a hang, never forwarded', async () => {
+    const r = rig({ replyText: 'ok' });
+    try {
+      await openSession(r.acp);
+      await assert.rejects(
+        r.acp.request('_bro/archiveStatus', { sessionId: 'sess-1' }),
+        (e: unknown) => e instanceof RequestError && e.code === -32601
+      );
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
+  test('non-bro _-methods still cross verbatim past the interception', async () => {
+    const r = bespokeProxyRig();
+    try {
+      await r.conn.agent.request('initialize', INIT_PARAMS);
+      const echoed = await r.conn.agent.request<{ echoed: unknown }>('_acpx/echo', { q: 7 });
+      assert.deepEqual(echoed, { echoed: { q: 7 } });
     } finally {
       await closeBespokeProxyRig(r);
     }

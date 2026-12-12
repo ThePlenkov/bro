@@ -116,7 +116,11 @@ export interface AcpProxySeam {
    *  bro-u2eps). Returned lines are advisory text the proxy buffers
    *  onto the next crossed prompt — the seam that already carries
    *  advisory text, never a fabricated wire message. */
-  toolCall?: (cwd: string, sessionId: string, call: AcpProxyToolCall) => Promise<string[] | undefined>;
+  toolCall?: (
+    cwd: string,
+    sessionId: string,
+    call: AcpProxyToolCall
+  ) => Promise<string[] | undefined>;
   /** Turn-end stop gate — evaluated when a session/prompt response
    *  lands, before it crosses upstream. `block` holds the response and
    *  sends exactly one gate re-prompt (the held response never crosses;
@@ -138,6 +142,19 @@ export interface AcpProxySeam {
     sessionId: string,
     call: AcpProxyPermissionCall
   ) => Promise<AcpProxyPermissionVerdict | undefined>;
+  /** The `_bro/` prefix owner — the pump's one deliberate interception
+   *  (spec bro-acpx §5). Extension methods cross both legs verbatim by
+   *  default, but the `_bro/` prefix is bro's own closed surface: the
+   *  pump answers it locally instead of forwarding. `cwd` is the
+   *  session/new-bound repo when the params name a stamped session —
+   *  never the proxy's own cwd. A leg that is absent answers
+   *  method-not-found; a throw answers an internal error — the client
+   *  never hangs on a local answer. */
+  broLocal?: (
+    method: string,
+    params: Record<string, unknown> | undefined,
+    session: { cwd?: string; sessionId?: string }
+  ) => Promise<unknown>;
 }
 
 /** One local turn on bro's side of the wire (spec bro-tegz2) — a
