@@ -461,8 +461,8 @@ export function acpxFusedSessionActive(
 
 /** Production liveness is evidence fusion. The ledger alone is only a
  *  lifecycle hint — stale-live and stale-idle both lie — so acpx-native
- *  rows are decided by owner/turn evidence, with bro journal rows winning
- *  only when their timestamp is newer than the acpx transition evidence. */
+ *  rows are decided by present-tense owner/turn evidence first, with bro
+ *  journal rows consulted only when acpx proves the runtime inactive. */
 async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
   const rows = defaultJournalRows('', session);
   const runtime = await probeArchiveSessionLiveness(
