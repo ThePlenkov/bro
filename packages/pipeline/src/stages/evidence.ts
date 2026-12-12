@@ -158,8 +158,12 @@ function sharedTree(inherit: EvidenceInheritance): string | undefined {
 }
 
 /** Inherit one missing row from the PR head only when both commit
- *  objects name the same tree. A present landed row — even pending,
- *  unknown or red — is the direct evidence and is never overridden. */
+ *  objects name the same tree. Only settled rows are content proof: a
+ *  pass can prove green, and a genuine failure can prove red, while
+ *  pending, cancelled, skipped and unknown rows stay missing and keep
+ *  the wait-then-unverifiable semantics. A present landed row — even
+ *  pending, unknown or red — is the direct evidence and is never
+ *  overridden. */
 function inheritedRow(row: EvidenceCheckRow, obs: EvidenceObservation, landedSha: string) {
   const inherit = obs.inherit;
   if (row.status !== 'missing' || inherit === undefined) return row;
@@ -167,7 +171,7 @@ function inheritedRow(row: EvidenceCheckRow, obs: EvidenceObservation, landedSha
   if (tree === undefined) return row;
   if (inherit.checks === undefined) return row;
   const head = rowFor(row.name, inherit.checks);
-  if (head.status === 'missing') return row;
+  if (head.status !== 'pass' && head.bucket !== 'fail') return row;
   return {
     ...head,
     proof: {

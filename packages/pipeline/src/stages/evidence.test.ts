@@ -167,6 +167,51 @@ describe('evaluateEvidence', () => {
     assert.deepEqual(r.rows[1], { name: 'lint', status: 'fail', bucket: 'fail', state: 'FAILURE' });
   });
 
+  test('a missing required check inherits a failed tree-identical PR-head run as red evidence', () => {
+    const tree = 'b'.repeat(40);
+    const r = evaluateEvidence(
+      obs({
+        checks: [{ name: 'ci', bucket: 'pass' }],
+        inherit: {
+          headSha: 'a'.repeat(40),
+          headTree: tree,
+          landedTree: tree,
+          checks: [
+            { name: 'ci', bucket: 'pass' },
+            { name: 'lint', bucket: 'fail', state: 'FAILURE' },
+          ],
+        },
+      })
+    );
+    assert.equal(r.verdict, 'red');
+    assert.equal(r.rows[1]?.status, 'fail');
+    assert.equal(r.rows[1]?.proof?.kind, 'tree-identical-inherit');
+    assert.deepEqual(r.reasons, ['lint: fail']);
+  });
+
+  test('unsettled or unknown PR-head rows never inherit — the missing landed row keeps waiting', () => {
+    for (const bucket of ['pending', 'cancel', 'skipping', 'weird']) {
+      const tree = 'b'.repeat(40);
+      const o = obs({
+        checks: [{ name: 'ci', bucket: 'pass' }],
+        inherit: {
+          headSha: 'a'.repeat(40),
+          headTree: tree,
+          landedTree: tree,
+          checks: [
+            { name: 'ci', bucket: 'pass' },
+            { name: 'lint', bucket },
+          ],
+        },
+      });
+      assert.equal(evaluateEvidence(o).verdict, 'pending', bucket);
+      const r = evaluateEvidence(o, { final: true });
+      assert.equal(r.verdict, 'unverifiable', bucket);
+      assert.deepEqual(r.rows[1], { name: 'lint', status: 'missing' }, bucket);
+      assert.deepEqual(r.reasons, ['lint: never reported'], bucket);
+    }
+  });
+
   test('a skipped or unknown-bucket required check → unverifiable', () => {
     for (const bucket of ['skipping', 'weird']) {
       assert.equal(withLint(bucket).verdict, 'unverifiable', bucket);
