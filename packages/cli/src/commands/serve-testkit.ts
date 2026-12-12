@@ -41,7 +41,12 @@ export async function listen(
   token = testToken
 ): Promise<{ url: string; port: number; close: () => Promise<void> }> {
   const server = createServer(createServeHandler(d, { dir: '/repo', startedAt: 't0' }, token))
-  const closeServer = () => new Promise<void>((r) => server.close(() => r()))
+  const closeServer = () =>
+    new Promise<void>((r) =>
+      server.close(() => {
+        r()
+      })
+    )
   try {
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
     const address = server.address()
