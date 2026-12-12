@@ -93,6 +93,76 @@ describe('evaluateEvidence', () => {
     assert.equal(evaluateEvidence(o, { final: true }).verdict, 'unverifiable');
   });
 
+  test('a missing required check inherits a green PR-head run when the trees are identical', () => {
+    const headSha = 'a'.repeat(40);
+    const tree = 'b'.repeat(40);
+    const r = evaluateEvidence(
+      obs({
+        checks: [{ name: 'ci', bucket: 'pass' }],
+        inherit: {
+          headSha,
+          headTree: tree,
+          landedTree: tree,
+          checks: [
+            { name: 'ci', bucket: 'pass' },
+            { name: 'lint', bucket: 'pass', state: 'SUCCESS' },
+          ],
+        },
+      })
+    );
+    assert.equal(r.verdict, 'proven');
+    assert.deepEqual(r.rows[1], {
+      name: 'lint',
+      status: 'pass',
+      bucket: 'pass',
+      state: 'SUCCESS',
+      proof: {
+        kind: 'tree-identical-inherit',
+        prHeadSha: headSha,
+        landedSha: SHA,
+        treeSha: tree,
+      },
+    });
+  });
+
+  test('a missing required check stays unverifiable when the landed tree differs', () => {
+    const o = obs({
+      checks: [{ name: 'ci', bucket: 'pass' }],
+      inherit: {
+        headSha: 'a'.repeat(40),
+        headTree: 'b'.repeat(40),
+        landedTree: 'c'.repeat(40),
+        checks: [
+          { name: 'ci', bucket: 'pass' },
+          { name: 'lint', bucket: 'pass' },
+        ],
+      },
+    });
+    assert.equal(evaluateEvidence(o).verdict, 'pending');
+    const r = evaluateEvidence(o, { final: true });
+    assert.equal(r.verdict, 'unverifiable');
+    assert.deepEqual(r.rows[1], { name: 'lint', status: 'missing' });
+  });
+
+  test('a check present on the landed sha stays direct evidence — inheritance never overrides it', () => {
+    const tree = 'b'.repeat(40);
+    const r = evaluateEvidence(
+      obs({
+        inherit: {
+          headSha: 'a'.repeat(40),
+          headTree: tree,
+          landedTree: tree,
+          checks: [
+            { name: 'ci', bucket: 'fail' },
+            { name: 'lint', bucket: 'fail' },
+          ],
+        },
+      })
+    );
+    assert.equal(r.verdict, 'proven');
+    assert.equal(r.rows[1]?.proof, undefined);
+  });
+
   test('a skipped or unknown-bucket required check → unverifiable', () => {
     for (const bucket of ['skipping', 'weird']) {
       assert.equal(withLint(bucket).verdict, 'unverifiable', bucket);

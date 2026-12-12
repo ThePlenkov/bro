@@ -30,6 +30,7 @@ import { parseEvidenceBundle, parseShipRun } from './ship-store.ts';
 
 const REPO = 'acme/widgets';
 const MERGE_SHA = 'f'.repeat(40);
+const TREE_SHA = 'b'.repeat(40);
 
 const state: PrActState = {
   pr: 7,
@@ -77,6 +78,10 @@ interface HostScript {
   required?: string[];
   /** one answer per evidence read — the last repeats */
   checks?: CheckInfo[][];
+  /** PR-head check answers for the tree-identical inheritance probe */
+  headChecks?: CheckInfo[];
+  landedTree?: string;
+  headTree?: string;
   mergeSha?: string;
   noCommitChecks?: boolean;
   commitChecksThrows?: string;
@@ -108,12 +113,21 @@ function fakeHost(script: HostScript, reads: { n: number }): ShipHost {
   if (script.noCommitChecks !== true) {
     host.commitChecks = (repo: string, sha: string): CheckInfo[] => {
       assert.equal(repo, REPO);
+      if (sha === state.headSha && script.headChecks !== undefined) return script.headChecks;
       assert.equal(sha, MERGE_SHA);
       if (script.commitChecksThrows !== undefined) throw new Error(script.commitChecksThrows);
       const answers = script.checks ?? [[]];
       const i = Math.min(reads.n, answers.length - 1);
       reads.n += 1;
       return answers[i] ?? [];
+    };
+  }
+  if (script.landedTree !== undefined || script.headTree !== undefined) {
+    host.commitTree = (repo: string, sha: string): string | undefined => {
+      assert.equal(repo, REPO);
+      if (sha === MERGE_SHA) return script.landedTree;
+      if (sha === state.headSha) return script.headTree;
+      return undefined;
     };
   }
   return host;
@@ -266,6 +280,55 @@ describe('bro ship <PR> — evidence fast path', () => {
     assert.equal(bundle.verdict, 'unverifiable');
     assert.deepEqual(bundle.slices[0]?.checks.reasons, ['lint: never reported']);
     assert.equal(bundle.slices[0]?.checks.polls, 4);
+  });
+
+  test('a PR-scoped check absent on the landed commit inherits tree-identical PR-head proof', async () => {
+    const h = harness({
+      checks: [[green[0] as CheckInfo]],
+      headChecks: green,
+      landedTree: TREE_SHA,
+      headTree: TREE_SHA,
+    });
+    assert.equal(await runShip(['7'], h.deps), 'proven');
+    // the inherited proof settles immediately — no thirty-minute park
+    assert.deepEqual(h.slept, []);
+    const run = onlyRun();
+    const bundle = bundleOf(run);
+    assert.equal(bundle.verdict, 'proven');
+    const slice = bundle.slices[0];
+    assert.ok(slice);
+    assert.deepEqual(slice.checks.rows[1]?.proof, {
+      kind: 'tree-identical-inherit',
+      prHeadSha: state.headSha,
+      landedSha: MERGE_SHA,
+      treeSha: TREE_SHA,
+    });
+    const proof = slice.verify[1]?.proof;
+    assert.equal(proof?.kind, 'tree-identical-inherit');
+    const detail = `tree=${TREE_SHA} pr-head=${state.headSha} landed=${MERGE_SHA} check=lint`;
+    assert.equal(proof?.ref, detail);
+
+    const shown = harness({});
+    assert.equal(runShipStatus([run], shown.deps), true);
+    const rendered = shown.log.join('\n');
+    assert.ok(rendered.includes(`proof=tree-identical-inherit ${detail}`), rendered);
+  });
+
+  test('a missing check with a different landed tree keeps the unverifiable wait semantics', async () => {
+    const h = harness(
+      {
+        checks: [[green[0] as CheckInfo]],
+        headChecks: green,
+        landedTree: 'c'.repeat(40),
+        headTree: TREE_SHA,
+      },
+      { timeoutMin: 1 }
+    );
+    assert.equal(await runShip(['7'], h.deps), 'unverifiable');
+    assert.deepEqual(h.slept, [20_000, 20_000, 20_000]);
+    const bundle = bundleOf(onlyRun());
+    assert.equal(bundle.slices[0]?.checks.rows[1]?.proof, undefined);
+    assert.deepEqual(bundle.slices[0]?.checks.reasons, ['lint: never reported']);
   });
 
   test('a pending check that turns green inside the budget → proven', async () => {

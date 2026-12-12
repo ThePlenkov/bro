@@ -333,6 +333,14 @@ Post-merge proof:
   contains each merged sha. That commit is the merge sha itself, or
   the queue or squash commit. Pending checks are waited on until
   `ship.evidence.timeoutMin`.
+- **Tree-identical inheritance is content-addressed proof.** When a
+  required check never reports on the landed sha, evidence compares the
+  landed commit's git tree with the PR head's git tree. Identical trees
+  mean byte-identical content, so the PR-head result is accepted with
+  proof kind `tree-identical-inherit` naming the check, PR-head sha,
+  landed sha, and tree sha. Different or unavailable trees keep the
+  missing-check semantics below; a check that does report on the landed
+  sha is always the direct evidence.
 
 Unknown is never green. A missing check or an unreachable host yields
 `unverifiable`. The report uses PR

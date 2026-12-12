@@ -37,6 +37,19 @@ export interface EvidenceCheck {
   state?: string;
 }
 
+/** The PR-head evidence a tree-identical landed commit may inherit.
+ *  Tree equality is the whole authorization: equal git trees mean the
+ *  two commits carry byte-identical content, so a check result on the
+ *  PR head is evidence about the exact landed content. */
+export interface EvidenceInheritance {
+  /** the PR head sha the host's ruleset evaluated */
+  headSha: string;
+  headTree?: string;
+  landedTree?: string;
+  /** checks reported on the PR head — read only after the trees match */
+  checks?: EvidenceCheck[];
+}
+
 /** What the probe read about the landed commit. `checks: undefined`
  *  means the host could not answer (unsupported or unreachable) — a
  *  different fact from an empty list (nothing reported yet). */
@@ -49,12 +62,24 @@ export interface EvidenceObservation {
    *  commit reports is treated as required */
   required: string[];
   checks?: EvidenceCheck[];
+  /** optional PR-head evidence for checks the landed commit never got */
+  inherit?: EvidenceInheritance;
   /** why `checks` is undefined — carried into the report verbatim */
   error?: string;
 }
 
 /** A check row's status in the proof bundle. */
 export type EvidenceCheckStatus = 'pass' | 'fail' | 'pending' | 'missing' | 'unknown';
+
+/** Content-addressed inheritance provenance — the check ran on
+ *  `prHeadSha`, and `treeSha` is the byte-identical tree both that head
+ *  and `landedSha` carry. */
+export interface TreeIdenticalProof {
+  kind: 'tree-identical-inherit';
+  prHeadSha: string;
+  landedSha: string;
+  treeSha: string;
+}
 
 export interface EvidenceCheckRow {
   name: string;
@@ -63,6 +88,8 @@ export interface EvidenceCheckRow {
   bucket?: string;
   /** the host's raw state — absent when the host gave none */
   state?: string;
+  /** absent on direct commit evidence; set only on inherited rows */
+  proof?: TreeIdenticalProof;
 }
 
 export interface EvidenceReport {
@@ -120,6 +147,38 @@ function rowFor(name: string, checks: EvidenceCheck[]): EvidenceCheckRow {
   );
 }
 
+/** The one tree both commits carry — undefined unless the probe
+ *  positively read the same non-empty tree sha twice. */
+function sharedTree(inherit: EvidenceInheritance): string | undefined {
+  const tree = inherit.landedTree;
+  if (tree === undefined) return undefined;
+  if (tree === '') return undefined;
+  if (tree !== inherit.headTree) return undefined;
+  return tree;
+}
+
+/** Inherit one missing row from the PR head only when both commit
+ *  objects name the same tree. A present landed row — even pending,
+ *  unknown or red — is the direct evidence and is never overridden. */
+function inheritedRow(row: EvidenceCheckRow, obs: EvidenceObservation, landedSha: string) {
+  const inherit = obs.inherit;
+  if (row.status !== 'missing' || inherit === undefined) return row;
+  const tree = sharedTree(inherit);
+  if (tree === undefined) return row;
+  if (inherit.checks === undefined) return row;
+  const head = rowFor(row.name, inherit.checks);
+  if (head.status === 'missing') return row;
+  return {
+    ...head,
+    proof: {
+      kind: 'tree-identical-inherit' as const,
+      prHeadSha: inherit.headSha,
+      landedSha,
+      treeSha: tree,
+    },
+  };
+}
+
 const reasonFor = (r: EvidenceCheckRow): string =>
   r.status === 'missing' ? `${r.name}: never reported` : `${r.name}: ${r.bucket ?? r.status}`;
 
@@ -155,9 +214,10 @@ export function evaluateEvidence(
     return { ...base(obs), verdict: 'unverifiable', rows: [], reasons: [why] };
   }
   const checks = obs.checks;
+  const landedSha = obs.sha;
   const names =
     obs.required.length > 0 ? [...new Set(obs.required)] : [...new Set(checks.map(c => c.name))];
-  const rows = names.map(n => rowFor(n, checks));
+  const rows = names.map(n => inheritedRow(rowFor(n, checks), obs, landedSha));
   const verdict = verdictFor(rows, opts.final === true);
   const reasons = rows.filter(r => r.status !== 'pass').map(reasonFor);
   if (rows.length === 0) reasons.push(`no checks reported on ${obs.sha}`);
