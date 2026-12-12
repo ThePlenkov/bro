@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -385,7 +385,7 @@ test(
   async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-fifo-'));
     try {
-      execSync(`mkfifo ${lockPath(dir)}`);
+      execFileSync('mkfifo', [lockPath(dir)]);
       const rig = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), { statusJson: idleStatus });
       const probe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
         executable: rig.fake,
