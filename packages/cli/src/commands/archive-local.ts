@@ -11,6 +11,8 @@
  * never the proxy's own cwd, same rule as every other seam leg.
  */
 import type { PaneLed } from '@broject/acp-session';
+import type { AcpxArchiveClient } from '@broject/acpx';
+import type { SessionJournalRow } from '@broject/session-store';
 import {
   archiveStatusRows,
   defaultArchiveDir,
@@ -21,14 +23,15 @@ import {
   type ArchiveGitEdges,
   type ArchiveSession,
 } from './archive.ts';
+import { type SessionStoreComposition } from '../session-store.ts';
 
 export interface BroLocalDeps {
-  sessions?: ArchiveDeps['sessions'];
+  sessions?: () => Promise<ArchiveSession[]> | ArchiveSession[];
   edges?: ArchiveGitEdges;
-  store?: ArchiveDeps['store'];
-  archiveClient?: ArchiveDeps['archiveClient'];
+  store?: SessionStoreComposition;
+  archiveClient?: AcpxArchiveClient;
   archiveDir?: string;
-  journalRows?: ArchiveDeps['journalRows'];
+  journalRows?: (session: ArchiveSession) => SessionJournalRow[] | undefined;
 }
 
 /** The sessions bound to one worktree — plus, when the caller names a
@@ -50,6 +53,18 @@ async function sessionsForCwd(
  *  (deduped, first-seen order). No sessions bound here is not proof of
  *  archivable — an unreadable store fails closed upstream, so an empty
  *  set answers archivable only when the enumeration itself succeeded. */
+/** The LED one blocked row owns, else the first row's — idle when the
+ *  table is empty. Extracted: the nesting here is a decision ladder,
+ *  not an expression. */
+function pickPaneLed(
+  blocked: { verdict: { led: PaneLed } } | undefined,
+  rows: readonly { verdict: { led: PaneLed } }[]
+): PaneLed {
+  if (blocked !== undefined) return blocked.verdict.led;
+  if (rows.length === 0) return { state: 'idle' };
+  return rows.at(0)?.verdict.led ?? { state: 'idle' };
+}
+
 export async function broArchiveStatus(
   cwd: string,
   sessionId: string | undefined,
@@ -65,12 +80,7 @@ export async function broArchiveStatus(
     }
   }
   const blocked = rows.find(row => !row.verdict.archivable);
-  const led: PaneLed =
-    blocked !== undefined
-      ? blocked.verdict.led
-      : rows.length === 0
-        ? { state: 'idle' }
-        : (rows.at(0)?.verdict.led ?? { state: 'idle' });
+  const led = pickPaneLed(blocked, rows);
   return { archivable: blockedBy.length === 0, blockedBy, led };
 }
 
@@ -106,7 +116,8 @@ export async function broArchiveRun(
   );
   const exported = lines
     .filter(l => l.startsWith('exported '))
-    .map(l => l.replace(/^exported \S+ → (\S+).*$/, '$1'));
+    .map(l => (l.slice('exported '.length).split(' → ')[1] ?? '').split(' ')[0])
+    .filter(path => path !== '');
   const skipped = lines.filter(l => l.startsWith('skipped ')).map(l => l.slice('skipped '.length));
   if (code !== 0 && exported.length === 0) {
     throw new Error(lines.join('; ') || 'archive run failed');

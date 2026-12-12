@@ -26,8 +26,7 @@
  * export writers — is injectable: the command module is the wiring, the
  * tests own the fixtures.
  */
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   type LedgerFacade,
@@ -38,7 +37,6 @@ import {
   gitCommonDir,
   gitTry,
   GIT_SYNC_PROBE_TIMEOUT_MS,
-  hasHelpFlag,
   printUsage,
   reviewHost,
 } from '@broject/core';
@@ -204,8 +202,9 @@ export function defaultGitEdges(prefer?: Record<string, string>): ArchiveGitEdge
     headSha(cwd) {
       return gitOk(['-C', cwd, 'rev-parse', 'HEAD']);
     },
-    baseSha(cwd, branch) {
-      void branch; // the upstream ref IS the base edge — the branch names it for callers
+    baseSha(cwd, _branch) {
+      // the upstream ref IS the base edge — the branch names it for
+      // callers; the probe itself never reads it
       const upstream = gitOk([
         '-C',
         cwd,
@@ -522,8 +521,7 @@ async function exportOne(
   } else {
     await jsonlWrite(row, ctx, exportPath);
   }
-  const carPath = writeGitSidecar(ctx.archiveDir, sidecarFor(row, ctx, { exportPath, archivedAt }));
-  ctx.out(`exported ${row.session.key} → ${exportPath} (+ ${carPath})`);
+  writeGitSidecar(ctx.archiveDir, sidecarFor(row, ctx, { exportPath, archivedAt }));
   return exportPath;
 }
 
@@ -563,28 +561,31 @@ async function runExport(deps: ArchiveDeps, argv: string[]): Promise<number> {
   const sessions = await enumerateSessions(dir, deps);
   const rows = archiveStatusRows(sessions, ctx.edges, args.session);
   const result = { exported: 0, failed: 0 };
-  for (const row of rows) {
-    if (!row.verdict.archivable) {
-      out(`skipped ${row.session.key}: blocked: ${row.verdict.blockedBy.join(',')}`);
-      continue;
-    }
-    if (args.dryRun) {
-      out(
-        `would export ${row.session.key} → ${archiveExportPlan(row.session, archiveDir).exportPath} (backend ${ctx.backend}) + ${sidecarPath(archiveDir, row.session.key)}`
-      );
-      continue;
-    }
-    try {
-      const written = await exportOne(row, ctx);
-      if (written === undefined) {
-        out(`skipped ${row.session.key}: no journal rows to project`);
-      } else {
-        result.exported++;
+  // rows are independent writer units — parallel fan-out; emission is
+  // collected and printed in row order so output stays deterministic
+  const outcomeLines = await Promise.all(
+    rows.map(async row => {
+      if (!row.verdict.archivable) {
+        return `skipped ${row.session.key}: blocked: ${row.verdict.blockedBy.join(',')}`;
       }
-    } catch (err) {
-      result.failed++;
-      out(`export failed ${row.session.key}: ${err instanceof Error ? err.message : String(err)}`);
-    }
+      if (args.dryRun) {
+        return `would export ${row.session.key} → ${archiveExportPlan(row.session, archiveDir).exportPath} (backend ${ctx.backend}) + ${sidecarPath(archiveDir, row.session.key)}`;
+      }
+      try {
+        const written = await exportOne(row, ctx);
+        if (written === undefined) {
+          return `skipped ${row.session.key}: no journal rows to project`;
+        }
+        result.exported++;
+        return `exported ${row.session.key} → ${written} (+ ${sidecarPath(archiveDir, row.session.key)})`;
+      } catch (err) {
+        result.failed++;
+        return `export failed ${row.session.key}: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    })
+  );
+  for (const line of outcomeLines) {
+    out(line);
   }
   if (rows.length === 0) {
     out('no sessions');

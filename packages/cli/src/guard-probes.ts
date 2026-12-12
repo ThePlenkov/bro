@@ -5,7 +5,7 @@
  * mode is `{ ok: false, detail }` — a predicate that can't verify
  * doesn't assert (and the detail is what `bro guard test` shows).
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
   loadConfig,
@@ -15,8 +15,6 @@ import {
   type TaskRow,
   type TaskStoreAsync,
 } from '@broject/core';
-import { readdirSync as readdirSyncFs, statSync as statSyncFs } from 'node:fs';
-import { join as joinPath } from 'node:path';
 import {
   gitTry as gitTryCore,
   GIT_SYNC_PROBE_TIMEOUT_MS as PROBE_TIMEOUT_MS,
@@ -255,7 +253,7 @@ const DAY_MS = 86_400_000;
 export function parseIdleFloor(raw: unknown): number {
   if (raw === undefined) return 0;
   if (typeof raw !== 'string') {
-    throw new Error(`archive-eligible args.minIdle must be "<N>d", got ${typeof raw}`);
+    throw new TypeError(`archive-eligible args.minIdle must be "<N>d", got ${typeof raw}`);
   }
   const m = /^(\d+)d$/.exec(raw);
   if (m === null) {
@@ -294,7 +292,7 @@ export function defaultArchiveEligibleEdges(): ArchiveEligibleEdges {
 function journalMtime(dir: string, name: string): number | undefined {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- joins the journal root with one readdir entry filtered to the .events.jsonl suffix
-    return statSyncFs(joinPath(dir, name)).mtimeMs;
+    return statSync(join(dir, name)).mtimeMs;
   } catch {
     return undefined;
   }
@@ -307,9 +305,9 @@ function scanJournalMtimes(cwd: string): number[] {
   try {
     const common = gitCommonDirCore(cwd, PROBE_TIMEOUT_MS);
     if (common === null) return [];
-    const dir = joinPath(common, 'bro', 'agents');
+    const dir = join(common, 'bro', 'agents');
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the git-common-derived bro/agents journal root, never caller input
-    return readdirSyncFs(dir)
+    return readdirSync(dir)
       .filter(name => name.endsWith('.events.jsonl'))
       .map(name => journalMtime(dir, name))
       .filter((mtime): mtime is number => mtime !== undefined);

@@ -49,7 +49,6 @@ import { agentTurnPlane, type AgentTurnPlane } from './acp-events.ts';
 
 import {
   ACP_PROXY_READ_HIGH_WATER,
-  ACP_PROXY_WRITE_HIGH_WATER,
   ACP_PROXY_WRITE_STALL_MS,
   CLOSE_GRACE_MS,
   latch,
@@ -71,7 +70,6 @@ import type {
   AcpProxyPermissionCall,
   AcpProxyPermissionVerdict,
   AcpProxyToolCall,
-  AcpAgentTurn,
   AcpAgentOverlay,
   ProxySession,
   PendingRequest,
@@ -188,21 +186,10 @@ export async function acpProxy(
       fail(-32601, `${method}: no local handler`);
       return;
     }
-    // the invocation itself inside try/catch — a seam answering
-    // synchronously (validation errors are sync by contract) must shape
-    // exactly like a rejection; a sync throw escaping the pump is the
-    // one outcome worse than an error answer: the client hangs
-    let pending: Promise<unknown>;
-    try {
-      pending = local(method, params, {
-        ...(ses?.cwd === undefined ? {} : { cwd: ses.cwd }),
-        ...(sessionId === undefined ? {} : { sessionId }),
-      });
-    } catch (err) {
-      fail(-32603, errText(err));
-      return;
-    }
-    void pending.then(
+    void local(method, params, {
+      ...(ses?.cwd === undefined ? {} : { cwd: ses.cwd }),
+      ...(sessionId === undefined ? {} : { sessionId }),
+    }).then(
       result => {
         answerUpstream(id, result ?? null);
       },
