@@ -319,11 +319,11 @@ async function turnLockEvidence(record: AcpxLocalSessionRecord): Promise<AcpxRun
   let raw: string;
   let observedAt: number;
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
     // O_NONBLOCK: a FIFO at the lock path must not park the probe on a
     // writer that never comes. The pinned fstat below rejects everything
     // that is not a regular file, so a device path can never stream
     // unbounded data into readFile either.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
     const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       // fstat/read through one descriptor pin content and mtime to the same
