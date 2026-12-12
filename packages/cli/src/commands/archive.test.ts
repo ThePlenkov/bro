@@ -5,8 +5,8 @@ import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { createAhpSessionStore } from '@broject/ahp-session-store';
 import { eventsFile } from '@broject/acp-session';
-import { testGit } from '@broject/core';
-import type { SessionJournalRow } from '@broject/session-store';
+import { testGit, testRepoInit } from '@broject/core';
+import type { SessionJournalRow, SessionStore } from '@broject/session-store';
 import {
   gitSidecar,
   sanitizeSessionKey,
@@ -19,6 +19,7 @@ import {
   archiveExportPlan,
   archiveJournalRows,
   archiveLegs,
+  defaultGitEdges,
   journalBackedSessionActive,
   archiveStatusRows,
   archiveStatusTable,
@@ -161,6 +162,34 @@ describe('archiveLegs — fail closed per leg', () => {
   });
 });
 
+describe('default git edge branch identity', () => {
+  test('a same-named tag never shadows the session branch', () => {
+    const root = tempRoot();
+    testRepoInit(root, 'main');
+    const baseSha = testGit(['-C', root, 'rev-parse', 'HEAD']).trim();
+    testGit(['-C', root, 'checkout', '-q', '-b', 'colliding']);
+    testGit(
+      ['-C', root, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'branch work', '--allow-empty'],
+      {
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 't',
+          GIT_AUTHOR_EMAIL: 't@t',
+          GIT_COMMITTER_NAME: 't',
+          GIT_COMMITTER_EMAIL: 't@t',
+        },
+      }
+    );
+    const branchSha = testGit(['-C', root, 'rev-parse', 'HEAD']).trim();
+    testGit(['-C', root, 'tag', 'colliding', baseSha]);
+    testGit(['-C', root, 'branch', '--set-upstream-to=main', 'colliding']);
+    assert.notEqual(branchSha, baseSha);
+    const edges = defaultGitEdges();
+    assert.equal(edges.headSha(root, 'colliding'), branchSha);
+    assert.equal(edges.hasUnpushed(root, 'colliding'), true);
+  });
+});
+
 describe('archive status', () => {
   const deps = (sessions: ArchiveSession[], edges: ArchiveGitEdges = cleanEdges()) => {
     const cap = capture();
@@ -203,6 +232,13 @@ describe('archive status', () => {
     );
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.session.key, 'claude:sess-1');
+  });
+
+  test('a named filter matching zero sessions is not an all-clear verdict', async () => {
+    const { deps: d, cap } = deps([session()]);
+    const code = await runArchiveCommand(['status', 'missing-session'], d);
+    assert.equal(code, 1);
+    assert.match(cap.lines.join('\n'), /no sessions/);
   });
 
   test('--json carries the verdict legs', async () => {
@@ -258,6 +294,40 @@ describe('archive journal evidence', () => {
     assert.equal(journalBackedSessionActive(true, working), true);
     assert.equal(journalBackedSessionActive(true, undefined), true);
     assert.equal(journalBackedSessionActive(false, undefined), false);
+  });
+
+  test('a trailing prompt or unclassified row never reuses the prior idle verdict', () => {
+    const idle = {
+      kind: 'turn',
+      ts: '2026-12-11T00:00:01.000Z',
+      phase: 'stop',
+      stopReason: 'end_turn',
+    } as const;
+    assert.equal(
+      journalBackedSessionActive(true, [
+        idle,
+        { kind: 'prompt', ts: '2026-12-11T00:00:02.000Z', text: 'new work' },
+      ]),
+      true
+    );
+    assert.equal(
+      journalBackedSessionActive(true, [idle, { kind: 'mystery', ts: '2026-12-11T00:00:02.000Z' }]),
+      true
+    );
+  });
+
+  test('journal corruption fails closed except for an incomplete final line', () => {
+    const root = tempRoot();
+    testGit(['init', '-q', '-b', 'main', root], { cwd: root });
+    const journal = eventsFile(join(root, '.git'), 'agent-1');
+    mkdirSync(dirname(journal), { recursive: true });
+    const valid = `${JSON.stringify({ kind: 'prompt', ts: '2026-12-11T00:00:00.000Z', text: 'hello' })}\n`;
+    writeFileSync(journal, `${valid}{"kind":"turn"`, 'utf8');
+    assert.equal(archiveJournalRows(session({ cwd: root, active: true }))?.length, 1);
+    writeFileSync(journal, `not-json\n${valid}`, 'utf8');
+    assert.equal(archiveJournalRows(session({ cwd: root, active: true })), undefined);
+    writeFileSync(journal, 'null\n', 'utf8');
+    assert.equal(archiveJournalRows(session({ cwd: root, active: true })), undefined);
   });
 
   test('a missing journal in the session repository is absence of evidence, not invoking-repo evidence', () => {
@@ -390,7 +460,50 @@ describe('archive run', () => {
     assert.ok(car !== undefined);
     assert.equal(car.backend, 'ahp');
     assert.equal(car.exportFile, `${encodeURIComponent('claude:sess-1')}.ahp.json`);
-    assert.equal(dirname(diskPath), dirname(carPath));
+    assert.equal(dirname(diskPath), join(root, 'archive'));
+    assert.equal(dirname(carPath), join(root, 'archive', 'sidecars'));
+  });
+
+  test('ahp export must land at the complete canonical path, not merely inside the dir', async () => {
+    const root = tempRoot();
+    const archiveDir = join(root, 'archive');
+    const roguePath = join(archiveDir, 'rogue.ahp.json');
+    const rogueStore: SessionStore = {
+      write: async input => {
+        mkdirSync(archiveDir, { recursive: true });
+        writeFileSync(roguePath, '{"ahpVersion":"1.1"}\n', 'utf8');
+        return { sessionId: input.sessionId, path: roguePath, bytes: 2 };
+      },
+      read: async () => undefined,
+      list: async () => [],
+    };
+    const { deps, cap } = runDeps(root, [session()], {
+      store: { backend: 'ahp', dir: archiveDir, store: rogueStore },
+      journalRows: () => [{ kind: 'prompt', ts: '2026-12-11T00:00:00.000Z', text: 'hello' }],
+    });
+    const code = await runArchiveCommand(['run'], deps);
+    assert.equal(code, 1);
+    assert.match(cap.lines.join('\n'), /canonical ahp export path/);
+    assert.equal(
+      readGitSidecar(sidecarPath({ exportDir: archiveDir, session: 'claude:sess-1' })),
+      undefined
+    );
+  });
+
+  test('an injected ahp store dir compares normalized and must be present', async () => {
+    const root = tempRoot();
+    const archiveDir = join(root, 'archive');
+    const store = createAhpSessionStore({ dir: archiveDir });
+    const normalized = runDeps(root, [session()], {
+      store: { backend: 'ahp', dir: `${archiveDir}/`, store },
+      journalRows: () => [{ kind: 'prompt', ts: '2026-12-11T00:00:00.000Z', text: 'hello' }],
+    });
+    assert.equal(await runArchiveCommand(['run', '--dry-run'], normalized.deps), 0);
+    const missing = runDeps(root, [session()], {
+      store: { backend: 'ahp', store },
+      journalRows: () => [{ kind: 'prompt', ts: '2026-12-11T00:00:00.000Z', text: 'hello' }],
+    });
+    await assert.rejects(runArchiveCommand(['run', '--dry-run'], missing.deps), /store dir/);
   });
 
   test('ahp dry-run plans the backend path and applies the no-journal skip', async () => {
@@ -484,7 +597,8 @@ describe('archive prune', () => {
     sessions: ArchiveSession[],
     pruned: string[],
     cap: ReturnType<typeof capture>,
-    edges: ArchiveGitEdges = cleanEdges()
+    edges: ArchiveGitEdges = cleanEdges(),
+    pruneCwds?: (string | undefined)[]
   ): ArchiveDeps => ({
     dir: root,
     archiveDir,
@@ -494,16 +608,21 @@ describe('archive prune', () => {
     archiveClient: {
       exportSession: async () => ({}),
       importSession: async () => ({}),
-      pruneSession: async s => {
+      pruneSession: async (s, cwd) => {
         pruned.push(s);
+        pruneCwds?.push(cwd);
       },
     },
   });
 
-  const completePair = (archiveDir: string, key = 'claude:sess-1'): void => {
+  const completePair = (
+    archiveDir: string,
+    key = 'claude:sess-1',
+    carOver: Record<string, unknown> = {}
+  ): void => {
     const leaf = `${sanitizeSessionKey(key)}.json`;
     writeFileSync(join(archiveDir, leaf), '{"x":1}\n', 'utf8');
-    writeGitSidecar(archiveDir, validSidecar(key, leaf));
+    writeGitSidecar(archiveDir, validSidecar(key, leaf, carOver));
   };
 
   test('no archive no prune — sessions without export+sidecar are kept', async () => {
@@ -545,6 +664,74 @@ describe('archive prune', () => {
     assert.deepEqual(pruned, ['claude:sess-1']);
   });
 
+  test('prune passes the session worktree into acpx record resolution', async () => {
+    const root = tempRoot();
+    const archiveDir = join(root, 'archive');
+    mkdirSync(archiveDir, { recursive: true });
+    completePair(archiveDir);
+    const pruned: string[] = [];
+    const pruneCwds: (string | undefined)[] = [];
+    const cap = capture();
+    const code = await runArchiveCommand(
+      ['prune'],
+      pruneDeps(root, archiveDir, [session()], pruned, cap, cleanEdges(), pruneCwds)
+    );
+    assert.equal(code, 0);
+    assert.deepEqual(pruned, ['claude:sess-1']);
+    assert.deepEqual(pruneCwds, ['/repo']);
+  });
+
+  test('deletion re-verifies export evidence after enumeration-time completeness', async () => {
+    const root = tempRoot();
+    const archiveDir = join(root, 'archive');
+    mkdirSync(archiveDir, { recursive: true });
+    completePair(archiveDir);
+    const exportPath = join(archiveDir, `${sanitizeSessionKey('claude:sess-1')}.json`);
+    const pruned: string[] = [];
+    const cap = capture();
+    const degradingEdges: ArchiveGitEdges = {
+      ...cleanEdges(),
+      headSha: () => {
+        writeFileSync(exportPath, '', 'utf8');
+        return 'head1';
+      },
+    };
+    const code = await runArchiveCommand(
+      ['prune'],
+      pruneDeps(root, archiveDir, [session()], pruned, cap, degradingEdges)
+    );
+    assert.equal(code, 0);
+    assert.equal(pruned.length, 0);
+    assert.match(cap.lines.join('\n'), /export evidence degraded/);
+  });
+
+  test('prune refuses when the session repo journal advanced after archiving', async () => {
+    const root = tempRoot();
+    testGit(['init', '-q', '-b', 'main', root], { cwd: root });
+    const archiveDir = join(root, 'archive');
+    mkdirSync(archiveDir, { recursive: true });
+    completePair(archiveDir, 'claude:sess-1', {
+      worktree: root,
+      archivedAt: '2000-01-01T00:00:00.000Z',
+    });
+    const journal = eventsFile(join(root, '.git'), 'agent-1');
+    mkdirSync(dirname(journal), { recursive: true });
+    writeFileSync(
+      journal,
+      `${JSON.stringify({ kind: 'prompt', ts: '2026-12-12T00:00:00.000Z', text: 'resumed' })}\n`,
+      'utf8'
+    );
+    const pruned: string[] = [];
+    const cap = capture();
+    const code = await runArchiveCommand(
+      ['prune'],
+      pruneDeps(root, archiveDir, [session({ cwd: root })], pruned, cap)
+    );
+    assert.equal(code, 0);
+    assert.equal(pruned.length, 0);
+    assert.match(cap.lines.join('\n'), /journal advanced since archive/);
+  });
+
   test('ahp exports resolve through the sidecar in the same archive layout', () => {
     const root = tempRoot();
     const archiveDir = join(root, 'archive');
@@ -567,6 +754,7 @@ describe('archive prune', () => {
     const leaf = `${sanitizeSessionKey(key)}.json`;
     assert.equal(pruneCandidates(archiveDir, [session()])[0]?.complete, false);
     writeFileSync(join(archiveDir, leaf), '', 'utf8');
+    mkdirSync(join(archiveDir, 'sidecars'), { recursive: true });
     writeFileSync(
       sidecarPath({ exportDir: archiveDir, session: key }),
       JSON.stringify({ version: 1 }),

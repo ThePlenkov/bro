@@ -54,7 +54,7 @@ export function runAcpxArgv<T>(argv: string[], options: AcpxCliOptions = {}): Pr
 export interface AcpxArchiveClient {
   exportSession(session: string, destination: string, cwd?: string): Promise<unknown>;
   importSession(archive: string): Promise<unknown>;
-  pruneSession(session: string): Promise<unknown>;
+  pruneSession(session: string, cwd?: string): Promise<unknown>;
 }
 
 interface ArchiveSessionKey {
@@ -80,10 +80,13 @@ interface AcpxPruneResult {
   pruned?: unknown;
 }
 
-const prunedRecordIds = (value: AcpxPruneResult): string[] =>
-  Array.isArray(value.pruned)
-    ? value.pruned.filter((id): id is string => typeof id === 'string')
-    : [];
+const prunedRecordIds = (value: AcpxPruneResult): string[] => {
+  if (!Array.isArray(value.pruned)) return [];
+  if (value.pruned.some(id => typeof id !== 'string')) {
+    throw new Error('acpx prune dry-run returned a non-string id');
+  }
+  return value.pruned as string[];
+};
 
 function archiveAgentField(raw: unknown): unknown {
   if (!isRecord(raw)) throw new Error('session archive is not an object');
@@ -197,6 +200,25 @@ function exportArgv(
   ];
 }
 
+function assertExactPruneSelection(session: string, ids: string[], recordId: string): void {
+  if (ids.length !== 1) {
+    throw new Error(
+      `acpx selective prune unavailable for ${session}: agent-wide dry-run selects ${ids.length} closed record(s)`
+    );
+  }
+  if (ids[0] !== recordId) {
+    throw new Error(
+      `acpx selective prune unavailable for ${session}: agent-wide dry-run selects a different record`
+    );
+  }
+}
+
+function dryRunPruneIds(key: ArchiveSessionKey, options: AcpxCliOptions): Promise<string[]> {
+  return runAcpxArgv<AcpxPruneResult>([key.agent, 'sessions', 'prune', '--dry-run'], options).then(
+    dry => prunedRecordIds(dry)
+  );
+}
+
 function exportedRecordId(exported: unknown): unknown {
   if (!isRecord(exported)) return undefined;
   const session = exported.session;
@@ -252,25 +274,16 @@ export function createArchiveClient(options: AcpxCliOptions = {}): AcpxArchiveCl
       const agent = await agentNameFromArchive(archive);
       return runAcpxArgv([agent, 'sessions', 'import', archive], options);
     },
-    pruneSession: async session => {
+    pruneSession: async (session, cwd) => {
       const key = splitArchiveSessionKey(session);
-      const record = await resolveArchiveRecord(key, undefined, options);
+      const record = await resolveArchiveRecord(key, cwd, options);
       if (record === undefined) throw new AcpxArchiveRecordMissingError(session);
-      const dry = await runAcpxArgv<AcpxPruneResult>(
-        [key.agent, 'sessions', 'prune', '--dry-run'],
-        options
-      );
-      const ids = prunedRecordIds(dry);
-      if (ids.length !== 1) {
-        throw new Error(
-          `acpx selective prune unavailable for ${session}: agent-wide dry-run selects ${ids.length} closed record(s)`
-        );
-      }
-      if (ids[0] !== record.recordId) {
-        throw new Error(
-          `acpx selective prune unavailable for ${session}: agent-wide dry-run selects a different record`
-        );
-      }
+      assertExactPruneSelection(session, await dryRunPruneIds(key, options), record.recordId);
+      // acpx still exposes only an agent-wide prune. Re-read the closed set
+      // immediately before the destructive call: this narrows the dry-run →
+      // prune race to milliseconds, while upstream selective prune remains
+      // the elimination fix.
+      assertExactPruneSelection(session, await dryRunPruneIds(key, options), record.recordId);
       return runAcpxArgv([key.agent, 'sessions', 'prune'], options);
     },
   };

@@ -1,6 +1,6 @@
 /**
- * The git sidecar — `<session>.git.json` written next to every archive
- * export (spec bro-acpx §3). The export itself is acpx/AHP-owned bytes;
+ * The git sidecar — `<sidecars>/<session>.git.json` inside every archive
+ * root (spec bro-acpx §3). The export itself is acpx/AHP-owned bytes;
  * the sidecar carries the git-linked provenance a restored import needs
  * to be re-dated and re-audited later: worktree, branch, base/head SHAs,
  * the open-PR reference at archive time, the retention verdict legs, and
@@ -18,8 +18,8 @@ export interface GitSidecar {
   /** The session key the export belongs to (`host:sid` or the acpx name). */
   session: string;
   backend: 'jsonl' | 'ahp';
-  /** The export file this sidecar audits — basename only; the sidecar
-   *  always sits next to it, so a path would rot on the first move. */
+  /** The export file this sidecar audits — basename only; the export lives
+   *  in the archive root, so a path would rot on the first move. */
   exportFile: string;
   worktree?: string;
   branch?: string;
@@ -56,10 +56,15 @@ export interface SidecarCoordinate {
   session: string;
 }
 
-/** `<exportDir>/<session>.git.json` — the one derivation every reader
- *  and the writer share. */
+/** `<exportDir>/sidecars/<session>.git.json` — the one derivation every
+ *  reader and the writer share. Sidecars get their own namespace so no
+ *  encoded export leaf can collide with provenance for a sibling key. */
 export function sidecarPath(coordinate: SidecarCoordinate): string {
-  return join(coordinate.exportDir, `${sanitizeSessionKey(coordinate.session)}.git.json`);
+  return join(
+    coordinate.exportDir,
+    'sidecars',
+    `${sanitizeSessionKey(coordinate.session)}.git.json`
+  );
 }
 
 /** Write the sidecar atomically for a local store: serialize to a fresh
@@ -67,17 +72,18 @@ export function sidecarPath(coordinate: SidecarCoordinate): string {
  *  old complete document or the new complete document — never a truncated
  *  provenance file that prune might mistake for evidence. */
 export function writeGitSidecar(exportDir: string, sidecar: GitSidecar): string {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- exportDir is the caller-designated archive root; the operator owns it
-  mkdirSync(exportDir, { recursive: true });
   const path = sidecarPath({ exportDir, session: sidecar.session });
+  const sidecarDir = dirname(path);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- sidecarDir is sidecarPath's fixed sidecars namespace under the caller-designated archive root
+  mkdirSync(sidecarDir, { recursive: true });
   const temp = join(
-    exportDir,
+    sidecarDir,
     `.${sanitizeSessionKey(sidecar.session)}.git.json.tmp-${process.pid}-${randomUUID()}`
   );
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- temp is confined to the archive dir by an encoded single-leaf name
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- temp is confined to the archive sidecars namespace by an encoded single-leaf name
     writeFileSync(temp, `${JSON.stringify(sidecar, null, 2)}\n`, 'utf8');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same-directory atomic rename inside the archive root
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same-directory atomic rename inside the sidecars namespace
     renameSync(temp, path);
   } finally {
     rmSync(temp, { force: true });

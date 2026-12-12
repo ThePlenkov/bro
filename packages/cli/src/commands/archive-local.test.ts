@@ -41,6 +41,9 @@ const cleanEdges = (): ArchiveGitEdges => ({
 const depsFor = (sessions: ArchiveSession[], over: Partial<BroLocalDeps> = {}): BroLocalDeps => ({
   sessions: () => sessions,
   edges: cleanEdges(),
+  // hermetic RPC composition: an ambient developer/sessionStore.backend
+  // config must never flip these tests onto the AHP writer
+  store: { backend: 'jsonl' },
   ...over,
 });
 

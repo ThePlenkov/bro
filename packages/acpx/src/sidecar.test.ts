@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -26,13 +26,20 @@ const fixture = (): ReturnType<typeof gitSidecar> =>
     archivedAt: '2026-12-11T00:00:00.000Z',
   });
 
-test('sidecar path sanitizes the session key inside the export dir', () => {
+test('sidecar path sanitizes the session key inside the sidecars namespace', () => {
   assert.equal(
     sidecarPath({ exportDir: '/out', session: 'claude:abc/x' }),
-    join('/out', 'claude%3Aabc%2Fx.git.json')
+    join('/out', 'sidecars', 'claude%3Aabc%2Fx.git.json')
   );
   assert.equal(sanitizeSessionKey('a:b/c d'), 'a%3Ab%2Fc%20d');
   assert.notEqual(sanitizeSessionKey('a:b_c'), sanitizeSessionKey('a_b:c'));
+});
+
+test('sidecar names cannot collide with any export leaf in the archive root', () => {
+  const sidecar = sidecarPath({ exportDir: '/out', session: 'claude:x' });
+  const siblingExport = join('/out', `${sanitizeSessionKey('claude:x.git')}.json`);
+  assert.notEqual(sidecar, siblingExport);
+  assert.equal(sidecar.startsWith(join('/out', 'sidecars')), true);
 });
 
 test('write then read round-trips the sidecar document', () => {
@@ -53,6 +60,7 @@ test('missing or malformed sidecar fails closed — prune evidence absent', () =
   try {
     assert.equal(readGitSidecar(sidecarPath({ exportDir: dir, session: 'nope' })), undefined);
     assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'nope' }), false);
+    mkdirSync(join(dir, 'sidecars'), { recursive: true });
     writeFileSync(sidecarPath({ exportDir: dir, session: 'bad' }), 'not json', 'utf8');
     assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'bad' }), false);
     writeFileSync(

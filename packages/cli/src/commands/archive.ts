@@ -8,12 +8,21 @@
  * closed: what cannot be verified blocks the archive, because the
  * assertion downstream is a deletion.
  *
- * Archive layout has one rule: the export document and its `.git.json`
- * sidecar are always siblings in the archive dir, whichever backend wrote
- * the document. The sidecar's `exportFile` is the binding between them.
+ * Archive layout has one rule: the export document lives at the archive
+ * root and its `.git.json` sidecar lives under the root's `sidecars/`
+ * namespace, whichever backend wrote the document. The sidecar's
+ * `exportFile` is the binding between them.
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   type LedgerFacade,
@@ -29,6 +38,7 @@ import {
 } from '@broject/core';
 import {
   type ArchiveRow,
+  eventsDir,
   eventsFile,
   retentionVerdict,
   rowVerdict,
@@ -59,7 +69,7 @@ const USAGE = `usage: bro archive status [session] [--json]
   status   session × verdict table — blocked rows name their reason
            (dirty/unpushed/pr/active); exit 1 when anything is blocked
   run      export every archivable session + write the git sidecar
-           (<session>.git.json) next to every export; respects
+           (sidecars/<session>.git.json) in the archive root; respects
            sessionStore.backend — ahp writes the AHP document through
            the session-store facade, the default uses acpx export
   prune    delete ONLY sessions with a completed export + sidecar —
@@ -186,12 +196,14 @@ const gitOk = (args: string[]): string | undefined => {
   return r.code === 0 ? r.out.trim() : undefined;
 };
 
+const branchRef = (branch: string): string => `refs/heads/${branch}`;
+
 function upstreamRef(cwd: string, branch: string): string | undefined {
-  return gitOk(['-C', cwd, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', `${branch}@{u}`]);
+  return gitOk(['-C', cwd, 'rev-parse', '--symbolic-full-name', `${branch}@{u}`]);
 }
 
 function branchHead(cwd: string, branch: string): string | undefined {
-  return gitOk(['-C', cwd, 'rev-parse', '--verify', branch]);
+  return gitOk(['-C', cwd, 'rev-parse', '--verify', `${branchRef(branch)}^{commit}`]);
 }
 
 /** The production git edges — plain `git` probes bounded by the sync
@@ -207,7 +219,7 @@ export function defaultGitEdges(prefer?: Record<string, string>): ArchiveGitEdge
       if (branchHead(cwd, branch) === undefined) return true;
       const upstream = upstreamRef(cwd, branch);
       if (upstream === undefined || upstream === '') return true;
-      const ahead = gitOk(['-C', cwd, 'rev-list', '--count', `${upstream}..${branch}`]);
+      const ahead = gitOk(['-C', cwd, 'rev-list', '--count', `${upstream}..${branchRef(branch)}`]);
       return ahead === undefined ? true : ahead !== '0';
     },
     openPr(cwd, branch) {
@@ -224,7 +236,7 @@ export function defaultGitEdges(prefer?: Record<string, string>): ArchiveGitEdge
     baseSha(cwd, branch) {
       const upstream = upstreamRef(cwd, branch);
       if (upstream === undefined || upstream === '') return undefined;
-      return gitOk(['-C', cwd, 'merge-base', branch, upstream]);
+      return gitOk(['-C', cwd, 'merge-base', branchRef(branch), upstream]);
     },
   };
 }
@@ -259,6 +271,9 @@ function journalPath(session: ArchiveSession): string | undefined {
   return eventsFile(common, session.agentId);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 function readJournalRows(file: string): SessionJournalRow[] | undefined {
   let text: string;
   try {
@@ -268,13 +283,21 @@ function readJournalRows(file: string): SessionJournalRow[] | undefined {
     return undefined;
   }
   const rows: SessionJournalRow[] = [];
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n');
+  for (const [index, line] of lines.entries()) {
     if (line.trim() === '') continue;
+    let parsed: unknown;
     try {
-      rows.push(JSON.parse(line) as SessionJournalRow);
+      parsed = JSON.parse(line);
     } catch {
-      // append-only concurrent journals can expose a partial tail line
+      // Only an incomplete final line is tolerated: append-only concurrent
+      // journals can expose that tail mid-write. Corruption with any newer
+      // row behind it invalidates the whole read instead of dropping rows.
+      if (lines.slice(index + 1).some(later => later.trim() !== '')) return undefined;
+      break;
     }
+    if (!isRecord(parsed)) return undefined;
+    rows.push(parsed as SessionJournalRow);
   }
   return rows;
 }
@@ -298,12 +321,12 @@ export function archiveJournalRows(session: ArchiveSession): SessionJournalRow[]
 
 function latestJournalVerdict(rows: SessionJournalRow[] | undefined): PaneVerdict | undefined {
   if (rows === undefined) return undefined;
-  let latest: PaneVerdict | undefined;
-  for (const row of rows) {
-    const verdict = rowVerdict(row as ArchiveRow);
-    if (verdict !== undefined) latest = verdict;
-  }
-  return latest;
+  const latest = rows.at(-1);
+  if (latest === undefined) return undefined;
+  // A newer non-verdict row (notably prompt before turn:start) is not
+  // neutrality evidence: reusing the prior idle verdict would archive a
+  // just-started turn. Undefined here keeps the ledger-live session active.
+  return rowVerdict(latest as ArchiveRow);
 }
 
 /** Fuse ledger liveness with journal LED evidence. Undefined/missing
@@ -325,7 +348,8 @@ export function journalBackedSessionActive(
  *  falls back to the fail-closed ledger state. Deep acpx-runtime status
  *  fusion is intentionally a follow-up, not guessed here. */
 function honestSessionActive(session: ArchiveSession): boolean {
-  return journalBackedSessionActive(session.active, defaultJournalRows('', session));
+  if (!session.active) return false;
+  return journalBackedSessionActive(true, defaultJournalRows('', session));
 }
 
 /** Production enumeration — the session ledger is bro's machine-wide
@@ -374,11 +398,19 @@ function resolveArchiveDir(dir: string, deps: ArchiveDeps, explicit?: string): s
 
 function resolveStore(dir: string, deps: ArchiveDeps, archiveDir: string): SessionStoreComposition {
   if (deps.store !== undefined) {
-    if (deps.store.backend === 'ahp' && deps.store.dir !== archiveDir) {
-      throw new CommandError(
-        'error: ahp archive store must be rooted at the archive dir — export and sidecar are one layout',
-        EXIT.error
-      );
+    if (deps.store.backend === 'ahp') {
+      if (deps.store.dir === undefined) {
+        throw new CommandError(
+          'error: ahp archive store dir is missing — export and sidecar are one layout',
+          EXIT.error
+        );
+      }
+      if (resolve(dir, deps.store.dir) !== resolve(archiveDir)) {
+        throw new CommandError(
+          'error: ahp archive store must be rooted at the archive dir — export and sidecar are one layout',
+          EXIT.error
+        );
+      }
     }
     return deps.store;
   }
@@ -470,6 +502,7 @@ async function runStatus(argv: string[], deps: ArchiveDeps): Promise<number> {
   } else {
     for (const line of archiveStatusTable(rows)) out(line);
   }
+  if (rest.length === 1 && rows.length === 0) return EXIT.error;
   return rows.some(row => !row.verdict.archivable) ? EXIT.error : EXIT.ok;
 }
 
@@ -651,8 +684,9 @@ function archiveGitProvenance(
   };
 }
 
-/** The sidecar document — written in BOTH modes next to the actual export
- *  file. Optional provenance drops out rather than serializing as undefined. */
+/** The sidecar document — written in BOTH modes into the archive root's
+ *  sidecars namespace. Optional provenance drops out rather than serializing
+ *  as undefined. */
 function sidecarFor(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
@@ -684,14 +718,14 @@ async function exportOne(
     const written = await ahpWrite(row, ctx, { archivedAt });
     if (written === undefined) return undefined;
     exportPath = written;
-    if (resolve(dirname(exportPath)) !== resolve(ctx.archiveDir)) {
-      throw new Error(`ahp export ${exportPath} escaped archive dir ${ctx.archiveDir}`);
+    if (resolve(exportPath) !== resolve(plan.exportPath)) {
+      throw new Error('ahp export did not land at the canonical ahp export path');
     }
   } else {
     await jsonlWrite(row, ctx, exportPath);
   }
   const sidecar = sidecarFor(row, ctx, { exportPath, archivedAt });
-  const carPath = writeGitSidecar(dirname(exportPath), sidecar);
+  const carPath = writeGitSidecar(ctx.archiveDir, sidecar);
   return { exportPath, sidecarPath: carPath };
 }
 
@@ -826,13 +860,17 @@ async function runExport(deps: ArchiveDeps, argv: string[]): Promise<number> {
 export interface PruneCandidate {
   session: string;
   sessionRow: ArchiveSession;
+  archiveDir: string;
   exportPath: string;
   sidecarPath: string;
   sidecar?: GitSidecar;
   complete: boolean;
 }
 
-function sidecarIdentityMatches(car: GitSidecar | undefined, session: ArchiveSession): boolean {
+function sidecarIdentityMatches(
+  car: GitSidecar | undefined,
+  session: ArchiveSession
+): car is GitSidecar {
   if (car === undefined) return false;
   if (car.session !== session.key) return false;
   return car.exportFile === archiveExportLeaf(session.key, car.backend);
@@ -840,8 +878,8 @@ function sidecarIdentityMatches(car: GitSidecar | undefined, session: ArchiveSes
 
 /** The prune gate: completed export evidence is resolved THROUGH the
  *  fully validated sidecar, not by guessing a backend-specific path. The
- *  sidecar must belong to this session, name the canonical backend leaf,
- *  sit beside that leaf, and the leaf must exist non-empty. Any malformed
+ *  sidecar must belong to this session, name the canonical backend leaf
+ *  at the archive root, and the leaf must exist non-empty. Any malformed
  *  or mismatched evidence fails closed. */
 export function pruneCandidates(archiveDir: string, sessions: ArchiveSession[]): PruneCandidate[] {
   return sessions.map(s => {
@@ -850,11 +888,12 @@ export function pruneCandidates(archiveDir: string, sessions: ArchiveSession[]):
     const exportPath =
       car === undefined
         ? join(archiveDir, archiveExportLeaf(s.key, 'jsonl'))
-        : join(dirname(carPath), car.exportFile);
+        : join(archiveDir, car.exportFile);
     const identity = sidecarIdentityMatches(car, s);
     return {
       session: s.key,
       sessionRow: s,
+      archiveDir,
       exportPath,
       sidecarPath: carPath,
       ...(car === undefined ? {} : { sidecar: car }),
@@ -891,6 +930,62 @@ function archivedHeadMoved(car: GitSidecar, head: string | undefined): boolean {
   return head !== car.headSha;
 }
 
+interface PruneEvidence {
+  car: GitSidecar;
+  exportPath: string;
+}
+
+/** Re-read prune evidence at deletion time. The enumeration snapshot is
+ *  only a candidate filter; truncation or replacement after it must degrade
+ *  to refusal, never deletion. */
+function freshPruneEvidence(c: PruneCandidate): PruneEvidence | undefined {
+  const car = readGitSidecar(c.sidecarPath);
+  if (!sidecarIdentityMatches(car, c.sessionRow)) return undefined;
+  const exportPath = join(c.archiveDir, car.exportFile);
+  if (!nonEmptyFile(exportPath)) return undefined;
+  return { car, exportPath };
+}
+
+interface RepoJournalScan {
+  newest: number | undefined;
+  unverifiable: boolean;
+}
+
+/** Minimal synchronous scan of the session repo's journal mtimes. Missing
+ *  journal directories are absence of rows; filesystem/read failures are
+ *  unverifiable and the deletion path fails closed. */
+function scanRepoJournalMtimes(cwd: string): RepoJournalScan {
+  const common = gitCommonDir(cwd, GIT_SYNC_PROBE_TIMEOUT_MS);
+  if (common === null) return { newest: undefined, unverifiable: false };
+  const dir = eventsDir(common);
+  let names: string[];
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the git-common-derived bro/agents journal root
+    names = readdirSync(dir);
+  } catch (error) {
+    const missing = isRecord(error) && error.code === 'ENOENT';
+    return { newest: undefined, unverifiable: !missing };
+  }
+  let newest: number | undefined;
+  for (const name of names.filter(name => name.endsWith('.events.jsonl'))) {
+    try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the journal root with one readdir entry filtered to the journal suffix
+      const mtime = statSync(join(dir, name)).mtimeMs;
+      newest = newest === undefined ? mtime : Math.max(newest, mtime);
+    } catch {
+      return { newest: undefined, unverifiable: true };
+    }
+  }
+  return { newest, unverifiable: false };
+}
+
+function journalAdvancedSinceArchive(car: GitSidecar, cwd: string): 'yes' | 'no' | 'unknown' {
+  const scan = scanRepoJournalMtimes(cwd);
+  if (scan.unverifiable) return 'unknown';
+  if (scan.newest === undefined) return 'no';
+  return scan.newest > Date.parse(car.archivedAt) ? 'yes' : 'no';
+}
+
 /** Deletion-time re-verification. The archive-time pair is necessary but
  *  not sufficient: before calling prune we require the session still
  *  inactive, the recorded worktree/branch identity unchanged, every git
@@ -899,9 +994,10 @@ function archivedHeadMoved(car: GitSidecar, head: string | undefined): boolean {
  *  than "still pushed" — a moved branch is new work the archive did not
  *  evidence, so prune refuses rather than reasoning across it. */
 function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undefined {
-  const car = c.sidecar;
+  const evidence = freshPruneEvidence(c);
+  if (evidence === undefined) return 'export evidence degraded';
+  const car = evidence.car;
   const s = c.sessionRow;
-  if (car === undefined) return 'sidecar missing';
   if (s.active) return 'session active';
   if (!hasPruneCoordinate(s)) return 'worktree or branch unverifiable';
   if (sidecarCoordinateChanged(car, s)) return 'worktree or branch identity changed';
@@ -909,6 +1005,13 @@ function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undef
   if (legRefusal !== undefined) return legRefusal;
   const head = edges.headSha(s.cwd, s.branch);
   if (archivedHeadMoved(car, head)) return 'HEAD moved or is unverifiable since archive';
+  const advanced = journalAdvancedSinceArchive(car, s.cwd);
+  if (advanced === 'yes') return 'journal advanced since archive';
+  if (advanced === 'unknown') return 'journal activity unverifiable';
+  // The final evidence read is deliberately the last check before the
+  // destructive client call: export/sidecar degradation after enumeration
+  // (or after the git probes) is a refusal, never a prune.
+  if (freshPruneEvidence(c) === undefined) return 'export evidence degraded';
   return undefined;
 }
 
@@ -935,7 +1038,7 @@ async function pruneOne(
     return 'would';
   }
   try {
-    await ctx.client.pruneSession(c.session);
+    await ctx.client.pruneSession(c.session, c.sessionRow.cwd ?? undefined);
     ctx.out(`pruned ${c.session}`);
     return 'pruned';
   } catch (err) {

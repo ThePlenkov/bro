@@ -13,3 +13,5 @@ description: "Git-linked session archival: status|run|prune — verdict legs (di
 | npm latest | unreleased — lands in `0.4.0` |
 | config | `sessionStore` in bro.config |
 
+Exports are single documents at the archive root; each git sidecar lives in the archive root's `sidecars/` namespace as `<encoded-session>.git.json`. Prune accepts only the canonical export plus a valid bound sidecar.
+

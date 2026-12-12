@@ -205,9 +205,10 @@ bro archive prune [--dry-run]  # delete ONLY sessions with a completed
                                # export + sidecar — no archive, no prune
 ```
 
-Sidecar `<session>.git.json` next to the export: worktree, branch,
-base/head SHAs, PR, verdict legs, archived-at — so a restored import
-can be re-dated and re-audited later.
+Sidecar `sidecars/<session>.git.json` inside the archive root, with the
+export document itself at that root: worktree, branch, base/head SHAs,
+PR, verdict legs, archived-at — so a restored import can be re-dated
+and re-audited later.
 
 ### 4. Hooks — one probe, one guard, no new hot-path cost
 
@@ -251,7 +252,7 @@ prefix set (`_bro/`), not a handler list that can rot.
       wrappers (all `--format json`), sidecar writer
 - [x] `bro archive status|run|prune` + `--dry-run` + exit codes
 - [x] `archive-eligible` probe in `GUARD_PROBES` + config example +
-      `bro self guard test` coverage
+      `bro guard test` coverage
 - [x] `_bro/*` prefix interception in acp-proxy + tests beside the
       `_acpx/echo` ones
 - [x] CHANGELOG + site docs (`bro archive` reference)
