@@ -282,9 +282,26 @@ function registryEntryAcpSessionId(
   return entry.acpSessionId;
 }
 
-export function archiveRegistryAcpSessionId(row: SessionRow): string | undefined {
+const spawnedRunStamp = (row: SessionRow): number => row.started ?? row.lastSeen;
+
+/** A reused spawnedBy agent id attests only its newest ledger row. Older rows
+ *  belong to earlier runs and must not inherit the registry's current ACP id;
+ *  a tied newest row is ambiguous and gets no provenance either. */
+function currentSpawnedRun(row: SessionRow, rows: readonly SessionRow[]): boolean {
+  if (row.spawnedBy === null || row.spawnedBy === '') return false;
+  const peers = rows.filter(peer => peer.spawnedBy === row.spawnedBy);
+  const stamp = spawnedRunStamp(row);
+  const newest = Math.max(...peers.map(spawnedRunStamp));
+  return stamp === newest && peers.filter(peer => spawnedRunStamp(peer) === newest).length === 1;
+}
+
+export function archiveRegistryAcpSessionId(
+  row: SessionRow,
+  rows: readonly SessionRow[] = [row]
+): string | undefined {
   const coordinate = registryCoordinate(row);
   if (coordinate === undefined) return undefined;
+  if (!currentSpawnedRun(row, rows)) return undefined;
   let registry: ReturnType<typeof readAgentRegistry>;
   try {
     registry = readAgentRegistry(coordinate.cwd);
@@ -292,11 +309,11 @@ export function archiveRegistryAcpSessionId(row: SessionRow): string | undefined
     void error;
     return undefined;
   }
-  for (const entry of Object.values(registry)) {
-    const acpSessionId = registryEntryAcpSessionId(entry, coordinate.agentId);
-    if (acpSessionId !== undefined) return acpSessionId;
-  }
-  return undefined;
+  const matches = Object.values(registry)
+    .map(entry => registryEntryAcpSessionId(entry, coordinate.agentId))
+    .filter((id): id is string => id !== undefined);
+  if (matches.length > 1) throw new Error('ambiguous ACP provenance in agent registry');
+  return matches[0];
 }
 
 /** The acpx lookup identity. Archive/user/sidecar identity remains
@@ -367,6 +384,9 @@ export function archiveJournalRows(session: ArchiveSession): SessionJournalRow[]
 interface JournalActivity {
   verdict?: PaneVerdict;
   at?: number;
+  /** A row exists but its activity time cannot be parsed. That is ambiguous
+   *  liveness evidence, so every fusion path treats it fail-closed active. */
+  malformedTime: boolean;
 }
 
 function latestJournalActivity(rows: SessionJournalRow[] | undefined): JournalActivity | undefined {
@@ -381,11 +401,8 @@ function latestJournalActivity(rows: SessionJournalRow[] | undefined): JournalAc
   return {
     ...(verdict === undefined ? {} : { verdict }),
     ...(Number.isNaN(at) ? {} : { at }),
+    malformedTime: Number.isNaN(at),
   };
-}
-
-function latestJournalVerdict(rows: SessionJournalRow[] | undefined): PaneVerdict | undefined {
-  return latestJournalActivity(rows)?.verdict;
 }
 
 /** Fuse ledger liveness with journal LED evidence. Undefined/missing
@@ -394,8 +411,10 @@ export function journalBackedSessionActive(
   ledgerActive: boolean,
   rows: SessionJournalRow[] | undefined
 ): boolean {
+  const activity = latestJournalActivity(rows);
+  if (activity?.malformedTime === true) return true;
   if (!ledgerActive) return false;
-  const verdict = latestJournalVerdict(rows);
+  const verdict = activity?.verdict;
   if (verdict === undefined) return true;
   return verdict.led.state === 'working' || verdict.led.state === 'blocked';
 }
@@ -410,12 +429,25 @@ const journalNewerThanRuntime = (
   journal?.at !== undefined && runtime.observedAt !== undefined && journal.at > runtime.observedAt;
 
 /** Fuse acpx runtime owner/turn evidence with bro journal LED evidence.
- *  Precedence is timestamped evidence, not backend ownership: when the
- *  latest journal row is newer than the runtime transition, the journal
- *  wins (a verdict uses its LED; a non-verdict row is activity and fails
- *  active). Otherwise the newer/current acpx state wins. `missing` means
+ *  Present-tense runtime activity is the top of the lattice: a live owner or
+ *  live turn lock is active regardless of any historical journal row. An
+ *  unverifiable runtime also stays fail-closed active. Only inactive runtime
+ *  evidence can be displaced by the journal — a malformed journal timestamp
+ *  is ambiguous and fails active; otherwise a newer journal verdict/activity
+ *  row decides, with non-verdict activity failing active. `missing` means
  *  this is not an acpx-local record and the bro journal/ledger path keeps
- *  ownership; `unverifiable` is always active — never silently archivable. */
+ *  ownership. */
+function inactiveRuntimeFusedActive(
+  rows: SessionJournalRow[] | undefined,
+  runtime: AcpxArchiveLiveness
+): boolean {
+  const journal = latestJournalActivity(rows);
+  if (journal?.malformedTime === true) return true;
+  if (!journalNewerThanRuntime(journal, runtime)) return false;
+  if (journal?.verdict === undefined) return true;
+  return journalVerdictActive(journal.verdict);
+}
+
 export function acpxFusedSessionActive(
   ledgerActive: boolean,
   rows: SessionJournalRow[] | undefined,
@@ -423,12 +455,8 @@ export function acpxFusedSessionActive(
 ): boolean {
   if (runtime.state === 'missing') return journalBackedSessionActive(ledgerActive, rows);
   if (runtime.state === 'unverifiable') return true;
-  const journal = latestJournalActivity(rows);
-  if (journalNewerThanRuntime(journal, runtime)) {
-    if (journal?.verdict === undefined) return true;
-    return journalVerdictActive(journal.verdict);
-  }
-  return runtime.state === 'active';
+  if (runtime.state === 'active') return true;
+  return inactiveRuntimeFusedActive(rows, runtime);
 }
 
 /** Production liveness is evidence fusion. The ledger alone is only a
@@ -453,7 +481,7 @@ export async function defaultArchiveSessions(dir: string): Promise<ArchiveSessio
   const rows = await ledger.sessions();
   const sessions = rows.map(row => {
     const session = ledgerSession(row);
-    const acpSessionId = archiveRegistryAcpSessionId(row);
+    const acpSessionId = archiveRegistryAcpSessionId(row, rows);
     return { ...session, ...(acpSessionId === undefined ? {} : { acpSessionId }) };
   });
   return mapPool(4, sessions, async session => ({
@@ -1153,8 +1181,7 @@ function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undef
   return undefined;
 }
 
-function acpxRecordBoundSessionKey(session: string, recordId: string | undefined): string {
-  if (recordId === undefined) return session;
+function acpxRecordBoundSessionKey(session: string, recordId: string): string {
   const at = session.indexOf(':');
   if (at <= 0) return session;
   return `${session.slice(0, at)}:${recordId}`;
@@ -1173,6 +1200,11 @@ async function pruneOne(
     ctx.out(`kept ${c.session}: no completed export + sidecar`);
     return 'kept';
   }
+  const recordId = c.sidecar?.acpxRecordId;
+  if (recordId === undefined) {
+    ctx.out(`kept ${c.session}: no exact acpx record binding in sidecar`);
+    return 'kept';
+  }
   const refusal = pruneRefusal(c, ctx.edges);
   if (refusal !== undefined) {
     ctx.out(`kept ${c.session}: archive verdict stale: ${refusal}`);
@@ -1184,7 +1216,7 @@ async function pruneOne(
   }
   try {
     await ctx.client.pruneSession(
-      acpxRecordBoundSessionKey(acpxArchiveLookupKey(c.sessionRow), c.sidecar?.acpxRecordId),
+      acpxRecordBoundSessionKey(acpxArchiveLookupKey(c.sessionRow), recordId),
       c.sessionRow.cwd ?? undefined
     );
     ctx.out(`pruned ${c.session}`);

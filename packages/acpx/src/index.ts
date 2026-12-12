@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { RetentionVerdict } from '@broject/acp-session';
 import type { AcpRuntimeHandle, AcpRuntimeStatus, SessionWatchEvent } from 'acpx/runtime';
@@ -318,14 +318,17 @@ async function turnLockEvidence(record: AcpxLocalSessionRecord): Promise<AcpxRun
   let raw: string;
   let observedAt: number;
   try {
-    const [text, info] = await Promise.all([
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
-      readFile(path, 'utf8'),
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same exact acpx record-bound lock path
-      stat(path),
-    ]);
-    raw = text;
-    observedAt = info.mtimeMs;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
+    const handle = await open(path, 'r');
+    try {
+      // fstat/read through one descriptor pin content and mtime to the same
+      // lock-file generation even when acpx atomically replaces the path.
+      const info = await handle.stat();
+      raw = await handle.readFile('utf8');
+      observedAt = info.mtimeMs;
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
   } catch (error) {
     if (isRecord(error) && error.code === 'ENOENT') {
       return runtimeEvidence('inactive', 'no acpx turn lock');
@@ -520,15 +523,15 @@ export function createArchiveClient(options: AcpxCliOptions = {}): AcpxArchiveCl
     },
     pruneSession: async (session, cwd) => {
       const key = splitArchiveSessionKey(session);
+      // acpx still exposes no record selector. Freeze the prune cutoff before
+      // record resolution so a close during that RPC is outside the destructive
+      // invocation's selection window (`closedAt < cutoff`). The same cutoff is
+      // revalidated immediately before prune; the residual race is a close whose
+      // timestamp precedes the cutoff but whose record write becomes visible
+      // only after the second dry-run read.
+      const cutoff = new Date().toISOString();
       const record = await resolveArchiveRecord(key, cwd, options);
       if (record === undefined) throw new AcpxArchiveRecordMissingError(session);
-      // acpx still exposes no record selector. Freeze the prune cutoff before
-      // the dry-run so a session that closes after validation is outside the
-      // destructive invocation's selection window (`closedAt < cutoff`). The
-      // same cutoff is revalidated immediately before prune; the residual race
-      // is a close whose timestamp precedes the cutoff but whose record write
-      // becomes visible only after the second dry-run read.
-      const cutoff = new Date().toISOString();
       assertExactPruneSelection(
         session,
         await dryRunPruneIds(key, cutoff, options),

@@ -134,6 +134,68 @@ describe('archive acpx identity provenance', () => {
     );
   });
 
+  test('positive acp provenance binds only the newest row for a reused spawnedBy agent', () => {
+    const root = tempRoot();
+    testRepoInit(root, 'main');
+    mkdirSync(join(root, '.git', 'bro'), { recursive: true });
+    writeFileSync(
+      join(root, '.git', 'bro', 'agents.json'),
+      JSON.stringify({
+        'bro-step': {
+          agentId: 'agent-1',
+          backend: 'acp',
+          spawnedAt: '2026-12-11T00:00:00.000Z',
+          acpSessionId: 'acp-current',
+        },
+      }),
+      'utf8'
+    );
+    const oldRow = ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 1000, lastSeen: 1000 });
+    const currentRow = ledgerRow({
+      cwd: root,
+      spawnedBy: 'agent-1',
+      started: 2000,
+      lastSeen: 2000,
+    });
+    assert.equal(archiveRegistryAcpSessionId(oldRow, [oldRow, currentRow]), undefined);
+    assert.equal(archiveRegistryAcpSessionId(currentRow, [oldRow, currentRow]), 'acp-current');
+    const tiedRow = ledgerRow({
+      cwd: root,
+      spawnedBy: 'agent-1',
+      started: 2000,
+      lastSeen: 2001,
+    });
+    assert.equal(archiveRegistryAcpSessionId(tiedRow, [currentRow, tiedRow]), undefined);
+  });
+
+  test('duplicate registry provenance for one spawnedBy agent is ambiguous and refused', () => {
+    const root = tempRoot();
+    testRepoInit(root, 'main');
+    mkdirSync(join(root, '.git', 'bro'), { recursive: true });
+    writeFileSync(
+      join(root, '.git', 'bro', 'agents.json'),
+      JSON.stringify({
+        'bro-step-a': {
+          agentId: 'agent-1',
+          backend: 'acp',
+          spawnedAt: '2026-12-11T00:00:00.000Z',
+          acpSessionId: 'acp-a',
+        },
+        'bro-step-b': {
+          agentId: 'agent-1',
+          backend: 'acp',
+          spawnedAt: '2026-12-11T00:01:00.000Z',
+          acpSessionId: 'acp-b',
+        },
+      }),
+      'utf8'
+    );
+    assert.throws(
+      () => archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1' })),
+      /ambiguous ACP provenance/
+    );
+  });
+
   test('positive acp provenance is the acpx lookup key, never the archive identity', () => {
     const withAcp = session({ acpSessionId: 'acp-1' });
     assert.equal(acpxArchiveLookupKey(withAcp), 'claude:acp-1');
@@ -349,6 +411,18 @@ describe('archive journal evidence', () => {
     assert.equal(journalBackedSessionActive(true, working), true);
     assert.equal(journalBackedSessionActive(true, undefined), true);
     assert.equal(journalBackedSessionActive(false, undefined), false);
+    assert.equal(
+      journalBackedSessionActive(true, [
+        { kind: 'turn', ts: 'not-a-time', phase: 'stop', stopReason: 'end_turn' },
+      ]),
+      true
+    );
+    assert.equal(
+      journalBackedSessionActive(false, [
+        { kind: 'turn', ts: 'not-a-time', phase: 'stop', stopReason: 'end_turn' },
+      ]),
+      true
+    );
   });
 
   test('a trailing prompt or unclassified row never reuses the prior idle verdict', () => {
@@ -401,7 +475,7 @@ describe('archive journal evidence', () => {
     assert.equal(acpxFusedSessionActive(false, undefined, runtime('unverifiable')), true);
   });
 
-  test('acpx runtime fusion keeps journal precedence only when the journal is newer', () => {
+  test('acpx runtime fusion puts live runtime first and uses the journal only for inactive runtime', () => {
     const idle: SessionJournalRow[] = [
       { kind: 'turn', ts: '2026-12-11T00:00:02.000Z', phase: 'stop', stopReason: 'end_turn' },
     ];
@@ -412,9 +486,34 @@ describe('archive journal evidence', () => {
     const newerRuntime = Date.parse('2026-12-11T00:00:03.000Z');
     const active = { state: 'active' as const, observedAt: runtimeAt, reason: 'test' };
     const inactive = { state: 'inactive' as const, observedAt: runtimeAt, reason: 'test' };
-    assert.equal(acpxFusedSessionActive(true, idle, active), false);
+    assert.equal(acpxFusedSessionActive(true, idle, active), true);
     assert.equal(acpxFusedSessionActive(false, working, inactive), true);
+    assert.equal(acpxFusedSessionActive(true, idle, inactive), false);
     assert.equal(acpxFusedSessionActive(true, idle, { ...active, observedAt: newerRuntime }), true);
+  });
+
+  test('acpx runtime fusion fails closed on a malformed journal timestamp', () => {
+    const inactive = {
+      state: 'inactive' as const,
+      observedAt: Date.parse('2026-12-11T00:00:01.000Z'),
+      reason: 'test',
+    };
+    assert.equal(
+      acpxFusedSessionActive(
+        true,
+        [{ kind: 'turn', phase: 'stop', stopReason: 'end_turn' }],
+        inactive
+      ),
+      true
+    );
+    assert.equal(
+      acpxFusedSessionActive(
+        true,
+        [{ kind: 'turn', ts: 'not-a-time', phase: 'stop', stopReason: 'end_turn' }],
+        inactive
+      ),
+      true
+    );
   });
 
   test('a newer non-verdict journal row is activity; missing acpx rows keep the journal path', () => {
@@ -753,7 +852,7 @@ describe('archive prune', () => {
   ): void => {
     const leaf = `${sanitizeSessionKey(key)}.json`;
     writeFileSync(join(archiveDir, leaf), '{"x":1}\n', 'utf8');
-    writeGitSidecar(archiveDir, validSidecar(key, leaf, carOver));
+    writeGitSidecar(archiveDir, validSidecar(key, leaf, { acpxRecordId: 'rec-1', ...carOver }));
   };
 
   const completePruneRun = async (
@@ -824,7 +923,7 @@ describe('archive prune', () => {
       )
     );
     assert.equal(code, 0);
-    assert.deepEqual(pruned, ['claude:sess-1']);
+    assert.deepEqual(pruned, ['claude:rec-1']);
   });
 
   test('prune passes the session worktree into acpx record resolution', async () => {
@@ -840,14 +939,18 @@ describe('archive prune', () => {
       pruneDeps(root, archiveDir, [session()], pruned, cap, cleanEdges(), pruneCwds)
     );
     assert.equal(code, 0);
-    assert.deepEqual(pruned, ['claude:sess-1']);
+    assert.deepEqual(pruned, ['claude:rec-1']);
     assert.deepEqual(pruneCwds, ['/repo']);
   });
 
-  test('prune resolves positive acp provenance when no record-id sidecar exists', async () => {
-    const run = await completePruneRun({ sessions: [session({ acpSessionId: 'acp-1' })] });
+  test('prune refuses positive acp provenance when no record-id sidecar exists', async () => {
+    const run = await completePruneRun({
+      sessions: [session({ acpSessionId: 'acp-1' })],
+      carOver: { acpxRecordId: undefined },
+    });
     assert.equal(run.code, 0);
-    assert.deepEqual(run.pruned, ['claude:acp-1']);
+    assert.deepEqual(run.pruned, []);
+    assert.match(run.cap.lines.join('\n'), /no exact acpx record binding in sidecar/);
   });
 
   test('prune uses the sidecar-bound acpx record id as the deletion identity', async () => {
