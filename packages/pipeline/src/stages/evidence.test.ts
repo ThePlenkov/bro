@@ -144,23 +144,27 @@ describe('evaluateEvidence', () => {
     assert.deepEqual(r.rows[1], { name: 'lint', status: 'missing' });
   });
 
-  test('a check present on the landed sha stays direct evidence — inheritance never overrides it', () => {
+  test('a landed failure stays direct evidence — a green tree-identical head never overrides it', () => {
     const tree = 'b'.repeat(40);
     const r = evaluateEvidence(
       obs({
+        checks: [
+          { name: 'ci', bucket: 'pass' },
+          { name: 'lint', bucket: 'fail', state: 'FAILURE' },
+        ],
         inherit: {
           headSha: 'a'.repeat(40),
           headTree: tree,
           landedTree: tree,
           checks: [
-            { name: 'ci', bucket: 'fail' },
-            { name: 'lint', bucket: 'fail' },
+            { name: 'ci', bucket: 'pass' },
+            { name: 'lint', bucket: 'pass', state: 'SUCCESS' },
           ],
         },
       })
     );
-    assert.equal(r.verdict, 'proven');
-    assert.equal(r.rows[1]?.proof, undefined);
+    assert.equal(r.verdict, 'red');
+    assert.deepEqual(r.rows[1], { name: 'lint', status: 'fail', bucket: 'fail', state: 'FAILURE' });
   });
 
   test('a skipped or unknown-bucket required check → unverifiable', () => {
