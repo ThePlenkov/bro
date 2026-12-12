@@ -388,8 +388,8 @@ function resolveArchiveDir(dir: string, deps: ArchiveDeps, explicit?: string): s
 }
 
 /** Export and sidecar are one layout — an ahp store rooted anywhere
- *  else would split the pair prune pairs by. Validated at composition
- *  time, never after bytes moved. */
+ *  else would split the export from its provenance. Validated at
+ *  composition time, never after bytes moved. */
 function assertAhpStoreLayout(
   store: SessionStoreComposition,
   dir: string,
