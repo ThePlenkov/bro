@@ -222,9 +222,11 @@ function assertRecordMatches(
   record: AcpxLocalSessionRecord
 ): void {
   if (actual !== record.recordId) {
-    const rendered = typeof actual === 'string' ? actual : (JSON.stringify(actual) ?? '<missing>');
+    // the foreign document's content is deliberately not echoed into the
+    // error — an unexpected record id is operator evidence enough, and
+    // interpolating unvalidated export content is an injection surface
     throw new Error(
-      `acpx export for ${session} wrote record ${rendered} instead of ${record.recordId}`
+      `acpx export for ${session} wrote a record whose id does not match the expected ${record.recordId}`
     );
   }
 }
