@@ -282,17 +282,25 @@ function registryEntryAcpSessionId(
   return entry.acpSessionId;
 }
 
-const spawnedRunStamp = (row: SessionRow): number => row.started ?? row.lastSeen;
+/** Run-start ordering uses `started` only: `lastSeen` is a heartbeat any
+ *  later reuse of the agent can bump, so mixing the fields lets an older
+ *  row outrank the run the registry actually attests. */
+const spawnedRunStamp = (row: SessionRow): number | undefined => row.started ?? undefined;
 
 /** A reused spawnedBy agent id attests only its newest ledger row. Older rows
  *  belong to earlier runs and must not inherit the registry's current ACP id;
- *  a tied newest row is ambiguous and gets no provenance either. */
+ *  a tied newest row is ambiguous and gets no provenance either, and a
+ *  null-started row carries no run-start evidence at all. */
 function currentSpawnedRun(row: SessionRow, rows: readonly SessionRow[]): boolean {
   if (row.spawnedBy === null || row.spawnedBy === '') return false;
-  const peers = rows.filter(peer => peer.spawnedBy === row.spawnedBy);
   const stamp = spawnedRunStamp(row);
-  const newest = Math.max(...peers.map(spawnedRunStamp));
-  return stamp === newest && peers.filter(peer => spawnedRunStamp(peer) === newest).length === 1;
+  if (stamp === undefined) return false;
+  const peers = rows
+    .map(peer => (peer.spawnedBy === row.spawnedBy ? spawnedRunStamp(peer) : undefined))
+    .filter((peer): peer is number => peer !== undefined);
+  if (peers.length === 0) return false;
+  const newest = Math.max(...peers);
+  return stamp === newest && peers.filter(peer => peer === newest).length === 1;
 }
 
 export function archiveRegistryAcpSessionId(
@@ -312,7 +320,9 @@ export function archiveRegistryAcpSessionId(
   const matches = Object.values(registry)
     .map(entry => registryEntryAcpSessionId(entry, coordinate.agentId))
     .filter((id): id is string => id !== undefined);
-  if (matches.length > 1) throw new Error('ambiguous ACP provenance in agent registry');
+  // Ambiguity refuses only this row's binding — throwing here would escape
+  // session enumeration and break archive machine-wide for one bad registry.
+  if (matches.length > 1) return undefined;
   return matches[0];
 }
 

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { RetentionVerdict } from '@broject/acp-session';
@@ -319,11 +320,16 @@ async function turnLockEvidence(record: AcpxLocalSessionRecord): Promise<AcpxRun
   let observedAt: number;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
-    const handle = await open(path, 'r');
+    // O_NONBLOCK: a FIFO at the lock path must not park the probe on a
+    // writer that never comes. The pinned fstat below rejects everything
+    // that is not a regular file, so a device path can never stream
+    // unbounded data into readFile either.
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       // fstat/read through one descriptor pin content and mtime to the same
       // lock-file generation even when acpx atomically replaces the path.
       const info = await handle.stat();
+      if (!info.isFile()) throw new Error('acpx turn lock is not a regular file');
       raw = await handle.readFile('utf8');
       observedAt = info.mtimeMs;
     } finally {

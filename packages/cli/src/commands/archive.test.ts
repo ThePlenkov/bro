@@ -125,11 +125,11 @@ describe('archive acpx identity provenance', () => {
       'utf8'
     );
     assert.equal(
-      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1' })),
+      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 1000 })),
       'acp-1'
     );
     assert.equal(
-      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'other-agent' })),
+      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'other-agent', started: 1000 })),
       undefined
     );
   });
@@ -190,10 +190,31 @@ describe('archive acpx identity provenance', () => {
       }),
       'utf8'
     );
-    assert.throws(
-      () => archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1' })),
-      /ambiguous ACP provenance/
+    // Ambiguity refuses this row's binding without throwing — a throw here
+    // would escape session enumeration and break archive machine-wide.
+    assert.equal(archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1' })), undefined);
+  });
+
+  test('a null-started row never binds provenance — lastSeen is reuse-bumpable noise', () => {
+    const root = tempRoot();
+    testRepoInit(root, 'main');
+    mkdirSync(join(root, '.git', 'bro'), { recursive: true });
+    writeFileSync(
+      join(root, '.git', 'bro', 'agents.json'),
+      JSON.stringify({
+        'bro-step': {
+          agentId: 'agent-1',
+          backend: 'acp',
+          spawnedAt: '2026-12-11T00:00:00.000Z',
+          acpSessionId: 'acp-current',
+        },
+      }),
+      'utf8'
     );
+    const staleRow = ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: null, lastSeen: 5000 });
+    const currentRow = ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 4000, lastSeen: 4000 });
+    assert.equal(archiveRegistryAcpSessionId(staleRow, [staleRow, currentRow]), undefined);
+    assert.equal(archiveRegistryAcpSessionId(currentRow, [staleRow, currentRow]), 'acp-current');
   });
 
   test('positive acp provenance is the acpx lookup key, never the archive identity', () => {
