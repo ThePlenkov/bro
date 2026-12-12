@@ -78,6 +78,7 @@ case "$1 $2" in
       *pulls\\?*) echo '[{"number":9,"head":"work/x"},{"number":11,"head":"loop/y"}]' ;;
       *check-runs\\?*) if [ -n "$FAKE_GH_RUNS" ]; then echo "$FAKE_GH_RUNS";
           else echo '{"check_runs":[{"id":1,"name":"build"},{"id":2,"name":"kilo"},{"id":3,"name":"build"},{"id":4,"name":"lint"}]}'; fi ;;
+      *git/commits/*) if [ -n "$FAKE_GH_COMMIT" ]; then echo "$FAKE_GH_COMMIT"; else echo '{"tree":{"sha":"tree123"}}'; fi ;;
       *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
           echo "$FAKE_GH_ASYNC_POLL" ;;
@@ -374,6 +375,18 @@ describe('githubReview', { skip: WIN32 }, () => {
         );
         assert.match(lines, /repos\/acme\/widgets\/commits\/abc123\/status\?per_page=100&page=1/);
       }
+    );
+  });
+
+  test('commitTree reads the commit object tree sha', () => {
+    const tree = 'b'.repeat(40);
+    withFakeGh({ FAKE_GH_COMMIT: JSON.stringify({ tree: { sha: tree } }) }, log => {
+      assert.equal(githubReview().commitTree?.('acme/widgets', 'a'.repeat(40)), tree);
+      assert.match(readFileSync(log, 'utf8'), /repos\/acme\/widgets\/git\/commits\/[a-f]{40}/);
+    });
+    assert.throws(
+      () => githubReview().commitTree?.('acme/widgets', 'not-a-sha'),
+      /invalid commit sha/
     );
   });
 

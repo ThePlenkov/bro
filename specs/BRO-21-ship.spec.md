@@ -333,6 +333,17 @@ Post-merge proof:
   contains each merged sha. That commit is the merge sha itself, or
   the queue or squash commit. Pending checks are waited on until
   `ship.evidence.timeoutMin`.
+- **Tree-identical inheritance is content-addressed proof.** When a
+  required check never reports on the landed sha, evidence compares the
+  landed commit's git tree with the PR head's git tree. Identical trees
+  mean byte-identical content, so a settled PR-head result is accepted
+  with proof kind `tree-identical-inherit` naming the check, PR-head
+  sha, landed sha, and tree sha: a pass is green evidence and a genuine
+  failure is red evidence. Pending, cancelled, skipped, unknown, and
+  missing PR-head rows are not proof and never inherit; different or
+  unavailable trees keep the missing-check semantics below. A check
+  that does report on the landed sha — even a failing one — is always
+  the direct evidence and is never overridden by inheritance.
 
 Unknown is never green. A missing check or an unreachable host yields
 `unverifiable`. The report uses PR
@@ -438,9 +449,15 @@ bro ship abandon <run> --reason <text>
 1. **S1 — ship a PR: evidence fast path.** Adds `bro ship <PR>`,
    `bro ship status`, the `evidence` engine and the proof bundle,
    composing `bro merge`. AC: a fake host with green post-merge checks
-   yields `proven`; red or missing checks yield `red` or
-   `unverifiable` and exit 1; the bundle quotes verbatim gate lines
-   (R8, R9, R11).
+   yields `proven`; red checks yield `red` and exit 1. A landed missing
+   check with no usable tree-identical PR-head proof keeps the
+   missing-check wait and then yields `unverifiable`; when the trees are
+   identical, an inherited PR-head pass yields `proven`, an inherited
+   genuine failure yields `red`, and either settled row carries the
+   `tree-identical-inherit` provenance naming check, PR-head sha,
+   landed sha, and tree sha. A direct landed row is never overridden by
+   inheritance, even when the inherited row is greener. The bundle
+   quotes verbatim gate lines (R8, R9, R11).
 2. **S2 — question contract and judge delegation.** Adds the question
    schema, core-appended `judge` options, decide-backed answers and
    delegation records on the customer channel. AC: the schema rejects

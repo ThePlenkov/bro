@@ -394,6 +394,11 @@ export interface ReviewFacade {
    *  Optional — a host without it leaves the evidence engine
    *  `unverifiable`, never green. Throws when the host cannot be read. */
   commitChecks?(repo: string, sha: string): CheckInfo[];
+  /** The git tree sha one commit carries — the content address behind
+   *  BRO-21 tree-identical evidence inheritance. Optional: a host that
+   *  cannot answer leaves inheritance dark and the evidence semantics
+   *  unchanged. Throws when the host cannot be read. */
+  commitTree?(repo: string, sha: string): string | undefined;
   /** Check name → failure-annotation count at a head sha. `null` means
    *  the run exists but its annotations could not be fetched — a caller
    *  that gates on findings must count it as unknown, not zero. An

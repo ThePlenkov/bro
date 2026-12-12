@@ -9,13 +9,17 @@ import { CommandError, type PrMeta, type PrTarget, type ReviewFacade } from '@br
 import type {
   AbandonPrs,
   ActGatePrRef,
+  EvidenceInheritance,
   EvidenceObservation,
   PrLifecycle,
   PrRef,
 } from '@broject/pipeline';
 
 /** The host surface an evidence read needs. */
-export type EvidenceHost = Pick<ReviewFacade, 'prMeta' | 'requiredStatusChecks' | 'commitChecks'>;
+export type EvidenceHost = Pick<
+  ReviewFacade,
+  'prMeta' | 'requiredStatusChecks' | 'commitChecks' | 'commitTree'
+>;
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -50,6 +54,59 @@ function recordTarget(
   return { repo: typeof rec.repo === 'string' ? rec.repo : rev.resolveRepo(), pr };
 }
 
+const missingNames = (required: readonly string[], checks: readonly { name: string }[]): string[] =>
+  [...new Set(required)].filter(name => !checks.some(c => c.name === name));
+
+const presentTree = (tree: string | undefined): tree is string =>
+  typeof tree === 'string' && tree !== '';
+
+/** Read both commit trees as one opportunistic probe. A host/tree read
+ *  failure only means inheritance is unavailable — the landed-commit
+ *  checks already read keep their existing semantics. */
+function commitTreePair(
+  rev: EvidenceHost,
+  repo: string,
+  landedSha: string,
+  headSha: string
+): Pick<EvidenceInheritance, 'headTree' | 'landedTree'> | undefined {
+  if (rev.commitTree === undefined) return undefined;
+  try {
+    const landedTree = rev.commitTree(repo, landedSha);
+    if (!presentTree(landedTree)) return undefined;
+    const headTree = rev.commitTree(repo, headSha);
+    if (!presentTree(headTree)) return undefined;
+    if (landedTree !== headTree) return undefined;
+    return { landedTree, headTree };
+  } catch {
+    return undefined;
+  }
+}
+
+/** PR-head checks may stand in for checks that never run on the landed
+ *  sha only after content identity is proven by one shared git tree. */
+function treeInheritance(
+  rev: EvidenceHost,
+  t: PrTarget,
+  meta: PrMeta,
+  landedSha: string,
+  required: readonly string[],
+  checks: readonly { name: string }[]
+): EvidenceInheritance | undefined {
+  if (meta.headSha === '' || meta.headSha === landedSha) return undefined;
+  if (missingNames(required, checks).length === 0) return undefined;
+  const trees = commitTreePair(rev, t.repo, landedSha, meta.headSha);
+  if (trees === undefined || rev.commitChecks === undefined) return undefined;
+  try {
+    return {
+      headSha: meta.headSha,
+      ...trees,
+      checks: rev.commitChecks(t.repo, meta.headSha),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** One evidence read — host failures are unverifiable, never green. A
  *  pinned sha (the fanout-validated merge commit) wins over the host's
  *  prMeta answer: the evidence checks the exact commit the child
@@ -71,7 +128,11 @@ export function observeEvidence(
   if (rev.commitChecks === undefined || sha === undefined) return { obs: base, meta };
   try {
     const required = rev.requiredStatusChecks?.(t) ?? [];
-    return { obs: { ...base, required, checks: rev.commitChecks(t.repo, sha) }, meta };
+    const checks = rev.commitChecks(t.repo, sha);
+    const obs: EvidenceObservation = { ...base, required, checks };
+    const inherit = treeInheritance(rev, t, meta, sha, required, checks);
+    if (inherit !== undefined) obs.inherit = inherit;
+    return { obs, meta };
   } catch (err) {
     return { obs: { ...base, error: errText(err) }, meta };
   }

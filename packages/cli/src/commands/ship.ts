@@ -104,7 +104,13 @@ function usage(code: 0 | 2 = 2): never {
  *  it with a fake host. */
 export type ShipHost = Pick<
   ReviewFacade,
-  'resolveRepo' | 'parsePrRef' | 'prLink' | 'prMeta' | 'requiredStatusChecks' | 'commitChecks'
+  | 'resolveRepo'
+  | 'parsePrRef'
+  | 'prLink'
+  | 'prMeta'
+  | 'requiredStatusChecks'
+  | 'commitChecks'
+  | 'commitTree'
 >;
 
 export interface ShipDeps {
@@ -264,12 +270,22 @@ const ROW_VERDICT = new Map<string, EvidenceVerdict>([
   ['fail', 'red'],
 ]);
 
+function verifyProof(r: EvidenceReport['rows'][number], at: string): VerifyRow['proof'] {
+  if (r.proof !== undefined) {
+    return {
+      kind: r.proof.kind,
+      ref: `tree=${r.proof.treeSha} pr-head=${r.proof.prHeadSha} landed=${r.proof.landedSha} check=${r.name}`,
+    };
+  }
+  return { kind: 'commit-check', ref: `${at}#${r.name}` };
+}
+
 function verifyRows(report: EvidenceReport, t: PrTarget): VerifyRow[] {
   const at = `${t.repo}@${report.sha ?? 'unknown'}`;
   return report.rows.map(r => ({
     ac: `required check ${r.name} green on ${report.branch ?? 'the landed branch'}`,
     verdict: ROW_VERDICT.get(r.status) ?? 'unverifiable',
-    proof: { kind: 'commit-check', ref: `${at}#${r.name}` },
+    proof: verifyProof(r, at),
   }));
 }
 
@@ -548,7 +564,11 @@ function unreadableText(read: RunRead | undefined, run: string): string {
 function printSlice(log: (line: string) => void, slice: SliceEvidence): void {
   log(`  ${slice.pr} merged=${slice.mergedSha ?? 'unknown'} branch=${slice.branch ?? 'unknown'}`);
   for (const line of slice.gate?.lines ?? []) log(`    ${line}`);
-  for (const row of slice.verify) log(`    ${row.verdict} ${row.ac}`);
+  for (const row of slice.verify) {
+    const proof =
+      row.proof.kind === 'commit-check' ? '' : ` proof=${row.proof.kind} ${row.proof.ref}`;
+    log(`    ${row.verdict} ${row.ac}${proof}`);
+  }
   for (const reason of slice.checks.reasons) log(`    ! ${reason}`);
 }
 

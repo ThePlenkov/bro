@@ -187,6 +187,14 @@ function commitChecks(repo: string, sha: string): CheckInfo[] {
   return [...runs.map(runInfo), ...statuses.map(statusInfo)].filter(c => c.name !== '');
 }
 
+/** The git tree sha a commit carries — the content address BRO-21
+ *  evidence compares before inheriting PR-scoped check results. */
+function commitTree(repo: string, sha: string): string | undefined {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error('commitTree: invalid commit sha');
+  const commit = ghJson<{ tree?: { sha?: string } }>(['api', `repos/${repo}/git/commits/${sha}`]);
+  return commit.tree?.sha;
+}
+
 /** Every page of a 100-per-page endpoint, read until a short page. */
 function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
   const out: T[] = [];
@@ -2432,6 +2440,7 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     labelPrs,
     checks,
     commitChecks,
+    commitTree,
     requiredStatusChecks,
     checkAnnotations,
     reviewedShas,
