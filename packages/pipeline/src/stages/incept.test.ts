@@ -306,8 +306,13 @@ describe('incept — spec → slice beads (BRO-21 S4, R5)', () => {
       { sha: '<sha>', acceptance: 4, scenarios: 1, dod: true, dor: true, body: true }
     );
     const sliceAc =
-      'a fake host with green post-merge checks yields `proven`; red or missing checks yield ' +
-      '`red` or `unverifiable` and exit 1; the bundle quotes verbatim gate lines';
+      'a fake host with green post-merge checks yields `proven`; red checks yield `red` and ' +
+      'exit 1. A landed missing check with no usable tree-identical PR-head proof keeps the ' +
+      'missing-check wait and then yields `unverifiable`; when the trees are identical, an ' +
+      'inherited PR-head pass yields `proven`, an inherited genuine failure yields `red`, and ' +
+      'either settled row carries the `tree-identical-inherit` provenance naming check, PR-head ' +
+      'sha, landed sha, and tree sha. A direct landed row is never overridden by inheritance, ' +
+      'even when the inherited row is greener. The bundle quotes verbatim gate lines';
     assert.deepEqual(spec.acceptance, [
       'BRO-21#R8 — Merges land only through the act gate on the evaluated head sha. ' +
         'No ship path bypasses or arms a blind merge.',
