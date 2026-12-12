@@ -189,47 +189,32 @@ describe('evaluateEvidence', () => {
     assert.deepEqual(r.reasons, ['lint: fail']);
   });
 
-  test('cancellation noise never masks a genuine duplicate PR-head failure', () => {
+  test('a cancelled duplicate never masks the settled PR-head row', () => {
     const tree = 'b'.repeat(40);
-    const r = evaluateEvidence(
-      obs({
-        checks: [{ name: 'ci', bucket: 'pass' }],
-        inherit: {
-          headSha: 'a'.repeat(40),
-          headTree: tree,
-          landedTree: tree,
-          checks: [
-            { name: 'ci', bucket: 'pass' },
-            { name: 'lint', bucket: 'cancel' },
-            { name: 'lint', bucket: 'fail', state: 'FAILURE' },
-          ],
-        },
-      })
-    );
-    assert.equal(r.verdict, 'red');
-    assert.equal(r.rows[1]?.status, 'fail');
-    assert.equal(r.rows[1]?.proof?.kind, 'tree-identical-inherit');
-  });
-
-  test('a cancelled duplicate never masks a genuine PR-head pass', () => {
-    const tree = 'b'.repeat(40);
-    const r = evaluateEvidence(
-      obs({
-        checks: [{ name: 'ci', bucket: 'pass' }],
-        inherit: {
-          headSha: 'a'.repeat(40),
-          headTree: tree,
-          landedTree: tree,
-          checks: [
-            { name: 'ci', bucket: 'pass' },
-            { name: 'lint', bucket: 'cancel' },
-            { name: 'lint', bucket: 'pass', state: 'SUCCESS' },
-          ],
-        },
-      })
-    );
-    assert.equal(r.verdict, 'proven');
-    assert.equal(r.rows[1]?.proof?.kind, 'tree-identical-inherit');
+    const cases = [
+      { settled: { bucket: 'fail', state: 'FAILURE' }, verdict: 'red', status: 'fail' },
+      { settled: { bucket: 'pass', state: 'SUCCESS' }, verdict: 'proven', status: 'pass' },
+    ];
+    for (const c of cases) {
+      const r = evaluateEvidence(
+        obs({
+          checks: [{ name: 'ci', bucket: 'pass' }],
+          inherit: {
+            headSha: 'a'.repeat(40),
+            headTree: tree,
+            landedTree: tree,
+            checks: [
+              { name: 'ci', bucket: 'pass' },
+              { name: 'lint', bucket: 'cancel' },
+              { name: 'lint', bucket: c.settled.bucket, state: c.settled.state },
+            ],
+          },
+        })
+      );
+      assert.equal(r.verdict, c.verdict, c.settled.bucket);
+      assert.equal(r.rows[1]?.status, c.status, c.settled.bucket);
+      assert.equal(r.rows[1]?.proof?.kind, 'tree-identical-inherit', c.settled.bucket);
+    }
   });
 
   test('unsettled or unknown PR-head rows never inherit — the missing landed row keeps waiting', () => {
