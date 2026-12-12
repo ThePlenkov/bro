@@ -319,23 +319,20 @@ async function asyncBranch(cwd: string): Promise<string | undefined> {
 }
 
 async function activeSessionsIn(cwd: string): Promise<number | undefined> {
-  try {
-    const sessions = await defaultArchiveSessions(cwd);
-    return sessions.filter(session => session.cwd === cwd && session.active).length;
-  } catch {
-    return undefined;
-  }
+  // error-as-value at the boundary — rejection is unverifiability, and
+  // the probe fails closed on undefined; matches the gitProbe idiom
+  const sessions = await defaultArchiveSessions(cwd).catch(() => undefined);
+  if (sessions === undefined) return undefined;
+  return sessions.filter(session => session.cwd === cwd && session.active).length;
 }
 
 /** One journal entry's mtime — a vanished file carries no activity
  *  evidence (the journal is append-only and concurrently written). */
 async function journalMtime(dir: string, name: string): Promise<number | undefined> {
-  try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- joins the journal root with one readdir entry filtered to the .events.jsonl suffix
-    return (await stat(join(dir, name))).mtimeMs;
-  } catch {
-    return undefined;
-  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- joins the journal root with one readdir entry filtered to the .events.jsonl suffix
+  const stats = await stat(join(dir, name)).catch(() => undefined);
+  if (stats === undefined) return undefined;
+  return stats.mtimeMs;
 }
 
 function isMissingPath(error: unknown): boolean {

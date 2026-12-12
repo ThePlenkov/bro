@@ -222,8 +222,9 @@ function assertRecordMatches(
   record: AcpxLocalSessionRecord
 ): void {
   if (actual !== record.recordId) {
+    const rendered = typeof actual === 'string' ? actual : (JSON.stringify(actual) ?? '<missing>');
     throw new Error(
-      `acpx export for ${session} wrote record ${actual ?? '<missing>'} instead of ${record.recordId}`
+      `acpx export for ${session} wrote record ${rendered} instead of ${record.recordId}`
     );
   }
 }
