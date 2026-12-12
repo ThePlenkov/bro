@@ -17,40 +17,43 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
-  type LedgerFacade,
-  type SessionRow,
-  CommandError,
-  EXIT,
-  facade,
-  gitCommonDir,
-  gitTry,
-  GIT_SYNC_PROBE_TIMEOUT_MS,
-  printUsage,
-  reviewHost,
-} from '@broject/core';
-import {
   type ArchiveRow,
   eventsFile,
-  retentionVerdict,
-  rowVerdict,
   type PaneVerdict,
   type RetentionLegs,
   type RetentionVerdict,
+  retentionVerdict,
+  rowVerdict,
 } from '@broject/acp-session';
 import {
+  type AcpxArchiveClient,
+  type AcpxArchiveLiveness,
+  AcpxArchiveRecordMissingError,
+  acpxExportResultRecordId,
   createArchiveClient,
+  type GitSidecar,
   gitSidecar,
+  probeArchiveSessionLiveness,
+  readGitSidecar,
   sanitizeSessionKey,
   sidecarPath,
   writeGitSidecar,
-  readGitSidecar,
-  type AcpxArchiveClient,
-  type GitSidecar,
-  AcpxArchiveRecordMissingError,
 } from '@broject/acpx';
+import {
+  CommandError,
+  EXIT,
+  facade,
+  GIT_SYNC_PROBE_TIMEOUT_MS,
+  gitCommonDir,
+  gitTry,
+  type LedgerFacade,
+  printUsage,
+  reviewHost,
+  type SessionRow,
+} from '@broject/core';
 import type { SessionJournalRow, SessionStoreConfig } from '@broject/session-store';
-import { composeSessionStore, type SessionStoreComposition } from '../session-store.ts';
 import { loadBroConfig } from '../plugins.ts';
+import { composeSessionStore, type SessionStoreComposition } from '../session-store.ts';
 import { flag, positionals } from './args.ts';
 
 const USAGE = `usage: bro archive status [session] [--json]
@@ -310,14 +313,28 @@ export function archiveJournalRows(session: ArchiveSession): SessionJournalRow[]
   return defaultJournalRows('', session);
 }
 
-function latestJournalVerdict(rows: SessionJournalRow[] | undefined): PaneVerdict | undefined {
+interface JournalActivity {
+  verdict?: PaneVerdict;
+  at?: number;
+}
+
+function latestJournalActivity(rows: SessionJournalRow[] | undefined): JournalActivity | undefined {
   if (rows === undefined) return undefined;
   const latest = rows.at(-1);
   if (latest === undefined) return undefined;
+  const at = typeof latest.ts === 'string' ? Date.parse(latest.ts) : Number.NaN;
   // A newer non-verdict row (notably prompt before turn:start) is not
   // neutrality evidence: reusing the prior idle verdict would archive a
   // just-started turn. Undefined here keeps the ledger-live session active.
-  return rowVerdict(latest as ArchiveRow);
+  const verdict = rowVerdict(latest as ArchiveRow);
+  return {
+    ...(verdict === undefined ? {} : { verdict }),
+    ...(Number.isNaN(at) ? {} : { at }),
+  };
+}
+
+function latestJournalVerdict(rows: SessionJournalRow[] | undefined): PaneVerdict | undefined {
+  return latestJournalActivity(rows)?.verdict;
 }
 
 /** Fuse ledger liveness with journal LED evidence. Undefined/missing
@@ -332,15 +349,48 @@ export function journalBackedSessionActive(
   return verdict.led.state === 'working' || verdict.led.state === 'blocked';
 }
 
-/** Minimal honest liveness for bro-managed sessions: the ledger's `live`
- *  means the session lifecycle is open, not that a turn is active. The
- *  journal's archive LED is the activity evidence — a proven idle turn
- *  clears the leg; working/blocked evidence keeps it; missing evidence
- *  falls back to the fail-closed ledger state. Deep acpx-runtime status
- *  fusion is intentionally a follow-up, not guessed here. */
-function honestSessionActive(session: ArchiveSession): boolean {
-  if (!session.active) return false;
-  return journalBackedSessionActive(true, defaultJournalRows('', session));
+const journalVerdictActive = (verdict: PaneVerdict): boolean =>
+  verdict.led.state === 'working' || verdict.led.state === 'blocked';
+
+const journalNewerThanRuntime = (
+  journal: JournalActivity | undefined,
+  runtime: AcpxArchiveLiveness
+): boolean =>
+  journal?.at !== undefined && runtime.observedAt !== undefined && journal.at > runtime.observedAt;
+
+/** Fuse acpx runtime owner/turn evidence with bro journal LED evidence.
+ *  Precedence is timestamped evidence, not backend ownership: when the
+ *  latest journal row is newer than the runtime transition, the journal
+ *  wins (a verdict uses its LED; a non-verdict row is activity and fails
+ *  active). Otherwise the newer/current acpx state wins. `missing` means
+ *  this is not an acpx-local record and the bro journal/ledger path keeps
+ *  ownership; `unverifiable` is always active — never silently archivable. */
+export function acpxFusedSessionActive(
+  ledgerActive: boolean,
+  rows: SessionJournalRow[] | undefined,
+  runtime: AcpxArchiveLiveness
+): boolean {
+  if (runtime.state === 'missing') return journalBackedSessionActive(ledgerActive, rows);
+  if (runtime.state === 'unverifiable') return true;
+  const journal = latestJournalActivity(rows);
+  if (journalNewerThanRuntime(journal, runtime)) {
+    if (journal?.verdict === undefined) return true;
+    return journalVerdictActive(journal.verdict);
+  }
+  return runtime.state === 'active';
+}
+
+/** Production liveness is evidence fusion. The ledger alone is only a
+ *  lifecycle hint — stale-live and stale-idle both lie — so acpx-native
+ *  rows are decided by owner/turn evidence, with bro journal rows winning
+ *  only when their timestamp is newer than the acpx transition evidence. */
+async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
+  const rows = defaultJournalRows('', session);
+  const runtime = await probeArchiveSessionLiveness(session.key, session.cwd ?? undefined).catch(
+    () => undefined
+  );
+  if (runtime === undefined) return true;
+  return acpxFusedSessionActive(session.active, rows, runtime);
 }
 
 /** Production enumeration — the session ledger is bro's machine-wide
@@ -349,10 +399,11 @@ export async function defaultArchiveSessions(dir: string): Promise<ArchiveSessio
   const prefer = loadBroConfig(dir).connectors;
   const ledger: LedgerFacade = facade('ledger', { dir }, { prefer });
   const rows = await ledger.sessions();
-  return rows.map(row => {
-    const session = ledgerSession(row);
-    return { ...session, active: honestSessionActive(session) };
-  });
+  const sessions = rows.map(ledgerSession);
+  return mapPool(4, sessions, async session => ({
+    ...session,
+    active: await honestSessionActive(session),
+  }));
 }
 
 function enumerateSessions(dir: string, deps: ArchiveDeps): Promise<ArchiveSession[]> {
@@ -616,14 +667,15 @@ async function invokeAcpxExport(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
   tempPath: string
-): Promise<void> {
+): Promise<unknown> {
   try {
-    await ctx.client.exportSession(row.session.key, tempPath, row.session.cwd ?? undefined);
+    return await ctx.client.exportSession(row.session.key, tempPath, row.session.cwd ?? undefined);
   } catch (error) {
     // A ledger row acpx does not own is not an export failure: bro's
     // journal is the archive evidence for that backend. Ambiguous or
     // failing acpx lookups still throw — identity guesses never fall back.
     if (!(error instanceof AcpxArchiveRecordMissingError)) throw error;
+    return undefined;
   }
 }
 
@@ -660,16 +712,17 @@ async function jsonlWrite(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
   exportPath: string
-): Promise<void> {
+): Promise<unknown> {
   const tempPath = join(
     dirname(exportPath),
     `.${basename(exportPath)}.tmp-${process.pid}-${randomUUID()}`
   );
   try {
-    await invokeAcpxExport(row, ctx, tempPath);
+    const exported = await invokeAcpxExport(row, ctx, tempPath);
     verifyExportEvidence(row, ctx, tempPath);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same archive-dir-confined temp/final pair; same-directory rename is the atomic write boundary
     renameSync(tempPath, exportPath);
+    return exported;
   } finally {
     rmSync(tempPath, { force: true });
   }
@@ -701,15 +754,16 @@ function archiveGitProvenance(
 function sidecarFor(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
-  coordinate: { exportPath: string; archivedAt: string }
+  coordinate: { exportPath: string; archivedAt: string; acpxRecordId?: string }
 ): GitSidecar {
-  const { exportPath, archivedAt } = coordinate;
+  const { exportPath, archivedAt, acpxRecordId } = coordinate;
   const provenance = archiveGitProvenance(row.session, ctx.edges);
   return gitSidecar({
     session: row.session.key,
     backend: ctx.backend,
     exportFile: basename(exportPath),
     ...provenance,
+    ...(acpxRecordId === undefined ? {} : { acpxRecordId }),
     legs: row.legs,
     blockedBy: row.verdict.blockedBy,
     archivedAt,
@@ -732,10 +786,16 @@ async function exportOne(
     if (resolve(exportPath) !== resolve(plan.exportPath)) {
       throw new Error('ahp export did not land at the canonical ahp export path');
     }
-  } else {
-    await jsonlWrite(row, ctx, exportPath);
   }
-  const sidecar = sidecarFor(row, ctx, { exportPath, archivedAt });
+  let acpxRecordId: string | undefined;
+  if (ctx.backend !== 'ahp') {
+    acpxRecordId = acpxExportResultRecordId(await jsonlWrite(row, ctx, exportPath));
+  }
+  const sidecar = sidecarFor(row, ctx, {
+    exportPath,
+    archivedAt,
+    ...(acpxRecordId === undefined ? {} : { acpxRecordId }),
+  });
   const carPath = writeGitSidecar(ctx.archiveDir, sidecar);
   return { exportPath, sidecarPath: carPath };
 }
@@ -952,6 +1012,7 @@ interface PruneEvidence {
 function freshPruneEvidence(c: PruneCandidate): PruneEvidence | undefined {
   const car = readGitSidecar(c.sidecarPath);
   if (!sidecarIdentityMatches(car, c.sessionRow)) return undefined;
+  if (car.acpxRecordId !== c.sidecar?.acpxRecordId) return undefined;
   const exportPath = join(c.archiveDir, car.exportFile);
   if (!nonEmptyFile(exportPath)) return undefined;
   return { car, exportPath };
@@ -1032,6 +1093,13 @@ function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undef
   return undefined;
 }
 
+function acpxRecordBoundSessionKey(session: string, recordId: string | undefined): string {
+  if (recordId === undefined) return session;
+  const at = session.indexOf(':');
+  if (at <= 0) return session;
+  return `${session.slice(0, at)}:${recordId}`;
+}
+
 async function pruneOne(
   c: PruneCandidate,
   ctx: {
@@ -1055,7 +1123,10 @@ async function pruneOne(
     return 'would';
   }
   try {
-    await ctx.client.pruneSession(c.session, c.sessionRow.cwd ?? undefined);
+    await ctx.client.pruneSession(
+      acpxRecordBoundSessionKey(c.session, c.sidecar?.acpxRecordId),
+      c.sessionRow.cwd ?? undefined
+    );
     ctx.out(`pruned ${c.session}`);
     return 'pruned';
   } catch (err) {

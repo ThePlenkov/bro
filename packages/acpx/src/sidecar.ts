@@ -27,6 +27,9 @@ export interface GitSidecar {
   headSha?: string;
   /** The open PR number blocking/observed at archive time, when probed. */
   pr?: number;
+  /** The exact acpx record the export document verified, when acpx wrote it.
+   *  Prune prefers this over the lossier ledger sid/name identity. */
+  acpxRecordId?: string;
   legs: {
     gitClean: boolean;
     unpushed: boolean;
@@ -149,6 +152,7 @@ const SIDECAR_CHECKS: readonly ((value: Record<string, unknown>) => boolean)[] =
   value => optionalString(value.baseSha),
   value => optionalString(value.headSha),
   value => validPr(value.pr),
+  value => value.acpxRecordId === undefined || nonEmptyString(value.acpxRecordId),
   value => validLegs(value.legs),
   value => validBlockedBy(value.blockedBy),
   value => validArchivedAt(value.archivedAt),
@@ -188,6 +192,7 @@ export function gitSidecar(input: {
   baseSha?: string;
   headSha?: string;
   pr?: number;
+  acpxRecordId?: string;
   legs: RetentionLegs;
   blockedBy: RetentionBlocker[];
   archivedAt: string;
@@ -202,6 +207,7 @@ export function gitSidecar(input: {
     ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
     ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
     ...(input.pr === undefined ? {} : { pr: input.pr }),
+    ...(input.acpxRecordId === undefined ? {} : { acpxRecordId: input.acpxRecordId }),
     legs: {
       gitClean: input.legs.gitClean,
       unpushed: input.legs.unpushed,

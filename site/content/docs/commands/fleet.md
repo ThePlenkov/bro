@@ -152,3 +152,23 @@ agent ID, PID, log, and claimed step, and monitor with point checks such as
 session and never wait in a blocking loop. Completion is detected from the
 agent state and exit record, or from the claimed step closing; a process
 disappearing is not proof that it finished.
+
+## Archive liveness and prune identity
+
+`bro archive` never trusts the session ledger's lifecycle row by itself. For
+an acpx-native session it resolves the exact local acpx record, then fuses
+acpx owner and turn evidence with bro's journal LED rows. A closed acpx
+record is inactive; an open record is inactive only when its queue owner is
+`idle` and no live acpx turn lock exists. An alive owner, unreachable owner,
+malformed status, dead-owner inconsistency, or unreadable turn lock fails
+closed as active. A newer bro journal row wins over older acpx transition
+evidence; when the journal is absent, acpx runtime evidence decides the row.
+
+Export verifies the portable document's `record_id` against the resolved
+record before provenance is written, and the git sidecar carries that exact
+`acpxRecordId`. Prune rebinds deletion to `<agent>:<acpxRecordId>` when the
+sidecar carries it. Because acpx 0.24 has no record-selective prune verb,
+the facade still invokes agent-wide `sessions prune`, but it freezes one
+`--before` cutoff and validates the dry-run selection twice against exactly
+that record before the destructive invocation. If the selection cannot be
+proven to be exactly the bound record, prune refuses instead of guessing.
