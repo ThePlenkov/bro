@@ -465,6 +465,31 @@ export function archiveStatusTable(rows: ArchiveStatusRow[]): string[] {
   return lines;
 }
 
+/** The machine-readable shape of one status row — the full verdict,
+ *  legs included; a contract consumer validates against exactly this. */
+function statusJson(rows: ArchiveStatusRow[]): string {
+  return JSON.stringify(
+    {
+      sessions: rows.map(row => ({
+        key: row.session.key,
+        host: row.session.host,
+        branch: row.session.branch,
+        cwd: row.session.cwd,
+        archivable: row.verdict.archivable,
+        blockedBy: row.verdict.blockedBy,
+        legs: {
+          gitClean: row.legs.gitClean,
+          unpushed: row.legs.unpushed,
+          prOpen: row.legs.prOpen,
+          sessionActive: row.legs.sessionActive,
+        },
+      })),
+    },
+    null,
+    2
+  );
+}
+
 async function runStatus(argv: string[], deps: ArchiveDeps): Promise<number> {
   const dir = deps.dir ?? process.cwd();
   const rest = positionals(argv, new Set(), { boolFlags: new Set(['--json']), strict: true });
@@ -475,28 +500,7 @@ async function runStatus(argv: string[], deps: ArchiveDeps): Promise<number> {
   const sessions = await enumerateSessions(dir, deps);
   const rows = archiveStatusRows(sessions, configuredEdges(dir, deps), rest[0]);
   if (argv.includes('--json')) {
-    out(
-      JSON.stringify(
-        {
-          sessions: rows.map(row => ({
-            key: row.session.key,
-            host: row.session.host,
-            branch: row.session.branch,
-            cwd: row.session.cwd,
-            archivable: row.verdict.archivable,
-            blockedBy: row.verdict.blockedBy,
-            legs: {
-              gitClean: row.legs.gitClean,
-              unpushed: row.legs.unpushed,
-              prOpen: row.legs.prOpen,
-              sessionActive: row.legs.sessionActive,
-            },
-          })),
-        },
-        null,
-        2
-      )
-    );
+    out(statusJson(rows));
   } else if (rows.length === 0) {
     out('no sessions');
   } else {
