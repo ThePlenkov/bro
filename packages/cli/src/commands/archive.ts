@@ -993,11 +993,15 @@ function journalAdvancedSinceArchive(car: GitSidecar, cwd: string): 'yes' | 'no'
  *  the sidecar's archived head. HEAD equality is deliberately stricter
  *  than "still pushed" — a moved branch is new work the archive did not
  *  evidence, so prune refuses rather than reasoning across it. */
-function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undefined {
-  const evidence = freshPruneEvidence(c);
-  if (evidence === undefined) return 'export evidence degraded';
-  const car = evidence.car;
-  const s = c.sessionRow;
+/** Every way the archive snapshot can have gone stale between the sidecar
+ *  write and the deletion call — one linear ladder, each rung a refusal.
+ *  Extracted from pruneRefusal so the evidence re-read sandwich reads at
+ *  one glance. */
+function archiveStalenessRefusal(
+  car: GitSidecar,
+  s: PruneCandidate['sessionRow'],
+  edges: ArchiveGitEdges
+): string | undefined {
   if (s.active) return 'session active';
   if (!hasPruneCoordinate(s)) return 'worktree or branch unverifiable';
   if (sidecarCoordinateChanged(car, s)) return 'worktree or branch identity changed';
@@ -1008,6 +1012,14 @@ function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undef
   const advanced = journalAdvancedSinceArchive(car, s.cwd);
   if (advanced === 'yes') return 'journal advanced since archive';
   if (advanced === 'unknown') return 'journal activity unverifiable';
+  return undefined;
+}
+
+function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undefined {
+  const evidence = freshPruneEvidence(c);
+  if (evidence === undefined) return 'export evidence degraded';
+  const staleness = archiveStalenessRefusal(evidence.car, c.sessionRow, edges);
+  if (staleness !== undefined) return staleness;
   // The final evidence read is deliberately the last check before the
   // destructive client call: export/sidecar degradation after enumeration
   // (or after the git probes) is a refusal, never a prune.
