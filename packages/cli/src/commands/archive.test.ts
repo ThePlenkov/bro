@@ -191,8 +191,13 @@ describe('archive acpx identity provenance', () => {
       'utf8'
     );
     // Ambiguity refuses this row's binding without throwing — a throw here
-    // would escape session enumeration and break archive machine-wide.
-    assert.equal(archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1' })), undefined);
+    // would escape session enumeration and break archive machine-wide. The
+    // row needs a started stamp or the null-start guard would return before
+    // the registry is even read, making this test vacuous.
+    assert.equal(
+      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 2000 })),
+      undefined
+    );
   });
 
   test('a null-started row never binds provenance — lastSeen is reuse-bumpable noise', () => {

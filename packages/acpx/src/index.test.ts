@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -377,6 +378,24 @@ test('acpx liveness marks a live owner or live turn lock active', posixOnly, asy
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test(
+  'acpx liveness fails closed without hanging when the turn lock is a FIFO',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-fifo-'));
+    try {
+      execSync(`mkfifo ${lockPath(dir)}`);
+      const rig = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), { statusJson: idleStatus });
+      const probe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+        executable: rig.fake,
+      });
+      assert.equal(probe.state, 'unverifiable');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
 
 test(
   'acpx liveness fails closed on a status mismatch, dead owner, or malformed turn lock',
