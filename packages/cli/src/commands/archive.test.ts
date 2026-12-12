@@ -13,16 +13,18 @@ import {
   writeGitSidecar,
 } from '@broject/acpx';
 import { createAhpSessionStore } from '@broject/ahp-session-store';
-import { testGit, testRepoInit } from '@broject/core';
+import { type SessionRow, testGit, testRepoInit } from '@broject/core';
 import type { SessionJournalRow, SessionStore } from '@broject/session-store';
 import {
   type ArchiveDeps,
   type ArchiveGitEdges,
   type ArchiveSession,
+  acpxArchiveLookupKey,
   acpxFusedSessionActive,
   archiveExportPlan,
   archiveJournalRows,
   archiveLegs,
+  archiveRegistryAcpSessionId,
   archiveStatusRows,
   archiveStatusTable,
   defaultGitEdges,
@@ -88,6 +90,58 @@ const capture = (): { lines: string[]; out: (line: string) => void } => {
   const lines: string[] = [];
   return { lines, out: line => lines.push(line) };
 };
+
+describe('archive acpx identity provenance', () => {
+  const ledgerRow = (partial: Partial<SessionRow>): SessionRow => ({
+    host: 'claude',
+    sid: 'native-1',
+    project: null,
+    cwd: null,
+    branch: null,
+    mode: 'code',
+    state: 'idle',
+    pid: null,
+    pidStart: null,
+    started: null,
+    lastSeen: 1000,
+    spawnedBy: null,
+    ...partial,
+  });
+
+  test('spawnedBy joins the agent registry to positive acp session provenance', () => {
+    const root = tempRoot();
+    testRepoInit(root, 'main');
+    mkdirSync(join(root, '.git', 'bro'), { recursive: true });
+    writeFileSync(
+      join(root, '.git', 'bro', 'agents.json'),
+      JSON.stringify({
+        'bro-step': {
+          agentId: 'agent-1',
+          backend: 'acp',
+          spawnedAt: '2026-12-11T00:00:00.000Z',
+          acpSessionId: 'acp-1',
+        },
+      }),
+      'utf8'
+    );
+    assert.equal(
+      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1' })),
+      'acp-1'
+    );
+    assert.equal(
+      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'other-agent' })),
+      undefined
+    );
+  });
+
+  test('positive acp provenance is the acpx lookup key, never the archive identity', () => {
+    const withAcp = session({ acpSessionId: 'acp-1' });
+    assert.equal(acpxArchiveLookupKey(withAcp), 'claude:acp-1');
+    assert.equal(withAcp.key, 'claude:sess-1');
+    assert.equal(acpxArchiveLookupKey(session({ acpSessionId: '' })), 'claude:sess-1');
+    assert.equal(acpxArchiveLookupKey(session()), 'claude:sess-1');
+  });
+});
 
 describe('archiveLegs — fail closed per leg', () => {
   test('clean legs are archivable', () => {
@@ -478,6 +532,16 @@ describe('archive run', () => {
     assert.equal(car?.acpxRecordId, 'rec-1');
   });
 
+  test('export resolves positive acp provenance while archive identity stays the ledger key', async () => {
+    const root = tempRoot();
+    const { deps, exported } = runDeps(root, [session({ acpSessionId: 'acp-1' })]);
+    const code = await runArchiveCommand(['run'], deps);
+    assert.equal(code, 0);
+    assert.equal(exported.length, 1);
+    assert.match(exported[0] ?? '', /^claude:acp-1→/);
+    assert.ok(readdirSync(join(root, 'archive', 'sidecars')).includes('claude%3Asess-1.git.json'));
+  });
+
   test('blocked sessions skip with their reason', async () => {
     const root = tempRoot();
     const { deps, cap, exported } = runDeps(root, [session({ active: true })]);
@@ -692,6 +756,38 @@ describe('archive prune', () => {
     writeGitSidecar(archiveDir, validSidecar(key, leaf, carOver));
   };
 
+  const completePruneRun = async (
+    options: {
+      sessions?: ArchiveSession[];
+      edges?: ArchiveGitEdges;
+      argv?: string[];
+      carOver?: Record<string, unknown>;
+    } = {}
+  ): Promise<{
+    code: number;
+    pruned: string[];
+    cap: ReturnType<typeof capture>;
+  }> => {
+    const root = tempRoot();
+    const archiveDir = join(root, 'archive');
+    mkdirSync(archiveDir, { recursive: true });
+    completePair(archiveDir, 'claude:sess-1', options.carOver ?? {});
+    const pruned: string[] = [];
+    const cap = capture();
+    const code = await runArchiveCommand(
+      options.argv ?? ['prune'],
+      pruneDeps(
+        root,
+        archiveDir,
+        options.sessions ?? [session()],
+        pruned,
+        cap,
+        options.edges ?? cleanEdges()
+      )
+    );
+    return { code, pruned, cap };
+  };
+
   test('no archive no prune — sessions without export+sidecar are kept', async () => {
     const root = tempRoot();
     const cap = capture();
@@ -748,19 +844,16 @@ describe('archive prune', () => {
     assert.deepEqual(pruneCwds, ['/repo']);
   });
 
+  test('prune resolves positive acp provenance when no record-id sidecar exists', async () => {
+    const run = await completePruneRun({ sessions: [session({ acpSessionId: 'acp-1' })] });
+    assert.equal(run.code, 0);
+    assert.deepEqual(run.pruned, ['claude:acp-1']);
+  });
+
   test('prune uses the sidecar-bound acpx record id as the deletion identity', async () => {
-    const root = tempRoot();
-    const archiveDir = join(root, 'archive');
-    mkdirSync(archiveDir, { recursive: true });
-    completePair(archiveDir, 'claude:sess-1', { acpxRecordId: 'rec-1' });
-    const pruned: string[] = [];
-    const cap = capture();
-    const code = await runArchiveCommand(
-      ['prune'],
-      pruneDeps(root, archiveDir, [session()], pruned, cap)
-    );
-    assert.equal(code, 0);
-    assert.deepEqual(pruned, ['claude:rec-1']);
+    const run = await completePruneRun({ carOver: { acpxRecordId: 'rec-1' } });
+    assert.equal(run.code, 0);
+    assert.deepEqual(run.pruned, ['claude:rec-1']);
   });
 
   test('prune refuses when the sidecar record binding changes after enumeration', async () => {
@@ -879,51 +972,24 @@ describe('archive prune', () => {
   });
 
   test('prune re-verifies the verdict and refuses when HEAD moved', async () => {
-    const root = tempRoot();
-    const archiveDir = join(root, 'archive');
-    mkdirSync(archiveDir, { recursive: true });
-    completePair(archiveDir);
-    const pruned: string[] = [];
-    const cap = capture();
     const moved = { ...cleanEdges(), headSha: () => 'head2' };
-    const code = await runArchiveCommand(
-      ['prune'],
-      pruneDeps(root, archiveDir, [session()], pruned, cap, moved)
-    );
-    assert.equal(code, 0);
-    assert.equal(pruned.length, 0);
-    assert.match(cap.lines.join('\n'), /archive verdict stale: HEAD moved/);
+    const run = await completePruneRun({ edges: moved });
+    assert.equal(run.code, 0);
+    assert.equal(run.pruned.length, 0);
+    assert.match(run.cap.lines.join('\n'), /archive verdict stale: HEAD moved/);
   });
 
   test('prune re-verifies liveness and git legs before deletion', async () => {
-    const root = tempRoot();
-    const archiveDir = join(root, 'archive');
-    mkdirSync(archiveDir, { recursive: true });
-    completePair(archiveDir);
-    const pruned: string[] = [];
-    const cap = capture();
-    const code = await runArchiveCommand(
-      ['prune'],
-      pruneDeps(root, archiveDir, [session({ active: true })], pruned, cap)
-    );
-    assert.equal(code, 0);
-    assert.equal(pruned.length, 0);
-    assert.match(cap.lines.join('\n'), /archive verdict stale: session active/);
+    const run = await completePruneRun({ sessions: [session({ active: true })] });
+    assert.equal(run.code, 0);
+    assert.equal(run.pruned.length, 0);
+    assert.match(run.cap.lines.join('\n'), /archive verdict stale: session active/);
   });
 
   test('dry-run prints without pruning', async () => {
-    const root = tempRoot();
-    const archiveDir = join(root, 'archive');
-    mkdirSync(archiveDir, { recursive: true });
-    completePair(archiveDir);
-    const pruned: string[] = [];
-    const cap = capture();
-    const code = await runArchiveCommand(
-      ['prune', '--dry-run'],
-      pruneDeps(root, archiveDir, [session()], pruned, cap)
-    );
-    assert.equal(code, 0);
-    assert.equal(pruned.length, 0);
-    assert.match(cap.lines.join('\n'), /would prune claude:sess-1/);
+    const run = await completePruneRun({ argv: ['prune', '--dry-run'] });
+    assert.equal(run.code, 0);
+    assert.equal(run.pruned.length, 0);
+    assert.match(run.cap.lines.join('\n'), /would prune claude:sess-1/);
   });
 });

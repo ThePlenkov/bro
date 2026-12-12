@@ -164,9 +164,12 @@ malformed status, dead-owner inconsistency, or unreadable turn lock fails
 closed as active. A newer bro journal row wins over older acpx transition
 evidence; when the journal is absent, acpx runtime evidence decides the row.
 
-Export verifies the portable document's `record_id` against the resolved
-record before provenance is written, and the git sidecar carries that exact
-`acpxRecordId`. Prune rebinds deletion to `<agent>:<acpxRecordId>` when the
+The ledger `sid` is host-native. For bro-spawned sessions bro first joins
+`spawnedBy` to the repo agent registry's recorded `acpSessionId` and uses
+that positive ACP provenance for acpx lookup; `<host>:<sid>` remains the
+archive and sidecar identity. Export verifies the portable document's
+`record_id` against the resolved record before provenance is written, and
+the git sidecar carries that exact `acpxRecordId`. Prune rebinds deletion to `<agent>:<acpxRecordId>` when the
 sidecar carries it. Because acpx 0.24 has no record-selective prune verb,
 the facade still invokes agent-wide `sessions prune`, but it freezes one
 `--before` cutoff and validates the dry-run selection twice against exactly

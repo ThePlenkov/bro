@@ -48,6 +48,7 @@ import {
   gitTry,
   type LedgerFacade,
   printUsage,
+  readAgentRegistry,
   reviewHost,
   type SessionRow,
 } from '@broject/core';
@@ -79,6 +80,10 @@ export interface ArchiveSession {
   key: string;
   host: string;
   sid: string;
+  /** Positive ACP provenance recovered through the spawned-by agent
+   *  registry. When present this, not the host-native ledger sid, is the
+   *  acpx lookup identity; the original key still owns archive filenames. */
+  acpSessionId?: string;
   agentId?: string;
   cwd: string | null;
   branch: string | null;
@@ -256,6 +261,52 @@ export function ledgerSession(row: SessionRow): ArchiveSession {
   };
 }
 
+/** Recover positive ACP-session provenance for a bro-spawned ledger row.
+ *  SessionRow itself has no acpSessionId column: the hook ledger sid is
+ *  host-native. The agent registry entry keyed through `spawnedBy` is where
+ *  the acp driver records the protocol session id after session/new. Absent
+ *  or unreadable provenance is simply no evidence — resolution still exact-
+ *  matches sid/name/record id and ambiguity fails before export. */
+function registryCoordinate(row: SessionRow): { agentId: string; cwd: string } | undefined {
+  if (row.spawnedBy === null || row.spawnedBy === '') return undefined;
+  if (row.cwd === null || row.cwd === '') return undefined;
+  return { agentId: row.spawnedBy, cwd: row.cwd };
+}
+
+function registryEntryAcpSessionId(
+  entry: ReturnType<typeof readAgentRegistry>[string],
+  agentId: string
+): string | undefined {
+  if (entry.agentId !== agentId) return undefined;
+  if (typeof entry.acpSessionId !== 'string' || entry.acpSessionId === '') return undefined;
+  return entry.acpSessionId;
+}
+
+export function archiveRegistryAcpSessionId(row: SessionRow): string | undefined {
+  const coordinate = registryCoordinate(row);
+  if (coordinate === undefined) return undefined;
+  let registry: ReturnType<typeof readAgentRegistry>;
+  try {
+    registry = readAgentRegistry(coordinate.cwd);
+  } catch (error) {
+    void error;
+    return undefined;
+  }
+  for (const entry of Object.values(registry)) {
+    const acpSessionId = registryEntryAcpSessionId(entry, coordinate.agentId);
+    if (acpSessionId !== undefined) return acpSessionId;
+  }
+  return undefined;
+}
+
+/** The acpx lookup identity. Archive/user/sidecar identity remains
+ *  `<host>:<ledger sid>`; only resolution against acpx records switches to
+ *  positive ACP provenance when the agent registry carries it. */
+export function acpxArchiveLookupKey(session: ArchiveSession): string {
+  if (session.acpSessionId === undefined || session.acpSessionId === '') return session.key;
+  return `${session.host}:${session.acpSessionId}`;
+}
+
 function journalPath(session: ArchiveSession): string | undefined {
   if (session.agentId === undefined) return undefined;
   if (session.cwd === null) return undefined;
@@ -386,9 +437,10 @@ export function acpxFusedSessionActive(
  *  only when their timestamp is newer than the acpx transition evidence. */
 async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
   const rows = defaultJournalRows('', session);
-  const runtime = await probeArchiveSessionLiveness(session.key, session.cwd ?? undefined).catch(
-    () => undefined
-  );
+  const runtime = await probeArchiveSessionLiveness(
+    acpxArchiveLookupKey(session),
+    session.cwd ?? undefined
+  ).catch(() => undefined);
   if (runtime === undefined) return true;
   return acpxFusedSessionActive(session.active, rows, runtime);
 }
@@ -399,7 +451,11 @@ export async function defaultArchiveSessions(dir: string): Promise<ArchiveSessio
   const prefer = loadBroConfig(dir).connectors;
   const ledger: LedgerFacade = facade('ledger', { dir }, { prefer });
   const rows = await ledger.sessions();
-  const sessions = rows.map(ledgerSession);
+  const sessions = rows.map(row => {
+    const session = ledgerSession(row);
+    const acpSessionId = archiveRegistryAcpSessionId(row);
+    return { ...session, ...(acpSessionId === undefined ? {} : { acpSessionId }) };
+  });
   return mapPool(4, sessions, async session => ({
     ...session,
     active: await honestSessionActive(session),
@@ -669,7 +725,11 @@ async function invokeAcpxExport(
   tempPath: string
 ): Promise<unknown> {
   try {
-    return await ctx.client.exportSession(row.session.key, tempPath, row.session.cwd ?? undefined);
+    return await ctx.client.exportSession(
+      acpxArchiveLookupKey(row.session),
+      tempPath,
+      row.session.cwd ?? undefined
+    );
   } catch (error) {
     // A ledger row acpx does not own is not an export failure: bro's
     // journal is the archive evidence for that backend. Ambiguous or
@@ -1124,7 +1184,7 @@ async function pruneOne(
   }
   try {
     await ctx.client.pruneSession(
-      acpxRecordBoundSessionKey(c.session, c.sidecar?.acpxRecordId),
+      acpxRecordBoundSessionKey(acpxArchiveLookupKey(c.sessionRow), c.sidecar?.acpxRecordId),
       c.sessionRow.cwd ?? undefined
     );
     ctx.out(`pruned ${c.session}`);

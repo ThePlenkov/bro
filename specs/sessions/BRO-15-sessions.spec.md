@@ -193,6 +193,13 @@ archivable(s) = gitClean(s.worktree)
   newer timestamped evidence wins; a newer non-verdict journal row is
   activity, never neutrality evidence.
 
+The hook ledger's `sid` is host-native; it has no separate ACP column.
+For bro-spawned sessions, `spawnedBy` joins the repo agent registry,
+whose acp driver records `acpSessionId` after `session/new`. Positive
+provenance becomes the acpx lookup identity while `<host>:<sid>` remains
+the archive/sidecar identity. Without that provenance, resolution still
+uses only exact acpSessionId/record-id/name matches; ambiguity refuses.
+
 Fail-closed, like every guard probe: a leg that can't verify (no
 upstream, review host unreachable, status error) yields **not
 archivable** — a predicate that can't verify doesn't assert, and
