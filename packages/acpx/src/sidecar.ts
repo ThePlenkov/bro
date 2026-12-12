@@ -215,4 +215,7 @@ export function gitSidecar(input: {
 
 /** dirname re-export kept inside the module so callers never re-derive
  *  "next to the export" themselves. */
-export const sidecarDirOf = (exportPath: string): string => dirname(exportPath);
+/** The sidecar namespace for one export — `sidecars/` beside it, matching
+ *  the canonical write layout; external callers pair exports with
+ *  provenance through exactly this derivation. */
+export const sidecarDirOf = (exportPath: string): string => join(dirname(exportPath), 'sidecars');

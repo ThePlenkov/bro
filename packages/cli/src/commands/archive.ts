@@ -14,15 +14,7 @@
  * `exportFile` is the binding between them.
  */
 import { randomUUID } from 'node:crypto';
-import {
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   type LedgerFacade,
@@ -38,7 +30,6 @@ import {
 } from '@broject/core';
 import {
   type ArchiveRow,
-  eventsDir,
   eventsFile,
   retentionVerdict,
   rowVerdict,
@@ -396,22 +387,32 @@ function resolveArchiveDir(dir: string, deps: ArchiveDeps, explicit?: string): s
   return defaultArchiveDir(dir);
 }
 
+/** Export and sidecar are one layout — an ahp store rooted anywhere
+ *  else would split the pair prune pairs by. Validated at composition
+ *  time, never after bytes moved. */
+function assertAhpStoreLayout(
+  store: SessionStoreComposition,
+  dir: string,
+  archiveDir: string
+): void {
+  if (store.backend !== 'ahp') return;
+  if (store.dir === undefined) {
+    throw new CommandError(
+      'error: ahp archive store dir is missing — export and sidecar are one layout',
+      EXIT.error
+    );
+  }
+  if (resolve(dir, store.dir) !== resolve(archiveDir)) {
+    throw new CommandError(
+      'error: ahp archive store must be rooted at the archive dir — export and sidecar are one layout',
+      EXIT.error
+    );
+  }
+}
+
 function resolveStore(dir: string, deps: ArchiveDeps, archiveDir: string): SessionStoreComposition {
   if (deps.store !== undefined) {
-    if (deps.store.backend === 'ahp') {
-      if (deps.store.dir === undefined) {
-        throw new CommandError(
-          'error: ahp archive store dir is missing — export and sidecar are one layout',
-          EXIT.error
-        );
-      }
-      if (resolve(dir, deps.store.dir) !== resolve(archiveDir)) {
-        throw new CommandError(
-          'error: ahp archive store must be rooted at the archive dir — export and sidecar are one layout',
-          EXIT.error
-        );
-      }
-    }
+    assertAhpStoreLayout(deps.store, dir, archiveDir);
     return deps.store;
   }
   const section = sessionStoreSection(dir);
@@ -506,7 +507,13 @@ async function runStatus(argv: string[], deps: ArchiveDeps): Promise<number> {
   } else {
     for (const line of archiveStatusTable(rows)) out(line);
   }
-  if (rest.length === 1 && rows.length === 0) return EXIT.error;
+  return statusExit(rows, rest.length === 1);
+}
+
+/** A named filter matching nothing is not an all-clear — it is zero
+ *  evidence, and zero evidence fails closed. */
+function statusExit(rows: ArchiveStatusRow[], namedFilter: boolean): number {
+  if (namedFilter && rows.length === 0) return EXIT.error;
   return rows.some(row => !row.verdict.archivable) ? EXIT.error : EXIT.ok;
 }
 
@@ -955,48 +962,35 @@ interface RepoJournalScan {
   unverifiable: boolean;
 }
 
-/** Minimal synchronous scan of the session repo's journal mtimes. Missing
- *  journal directories are absence of rows; filesystem/read failures are
- *  unverifiable and the deletion path fails closed. */
-function scanRepoJournalMtimes(cwd: string): RepoJournalScan {
+/** The mtime of THIS session's own journal — sibling sessions' activity
+ *  is not evidence against this archive. A session without an agent
+ *  identity carries no journal to compare: verified absence, not
+ *  unverifiability. Filesystem/read failures fail closed. */
+function scanSessionJournalMtime(cwd: string, agentId: string | undefined): RepoJournalScan {
+  if (agentId === undefined) return { newest: undefined, unverifiable: false };
   const common = gitCommonDir(cwd, GIT_SYNC_PROBE_TIMEOUT_MS);
   if (common === null) return { newest: undefined, unverifiable: false };
-  const dir = eventsDir(common);
-  let names: string[];
+  const file = eventsFile(common, agentId);
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the git-common-derived bro/agents journal root
-    names = readdirSync(dir);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is eventsFile's git-common-derived journal path for the registry-issued agent id
+    return { newest: statSync(file).mtimeMs, unverifiable: false };
   } catch (error) {
     const missing = isRecord(error) && error.code === 'ENOENT';
     return { newest: undefined, unverifiable: !missing };
   }
-  let newest: number | undefined;
-  for (const name of names.filter(name => name.endsWith('.events.jsonl'))) {
-    try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the journal root with one readdir entry filtered to the journal suffix
-      const mtime = statSync(join(dir, name)).mtimeMs;
-      newest = newest === undefined ? mtime : Math.max(newest, mtime);
-    } catch {
-      return { newest: undefined, unverifiable: true };
-    }
-  }
-  return { newest, unverifiable: false };
 }
 
-function journalAdvancedSinceArchive(car: GitSidecar, cwd: string): 'yes' | 'no' | 'unknown' {
-  const scan = scanRepoJournalMtimes(cwd);
+function journalAdvancedSinceArchive(
+  car: GitSidecar,
+  cwd: string,
+  agentId: string | undefined
+): 'yes' | 'no' | 'unknown' {
+  const scan = scanSessionJournalMtime(cwd, agentId);
   if (scan.unverifiable) return 'unknown';
   if (scan.newest === undefined) return 'no';
   return scan.newest > Date.parse(car.archivedAt) ? 'yes' : 'no';
 }
 
-/** Deletion-time re-verification. The archive-time pair is necessary but
- *  not sufficient: before calling prune we require the session still
- *  inactive, the recorded worktree/branch identity unchanged, every git
- *  verdict leg still passing, and the session branch head exactly equal to
- *  the sidecar's archived head. HEAD equality is deliberately stricter
- *  than "still pushed" — a moved branch is new work the archive did not
- *  evidence, so prune refuses rather than reasoning across it. */
 /** Every way the archive snapshot can have gone stale between the sidecar
  *  write and the deletion call — one linear ladder, each rung a refusal.
  *  Extracted from pruneRefusal so the evidence re-read sandwich reads at
@@ -1013,12 +1007,19 @@ function archiveStalenessRefusal(
   if (legRefusal !== undefined) return legRefusal;
   const head = edges.headSha(s.cwd, s.branch);
   if (archivedHeadMoved(car, head)) return 'HEAD moved or is unverifiable since archive';
-  const advanced = journalAdvancedSinceArchive(car, s.cwd);
+  const advanced = journalAdvancedSinceArchive(car, s.cwd, s.agentId);
   if (advanced === 'yes') return 'journal advanced since archive';
   if (advanced === 'unknown') return 'journal activity unverifiable';
   return undefined;
 }
 
+/** Deletion-time re-verification. The archive-time pair is necessary but
+ *  not sufficient: before calling prune we require the session still
+ *  inactive, the recorded worktree/branch identity unchanged, every git
+ *  verdict leg still passing, and the session branch head exactly equal to
+ *  the sidecar's archived head. HEAD equality is deliberately stricter
+ *  than "still pushed" — a moved branch is new work the archive did not
+ *  evidence, so prune refuses rather than reasoning across it. */
 function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undefined {
   const evidence = freshPruneEvidence(c);
   if (evidence === undefined) return 'export evidence degraded';
