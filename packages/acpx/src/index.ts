@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, readFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { RetentionVerdict } from '@broject/acp-session';
 import type { AcpRuntimeHandle, AcpRuntimeStatus, SessionWatchEvent } from 'acpx/runtime';
 import {
@@ -109,6 +111,12 @@ interface AcpxLocalSessionRecord {
   acpSessionId?: string;
   name?: string;
   cwd?: string;
+  closed: boolean;
+  closedAtMs?: number;
+  lastUsedAtMs?: number;
+  agentStartedAtMs?: number;
+  lastPromptAtMs?: number;
+  eventLogActivePath?: string;
 }
 
 const nonEmptyString = (value: unknown): value is string =>
@@ -116,6 +124,23 @@ const nonEmptyString = (value: unknown): value is string =>
 
 const validStringProp = (value: unknown): string | undefined =>
   nonEmptyString(value) ? value : undefined;
+
+const validTimeProp = (value: unknown): number | undefined => {
+  if (!nonEmptyString(value)) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? undefined : parsed;
+};
+
+function eventLogActivePath(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  return validStringProp(value.active_path);
+}
+
+function definedProps<T extends Record<string, unknown>>(props: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(props).filter(([, propValue]) => propValue !== undefined)
+  ) as Partial<T>;
+}
 
 function localSessionRecord(value: unknown): AcpxLocalSessionRecord {
   if (!isRecord(value)) {
@@ -125,14 +150,19 @@ function localSessionRecord(value: unknown): AcpxLocalSessionRecord {
   if (recordId === undefined) {
     throw new Error('acpx sessions list returned a record without acpxRecordId');
   }
-  const acpSessionId = validStringProp(value.acpSessionId);
-  const name = validStringProp(value.name);
-  const cwd = validStringProp(value.cwd);
   return {
     recordId,
-    ...(acpSessionId === undefined ? {} : { acpSessionId }),
-    ...(name === undefined ? {} : { name }),
-    ...(cwd === undefined ? {} : { cwd }),
+    ...definedProps({
+      acpSessionId: validStringProp(value.acpSessionId),
+      name: validStringProp(value.name),
+      cwd: validStringProp(value.cwd),
+      closedAtMs: validTimeProp(value.closedAt),
+      lastUsedAtMs: validTimeProp(value.lastUsedAt),
+      agentStartedAtMs: validTimeProp(value.agentStartedAt),
+      lastPromptAtMs: validTimeProp(value.lastPromptAt),
+      eventLogActivePath: eventLogActivePath(value.eventLog),
+    }),
+    closed: value.closed === true,
   };
 }
 
@@ -183,6 +213,216 @@ async function resolveArchiveRecord(
   return matches[0];
 }
 
+export type AcpxArchiveLivenessState = 'active' | 'inactive' | 'unverifiable' | 'missing';
+
+/** acpx-native liveness evidence. `observedAt` is the newest timestamped
+ *  transition behind the state (close, prompt/owner start, or turn-lock
+ *  publication), NOT the probe wall-clock time; archive fusion compares it
+ *  with journal rows so newer bro journal evidence can win. */
+export interface AcpxArchiveLiveness {
+  state: AcpxArchiveLivenessState;
+  recordId?: string;
+  observedAt?: number;
+  reason: string;
+}
+
+interface AcpxRuntimeEvidence {
+  state: Exclude<AcpxArchiveLivenessState, 'missing'>;
+  observedAt?: number;
+  reason: string;
+}
+
+const runtimeEvidence = (
+  state: AcpxRuntimeEvidence['state'],
+  reason: string,
+  observedAt?: number
+): AcpxRuntimeEvidence => ({
+  state,
+  reason,
+  ...(observedAt === undefined ? {} : { observedAt }),
+});
+
+const newestTime = (...times: (number | undefined)[]): number | undefined =>
+  times
+    .filter((value): value is number => value !== undefined)
+    .reduce<number | undefined>(
+      (newest, value) => (newest === undefined || value > newest ? value : newest),
+      undefined
+    );
+
+const recordObservedAt = (record: AcpxLocalSessionRecord): number | undefined =>
+  newestTime(
+    record.closedAtMs,
+    record.lastUsedAtMs,
+    record.agentStartedAtMs,
+    record.lastPromptAtMs
+  );
+
+function statusArgv(key: ArchiveSessionKey, record: AcpxLocalSessionRecord): string[] {
+  if (record.cwd === undefined) {
+    throw new Error('acpx status probe requires the session record cwd');
+  }
+  // `--cwd` is a global acpx option and must precede the agent token; the
+  // record's own cwd binds status to exactly the resolved session scope.
+  return [
+    '--cwd',
+    record.cwd,
+    key.agent,
+    'status',
+    ...(record.name === undefined ? [] : ['--session', record.name]),
+  ];
+}
+
+function turnLockPath(record: AcpxLocalSessionRecord): string | undefined {
+  const activePath = record.eventLogActivePath;
+  if (activePath === undefined || !isAbsolute(activePath)) return undefined;
+  const safeId = encodeURIComponent(record.recordId);
+  if (basename(activePath) !== `${safeId}.stream.ndjson`) return undefined;
+  // acpx 0.24 derives `<safe-id>.stream.lock` beside the active stream the
+  // public `--local` record exposes as eventLog.active_path.
+  return join(dirname(activePath), `${safeId}.stream.lock`);
+}
+
+type PidLiveness = 'alive' | 'dead' | 'unknown';
+
+const turnPidEvidence = {
+  alive: { state: 'active', reason: 'live acpx turn lock' },
+  dead: { state: 'inactive', reason: 'stale acpx turn lock' },
+  unknown: { state: 'unverifiable', reason: 'acpx turn lock owner is unverifiable' },
+} as const satisfies Record<PidLiveness, { state: AcpxRuntimeEvidence['state']; reason: string }>;
+
+function probePid(pid: number): PidLiveness {
+  try {
+    process.kill(pid, 0);
+    return 'alive';
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ESRCH') return 'dead';
+    if (isRecord(error) && error.code === 'EPERM') return 'alive';
+    return 'unknown';
+  }
+}
+
+function lockPayloadPid(value: unknown): number | undefined {
+  if (!isRecord(value)) return undefined;
+  const pid = value.pid;
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** One pinned read of the lock path: open, fstat and read share a single
+ *  descriptor, so content and mtime are the same lock-file generation even
+ *  when acpx atomically replaces the path. O_NONBLOCK keeps a FIFO at the
+ *  path from parking the probe on a writer that never comes, and the
+ *  regular-file check keeps a device path from streaming unbounded data. */
+async function readTurnLockPinned(path: string): Promise<{ raw: string; observedAt: number }> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error('acpx turn lock is not a regular file');
+    return { raw: await handle.readFile('utf8'), observedAt: info.mtimeMs };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+/** A live acpx turn lock is turn evidence; a missing or dead-pid lock is
+ *  absence of a turn. Anything malformed/unreadable is unverifiable and
+ *  therefore fails closed in the caller. PID reuse can only over-report a
+ *  stale lock as live, never under-report a dead owner as gone. */
+async function turnLockEvidence(record: AcpxLocalSessionRecord): Promise<AcpxRuntimeEvidence> {
+  const path = turnLockPath(record);
+  if (path === undefined)
+    return runtimeEvidence('unverifiable', 'acpx turn lock path is unverifiable');
+  let raw: string;
+  let observedAt: number;
+  try {
+    const pinned = await readTurnLockPinned(path);
+    raw = pinned.raw;
+    observedAt = pinned.observedAt;
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') {
+      return runtimeEvidence('inactive', 'no acpx turn lock');
+    }
+    return runtimeEvidence('unverifiable', 'acpx turn lock is unreadable');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    void error;
+    return runtimeEvidence('unverifiable', 'acpx turn lock is malformed', observedAt);
+  }
+  const pid = lockPayloadPid(parsed);
+  if (pid === undefined) {
+    return runtimeEvidence('unverifiable', 'acpx turn lock owner is malformed', observedAt);
+  }
+  const mapped = turnPidEvidence[probePid(pid)];
+  return runtimeEvidence(mapped.state, mapped.reason, observedAt);
+}
+
+function statusRecordMatches(payload: unknown, record: AcpxLocalSessionRecord): boolean {
+  return isRecord(payload) && payload.acpxRecordId === record.recordId;
+}
+
+async function ownerEvidence(
+  key: ArchiveSessionKey,
+  record: AcpxLocalSessionRecord,
+  options: AcpxCliOptions
+): Promise<AcpxRuntimeEvidence> {
+  const status: unknown = await runAcpxArgv(statusArgv(key, record), options);
+  if (!statusRecordMatches(status, record)) {
+    return runtimeEvidence('unverifiable', 'acpx status did not bind to the resolved record');
+  }
+  const state = isRecord(status) ? status.status : undefined;
+  if (state === 'alive') return runtimeEvidence('active', 'acpx queue owner is alive');
+  if (state === 'idle') return turnLockEvidence(record);
+  return runtimeEvidence('unverifiable', 'acpx queue owner state is unavailable');
+}
+
+const withRecordTime = (
+  evidence: AcpxRuntimeEvidence,
+  record: AcpxLocalSessionRecord
+): AcpxRuntimeEvidence =>
+  runtimeEvidence(
+    evidence.state,
+    evidence.reason,
+    newestTime(evidence.observedAt, recordObservedAt(record))
+  );
+
+/** Probe acpx-native runtime evidence for one archive identity. `missing`
+ *  means the identity is not an acpx-local record; every backend/protocol
+ *  failure is `unverifiable`, never silently inactive. Closed records are
+ *  inactive without a status probe. Open records require acpx's owner
+ *  status plus the turn lock: an alive owner blocks because acpx export
+ *  itself refuses locked/running sessions, while only `idle` + no live
+ *  turn lock is inactive evidence. */
+export async function probeArchiveSessionLiveness(
+  session: string,
+  cwd?: string,
+  options: AcpxCliOptions = {}
+): Promise<AcpxArchiveLiveness> {
+  const key = splitArchiveSessionKey(session);
+  try {
+    const record = await resolveArchiveRecord(key, cwd, options);
+    if (record === undefined) {
+      return { state: 'missing', reason: 'no acpx-local record' };
+    }
+    if (record.closed) {
+      const evidence = runtimeEvidence(
+        'inactive',
+        'acpx record is closed',
+        recordObservedAt(record)
+      );
+      return { ...evidence, recordId: record.recordId };
+    }
+    const evidence = withRecordTime(await ownerEvidence(key, record, options), record);
+    return { ...evidence, recordId: record.recordId };
+  } catch (error) {
+    void error;
+    return { state: 'unverifiable', reason: 'acpx runtime status is unavailable' };
+  }
+}
+
 function exportArgv(
   key: ArchiveSessionKey,
   record: AcpxLocalSessionRecord,
@@ -213,9 +453,17 @@ function assertExactPruneSelection(session: string, ids: string[], recordId: str
   }
 }
 
-function dryRunPruneIds(key: ArchiveSessionKey, options: AcpxCliOptions): Promise<string[]> {
-  return runAcpxArgv<AcpxPruneResult>([key.agent, 'sessions', 'prune', '--dry-run'], options).then(
-    dry => prunedRecordIds(dry)
+function pruneArgv(key: ArchiveSessionKey, cutoff: string, dryRun: boolean): string[] {
+  return [key.agent, 'sessions', 'prune', ...(dryRun ? ['--dry-run'] : []), '--before', cutoff];
+}
+
+function dryRunPruneIds(
+  key: ArchiveSessionKey,
+  cutoff: string,
+  options: AcpxCliOptions
+): Promise<string[]> {
+  return runAcpxArgv<AcpxPruneResult>(pruneArgv(key, cutoff, true), options).then(dry =>
+    prunedRecordIds(dry)
   );
 }
 
@@ -233,6 +481,15 @@ async function readExportedRecordId(destination: string): Promise<unknown> {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- destination is the fresh archive-dir-confined export path this invocation just wrote
   const exported: unknown = JSON.parse(await readFile(destination, 'utf8'));
   return exportedRecordId(exported);
+}
+
+/** The facade's optional metadata envelope for export callers. The method
+ *  remains `unknown`-typed for alternate archive clients, but the acpx
+ *  implementation returns this shape so archive provenance can carry the
+ *  exact verified record id into prune. */
+export function acpxExportResultRecordId(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  return nonEmptyString(value.recordId) ? value.recordId : undefined;
 }
 
 /** Pure validation — synchronous by nature: the mismatch is a protocol
@@ -268,7 +525,7 @@ export function createArchiveClient(options: AcpxCliOptions = {}): AcpxArchiveCl
       if (record === undefined) throw new AcpxArchiveRecordMissingError(session);
       const result = await runAcpxArgv(exportArgv(key, record, destination, cwd), options);
       assertRecordMatches(session, await readExportedRecordId(destination), record);
-      return result;
+      return { recordId: record.recordId, result };
     },
     importSession: async archive => {
       const agent = await agentNameFromArchive(archive);
@@ -276,15 +533,26 @@ export function createArchiveClient(options: AcpxCliOptions = {}): AcpxArchiveCl
     },
     pruneSession: async (session, cwd) => {
       const key = splitArchiveSessionKey(session);
+      // acpx still exposes no record selector. Freeze the prune cutoff before
+      // record resolution so a close during that RPC is outside the destructive
+      // invocation's selection window (`closedAt < cutoff`). The same cutoff is
+      // revalidated immediately before prune; the residual race is a close whose
+      // timestamp precedes the cutoff but whose record write becomes visible
+      // only after the second dry-run read.
+      const cutoff = new Date().toISOString();
       const record = await resolveArchiveRecord(key, cwd, options);
       if (record === undefined) throw new AcpxArchiveRecordMissingError(session);
-      assertExactPruneSelection(session, await dryRunPruneIds(key, options), record.recordId);
-      // acpx still exposes only an agent-wide prune. Re-read the closed set
-      // immediately before the destructive call: this narrows the dry-run →
-      // prune race to milliseconds, while upstream selective prune remains
-      // the elimination fix.
-      assertExactPruneSelection(session, await dryRunPruneIds(key, options), record.recordId);
-      return runAcpxArgv([key.agent, 'sessions', 'prune'], options);
+      assertExactPruneSelection(
+        session,
+        await dryRunPruneIds(key, cutoff, options),
+        record.recordId
+      );
+      assertExactPruneSelection(
+        session,
+        await dryRunPruneIds(key, cutoff, options),
+        record.recordId
+      );
+      return runAcpxArgv(pruneArgv(key, cutoff, false), options);
     },
   };
 }

@@ -100,3 +100,16 @@ test('optional fields drop out of the document instead of serializing undefined'
   assert.equal('pr' in car, false);
   assert.deepEqual(car.blockedBy, ['dirty', 'unpushed', 'active']);
 });
+
+test('the optional acpx record binding round-trips and empty bindings fail validation', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bro-sidecar-record-'));
+  try {
+    const car = { ...fixture(), acpxRecordId: 'rec-1' };
+    const path = writeGitSidecar(dir, car);
+    assert.equal(readGitSidecar(path)?.acpxRecordId, 'rec-1');
+    writeFileSync(path, JSON.stringify({ ...car, acpxRecordId: '' }), 'utf8');
+    assert.equal(readGitSidecar(path), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -182,10 +182,23 @@ archivable(s) = gitClean(s.worktree)
   unpushed** (never delete what has no remote copy);
 - `prOpen` — review-host open PR for the worktree's branch, the
   same facade `bro cleanup` queries for merged state;
-- `sessionActive` — acpx `status` (`running` → active; `idle`/
-  `dead` → not) for acpx sessions; the archive LED
-  (`rowVerdict`/`eventsVerdict`) for bro-managed fleet sessions —
-  `working`/`blocked` are active, `idle` is not.
+- `sessionActive` — acpx-native sessions fuse the local record,
+  owner status, and turn-lock evidence: a closed record is inactive;
+  an open record is inactive only when acpx reports an idle owner AND
+  no live turn lock exists. An alive owner or live turn lock is active;
+  dead/unreachable/mismatched status is unverifiable and therefore
+  active. Bro-managed sessions use the archive LED
+  (`rowVerdict`/`eventsVerdict`) — `working`/`blocked` are active,
+  `idle` is not. When both acpx and bro journal evidence exist, the
+  newer timestamped evidence wins; a newer non-verdict journal row is
+  activity, never neutrality evidence.
+
+The hook ledger's `sid` is host-native; it has no separate ACP column.
+For bro-spawned sessions, `spawnedBy` joins the repo agent registry,
+whose acp driver records `acpSessionId` after `session/new`. Positive
+provenance becomes the acpx lookup identity while `<host>:<sid>` remains
+the archive/sidecar identity. Without that provenance, resolution still
+uses only exact acpSessionId/record-id/name matches; ambiguity refuses.
 
 Fail-closed, like every guard probe: a leg that can't verify (no
 upstream, review host unreachable, status error) yields **not
@@ -207,8 +220,9 @@ bro archive prune [--dry-run]  # delete ONLY sessions with a completed
 
 Sidecar `sidecars/<session>.git.json` inside the archive root, with the
 export document itself at that root: worktree, branch, base/head SHAs,
-PR, verdict legs, archived-at — so a restored import can be re-dated
-and re-audited later.
+PR, verdict legs, archived-at, and the verified acpx record id when the
+export is acpx-owned — so a restored import can be re-dated and
+re-audited later, and prune can rebind to the exact record.
 
 ### 4. Hooks — one probe, one guard, no new hot-path cost
 
