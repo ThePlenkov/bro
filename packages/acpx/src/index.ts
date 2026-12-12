@@ -308,6 +308,23 @@ function lockPayloadPid(value: unknown): number | undefined {
   return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
 }
 
+/** One pinned read of the lock path: open, fstat and read share a single
+ *  descriptor, so content and mtime are the same lock-file generation even
+ *  when acpx atomically replaces the path. O_NONBLOCK keeps a FIFO at the
+ *  path from parking the probe on a writer that never comes, and the
+ *  regular-file check keeps a device path from streaming unbounded data. */
+async function readTurnLockPinned(path: string): Promise<{ raw: string; observedAt: number }> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error('acpx turn lock is not a regular file');
+    return { raw: await handle.readFile('utf8'), observedAt: info.mtimeMs };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 /** A live acpx turn lock is turn evidence; a missing or dead-pid lock is
  *  absence of a turn. Anything malformed/unreadable is unverifiable and
  *  therefore fails closed in the caller. PID reuse can only over-report a
@@ -319,22 +336,9 @@ async function turnLockEvidence(record: AcpxLocalSessionRecord): Promise<AcpxRun
   let raw: string;
   let observedAt: number;
   try {
-    // O_NONBLOCK: a FIFO at the lock path must not park the probe on a
-    // writer that never comes. The pinned fstat below rejects everything
-    // that is not a regular file, so a device path can never stream
-    // unbounded data into readFile either.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is bound to the exact encodeURIComponent(recordId) leaf in the acpx-exposed session stream directory
-    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      // fstat/read through one descriptor pin content and mtime to the same
-      // lock-file generation even when acpx atomically replaces the path.
-      const info = await handle.stat();
-      if (!info.isFile()) throw new Error('acpx turn lock is not a regular file');
-      raw = await handle.readFile('utf8');
-      observedAt = info.mtimeMs;
-    } finally {
-      await handle.close().catch(() => undefined);
-    }
+    const pinned = await readTurnLockPinned(path);
+    raw = pinned.raw;
+    observedAt = pinned.observedAt;
   } catch (error) {
     if (isRecord(error) && error.code === 'ENOENT') {
       return runtimeEvidence('inactive', 'no acpx turn lock');
