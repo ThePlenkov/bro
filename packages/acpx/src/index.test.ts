@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createArchiveClient, splitArchiveSessionKey } from './index.ts';
+import {
+  createArchiveClient,
+  probeArchiveSessionLiveness,
+  splitArchiveSessionKey,
+} from './index.ts';
 
 test('archive client keeps the CLI JSON seam in one place', () => {
   const client = createArchiveClient({ executable: 'acpx' });
@@ -25,11 +30,20 @@ function shellQuoted(value: string): string {
   return value.replaceAll("'", "'\\''");
 }
 
+interface FakeAcpxOptions {
+  dryRunJson?: string;
+  statusJson?: string;
+  exportRecordId?: string;
+}
+
 function fakeAcpx(
   dir: string,
   listJson: string,
-  dryRunJson = '{"pruned":["rec-1"]}'
+  options: FakeAcpxOptions = {}
 ): { fake: string; calls(): string[][] } {
+  const dryRunJson = options.dryRunJson ?? '{"pruned":["rec-1"]}';
+  const statusJson = options.statusJson ?? '{}';
+  const exportRecordId = options.exportRecordId ?? 'rec-1';
   const argsFile = join(dir, 'args');
   const fake = join(dir, 'fake-acpx');
   writeFileSync(
@@ -40,6 +54,7 @@ printf '%s\\n' "$@" >> ${JSON.stringify(argsFile)}
 case "$*" in
   *" sessions list"*) printf '%s\\n' '${shellQuoted(listJson)}' ;;
   *" sessions prune --dry-run"*) printf '%s\\n' '${shellQuoted(dryRunJson)}' ;;
+  *" status"*) printf '%s\\n' '${shellQuoted(statusJson)}' ;;
   *)
     out=''
     prev=''
@@ -47,7 +62,7 @@ case "$*" in
       if [ "$prev" = '--output' ]; then out="$arg"; fi
       prev="$arg"
     done
-    if [ -n "$out" ]; then printf '%s\\n' '{"session":{"record_id":"rec-1"}}' > "$out"; fi
+    if [ -n "$out" ]; then printf '%s\\n' '${shellQuoted(JSON.stringify({ session: { record_id: exportRecordId } }))}' > "$out"; fi
     printf '%s\\n' '{"ok":true}' ;;
 esac
 `,
@@ -65,7 +80,13 @@ esac
 }
 
 const finalPruneIssued = (calls: string[][]): boolean =>
-  calls.some(call => call.join(' ') === '--format json claude sessions prune');
+  calls.some(
+    call =>
+      call[2] === 'claude' &&
+      call[3] === 'sessions' &&
+      call[4] === 'prune' &&
+      !call.includes('--dry-run')
+  );
 
 test(
   'export resolves the ACP sid to a local record, then uses <agent> sessions export',
@@ -145,6 +166,48 @@ test('an ambiguous acpx identity fails before export', posixOnly, async () => {
 });
 
 test(
+  'export rejects when the portable document record id does not match the resolved record',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-export-mismatch-'));
+    try {
+      const rig = fakeAcpx(dir, recordList, { exportRecordId: 'rec-2' });
+      await assert.rejects(
+        createArchiveClient({ executable: rig.fake }).exportSession(
+          'claude:sess-1',
+          join(dir, 'out.json'),
+          '/repo'
+        ),
+        /does not match the expected rec-1/
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'export returns the verified record-id envelope for sidecar provenance',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-export-envelope-'));
+    try {
+      const rig = fakeAcpx(dir, recordList);
+      const result = await createArchiveClient({ executable: rig.fake }).exportSession(
+        'claude:sess-1',
+        join(dir, 'out.json'),
+        '/repo'
+      );
+      assert.deepEqual(result, {
+        recordId: 'rec-1',
+        result: { ok: true },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+test(
   'prune resolves the cwd-bound acpx record id and re-checks the dry-run set immediately before prune',
   posixOnly,
   async () => {
@@ -154,9 +217,26 @@ test(
       await createArchiveClient({ executable: rig.fake }).pruneSession('claude:sess-1', '/repo');
       const calls = rig.calls();
       assert.equal(calls.length, 4);
-      assert.deepEqual(calls[1], ['--format', 'json', 'claude', 'sessions', 'prune', '--dry-run']);
-      assert.deepEqual(calls[2], ['--format', 'json', 'claude', 'sessions', 'prune', '--dry-run']);
-      assert.deepEqual(calls[3], ['--format', 'json', 'claude', 'sessions', 'prune']);
+      assert.deepEqual(calls[1]?.slice(0, 7), [
+        '--format',
+        'json',
+        'claude',
+        'sessions',
+        'prune',
+        '--dry-run',
+        '--before',
+      ]);
+      assert.deepEqual(calls[2], calls[1]);
+      assert.deepEqual(calls[3], [
+        '--format',
+        'json',
+        'claude',
+        'sessions',
+        'prune',
+        '--before',
+        calls[1]?.[7],
+      ]);
+      assert.match(calls[1]?.[7] ?? '', /^\d{4}-\d{2}-\d{2}T/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -193,7 +273,7 @@ for (const [name, dryRunJson, pattern] of [
   test(`prune refuses when the dry-run set contains ${name}`, posixOnly, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-prune-refuse-'));
     try {
-      const rig = fakeAcpx(dir, recordList, dryRunJson);
+      const rig = fakeAcpx(dir, recordList, { dryRunJson });
       await assert.rejects(
         createArchiveClient({ executable: rig.fake }).pruneSession('claude:sess-1', '/repo'),
         pattern
@@ -204,3 +284,181 @@ for (const [name, dryRunJson, pattern] of [
     }
   });
 }
+
+const runtimeRecordList = (activePath: string, over: Record<string, unknown> = {}): string =>
+  JSON.stringify([
+    {
+      acpxRecordId: 'rec-1',
+      acpSessionId: 'sess-1',
+      name: 'work-one',
+      cwd: '/repo',
+      lastUsedAt: '2026-12-11T00:00:00.000Z',
+      eventLog: { active_path: activePath },
+      ...over,
+    },
+  ]);
+
+const streamPath = (dir: string): string => join(dir, 'rec-1.stream.ndjson');
+const lockPath = (dir: string): string => join(dir, 'rec-1.stream.lock');
+const idleStatus = '{"action":"status_snapshot","status":"idle","acpxRecordId":"rec-1"}';
+
+test(
+  'acpx liveness treats a closed local record as inactive without a status probe',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-closed-'));
+    try {
+      const list = runtimeRecordList(streamPath(dir), {
+        closed: true,
+        closedAt: '2026-12-11T00:00:01.000Z',
+      });
+      const rig = fakeAcpx(dir, list);
+      const probe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+        executable: rig.fake,
+      });
+      assert.equal(probe.state, 'inactive');
+      assert.equal(probe.recordId, 'rec-1');
+      assert.equal(probe.observedAt, Date.parse('2026-12-11T00:00:01.000Z'));
+      assert.equal(
+        rig.calls().some(call => call.includes('status')),
+        false
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'acpx liveness requires idle owner plus no live turn lock for an open record',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-idle-'));
+    try {
+      const rig = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), { statusJson: idleStatus });
+      const probe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+        executable: rig.fake,
+      });
+      assert.equal(probe.state, 'inactive');
+      assert.equal(probe.reason, 'no acpx turn lock');
+      assert.deepEqual(rig.calls()[1], [
+        '--format',
+        'json',
+        '--cwd',
+        '/repo',
+        'claude',
+        'status',
+        '--session',
+        'work-one',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test('acpx liveness marks a live owner or live turn lock active', posixOnly, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-active-'));
+  try {
+    const aliveStatus = '{"action":"status_snapshot","status":"alive","acpxRecordId":"rec-1"}';
+    const owner = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), { statusJson: aliveStatus });
+    const ownerProbe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+      executable: owner.fake,
+    });
+    assert.equal(ownerProbe.state, 'active');
+
+    writeFileSync(lockPath(dir), JSON.stringify({ pid: process.pid }), 'utf8');
+    const turn = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), { statusJson: idleStatus });
+    const turnProbe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+      executable: turn.fake,
+    });
+    assert.equal(turnProbe.state, 'active');
+    assert.equal(turnProbe.reason, 'live acpx turn lock');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  'acpx liveness fails closed without hanging when the turn lock is a FIFO',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-fifo-'));
+    try {
+      execSync(`mkfifo ${lockPath(dir)}`);
+      const rig = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), { statusJson: idleStatus });
+      const probe = await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+        executable: rig.fake,
+      });
+      assert.equal(probe.state, 'unverifiable');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'acpx liveness fails closed on a status mismatch, dead owner, or malformed turn lock',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-closed-'));
+    try {
+      const mismatch = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), {
+        statusJson: '{"action":"status_snapshot","status":"idle","acpxRecordId":"rec-2"}',
+      });
+      assert.equal(
+        (await probeArchiveSessionLiveness('claude:sess-1', '/repo', { executable: mismatch.fake }))
+          .state,
+        'unverifiable'
+      );
+      const dead = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), {
+        statusJson: '{"action":"status_snapshot","status":"dead","acpxRecordId":"rec-1"}',
+      });
+      assert.equal(
+        (await probeArchiveSessionLiveness('claude:sess-1', '/repo', { executable: dead.fake }))
+          .state,
+        'unverifiable'
+      );
+      writeFileSync(lockPath(dir), 'not-json\n', 'utf8');
+      const malformed = fakeAcpx(dir, runtimeRecordList(streamPath(dir)), {
+        statusJson: idleStatus,
+      });
+      assert.equal(
+        (
+          await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+            executable: malformed.fake,
+          })
+        ).state,
+        'unverifiable'
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'acpx liveness reports missing separately from unverifiable backend failure',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-live-missing-'));
+    try {
+      const missing = fakeAcpx(dir, '[]');
+      assert.equal(
+        (await probeArchiveSessionLiveness('claude:sess-1', '/repo', { executable: missing.fake }))
+          .state,
+        'missing'
+      );
+      assert.equal(
+        (
+          await probeArchiveSessionLiveness('claude:sess-1', '/repo', {
+            executable: join(dir, 'absent'),
+          })
+        ).state,
+        'unverifiable'
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
