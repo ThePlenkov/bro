@@ -299,16 +299,15 @@ async function asyncHasUnpushed(cwd: string, branch: string): Promise<boolean | 
   return ahead === undefined ? undefined : ahead !== '0';
 }
 
-async function asyncOpenPr(cwd: string, branch: string): Promise<number | null | undefined> {
+/** ReviewFacade exposes prsForBranch synchronously today — so the
+ *  implementation is an ordinary sync function and the promise the probe
+ *  contract expects is adapted once, explicitly, at the edge construction
+ *  (GitHub's wider async connector migration is tracked separately). Host
+ *  failure is undefined → fail closed. */
+function openPrSync(cwd: string, branch: string): number | null | undefined {
   try {
-    // ReviewFacade still exposes prsForBranch synchronously. The edge is
-    // async at the probe contract boundary; GitHub's wider async connector
-    // migration is tracked separately rather than inventing a second host
-    // resolution path here. Host failure remains undefined → fail closed.
-    return await Promise.resolve().then(() => {
-      const prs = reviewHost(cwd, loadConfig(cwd).connectors).prsForBranch(branch);
-      return prs.length === 0 ? null : prs[0];
-    });
+    const prs = reviewHost(cwd, loadConfig(cwd).connectors).prsForBranch(branch);
+    return prs.length === 0 ? null : prs[0];
   } catch {
     return undefined;
   }
@@ -373,7 +372,7 @@ export function defaultArchiveEligibleEdges(): ArchiveEligibleEdges {
   return {
     gitClean: asyncGitClean,
     hasUnpushed: asyncHasUnpushed,
-    openPr: asyncOpenPr,
+    openPr: (cwd, branch) => Promise.resolve(openPrSync(cwd, branch)),
     branch: asyncBranch,
     activeSessions: activeSessionsIn,
     journalMtimes: scanJournalMtimes,

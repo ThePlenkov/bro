@@ -207,17 +207,23 @@ function exportedRecordId(exported: unknown): unknown {
  *  the portable document itself carries the authoritative record id.
  *  Verify it before bro writes provenance that could authorize pruning
  *  the session we intended to archive rather than a same-name sibling. */
-async function assertExportedRecord(
-  destination: string,
-  session: string,
-  record: AcpxLocalSessionRecord
-): Promise<void> {
+async function readExportedRecordId(destination: string): Promise<unknown> {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- destination is the fresh archive-dir-confined export path this invocation just wrote
   const exported: unknown = JSON.parse(await readFile(destination, 'utf8'));
-  const actual = exportedRecordId(exported);
+  return exportedRecordId(exported);
+}
+
+/** Pure validation — synchronous by nature: the mismatch is a protocol
+ *  violation the caller learns as an ordinary thrown error, not a
+ *  rejection needing an awaiting caller at the throw site. */
+function assertRecordMatches(
+  session: string,
+  actual: unknown,
+  record: AcpxLocalSessionRecord
+): void {
   if (actual !== record.recordId) {
     throw new Error(
-      `acpx export for ${session} wrote record ${String(actual ?? '<missing>')} instead of ${record.recordId}`
+      `acpx export for ${session} wrote record ${actual ?? '<missing>'} instead of ${record.recordId}`
     );
   }
 }
@@ -236,7 +242,7 @@ export function createArchiveClient(options: AcpxCliOptions = {}): AcpxArchiveCl
       const record = await resolveArchiveRecord(key, cwd, options);
       if (record === undefined) throw new AcpxArchiveRecordMissingError(session);
       const result = await runAcpxArgv(exportArgv(key, record, destination, cwd), options);
-      await assertExportedRecord(destination, session, record);
+      assertRecordMatches(session, await readExportedRecordId(destination), record);
       return result;
     },
     importSession: async archive => {
