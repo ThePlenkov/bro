@@ -114,11 +114,15 @@ export async function broArchiveRun(
   return { exported, skipped };
 }
 
-/** The seam leg — method dispatch for the closed `_bro/` prefix. An
- *  unknown method throws: the pump maps it to a JSON-RPC internal
- *  error, and the prefix set stays closed rather than silently growing
- *  a forward hole. */
-export async function broLocalMethod(
+/** The seam leg — method dispatch for the closed `_bro/` prefix.
+ *  Deliberately NOT async: validation failures (unknown method, no
+ *  cwd binding) are synchronous protocol errors the pump shapes into
+ *  JSON-RPC errors from its invocation try/catch — an async body would
+ *  mix two error channels (sync validation vs operational rejection)
+ *  into one, and a scanner cannot tell them apart. Unknown methods
+ *  throw: the prefix set stays closed rather than silently growing a
+ *  forward hole. */
+export function broLocalMethod(
   method: string,
   params: Record<string, unknown> | undefined,
   session: { cwd?: string; sessionId?: string },
