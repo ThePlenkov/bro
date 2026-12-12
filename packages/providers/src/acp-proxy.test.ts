@@ -18,7 +18,7 @@ import { join } from 'node:path';
 // the process alive past the assertions)
 process.env.BRO_TELEMETRY = '0';
 
-import { agent, client, RequestError } from '@agentclientprotocol/sdk';
+import { agent, client, RequestError } from '@agentclientprotocol/sdk/unstable';
 import type {
   AgentConnection,
   AnyMessage,
@@ -28,7 +28,7 @@ import type {
   PermissionOption,
   SessionUpdate,
   Stream,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { gitCommonDir, testGit } from '@broject/core';
 import {
   ACP_PROXY_READ_HIGH_WATER,

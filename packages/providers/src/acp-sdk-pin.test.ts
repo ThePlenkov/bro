@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import type { SessionUpdate, ToolCallContent } from '@agentclientprotocol/sdk/unstable';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const SDK_RANGE = '^2.15.0';
+const SDK_VERSION = '2.15.0';
+const ACPX_NESTED_VERSION = '1.9.0';
+const SDK_PACKAGES = ['packages/acp/model/package.json', 'packages/providers/package.json'];
+const SDK_WORKSPACES = ['packages/providers', 'packages/acp/model'];
+
+function packageFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return packageFiles(path);
+    return entry.name === 'package.json' ? [path] : [];
+  });
+}
+
+function json(path: string): unknown {
+  return JSON.parse(readFileSync(path, 'utf8')) as unknown;
+}
+
+type Lockfile = {
+  packages: Record<string, { version?: string; dependencies?: Record<string, string> }>;
+};
+
+function readLockfile(): Lockfile {
+  return json(join(ROOT, 'package-lock.json')) as Lockfile;
+}
+
+function declaresSdk(path: string): boolean {
+  const pkg = json(path) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  };
+  return (
+    pkg.dependencies?.['@agentclientprotocol/sdk'] !== undefined ||
+    pkg.devDependencies?.['@agentclientprotocol/sdk'] !== undefined
+  );
+}
+
+function sdkDeclaringPackages(): string[] {
+  return packageFiles(join(ROOT, 'packages'))
+    .filter(declaresSdk)
+    .map(path => relative(ROOT, path))
+    .sort();
+}
+
+function assertWorkspaceRanges(lock: Lockfile): void {
+  for (const workspace of SDK_WORKSPACES) {
+    assert.equal(lock.packages[workspace]?.dependencies?.['@agentclientprotocol/sdk'], SDK_RANGE);
+  }
+}
+
+test('the ACP SDK pin is deliberate: one first-party v2 copy, acpx keeps its nested v1 peer', () => {
+  const lock = readLockfile();
+  assert.equal(lock.packages['node_modules/@agentclientprotocol/sdk']?.version, SDK_VERSION);
+  assert.equal(
+    lock.packages['node_modules/acpx/node_modules/@agentclientprotocol/sdk']?.version,
+    ACPX_NESTED_VERSION,
+    'external acpx@0.24.0 remains on its own v1 SDK — it is not forced across the v2 boundary'
+  );
+  assert.deepEqual(sdkDeclaringPackages(), SDK_PACKAGES);
+  assertWorkspaceRanges(lock);
+});
+
+test('the live dependency typechecks the unstable v2 surfaces this migration consumes', () => {
+  const sessionContent: ToolCallContent = { type: 'session', sessionId: 'child-session' };
+  const cursorUpdate: SessionUpdate = { sessionUpdate: 'cursor_update', cursorId: 'cursor-1' };
+  assert.equal(sessionContent.type, 'session');
+  assert.equal(cursorUpdate.sessionUpdate, 'cursor_update');
+});

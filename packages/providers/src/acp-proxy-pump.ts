@@ -1,4 +1,4 @@
-import type { AnyMessage, JsonRpcId, Stream } from '@agentclientprotocol/sdk';
+import type { AnyMessage, JsonRpcId, Stream } from '@agentclientprotocol/sdk/unstable';
 import type { Outbound } from './acp-proxy-outbound.ts';
 import {
   ACP_PROXY_READ_HIGH_WATER,

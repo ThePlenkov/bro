@@ -17,7 +17,7 @@
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { AvailableCommand, Stream } from '@agentclientprotocol/sdk';
+import type { AvailableCommand, Stream } from '@agentclientprotocol/sdk/unstable';
 import {
   CommandError,
   EXIT,

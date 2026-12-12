@@ -390,7 +390,12 @@ export const acpCardRows = /* NOSONAR typescript:S3776 */ (
       rows.push({
         segments: [{ text: '▸ terminal output unavailable', token: 'arg' }],
       });
-    } else if (c.type === 'text') {
+    } else if (c.type === 'session_reference') {
+      blank();
+      rows.push({
+        segments: [{ text: `▸ nested session ${clipTo(c.sessionId, w - 16)}`, token: 'arg' }],
+      });
+    } else {
       if (EMPTY_OUTPUT(c.text)) continue;
       blank();
       for (const l of c.text.split('\n')) {

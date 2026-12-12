@@ -13,14 +13,19 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { client, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
+import {
+  client,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from '@agentclientprotocol/sdk/unstable';
 import type {
   AgentApp,
   ClientRequestHandler,
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionUpdate,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 
 /** What one attach needs — self-contained so the pane never re-reads
  *  config mid-run. */

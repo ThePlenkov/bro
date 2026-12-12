@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// stable client intentionally — independent transport peer interop coverage.
 import { client, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import type {
   ClientContext,
@@ -134,6 +135,56 @@ describe('serve /api/v1/acp — the native ACP transport', () => {
       assert.deepEqual(seen.elicitation, { form: {}, url: {} });
     } finally {
       await c.conn.close();
+      await close();
+    }
+  });
+
+  test('initialize masks v2 unstable capabilities the broker does not register — asserted on the raw wire', async () => {
+    const fake = fakeAcpAgent({
+      agentCapabilities: {
+        quota: {},
+        auth: { status: {}, logout: {} },
+        promptCapabilities: { image: true },
+        mcpCapabilities: { http: true, sse: true, acp: true },
+        sessionCapabilities: {
+          list: {},
+          delete: {},
+          resume: {},
+          fork: {},
+          archive: {},
+          status: {},
+          options: {},
+          title: {},
+          close: {},
+          additionalDirectories: {},
+          systemPrompt: {},
+        },
+      },
+    });
+    const { url, close } = await listenAcp(fake);
+    try {
+      // the stable-client fixture can strip unstable fields during validation;
+      // this assertion reads the initialize response before any client schema
+      const r = await fetch(`${url}/api/v1/acp`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INIT_PARAMS }),
+      });
+      assert.equal(r.status, 200);
+      const body = (await r.json()) as {
+        result?: { agentCapabilities?: Record<string, unknown> };
+      };
+      const caps = body.result?.agentCapabilities ?? {};
+      assert.equal(caps.quota, undefined);
+      assert.equal(caps.auth, undefined);
+      assert.deepEqual(caps.promptCapabilities, { image: true });
+      assert.deepEqual(caps.mcpCapabilities, { http: true, sse: true, acp: true });
+      assert.deepEqual(caps.sessionCapabilities, {
+        close: {},
+        additionalDirectories: {},
+        systemPrompt: {},
+      });
+    } finally {
       await close();
     }
   });

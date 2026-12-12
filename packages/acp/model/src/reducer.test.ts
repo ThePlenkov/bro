@@ -151,3 +151,47 @@ test('a second turn_started keeps the pending permission tracking', () => {
   assert.equal(s.state, 'requires_action');
   assert.equal(s.turn?.openPermissionToolCallIds.length, 1);
 });
+
+test('a session tool-content reference is preserved as an explicit model content variant', () => {
+  let s = createSession();
+  s = reduce(s, started());
+  s = reduce(
+    s,
+    upd(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tool-session',
+        title: 'delegate',
+        status: 'completed',
+        content: [{ type: 'session', sessionId: 'child-session' }],
+      },
+      1100
+    )
+  );
+
+  const item = [...s.items.values()].find(i => i.kind === 'tool_call');
+  assert.equal(item?.kind, 'tool_call');
+  assert.deepEqual(item?.kind === 'tool_call' ? item.content : [], [
+    { type: 'session_reference', sessionId: 'child-session' },
+  ]);
+});
+
+test('recognised but unimplemented unstable updates are explicit ignores, not silent drops', () => {
+  for (const sessionUpdate of ['prompt_suggestions_update', 'cursor_update', 'session_rewound']) {
+    const s0 = createSession();
+    const debug: string[] = [];
+    const s1 = reduce(s0, upd({ sessionUpdate }, 1100), info => debug.push(info.kind));
+    assert.equal(s1, s0);
+    assert.deepEqual(debug, ['ignored_session_update']);
+  }
+});
+
+test('a genuinely unknown update string remains an unknown-update debug signal', () => {
+  const s0 = createSession();
+  const debug: string[] = [];
+  const s1 = reduce(s0, upd({ sessionUpdate: 'future_update' }, 1100), info =>
+    debug.push(info.kind)
+  );
+  assert.equal(s1, s0);
+  assert.deepEqual(debug, ['unknown_session_update']);
+});

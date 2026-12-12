@@ -4,6 +4,7 @@
  *  spoken before the session opens and costs no quota. */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+// stable client intentionally — independent transport peer interop coverage.
 import { client, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import type { ClientConnection, ClientContext, InitializeRequest } from '@agentclientprotocol/sdk';
 import { createHttpStream } from '@agentclientprotocol/sdk/experimental/http-client';

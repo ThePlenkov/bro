@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
 import { fakeAcpAgent } from '@broject/providers/testkit';
 import { loadConfigLayers } from '@broject/core';
 import { PROVIDER_PRESETS, runProvidersCommand } from './providers.ts';

@@ -12,7 +12,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -20,7 +19,7 @@ import {
   type SessionConfigOption,
   type SessionUpdate,
   type StopReason,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { fakeAcpAgent } from '@broject/providers/testkit';
 import { AcpLaneCooldown, otelJournal, type AcpTerminals } from '@broject/providers';
 import {
@@ -131,7 +130,14 @@ async function postMessages(
   cfg: ConductorConfig = CFG
 ): Promise<{ r: Response; url: string; close: () => Promise<void> }> {
   const { url, post, close } = await boot(fake, cfg);
-  return { r: await post(body), url, close };
+  try {
+    return { r: await post(body), url, close };
+  } catch (error) {
+    // a failed first request must not strand the listening server before the
+    // caller ever receives its close handle
+    await close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Collected text_delta payloads from a parsed SSE stream. */
@@ -3350,13 +3356,23 @@ async function upstreamStub(): Promise<{
       );
     });
   });
-  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-  const { port } = server.address() as AddressInfo;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    calls,
-    close: () => new Promise<void>(r => server.close(() => r())),
-  };
+  const closeServer = () => new Promise<void>(r => server.close(() => r()));
+  try {
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    const address = server.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('upstream stub has no loopback port');
+    }
+    return {
+      url: `http://127.0.0.1:${address.port}`,
+      calls,
+      close: closeServer,
+    };
+  } catch (error) {
+    // construction failures after bind must not strand the listening stub
+    await closeServer().catch(() => undefined);
+    throw error;
+  }
 }
 
 describe('conductor fast lane (bro-6asnu)', () => {
@@ -3380,8 +3396,9 @@ describe('conductor fast lane (bro-6asnu)', () => {
   };
 
   test('a classifier-shaped call byte-forwards upstream — no session/new', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'session answer' });
+    const up = await upstreamStub();
     const { r, close } = await postMessages(fake, CLASSIFIER_BODY, fastCfg(up.url));
     try {
       assert.equal(r.status, 200);
@@ -3403,8 +3420,9 @@ describe('conductor fast lane (bro-6asnu)', () => {
   });
 
   test('fast.model rewrites the forwarded body — the inherited-lane fix', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'x' });
+    const up = await upstreamStub();
     const { r, close } = await postMessages(
       fake,
       CLASSIFIER_BODY,
@@ -3422,8 +3440,9 @@ describe('conductor fast lane (bro-6asnu)', () => {
   });
 
   test('a tool-carrying call conducts even inside the token cap', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'agent answer', configOptions: [MODEL_OPTION] });
+    const up = await upstreamStub();
     const { post, close } = await boot(fake, fastCfg(up.url));
     try {
       const r = await post({
@@ -3443,8 +3462,9 @@ describe('conductor fast lane (bro-6asnu)', () => {
   });
 
   test('a session-scale cap conducts — compaction stays on the session lane', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'agent answer', configOptions: [MODEL_OPTION] });
+    const up = await upstreamStub();
     const { post, close } = await boot(fake, fastCfg(up.url));
     try {
       const r = await post({

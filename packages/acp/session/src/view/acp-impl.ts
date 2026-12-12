@@ -20,7 +20,11 @@
  * past — our `toolArg` keeps its exact header/body fidelity.
  */
 
-import type { LoadSessionResponse, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
+import type {
+  LoadSessionResponse,
+  SessionUpdate,
+  StopReason,
+} from '@agentclientprotocol/sdk/unstable';
 import {
   createSession,
   type MarkerItem,
@@ -51,9 +55,10 @@ import { acpLine, lineText } from './acp-lines.ts';
 import type { FoldPolicy, PaneImpl } from './impl.ts';
 
 /** sessionUpdate kinds their reducer handles (items or absorbed
- *  session state — usage/mode/config/commands/info). Anything else
- *  hits their `default` arm and vanishes — those count into the
- *  `▸ N hidden` row the end-user filter owes the reader. */
+ *  session state — usage/mode/config/commands/info). Recognised
+ *  variants outside that subset are explicit reducer ignores (debug-
+ *  visible, never silently dropped); they count into the `▸ N hidden`
+ *  row the end-user filter owes the reader. */
 const ITEM_UPDATES = new Set([
   'user_message_chunk',
   'agent_message_chunk',
@@ -219,6 +224,9 @@ const toolContentOf = (item: ToolCallItem): ToolItem['content'] => {
         break;
       case 'terminal_unavailable':
         content.push({ kind: 'terminal', id: item.toolCallId });
+        break;
+      case 'session_reference':
+        content.push({ kind: 'session', sessionId: c.sessionId });
         break;
     }
   }

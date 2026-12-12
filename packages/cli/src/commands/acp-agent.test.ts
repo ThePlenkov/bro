@@ -21,6 +21,7 @@ process.env.BRO_TELEMETRY = '0';
 const STATE_DIR = mkdtempSync(join(tmpdir(), 'bro-acp-state-'));
 process.env.BRO_STATE_DIR = STATE_DIR;
 
+// stable client intentionally — independent transport peer interop coverage.
 import { client, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type {
   AnyMessage,

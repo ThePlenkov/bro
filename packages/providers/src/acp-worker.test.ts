@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
 import { busProbe, busSocketPath, gitCommonDir, startBusBrokerAt, testGit } from '@broject/core';
 import { acpWorkerArgv } from './acp.ts';
 import { renderAcpUpdate, runAcpWorker } from './acp-worker.ts';
@@ -55,6 +55,64 @@ function findAcpTrace(spans: AcpTraceSpan[]):
     }
   }
   return undefined;
+}
+
+/** Flatten OTLP JSON payloads into the span shape trace assertions use. */
+function spansFromHits(hits: string[]): AcpTraceSpan[] {
+  return hits.flatMap(body => {
+    const parsed = JSON.parse(body) as {
+      resourceSpans: {
+        scopeSpans: {
+          spans: {
+            traceId: string;
+            name: string;
+            spanId: string;
+            parentSpanId?: string;
+            attributes?: { key: string; value: Record<string, unknown> }[];
+          }[];
+        }[];
+      }[];
+    };
+    return parsed.resourceSpans.flatMap(rs =>
+      rs.scopeSpans.flatMap(ss =>
+        ss.spans.map(s => ({
+          traceId: s.traceId,
+          name: s.name,
+          spanId: s.spanId,
+          parentSpanId: s.parentSpanId,
+          attrs: new Map((s.attributes ?? []).map(a => [a.key, Object.values(a.value)[0]])),
+        }))
+      )
+    );
+  });
+}
+
+/** Span ends queue and flush on the unref'd timer — poll the wire. */
+async function collectAcpSpans(hits: string[], deadline: number): Promise<AcpTraceSpan[]> {
+  let spans: AcpTraceSpan[] = [];
+  while (Date.now() < deadline) {
+    spans = spansFromHits(hits);
+    if (findAcpTrace(spans) !== undefined) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return spans;
+}
+
+function restoreEnv(name: string, saved: string | undefined): void {
+  if (saved === undefined) delete process.env[name];
+  else process.env[name] = saved;
+}
+
+function cleanupOtelFixture(
+  server: Server,
+  savedEp: string | undefined,
+  savedTelemetry: string | undefined,
+  dir: string
+): void {
+  restoreEnv('OTEL_EXPORTER_OTLP_ENDPOINT', savedEp);
+  restoreEnv('BRO_TELEMETRY', savedTelemetry);
+  if (server.listening) server.close();
+  if (dir !== '') rmSync(dir, { recursive: true, force: true });
 }
 
 const MODEL_OPTION: SessionConfigOption = {
@@ -707,7 +765,7 @@ describe('runAcpWorker', () => {
   test('an unadvertised agent→client call gets method-not-found and a log line', async () => {
     // a custom peer asking fs/read_text_file mid-prompt — v1 does not
     // advertise filesystem and the worker must say so, not emulate it
-    const { agent } = await import('@agentclientprotocol/sdk');
+    const { agent } = await import('@agentclientprotocol/sdk/unstable');
     const app = agent({ name: 'fs-asker' })
       .onRequest('initialize', ctx => ({
         protocolVersion: ctx.params.protocolVersion,
@@ -747,58 +805,22 @@ describe('runAcpWorker', () => {
         res.writeHead(200).end('{}');
       });
     });
-    await new Promise<void>(res => server.listen(0, '127.0.0.1', res));
-    const addr = server.address();
-    assert.ok(addr !== null && typeof addr !== 'string');
     const savedEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     const savedTelemetry = process.env.BRO_TELEMETRY;
-    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${addr.port}`;
-    delete process.env.BRO_TELEMETRY;
-    const fake = fakeAcpAgent({ replyText: 'done', configOptions: [MODEL_OPTION] });
-    const { spec, dir } = workerSpec({ peer: fake.app });
+    let dir = '';
     try {
-      assert.equal(await runAcpWorker(spec), 0);
-      // span ends queue and flush on the unref'd timer — poll the wire
-      const deadline = Date.now() + SPAWN_SETTLE_TIMEOUT_MS;
-      let spans: {
-        traceId: string;
-        name: string;
-        spanId: string;
-        parentSpanId?: string;
-        attrs: Map<string, unknown>;
-      }[] = [];
-      while (Date.now() < deadline) {
-        spans = hits.flatMap(body => {
-          const parsed = JSON.parse(body) as {
-            resourceSpans: {
-              scopeSpans: {
-                spans: {
-                  traceId: string;
-                  name: string;
-                  spanId: string;
-                  parentSpanId?: string;
-                  attributes?: { key: string; value: Record<string, unknown> }[];
-                }[];
-              }[];
-            }[];
-          };
-          return parsed.resourceSpans.flatMap(rs =>
-            rs.scopeSpans.flatMap(ss =>
-              ss.spans.map(s => ({
-                traceId: s.traceId,
-                name: s.name,
-                spanId: s.spanId,
-                parentSpanId: s.parentSpanId,
-                attrs: new Map((s.attributes ?? []).map(a => [a.key, Object.values(a.value)[0]])),
-              }))
-            )
-          );
-        });
-        if (findAcpTrace(spans) !== undefined) {
-          break;
-        }
-        await new Promise(r => setTimeout(r, 100));
-      }
+      // construction of the fake/spec can fail; the listening server and the
+      // environment are already under cleanup coverage before either happens
+      await new Promise<void>(res => server.listen(0, '127.0.0.1', res));
+      const addr = server.address();
+      assert.ok(addr !== null && typeof addr !== 'string');
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = `http://127.0.0.1:${addr.port}`;
+      delete process.env.BRO_TELEMETRY;
+      const fake = fakeAcpAgent({ replyText: 'done', configOptions: [MODEL_OPTION] });
+      const built = workerSpec({ peer: fake.app });
+      dir = built.dir;
+      assert.equal(await runAcpWorker(built.spec), 0);
+      const spans = await collectAcpSpans(hits, Date.now() + SPAWN_SETTLE_TIMEOUT_MS);
       const trace = findAcpTrace(spans);
       assert.ok(trace, 'complete ACP trace emitted');
       const { open, turn, sess } = trace;
@@ -818,12 +840,7 @@ describe('runAcpWorker', () => {
       assert.ok(rkeys.includes('service.name'));
       assert.ok(rkeys.includes('bro.cwd'));
     } finally {
-      if (savedEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
-      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = savedEp;
-      if (savedTelemetry === undefined) delete process.env.BRO_TELEMETRY;
-      else process.env.BRO_TELEMETRY = savedTelemetry;
-      server.close();
-      rmSync(dir, { recursive: true, force: true });
+      cleanupOtelFixture(server, savedEp, savedTelemetry, dir);
     }
   });
 
