@@ -186,17 +186,26 @@ export async function acpProxy(
       fail(-32601, `${method}: no local handler`);
       return;
     }
-    void local(method, params, {
-      ...(ses?.cwd === undefined ? {} : { cwd: ses.cwd }),
-      ...(sessionId === undefined ? {} : { sessionId }),
-    }).then(
-      result => {
-        answerUpstream(id, result ?? null);
-      },
-      (err: unknown) => {
-        fail(-32603, errText(err));
-      }
-    );
+    // Invoke through a promise chain even though the seam type says it
+    // returns Promise: a JavaScript implementation can still throw before
+    // returning, and a synchronous escape here would strand the client's
+    // request inside the pump. The throw becomes an ordinary rejection —
+    // no try/catch around a non-awaited promise invocation.
+    void Promise.resolve()
+      .then(() =>
+        local(method, params, {
+          ...(ses?.cwd === undefined ? {} : { cwd: ses.cwd }),
+          ...(sessionId === undefined ? {} : { sessionId }),
+        })
+      )
+      .then(
+        result => {
+          answerUpstream(id, result ?? null);
+        },
+        (err: unknown) => {
+          fail(-32603, errText(err));
+        }
+      );
   };
 
   /** Session-scoped downstream writes queue through the session's

@@ -2,137 +2,159 @@
  * The `_bro/` local surface behind the acp-proxy interception (spec
  * bro-acpx §5) — the seam leg the pump calls for every `_bro/` method.
  *
- *   _bro/archiveStatus → { archivable, blockedBy: [...], led }
- *   _bro/archive       → runs archive run for the session's worktree
- *                        and returns the export path(s)
- *
- * The proxy pump owns the interception mechanics; this module owns the
- * archive answer. Both methods scope to the session/new-bound cwd —
- * never the proxy's own cwd, same rule as every other seam leg.
+ * Both methods are confined to the session/new-bound cwd by exact string
+ * match. A named session must resolve to exactly one row inside that cwd;
+ * a foreign-worktree row with the same sid is never retention evidence here.
  */
 import type { PaneLed } from '@broject/acp-session';
 import type { AcpxArchiveClient } from '@broject/acpx';
 import type { SessionJournalRow } from '@broject/session-store';
 import {
+  archiveRun,
   archiveStatusRows,
-  defaultArchiveDir,
   defaultArchiveSessions,
   defaultGitEdges,
-  runArchiveCommand,
   type ArchiveDeps,
   type ArchiveGitEdges,
   type ArchiveSession,
 } from './archive.ts';
-import { type SessionStoreComposition } from '../session-store.ts';
+import type { SessionStoreComposition } from '../session-store.ts';
+import { loadBroConfig } from '../plugins.ts';
 
 export interface BroLocalDeps {
-  sessions?: () => Promise<ArchiveSession[]> | ArchiveSession[];
-  edges?: ArchiveGitEdges;
-  store?: SessionStoreComposition;
-  archiveClient?: AcpxArchiveClient;
-  archiveDir?: string;
-  journalRows?: (session: ArchiveSession) => SessionJournalRow[] | undefined;
+  sessions?: (() => Promise<ArchiveSession[]> | ArchiveSession[]) | undefined;
+  edges?: ArchiveGitEdges | undefined;
+  store?: SessionStoreComposition | undefined;
+  archiveClient?: AcpxArchiveClient | undefined;
+  archiveDir?: string | undefined;
+  journalRows?: ((session: ArchiveSession) => SessionJournalRow[] | undefined) | undefined;
 }
 
-/** The sessions bound to one worktree — plus, when the caller names a
- *  sessionId, any ledger row whose sid matches. The archive question is
- *  always about a worktree's sessions: the ledger is bro's enumeration. */
-async function sessionsForCwd(
-  cwd: string,
-  deps: BroLocalDeps,
-  sessionId?: string
-): Promise<ArchiveSession[]> {
-  const all = await (deps.sessions !== undefined
+/** The exact wire binding every local archive decision is scoped to. */
+export interface BroSessionScope {
+  cwd: string;
+  sessionId?: string | undefined;
+}
+
+async function allSessions(cwd: string, deps: BroLocalDeps): Promise<ArchiveSession[]> {
+  return deps.sessions !== undefined
     ? Promise.resolve(deps.sessions())
-    : defaultArchiveSessions(cwd));
-  return all.filter(s => s.cwd === cwd || (sessionId !== undefined && s.sid === sessionId));
+    : defaultArchiveSessions(cwd);
 }
 
-/** `_bro/archiveStatus` — the merged verdict over the worktree's
- *  sessions: one blocked row blocks the answer, and its reasons ride
- *  (deduped, first-seen order). No sessions bound here is not proof of
- *  archivable — an unreadable store fails closed upstream, so an empty
- *  set answers archivable only when the enumeration itself succeeded. */
-/** The LED one blocked row owns, else the first row's — idle when the
- *  table is empty. Extracted: the nesting here is a decision ladder,
- *  not an expression. */
+const exactSessionMatch = (session: ArchiveSession, sessionId: string): boolean =>
+  [session.sid, session.key, session.agentId].includes(sessionId);
+
+/** Exact cwd confinement first, exact session identity second. The CLI's
+ *  prefix filter is deliberately not used here: `_bro/archive` is an RPC
+ *  act on one bound session, not a fuzzy user query. */
+async function sessionsForCwd(
+  scope: BroSessionScope,
+  deps: BroLocalDeps
+): Promise<ArchiveSession[]> {
+  const bound = (await allSessions(scope.cwd, deps)).filter(s => s.cwd === scope.cwd);
+  const sessionId = scope.sessionId;
+  if (sessionId === undefined) return bound;
+  const matches = bound.filter(s => exactSessionMatch(s, sessionId));
+  if (matches.length === 0) {
+    throw new Error(`_bro/archive: session ${scope.sessionId} is not bound to ${scope.cwd}`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`_bro/archive: session ${scope.sessionId} is ambiguous in ${scope.cwd}`);
+  }
+  return matches;
+}
+
 function pickPaneLed(
   blocked: { verdict: { led: PaneLed } } | undefined,
   rows: readonly { verdict: { led: PaneLed } }[]
 ): PaneLed {
   if (blocked !== undefined) return blocked.verdict.led;
-  if (rows.length === 0) return { state: 'idle' };
-  return rows.at(0)?.verdict.led ?? { state: 'idle' };
+  const first = rows.at(0);
+  if (first === undefined) return { state: 'idle' };
+  return first.verdict.led;
 }
 
+function edgesFor(cwd: string, deps: BroLocalDeps): ArchiveGitEdges {
+  return deps.edges ?? defaultGitEdges(loadBroConfig(cwd).connectors);
+}
+
+/** `_bro/archiveStatus` — without a session id, the merged verdict over
+ *  the worktree's sessions. With one, the answer is that exact row only;
+ *  no exact cwd-bound row is an error, never a vacuous archivable verdict. */
 export async function broArchiveStatus(
-  cwd: string,
-  sessionId: string | undefined,
+  scope: BroSessionScope,
   deps: BroLocalDeps = {}
 ): Promise<{ archivable: boolean; blockedBy: string[]; led: PaneLed }> {
-  const edges = deps.edges ?? defaultGitEdges();
-  const sessions = await sessionsForCwd(cwd, deps, sessionId);
-  const rows = archiveStatusRows(sessions, edges);
-  const blockedBy: string[] = [];
-  for (const row of rows) {
-    for (const b of row.verdict.blockedBy) {
-      if (!blockedBy.includes(b)) blockedBy.push(b);
-    }
+  const sessions = await sessionsForCwd(scope, deps);
+  const rows = archiveStatusRows(sessions, edgesFor(scope.cwd, deps));
+  if (rows.length === 0) {
+    return {
+      archivable: false,
+      blockedBy: ['no cwd-bound session evidence'],
+      led: { state: 'unknown', message: 'no cwd-bound session evidence' },
+    };
   }
+  const blockedBy = [...new Set(rows.flatMap(row => row.verdict.blockedBy))];
   const blocked = rows.find(row => !row.verdict.archivable);
   const led = pickPaneLed(blocked, rows);
   return { archivable: blockedBy.length === 0, blockedBy, led };
 }
 
-/** `_bro/archive` — run the export for the worktree's archivable
- *  sessions; the answer carries the export paths (and the skips) so a
- *  thin client can paint what happened. A blocked worktree is an error —
- *  the client asked for a deletion-adjacent act the verdict forbids. */
-/** The ArchiveDeps projection of the seam deps — present fields carry,
- *  absent fields fall to the command's own production wiring. */
-function archiveDepsFor(cwd: string, deps: BroLocalDeps, out: (line: string) => void): ArchiveDeps {
+/** The ArchiveDeps projection of the seam deps. The sessions callback is
+ *  ALWAYS the exact cwd-confined projection; production must not pass the
+ *  machine-wide ledger into the archive command. */
+function archiveDepsFor(
+  cwd: string,
+  bound: ArchiveSession[],
+  deps: BroLocalDeps,
+  out: (line: string) => void
+): ArchiveDeps {
   return {
     dir: cwd,
-    ...(deps.sessions === undefined ? {} : { sessions: deps.sessions }),
-    ...(deps.edges === undefined ? {} : { edges: deps.edges }),
-    ...(deps.store === undefined ? {} : { store: deps.store }),
-    ...(deps.archiveClient === undefined ? {} : { archiveClient: deps.archiveClient }),
-    archiveDir: deps.archiveDir ?? defaultArchiveDir(cwd),
-    ...(deps.journalRows === undefined ? {} : { journalRows: deps.journalRows }),
+    sessions: () => bound,
+    edges: deps.edges,
+    store: deps.store,
+    archiveClient: deps.archiveClient,
+    archiveDir: deps.archiveDir,
+    journalRows: deps.journalRows,
     out,
   };
 }
 
+/** `_bro/archive` — run the export through the command's structured seam
+ *  and return the real paths. Any writer failure is a JSON-RPC error, and
+ *  a run that exports nothing (including an all-blocked or unmatched set)
+ *  is an error rather than a success-shaped answer. */
 export async function broArchiveRun(
-  cwd: string,
-  sessionId: string | undefined,
+  scope: BroSessionScope,
   deps: BroLocalDeps = {}
 ): Promise<{ exported: string[]; skipped: string[] }> {
+  const bound = await sessionsForCwd(scope, deps);
   const lines: string[] = [];
-  const sessionArgs = sessionId === undefined ? [] : ['--session', sessionId];
-  const code = await runArchiveCommand(
-    ['run', ...sessionArgs],
-    archiveDepsFor(cwd, deps, line => lines.push(line))
+  const result = await archiveRun(
+    [],
+    archiveDepsFor(scope.cwd, bound, deps, line => lines.push(line))
   );
-  const exported = lines
-    .filter(l => l.startsWith('exported '))
-    .map(l => (l.slice('exported '.length).split(' → ')[1] ?? '').split(' ')[0])
-    .filter(path => path !== '');
-  const skipped = lines.filter(l => l.startsWith('skipped ')).map(l => l.slice('skipped '.length));
-  if (code !== 0 && exported.length === 0) {
-    throw new Error(lines.join('; ') || 'archive run failed');
+  if (result.failed.length > 0) {
+    throw new Error(result.failed.map(f => `${f.session.key}: ${f.error}`).join('; '));
   }
-  return { exported, skipped };
+  if (result.exported.length === 0) {
+    const detail = result.skipped.map(s => `${s.session.key}: ${s.reason}`).join('; ');
+    throw new Error(
+      detail === '' ? 'archive run exported nothing' : `archive run exported nothing — ${detail}`
+    );
+  }
+  return {
+    exported: result.exported.map(row => row.exportPath),
+    skipped: result.skipped.map(row => `${row.session.key}: ${row.reason}`),
+  };
 }
 
 /** The seam leg — method dispatch for the closed `_bro/` prefix.
  *  Deliberately NOT async: validation failures (unknown method, no
  *  cwd binding) are synchronous protocol errors the pump shapes into
- *  JSON-RPC errors from its invocation try/catch — an async body would
- *  mix two error channels (sync validation vs operational rejection)
- *  into one, and a scanner cannot tell them apart. Unknown methods
- *  throw: the prefix set stays closed rather than silently growing a
- *  forward hole. */
+ *  JSON-RPC errors. Unknown methods throw: the prefix set stays closed. */
 export function broLocalMethod(
   method: string,
   params: Record<string, unknown> | undefined,
@@ -146,9 +168,9 @@ export function broLocalMethod(
   const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : session.sessionId;
   switch (method) {
     case '_bro/archiveStatus':
-      return broArchiveStatus(cwd, sessionId, deps);
+      return broArchiveStatus({ cwd, sessionId }, deps);
     case '_bro/archive':
-      return broArchiveRun(cwd, sessionId, deps);
+      return broArchiveRun({ cwd, sessionId }, deps);
     default:
       throw new Error(`unknown _bro method: ${method}`);
   }

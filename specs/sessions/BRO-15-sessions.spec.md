@@ -221,7 +221,7 @@ qualifies, it only holds a finished session back). Declared in
 { "name": "archive-eligible",
   "when": { "on": ["stop"], "state": { "probes": [
     { "name": "archive-eligible", "args": { "minIdle": "7d" } } ] } },
-  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` reclaims it" }
+  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` exports it; `bro archive prune` reclaims it" }
 ```
 
 Zero cost where the repo doesn't declare it. No stop-gate:
@@ -251,7 +251,7 @@ prefix set (`_bro/`), not a handler list that can rot.
       wrappers (all `--format json`), sidecar writer
 - [x] `bro archive status|run|prune` + `--dry-run` + exit codes
 - [x] `archive-eligible` probe in `GUARD_PROBES` + config example +
-      `bro guard test` coverage
+      `bro self guard test` coverage
 - [x] `_bro/*` prefix interception in acp-proxy + tests beside the
       `_acpx/echo` ones
 - [x] CHANGELOG + site docs (`bro archive` reference)

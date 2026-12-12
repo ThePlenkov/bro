@@ -5,7 +5,8 @@
  * mode is `{ ok: false, detail }` — a predicate that can't verify
  * doesn't assert (and the detail is what `bro guard test` shows).
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import {
   loadConfig,
@@ -16,12 +17,13 @@ import {
   type TaskStoreAsync,
 } from '@broject/core';
 import {
-  gitTry as gitTryCore,
+  gitTryAsync as gitTryAsyncCore,
   GIT_SYNC_PROBE_TIMEOUT_MS as PROBE_TIMEOUT_MS,
-  gitCommonDir as gitCommonDirCore,
+  gitCommonDirAsync as gitCommonDirAsyncCore,
+  reviewHost,
 } from '@broject/core';
 import type { NamedProbe, ProbeResult } from '@broject/guard';
-import { defaultGitEdges } from './commands/archive.ts';
+import { defaultArchiveSessions } from './commands/archive.ts';
 import {
   driftEnv,
   driftRow,
@@ -233,15 +235,20 @@ const coreVendor: NamedProbe = (args, dir): ProbeResult => {
  *  bro journal activity under the git-common dir — age alone never
  *  qualifies, it only holds a finished session back. */
 export interface ArchiveEligibleEdges {
-  gitClean(cwd: string): boolean | undefined;
-  hasUnpushed(cwd: string): boolean | undefined;
-  openPr(cwd: string, branch: string): number | null | undefined;
-  /** Current branch — undefined when unverifiable (detached, no git). */
-  branch(cwd: string): string | undefined;
+  gitClean(cwd: string): boolean | undefined | Promise<boolean | undefined>;
+  hasUnpushed(cwd: string, branch: string): boolean | undefined | Promise<boolean | undefined>;
+  openPr(
+    cwd: string,
+    branch: string
+  ): number | null | undefined | Promise<number | null | undefined>;
+  branch(cwd: string): string | undefined | Promise<string | undefined>;
+  /** Count of active sessions exactly bound to this worktree; undefined
+   *  means liveness could not be verified and the probe must refuse. */
+  activeSessions(cwd: string): number | undefined | Promise<number | undefined>;
   /** Epoch-ms mtimes of the worktree project's session journals —
-   *  the idle clock. Unverifiable/absent is an empty list (no activity
-   *  evidence → the floor passes; the git legs carry the safety). */
-  journalMtimes(cwd: string): number[];
+   *  the idle clock. Undefined means the scan itself is unverifiable;
+   *  an empty list is verified absence of journal activity. */
+  journalMtimes(cwd: string): number[] | undefined | Promise<number[] | undefined>;
   now(): number;
 }
 
@@ -262,84 +269,116 @@ export function parseIdleFloor(raw: unknown): number {
   return Number(m[1]) * DAY_MS;
 }
 
-/** The production edges — the archive command's own git probes plus
- *  the journal scan; injected in tests. */
-export function defaultArchiveEligibleEdges(): ArchiveEligibleEdges {
-  // the archive command module owns the git-edge wiring — the probe
-  // composes it rather than reimplementing a single probe leg
-  return {
-    gitClean(cwd) {
-      return archiveEdgesLazy().gitClean(cwd);
-    },
-    hasUnpushed(cwd) {
-      return archiveEdgesLazy().hasUnpushed(cwd);
-    },
-    openPr(cwd, branch) {
-      return archiveEdgesLazy().openPr(cwd, branch);
-    },
-    branch(cwd) {
-      return archiveEdgesLazy().branch(cwd);
-    },
-    journalMtimes(cwd) {
-      return archiveEdgesLazy().journalMtimes(cwd);
-    },
-    now: () => Date.now(),
-  };
+async function gitProbe(args: string[]): Promise<string | undefined> {
+  const r = await gitTryAsyncCore(args, PROBE_TIMEOUT_MS);
+  return r.code === 0 ? r.out.trim() : undefined;
 }
 
-/** One journal entry's mtime — a vanished file carries no activity
- *  evidence (the journal is append-only and concurrently written). */
-function journalMtime(dir: string, name: string): number | undefined {
+async function branchUpstream(cwd: string, branch: string): Promise<string | undefined> {
+  return gitProbe([
+    '-C',
+    cwd,
+    'rev-parse',
+    '--abbrev-ref',
+    '--symbolic-full-name',
+    `${branch}@{u}`,
+  ]);
+}
+
+async function asyncGitClean(cwd: string): Promise<boolean | undefined> {
+  const out = await gitProbe(['-C', cwd, 'status', '--porcelain', '--untracked-files=all']);
+  return out === undefined ? undefined : out === '';
+}
+
+async function asyncHasUnpushed(cwd: string, branch: string): Promise<boolean | undefined> {
+  const head = await gitProbe(['-C', cwd, 'rev-parse', '--verify', branch]);
+  if (head === undefined) return true;
+  const upstream = await branchUpstream(cwd, branch);
+  if (upstream === undefined || upstream === '') return true;
+  const ahead = await gitProbe(['-C', cwd, 'rev-list', '--count', `${upstream}..${branch}`]);
+  return ahead === undefined ? undefined : ahead !== '0';
+}
+
+async function asyncOpenPr(cwd: string, branch: string): Promise<number | null | undefined> {
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- joins the journal root with one readdir entry filtered to the .events.jsonl suffix
-    return statSync(join(dir, name)).mtimeMs;
+    // ReviewFacade still exposes prsForBranch synchronously. The edge is
+    // async at the probe contract boundary; GitHub's wider async connector
+    // migration is tracked separately rather than inventing a second host
+    // resolution path here. Host failure remains undefined → fail closed.
+    return await Promise.resolve().then(() => {
+      const prs = reviewHost(cwd, loadConfig(cwd).connectors).prsForBranch(branch);
+      return prs.length === 0 ? null : prs[0];
+    });
   } catch {
     return undefined;
   }
 }
 
-/** The newest-activity clock the minIdle floor reads: mtimes of the
- *  project's bro event journals. Every failure mode is an empty list —
- *  no evidence of activity; the git legs carry the safety. */
-function scanJournalMtimes(cwd: string): number[] {
+async function asyncBranch(cwd: string): Promise<string | undefined> {
+  const branch = await gitProbe(['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD']);
+  return branch === undefined || branch === 'HEAD' ? undefined : branch;
+}
+
+async function activeSessionsIn(cwd: string): Promise<number | undefined> {
   try {
-    const common = gitCommonDirCore(cwd, PROBE_TIMEOUT_MS);
-    if (common === null) return [];
-    const dir = join(common, 'bro', 'agents');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the git-common-derived bro/agents journal root, never caller input
-    return readdirSync(dir)
-      .filter(name => name.endsWith('.events.jsonl'))
-      .map(name => journalMtime(dir, name))
-      .filter((mtime): mtime is number => mtime !== undefined);
+    const sessions = await defaultArchiveSessions(cwd);
+    return sessions.filter(session => session.cwd === cwd && session.active).length;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
-/** Production edge implementations — the archive command's own git
- *  wiring plus the journal scan over the shared events dir. */
-function archiveEdgesLazy(): ArchiveEligibleEdges {
-  const git = defaultGitEdges();
-  // arrow closures, not method extraction — an unbound method reference
-  // drops the receiver and linters (correctly) cannot prove the body
-  // never touches `this`
+/** One journal entry's mtime — a vanished file carries no activity
+ *  evidence (the journal is append-only and concurrently written). */
+async function journalMtime(dir: string, name: string): Promise<number | undefined> {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- joins the journal root with one readdir entry filtered to the .events.jsonl suffix
+    return (await stat(join(dir, name))).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+function isMissingPath(error: unknown): boolean {
+  if (typeof error !== 'object') return false;
+  if (error === null) return false;
+  return (error as { code?: unknown }).code === 'ENOENT';
+}
+
+/** The newest-activity clock the minIdle floor reads. A missing journal
+ *  root is verified absence; a repo/readdir failure is undefined and the
+ *  caller fails closed rather than treating unverifiability as infinite idle. */
+async function scanJournalMtimes(cwd: string): Promise<number[] | undefined> {
+  const common = await gitCommonDirAsyncCore(cwd, PROBE_TIMEOUT_MS);
+  if (common === null) return undefined;
+  const dir = join(common, 'bro', 'agents');
+  let names: string[];
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the git-common-derived bro/agents journal root, never caller input
+    names = await readdir(dir);
+  } catch (error) {
+    if (isMissingPath(error)) return [];
+    return undefined;
+  }
+  const mtimes = await Promise.all(
+    names.filter(name => name.endsWith('.events.jsonl')).map(name => journalMtime(dir, name))
+  );
+  return mtimes.filter((mtime): mtime is number => mtime !== undefined);
+}
+
+/** Production edge implementations. One object is constructed once and
+ *  shared by every leg; its subprocess/filesystem legs use the async probe
+ *  twins so the guard sweep's parallelism and timeout are not defeated. */
+export function defaultArchiveEligibleEdges(): ArchiveEligibleEdges {
   return {
-    gitClean: cwd => git.gitClean(cwd),
-    hasUnpushed: cwd => git.hasUnpushed(cwd),
-    openPr: (cwd, branch) => git.openPr(cwd, branch),
-    branch(cwd) {
-      const r = gitTryProbe(['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD']);
-      return r === undefined || r === 'HEAD' ? undefined : r;
-    },
+    gitClean: asyncGitClean,
+    hasUnpushed: asyncHasUnpushed,
+    openPr: asyncOpenPr,
+    branch: asyncBranch,
+    activeSessions: activeSessionsIn,
     journalMtimes: scanJournalMtimes,
     now: () => Date.now(),
   };
-}
-
-/** One bounded git probe — undefined when the read fails. */
-function gitTryProbe(args: string[]): string | undefined {
-  const r = gitTryCore(args, PROBE_TIMEOUT_MS);
-  return r.code === 0 ? r.out.trim() : undefined;
 }
 
 /** One leg of the eligibility verdict — a probe the archive command
@@ -355,8 +394,8 @@ interface LegContext {
   floorMs: number;
 }
 
-function cleanLeg(ctx: LegContext): EligibilityLeg {
-  const clean = ctx.edges.gitClean(ctx.dir);
+async function cleanLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const clean = await ctx.edges.gitClean(ctx.dir);
   if (clean === true) return { eligible: true, detail: 'worktree clean' };
   return {
     eligible: false,
@@ -364,18 +403,27 @@ function cleanLeg(ctx: LegContext): EligibilityLeg {
   };
 }
 
-function unpushedLeg(ctx: LegContext): EligibilityLeg {
-  return ctx.edges.hasUnpushed(ctx.dir) === false
+async function unpushedLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const branch = await ctx.edges.branch(ctx.dir);
+  if (branch === undefined) return { eligible: false, detail: 'branch unverifiable' };
+  const unpushed = await ctx.edges.hasUnpushed(ctx.dir, branch);
+  return unpushed === false
     ? { eligible: true, detail: 'nothing unpushed' }
-    : { eligible: false, detail: 'unpushed commits or no upstream' };
+    : {
+        eligible: false,
+        detail:
+          unpushed === undefined
+            ? 'unpushed state unverifiable'
+            : 'unpushed commits or no upstream',
+      };
 }
 
-function prLeg(ctx: LegContext): EligibilityLeg {
-  const branch = ctx.edges.branch(ctx.dir);
+async function prLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const branch = await ctx.edges.branch(ctx.dir);
   if (branch === undefined) {
     return { eligible: false, detail: 'branch unverifiable' };
   }
-  const pr = ctx.edges.openPr(ctx.dir, branch);
+  const pr = await ctx.edges.openPr(ctx.dir, branch);
   if (pr === null) return { eligible: true, detail: 'no open PR' };
   return {
     eligible: false,
@@ -383,8 +431,21 @@ function prLeg(ctx: LegContext): EligibilityLeg {
   };
 }
 
-function idleLeg(ctx: LegContext): EligibilityLeg {
-  const newest = ctx.edges.journalMtimes(ctx.dir).reduce((a, b) => Math.max(a, b), 0);
+async function livenessLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const active = await ctx.edges.activeSessions(ctx.dir);
+  if (active === 0) return { eligible: true, detail: 'no active sessions' };
+  return {
+    eligible: false,
+    detail: active === undefined ? 'session liveness unverifiable' : `${active} active session(s)`,
+  };
+}
+
+async function idleLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const mtimes = await ctx.edges.journalMtimes(ctx.dir);
+  if (mtimes === undefined) {
+    return { eligible: false, detail: 'journal activity unverifiable' };
+  }
+  const newest = mtimes.reduce((a, b) => Math.max(a, b), 0);
   const idleMs = newest === 0 ? Number.POSITIVE_INFINITY : ctx.edges.now() - newest;
   if (idleMs < ctx.floorMs) {
     return {
@@ -400,7 +461,7 @@ function idleLeg(ctx: LegContext): EligibilityLeg {
  *  unpushed, no open PR, and the idle floor satisfied — one table of
  *  legs, the first failure is the detail. */
 export function archiveEligibleProbeFor(edges: ArchiveEligibleEdges): NamedProbe {
-  return (args, dir): ProbeResult => {
+  return async (args, dir): Promise<ProbeResult> => {
     let floorMs: number;
     try {
       floorMs = parseIdleFloor(args?.minIdle);
@@ -408,14 +469,20 @@ export function archiveEligibleProbeFor(edges: ArchiveEligibleEdges): NamedProbe
       return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     }
     const ctx: LegContext = { edges, dir, floorMs };
-    const legs = [idleLeg(ctx), cleanLeg(ctx), unpushedLeg(ctx), prLeg(ctx)];
+    const legs = await Promise.all([
+      livenessLeg(ctx),
+      idleLeg(ctx),
+      cleanLeg(ctx),
+      unpushedLeg(ctx),
+      prLeg(ctx),
+    ]);
     const refusal = legs.find(leg => !leg.eligible);
     if (refusal !== undefined) {
       return { ok: false, detail: refusal.detail };
     }
     return {
       ok: true,
-      detail: `idle ≥${Math.floor(floorMs / DAY_MS)}d, worktree clean, nothing unpushed, no open PR`,
+      detail: `idle ≥${Math.floor(floorMs / DAY_MS)}d, no active sessions, worktree clean, nothing unpushed, no open PR`,
     };
   };
 }

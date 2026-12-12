@@ -56,9 +56,9 @@ eligible_. Archival is a suggestion, never a stop-gate:
     "on": ["stop"],
     "state": { "probes": [{ "name": "archive-eligible", "args": { "minIdle": "7d" } }] }
   },
-  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` reclaims it"
+  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` exports it; `bro archive prune` reclaims it"
 }
 ```
 
-`bro guard test archive-eligible` exercises the probe against the
+`bro self guard test archive-eligible` exercises the probe against the
 current repo exactly like any other def.

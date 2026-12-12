@@ -6,7 +6,8 @@
  * the open-PR reference at archive time, the retention verdict legs, and
  * the archive stamp. `prune` keys off this file — no sidecar, no prune.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { RetentionBlocker, RetentionLegs } from '@broject/acp-session';
 
@@ -37,50 +38,137 @@ export interface GitSidecar {
   archivedAt: string;
 }
 
-/** A session key rides a file name — same sanitization rule the events
- *  journal paths use, so an id can never escape the archive directory. */
-export const sanitizeSessionKey = (key: string): string => key.replace(/[^\w.-]/g, '_');
+/** A session key rides a file name. URI-component encoding is injective
+ *  (unlike replacement sanitization: `a:b_c` and `a_b:c` must never share
+ *  a sidecar), keeps ordinary letters and digits readable, and encodes
+ *  every path separator into one leaf. The extra encodeURIComponent
+ *  exceptions are encoded too so the `%`-escape rule has one spelling. */
+export const sanitizeSessionKey = (key: string): string =>
+  encodeURIComponent(key).replace(
+    /[!'()*]/g,
+    ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+
+/** The composite coordinate every sidecar derivation needs. Keeping it
+ *  as one object prevents dir/session argument transposition at the edge. */
+export interface SidecarCoordinate {
+  exportDir: string;
+  session: string;
+}
 
 /** `<exportDir>/<session>.git.json` — the one derivation every reader
  *  and the writer share. */
-export function sidecarPath(exportDir: string, session: string): string {
-  return join(exportDir, `${sanitizeSessionKey(session)}.git.json`);
+export function sidecarPath(coordinate: SidecarCoordinate): string {
+  return join(coordinate.exportDir, `${sanitizeSessionKey(coordinate.session)}.git.json`);
 }
 
-/** Write the sidecar atomically enough for a local store: mkdir the
- *  parent, then write. Returns the path written. */
+/** Write the sidecar atomically for a local store: serialize to a fresh
+ *  sibling, then rename over the final path. A concurrent reader sees the
+ *  old complete document or the new complete document — never a truncated
+ *  provenance file that prune might mistake for evidence. */
 export function writeGitSidecar(exportDir: string, sidecar: GitSidecar): string {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- exportDir is the caller-designated archive root; the operator owns it
   mkdirSync(exportDir, { recursive: true });
-  const path = sidecarPath(exportDir, sidecar.session);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is confined to the archive dir by sidecarPath's sanitized single-leaf name
-  writeFileSync(path, `${JSON.stringify(sidecar, null, 2)}\n`, 'utf8');
+  const path = sidecarPath({ exportDir, session: sidecar.session });
+  const temp = join(
+    exportDir,
+    `.${sanitizeSessionKey(sidecar.session)}.git.json.tmp-${process.pid}-${randomUUID()}`
+  );
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- temp is confined to the archive dir by an encoded single-leaf name
+    writeFileSync(temp, `${JSON.stringify(sidecar, null, 2)}\n`, 'utf8');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same-directory atomic rename inside the archive root
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
   return path;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const nonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim() !== '';
+
+const optionalString = (value: unknown): boolean =>
+  value === undefined || typeof value === 'string';
+
+const validExportFile = (value: unknown): value is string =>
+  nonEmptyString(value) && !value.includes('/') && !value.includes('\\');
+
+const BLOCKERS: readonly RetentionBlocker[] = ['dirty', 'unpushed', 'pr', 'active'];
+
+function validLegs(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.gitClean === 'boolean' &&
+    typeof value.unpushed === 'boolean' &&
+    typeof value.prOpen === 'boolean' &&
+    typeof value.sessionActive === 'boolean'
+  );
+}
+
+function validBlockedBy(value: unknown): value is RetentionBlocker[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      blocker => typeof blocker === 'string' && BLOCKERS.includes(blocker as RetentionBlocker)
+    )
+  );
+}
+
+/** Validate the complete sidecar document, not merely its version. Prune
+ *  is a deletion path: malformed provenance, a wrong-shaped identity, or
+ *  a non-basename export reference is absence of evidence, never evidence. */
+const validBackend = (value: unknown): boolean => value === 'jsonl' || value === 'ahp';
+
+const validPr = (value: unknown): boolean =>
+  value === undefined || (Number.isInteger(value) && (value as number) >= 1);
+
+const validArchivedAt = (value: unknown): boolean =>
+  nonEmptyString(value) && !Number.isNaN(Date.parse(value));
+
+/** Every required shape invariant as one independently named predicate.
+ *  Keeping the checks tabular matters here: prune evidence validation is
+ *  security-sensitive control flow, and a nested boolean ladder is exactly
+ *  where a missing clause hides. */
+const SIDECAR_CHECKS: readonly ((value: Record<string, unknown>) => boolean)[] = [
+  value => value.version === SIDECAR_VERSION,
+  value => nonEmptyString(value.session),
+  value => validBackend(value.backend),
+  value => validExportFile(value.exportFile),
+  value => optionalString(value.worktree),
+  value => optionalString(value.branch),
+  value => optionalString(value.baseSha),
+  value => optionalString(value.headSha),
+  value => validPr(value.pr),
+  value => validLegs(value.legs),
+  value => validBlockedBy(value.blockedBy),
+  value => validArchivedAt(value.archivedAt),
+];
+
+export function isGitSidecar(value: unknown): value is GitSidecar {
+  return isRecord(value) && SIDECAR_CHECKS.every(check => check(value));
+}
+
 export function readGitSidecar(path: string): GitSidecar | undefined {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the sidecarPath-derived sibling inside the archive dir
-  if (!existsSync(path)) return undefined;
+  let raw: unknown;
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confined sidecar path as the existsSync above
-    const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (typeof raw !== 'object' || raw === null) {
-      return undefined;
-    }
-    if ((raw as { version?: unknown }).version !== SIDECAR_VERSION) {
-      return undefined;
-    }
-    return raw as GitSidecar;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the sidecarPath-derived sibling inside the archive dir
+    raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
     return undefined;
   }
+  return isGitSidecar(raw) ? raw : undefined;
 }
 
-/** The prune gate's evidence: a completed export (exists, non-empty is
- *  the caller's check) AND a parseable sidecar naming it. Either missing
- *  or malformed → not complete — prune fails closed. */
-export function sidecarCompletesExport(exportDir: string, session: string): boolean {
-  return readGitSidecar(sidecarPath(exportDir, session)) !== undefined;
+/** The prune gate's evidence: a parseable, fully-shaped sidecar bound
+ *  to the requested session. The caller still owns the non-empty export
+ *  check and the export-file identity binding. */
+export function sidecarCompletesExport(coordinate: SidecarCoordinate): boolean {
+  const sidecar = readGitSidecar(sidecarPath(coordinate));
+  return sidecar?.session === coordinate.session;
 }
 
 /** Build the sidecar document from the verdict legs the archive run

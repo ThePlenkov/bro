@@ -635,6 +635,7 @@
               "[session]": "one session key/sid prefix — default: every session",
               "--json": "{sessions} — verdict + legs per session"
             },
+            "json": "schemas/cli/archive-status.schema.json",
             "exits": {
               "0": "every row archivable (or no sessions)",
               "1": "anything blocked — the CI-able verdict",
@@ -648,7 +649,7 @@
               "--dir <d>": "archive output dir — default <git-common>/bro/archive"
             },
             "exits": {
-              "0": "archivable sessions exported (+ sidecar) or nothing to do",
+              "0": "archivable sessions exported (+ sidecar), skipped blocked/unprojectable rows, or nothing to do",
               "1": "an export failed",
               "2": "usage"
             }

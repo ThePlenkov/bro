@@ -27,8 +27,12 @@ const fixture = (): ReturnType<typeof gitSidecar> =>
   });
 
 test('sidecar path sanitizes the session key inside the export dir', () => {
-  assert.equal(sidecarPath('/out', 'claude:abc/x'), join('/out', 'claude_abc_x.git.json'));
-  assert.equal(sanitizeSessionKey('a:b/c d'), 'a_b_c_d');
+  assert.equal(
+    sidecarPath({ exportDir: '/out', session: 'claude:abc/x' }),
+    join('/out', 'claude%3Aabc%2Fx.git.json')
+  );
+  assert.equal(sanitizeSessionKey('a:b/c d'), 'a%3Ab%2Fc%20d');
+  assert.notEqual(sanitizeSessionKey('a:b_c'), sanitizeSessionKey('a_b:c'));
 });
 
 test('write then read round-trips the sidecar document', () => {
@@ -36,9 +40,9 @@ test('write then read round-trips the sidecar document', () => {
   try {
     const car = fixture();
     const path = writeGitSidecar(dir, car);
-    assert.equal(path, sidecarPath(dir, 'claude:abc-123'));
+    assert.equal(path, sidecarPath({ exportDir: dir, session: 'claude:abc-123' }));
     assert.deepEqual(readGitSidecar(path), car);
-    assert.equal(sidecarCompletesExport(dir, 'claude:abc-123'), true);
+    assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'claude:abc-123' }), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -47,12 +51,29 @@ test('write then read round-trips the sidecar document', () => {
 test('missing or malformed sidecar fails closed — prune evidence absent', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bro-sidecar-'));
   try {
-    assert.equal(readGitSidecar(sidecarPath(dir, 'nope')), undefined);
-    assert.equal(sidecarCompletesExport(dir, 'nope'), false);
-    writeFileSync(sidecarPath(dir, 'bad'), 'not json', 'utf8');
-    assert.equal(sidecarCompletesExport(dir, 'bad'), false);
-    writeFileSync(sidecarPath(dir, 'old'), JSON.stringify({ version: 99 }), 'utf8');
-    assert.equal(sidecarCompletesExport(dir, 'old'), false);
+    assert.equal(readGitSidecar(sidecarPath({ exportDir: dir, session: 'nope' })), undefined);
+    assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'nope' }), false);
+    writeFileSync(sidecarPath({ exportDir: dir, session: 'bad' }), 'not json', 'utf8');
+    assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'bad' }), false);
+    writeFileSync(
+      sidecarPath({ exportDir: dir, session: 'old' }),
+      JSON.stringify({ version: 99 }),
+      'utf8'
+    );
+    assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'old' }), false);
+    writeFileSync(
+      sidecarPath({ exportDir: dir, session: 'partial' }),
+      JSON.stringify({ version: 1, session: 'partial' }),
+      'utf8'
+    );
+    assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'partial' }), false);
+    const wrongSession = { ...fixture(), session: 'someone-else' };
+    writeFileSync(
+      sidecarPath({ exportDir: dir, session: 'claude:abc-123' }),
+      JSON.stringify(wrongSession),
+      'utf8'
+    );
+    assert.equal(sidecarCompletesExport({ exportDir: dir, session: 'claude:abc-123' }), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

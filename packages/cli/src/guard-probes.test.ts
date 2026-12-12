@@ -252,6 +252,7 @@ describe('archive-eligible probe — the retention verdict as a guard predicate'
     hasUnpushed: () => false as boolean | undefined,
     openPr: () => null as number | null | undefined,
     branch: () => 'main' as string | undefined,
+    activeSessions: () => 0 as number | undefined,
     journalMtimes: () => [] as number[],
     now: () => 1_000_000_000_000,
     ...over,
@@ -306,6 +307,51 @@ describe('archive-eligible probe — the retention verdict as a guard predicate'
     // same legs, no floor → fires
     const r2 = await probeFor(edges({ journalMtimes: () => [recent], now: () => now }))({}, '/wt');
     assert.equal(typeof r2 === 'boolean' ? r2 : r2.ok, true);
+  });
+
+  test('session liveness is a fail-closed leg of the verdict', async () => {
+    const live = await probeFor(edges({ activeSessions: () => 1 }))({}, '/wt');
+    assert.equal(typeof live === 'boolean' ? live : live.ok, false);
+    assert.match(typeof live === 'boolean' ? '' : (live.detail ?? ''), /1 active session/);
+    const unknown = await probeFor(edges({ activeSessions: () => undefined }))({}, '/wt');
+    assert.equal(typeof unknown === 'boolean' ? unknown : unknown.ok, false);
+    assert.match(
+      typeof unknown === 'boolean' ? '' : (unknown.detail ?? ''),
+      /liveness unverifiable/
+    );
+  });
+
+  test('an unverifiable journal scan blocks minIdle instead of reading as infinite idle', async () => {
+    const r = await probeFor(edges({ journalMtimes: () => undefined }))({ minIdle: '7d' }, '/wt');
+    assert.equal(typeof r === 'boolean' ? r : r.ok, false);
+    assert.match(typeof r === 'boolean' ? '' : (r.detail ?? ''), /journal activity unverifiable/);
+  });
+
+  test('async edge implementations are first-class probe inputs', async () => {
+    const r = await probeFor(
+      edges({
+        gitClean: async () => true,
+        hasUnpushed: async () => false,
+        openPr: async () => null,
+        branch: async () => 'main',
+        activeSessions: async () => 0,
+        journalMtimes: async () => [],
+      })
+    )({}, '/wt');
+    assert.equal(typeof r === 'boolean' ? r : r.ok, true);
+  });
+
+  test('the production registry entry executes on a real path instead of only the injected factory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-archive-probe-prod-'));
+    try {
+      const probe = GUARD_PROBES['archive-eligible'];
+      assert.ok(probe !== undefined);
+      const r = await probe({}, dir);
+      assert.equal(typeof r === 'boolean' ? r : r.ok, false);
+      assert.equal(typeof (typeof r === 'boolean' ? '' : r.detail), 'string');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('an invalid minIdle fails loud, never a silent no-op', async () => {
