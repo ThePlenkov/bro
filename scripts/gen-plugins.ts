@@ -625,6 +625,7 @@ function completionContractJson() {
 
 function completionContractModule() {
   return `// GENERATED from contract/cli.json by scripts/gen-plugins.ts — do not hand-edit.
+// eslint-disable-next-line xss/no-mixed-html -- serialized completion-contract JSON, not HTML.
 export const BRO_COMPLETION_CONTRACT_JSON = ${JSON.stringify(completionContractJson())};
 `;
 }

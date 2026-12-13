@@ -169,6 +169,7 @@ function promptText(event: unknown): string {
 export function sharedBinding<Ctx extends BroContext>(
   host: BroHostShape<Ctx>
 ): BroHostBinding<Ctx> {
+  const argumentCompletions = host.argumentCompletions?.bind(host);
   return {
     events: { ...LINEAGE_EVENTS, stop: host.stop },
     on: host.on,
@@ -178,7 +179,7 @@ export function sharedBinding<Ctx extends BroContext>(
     paint: host.paint,
     clear: clearBoardWidgets,
     notify: host.notify,
-    argumentCompletions: host.argumentCompletions,
+    argumentCompletions,
     refuseStop: host.refuseStop,
     stopAlreadyRefused: host.stopAlreadyRefused,
     stopAborted: host.stopAborted,
@@ -400,6 +401,7 @@ function trackHydration(
  * tools without a second channel.
  */
 export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<Ctx>): BroDriver {
+  const hostArgumentCompletions = host.argumentCompletions?.bind(host);
   let board: BoardStatus | null = null;
   /** The cwd `board` was probed in — the snapshot is repo state, so a
    *  consumer in another repository must never inherit it. Null-board
@@ -789,7 +791,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
    *  renders. Both are the same on every host, so both live here. */
   api.registerCommand('bro', {
     description: 'bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)',
-    getArgumentCompletions: host.argumentCompletions ?? broArgumentCompletions,
+    getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
     async handler(args: string, ctx: Ctx) {
       const trimmed = args.trim();
       if (trimmed === '') {
@@ -820,7 +822,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
     api.registerCommand(name, {
       description: c.description,
-      getArgumentCompletions: host.argumentCompletions,
+      getArgumentCompletions: hostArgumentCompletions,
       async handler(args: string, ctx: Ctx) {
         const argv = [c.verb, ...splitArgs(args)];
         await dispatchArgs(argv, ctx);

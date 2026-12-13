@@ -877,6 +877,7 @@ function promptText(event) {
 	return typeof turn.text === "string" ? turn.text : "";
 }
 function sharedBinding(host) {
+	const argumentCompletions = host.argumentCompletions?.bind(host);
 	return {
 		events: {
 			...LINEAGE_EVENTS,
@@ -889,7 +890,7 @@ function sharedBinding(host) {
 		paint: host.paint,
 		clear: clearBoardWidgets,
 		notify: host.notify,
-		argumentCompletions: host.argumentCompletions,
+		argumentCompletions,
 		refuseStop: host.refuseStop,
 		stopAlreadyRefused: host.stopAlreadyRefused,
 		stopAborted: host.stopAborted,
@@ -947,6 +948,7 @@ function trackHydration(raw, started, isCurrent, handlers) {
 * tools without a second channel.
 */
 function createBroDriver(host, api) {
+	const hostArgumentCompletions = host.argumentCompletions?.bind(host);
 	let board = null;
 	/** The cwd `board` was probed in — the snapshot is repo state, so a
 	*  consumer in another repository must never inherit it. Null-board
@@ -1224,7 +1226,7 @@ function createBroDriver(host, api) {
 	*  renders. Both are the same on every host, so both live here. */
 	api.registerCommand("bro", {
 		description: "bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)",
-		getArgumentCompletions: host.argumentCompletions ?? broArgumentCompletions,
+		getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
 		async handler(args, ctx) {
 			const trimmed = args.trim();
 			if (trimmed === "") {
@@ -1247,7 +1249,7 @@ function createBroDriver(host, api) {
 		const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
 		api.registerCommand(name, {
 			description: c.description,
-			getArgumentCompletions: host.argumentCompletions,
+			getArgumentCompletions: hostArgumentCompletions,
 			async handler(args, ctx) {
 				const argv = [c.verb, ...splitArgs(args)];
 				await dispatchArgs(argv, ctx);
