@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  assertCleanMeshPull,
   initRepo,
   inside,
   initTarget,
@@ -226,8 +227,7 @@ describe('bro wait', () => {
       assert.equal(noReplica.code, 1, noReplica.stderr);
       assert.match(noReplica.stderr, /bro mesh pull/);
 
-      const pull = runCli(['mesh', 'pull'], { cwd: main, env });
-      assert.equal(pull.code, 0, pull.stderr);
+      assertCleanMeshPull({ cwd: main, env });
 
       // replica present, nothing shipped → timeout
       const pending = runCli(['wait', ref, '--every', '0.1', '--timeout', '1'], { cwd: main, env });
@@ -245,7 +245,7 @@ describe('bro wait', () => {
       // not land invisibly — the verdict is only reachable when a pull
       // postdates the close. Without this pull the test passed only when a
       // posting-store read accident left the close stamp unparseable.
-      assert.equal(runCli(['mesh', 'pull'], { cwd: main, env }).code, 0);
+      assertCleanMeshPull({ cwd: main, env });
       const dead = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(dead.code, 3, dead.stderr);
       assert.match(dead.stdout, /closed-unshipped/);
@@ -258,7 +258,7 @@ describe('bro wait', () => {
       // the capability lands in the peer's published store; one pull
       // later the replica says free — annotated with source + age
       publish([{ id: 'cap-1', status: 'closed', labels: [`provides:${thread}`] }]);
-      assert.equal(runCli(['mesh', 'pull'], { cwd: main, env }).code, 0);
+      assertCleanMeshPull({ cwd: main, env });
       const free = runCli(['wait', ref, '--every', '0.1', '--timeout', '5'], { cwd: main, env });
       assert.equal(free.code, 0, free.stderr);
       assert.match(free.stdout, /free.*replica far, synced/);
@@ -368,7 +368,7 @@ describe('bro wait', () => {
       assert.equal(req.code, 0, req.stderr);
       const thread = /request (\S+) →/.exec(req.stdout)?.[1];
       assert.ok(thread, req.stdout);
-      assert.equal(runCli(['mesh', 'pull'], { cwd: main, env }).code, 0);
+      assertCleanMeshPull({ cwd: main, env });
 
       // the replica answers presence (stat) but its `dolt sql` sleeps —
       // the wait's slice must kill it at the 1s deadline, not at dolt's
