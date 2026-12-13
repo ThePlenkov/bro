@@ -14,7 +14,8 @@
  * `exportFile` is the binding between them.
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFile, stat as statAsync } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   type ArchiveRow,
@@ -42,14 +43,18 @@ import {
 import {
   CommandError,
   EXIT,
-  facade,
   GIT_SYNC_PROBE_TIMEOUT_MS,
   gitCommonDir,
-  gitTry,
+  gitCommonDirAsync,
+  gitTryAsync,
+  firstOpenPrForBranchAsync,
+  ledgerFacadeAsync,
   type LedgerFacade,
+  type MaybePromise,
   printUsage,
-  readAgentRegistry,
-  reviewHost,
+  readAgentRegistryAsync,
+  reviewHostAsync,
+  type ReviewFacade,
   type SessionRow,
 } from '@broject/core';
 import type { SessionJournalRow, SessionStoreConfig } from '@broject/session-store';
@@ -98,14 +103,14 @@ export interface ArchiveSession {
  *  launder the session branch's unpushed state. */
 export interface ArchiveGitEdges {
   /** true — porcelain-empty worktree; false — dirty; undefined — unknown. */
-  gitClean(cwd: string): boolean | undefined;
+  gitClean(cwd: string): MaybePromise<boolean | undefined>;
   /** false — everything on the session branch is pushed; true/undefined —
    *  unpushed or unverifiable (no upstream counts as unpushed). */
-  hasUnpushed(cwd: string, branch: string): boolean | undefined;
+  hasUnpushed(cwd: string, branch: string): MaybePromise<boolean | undefined>;
   /** null — no open PR; number — the open PR; undefined — unverifiable. */
-  openPr(cwd: string, branch: string): number | null | undefined;
-  headSha(cwd: string, branch: string): string | undefined;
-  baseSha(cwd: string, branch: string): string | undefined;
+  openPr(cwd: string, branch: string): MaybePromise<number | null | undefined>;
+  headSha(cwd: string, branch: string): MaybePromise<string | undefined>;
+  baseSha(cwd: string, branch: string): MaybePromise<string | undefined>;
 }
 
 export interface ArchiveDeps {
@@ -122,7 +127,9 @@ export interface ArchiveDeps {
   archiveDir?: string | undefined;
   /** Journal row reader for the ahp backend — default reads the bro
    *  events journal in the session's own repository. */
-  journalRows?: ((session: ArchiveSession) => SessionJournalRow[] | undefined) | undefined;
+  journalRows?:
+    | ((session: ArchiveSession) => MaybePromise<SessionJournalRow[] | undefined>)
+    | undefined;
   now?: (() => number) | undefined;
   out?: ((line: string) => void) | undefined;
 }
@@ -164,16 +171,21 @@ async function mapPool<T, R>(
 /** Fuse the session row with the probed edges into the retention legs —
  *  the pure core of every subcommand. Every unverifiable leg fails
  *  closed: a missing worktree or branch is unverifiable everything. */
-export function archiveLegs(session: ArchiveSession, edges: ArchiveGitEdges): RetentionLegs {
+export async function archiveLegs(
+  session: ArchiveSession,
+  edges: ArchiveGitEdges
+): Promise<RetentionLegs> {
   if (session.cwd === null) return CLOSED_LEGS(session.active);
   if (session.cwd === '') return CLOSED_LEGS(session.active);
   if (session.branch === null) return CLOSED_LEGS(session.active);
   if (session.branch === '') return CLOSED_LEGS(session.active);
   const cwd = session.cwd;
   const branch = session.branch;
-  const clean = edges.gitClean(cwd);
-  const unpushed = edges.hasUnpushed(cwd, branch);
-  const pr = edges.openPr(cwd, branch);
+  const [clean, unpushed, pr] = await Promise.all([
+    edges.gitClean(cwd),
+    edges.hasUnpushed(cwd, branch),
+    edges.openPr(cwd, branch),
+  ]);
   return {
     gitClean: clean === true,
     unpushed: unpushed !== false,
@@ -182,66 +194,101 @@ export function archiveLegs(session: ArchiveSession, edges: ArchiveGitEdges): Re
   };
 }
 
-export function archiveVerdict(session: ArchiveSession, edges: ArchiveGitEdges): RetentionVerdict {
-  return retentionVerdict(archiveLegs(session, edges));
+export async function archiveVerdict(
+  session: ArchiveSession,
+  edges: ArchiveGitEdges
+): Promise<RetentionVerdict> {
+  return retentionVerdict(await archiveLegs(session, edges));
 }
 
 /* ------------------------------------------------------------------ */
 /* default edges — the production wiring                               */
 /* ------------------------------------------------------------------ */
 
-const gitOk = (args: string[]): string | undefined => {
-  const r = gitTry(args, GIT_SYNC_PROBE_TIMEOUT_MS);
+const gitOkAsync = async (args: string[]): Promise<string | undefined> => {
+  const r = await gitTryAsync(args, GIT_SYNC_PROBE_TIMEOUT_MS);
   return r.code === 0 ? r.out.trim() : undefined;
 };
 
 const branchRef = (branch: string): string => `refs/heads/${branch}`;
 
-function upstreamRef(cwd: string, branch: string): string | undefined {
-  return gitOk(['-C', cwd, 'rev-parse', '--symbolic-full-name', `${branch}@{u}`]);
+async function upstreamRefAsync(cwd: string, branch: string): Promise<string | undefined> {
+  return gitOkAsync(['-C', cwd, 'rev-parse', '--symbolic-full-name', `${branch}@{u}`]);
 }
 
-function branchHead(cwd: string, branch: string): string | undefined {
-  return gitOk(['-C', cwd, 'rev-parse', '--verify', `${branchRef(branch)}^{commit}`]);
+async function branchHeadAsync(cwd: string, branch: string): Promise<string | undefined> {
+  return gitOkAsync(['-C', cwd, 'rev-parse', '--verify', `${branchRef(branch)}^{commit}`]);
 }
 
-/** The production git edges — plain `git` probes bounded by the sync
- *  probe timeout; the review host is the same facade `bro cleanup`
- *  queries, and a host read failure is unverifiable, never "no PR". */
-export function defaultGitEdges(prefer?: Record<string, string>): ArchiveGitEdges {
+/** Bounded per-cwd review-host resolution. The machine-wide ledger spans
+ *  repositories, so the invoking directory's connector pin must never be
+ *  applied to a foreign session; each exact worktree path resolves and
+ *  caches its own config/auto-detection. The bounded LRU cap bounds connector
+ *  fanout for pathological ledgers while keeping repeated session rows
+ *  inside one worktree on one resolution. */
+const ARCHIVE_REVIEW_HOST_CACHE_CAP = 16;
+
+function archiveReviewHostResolver(): (cwd: string) => Promise<ReviewFacade> {
+  const cache = new Map<string, Promise<ReviewFacade>>();
+  return cwd => {
+    const key = resolve(cwd);
+    const hit = cache.get(key);
+    if (hit !== undefined) {
+      cache.delete(key);
+      cache.set(key, hit);
+      return hit;
+    }
+    if (cache.size >= ARCHIVE_REVIEW_HOST_CACHE_CAP) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    const host = (async () => reviewHostAsync(key, loadBroConfig(key).connectors))();
+    cache.set(key, host);
+    return host;
+  };
+}
+
+/** The production git/review edges — genuinely async probes bounded by
+ *  the async git timeout. Review resolution is per session cwd; a failed
+ *  host read is unverifiable, never "no PR", and a sync-only facade is
+ *  unverifiable rather than wrapped in a promise at this boundary. */
+export function defaultGitEdges(): ArchiveGitEdges {
+  const hostFor = archiveReviewHostResolver();
   return {
-    gitClean(cwd) {
-      const out = gitOk(['-C', cwd, 'status', '--porcelain', '--untracked-files=all']);
+    async gitClean(cwd) {
+      const out = await gitOkAsync(['-C', cwd, 'status', '--porcelain', '--untracked-files=all']);
       return out === undefined ? undefined : out === '';
     },
-    hasUnpushed(cwd, branch) {
-      if (branchHead(cwd, branch) === undefined) return true;
-      const upstream = upstreamRef(cwd, branch);
+    async hasUnpushed(cwd, branch) {
+      if ((await branchHeadAsync(cwd, branch)) === undefined) return true;
+      const upstream = await upstreamRefAsync(cwd, branch);
       if (upstream === undefined || upstream === '') return true;
-      const ahead = gitOk(['-C', cwd, 'rev-list', '--count', `${upstream}..${branchRef(branch)}`]);
+      const ahead = await gitOkAsync([
+        '-C',
+        cwd,
+        'rev-list',
+        '--count',
+        `${upstream}..${branchRef(branch)}`,
+      ]);
       return ahead === undefined ? true : ahead !== '0';
     },
-    openPr(cwd, branch) {
-      try {
-        const prs = reviewHost(cwd, prefer).prsForBranch(branch);
-        return prs.length === 0 ? null : prs[0];
-      } catch {
-        return undefined;
-      }
+    async openPr(cwd, branch) {
+      const host = await hostFor(cwd).catch(() => undefined);
+      return firstOpenPrForBranchAsync(host, branch);
     },
     headSha(cwd, branch) {
-      return branchHead(cwd, branch);
+      return branchHeadAsync(cwd, branch);
     },
-    baseSha(cwd, branch) {
-      const upstream = upstreamRef(cwd, branch);
+    async baseSha(cwd, branch) {
+      const upstream = await upstreamRefAsync(cwd, branch);
       if (upstream === undefined || upstream === '') return undefined;
-      return gitOk(['-C', cwd, 'merge-base', branchRef(branch), upstream]);
+      return gitOkAsync(['-C', cwd, 'merge-base', branchRef(branch), upstream]);
     },
   };
 }
 
-function configuredEdges(dir: string, deps: ArchiveDeps): ArchiveGitEdges {
-  return deps.edges ?? defaultGitEdges(loadBroConfig(dir).connectors);
+function configuredEdges(deps: ArchiveDeps): ArchiveGitEdges {
+  return deps.edges ?? defaultGitEdges();
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,7 +321,7 @@ function registryCoordinate(row: SessionRow): { agentId: string; cwd: string } |
 }
 
 function registryEntryAcpSessionId(
-  entry: ReturnType<typeof readAgentRegistry>[string],
+  entry: Awaited<ReturnType<typeof readAgentRegistryAsync>>[string],
   agentId: string
 ): string | undefined {
   if (entry.agentId !== agentId) return undefined;
@@ -303,20 +350,15 @@ function currentSpawnedRun(row: SessionRow, rows: readonly SessionRow[]): boolea
   return stamp === newest && peers.filter(peer => peer === newest).length === 1;
 }
 
-export function archiveRegistryAcpSessionId(
+export async function archiveRegistryAcpSessionId(
   row: SessionRow,
   rows: readonly SessionRow[] = [row]
-): string | undefined {
+): Promise<string | undefined> {
   const coordinate = registryCoordinate(row);
   if (coordinate === undefined) return undefined;
   if (!currentSpawnedRun(row, rows)) return undefined;
-  let registry: ReturnType<typeof readAgentRegistry>;
-  try {
-    registry = readAgentRegistry(coordinate.cwd);
-  } catch (error) {
-    void error;
-    return undefined;
-  }
+  const registry = await readAgentRegistryAsync(coordinate.cwd).catch(() => undefined);
+  if (registry === undefined) return undefined;
   const matches = Object.values(registry)
     .map(entry => registryEntryAcpSessionId(entry, coordinate.agentId))
     .filter((id): id is string => id !== undefined);
@@ -334,11 +376,11 @@ export function acpxArchiveLookupKey(session: ArchiveSession): string {
   return `${session.host}:${session.acpSessionId}`;
 }
 
-function journalPath(session: ArchiveSession): string | undefined {
+async function journalPath(session: ArchiveSession): Promise<string | undefined> {
   if (session.agentId === undefined) return undefined;
   if (session.cwd === null) return undefined;
   if (session.cwd === '') return undefined;
-  const common = gitCommonDir(session.cwd, GIT_SYNC_PROBE_TIMEOUT_MS);
+  const common = await gitCommonDirAsync(session.cwd, GIT_SYNC_PROBE_TIMEOUT_MS);
   if (common === null) return undefined;
   return eventsFile(common, session.agentId);
 }
@@ -346,11 +388,11 @@ function journalPath(session: ArchiveSession): string | undefined {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function readJournalRows(file: string): SessionJournalRow[] | undefined {
+async function readJournalRows(file: string): Promise<SessionJournalRow[] | undefined> {
   let text: string;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- file joins the git-common events dir with the encoded single-leaf journal name
-    text = readFileSync(file, 'utf8');
+    text = await readFile(file, 'utf8');
   } catch {
     return undefined;
   }
@@ -376,18 +418,20 @@ function readJournalRows(file: string): SessionJournalRow[] | undefined {
 
 /** The bro events journal rows for one session — read in the session's
  *  own repository, never the invoking command's repository. */
-function defaultJournalRows(
+async function defaultJournalRows(
   _dir: string,
   session: ArchiveSession
-): SessionJournalRow[] | undefined {
-  const file = journalPath(session);
+): Promise<SessionJournalRow[] | undefined> {
+  const file = await journalPath(session);
   return file === undefined ? undefined : readJournalRows(file);
 }
 
 /** Journal-row access for the archive surface. This is deliberately keyed
  *  only by the session: the row's own cwd chooses the repository, so an
  *  invoking repo can never supply or suppress another session's evidence. */
-export function archiveJournalRows(session: ArchiveSession): SessionJournalRow[] | undefined {
+export async function archiveJournalRows(
+  session: ArchiveSession
+): Promise<SessionJournalRow[] | undefined> {
   return defaultJournalRows('', session);
 }
 
@@ -474,7 +518,7 @@ export function acpxFusedSessionActive(
  *  rows are decided by present-tense owner/turn evidence first, with bro
  *  journal rows consulted only when acpx proves the runtime inactive. */
 async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
-  const rows = defaultJournalRows('', session);
+  const rows = await defaultJournalRows('', session);
   const runtime = await probeArchiveSessionLiveness(
     acpxArchiveLookupKey(session),
     session.cwd ?? undefined
@@ -487,17 +531,14 @@ async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
  *  session store; every host's row normalizes into an ArchiveSession. */
 export async function defaultArchiveSessions(dir: string): Promise<ArchiveSession[]> {
   const prefer = loadBroConfig(dir).connectors;
-  const ledger: LedgerFacade = facade('ledger', { dir }, { prefer });
+  const ledger: LedgerFacade = await ledgerFacadeAsync(dir, prefer);
   const rows = await ledger.sessions();
-  const sessions = rows.map(row => {
+  return mapPool(4, rows, async row => {
     const session = ledgerSession(row);
-    const acpSessionId = archiveRegistryAcpSessionId(row, rows);
-    return { ...session, ...(acpSessionId === undefined ? {} : { acpSessionId }) };
+    const acpSessionId = await archiveRegistryAcpSessionId(row, rows);
+    const withProvenance = { ...session, ...(acpSessionId === undefined ? {} : { acpSessionId }) };
+    return { ...withProvenance, active: await honestSessionActive(withProvenance) };
   });
-  return mapPool(4, sessions, async session => ({
-    ...session,
-    active: await honestSessionActive(session),
-  }));
 }
 
 function enumerateSessions(dir: string, deps: ArchiveDeps): Promise<ArchiveSession[]> {
@@ -577,24 +618,23 @@ export interface ArchiveStatusRow {
   legs: RetentionLegs;
 }
 
-export function archiveStatusRows(
+export async function archiveStatusRows(
   sessions: ArchiveSession[],
   edges: ArchiveGitEdges,
   filter?: string
-): ArchiveStatusRow[] {
-  const rows = sessions
-    .filter(
-      s =>
-        filter === undefined ||
-        s.key === filter ||
-        s.sid === filter ||
-        s.sid.startsWith(filter) ||
-        s.agentId === filter
-    )
-    .map(session => {
-      const legs = archiveLegs(session, edges);
-      return { session, legs, verdict: retentionVerdict(legs) };
-    });
+): Promise<ArchiveStatusRow[]> {
+  const filtered = sessions.filter(
+    s =>
+      filter === undefined ||
+      s.key === filter ||
+      s.sid === filter ||
+      s.sid.startsWith(filter) ||
+      s.agentId === filter
+  );
+  const rows = await mapPool(4, filtered, async session => {
+    const legs = await archiveLegs(session, edges);
+    return { session, legs, verdict: retentionVerdict(legs) };
+  });
   rows.sort((a, b) => b.session.lastSeen - a.session.lastSeen);
   return rows;
 }
@@ -644,7 +684,7 @@ async function runStatus(argv: string[], deps: ArchiveDeps): Promise<number> {
   }
   const out = deps.out ?? console.log;
   const sessions = await enumerateSessions(dir, deps);
-  const rows = archiveStatusRows(sessions, configuredEdges(dir, deps), rest[0]);
+  const rows = await archiveStatusRows(sessions, configuredEdges(deps), rest[0]);
   if (argv.includes('--json')) {
     out(statusJson(rows));
   } else if (rows.length === 0) {
@@ -698,7 +738,7 @@ interface ExportRunContext {
   backend: 'jsonl' | 'ahp';
   composition: SessionStoreComposition;
   client: AcpxArchiveClient;
-  journalRows: (session: ArchiveSession) => SessionJournalRow[] | undefined;
+  journalRows: (session: ArchiveSession) => MaybePromise<SessionJournalRow[] | undefined>;
   edges: ArchiveGitEdges;
   now: () => number;
   out: (line: string) => void;
@@ -744,7 +784,7 @@ async function ahpWrite(
   if (ctx.composition.store === undefined) {
     throw new Error('sessionStore.backend "ahp" composed without a store');
   }
-  const journal = ctx.journalRows(row.session);
+  const journal = await ctx.journalRows(row.session);
   if (!journalRowsPresent(journal)) return undefined;
   const written = await ctx.composition.store.write(ahpJournalInput(row, journal, stamp));
   if (!nonEmptyFile(written.path)) {
@@ -777,12 +817,12 @@ async function invokeAcpxExport(
   }
 }
 
-function materializeJournalEvidence(
+async function materializeJournalEvidence(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
   tempPath: string
-): void {
-  const journal = ctx.journalRows(row.session) ?? [];
+): Promise<void> {
+  const journal = (await ctx.journalRows(row.session)) ?? [];
   if (journal.length === 0) {
     throw new Error('acpx export produced no file and no journal evidence exists');
   }
@@ -790,12 +830,12 @@ function materializeJournalEvidence(
   writeFileSync(tempPath, journalExportBody(journal), 'utf8');
 }
 
-function verifyExportEvidence(
+async function verifyExportEvidence(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
   tempPath: string
-): void {
-  if (!nonEmptyFile(tempPath)) materializeJournalEvidence(row, ctx, tempPath);
+): Promise<void> {
+  if (!nonEmptyFile(tempPath)) await materializeJournalEvidence(row, ctx, tempPath);
   if (!nonEmptyFile(tempPath)) {
     throw new Error(`export ${tempPath} is empty after write`);
   }
@@ -817,7 +857,7 @@ async function jsonlWrite(
   );
   try {
     const exported = await invokeAcpxExport(row, ctx, tempPath);
-    verifyExportEvidence(row, ctx, tempPath);
+    await verifyExportEvidence(row, ctx, tempPath);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same archive-dir-confined temp/final pair; same-directory rename is the atomic write boundary
     renameSync(tempPath, exportPath);
     return exported;
@@ -826,18 +866,20 @@ async function jsonlWrite(
   }
 }
 
-function archiveGitProvenance(
+async function archiveGitProvenance(
   session: ArchiveSession,
   edges: ArchiveGitEdges
-): { worktree?: string; branch?: string; headSha?: string; baseSha?: string } {
+): Promise<{ worktree?: string; branch?: string; headSha?: string; baseSha?: string }> {
   if (session.cwd === null) return {};
   if (session.cwd === '') return {};
   if (session.branch === null) return {};
   if (session.branch === '') return {};
   const worktree = session.cwd;
   const branch = session.branch;
-  const headSha = edges.headSha(worktree, branch);
-  const baseSha = edges.baseSha(worktree, branch);
+  const [headSha, baseSha] = await Promise.all([
+    edges.headSha(worktree, branch),
+    edges.baseSha(worktree, branch),
+  ]);
   return {
     worktree,
     branch,
@@ -849,13 +891,13 @@ function archiveGitProvenance(
 /** The sidecar document — written in BOTH modes into the archive root's
  *  sidecars namespace. Optional provenance drops out rather than serializing
  *  as undefined. */
-function sidecarFor(
+async function sidecarFor(
   row: ArchiveStatusRow,
   ctx: ExportRunContext,
   coordinate: { exportPath: string; archivedAt: string; acpxRecordId?: string }
-): GitSidecar {
+): Promise<GitSidecar> {
   const { exportPath, archivedAt, acpxRecordId } = coordinate;
-  const provenance = archiveGitProvenance(row.session, ctx.edges);
+  const provenance = await archiveGitProvenance(row.session, ctx.edges);
   return gitSidecar({
     session: row.session.key,
     backend: ctx.backend,
@@ -889,7 +931,7 @@ async function exportOne(
   if (ctx.backend !== 'ahp') {
     acpxRecordId = acpxExportResultRecordId(await jsonlWrite(row, ctx, exportPath));
   }
-  const sidecar = sidecarFor(row, ctx, {
+  const sidecar = await sidecarFor(row, ctx, {
     exportPath,
     archivedAt,
     ...(acpxRecordId === undefined ? {} : { acpxRecordId }),
@@ -927,10 +969,10 @@ function skippedOutcome(session: ArchiveSession, reason: string): ExportOutcome 
   };
 }
 
-function dryRunOutcome(row: ArchiveStatusRow, ctx: ExportRunContext): ExportOutcome {
+async function dryRunOutcome(row: ArchiveStatusRow, ctx: ExportRunContext): Promise<ExportOutcome> {
   const plan = archiveExportPlan(row.session, ctx.archiveDir, ctx.backend);
   if (ctx.backend === 'ahp') {
-    const journal = ctx.journalRows(row.session);
+    const journal = await ctx.journalRows(row.session);
     if (!journalRowsPresent(journal)) {
       return skippedOutcome(row.session, 'no journal rows to project');
     }
@@ -980,7 +1022,7 @@ async function executeArchiveRun(deps: ArchiveDeps, argv: string[]): Promise<Arc
   const out = deps.out ?? console.log;
   const archiveDir = resolveArchiveDir(dir, deps, args.dir);
   const composition = resolveStore(dir, deps, archiveDir);
-  const edges = configuredEdges(dir, deps);
+  const edges = configuredEdges(deps);
   const ctx: ExportRunContext = {
     dir,
     archiveDir,
@@ -993,7 +1035,7 @@ async function executeArchiveRun(deps: ArchiveDeps, argv: string[]): Promise<Arc
     out,
   };
   const sessions = await enumerateSessions(dir, deps);
-  const rows = archiveStatusRows(sessions, edges, args.session);
+  const rows = await archiveStatusRows(sessions, edges, args.session);
   const outcomes = await mapPool(4, rows, row => exportRowOutcome(row, ctx, args.dryRun));
   const result: ArchiveRunResult = { exported: [], skipped: [], failed: [], dryRun: args.dryRun };
   const lines: string[] = [];
@@ -1125,26 +1167,29 @@ interface RepoJournalScan {
  *  is not evidence against this archive. A session without an agent
  *  identity carries no journal to compare: verified absence, not
  *  unverifiability. Filesystem/read failures fail closed. */
-function scanSessionJournalMtime(cwd: string, agentId: string | undefined): RepoJournalScan {
+async function scanSessionJournalMtime(
+  cwd: string,
+  agentId: string | undefined
+): Promise<RepoJournalScan> {
   if (agentId === undefined) return { newest: undefined, unverifiable: false };
-  const common = gitCommonDir(cwd, GIT_SYNC_PROBE_TIMEOUT_MS);
+  const common = await gitCommonDirAsync(cwd, GIT_SYNC_PROBE_TIMEOUT_MS);
   if (common === null) return { newest: undefined, unverifiable: false };
   const file = eventsFile(common, agentId);
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is eventsFile's git-common-derived journal path for the registry-issued agent id
-    return { newest: statSync(file).mtimeMs, unverifiable: false };
+    return { newest: (await statAsync(file)).mtimeMs, unverifiable: false };
   } catch (error) {
     const missing = isRecord(error) && error.code === 'ENOENT';
     return { newest: undefined, unverifiable: !missing };
   }
 }
 
-function journalAdvancedSinceArchive(
+async function journalAdvancedSinceArchive(
   car: GitSidecar,
   cwd: string,
   agentId: string | undefined
-): 'yes' | 'no' | 'unknown' {
-  const scan = scanSessionJournalMtime(cwd, agentId);
+): Promise<'yes' | 'no' | 'unknown'> {
+  const scan = await scanSessionJournalMtime(cwd, agentId);
   if (scan.unverifiable) return 'unknown';
   if (scan.newest === undefined) return 'no';
   return scan.newest > Date.parse(car.archivedAt) ? 'yes' : 'no';
@@ -1154,19 +1199,19 @@ function journalAdvancedSinceArchive(
  *  write and the deletion call — one linear ladder, each rung a refusal.
  *  Extracted from pruneRefusal so the evidence re-read sandwich reads at
  *  one glance. */
-function archiveStalenessRefusal(
+async function archiveStalenessRefusal(
   car: GitSidecar,
   s: PruneCandidate['sessionRow'],
   edges: ArchiveGitEdges
-): string | undefined {
+): Promise<string | undefined> {
   if (s.active) return 'session active';
   if (!hasPruneCoordinate(s)) return 'worktree or branch unverifiable';
   if (sidecarCoordinateChanged(car, s)) return 'worktree or branch identity changed';
-  const legRefusal = archiveLegRefusal(archiveLegs(s, edges));
+  const legRefusal = archiveLegRefusal(await archiveLegs(s, edges));
   if (legRefusal !== undefined) return legRefusal;
-  const head = edges.headSha(s.cwd, s.branch);
+  const head = await edges.headSha(s.cwd, s.branch);
   if (archivedHeadMoved(car, head)) return 'HEAD moved or is unverifiable since archive';
-  const advanced = journalAdvancedSinceArchive(car, s.cwd, s.agentId);
+  const advanced = await journalAdvancedSinceArchive(car, s.cwd, s.agentId);
   if (advanced === 'yes') return 'journal advanced since archive';
   if (advanced === 'unknown') return 'journal activity unverifiable';
   return undefined;
@@ -1179,10 +1224,13 @@ function archiveStalenessRefusal(
  *  the sidecar's archived head. HEAD equality is deliberately stricter
  *  than "still pushed" — a moved branch is new work the archive did not
  *  evidence, so prune refuses rather than reasoning across it. */
-function pruneRefusal(c: PruneCandidate, edges: ArchiveGitEdges): string | undefined {
+async function pruneRefusal(
+  c: PruneCandidate,
+  edges: ArchiveGitEdges
+): Promise<string | undefined> {
   const evidence = freshPruneEvidence(c);
   if (evidence === undefined) return 'export evidence degraded';
-  const staleness = archiveStalenessRefusal(evidence.car, c.sessionRow, edges);
+  const staleness = await archiveStalenessRefusal(evidence.car, c.sessionRow, edges);
   if (staleness !== undefined) return staleness;
   // The final evidence read is deliberately the last check before the
   // destructive client call: export/sidecar degradation after enumeration
@@ -1215,7 +1263,7 @@ async function pruneOne(
     ctx.out(`kept ${c.session}: no exact acpx record binding in sidecar`);
     return 'kept';
   }
-  const refusal = pruneRefusal(c, ctx.edges);
+  const refusal = await pruneRefusal(c, ctx.edges);
   if (refusal !== undefined) {
     ctx.out(`kept ${c.session}: archive verdict stale: ${refusal}`);
     return 'kept';
@@ -1252,7 +1300,7 @@ async function runPrune(argv: string[], deps: ArchiveDeps): Promise<number> {
   const archiveDir = resolveArchiveDir(dir, deps, dirFlag);
   const client = deps.archiveClient ?? createArchiveClient();
   const sessions = await enumerateSessions(dir, deps);
-  const edges = configuredEdges(dir, deps);
+  const edges = configuredEdges(deps);
   const candidates = pruneCandidates(archiveDir, sessions);
   const steps = await mapPool(4, candidates, c => pruneOne(c, { client, dryRun, edges, out }));
   const failures = steps.filter(step => step === 'failed').length;

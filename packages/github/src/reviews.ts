@@ -2379,6 +2379,24 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         dir
       ).map(p => p.number);
     },
+    async prsForBranchAsync(branch, state) {
+      const rows = await ghJsonAsync<Array<{ number: number }>>(
+        [
+          'pr',
+          'list',
+          '--head',
+          branch,
+          '--state',
+          state === 'all' ? 'all' : 'open',
+          '--repo',
+          await resolveRepoAsync([], dir),
+          '--json',
+          'number',
+        ],
+        dir
+      );
+      return rows.map(p => p.number);
+    },
     createPr(input) {
       return createPr(dir, input);
     },

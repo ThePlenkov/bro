@@ -16,6 +16,10 @@ export type PumpOpts = {
   out: Outbound;
   ctrl: (m: AnyMessage) => boolean;
   held: AnyMessage[];
+  /** Owning outbound ledger for one intake message — defaults to `out`.
+   *  Local interception traffic owns the leg its synthesized answer
+   *  writes to, never the downstream leg it bypasses. */
+  outFor?: (m: AnyMessage) => Outbound;
   precede?: (heldMsg: AnyMessage, ctrl: AnyMessage) => boolean;
   isDone: () => boolean;
   done: Promise<void>;
@@ -38,6 +42,12 @@ export interface PermissionSettlementParams {
 }
 
 type PumpIntakeState = 'saturated' | 'empty' | 'held';
+
+type PumpRoomWait = {
+  owners: Set<Outbound>;
+  current: boolean;
+  promise: Promise<'room'>;
+};
 
 /** A pre-done read — where a wait still needs a promise while the
  *  intake is paused or spent, this resolves immediately so the
@@ -80,7 +90,7 @@ class PumpMachine {
    *  to bound. A pending room promise is reused across iterations;
    *  its own settle clears the slot so a stale resolution can never
    *  fake room later. */
-  private roomWait: Promise<'room'> | undefined;
+  private roomWait: PumpRoomWait | undefined;
 
   constructor(private readonly opts: PumpOpts) {
     this.reader = opts.stream.readable.getReader();
@@ -138,12 +148,52 @@ class PumpMachine {
     });
   }
 
+  private owner(m: AnyMessage): Outbound {
+    return this.opts.outFor?.(m) ?? this.opts.out;
+  }
+
+  /** Drain every held message whose OWNING leg has room. The scan may
+   *  pass a locally answered `_bro/` message waiting on upstream room —
+   *  JSON-RPC requests are independent and session ordering is owned by
+   *  the route layer's writeQ, so a downstream message behind it is not
+   *  hostage to the wrong ledger. Messages sharing an owner still leave
+   *  in FIFO order. */
+  private drainHeld(): void {
+    for (;;) {
+      const index = this.opts.held.findIndex(m => this.owner(m).spare());
+      if (index < 0) return;
+      const [m] = this.opts.held.splice(index, 1);
+      this.deliver(m);
+    }
+  }
+
+  private sameRoomOwners(owners: Set<Outbound>): boolean {
+    const current = this.roomWait?.owners;
+    if (current === undefined) return false;
+    if (current.size !== owners.size) return false;
+    return [...owners].every(out => current.has(out));
+  }
+
+  /** Wait on every owner represented in the CURRENT hold. The owner set
+   *  is part of the wait's identity: a wait armed while only `_bro/`
+   *  traffic was held must not keep a later downstream message asleep
+   *  after downstream room arrives. Replacing the wait is generation-
+   *  guarded so the abandoned promise cannot clear its successor; the
+   *  ledger's own one-shot waiter set remains bounded by owner-shape
+   *  changes, not by every loop iteration. */
   private roomReady(): Promise<'room'> {
-    this.roomWait ??= this.opts.out.room().then(() => {
-      this.roomWait = undefined;
+    const owners = new Set(this.opts.held.map(m => this.owner(m)));
+    if (owners.size === 0) owners.add(this.opts.out);
+    if (this.roomWait !== undefined && this.sameRoomOwners(owners)) return this.roomWait.promise;
+    if (this.roomWait !== undefined) this.roomWait.current = false;
+    let wait: PumpRoomWait;
+    const promise = Promise.race([...owners].map(out => out.room())).then(() => {
+      if (wait.current) this.roomWait = undefined;
       return 'room' as const;
     });
-    return this.roomWait;
+    wait = { owners, current: true, promise };
+    this.roomWait = wait;
+    return promise;
   }
 
   /** Route one consumed message — data intake joins the hold; a
@@ -161,9 +211,7 @@ class PumpMachine {
       held.push(m);
       return;
     }
-    while (held.length > 0 && out.spare()) {
-      this.deliver(held.shift() as AnyMessage);
-    }
+    this.drainHeld();
     if (out.spare()) {
       this.bypassed = 0;
       this.deliver(m);
@@ -219,9 +267,7 @@ class PumpMachine {
 
   /** Read directly when there is no held work to drain. */
   private async readWithoutHeld(): Promise<boolean> {
-    const r: WireRead | undefined = await this.untilStop(
-      this.read ?? PUMP_READ_DONE
-    );
+    const r: WireRead | undefined = await this.untilStop(this.read ?? PUMP_READ_DONE);
     if (r === undefined) return false;
     this.read = r.done ? undefined : this.reader.read();
     if (r.done) this.eof = true;
@@ -263,9 +309,9 @@ class PumpMachine {
       empty: () => this.readWithoutHeld(),
       held: () => this.readWithHeld(),
     };
-    const { held, out } = this.opts;
+    const { held } = this.opts;
     for (;;) {
-      while (held.length > 0 && out.spare()) this.deliver(held.shift() as AnyMessage);
+      this.drainHeld();
       const state = this.stateFor();
       if (state === 'done') break;
       const handler = Object.getOwnPropertyDescriptor(handlers, state)?.value;

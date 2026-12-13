@@ -2786,6 +2786,31 @@ describe('acpProxy — permission policy seam (bro-9qopj)', () => {
   });
 });
 
+/** Flood `_bro/archiveStatus` requests without awaiting each write —
+ *  the write promise's settlement is the consumption signal the intake
+ *  bound is measured against. */
+function floodBroStatusWrites(
+  writer: WritableStreamDefaultWriter<AnyMessage>,
+  total: number,
+  consumed: () => void
+): void {
+  for (let i = 0; i < total; i++) {
+    void writer
+      .write({
+        jsonrpc: '2.0',
+        id: i + 1,
+        method: '_bro/archiveStatus',
+        params: {},
+      } as AnyMessage)
+      .then(
+        () => {
+          consumed();
+        },
+        () => {}
+      );
+  }
+}
+
 describe('acpProxy — outbound backpressure (bro-0w2tg)', () => {
   /** A leg nobody reads IS the stalled-peer shape: TransformStream
    *  backpressure keeps every writer.write() pending, exactly like a
@@ -2981,6 +3006,56 @@ describe('acpProxy — outbound backpressure (bro-0w2tg)', () => {
     await settle(30);
     assert.equal(got.filter(m => errorOf(m) !== undefined).length, total);
     await agentW.abort().catch(() => {});
+  });
+
+  test('local _bro replies charge the upstream leg — a client not reading replies backpressures local intake', async () => {
+    const [clientSide, proxyUp] = streamPair();
+    const [proxyDown, agentSide] = streamPair();
+    let calls = 0;
+    const proxyDone = acpProxy(proxyUp, proxyDown, {
+      log: () => {},
+      seam: {
+        broLocal: async () => {
+          calls++;
+          return { ok: true };
+        },
+      },
+    });
+    const clientW = clientSide.writable.getWriter();
+    const total = ACP_PROXY_WRITE_HIGH_WATER + ACP_PROXY_READ_HIGH_WATER + 10;
+    let consumed = 0;
+    floodBroStatusWrites(clientW, total, () => {
+      consumed++;
+    });
+    await settle(100);
+    // Nobody reads clientSide.readable: the synthesized replies own the
+    // up leg, so once its write ledger and the c2a read hold fill, the
+    // proxy must stop consuming more local requests. Before ownership
+    // routing these requests measured the empty DOWN leg and every local
+    // callback started while its reply queued upstream.
+    assert.ok(
+      consumed <= ACP_PROXY_WRITE_HIGH_WATER + ACP_PROXY_READ_HIGH_WATER + 2,
+      `local intake outran the upstream bound — consumed ${consumed} of ${total}`
+    );
+    assert.ok(
+      calls <= ACP_PROXY_WRITE_HIGH_WATER + ACP_PROXY_READ_HIGH_WATER + 2,
+      `local callbacks outran the upstream bound — started ${calls} of ${total}`
+    );
+    const clientR = clientSide.readable.getReader();
+    const replies: AnyMessage[] = [];
+    collect(clientR, replies);
+    const start = Date.now();
+    while (calls < total && Date.now() - start < 2000) {
+      await settle(10);
+    }
+    assert.equal(calls, total, 'draining upstream did not resume local intake');
+    await clientW.close().catch(() => {});
+    assert.equal(await hangGuard(proxyDone), 0);
+    assert.equal(replies.length, total);
+    await agentSide.writable
+      .getWriter()
+      .close()
+      .catch(() => {});
   });
 
   test('a fast sender hits the intake bound — the hold saturates and the read side pauses', async () => {

@@ -280,6 +280,19 @@ export interface MergeQueueFacade {
   enqueue(t: PrTarget, opts?: EnqueueOpts): 'enqueued' | 'merged';
 }
 
+/** First host PR for a branch through the genuinely async facade twin.
+ *  `undefined` means unverifiable — either the facade has no async edge
+ *  or the host read failed; `null` means the host verified no open PR. */
+export async function firstOpenPrForBranchAsync(
+  host: ReviewFacade | undefined,
+  branch: string
+): Promise<number | null | undefined> {
+  if (host?.prsForBranchAsync === undefined) return undefined;
+  const prs = await host.prsForBranchAsync(branch).catch(() => undefined);
+  if (prs === undefined) return undefined;
+  return prs.length === 0 ? null : prs[0];
+}
+
 export interface ReviewFacade {
   /** Identity rules for references parsed from free text. Hosts may have
    *  case-insensitive URLs (GitHub) or case-sensitive project paths. */
@@ -303,6 +316,11 @@ export interface ReviewFacade {
    *  the host's listing order — stack sync needs them to see a member's
    *  merge land. */
   prsForBranch(branch: string, state?: 'open' | 'all'): number[];
+  /** Async twin — probe paths must not serialize behind a sync host CLI.
+   *  Optional while connector migration completes; probe callers that
+   *  require non-blocking evidence must treat absence as unverifiable
+   *  rather than wrap the sync method in a promise. */
+  prsForBranchAsync?(branch: string, state?: 'open' | 'all'): Promise<number[]>;
   /** Every open PR on the repo — {pr, headRef} rows for one-call
    *  discovery (the watch gates tick wants the set, not N per-branch
    *  lookups), most recently updated first (act's no-target auto-resolve

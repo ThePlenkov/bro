@@ -25,13 +25,14 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ConfigSection } from './config.ts';
 import type { Lease } from './leases.ts';
 import type { OnWall } from './routing.ts';
 import { acquireFileLock } from './filelock.ts';
 import { BD_NO_STORE } from './bd.ts';
-import { GIT_SYNC_PROBE_TIMEOUT_MS, gitTry } from './git.ts';
+import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDirAsync, gitTry } from './git.ts';
 import { taskStoreAt } from './tasks.ts';
 
 export type AgentState = 'spawned' | 'running' | 'exited' | 'lost' | 'stopped' | 'blocked';
@@ -75,13 +76,7 @@ export interface ProviderSessionStopInput {
 }
 
 export type ProviderSessionErrorCategory =
-  | 'auth'
-  | 'conflict'
-  | 'input'
-  | 'not_found'
-  | 'timeout'
-  | 'unavailable'
-  | 'unknown';
+  'auth' | 'conflict' | 'input' | 'not_found' | 'timeout' | 'unavailable' | 'unknown';
 
 export class ProviderSessionError extends Error {
   override name = 'ProviderSessionError';
@@ -1006,6 +1001,54 @@ export function readAgentRegistry(dir: string): Record<string, AgentRegistryEntr
   return readAgentRegistryFile(path);
 }
 
+/** Async registry path — probe sweeps use the bounded async git twin so
+ *  machine-wide enumeration never serializes behind spawnSync. */
+export async function agentRegistryPathAsync(dir: string): Promise<string | null> {
+  const common = await gitCommonDirAsync(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
+  return common === null ? null : join(common, 'bro', 'agents.json');
+}
+
+/** Async readAgentRegistry — genuine fs/promises IO at the edge, not a
+ *  promise wrapper around the sync probe path. */
+export async function readAgentRegistryAsync(
+  dir: string
+): Promise<Record<string, AgentRegistryEntry>> {
+  const path = await agentRegistryPathAsync(dir);
+  if (path === null) {
+    return {};
+  }
+  return readAgentRegistryFileAsync(path);
+}
+
+/** Parse the registry document once for both IO twins. Entries with no
+ *  agentId/backend are torn writes — drop rather than let them masquerade
+ *  as live agents in dedup. */
+const nonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '';
+
+function registryEntry(value: unknown): AgentRegistryEntry | undefined {
+  if (typeof value !== 'object') return undefined;
+  if (value === null) return undefined;
+  if (Array.isArray(value)) return undefined;
+  const ent = value as { agentId?: unknown; backend?: unknown };
+  if (!nonEmptyString(ent.agentId)) return undefined;
+  if (!nonEmptyString(ent.backend)) return undefined;
+  return value as AgentRegistryEntry;
+}
+
+function parseAgentRegistryDocument(text: string): Record<string, AgentRegistryEntry> {
+  const v = JSON.parse(text) as unknown;
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+    throw new SyntaxError('agents.json must contain an object');
+  }
+  const entries: [string, AgentRegistryEntry][] = [];
+  for (const [key, value] of Object.entries(v)) {
+    const ent = registryEntry(value);
+    if (ent !== undefined) entries.push([key, ent]);
+  }
+  return Object.fromEntries(entries);
+}
+
 /** Read the registry at a KNOWN path — no git probe. Callers that
  *  already resolved (or must distinguish) the path use this: an
  *  unresolvable agentRegistryPath can then answer "unverifiable"
@@ -1014,25 +1057,8 @@ export function readAgentRegistry(dir: string): Record<string, AgentRegistryEntr
  *  'unknown' keeps a live worker's pinned root, 'free' rmdir's it). */
 export function readAgentRegistryFile(path: string): Record<string, AgentRegistryEntry> {
   try {
-    const v = JSON.parse(readFileSync(path, 'utf8')) as unknown;
-    if (typeof v !== 'object' || v === null || Array.isArray(v)) {
-      throw new SyntaxError('agents.json must contain an object');
-    }
-    // entries with no agentId/backend are torn writes — drop rather than
-    // let them masquerade as live agents in dedup
-    const out: Record<string, AgentRegistryEntry> = {};
-    for (const [k, e] of Object.entries(v)) {
-      const ent = e as AgentRegistryEntry;
-      if (
-        typeof ent?.agentId === 'string' &&
-        ent.agentId !== '' &&
-        typeof ent?.backend === 'string' &&
-        ent.backend !== ''
-      ) {
-        out[k] = ent;
-      }
-    }
-    return out;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is agentRegistryPath's git-common-derived agents.json or an explicit caller-owned registry path
+    return parseAgentRegistryDocument(readFileSync(path, 'utf8'));
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
@@ -1041,6 +1067,23 @@ export function readAgentRegistryFile(path: string): Record<string, AgentRegistr
     // corruption/EACCES/EIO is degradation, not emptiness — a silent {}
     // lets a read-modify-write discard every known agent and lets a
     // reaper orphan every home file (bro-f6zp review)
+    throw err;
+  }
+}
+
+/** Async twin of readAgentRegistryFile — the same degradation rules with
+ *  non-blocking file IO. */
+export async function readAgentRegistryFileAsync(
+  path: string
+): Promise<Record<string, AgentRegistryEntry>> {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is agentRegistryPathAsync's git-common-derived agents.json or an explicit caller-owned registry path, same trust boundary as the sync twin
+    return parseAgentRegistryDocument(await readFile(path, 'utf8'));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return {};
+    }
     throw err;
   }
 }

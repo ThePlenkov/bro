@@ -393,6 +393,7 @@ export type {
   ScanOpts,
   VetoReview,
 } from './review.ts';
+export { firstOpenPrForBranchAsync } from './review.ts';
 export {
   countMergesInRange,
   gitStacks,
@@ -419,6 +420,7 @@ export {
   facadeAuth,
   facadeName,
   facadeNameAsync,
+  ledgerFacadeAsync,
   isOwnClaim,
   mergeQueueHost,
   parallelWorkLines,
@@ -429,6 +431,7 @@ export {
   registerConnector,
   unregisterConnector,
   reviewHost,
+  reviewHostAsync,
   specStore,
   sessionPinnedClaims,
   sessionStartLines,
@@ -669,8 +672,11 @@ export {
   RATE_BACKOFF_BASE_MS,
   RATE_BACKOFF_CAP_MS,
   rateDeathBackoff,
+  agentRegistryPathAsync,
   readAgentRegistry,
+  readAgentRegistryAsync,
   readAgentRegistryFile,
+  readAgentRegistryFileAsync,
   removeAgentRegistryEntries,
   agentRegistryLockDepth,
   rebindStep,

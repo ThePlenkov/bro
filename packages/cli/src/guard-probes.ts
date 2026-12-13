@@ -17,10 +17,11 @@ import {
   type TaskStoreAsync,
 } from '@broject/core';
 import {
+  firstOpenPrForBranchAsync,
   gitTryAsync as gitTryAsyncCore,
   GIT_SYNC_PROBE_TIMEOUT_MS as PROBE_TIMEOUT_MS,
   gitCommonDirAsync as gitCommonDirAsyncCore,
-  reviewHost,
+  reviewHostAsync,
 } from '@broject/core';
 import type { NamedProbe, ProbeResult } from '@broject/guard';
 import { defaultArchiveSessions } from './commands/archive.ts';
@@ -299,18 +300,18 @@ async function asyncHasUnpushed(cwd: string, branch: string): Promise<boolean | 
   return ahead === undefined ? undefined : ahead !== '0';
 }
 
-/** ReviewFacade exposes prsForBranch synchronously today — so the
- *  implementation is an ordinary sync function and the promise the probe
- *  contract expects is adapted once, explicitly, at the edge construction
- *  (GitHub's wider async connector migration is tracked separately). Host
- *  failure is undefined → fail closed. */
-function openPrSync(cwd: string, branch: string): number | null | undefined {
-  try {
-    const prs = reviewHost(cwd, loadConfig(cwd).connectors, { quiet: true }).prsForBranch(branch);
-    return prs.length === 0 ? null : prs[0];
-  } catch {
-    return undefined;
-  }
+/** Review-host probe edge — genuinely async end to end: connector
+ *  selection rides the async remote probe and the host read uses the
+ *  facade's async twin. A sync-only facade is unverifiable; wrapping its
+ *  blocking method in a promise would only move the stall, not remove it.
+ *  The probe runs quiet — guard probes ride the hook path, where facade
+ *  ambiguity diagnostics are noise against the silent-plane contract. */
+async function openPrAsync(cwd: string, branch: string): Promise<number | null | undefined> {
+  const host = await reviewHostAsync(cwd, loadConfig(cwd).connectors, { quiet: true }).catch(
+    () => undefined
+  );
+  return firstOpenPrForBranchAsync(host, branch);
+
 }
 
 async function asyncBranch(cwd: string): Promise<string | undefined> {
@@ -369,7 +370,7 @@ export function defaultArchiveEligibleEdges(): ArchiveEligibleEdges {
   return {
     gitClean: asyncGitClean,
     hasUnpushed: asyncHasUnpushed,
-    openPr: (cwd, branch) => Promise.resolve(openPrSync(cwd, branch)),
+    openPr: openPrAsync,
     branch: asyncBranch,
     activeSessions: activeSessionsIn,
     journalMtimes: scanJournalMtimes,
