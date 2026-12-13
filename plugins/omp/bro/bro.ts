@@ -2867,10 +2867,11 @@ function openPrivateSync({ path, flags }) {
 *  rides on the VERIFIED descriptor, not the open — O_TRUNC at open
 *  would empty a foreign-owned planted file before the owner check
 *  could refuse it. */
-function writePrivateFileSync({ path, data }) {
+function writePrivateFileSync({ path, data, exclusive }) {
+	const excl = exclusive === true ? constants.O_EXCL : 0;
 	const fd = openPrivateSync({
 		path,
-		flags: constants.O_WRONLY | constants.O_CREAT
+		flags: constants.O_WRONLY | constants.O_CREAT | excl
 	});
 	try {
 		privateFs.truncate(fd, 0);
@@ -2932,20 +2933,50 @@ function readCacheFile(file) {
 /** Files older than this under the cache prefixes get swept on write —
 *  session-keyed records must not accumulate. Best-effort. */
 const CACHE_SWEEP_MS = 864e5;
+/** Bounded exclusive-tmp attempts — an attacker who preplants every
+*  retry name in a writable cache dir degrades the write to a recompute
+*  (fail-open), never to a followed symlink. */
+const TMP_WRITE_ATTEMPTS = 5;
+/** Tmp names stay pid-keyed (a reader/sweep can tell them apart) with a
+*  counter suffix per retry — the first name is the legacy one, later
+*  attempts step aside from whatever occupies it. */
+function cacheTmpPath(file, attempt) {
+	return attempt === 0 ? `${file}.${process.pid}.tmp` : `${file}.${process.pid}.${attempt}.tmp`;
+}
+/** Create the tmp record EXCLUSIVELY (O_EXCL — 'wx'): any pre-existing
+*  name — a planted symlink above all — refuses the open instead of
+*  being followed to a victim or truncated. On EEXIST a fresh counter
+*  name retires the collision; the last failure throws into the
+*  never-throws boundary. The rename onto the record path is atomic and
+*  not part of the race. */
+function writeCacheTmpSync(file, data) {
+	for (let attempt = 0; attempt < TMP_WRITE_ATTEMPTS; attempt++) {
+		const tmp = cacheTmpPath(file, attempt);
+		try {
+			writePrivateFileSync({
+				path: tmp,
+				data,
+				exclusive: true
+			});
+			return tmp;
+		} catch (err) {
+			if (err.code === "EEXIST") continue;
+			throw err;
+		}
+	}
+	throw new Error("cache tmp names exhausted");
+}
 /** Atomic write (tmp + rename — the snapshot contract: a reader mid-
 *  write sees the old record or none, never a torn one) plus the
 *  opportunistic same-prefix sweep. Records carry full config/guard
-*  payloads, so the write is owner-only (0600 via the private-files
-*  contract — a planted permissive tmp gets repaired, not inherited).
+*  payloads, so the write is owner-only and the tmp create is EXCLUSIVE
+*  (0600 via the private-files contract, O_EXCL against planted tmp
+*  names — a symlinked tmp is retried around, never followed).
 *  Never throws. */
 function writeCacheFile(file, record, prefix) {
 	try {
 		mkdirSync(dirname(file), { recursive: true });
-		const tmp = `${file}.${process.pid}.tmp`;
-		writePrivateFileSync({
-			path: tmp,
-			data: JSON.stringify(record)
-		});
+		const tmp = writeCacheTmpSync(file, JSON.stringify(record));
 		renameSync(tmp, file);
 		const dir = dirname(file);
 		const cutoff = Date.now() - CACHE_SWEEP_MS;

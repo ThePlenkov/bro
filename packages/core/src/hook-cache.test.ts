@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -134,6 +136,41 @@ describe('hook-cache primitives', () => {
     const blocker = join(dir, 'blocker');
     writeFileSync(blocker, 'not a dir');
     await assert.doesNotReject(writeCacheFileAsync(join(blocker, 'x.json'), { v: 1 }, 'x-'));
+  });
+
+  // symlink targets and cache writes ride one fixture — the assertions
+  // both twins must satisfy against a planted tmp symlink
+  const plantedTmpAssertions = (f: string, victim: string, link: string): void => {
+    // the write NEVER follows the plant — victim content is byte-identical
+    assert.equal(readFileSync(victim, 'utf8'), 'untouched');
+    // and never unlinks it either — the symlink itself still stands
+    assert.ok(lstatSync(link).isSymbolicLink());
+    // the cache write still lands (a retry name stepped aside)
+    assert.deepEqual(readCacheFile(f), { v: 1 });
+  };
+
+  test('a symlink planted at the tmp path is never followed (sync twin)', () => {
+    const dir = tmpDir('bro-hc-');
+    const f = join(dir, 'sl.json');
+    const victim = join(dir, 'victim');
+    writeFileSync(victim, 'untouched');
+    // the attacker-writable-cache-dir shape: the predictable tmp name is
+    // a symlink to a victim BEFORE the write starts — the race's end state
+    const link = `${f}.${process.pid}.tmp`;
+    symlinkSync(victim, link);
+    writeCacheFile(f, { v: 1 }, 'sl-');
+    plantedTmpAssertions(f, victim, link);
+  });
+
+  test('a symlink planted at the tmp path is never followed (async twin)', async () => {
+    const dir = tmpDir('bro-hc-');
+    const f = join(dir, 'sl-async.json');
+    const victim = join(dir, 'victim-async');
+    writeFileSync(victim, 'untouched');
+    const link = `${f}.${process.pid}.tmp`;
+    symlinkSync(victim, link);
+    await writeCacheFileAsync(f, { v: 1 }, 'sl-async-');
+    plantedTmpAssertions(f, victim, link);
   });
 });
 

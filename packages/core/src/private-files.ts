@@ -62,6 +62,10 @@ export interface PrivatePath {
 
 export interface PrivateFileWrite extends PrivatePath {
   data: PrivateFileData;
+  /** O_EXCL — refuse ANY pre-existing name (a planted symlink or file
+   *  in an attacker-writable dir) instead of following or truncating
+   *  it. For tmp+rename writers, whose tmp path must never be inherited. */
+  exclusive?: boolean;
 }
 
 interface PrivateOpen extends PrivatePath {
@@ -130,8 +134,9 @@ function openPrivateSync({ path, flags }: PrivateOpen): number {
  *  rides on the VERIFIED descriptor, not the open — O_TRUNC at open
  *  would empty a foreign-owned planted file before the owner check
  *  could refuse it. */
-export function writePrivateFileSync({ path, data }: PrivateFileWrite): void {
-  const fd = openPrivateSync({ path, flags: constants.O_WRONLY | constants.O_CREAT });
+export function writePrivateFileSync({ path, data, exclusive }: PrivateFileWrite): void {
+  const excl = exclusive === true ? constants.O_EXCL : 0;
+  const fd = openPrivateSync({ path, flags: constants.O_WRONLY | constants.O_CREAT | excl });
   try {
     privateFs.truncate(fd, 0);
     privateFs.write(fd, data);

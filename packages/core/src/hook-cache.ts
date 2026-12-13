@@ -101,17 +101,51 @@ export function readCacheFile(file: string): Record<string, unknown> | undefined
  *  session-keyed records must not accumulate. Best-effort. */
 const CACHE_SWEEP_MS = 24 * 60 * 60 * 1000;
 
+/** Bounded exclusive-tmp attempts — an attacker who preplants every
+ *  retry name in a writable cache dir degrades the write to a recompute
+ *  (fail-open), never to a followed symlink. */
+const TMP_WRITE_ATTEMPTS = 5;
+
+/** Tmp names stay pid-keyed (a reader/sweep can tell them apart) with a
+ *  counter suffix per retry — the first name is the legacy one, later
+ *  attempts step aside from whatever occupies it. */
+function cacheTmpPath(file: string, attempt: number): string {
+  return attempt === 0 ? `${file}.${process.pid}.tmp` : `${file}.${process.pid}.${attempt}.tmp`;
+}
+
+/** Create the tmp record EXCLUSIVELY (O_EXCL — 'wx'): any pre-existing
+ *  name — a planted symlink above all — refuses the open instead of
+ *  being followed to a victim or truncated. On EEXIST a fresh counter
+ *  name retires the collision; the last failure throws into the
+ *  never-throws boundary. The rename onto the record path is atomic and
+ *  not part of the race. */
+function writeCacheTmpSync(file: string, data: string): string {
+  for (let attempt = 0; attempt < TMP_WRITE_ATTEMPTS; attempt++) {
+    const tmp = cacheTmpPath(file, attempt);
+    try {
+      writePrivateFileSync({ path: tmp, data, exclusive: true });
+      return tmp;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('cache tmp names exhausted');
+}
+
 /** Atomic write (tmp + rename — the snapshot contract: a reader mid-
  *  write sees the old record or none, never a torn one) plus the
  *  opportunistic same-prefix sweep. Records carry full config/guard
- *  payloads, so the write is owner-only (0600 via the private-files
- *  contract — a planted permissive tmp gets repaired, not inherited).
+ *  payloads, so the write is owner-only and the tmp create is EXCLUSIVE
+ *  (0600 via the private-files contract, O_EXCL against planted tmp
+ *  names — a symlinked tmp is retried around, never followed).
  *  Never throws. */
 export function writeCacheFile(file: string, record: object, prefix: string): void {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    writePrivateFileSync({ path: tmp, data: JSON.stringify(record) });
+    const tmp = writeCacheTmpSync(file, JSON.stringify(record));
     renameSync(tmp, file);
     const dir = dirname(file);
     const cutoff = Date.now() - CACHE_SWEEP_MS;
@@ -261,15 +295,33 @@ export function resolvedDirHash(dir: string): { dir: string; hash: string } {
   return { dir: d, hash: cacheKey(d) };
 }
 
+/** The async exclusive-tmp twin — 'wx' is O_EXCL, so a planted symlink
+ *  or file at the tmp name refuses the create outright. No unlink-first:
+ *  the unlink-then-write window IS the race (an attacker re-plants the
+ *  symlink in between and the write follows it). */
+async function writeCacheTmpAsync(file: string, data: string): Promise<string> {
+  for (let attempt = 0; attempt < TMP_WRITE_ATTEMPTS; attempt++) {
+    const tmp = cacheTmpPath(file, attempt);
+    try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
+      await writeFileAsync(tmp, data, { flag: 'wx', mode: 0o600 });
+      return tmp;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('cache tmp names exhausted');
+}
+
 /** The throwing IO half of async writeCacheFile — the public wrapper owns
  *  the never-throws boundary. */
 async function writeCacheFileIo(file: string, record: object, prefix: string): Promise<void> {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
   await mkdirAsync(dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  await rmAsync(tmp, { force: true });
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
-  await writeFileAsync(tmp, JSON.stringify(record), { mode: 0o600 });
+  const tmp = await writeCacheTmpAsync(file, JSON.stringify(record));
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
   await renameAsync(tmp, file);
   const dir = dirname(file);
@@ -295,8 +347,9 @@ async function writeCacheFileIo(file: string, record: object, prefix: string): P
 
 /** Async `writeCacheFile` — same atomic tmp+rename contract and the
  *  same opportunistic sweep, with the IO overlapped. Owner-only mode
- *  is pinned by unlinking any planted tmp first, then writing with an
- *  explicit 0600. Never throws. */
+ *  is pinned by the exclusive create itself — an O_EXCL tmp is always
+ *  fresh, so its 0600 create-mode is never inherited from a plant.
+ *  Never throws. */
 export async function writeCacheFileAsync(
   file: string,
   record: object,
