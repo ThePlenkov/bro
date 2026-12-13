@@ -153,7 +153,7 @@ However, the Beads boundary and gstack evidence substantially change the interpr
 
 The audit correctly notes that Beads owns task state, dependencies, atomic claims, memory/sync primitives, formulas, molecules, and gates. But upstream Beads' project charter explicitly says:
 
-- “Beads should not know about orchestration layers built on top of it” (`engdocs/PROJECT_CHARTER.md:29-34` in `gastownhall/beads`, <https://github.com/gastownhall/beads/blob/main/engdocs/PROJECT_CHARTER.md>, verified 2026-12-12);
+- “Beads should not know about orchestration layers built on top of it” (`engdocs/PROJECT_CHARTER.md:29-34` in `gastownhall/beads` at commit `3a6b78c257c07bc19d38c363625e4e68083810e5`, <https://github.com/gastownhall/beads/blob/3a6b78c257c07bc19d38c363625e4e68083810e5/engdocs/PROJECT_CHARTER.md>, verified 2026-12-12);
 - “The orchestration layer owns orchestration policy: agent routing, task assignment strategy, model choice, retry plans, scheduling, workflow semantics, and cross-system coordination” (`engdocs/PROJECT_CHARTER.md:36-39`, same upstream URL).
 
 Therefore A3/T2 need a hard split:
@@ -308,7 +308,7 @@ The write-ahead pipeline design is strong, but the audit did not test malformed/
 
 The audit credits loopback serve security, but does not examine the broader filesystem trust model: git-common hook state, agent registries, session sqlite, sockets, temporary files, worktrees, and archive directories on shared machines. Who can overwrite markers, inject claims, or read sensitive traces? Are permissions consistently enforced?
 
-**Partial evidence added in the remediation round:** enforcement is split. The XDG state root is owner-only (`$XDG_STATE_HOME/bro` is `drwx------` on the audit machine), but the git-common journal directory is not: `.git/bro/` files such as `act-checks.jsonl` and `act-resolves.jsonl` are `-rw-r--r--` — world-readable on a shared machine — and no `chmod`/`mode` enforcement exists on the hooks write path (the only `chmod` hits in `packages/core` are test fixtures). Review-gate state and session metadata are therefore exposed to any local user, and nothing prevents a local user from overwriting them either (group/other write depends on umask, not on bro).
+**Partial evidence added in the remediation round:** enforcement is split. The XDG state root is owner-only (`$XDG_STATE_HOME/bro` is `drwx------` on the audit machine), but the git-common journal directory is not: `.git/bro/` files such as `act-checks.jsonl` and `act-resolves.jsonl` are `-rw-r--r--` — world-readable on a shared machine — and the journal writes do not use the permission discipline bro already has. Correction of the first-round claim: `packages/core` DOES carry a private-file seam — `private-files.ts:90,217` pins `0o600` repair-before-write, and `leases.ts`, `spend-ledger.ts`, `wall-ledger.ts`, `dataref.ts`, `bus.ts` plus the hook cache (`hook-cache.ts`) enforce through it. But nothing on the `.git/bro/` journal write path in `packages/cli/src/commands/hooks.ts` goes through that seam, so `act-checks.jsonl`-class files stay `-rw-r--r--`. The gap is therefore narrower and cheaper than first stated: apply the existing private-file discipline to the git-common journal writes rather than invent enforcement. Review-gate state and session metadata are therefore exposed to any local user, and nothing prevents a local user from overwriting them either (group/other write depends on umask, not on bro).
 
 ### 5.9 External connector failure semantics
 

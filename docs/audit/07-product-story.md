@@ -289,7 +289,7 @@ Only after the user trusts the manual loop:
 
 ```bash
 bro loop --dry-run --agent '<agent command with {promptFile}>'
-bro fleet delegate --provider `<name>` --wait 'review this diff'
+bro fleet delegate --provider <name> --wait 'review this diff'
 ```
 
 Maturity warning: `loop` spawns agents and supervises PRs. It is not required for the wedge and is not proof of cost savings.
@@ -639,7 +639,7 @@ These are scripts/storyboards, not claims of recorded end-to-end runs. Commands 
 3. Flash the honest failure if the demo repo lacks the provider:
 
    ```text
-   delegate --wait needs a provider — pass --provider `<name>` or declare fleet.routing.<class>.chain
+   delegate --wait needs a provider — pass --provider <name> or declare fleet.routing.<class>.chain
    ```
 
    This exact failure is source-verified (`packages/cli/src/commands/delegate-provider.ts:11-20`) and already honestly represented in the site capture scene (`site/src/scenes/orchestration.ts:24-33`).
