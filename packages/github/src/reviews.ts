@@ -328,15 +328,32 @@ const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
  *  when a later ruleset pins the same context. A context declared
  *  without integration_id — or with the API's explicit null — accepts
  *  a report from any source, so its spec carries no app. */
+/** The integration pin one declaration carries — undefined when the
+ *  API answers no id OR an explicit null: String(null) must never
+ *  become the literal pin 'null'. */
+const pinOf = (check: { integration_id?: number | string | null }): string | undefined => {
+  if (check.integration_id == null) return undefined;
+  return String(check.integration_id);
+};
+
+/** Whether the incoming declaration replaces the spec the merge holds:
+ *  a missing spec always yields; a pin is strictly more specific than
+ *  no pin, so an unpinned spec upgrades — a pinned one never does. */
+const specUpgrades = (
+  existing: RequiredCheckSpec | undefined,
+  pin: string | undefined
+): boolean => {
+  if (existing === undefined) return true;
+  if (pin === undefined) return false;
+  return existing.app === undefined;
+};
+
 const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] => {
   const byName = new Map<string, RequiredCheckSpec>();
   for (const check of requiredDeclarations(rulesets, baseRef)) {
     if (check.context === undefined) continue;
-    // != null: the API answers integration_id null at runtime, and
-    // String(null) must never become the literal pin 'null'.
-    const pin = check.integration_id != null ? String(check.integration_id) : undefined;
-    const existing = byName.get(check.context);
-    if (existing !== undefined && (existing.app !== undefined || pin === undefined)) continue;
+    const pin = pinOf(check);
+    if (!specUpgrades(byName.get(check.context), pin)) continue;
     const spec: RequiredCheckSpec = { name: check.context };
     if (pin !== undefined) spec.app = pin;
     byName.set(check.context, spec);
