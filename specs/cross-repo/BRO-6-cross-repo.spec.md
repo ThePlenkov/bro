@@ -17,6 +17,8 @@ aliases:
 ## Design
 
 ## Verify
+<!-- markdownlint-disable -->
+
 
 
 <!-- Migrated source: specs/cross-repo/bro-kim1e.md; preserved verbatim. -->

@@ -258,6 +258,8 @@ e2e suite tags each test with its S-ID so coverage is auditable.
   (post-tool warn + marker) and vetoes the repeat at pre-tool;
   signature-scoped, 15min TTL, observe-passive; every hook host
   inherits it through the shared `bro hooks` path (bro-803dm).
+<!-- markdownlint-disable -->
+
 
 <!-- bro:migrated-content -->
 
