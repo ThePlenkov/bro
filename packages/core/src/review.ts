@@ -288,7 +288,11 @@ export async function firstOpenPrForBranchAsync(
   branch: string
 ): Promise<number | null | undefined> {
   if (host?.prsForBranchAsync === undefined) return undefined;
-  const prs = await host.prsForBranchAsync(branch).catch(() => undefined);
+  // the call itself is inside an async arrow: a connector whose edge is
+  // not declared `async` can throw synchronously (before any promise
+  // exists), and that throw must degrade to the same unverifiable
+  // `undefined` as a rejection — never escape the probe as a hard error.
+  const prs = await (async () => host.prsForBranchAsync?.(branch))().catch(() => undefined);
   if (prs === undefined) return undefined;
   return prs.length === 0 ? null : prs[0];
 }

@@ -43,10 +43,17 @@ export const outbound = (
   let stall: ReturnType<typeof setTimeout> | undefined;
   const waiters = new Set<() => void>();
   const settleWaiters: Array<() => void> = [];
+  // every room() call within one full-period shares ONE waiter promise —
+  // callers that abandon their wait (the pump re-arms its owner-set race
+  // on shape changes) cannot accumulate a callback per arming while the
+  // leg stays full. The waiter set size is bounded by the period, not by
+  // caller behaviour.
+  let pendingRoom: Promise<void> | undefined;
   const full = (): boolean => !dead.fired && depth + holds >= ACP_PROXY_WRITE_HIGH_WATER;
   const release = (): void => {
     for (const w of waiters) w();
     waiters.clear();
+    pendingRoom = undefined;
   };
   const disarm = (): void => {
     if (stall !== undefined) {
@@ -159,11 +166,15 @@ export const outbound = (
       return !full();
     },
     room() {
-      return !full()
-        ? Promise.resolve()
-        : new Promise<void>(r => {
-            waiters.add(r);
-          });
+      if (!full()) {
+        return Promise.resolve();
+      }
+      if (pendingRoom === undefined) {
+        pendingRoom = new Promise<void>(r => {
+          waiters.add(r);
+        });
+      }
+      return pendingRoom;
     },
     lastProgressAt() {
       return lastProgress;

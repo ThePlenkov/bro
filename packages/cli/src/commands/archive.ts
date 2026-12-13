@@ -244,6 +244,14 @@ function archiveReviewHostResolver(): (cwd: string) => Promise<ReviewFacade> {
     }
     const host = (async () => reviewHostAsync(key, loadBroConfig(key).connectors))();
     cache.set(key, host);
+    // a rejected resolution is not a cacheable answer — without eviction
+    // the rejection replays forever and one transient config/host failure
+    // poisons every later probe for that worktree. The branch is observed
+    // here so the eviction itself never raises an unhandled rejection;
+    // callers still receive the original rejected promise.
+    host.catch(() => {
+      if (cache.get(key) === host) cache.delete(key);
+    });
     return host;
   };
 }
@@ -350,14 +358,43 @@ function currentSpawnedRun(row: SessionRow, rows: readonly SessionRow[]): boolea
   return stamp === newest && peers.filter(peer => peer === newest).length === 1;
 }
 
+/** Per-cwd memo for registry reads inside one enumeration — rows that
+ *  share a worktree share one read+parse instead of re-walking the file
+ *  per row. Rejections are evicted so a transient read failure retries
+ *  on the next row rather than replaying machine-wide. */
+export type RegistryReadCache = Map<
+  string,
+  Promise<Awaited<ReturnType<typeof readAgentRegistryAsync>> | undefined>
+>;
+
+function cachedRegistryRead(cwd: string, cache?: RegistryReadCache) {
+  if (cache === undefined) {
+    return readAgentRegistryAsync(cwd).catch(() => undefined);
+  }
+  const hit = cache.get(cwd);
+  if (hit !== undefined) return hit;
+  // the raw promise is cached so a legitimate absent registry (resolving
+  // undefined) stays memoized; only a REJECTED read is evicted, letting
+  // the next row retry instead of replaying one transient failure. The
+  // catch branch here observes the eviction path; callers degrade the
+  // rejection to undefined themselves.
+  const read = readAgentRegistryAsync(cwd);
+  cache.set(cwd, read);
+  read.catch(() => {
+    if (cache.get(cwd) === read) cache.delete(cwd);
+  });
+  return read.catch(() => undefined);
+}
+
 export async function archiveRegistryAcpSessionId(
   row: SessionRow,
-  rows: readonly SessionRow[] = [row]
+  rows: readonly SessionRow[] = [row],
+  registryCache?: RegistryReadCache
 ): Promise<string | undefined> {
   const coordinate = registryCoordinate(row);
   if (coordinate === undefined) return undefined;
   if (!currentSpawnedRun(row, rows)) return undefined;
-  const registry = await readAgentRegistryAsync(coordinate.cwd).catch(() => undefined);
+  const registry = await cachedRegistryRead(coordinate.cwd, registryCache);
   if (registry === undefined) return undefined;
   const matches = Object.values(registry)
     .map(entry => registryEntryAcpSessionId(entry, coordinate.agentId))
@@ -533,9 +570,10 @@ export async function defaultArchiveSessions(dir: string): Promise<ArchiveSessio
   const prefer = loadBroConfig(dir).connectors;
   const ledger: LedgerFacade = await ledgerFacadeAsync(dir, prefer);
   const rows = await ledger.sessions();
+  const registryCache: RegistryReadCache = new Map();
   return mapPool(4, rows, async row => {
     const session = ledgerSession(row);
-    const acpSessionId = await archiveRegistryAcpSessionId(row, rows);
+    const acpSessionId = await archiveRegistryAcpSessionId(row, rows, registryCache);
     const withProvenance = { ...session, ...(acpSessionId === undefined ? {} : { acpSessionId }) };
     return { ...withProvenance, active: await honestSessionActive(withProvenance) };
   });
