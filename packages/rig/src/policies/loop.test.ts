@@ -275,17 +275,9 @@ describe('loopPolicy.select — the claim pick', () => {
 });
 
 describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
-  // ids/labels hoist out of the call sites — string-heavy argument
-  // lists are a scanner finding, not a test style
-  const CLI = 'area:cli';
-  const WEB = 'area:web';
-  const CORE = 'area:core';
-  const FLY = 'bro-fly';
-  const COLLIDE = 'bro-collide';
-  const FREE = 'bro-free';
-  const KEYLESS = 'bro-keyless';
   const keyed = (id: string, label: string): ReadyBead =>
     bead(id, { labels: [label], priority: 3 });
+  const keyless = (id: string): ReadyBead => bead(id, { priority: 3 });
 
   const claimingWorld = (cfgOver: Partial<LoopConfig> = { parallel: 3 }): World => {
     const w = world({}, cfgOver);
@@ -296,78 +288,87 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
     return w;
   };
 
-  /** rigNext's ladder probes the store row — an open, unclaimed row
-   *  reads 'step'; without it the pick skips every candidate. */
-  const openRows = (w: World, ids: string[]): void => {
-    for (const id of ids) {
-      w.statuses.set(id, 'open');
-    }
-  };
+  /** One clustering case — the in-flight fleet, the ready queue, and
+   *  the pick expectation. Data-driven: the clustering truth table IS
+   *  the spec, so the table carries it row by row. */
+  interface ParallelCase {
+    name: string;
+    flying: ReadyBead[][];
+    ready: ReadyBead[];
+    cfg?: Partial<LoopConfig>;
+    pick?: string;
+    held?: boolean;
+  }
 
-  test('a candidate colliding with an in-flight domain is never co-scheduled', () => {
-    const w = claimingWorld();
-    w.ctx.q.stack.push(member([keyed(FLY, CLI)], w.root));
-    openRows(w, [COLLIDE, FREE]);
-    w.candidates.push({
-      candidates: [keyed(COLLIDE, CLI), keyed(FREE, WEB)],
-      foreign: 0,
+  const CASES: ParallelCase[] = [
+    {
+      name: 'a candidate colliding with an in-flight domain is never co-scheduled',
+      flying: [[keyed('bro-fly', 'area:cli')]],
+      ready: [keyed('bro-collide', 'area:cli'), keyed('bro-free', 'area:web')],
+      pick: 'bro-free',
+    },
+    {
+      name: 'every candidate colliding holds the queue — collision is not a drain',
+      flying: [[keyed('bro-fly', 'area:cli')]],
+      ready: [keyed('bro-collide', 'area:cli')],
+      held: true,
+    },
+    {
+      name: 'serial fallback — a keyless bead claims onto an empty fleet',
+      flying: [],
+      ready: [keyless('bro-keyless')],
+      pick: 'bro-keyless',
+    },
+    {
+      name: 'serial fallback — a keyless bead cannot join a keyed fleet',
+      flying: [[keyed('bro-fly', 'area:cli')]],
+      ready: [keyless('bro-keyless')],
+      held: true,
+    },
+    {
+      name: 'a keyless occupant serializes the fleet — even keyed beads hold',
+      flying: [[keyless('bro-keyless-fly')]],
+      ready: [keyed('bro-free', 'area:web')],
+      held: true,
+    },
+    {
+      name: 'cap enforcement — a fleet at the parallel width admits nothing',
+      flying: [[keyed('bro-a', 'area:cli')], [keyed('bro-b', 'area:web')]],
+      ready: [keyed('bro-free', 'area:core')],
+      cfg: { parallel: 2, maxOpen: 2 },
+      held: true,
+    },
+    {
+      name: 'parallel off — the legacy pick pays no collision attention',
+      flying: [[keyed('bro-fly', 'area:cli')]],
+      ready: [keyed('bro-collide', 'area:cli')],
+      cfg: { parallel: 1 },
+      pick: 'bro-collide',
+    },
+  ];
+
+  for (const c of CASES) {
+    test(c.name, () => {
+      const w = claimingWorld(c.cfg ?? { parallel: 3 });
+      for (const clump of c.flying) {
+        w.ctx.q.stack.push(member(clump, w.root));
+      }
+      // rigNext's ladder probes the store row — an open, unclaimed row
+      // reads 'step'; without it the pick skips every candidate
+      for (const b of c.ready) {
+        w.statuses.set(b.id, 'open');
+      }
+      w.candidates.push({ candidates: c.ready, foreign: 0 });
+      const picked = loopPolicy.select(w.ctx);
+      if (c.pick !== undefined) {
+        assert.equal(picked?.[0]?.id, c.pick);
+      } else {
+        assert.equal(picked, undefined);
+        assert.equal(w.ctx.q.parallelHeld, c.held === true ? true : undefined);
+        assert.equal(w.ctx.q.drained, false);
+      }
     });
-    const picked = loopPolicy.select(w.ctx);
-    assert.equal(picked?.[0]?.id, FREE);
-  });
-
-  test('every candidate colliding holds the queue — collision is not a drain', () => {
-    const w = claimingWorld();
-    w.ctx.q.stack.push(member([keyed(FLY, CLI)], w.root));
-    w.candidates.push({ candidates: [keyed(COLLIDE, CLI)], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx), undefined);
-    assert.equal(w.ctx.q.parallelHeld, true);
-    assert.equal(w.ctx.q.drained, false);
-  });
-
-  test('serial fallback — a keyless bead claims only onto an empty fleet', () => {
-    const w = claimingWorld();
-    // empty fleet: the keyless bead claims (it will serialize while it flies)
-    openRows(w, [KEYLESS]);
-    w.candidates.push({ candidates: [bead(KEYLESS, { priority: 3 })], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, KEYLESS);
-
-    // a keyed clump in flight: the keyless bead cannot prove disjointness
-    const w2 = claimingWorld();
-    w2.ctx.q.stack.push(member([keyed(FLY, CLI)], w2.root));
-    w2.candidates.push({
-      candidates: [bead(KEYLESS, { priority: 3 })],
-      foreign: 0,
-    });
-    assert.equal(loopPolicy.select(w2.ctx), undefined);
-    assert.equal(w2.ctx.q.parallelHeld, true);
-  });
-
-  test('a keyless occupant serializes the fleet — even keyed beads hold', () => {
-    const w = claimingWorld();
-    w.ctx.q.stack.push(member([bead('bro-keyless-fly', { priority: 3 })], w.root));
-    w.candidates.push({ candidates: [keyed(FREE, WEB)], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx), undefined);
-    assert.equal(w.ctx.q.parallelHeld, true);
-  });
-
-  test('parallel off — the legacy pick pays no collision attention', () => {
-    const w = claimingWorld({ parallel: 1 });
-    w.ctx.q.stack.push(member([keyed(FLY, CLI)], w.root));
-    openRows(w, [COLLIDE]);
-    w.candidates.push({ candidates: [keyed(COLLIDE, CLI)], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, COLLIDE);
-    assert.equal(w.ctx.q.parallelHeld, undefined);
-  });
-
-  test('cap enforcement — a fleet at the parallel width admits nothing', () => {
-    const w = claimingWorld({ parallel: 2, maxOpen: 2 });
-    w.ctx.q.stack.push(member([keyed('bro-a', CLI)], w.root));
-    w.ctx.q.stack.push(member([keyed('bro-b', WEB)], w.root));
-    w.candidates.push({ candidates: [keyed(FREE, CORE)], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx), undefined);
-    assert.equal(w.ctx.q.parallelHeld, true);
-  });
+  }
 });
 
 describe('loopPolicy.onPark — the park transition', () => {
