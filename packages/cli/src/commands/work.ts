@@ -1477,6 +1477,16 @@ export function removeMergedWorktree(
     );
     return false;
   }
+  // deletion-time revalidation: a concurrent respawn can publish a live
+  // claim AFTER the first occupancy verdict but before removal — re-read
+  // the evidence at the last possible moment so the window shrinks to the
+  // remove syscall itself. The double scan is cheap; the alternative is a
+  // deleted checkout under a starting worker. Full fencing against a claim
+  // landing DURING the syscall needs registry write locking — beyond a
+  // bugfix bead's scope.
+  if (worktreeOccupied(root, main, probe)) {
+    return false;
+  }
   // initialized submodules need a second --force to override
   const force = hasSubmodules(root) ? ['--force', '--force'] : ['--force'];
   const res = gitTry(['-C', main.path, 'worktree', 'remove', ...force, root]);
