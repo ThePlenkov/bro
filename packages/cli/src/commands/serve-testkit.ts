@@ -49,7 +49,9 @@ export async function listen(
     )
   try {
     await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => reject(error)
+      const onError = (error: Error) => {
+        reject(error)
+      }
       server.once('error', onError)
       server.listen(0, '127.0.0.1', () => {
         server.removeListener('error', onError)
