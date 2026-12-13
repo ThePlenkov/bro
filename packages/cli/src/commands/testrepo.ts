@@ -211,6 +211,16 @@ export function runCli(
   };
 }
 
+/** Run a successful one-peer `mesh pull` and pin both channels. Exit 0 is
+ *  not enough here: per-peer sync failures are reported yet still exit 0,
+ *  so the summary and the empty error channel are the real success signal. */
+export function assertCleanMeshPull(opts: { cwd: string; env?: Record<string, string> }): void {
+  const pull = runCli(['mesh', 'pull'], opts);
+  assert.equal(pull.code, 0, pull.stderr);
+  assert.equal(pull.stderr, '');
+  assert.equal(pull.stdout, 'pulled 1/1 peer(s)\n');
+}
+
 /** Minimal `bd` — a JSON-file store behind a node shim, covering the
  *  surface the loop path shells out to. The db path travels via
  *  FAKE_BD_DB (inherited by the CLI's own bd calls AND the spawned
