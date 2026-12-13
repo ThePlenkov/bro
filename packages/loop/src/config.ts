@@ -6,37 +6,32 @@ import { DEFAULT_LOOP_CONFIG, type LoopConfig } from './types.ts';
  *  validation enforces the same number. */
 const SUPERVISED_MAX_SEC = 0x7fffffff / 1000;
 
-/** `loop` config section — strings normalized, numbers must be finite
- *  non-negatives, everything else falls back to the default. */
-export const loopSection: ConfigSection<LoopConfig> = raw => {
-  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-  const str = (k: keyof LoopConfig) =>
-    typeof obj[k] === 'string' && (obj[k] as string).trim() !== ''
-      ? (obj[k] as string).trim()
-      : DEFAULT_LOOP_CONFIG[k];
-  const num = (
-    k:
-      | 'everySec'
-      | 'stallMin'
-      | 'crashExitMs'
-      | 'mergeTimeoutMin'
-      | 'fixRounds'
-      | 'maxItems'
-      | 'maxOpen'
-      | 'maxOpenTotal'
-      | 'worktreeWarn'
-      | 'worktreeMb'
-      | 'diskMinSlots'
-      | 'batch'
-      | 'parallel'
-      | 'batchMinPriority'
-      | 'parkedKeep'
-      | 'parkedTtlDays'
-      | 'parkedWakeMin',
-    min = 0,
-    max = Number.POSITIVE_INFINITY,
-    int = false
-  ) =>
+/** The numeric knobs one section read validates — finite, bounded,
+ *  whole when the knob is a count. Hoisted to module scope so the
+ *  section body stays a flat field list (the validator's branches live
+ *  here exactly once, not per key). */
+type NumKey =
+  | 'everySec'
+  | 'stallMin'
+  | 'crashExitMs'
+  | 'mergeTimeoutMin'
+  | 'fixRounds'
+  | 'maxItems'
+  | 'maxOpen'
+  | 'maxOpenTotal'
+  | 'worktreeWarn'
+  | 'worktreeMb'
+  | 'diskMinSlots'
+  | 'batch'
+  | 'parallel'
+  | 'batchMinPriority'
+  | 'parkedKeep'
+  | 'parkedTtlDays'
+  | 'parkedWakeMin';
+
+const readNum =
+  (obj: Record<string, unknown>) =>
+  (k: NumKey, min = 0, max = Number.POSITIVE_INFINITY, int = false) =>
     typeof obj[k] === 'number' &&
     // counts and budgets must be whole; durations and cadences may be
     // fractional (a 0.5s stallMin or a 2.5s everySec is valid)
@@ -45,6 +40,18 @@ export const loopSection: ConfigSection<LoopConfig> = raw => {
     (obj[k] as number) <= max
       ? (obj[k] as number)
       : DEFAULT_LOOP_CONFIG[k];
+
+const readStr = (obj: Record<string, unknown>) => (k: keyof LoopConfig) =>
+  typeof obj[k] === 'string' && (obj[k] as string).trim() !== ''
+    ? (obj[k] as string).trim()
+    : DEFAULT_LOOP_CONFIG[k];
+
+/** `loop` config section — strings normalized, numbers must be finite
+ *  non-negatives, everything else falls back to the default. */
+export const loopSection: ConfigSection<LoopConfig> = raw => {
+  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  const str = readStr(obj);
+  const num = readNum(obj);
   return {
     agent: str('agent') as string,
     provider: str('provider') as string,

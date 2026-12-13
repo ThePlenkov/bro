@@ -21,6 +21,38 @@ const bead: LoopBead = {
   issue_type: 'task',
 };
 
+/** The passthrough fixture — every valid knob lands verbatim; keys the
+ *  input omits fall back to the default (maxOpenTotal, worktreeWarn). */
+const VALID_KNOBS_IN = {
+  agent: 'devin -p',
+  provider: 'kilo-cli',
+  profile: 'cheap',
+  model: 'm-1',
+  bootstrap: 'npm ci',
+  everySec: 120,
+  stallMin: 30,
+  crashExitMs: 5_000,
+  mergeTimeoutMin: 60,
+  fixRounds: 2,
+  autoMerge: true,
+  maxItems: 5,
+  maxOpen: 2,
+  worktreeMb: 350,
+  diskMinSlots: 3,
+  batch: 6,
+  parallel: 4,
+  batchMinPriority: 2,
+  parkedKeep: 5,
+  parkedTtlDays: 30,
+  parkedWakeMin: 45,
+};
+
+const VALID_KNOBS_OUT = {
+  ...VALID_KNOBS_IN,
+  maxOpenTotal: 10,
+  worktreeWarn: 40,
+};
+
 describe('loopSection', () => {
   test('defaults when absent or garbage', () => {
     assert.deepEqual(loopSection(undefined), DEFAULT_LOOP_CONFIG);
@@ -56,54 +88,7 @@ describe('loopSection', () => {
   });
 
   test('valid values pass through', () => {
-    const cfg = loopSection({
-      agent: 'devin -p',
-      provider: 'kilo-cli',
-      profile: 'cheap',
-      model: 'm-1',
-      bootstrap: 'npm ci',
-      everySec: 120,
-      stallMin: 30,
-      crashExitMs: 5_000,
-      mergeTimeoutMin: 60,
-      fixRounds: 2,
-      autoMerge: true,
-      maxItems: 5,
-      maxOpen: 2,
-      worktreeMb: 350,
-      diskMinSlots: 3,
-      batch: 6,
-      parallel: 4,
-      batchMinPriority: 2,
-      parkedKeep: 5,
-      parkedTtlDays: 30,
-      parkedWakeMin: 45,
-    });
-    assert.deepEqual(cfg, {
-      agent: 'devin -p',
-      provider: 'kilo-cli',
-      profile: 'cheap',
-      model: 'm-1',
-      bootstrap: 'npm ci',
-      everySec: 120,
-      stallMin: 30,
-      crashExitMs: 5_000,
-      mergeTimeoutMin: 60,
-      fixRounds: 2,
-      autoMerge: true,
-      maxItems: 5,
-      maxOpen: 2,
-      maxOpenTotal: 10,
-      worktreeWarn: 40,
-      worktreeMb: 350,
-      diskMinSlots: 3,
-      batch: 6,
-      parallel: 4,
-      batchMinPriority: 2,
-      parkedKeep: 5,
-      parkedTtlDays: 30,
-      parkedWakeMin: 45,
-    });
+    assert.deepEqual(loopSection(VALID_KNOBS_IN), VALID_KNOBS_OUT);
   });
 
   test('parallel — non-integer and sub-1 widths fall back to serial', () => {

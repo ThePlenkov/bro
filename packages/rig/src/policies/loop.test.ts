@@ -275,6 +275,15 @@ describe('loopPolicy.select — the claim pick', () => {
 });
 
 describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
+  // ids/labels hoist out of the call sites — string-heavy argument
+  // lists are a scanner finding, not a test style
+  const CLI = 'area:cli';
+  const WEB = 'area:web';
+  const CORE = 'area:core';
+  const FLY = 'bro-fly';
+  const COLLIDE = 'bro-collide';
+  const FREE = 'bro-free';
+  const KEYLESS = 'bro-keyless';
   const keyed = (id: string, label: string): ReadyBead =>
     bead(id, { labels: [label], priority: 3 });
 
@@ -297,20 +306,20 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
 
   test('a candidate colliding with an in-flight domain is never co-scheduled', () => {
     const w = claimingWorld();
-    w.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w.root));
-    openRows(w, ['bro-collide', 'bro-free']);
+    w.ctx.q.stack.push(member([keyed(FLY, CLI)], w.root));
+    openRows(w, [COLLIDE, FREE]);
     w.candidates.push({
-      candidates: [keyed('bro-collide', 'area:cli'), keyed('bro-free', 'area:web')],
+      candidates: [keyed(COLLIDE, CLI), keyed(FREE, WEB)],
       foreign: 0,
     });
     const picked = loopPolicy.select(w.ctx);
-    assert.equal(picked?.[0]?.id, 'bro-free');
+    assert.equal(picked?.[0]?.id, FREE);
   });
 
   test('every candidate colliding holds the queue — collision is not a drain', () => {
     const w = claimingWorld();
-    w.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w.root));
-    w.candidates.push({ candidates: [keyed('bro-collide', 'area:cli')], foreign: 0 });
+    w.ctx.q.stack.push(member([keyed(FLY, CLI)], w.root));
+    w.candidates.push({ candidates: [keyed(COLLIDE, CLI)], foreign: 0 });
     assert.equal(loopPolicy.select(w.ctx), undefined);
     assert.equal(w.ctx.q.parallelHeld, true);
     assert.equal(w.ctx.q.drained, false);
@@ -319,15 +328,15 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
   test('serial fallback — a keyless bead claims only onto an empty fleet', () => {
     const w = claimingWorld();
     // empty fleet: the keyless bead claims (it will serialize while it flies)
-    openRows(w, ['bro-keyless']);
-    w.candidates.push({ candidates: [bead('bro-keyless', { priority: 3 })], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, 'bro-keyless');
+    openRows(w, [KEYLESS]);
+    w.candidates.push({ candidates: [bead(KEYLESS, { priority: 3 })], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, KEYLESS);
 
     // a keyed clump in flight: the keyless bead cannot prove disjointness
     const w2 = claimingWorld();
-    w2.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w2.root));
+    w2.ctx.q.stack.push(member([keyed(FLY, CLI)], w2.root));
     w2.candidates.push({
-      candidates: [bead('bro-keyless', { priority: 3 })],
+      candidates: [bead(KEYLESS, { priority: 3 })],
       foreign: 0,
     });
     assert.equal(loopPolicy.select(w2.ctx), undefined);
@@ -337,25 +346,25 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
   test('a keyless occupant serializes the fleet — even keyed beads hold', () => {
     const w = claimingWorld();
     w.ctx.q.stack.push(member([bead('bro-keyless-fly', { priority: 3 })], w.root));
-    w.candidates.push({ candidates: [keyed('bro-free', 'area:web')], foreign: 0 });
+    w.candidates.push({ candidates: [keyed(FREE, WEB)], foreign: 0 });
     assert.equal(loopPolicy.select(w.ctx), undefined);
     assert.equal(w.ctx.q.parallelHeld, true);
   });
 
   test('parallel off — the legacy pick pays no collision attention', () => {
     const w = claimingWorld({ parallel: 1 });
-    w.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w.root));
-    openRows(w, ['bro-collide']);
-    w.candidates.push({ candidates: [keyed('bro-collide', 'area:cli')], foreign: 0 });
-    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, 'bro-collide');
+    w.ctx.q.stack.push(member([keyed(FLY, CLI)], w.root));
+    openRows(w, [COLLIDE]);
+    w.candidates.push({ candidates: [keyed(COLLIDE, CLI)], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, COLLIDE);
     assert.equal(w.ctx.q.parallelHeld, undefined);
   });
 
   test('cap enforcement — a fleet at the parallel width admits nothing', () => {
     const w = claimingWorld({ parallel: 2, maxOpen: 2 });
-    w.ctx.q.stack.push(member([keyed('bro-a', 'area:cli')], w.root));
-    w.ctx.q.stack.push(member([keyed('bro-b', 'area:web')], w.root));
-    w.candidates.push({ candidates: [keyed('bro-free', 'area:core')], foreign: 0 });
+    w.ctx.q.stack.push(member([keyed('bro-a', CLI)], w.root));
+    w.ctx.q.stack.push(member([keyed('bro-b', WEB)], w.root));
+    w.candidates.push({ candidates: [keyed(FREE, CORE)], foreign: 0 });
     assert.equal(loopPolicy.select(w.ctx), undefined);
     assert.equal(w.ctx.q.parallelHeld, true);
   });
