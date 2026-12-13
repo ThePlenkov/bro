@@ -8,6 +8,7 @@
  */
 import type { PaneLed } from '@broject/acp-session';
 import type { AcpxArchiveClient } from '@broject/acpx';
+import type { MaybePromise } from '@broject/core';
 import type { SessionJournalRow } from '@broject/session-store';
 import {
   archiveRun,
@@ -19,7 +20,6 @@ import {
   type ArchiveSession,
 } from './archive.ts';
 import type { SessionStoreComposition } from '../session-store.ts';
-import { loadBroConfig } from '../plugins.ts';
 
 export interface BroLocalDeps {
   sessions?: (() => Promise<ArchiveSession[]> | ArchiveSession[]) | undefined;
@@ -27,7 +27,9 @@ export interface BroLocalDeps {
   store?: SessionStoreComposition | undefined;
   archiveClient?: AcpxArchiveClient | undefined;
   archiveDir?: string | undefined;
-  journalRows?: ((session: ArchiveSession) => SessionJournalRow[] | undefined) | undefined;
+  journalRows?:
+    | ((session: ArchiveSession) => MaybePromise<SessionJournalRow[] | undefined>)
+    | undefined;
 }
 
 /** The exact wire binding every local archive decision is scoped to. */
@@ -75,8 +77,8 @@ function pickPaneLed(
   return first.verdict.led;
 }
 
-function edgesFor(cwd: string, deps: BroLocalDeps): ArchiveGitEdges {
-  return deps.edges ?? defaultGitEdges(loadBroConfig(cwd).connectors);
+function edgesFor(deps: BroLocalDeps): ArchiveGitEdges {
+  return deps.edges ?? defaultGitEdges();
 }
 
 /** `_bro/archiveStatus` — without a session id, the merged verdict over
@@ -87,7 +89,7 @@ export async function broArchiveStatus(
   deps: BroLocalDeps = {}
 ): Promise<{ archivable: boolean; blockedBy: string[]; led: PaneLed }> {
   const sessions = await sessionsForCwd(scope, deps);
-  const rows = archiveStatusRows(sessions, edgesFor(scope.cwd, deps));
+  const rows = await archiveStatusRows(sessions, edgesFor(deps));
   if (rows.length === 0) {
     return {
       archivable: false,

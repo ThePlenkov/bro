@@ -210,6 +210,18 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
+  test('prsForBranchAsync lists through the async gh edge and preserves the state filter', async () => {
+    await withFakeGhAsync(async log => {
+      const list = githubReview().prsForBranchAsync;
+      assert.equal(typeof list, 'function');
+      const rows = await list?.('work/x', 'all');
+      assert.deepEqual(rows, [9]);
+      const args = readFileSync(log, 'utf8');
+      assert.match(args, /repo view --json owner,name/);
+      assert.match(args, /pr list --head work\/x --state all --repo acme\/widgets --json number/);
+    });
+  });
+
   test('createPr creates once for a missing head with the connector-neutral input', () => {
     withFakeGh({ FAKE_GH_PR_LIST: '[]' }, log => {
       const created = githubReview().createPr?.({

@@ -279,6 +279,31 @@ describe('gitCommonDirAsync', () => {
     }
   });
 
+  test('cache:false re-resolves a retargeted path instead of accepting the path-only hit', async () => {
+    const repoA = makeRepo();
+    const repoB = makeRepo();
+    const base = mkdtempSync(join(tmpdir(), 'bro-git-acommon-retarget-'));
+    const slot = join(base, 'slot');
+    const movedA = join(base, 'slot-a');
+    try {
+      // Worktrees make the two repositories' common dirs distinct even when
+      // the SAME checkout path moves from one repository to the other.
+      git(repoA, ['worktree', 'add', '-q', slot, '-b', 'work/retarget-a']);
+      const first = await gitCommonDirAsync(slot);
+      assert.equal(first, gitCommonDir(repoA));
+      git(repoA, ['worktree', 'move', slot, movedA]);
+      git(repoB, ['worktree', 'add', '-q', slot, '-b', 'work/retarget-b']);
+      // The default positive cache is the documented fast path — and the
+      // stale answer this test isolates. Registry reads opt out below.
+      assert.equal(await gitCommonDirAsync(slot), first);
+      assert.equal(await gitCommonDirAsync(slot, undefined, { cache: false }), gitCommonDir(repoB));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+      rmSync(repoA, { recursive: true, force: true });
+      rmSync(repoB, { recursive: true, force: true });
+    }
+  });
+
   test('shares the sync cache — a warm sync probe serves the async read', async () => {
     const dir = makeRepo();
     const bin = mkdtempSync(join(tmpdir(), 'bro-git-acommon-bin-'));

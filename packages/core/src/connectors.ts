@@ -957,6 +957,40 @@ export function reviewHost(
   return facade('reviews', { dir }, { prefer, quiet: opts.quiet });
 }
 
+/** Async reviewHost — connector selection rides the bounded async remote
+ *  probe so probe sweeps do not serialize on spawnSync before they even
+ *  reach the host. The returned facade is the same connector contract;
+ *  callers use its async method twins where probe parallelism matters. */
+export async function reviewHostAsync(
+  dir: string = process.cwd(),
+  prefer?: Record<string, string>,
+  opts: Pick<FacadeOpts, 'quiet'> = {}
+): Promise<ReviewFacade> {
+  const pick = await pickConnectorAsync('reviews', { dir }, { prefer, quiet: opts.quiet });
+  if (pick.reviews === undefined) {
+    throw new Error(`connector "${pick.name}" does not provide "reviews"`);
+  }
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.reviews({ dir });
+}
+
+/** Async ledger facade resolution — machine-wide enumeration paths use
+ *  the same async connector pick as review probes instead of paying a
+ *  synchronous remote probe before reading the ledger. */
+export async function ledgerFacadeAsync(
+  dir: string = process.cwd(),
+  prefer?: Record<string, string>
+): Promise<LedgerFacade> {
+  const pick = await pickConnectorAsync('ledger', { dir }, { prefer });
+  if (pick.ledger === undefined) {
+    throw new Error(`connector "${pick.name}" does not provide "ledger"`);
+  }
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.ledger({ dir });
+}
+
 /** facade('mergeQueue') — null when `connectors.mergeQueue` isn't
  *  configured. Queue connectors are opt-in only, so an unnamed
  *  resolution would throw 'every provider is opt-in'; the explicit

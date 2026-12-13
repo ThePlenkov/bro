@@ -11,11 +11,13 @@ import {
   facadeAuth,
   facadeName,
   isOwnClaim,
+  ledgerFacadeAsync,
   parallelWorkLines,
   postToolLines,
   preToolVerdicts,
   promptContextLines,
   registerConnector,
+  reviewHostAsync,
   sessionStartLines,
   sessionStartProbe,
   stopGateContributions,
@@ -179,6 +181,29 @@ describe('connectors', () => {
       { prefer: { tasks: 'acme-tasks' } }
     ) as unknown as { tag: string };
     assert.equal(store.tag, 'acme');
+  });
+
+  test('async facade factories invoke through the connector receiver', async () => {
+    registerConnector({
+      name: 'acme-this-reviews',
+      reviews() {
+        return { receiver: this.name } as never;
+      },
+    });
+    registerConnector({
+      name: 'acme-this-ledger',
+      ledger() {
+        return { receiver: this.name } as never;
+      },
+    });
+    const reviews = (await reviewHostAsync(process.cwd(), {
+      reviews: 'acme-this-reviews',
+    })) as unknown as { receiver: string };
+    const ledger = (await ledgerFacadeAsync(process.cwd(), {
+      ledger: 'acme-this-ledger',
+    })) as unknown as { receiver: string };
+    assert.equal(reviews.receiver, 'acme-this-reviews');
+    assert.equal(ledger.receiver, 'acme-this-ledger');
   });
 
   test('tasksAsync exposes getMany only when the sync store really batches', async () => {

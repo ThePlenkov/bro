@@ -173,15 +173,39 @@ export async function acpProxy(
    *  throwing, the client still gets an answer — a hang is the one
    *  outcome a local intercept may never produce. */
   const BRO_PREFIX = '_bro/';
+  const isBroRequest = (m: AnyMessage): boolean =>
+    isRequest(m) && (wire(m).method ?? '').startsWith(BRO_PREFIX);
   const answerBroLocal = (m: AnyMessage, id: JsonRpcId): void => {
     const method = wire(m).method as string;
     const params = paramsOf(m);
     const sessionId = sessionIdOf(m);
     const ses = sessionId === undefined ? undefined : sessions.get(sessionId);
-    const fail = (code: number, message: string): void => {
-      writeUp({ jsonrpc: '2.0', id, error: { code, message } } as AnyMessage);
+    // A `_bro/` request never consumes downstream room: its locally
+    // synthesized reply owns the UP leg from accept until the response
+    // write issues (the write's own depth then takes the slot over). The
+    // c2a pump routes these messages against upOut through outFor, so a
+    // client that stops reading replies backpressures further local
+    // intake instead of queueing unbounded answers here.
+    const release = upOut.hold();
+    const writeLocal = (response: AnyMessage): void => {
+      release();
+      writeUp(response);
     };
-    const local = seamCallback('broLocal');
+    const fail = (code: number, message: string): void => {
+      writeLocal({ jsonrpc: '2.0', id, error: { code, message } } as AnyMessage);
+    };
+    // The seam object itself is untrusted input: `Reflect.get` can run a
+    // throwing getter. Read it behind the same ownership discipline as the
+    // handler invocation — a synchronous escape takes the ordinary error
+    // path through writeLocal, so the up-leg hold charged above releases on
+    // every failure before the response write takes the slot over.
+    let local: AcpProxySeam['broLocal'];
+    try {
+      local = seamCallback('broLocal');
+    } catch (err) {
+      fail(-32603, errText(err));
+      return;
+    }
     if (local === undefined) {
       fail(-32601, `${method}: no local handler`);
       return;
@@ -200,7 +224,7 @@ export async function acpProxy(
       )
       .then(
         result => {
-          answerUpstream(id, result ?? null);
+          writeLocal({ jsonrpc: '2.0', id, result: result ?? null } as AnyMessage);
         },
         (err: unknown) => {
           fail(-32603, errText(err));
@@ -346,7 +370,7 @@ export async function acpProxy(
   const onClientRequest = (m: AnyMessage): void => {
     const method = wire(m).method as string;
     const id = wire(m).id as JsonRpcId;
-    if (method.startsWith(BRO_PREFIX)) {
+    if (isBroRequest(m)) {
       answerBroLocal(m, id);
       return;
     }
@@ -1683,7 +1707,8 @@ export async function acpProxy(
     out: Outbound,
     ctrl: (m: AnyMessage) => boolean,
     held: AnyMessage[],
-    precede?: (heldMsg: AnyMessage, ctrl: AnyMessage) => boolean
+    precede?: (heldMsg: AnyMessage, ctrl: AnyMessage) => boolean,
+    outFor?: (m: AnyMessage) => Outbound
   ): Promise<void> =>
     runPump({
       stream,
@@ -1692,6 +1717,7 @@ export async function acpProxy(
       out,
       ctrl,
       held,
+      outFor,
       precede,
       isDone: () => wireDone,
       done: wireDoneLatch.promise,
@@ -1726,7 +1752,8 @@ export async function acpProxy(
     return sessionId !== undefined && sessionIdOf(heldMsg) === sessionId;
   };
 
-  const pumpUp = pump(upstream, routeC2A, 'c→a', downOut, c2aCtrl, heldC2A);
+  const c2aOwner = (m: AnyMessage): Outbound => (isBroRequest(m) ? upOut : downOut);
+  const pumpUp = pump(upstream, routeC2A, 'c→a', downOut, c2aCtrl, heldC2A, undefined, c2aOwner);
   const pumpDown = pump(downstream, routeA2C, 'a→c', upOut, a2cCtrl, heldA2C, a2cPrecede);
   const verdict = await Promise.race([
     pumpUp.then(

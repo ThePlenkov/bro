@@ -108,7 +108,7 @@ describe('archive acpx identity provenance', () => {
     ...partial,
   });
 
-  test('spawnedBy joins the agent registry to positive acp session provenance', () => {
+  test('spawnedBy joins the agent registry to positive acp session provenance', async () => {
     const root = tempRoot();
     testRepoInit(root, 'main');
     mkdirSync(join(root, '.git', 'bro'), { recursive: true });
@@ -125,16 +125,20 @@ describe('archive acpx identity provenance', () => {
       'utf8'
     );
     assert.equal(
-      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 1000 })),
+      await archiveRegistryAcpSessionId(
+        ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 1000 })
+      ),
       'acp-1'
     );
     assert.equal(
-      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'other-agent', started: 1000 })),
+      await archiveRegistryAcpSessionId(
+        ledgerRow({ cwd: root, spawnedBy: 'other-agent', started: 1000 })
+      ),
       undefined
     );
   });
 
-  test('positive acp provenance binds only the newest row for a reused spawnedBy agent', () => {
+  test('positive acp provenance binds only the newest row for a reused spawnedBy agent', async () => {
     const root = tempRoot();
     testRepoInit(root, 'main');
     mkdirSync(join(root, '.git', 'bro'), { recursive: true });
@@ -157,18 +161,21 @@ describe('archive acpx identity provenance', () => {
       started: 2000,
       lastSeen: 2000,
     });
-    assert.equal(archiveRegistryAcpSessionId(oldRow, [oldRow, currentRow]), undefined);
-    assert.equal(archiveRegistryAcpSessionId(currentRow, [oldRow, currentRow]), 'acp-current');
+    assert.equal(await archiveRegistryAcpSessionId(oldRow, [oldRow, currentRow]), undefined);
+    assert.equal(
+      await archiveRegistryAcpSessionId(currentRow, [oldRow, currentRow]),
+      'acp-current'
+    );
     const tiedRow = ledgerRow({
       cwd: root,
       spawnedBy: 'agent-1',
       started: 2000,
       lastSeen: 2001,
     });
-    assert.equal(archiveRegistryAcpSessionId(tiedRow, [currentRow, tiedRow]), undefined);
+    assert.equal(await archiveRegistryAcpSessionId(tiedRow, [currentRow, tiedRow]), undefined);
   });
 
-  test('duplicate registry provenance for one spawnedBy agent is ambiguous and refused', () => {
+  test('duplicate registry provenance for one spawnedBy agent is ambiguous and refused', async () => {
     const root = tempRoot();
     testRepoInit(root, 'main');
     mkdirSync(join(root, '.git', 'bro'), { recursive: true });
@@ -195,12 +202,14 @@ describe('archive acpx identity provenance', () => {
     // row needs a started stamp or the null-start guard would return before
     // the registry is even read, making this test vacuous.
     assert.equal(
-      archiveRegistryAcpSessionId(ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 2000 })),
+      await archiveRegistryAcpSessionId(
+        ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 2000 })
+      ),
       undefined
     );
   });
 
-  test('a null-started row never binds provenance — lastSeen is reuse-bumpable noise', () => {
+  test('a null-started row never binds provenance — lastSeen is reuse-bumpable noise', async () => {
     const root = tempRoot();
     testRepoInit(root, 'main');
     mkdirSync(join(root, '.git', 'bro'), { recursive: true });
@@ -217,9 +226,17 @@ describe('archive acpx identity provenance', () => {
       'utf8'
     );
     const staleRow = ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: null, lastSeen: 5000 });
-    const currentRow = ledgerRow({ cwd: root, spawnedBy: 'agent-1', started: 4000, lastSeen: 4000 });
-    assert.equal(archiveRegistryAcpSessionId(staleRow, [staleRow, currentRow]), undefined);
-    assert.equal(archiveRegistryAcpSessionId(currentRow, [staleRow, currentRow]), 'acp-current');
+    const currentRow = ledgerRow({
+      cwd: root,
+      spawnedBy: 'agent-1',
+      started: 4000,
+      lastSeen: 4000,
+    });
+    assert.equal(await archiveRegistryAcpSessionId(staleRow, [staleRow, currentRow]), undefined);
+    assert.equal(
+      await archiveRegistryAcpSessionId(currentRow, [staleRow, currentRow]),
+      'acp-current'
+    );
   });
 
   test('positive acp provenance is the acpx lookup key, never the archive identity', () => {
@@ -232,8 +249,8 @@ describe('archive acpx identity provenance', () => {
 });
 
 describe('archiveLegs — fail closed per leg', () => {
-  test('clean legs are archivable', () => {
-    const legs = archiveLegs(session(), cleanEdges());
+  test('clean legs are archivable', async () => {
+    const legs = await archiveLegs(session(), cleanEdges());
     assert.deepEqual(legs, {
       gitClean: true,
       unpushed: false,
@@ -242,39 +259,42 @@ describe('archiveLegs — fail closed per leg', () => {
     });
   });
 
-  test('a dirty worktree blocks', () => {
-    const legs = archiveLegs(session(), { ...cleanEdges(), gitClean: () => false });
+  test('a dirty worktree blocks', async () => {
+    const legs = await archiveLegs(session(), { ...cleanEdges(), gitClean: () => false });
     assert.equal(legs.gitClean, false);
   });
 
-  test('unverifiable clean is never proof of clean', () => {
-    const legs = archiveLegs(session(), { ...cleanEdges(), gitClean: () => undefined });
+  test('unverifiable clean is never proof of clean', async () => {
+    const legs = await archiveLegs(session(), { ...cleanEdges(), gitClean: () => undefined });
     assert.equal(legs.gitClean, false);
   });
 
-  test('no upstream counts as unpushed; unverifiable unpushes fail closed', () => {
+  test('no upstream counts as unpushed; unverifiable unpushes fail closed', async () => {
     assert.equal(
-      archiveLegs(session(), { ...cleanEdges(), hasUnpushed: () => true }).unpushed,
+      (await archiveLegs(session(), { ...cleanEdges(), hasUnpushed: () => true })).unpushed,
       true
     );
     assert.equal(
-      archiveLegs(session(), { ...cleanEdges(), hasUnpushed: () => undefined }).unpushed,
+      (await archiveLegs(session(), { ...cleanEdges(), hasUnpushed: () => undefined })).unpushed,
       true
     );
   });
 
-  test('an unreachable review host fails the pr leg closed', () => {
-    const legs = archiveLegs(session(), { ...cleanEdges(), openPr: () => undefined });
+  test('an unreachable review host fails the pr leg closed', async () => {
+    const legs = await archiveLegs(session(), { ...cleanEdges(), openPr: () => undefined });
     assert.equal(legs.prOpen, true);
   });
 
-  test('an open pr blocks; no branch is unverifiable', () => {
-    assert.equal(archiveLegs(session(), { ...cleanEdges(), openPr: () => 42 }).prOpen, true);
-    assert.equal(archiveLegs(session({ branch: null }), cleanEdges()).prOpen, true);
+  test('an open pr blocks; no branch is unverifiable', async () => {
+    assert.equal(
+      (await archiveLegs(session(), { ...cleanEdges(), openPr: () => 42 })).prOpen,
+      true
+    );
+    assert.equal((await archiveLegs(session({ branch: null }), cleanEdges())).prOpen, true);
   });
 
-  test('a missing worktree is unverifiable everything', () => {
-    const legs = archiveLegs(session({ cwd: null }), cleanEdges());
+  test('a missing worktree is unverifiable everything', async () => {
+    const legs = await archiveLegs(session({ cwd: null }), cleanEdges());
     assert.deepEqual(legs, {
       gitClean: false,
       unpushed: true,
@@ -283,7 +303,7 @@ describe('archiveLegs — fail closed per leg', () => {
     });
   });
 
-  test('unpushed and PR legs probe the recorded session branch, not the checkout', () => {
+  test('unpushed and PR legs probe the recorded session branch, not the checkout', async () => {
     const seen: string[] = [];
     const edges: ArchiveGitEdges = {
       ...cleanEdges(),
@@ -296,17 +316,17 @@ describe('archiveLegs — fail closed per leg', () => {
         return null;
       },
     };
-    assert.equal(archiveLegs(session({ branch: 'session-branch' }), edges).unpushed, false);
+    assert.equal((await archiveLegs(session({ branch: 'session-branch' }), edges)).unpushed, false);
     assert.deepEqual(seen, ['unpushed:session-branch', 'pr:session-branch']);
   });
 
-  test('a live session is active', () => {
-    assert.equal(archiveLegs(session({ active: true }), cleanEdges()).sessionActive, true);
+  test('a live session is active', async () => {
+    assert.equal((await archiveLegs(session({ active: true }), cleanEdges())).sessionActive, true);
   });
 });
 
 describe('default git edge branch identity', () => {
-  test('a same-named tag never shadows the session branch', () => {
+  test('a same-named tag never shadows the session branch', async () => {
     const root = tempRoot();
     testRepoInit(root, 'main');
     const baseSha = testGit(['-C', root, 'rev-parse', 'HEAD']).trim();
@@ -328,8 +348,8 @@ describe('default git edge branch identity', () => {
     testGit(['-C', root, 'branch', '--set-upstream-to=main', 'colliding']);
     assert.notEqual(branchSha, baseSha);
     const edges = defaultGitEdges();
-    assert.equal(edges.headSha(root, 'colliding'), branchSha);
-    assert.equal(edges.hasUnpushed(root, 'colliding'), true);
+    assert.equal(await edges.headSha(root, 'colliding'), branchSha);
+    assert.equal(await edges.hasUnpushed(root, 'colliding'), true);
   });
 });
 
@@ -368,7 +388,7 @@ describe('archive status', () => {
   });
 
   test('filter narrows to a session prefix', async () => {
-    const rows = archiveStatusRows(
+    const rows = await archiveStatusRows(
       [session(), session({ key: 'codex:other', sid: 'other' })],
       cleanEdges(),
       'sess-'
@@ -401,8 +421,8 @@ describe('archive status', () => {
     });
   });
 
-  test('table shape pins the columns', () => {
-    const rows = archiveStatusRows([session()], cleanEdges());
+  test('table shape pins the columns', async () => {
+    const rows = await archiveStatusRows([session()], cleanEdges());
     const lines = archiveStatusTable(rows);
     assert.match(lines[0] ?? '', /^SESSION\s+VERDICT\s+BLOCKED/);
     assert.match(lines[1] ?? '', /^claude:sess-1\s+archivable\s+—/);
@@ -410,7 +430,7 @@ describe('archive status', () => {
 });
 
 describe('archive journal evidence', () => {
-  test('rows are read from the session worktree repository and can clear ledger-live idleness', () => {
+  test('rows are read from the session worktree repository and can clear ledger-live idleness', async () => {
     const root = tempRoot();
     testGit(['init', '-q', '-b', 'main', root], { cwd: root });
     const journal = eventsFile(join(root, '.git'), 'agent-1');
@@ -420,7 +440,7 @@ describe('archive journal evidence', () => {
       `${JSON.stringify({ kind: 'turn', ts: '2026-12-11T00:00:01.000Z', phase: 'stop', stopReason: 'end_turn' })}\n`,
       'utf8'
     );
-    const rows = archiveJournalRows(session({ cwd: root, active: true }));
+    const rows = await archiveJournalRows(session({ cwd: root, active: true }));
     assert.ok(rows !== undefined);
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.kind, 'turn');
@@ -471,24 +491,27 @@ describe('archive journal evidence', () => {
     );
   });
 
-  test('journal corruption fails closed except for an incomplete final line', () => {
+  test('journal corruption fails closed except for an incomplete final line', async () => {
     const root = tempRoot();
     testGit(['init', '-q', '-b', 'main', root], { cwd: root });
     const journal = eventsFile(join(root, '.git'), 'agent-1');
     mkdirSync(dirname(journal), { recursive: true });
     const valid = `${JSON.stringify({ kind: 'prompt', ts: '2026-12-11T00:00:00.000Z', text: 'hello' })}\n`;
     writeFileSync(journal, `${valid}{"kind":"turn"`, 'utf8');
-    assert.equal(archiveJournalRows(session({ cwd: root, active: true }))?.length, 1);
+    assert.equal((await archiveJournalRows(session({ cwd: root, active: true })))?.length, 1);
     writeFileSync(journal, `not-json\n${valid}`, 'utf8');
-    assert.equal(archiveJournalRows(session({ cwd: root, active: true })), undefined);
+    assert.equal(await archiveJournalRows(session({ cwd: root, active: true })), undefined);
     writeFileSync(journal, 'null\n', 'utf8');
-    assert.equal(archiveJournalRows(session({ cwd: root, active: true })), undefined);
+    assert.equal(await archiveJournalRows(session({ cwd: root, active: true })), undefined);
   });
 
-  test('a missing journal in the session repository is absence of evidence, not invoking-repo evidence', () => {
+  test('a missing journal in the session repository is absence of evidence, not invoking-repo evidence', async () => {
     const root = tempRoot();
     testGit(['init', '-q', '-b', 'main', root], { cwd: root });
-    assert.equal(archiveJournalRows(session({ cwd: root, active: true }))?.length, undefined);
+    assert.equal(
+      (await archiveJournalRows(session({ cwd: root, active: true })))?.length,
+      undefined
+    );
   });
   test('acpx runtime fusion decides acpx-native rows and fails closed when unverifiable', () => {
     const runtime = (state: 'active' | 'inactive' | 'unverifiable', observedAt = 1000) => ({

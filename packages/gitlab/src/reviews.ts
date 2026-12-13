@@ -4,7 +4,7 @@
  * domain mapping: MR discussions are threads, head-pipeline jobs+bridges
  * are checks, diff versions are reviewed SHAs.
  */
-import { gitTry, pooled } from '@broject/core';
+import { gitTry, gitTryAsync, pooled } from '@broject/core';
 import type {
   ApprovalVerdict,
   CheckInfo,
@@ -369,18 +369,30 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
     }
   }
 
+  function repoFromRemote(url: string | undefined): string {
+    const path = url === undefined ? null : remoteParts(url)?.path;
+    if (!path) {
+      throw new Error('no GitLab remote — pass GROUP/PROJECT or add an origin remote');
+    }
+    return path;
+  }
+
   function resolveRepo(positional: string[] = []): string {
     if (positional.length > 0) {
       // positionals join — a nested path arrives as either 'a/b/c' or
       // `a b c`, both mean the same project
       return positional.join('/');
     }
-    const url = remoteUrl(dir);
-    const path = url === undefined ? null : remoteParts(url)?.path;
-    if (!path) {
-      throw new Error('no GitLab remote — pass GROUP/PROJECT or add an origin remote');
+    return repoFromRemote(remoteUrl(dir));
+  }
+
+  async function resolveRepoAsync(positional: string[] = []): Promise<string> {
+    if (positional.length > 0) {
+      return positional.join('/');
     }
-    return path;
+    const r = await gitTryAsync(['-C', dir, 'remote', 'get-url', 'origin']);
+    const url = r.code === 0 && r.out.trim() !== '' ? r.out.trim() : undefined;
+    return repoFromRemote(url);
   }
 
   function prMeta(t: PrTarget): PrMeta {
@@ -673,6 +685,7 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
       sameRepo: (left: string, right: string): boolean => left === right,
     },
     resolveRepo,
+    resolveRepoAsync,
     prLink: link,
     currentPr() {
       // GitLab allows at most one open MR per source→target pair; the
@@ -721,6 +734,16 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
         ),
         gopts()
       ).map(m => m.iid);
+    },
+    async prsForBranchAsync(branch, state) {
+      const rows = await glabPagedAsync<MrRow>(
+        api(
+          await resolveRepoAsync([]),
+          `merge_requests?source_branch=${encodeURIComponent(branch)}&state=${state === 'all' ? 'all' : 'opened'}`
+        ),
+        gopts()
+      );
+      return rows.map(m => m.iid);
     },
     openPrs(repo) {
       return glabPaged<MrRow>(

@@ -29,6 +29,7 @@ import {
   rateBackoffBaseMs,
   rateDeathBackoff,
   readAgentRegistry,
+  readAgentRegistryAsync,
   removeAgentRegistryEntries,
   rebindStep,
   SpawnError,
@@ -176,10 +177,7 @@ describe('agentRegistryPath', () => {
       // macOS exposes the system temp directory through /tmp, while git
       // resolves the common dir. Compare the paths they name, not their
       // lexical spelling.
-      assert.equal(
-        agentRegistryPath(dir),
-        join(realpathSync(dir), '.git', 'bro', 'agents.json')
-      );
+      assert.equal(agentRegistryPath(dir), join(realpathSync(dir), '.git', 'bro', 'agents.json'));
     });
   });
 
@@ -209,6 +207,21 @@ describe('agent registry IO', () => {
       assert.equal(reg['bro-x']!.agentId, 'native-ab12');
       assert.equal(reg['bro-x']!.pid, 42);
     });
+  });
+
+  test('the async registry read round-trips the same entries without the sync path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-agents-async-'));
+    try {
+      testGit(['init', '-q', dir]);
+      writeAgentRegistry(dir, {
+        'bro-async': { agentId: 'native-async', backend: 'native', spawnedAt: 't', pid: 43 },
+      });
+      const reg = await readAgentRegistryAsync(dir);
+      assert.equal(reg['bro-async']!.agentId, 'native-async');
+      assert.equal(reg['bro-async']!.pid, 43);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('torn entries (no agentId/backend) are dropped on read', () => {

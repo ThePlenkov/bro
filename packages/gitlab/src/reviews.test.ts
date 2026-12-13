@@ -484,6 +484,27 @@ describe('gitlabReview', { skip: WIN32 }, () => {
     }
   });
 
+  test('prsForBranchAsync lists through the async glab edge and preserves the state filter', async () => {
+    const dir = makeRepo('git@gitlab.com:acme/widgets.git');
+    try {
+      await withFakeGlabAsync(
+        { FAKE_GLAB_ANY_MRS: '[{"iid":9,"state":"merged","web_url":"u9"}]' },
+        async log => {
+          const list = gitlabReview(dir).prsForBranchAsync;
+          assert.equal(typeof list, 'function');
+          const rows = await list?.('stack/s/1-x', 'all');
+          assert.deepEqual(rows, [9]);
+          assert.match(
+            readFileSync(log, 'utf8'),
+            /merge_requests\?source_branch=stack%2Fs%2F1-x&state=all/
+          );
+        }
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("prsForBranch 'all' asks for every MR state — merged members stay visible to stack sync", () => {
     const dir = makeRepo('git@gitlab.com:acme/widgets.git');
     try {
