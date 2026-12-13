@@ -974,12 +974,6 @@ export async function reviewHostAsync(
   // and extracting the function would strip a plugin's `this`.
   return pick.reviews({ dir });
 }
-    throw new Error(`connector "${pick.name}" does not provide "reviews"`);
-  }
-  // Invoke through the receiver — connector factories are object methods,
-  // and extracting the function would strip a plugin's `this`.
-  return pick.reviews({ dir });
-}
 
 /** Async ledger facade resolution — machine-wide enumeration paths use
  *  the same async connector pick as review probes instead of paying a
