@@ -54,6 +54,7 @@ import {
   statusCrumb,
   statusJson,
 } from './core.ts';
+import { broArgumentCompletions, type BroCompletion } from './completions.ts';
 
 export { RESOLVE_RETRY_MS, RUN_TIMEOUT_MS };
 
@@ -113,7 +114,7 @@ export interface BroHostShape<Ctx extends BroContext> {
   /** Tell the user something. */
   notify(ctx: Ctx, text: string, level: 'info' | 'warning' | 'error'): void;
   /** Optional argument completion for /bro. */
-  argumentCompletions?(prefix: string): Array<{ label: string; value: string }> | null;
+  argumentCompletions?(prefix: string): BroCompletion[] | null;
   /** Slash commands the host already owns natively — a bro family
    *  alias never shadows them; collisions register as `bro:<name>`
    *  instead (AGT-1 §command family). */
@@ -177,7 +178,7 @@ export function sharedBinding<Ctx extends BroContext>(
     paint: host.paint,
     clear: clearBoardWidgets,
     notify: host.notify,
-    argumentCompletions: undefined,
+    argumentCompletions: host.argumentCompletions,
     refuseStop: host.refuseStop,
     stopAlreadyRefused: host.stopAlreadyRefused,
     stopAborted: host.stopAborted,
@@ -236,7 +237,7 @@ export interface BroHostBinding<Ctx = unknown> {
   /** Tell the user something. */
   notify(ctx: Ctx, text: string, level: 'info' | 'warning' | 'error'): void;
   /** Optional argument completion for /bro. */
-  argumentCompletions?(prefix: string): Array<{ label: string; value: string }> | null;
+  argumentCompletions?(prefix: string): BroCompletion[] | null;
   /** Optional host-specific `/bro <args>` interception. Return true when
    *  the host handled the argv; false falls through to the CLI passthrough. */
   broCommand?(argv: string[], ctx: Ctx, driver: BroDriver): Promise<boolean> | boolean;
@@ -280,10 +281,7 @@ export interface BroHostApi<Ctx = unknown> {
       handler: (args: string, ctx: Ctx) => Promise<void> | void;
       getArgumentCompletions?: (
         argumentPrefix: string
-      ) =>
-        | Array<{ label: string; value: string }>
-        | null
-        | Promise<Array<{ label: string; value: string }> | null>;
+      ) => BroCompletion[] | null | Promise<BroCompletion[] | null>;
     }
   ): void;
   registerTool(tool: {
@@ -791,7 +789,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
    *  renders. Both are the same on every host, so both live here. */
   api.registerCommand('bro', {
     description: 'bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)',
-    getArgumentCompletions: host.argumentCompletions,
+    getArgumentCompletions: host.argumentCompletions ?? broArgumentCompletions,
     async handler(args: string, ctx: Ctx) {
       const trimmed = args.trim();
       if (trimmed === '') {

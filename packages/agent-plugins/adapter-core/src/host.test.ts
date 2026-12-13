@@ -105,3 +105,30 @@ test(
   'a host broCommand intercepts /bro argv before the CLI passthrough',
   assertBoardCommandIntercepted
 );
+
+test('the shared /bro command completes arguments from the CLI contract', () => {
+  const handlers: Handlers = new Map();
+  const commands = new Map<string, Parameters<BroHostApi<TestCtx>['registerCommand']>[1]>();
+  createBroDriver(makeBinding(handlers), {
+    ...api,
+    registerCommand(name, options) {
+      commands.set(name, options);
+    },
+  });
+
+  const complete = commands.get('bro')?.getArgumentCompletions;
+  assert.ok(complete !== undefined, '/bro registers an argument completer');
+  const groupItems = complete('review ');
+  assert.ok(Array.isArray(groupItems), 'the contract completer is synchronous');
+  assert.ok(
+    groupItems.some(i => i.value === 'review act'),
+    'group-member completion comes from the contract'
+  );
+  const verbItems = complete('act st');
+  assert.ok(Array.isArray(verbItems), 'the contract completer is synchronous');
+  assert.deepEqual(
+    verbItems.map(i => i.value),
+    ['act status'],
+    'verb-sub completion comes from the contract'
+  );
+});

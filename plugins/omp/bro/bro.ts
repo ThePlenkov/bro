@@ -603,6 +603,224 @@ function createCommandResolver(opts = {}) {
 		return resolved;
 	};
 }
+// packages/agent-plugins/adapter-core/src/completions.ts
+/**
+* `/bro` argument completion derived from the machine CLI contract.
+*
+* The adapter cannot shell out on every keystroke, and a hand-maintained
+* command table is exactly the drift this surface exists to prevent. So
+* the completer is a pure function over the contract rows completion can
+* consume. `scripts/gen-plugins.ts` reduces `contract/cli.json` to those
+* rows and rolldown inlines them into the shipped single-file adapters. A
+* command, group member, or contract-declared subcommand changes the
+* dropdown by regenerating the plugin artifacts — never by editing a
+* parallel vocabulary here.
+*
+* Position semantics mirror the host completion hook: the host passes
+* everything after `/bro` and replaces it with the accepted item's
+* `value`.
+*
+*   position 1  `/bro <x`        groups + flat verbs, prefix-filtered
+*   position 2  `/bro review <x` group → members
+*               `/bro act <x`    verb → contract-declared subcommands
+*   position 3  `/bro review act <x` grouped verb → subcommands
+*   deeper                       null — flags and values are not guessed
+*
+* An empty first token stays null so bare `/bro` still submits the board
+* refresh. An empty second token opens the member/subcommand list: that
+* discovery moment is why the dropdown exists.
+*/
+/** The committed machine contract, reduced and serialized by
+*  scripts/gen-plugins.ts. In the shipped adapter this module is bundled,
+*  so the rows are part of the single-file artifact. */
+const BRO_COMPLETION_CONTRACT = JSON.parse("{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: <target> <+1|-1|emoji>\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_<plane>_<read> tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"list\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session <id>] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as <provider>/<model> [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall <client>\",\"spellings\":[\"clients\"]}}}");
+function entrySink() {
+	return {
+		entries: [],
+		seen: /* @__PURE__ */ new Set()
+	};
+}
+function addEntry(sink, entry) {
+	if (sink.seen.has(entry.name)) return;
+	sink.seen.add(entry.name);
+	sink.entries.push(entry);
+}
+/** Position-1 vocabulary: groups first, then every visible flat verb.
+*  A group host (`plan`, `mesh`) has one value either way, so duplicates
+*  collapse by name. */
+function firstEntries(contract) {
+	const sink = entrySink();
+	for (const [name, group] of Object.entries(contract.groups ?? {})) addEntry(sink, {
+		name,
+		description: group.summary
+	});
+	for (const [name, command] of Object.entries(contract.commands ?? {})) if (command.hidden !== true) addEntry(sink, {
+		name,
+		description: command.summary
+	});
+	return sink.entries;
+}
+/** The visible members of one group, read from invocation spellings
+*  rather than group membership alone. That distinction matters for a
+*  group host: `plan` is in the plan group but `bro plan plan` is not a
+*  spelling, so it must not complete. */
+function memberName(probe) {
+	if (!probe.spelling.startsWith(probe.prefix)) return;
+	const member = probe.spelling.slice(probe.prefix.length);
+	if (member === "") return;
+	return member.includes(" ") ? void 0 : member;
+}
+function groupedMember(probe) {
+	for (const spelling of probe.command.spellings ?? []) {
+		const member = memberName({
+			spelling,
+			prefix: probe.prefix
+		});
+		if (member !== void 0) return member;
+	}
+}
+function groupEntries(query) {
+	const sink = entrySink();
+	const prefix = `${query.name} `;
+	for (const command of Object.values(query.contract.commands ?? {})) {
+		if (command.hidden === true) continue;
+		const member = groupedMember({
+			command,
+			prefix
+		});
+		if (member !== void 0) addEntry(sink, {
+			name: member,
+			description: command.summary
+		});
+	}
+	return sink.entries;
+}
+function mergeEntries(lists) {
+	const sink = entrySink();
+	for (const list of lists) for (const entry of list) addEntry(sink, entry);
+	return sink.entries;
+}
+/** Items for one vocabulary filtered by the typed token. `value` is
+*  the full replacement of the argument prefix, so position-2 items
+*  carry the head word. */
+function pick(query) {
+	const out = [];
+	for (const entry of query.entries) {
+		if (!entry.name.startsWith(query.token)) continue;
+		const item = {
+			value: query.head === void 0 ? entry.name : `${query.head} ${entry.name}`,
+			label: entry.name
+		};
+		if (entry.description !== void 0) item.description = entry.description;
+		out.push(item);
+	}
+	return out;
+}
+function firstPosition(request) {
+	if (request.token.length === 0) return null;
+	return pick({
+		entries: firstEntries(request.contract),
+		token: request.token
+	});
+}
+function commandRow(query) {
+	for (const [name, row] of Object.entries(query.contract.commands ?? {})) if (name === query.name) return row;
+}
+function verbEntries(query) {
+	const command = commandRow(query);
+	if (command === void 0) return [];
+	if (command.hidden === true) return [];
+	return Object.keys(command.contract?.subs ?? {}).map((name) => ({ name }));
+}
+function groupExists(query) {
+	return Object.hasOwn(query.contract.groups ?? {}, query.name);
+}
+/** Position 2 — the head's group members, else the verb's
+*  contract-declared subcommands. A group host (`pipeline`, `mesh`) is
+*  both, so its members and subcommands merge; an unknown head offers
+*  nothing. */
+function secondPosition(request) {
+	const head = request.tokens[0] ?? "";
+	const query = {
+		contract: request.contract,
+		name: head
+	};
+	if (groupExists(query)) return pick({
+		entries: mergeEntries([groupEntries(query), verbEntries(query)]),
+		token: request.token,
+		head
+	});
+	const subs = verbEntries(query);
+	if (subs.length === 0) return null;
+	return pick({
+		entries: subs,
+		token: request.token,
+		head
+	});
+}
+function visibleGroupedCommand(probe) {
+	if (probe.command.hidden === true) return false;
+	return (probe.command.spellings ?? []).includes(probe.spelling);
+}
+function groupedVerbSubs(query) {
+	const spelling = `${query.group} ${query.member}`;
+	for (const command of Object.values(query.contract.commands ?? {})) if (visibleGroupedCommand({
+		command,
+		spelling
+	})) return Object.keys(command.contract?.subs ?? {}).map((name) => ({ name }));
+	return [];
+}
+/** Position 3 — a grouped verb's contract-declared subcommands. The
+*  value carries the full grouped spelling because the host replaces
+*  the whole argument prefix. */
+function thirdPosition(request) {
+	const group = request.tokens[0] ?? "";
+	const member = request.tokens[1] ?? "";
+	if (!groupExists({
+		contract: request.contract,
+		name: group
+	})) return null;
+	if (member === "") return null;
+	const subs = groupedVerbSubs({
+		contract: request.contract,
+		group,
+		member
+	});
+	if (subs.length === 0) return null;
+	return pick({
+		entries: subs,
+		token: request.token,
+		head: `${group} ${member}`
+	});
+}
+function blockedToken(token) {
+	if (token.startsWith("\"")) return true;
+	if (token.startsWith("'")) return true;
+	return token.startsWith("-");
+}
+/** `/bro` argument completion over one CLI contract. Returns null when
+*  there is nothing honest to offer: an empty first token, a quoted
+*  token, a flag, an unknown head, a verb with no contract-declared
+*  subcommands, or anything past the grouped-verb subcommand
+*  position. */
+function completeBroArguments(contract, argumentPrefix) {
+	const tokens = argumentPrefix.split(" ");
+	const request = {
+		contract,
+		tokens,
+		token: tokens[tokens.length - 1] ?? ""
+	};
+	if (blockedToken(request.token)) return null;
+	if (tokens.length === 1) return firstPosition(request);
+	if (tokens.length === 2) return secondPosition(request);
+	if (tokens.length === 3) return thirdPosition(request);
+	return null;
+}
+/** The adapter's completion hook — the live checkout contract in
+*  development, the inlined contract in a shipped bundle. */
+function broArgumentCompletions(argumentPrefix) {
+	return completeBroArguments(BRO_COMPLETION_CONTRACT, argumentPrefix);
+}
 const CONTEXT_MESSAGE_TYPE = "bro-context";
 const TEXT_CONTENT_TYPE = "text";
 const TUI_MODE = "tui";
@@ -663,7 +881,7 @@ function sharedBinding(host) {
 		paint: host.paint,
 		clear: clearBoardWidgets,
 		notify: host.notify,
-		argumentCompletions: void 0,
+		argumentCompletions: host.argumentCompletions,
 		refuseStop: host.refuseStop,
 		stopAlreadyRefused: host.stopAlreadyRefused,
 		stopAborted: host.stopAborted,
@@ -998,7 +1216,7 @@ function createBroDriver(host, api) {
 	*  renders. Both are the same on every host, so both live here. */
 	api.registerCommand("bro", {
 		description: "bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)",
-		getArgumentCompletions: host.argumentCompletions,
+		getArgumentCompletions: host.argumentCompletions ?? broArgumentCompletions,
 		async handler(args, ctx) {
 			const trimmed = args.trim();
 			if (trimmed === "") {
