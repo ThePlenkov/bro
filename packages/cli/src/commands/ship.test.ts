@@ -71,6 +71,7 @@ const gate: ExitGate = {
   fix_rounds: 1,
   max_rounds: 3,
   docs_only: false,
+  rebase_needed: false,
   reopened_threads: 0,
 };
 
@@ -241,7 +242,11 @@ describe('bro ship <PR> — evidence fast path', () => {
     // and their timestamp — the same text `bro review act status` prints
     assert.deepEqual(slice.gate?.lines, gateLines(state, gate));
     assert.ok(slice.gate?.lines.includes('exit_gate=OK'));
-    assert.ok(slice.gate?.lines.includes('mergeable=MERGEABLE merge_state=CLEAN draft=false'));
+    assert.ok(
+      slice.gate?.lines.includes(
+        'mergeable=MERGEABLE merge_state=CLEAN draft=false rebase_needed=false'
+      )
+    );
     assert.ok(!Number.isNaN(Date.parse(slice.gate?.capturedAt ?? '')));
     assert.deepEqual(
       slice.verify.map(v => [v.ac, v.verdict, v.proof.kind]),

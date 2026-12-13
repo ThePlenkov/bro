@@ -4,6 +4,7 @@
  * is pending: gate OK, threads/failures to act on, or timeout.
  */
 import type { ExitGate, PrActState } from './types.ts';
+import { rebaseNeeded } from './exit-gate.ts';
 import { watchBegin, watchEnd, type PendingWatch } from './pending-watch.ts';
 
 export interface GateWaitResult {
@@ -78,8 +79,12 @@ export interface WaitOptions {
  *  verdict to act on, not to wait out. Everything else — threads,
  *  failures, BEHIND — is settled too. A merged/closed PR is settled. */
 export function gatePending(state: PrActState): boolean {
+  // A conflicted head is a settled rebase verdict, not a pending one:
+  // pull_request CI never fires on it, so ciPending must not hold the
+  // wait hostage until timeout.
   return (
     state.state === 'OPEN' &&
+    !rebaseNeeded(state) &&
     (state.ciPending > 0 || state.reviewersPending > 0 || state.mergeable === 'UNKNOWN')
   );
 }

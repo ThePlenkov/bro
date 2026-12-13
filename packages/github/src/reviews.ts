@@ -41,6 +41,8 @@ import type {
   RequiredCheckSpec,
   RequiredCheckSnapshot,
   ReviewThread,
+  ReviewThreadMutation,
+  ReviewThreadMutationOutcome,
   ScanOpts,
   StackMembership,
   VetoReview,
@@ -2222,6 +2224,208 @@ function graphql(query: string, vars: Record<string, string>): void {
   }
 }
 
+/** GitHub accepts far more aliases than this, but small chunks keep one
+ *  malformed/host-rejected mutation batch from becoming a second rate-limit
+ *  problem of its own. */
+const THREAD_MUTATION_BATCH_SIZE = 25;
+
+function threadMutationField(mutation: ReviewThreadMutation, index: number): string {
+  if (mutation.action === 'reply') {
+    return (
+      `m${index}: addPullRequestReviewThreadReply` +
+      `(input:{pullRequestReviewThreadId:$t${index},body:$b${index}}){comment{id}}`
+    );
+  }
+  return `m${index}: resolveReviewThread(input:{threadId:$id${index}}){thread{isResolved}}`;
+}
+
+function threadMutationVariables(
+  mutation: ReviewThreadMutation,
+  index: number
+): [string, string][] {
+  if (mutation.action === 'reply') {
+    return [
+      [`t${index}`, mutation.threadId],
+      [`b${index}`, mutation.body],
+    ];
+  }
+  return [[`id${index}`, mutation.threadId]];
+}
+
+function threadMutationVariableTypes(mutation: ReviewThreadMutation, index: number): string[] {
+  return mutation.action === 'reply'
+    ? [`$t${index}:ID!`, `$b${index}:String!`]
+    : [`$id${index}:ID!`];
+}
+
+function threadMutationBatchArgs(mutations: readonly ReviewThreadMutation[]): string[] {
+  const types = mutations.flatMap((m, i) => threadMutationVariableTypes(m, i));
+  const fields = mutations.map((m, i) => threadMutationField(m, i));
+  const args = ['api', 'graphql', '-f', `query=mutation(${types.join(',')}){${fields.join(' ')}}`];
+  for (const [key, value] of mutations.flatMap((m, i) => threadMutationVariables(m, i))) {
+    args.push('-f', `${key}=${value}`);
+  }
+  return args;
+}
+
+function applyThreadMutationDirect(mutation: ReviewThreadMutation): void {
+  if (mutation.action === 'reply') {
+    graphql(
+      'mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b}){comment{id}}}',
+      { t: mutation.threadId, b: mutation.body }
+    );
+    return;
+  }
+  graphql('mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}', {
+    id: mutation.threadId,
+  });
+}
+
+function fallbackThreadMutations(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  return mutations.map(mutation => {
+    try {
+      applyThreadMutationDirect(mutation);
+      return { ok: true };
+    } catch {
+      // Host errors can quote the mutation input; the outcome attributes
+      // the failure without replaying untrusted content into a later error.
+      return { ok: false, error: 'host thread mutation failed' };
+    }
+  });
+}
+
+function mutationErrorHitsAlias(errors: unknown, alias: string): boolean {
+  if (!Array.isArray(errors)) {
+    return false;
+  }
+  return errors.some(err => {
+    if (typeof err !== 'object' || err === null) {
+      return false;
+    }
+    const path = (err as { path?: unknown }).path;
+    return Array.isArray(path) && path[0] === alias;
+  });
+}
+
+function missingAliasOutcome(errors: unknown, alias: string): ReviewThreadMutationOutcome {
+  return {
+    ok: false,
+    error: mutationErrorHitsAlias(errors, alias)
+      ? 'host reported the thread mutation failed'
+      : 'host returned no result for the thread mutation',
+  };
+}
+
+function parseThreadMutationBatch(
+  res: { data?: Record<string, unknown | null> | null; errors?: unknown },
+  count: number
+): ReviewThreadMutationOutcome[] | undefined {
+  const data = res.data;
+  if (data === undefined || data === null) {
+    return undefined;
+  }
+  const fields = new Map(Object.entries(data));
+  return Array.from({ length: count }, (_, index) => {
+    const alias = `m${index}`;
+    const outcome = fields.get(alias);
+    return outcome !== null && outcome !== undefined
+      ? ({ ok: true } as const)
+      : missingAliasOutcome(res.errors, alias);
+  });
+}
+
+function executeThreadMutationBatch(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] | undefined {
+  try {
+    const res = ghJson<{ data?: Record<string, unknown | null> | null; errors?: unknown }>(
+      threadMutationBatchArgs(mutations)
+    );
+    return parseThreadMutationBatch(res, mutations.length);
+  } catch {
+    // The batch never reached a GraphQL verdict (spawn, auth, network, or
+    // unparseable transport answer): nothing here proves any mutation
+    // landed, so the caller may safely retry operation-by-operation.
+    return undefined;
+  }
+}
+
+interface IndexedThreadMutation {
+  index: number;
+  mutation: ReviewThreadMutation;
+}
+
+function executeThreadMutationPhase(
+  items: readonly IndexedThreadMutation[]
+): Map<number, ReviewThreadMutationOutcome> {
+  const outcomes = new Map<number, ReviewThreadMutationOutcome>();
+  for (let start = 0; start < items.length; start += THREAD_MUTATION_BATCH_SIZE) {
+    const chunkItems = items.slice(start, start + THREAD_MUTATION_BATCH_SIZE);
+    const chunk = chunkItems.map(item => item.mutation);
+    const chunkOutcomes = executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk);
+    const outcomeIterator = chunkOutcomes.values();
+    chunkItems.forEach(item => {
+      // Both producers above contract one outcome per input mutation, so the
+      // iterator walks the same length as chunkItems without positional indexing.
+      outcomes.set(
+        item.index,
+        outcomeIterator.next().value ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    });
+  }
+  return outcomes;
+}
+
+/** Reply and resolve writes are separate phases even though GraphQL mutation
+ *  fields execute serially: field errors do not abort later fields, so one
+ *  batch cannot make a resolve conditional on its reply. A failed reply
+ *  therefore vetoes every resolve on that thread — closing it would hide
+ *  the evidence the reply was supposed to attach. Other threads resolve
+ *  normally. */
+function applyThreadMutationsBatched(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  const indexed = mutations.map((mutation, index) => ({ mutation, index }));
+  const replies = indexed.filter(item => item.mutation.action === 'reply');
+  const resolves = indexed.filter(item => item.mutation.action === 'resolve');
+  const replyOutcomes = executeThreadMutationPhase(replies);
+  const failedReplies = new Set<string>();
+  for (const item of replies) {
+    if (replyOutcomes.get(item.index)?.ok !== true) {
+      failedReplies.add(item.mutation.threadId);
+    }
+  }
+  const eligibleResolves = resolves.filter(item => !failedReplies.has(item.mutation.threadId));
+  const resolveOutcomes = executeThreadMutationPhase(eligibleResolves);
+  return indexed.map(item => {
+    if (item.mutation.action === 'reply') {
+      return (
+        replyOutcomes.get(item.index) ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    }
+    if (failedReplies.has(item.mutation.threadId)) {
+      return {
+        ok: false,
+        error: 'reply mutation failed; resolve skipped to keep the thread evidence visible',
+      };
+    }
+    return (
+      resolveOutcomes.get(item.index) ?? {
+        ok: false,
+        error: 'host returned no outcome for the thread mutation',
+      }
+    );
+  });
+}
+
 const REACTION_ALIASES = new Map<ReactionKind, string>([
   ['+1', 'THUMBS_UP'],
   ['thumbs_up', 'THUMBS_UP'],
@@ -2596,6 +2800,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         'mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b}){comment{id}}}',
         { t: id, b: body }
       );
+    },
+    applyThreadMutations(mutations) {
+      return applyThreadMutationsBatched(mutations);
     },
     dismissReview(_t, reviewId, message) {
       // message is NON_NULL on DismissPullRequestReviewInput — the

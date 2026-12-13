@@ -115,6 +115,10 @@ export interface ExitGate {
   fix_rounds: number;
   max_rounds: number;
   docs_only: boolean;
+  /** The PR is conflicted: no pull_request CI will fire until the head
+   *  is rebased/updated. Surfaced as a first-class verdict row because
+   *  otherwise the gate reads as ordinary pending forever. */
+  rebase_needed: boolean;
   /** Advisory-check alerts — see PrActState.alerts. Surfaced for
    *  visibility; never part of `blockers`. */
   alerts: string[];
