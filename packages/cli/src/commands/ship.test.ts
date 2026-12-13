@@ -76,6 +76,8 @@ const gate: ExitGate = {
 
 interface HostScript {
   required?: string[];
+  /** ruleset app pins — the host's requiredStatusCheckSpecs answer */
+  specs?: { name: string; app?: string }[];
   /** one answer per evidence read — the last repeats */
   checks?: CheckInfo[][];
   /** PR-head check answers for the tree-identical inheritance probe */
@@ -110,6 +112,10 @@ function fakeHost(script: HostScript, reads: { n: number }): ShipHost {
     prMeta: meta,
     requiredStatusChecks: () => script.required ?? ['ci', 'lint'],
   };
+  if (script.specs !== undefined) {
+    const specs = script.specs;
+    host.requiredStatusCheckSpecs = () => specs;
+  }
   if (script.noCommitChecks !== true) {
     host.commitChecks = (repo: string, sha: string): CheckInfo[] => {
       assert.equal(repo, REPO);
@@ -312,6 +318,54 @@ describe('bro ship <PR> — evidence fast path', () => {
     assert.equal(runShipStatus([run], shown.deps), true);
     const rendered = shown.log.join('\n');
     assert.ok(rendered.includes(`proof=tree-identical-inherit ${detail}`), rendered);
+  });
+
+  test("an app-pinned required check inherits the pinned app's PR-head row only", async () => {
+    const pinned: CheckInfo[] = [
+      { name: 'ci', state: 'SUCCESS', bucket: 'pass', app: '12345' },
+      { name: 'lint', state: 'SUCCESS', bucket: 'pass', app: '12345' },
+    ];
+    const h = harness({
+      specs: [
+        { name: 'ci', app: '12345' },
+        { name: 'lint', app: '12345' },
+      ],
+      checks: [[pinned[0] as CheckInfo]],
+      headChecks: pinned,
+      landedTree: TREE_SHA,
+      headTree: TREE_SHA,
+    });
+    assert.equal(await runShip(['7'], h.deps), 'proven');
+    assert.deepEqual(h.slept, []);
+    assert.equal(
+      bundleOf(onlyRun()).slices[0]?.checks.rows[1]?.proof?.kind,
+      'tree-identical-inherit'
+    );
+  });
+
+  test("an app-pinned required check never inherits another app's same-named row", async () => {
+    const foreign: CheckInfo[] = [
+      { name: 'ci', state: 'SUCCESS', bucket: 'pass', app: '12345' },
+      { name: 'lint', state: 'SUCCESS', bucket: 'pass', app: '99999' },
+    ];
+    const h = harness(
+      {
+        specs: [
+          { name: 'ci', app: '12345' },
+          { name: 'lint', app: '12345' },
+        ],
+        checks: [[foreign[0] as CheckInfo]],
+        headChecks: foreign,
+        landedTree: TREE_SHA,
+        headTree: TREE_SHA,
+      },
+      { timeoutMin: 1 }
+    );
+    assert.equal(await runShip(['7'], h.deps), 'unverifiable');
+    assert.deepEqual(h.slept, [20_000, 20_000, 20_000]);
+    const bundle = bundleOf(onlyRun());
+    assert.equal(bundle.slices[0]?.checks.rows[1]?.proof, undefined);
+    assert.deepEqual(bundle.slices[0]?.checks.reasons, ['lint: never reported']);
   });
 
   test('a missing check with a different landed tree keeps the unverifiable wait semantics', async () => {

@@ -240,6 +240,86 @@ describe('evaluateEvidence', () => {
     }
   });
 
+  interface InheritScenario {
+    name: string;
+    pins: Record<string, string>;
+    headRows: { bucket: string; state?: string; app?: string }[];
+    verdict: string;
+    final?: string;
+    proof: boolean;
+  }
+
+  const inheritObs = (s: InheritScenario): EvidenceObservation =>
+    obs({
+      requiredApps: s.pins,
+      checks: [{ name: 'ci', bucket: 'pass' }],
+      inherit: {
+        headSha: 'a'.repeat(40),
+        headTree: 'b'.repeat(40),
+        landedTree: 'b'.repeat(40),
+        checks: [{ name: 'ci', bucket: 'pass' }, ...s.headRows.map(r => ({ name: 'lint', ...r }))],
+      },
+    });
+
+  const assertScenario = (s: InheritScenario): void => {
+    const o = inheritObs(s);
+    assert.equal(evaluateEvidence(o).verdict, s.verdict, s.name);
+    assert.equal(evaluateEvidence(o).rows[1]?.proof !== undefined, s.proof, s.name);
+    if (s.final === undefined) return;
+    const settled = evaluateEvidence(o, { final: true });
+    assert.equal(settled.verdict, s.final, s.name);
+    assert.deepEqual(settled.rows[1], { name: 'lint', status: 'missing' }, s.name);
+  };
+
+  test("the pinned app's own rows inherit — pass proves green, failure proves red", () => {
+    assertScenario({
+      name: 'pinned pass inherits as proven',
+      pins: { lint: '12345' },
+      headRows: [{ bucket: 'pass', state: 'SUCCESS', app: '12345' }],
+      verdict: 'proven',
+      proof: true,
+    });
+    assertScenario({
+      name: "the pinned app's genuine failure wins over another app's green",
+      pins: { lint: '12345' },
+      headRows: [
+        { bucket: 'pass', app: '99999' },
+        { bucket: 'fail', state: 'FAILURE', app: '12345' },
+      ],
+      verdict: 'red',
+      proof: true,
+    });
+  });
+
+  test('a pinned check never inherits a foreign or unattributable row — the wait semantics hold', () => {
+    assertScenario({
+      name: "another app's same-named pass never inherits",
+      pins: { lint: '12345' },
+      headRows: [{ bucket: 'pass', state: 'SUCCESS', app: '99999' }],
+      verdict: 'pending',
+      final: 'unverifiable',
+      proof: false,
+    });
+    assertScenario({
+      name: 'an app-less legacy status row never inherits for a pinned check',
+      pins: { lint: '12345' },
+      headRows: [{ bucket: 'pass', state: 'SUCCESS' }],
+      verdict: 'pending',
+      final: 'unverifiable',
+      proof: false,
+    });
+  });
+
+  test('an unpinned check still inherits by name alone — any app may report it', () => {
+    assertScenario({
+      name: 'unpinned inherits across apps',
+      pins: { ci: '12345' },
+      headRows: [{ bucket: 'pass', state: 'SUCCESS', app: '99999' }],
+      verdict: 'proven',
+      proof: true,
+    });
+  });
+
   test('a skipped or unknown-bucket required check → unverifiable', () => {
     for (const bucket of ['skipping', 'weird']) {
       assert.equal(withLint(bucket).verdict, 'unverifiable', bucket);

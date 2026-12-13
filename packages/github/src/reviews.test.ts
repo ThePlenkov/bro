@@ -402,6 +402,133 @@ describe('githubReview', { skip: WIN32 }, () => {
     );
   });
 
+  test('commitChecks carries the reporting app identity of each check-run', () => {
+    const runs = {
+      check_runs: [
+        { name: 'build', status: 'completed', conclusion: 'success', app: { id: 12345 } },
+        { name: 'legacy', status: 'completed', conclusion: 'success' },
+      ],
+    };
+    withFakeGh({ FAKE_GH_RUNS: JSON.stringify(runs), FAKE_GH_STATUS: '{"statuses":[]}' }, () => {
+      const got = githubReview().commitChecks!('acme/widgets', 'abc123');
+      assert.equal(got.find(c => c.name === 'build')?.app, '12345');
+      assert.equal(got.find(c => c.name === 'legacy')?.app, undefined);
+    });
+  });
+
+  test('requiredStatusCheckSpecs carries the ruleset integration pin per context', () => {
+    const detail = JSON.stringify({
+      enforcement: 'active',
+      conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } },
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: {
+            required_status_checks: [
+              { context: 'build-test', integration_id: 12345 },
+              { context: 'CodeQL' },
+            ],
+          },
+        },
+      ],
+    });
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: detail,
+    };
+    withFakeGh(env, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+        { name: 'CodeQL' },
+      ]);
+    });
+  });
+
+  const pinDetail = (
+    include: string[],
+    checks: Array<{ context: string; integration_id?: number | null }>
+  ) =>
+    JSON.stringify({
+      enforcement: 'active',
+      conditions: { ref_name: { include, exclude: [] } },
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: { required_status_checks: checks },
+        },
+      ],
+    });
+
+  test('requiredStatusCheckSpecs prefers a pinned declaration over an unpinned duplicate', () => {
+    // the SAME context unpinned in the earlier ruleset, pinned in the
+    // later one — merging must never lose the pin
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([
+        [
+          { id: 101, enforcement: 'active', name: 'main' },
+          { id: 102, enforcement: 'active', name: 'main-extra' },
+        ],
+      ]),
+      FAKE_GH_RULESET_101: pinDetail(['refs/heads/main'], [{ context: 'build-test' }]),
+      FAKE_GH_RULESET_102: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: 12345 }]
+      ),
+    };
+    withFakeGh(env, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+      ]);
+    });
+    // and the reverse order — a pin never downgrades to unpinned either
+    const reversed = {
+      ...env,
+      FAKE_GH_RULESET_101: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: 12345 }]
+      ),
+      FAKE_GH_RULESET_102: pinDetail(['refs/heads/main'], [{ context: 'build-test' }]),
+    };
+    withFakeGh(reversed, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+      ]);
+    });
+  });
+
+  test('requiredStatusCheckSpecs treats a null integration_id as no pin', () => {
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: null }]
+      ),
+    };
+    withFakeGh(env, () => {
+      const specs = githubReview().requiredStatusCheckSpecs?.(target);
+      assert.deepEqual(specs, [{ name: 'build-test' }]);
+      assert.notEqual(specs?.[0]?.app, 'null');
+    });
+  });
+
+  test('requiredCheckSnapshot derives contexts and specs from ONE ruleset fetch', () => {
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: 12345 }, { context: 'CodeQL' }]
+      ),
+    };
+    withFakeGh(env, log => {
+      const snap = githubReview().requiredCheckSnapshot?.(target);
+      assert.deepEqual(snap?.contexts, ['build-test', 'CodeQL']);
+      assert.deepEqual(snap?.specs, [{ name: 'build-test', app: '12345' }, { name: 'CodeQL' }]);
+      const lines = readFileSync(log, 'utf8');
+      const listFetches = lines.match(/rulesets\?includes_parents=true/g) ?? [];
+      assert.equal(listFetches.length, 1, 'one ruleset-list fetch per snapshot');
+    });
+  });
+
   test('requiredStatusChecks resolves detail documents, never summary-only list rows', () => {
     const detail = (include: string[], contexts: string[]) =>
       JSON.stringify({
