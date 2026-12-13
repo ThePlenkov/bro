@@ -35,6 +35,6 @@ describe('effectiveLoopConfig — --parallel width validation', () => {
   test('a positive integer width is accepted verbatim', () => {
     const child = runParallelWidth('2');
     assert.equal(child.status, 0);
-    assert.equal(child.stdout.trim(), '2');
+    assert.equal(child.stdout.replace(/\x1b\[[0-9;]*m/g, '').trim(), '2');
   });
 });
