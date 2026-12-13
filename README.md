@@ -5,7 +5,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D26.4-brightgreen)](https://nodejs.org)
 
-> Your agent's sidekick. Skills are instructions — **bro is the brain.**
+> Your agent's bookkeeping sidekick. Skills are instructions — **bro keeps the books.**
 >
 > **Landing:** [broject.dev](https://broject.dev) · **Docs:** [broject.dev/docs](https://broject.dev/docs/)
 
@@ -65,13 +65,18 @@ PR merged → bro debt collect → findings land in .agents/review-debt/
 
 ## What bro does now
 
-Not a plugin — a system. The CLI is the mechanics; per-client plugins
-are transport; hooks put state back in front of the agent at every
-lifecycle boundary; skills carry the policy; connectors swap the
-backends (review host, task store, agent plane, events); guards nudge
-and the judge decides. bro runs bro's own repo — a bead becomes a convoy
-becomes a PR, `act` gates the merge, `debt` sweeps the threads, `learn`
-keeps the lesson.
+A small control plane your agent can carry. The CLI is the
+mechanics; per-client plugins are transport; hooks put state back in
+front of the agent at every lifecycle boundary; skills carry the
+policy; connectors swap the backends (review host, task store, agent
+plane, events). What bro verifies is deterministic lifecycle
+bookkeeping: `act` reads the PR gate instead of trusting memory,
+`debt` keeps unresolved findings after the merge, `goal` survives
+compaction, `ship` records whether the landed commit's checks are
+green. bro is not a model gateway and does not make your agent
+smarter — it keeps the receipts the conversation loses. bro runs
+bro's own repo — a bead becomes a convoy becomes a PR, `act` gates
+the merge, `debt` sweeps the threads, `learn` keeps the lesson.
 
 - **Planning:** `next`, `spec`, `stack`, `query` — pick the work, write the contract, line up the chain, ask the providers.
 - **Orchestration:** `loop`, `convoy`, `fleet`, `notify`/`bus` — run the backlog, pour the molecules, watch the workers. Non-blocking by design: long waits (`bro act wait`, `bro watch --every`) run in a background shell, not a subagent — zero tokens while they poll, and your agent keeps working.
@@ -86,7 +91,7 @@ npx -y @broject/bro --help     # zero install
 npm i -g @broject/bro          # or keep bro around: bro debt status
 ```
 
-npm `latest` is **0.3.0** — the grouped `bro <group> <member>`
+npm `latest` is **0.3.4** — the grouped `bro <group> <member>`
 spellings dispatch (`bro review debt status`), and this page keeps the
 flat names (`bro debt status`) that remain available as aliases. Commands
 introduced in 0.3.0 are marked `0.3.0`.

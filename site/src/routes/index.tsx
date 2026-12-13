@@ -49,7 +49,7 @@ function Home() {
       </section>
       <Dogfood />
       <footer className="product-foot">
-        <span>bro doesn't fix your code. bro makes sure it gets fixed.</span>
+        <span>bro doesn't fix your code. It makes 'fixed' verifiable.</span>
         <a href={`${base}docs`}>Read the docs →</a>
       </footer>
     </main>
@@ -65,8 +65,9 @@ function AgentHero({ base }: { base: string }) {
           A toolkit for <em>agent workflows.</em>
         </h1>
         <p className="lede">
-          bro stays the core. Connectors extend it; brouter is an independent way in. Close the
-          loop, carry the policy, bring your own agents.
+          bro keeps the books your agent can't: a deterministic PR gate, a review-debt ledger that
+          survives the merge, session goals that survive compaction. Your agents, your task store,
+          your review host — connectors at the edge, bookkeeping at the core.
         </p>
         <div className="hero-actions">
           <a className="button-primary" href={`${base}cli`}>

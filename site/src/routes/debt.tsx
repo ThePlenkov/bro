@@ -861,7 +861,7 @@ function DebtDashboard() {
       </main>
 
       <footer className="foot">
-        <p>bro doesn't fix your code. bro makes sure it gets fixed.</p>
+        <p>bro doesn't fix your code. It makes 'fixed' verifiable.</p>
         <p className="links">
           <a href={DOCS}>docs</a> · <a href={`${BASE_URL}debt`}>debt</a> ·{' '}
           <a href={GITHUB}>github</a> · <a href="https://www.npmjs.com/package/@broject/bro">npm</a>{' '}

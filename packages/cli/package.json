@@ -1,7 +1,7 @@
 {
   "name": "@broject/bro",
   "version": "0.3.4",
-  "description": "bro — agent's sidekick CLI: the rig that owns the PR-to-merge loop — fleet, convoy, review gates, mesh, debt sweep",
+  "description": "bro — the agent's bookkeeping sidekick: deterministic lifecycle receipts for agent workflows — PR review gate, review-debt ledger, session goals, lifecycle hooks; orchestration optional",
   "keywords": [
     "agent-rig",
     "orchestration",
