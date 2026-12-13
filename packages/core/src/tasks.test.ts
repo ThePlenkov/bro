@@ -267,20 +267,27 @@ describe('taskStore', { skip: WIN32 }, () => {
   });
 
   test('getTasks with a timeout uses the bounded batch capability chunk-wise', () => {
+    const realNow = Date.now;
+    let now = 1_000;
+    Date.now = () => now;
     const calls: BoundedReadCall[] = [];
     const batched = boundedReadStore(calls);
-    const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);
-    assert.equal(getTasks(batched, ids, 12_345).length, 501);
+    try {
+      const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);
+      assert.equal(getTasks(batched, ids, 12_345).length, 501);
+      assert.deepEqual(
+        calls.flatMap(c => c.ids),
+        ids
+      );
+    } finally {
+      Date.now = realNow;
+    }
     assert.deepEqual(
       calls.map(c => c.ids.length),
       [500, 1]
     );
     assert.equal(calls[0]?.ms, 12_345);
-    assert.ok((calls[1]?.ms ?? 0) <= 12_345);
-    assert.deepEqual(
-      calls.flatMap(c => c.ids),
-      ids
-    );
+    assert.equal(calls[1]?.ms, 12_345);
   });
 
   test('getTasks timeout is one batch deadline across chunks, not a per-chunk budget', () => {

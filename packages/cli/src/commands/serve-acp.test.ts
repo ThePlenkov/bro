@@ -90,11 +90,11 @@ function openClient(url: string): TestClient {
 
 /** The serve wiring every test repeats — a fake upstream agent behind
  *  the real brokered transport. */
-const listenAcp = async (fake: FakeAcpAgent) => {
+const listenAcp = async (fake: FakeAcpAgent, cfg: Parameters<typeof acpTransport>[0] = CFG) => {
   // the transport pool outlives the HTTP server unless disposed — close
   // the logical transport before the listening server so no upstream
   // pool state survives the test
-  const transport = acpTransport(CFG, { acp: { peer: fake.app } });
+  const transport = acpTransport(cfg, { acp: { peer: fake.app } });
   const r = await listen(deps({ acp: transport }));
   return {
     url: r.url,
@@ -516,16 +516,10 @@ describe('serve /api/v1/acp — the native ACP transport', () => {
   test('a capped lane refuses session/new with -32005 — the park class (spec bro-x601l)', () =>
     withXdg(async () => {
       const fake = fakeAcpAgent({});
-      const { url, close } = await listen(
-        deps({
-          acp: acpTransport(
-            { ...CFG, providerCaps: { 'dv-acp': 1 } },
-            {
-              acp: { peer: fake.app },
-            }
-          ),
-        })
-      );
+      const { url, close } = await listenAcp(fake, {
+        ...CFG,
+        providerCaps: { 'dv-acp': 1 },
+      });
       const c = openClient(url);
       try {
         await c.agent.request('initialize', INIT_PARAMS);
@@ -554,16 +548,10 @@ describe('serve /api/v1/acp — the native ACP transport', () => {
   test('a closed session hands its lane back — the next open admits', () =>
     withXdg(async () => {
       const fake = fakeAcpAgent({});
-      const { url, close } = await listen(
-        deps({
-          acp: acpTransport(
-            { ...CFG, providerCaps: { 'dv-acp': 1 } },
-            {
-              acp: { peer: fake.app },
-            }
-          ),
-        })
-      );
+      const { url, close } = await listenAcp(fake, {
+        ...CFG,
+        providerCaps: { 'dv-acp': 1 },
+      });
       const c = openClient(url);
       try {
         await c.agent.request('initialize', INIT_PARAMS);

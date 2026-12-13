@@ -86,6 +86,46 @@ const deps = (over: Partial<ServeDeps> = {}): ServeDeps => ({
 const route = (method: string, path: string, body?: string, d: ServeDeps = deps()) =>
   routeRequest(method, path, body, d, { dir: '/repo', startedAt: 't0' });
 
+type SseReader = ReadableStreamDefaultReader<Uint8Array>;
+
+/** A network chunk read with a test-scale ceiling — an SSE regression
+ *  must fail at the assertion, not discovery-timeout five minutes later. */
+async function readSseChunk(reader: SseReader): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => {
+          reject(new Error('timed out waiting for SSE data'));
+        }, 2_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/** TCP chunks are transport detail, not SSE frames: accumulate until the
+ *  expected frame text lands instead of assuming one read carries it. */
+async function readSseUntil(reader: SseReader, needle: string, maxChunks = 20): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let i = 0; i < maxChunks && !text.includes(needle); i++) {
+    const { value, done } = await readSseChunk(reader);
+    if (done) break;
+    if (value !== undefined) text += decoder.decode(value, { stream: true });
+  }
+  return text;
+}
+
+/** AbortController teardown is the deterministic client close — cancel
+ *  after abort so a failed assertion never strands the server socket. */
+async function closeSse(reader: SseReader, ctl: AbortController): Promise<void> {
+  ctl.abort();
+  await reader.cancel().catch(() => undefined);
+}
+
 describe('serve — routes', () => {
   test('GET / is the service index; unknown paths 404 with the route list', async () => {
     const index = await route('GET', '/');
@@ -1294,53 +1334,49 @@ describe('serve handler over a real socket', () => {
       });
 
       // ?follow — meta frame, JSON-encoded snapshot/live data, `event: exit`
-      const follow = await fetch(`${base}${path}?follow`, { headers: auth });
+      const followCtl = new AbortController();
+      const follow = await fetch(`${base}${path}?follow`, {
+        headers: auth,
+        signal: followCtl.signal,
+      });
       assert.equal(follow.status, 200);
       assert.match(follow.headers.get('content-type') ?? '', /text\/event-stream/);
       const reader = follow.body!.getReader();
-      const dec = new TextDecoder();
-      let stream = '';
-      const pump = async (): Promise<void> => {
-        const { value, done } = await reader.read();
-        if (!done && value !== undefined) stream += dec.decode(value);
-      };
-      await pump();
-      assert.match(stream, /event: meta\ndata: \{"truncated":false\}/);
-      assert.match(stream, /data: "hello\\n"/);
-      live!.data('world\n');
-      for (let i = 0; i < 10 && !stream.includes('world'); i++) {
-        await pump();
+      try {
+        const initial = await readSseUntil(reader, 'data: "hello\\n"');
+        assert.match(initial, /event: meta\ndata: \{"truncated":false\}/);
+        assert.match(initial, /data: "hello\\n"/);
+        live!.data('world\n');
+        assert.match(await readSseUntil(reader, 'data: "world\\n"'), /data: "world\\n"/);
+        // a carriage return can't break framing — JSON keeps it inside the
+        // data line instead of letting an SSE reader drop it as junk
+        live!.data('50%\r60%\n');
+        assert.match(await readSseUntil(reader, 'data: "50%\\r60%\\n"'), /data: "50%\\r60%\\n"/);
+        live!.exit({ exitCode: 0, signal: null });
+        assert.match(
+          await readSseUntil(reader, 'event: exit'),
+          /event: exit\ndata: \{"exitCode":0/
+        );
+      } finally {
+        await closeSse(reader, followCtl);
       }
-      assert.match(stream, /data: "world\\n"/);
-      // a carriage return can't break framing — JSON keeps it inside the
-      // data line instead of letting an SSE reader drop it as junk
-      live!.data('50%\r60%\n');
-      for (let i = 0; i < 10 && !stream.includes('60%'); i++) {
-        await pump();
-      }
-      assert.match(stream, /data: "50%\\r60%\\n"/);
-      live!.exit({ exitCode: 0, signal: null });
-      for (let i = 0; i < 10 && !stream.includes('event: exit'); i++) {
-        await pump();
-      }
-      assert.match(stream, /event: exit\ndata: \{"exitCode":0/);
-      await reader.cancel();
 
       // a truncated buffer flags it on the meta frame — the same signal
       // plain GET's `truncated` field carries
+      const truncCtl = new AbortController();
       const trunc = await fetch(`${base}/api/v1/terminals/term-trunc/output?follow`, {
         headers: auth,
+        signal: truncCtl.signal,
       });
       assert.equal(trunc.status, 200);
       const truncReader = trunc.body!.getReader();
-      let truncStream = '';
-      {
-        const { value } = await truncReader.read();
-        if (value !== undefined) truncStream += dec.decode(value);
+      try {
+        const truncStream = await readSseUntil(truncReader, 'data: "tail\\n"');
+        assert.match(truncStream, /event: meta\ndata: \{"truncated":true\}/);
+        assert.match(truncStream, /data: "tail\\n"/);
+      } finally {
+        await closeSse(truncReader, truncCtl);
       }
-      assert.match(truncStream, /event: meta\ndata: \{"truncated":true\}/);
-      assert.match(truncStream, /data: "tail\\n"/);
-      await truncReader.cancel();
 
       // a follow() fault that isn't the release race gets a verdict the
       // client can act on — never a silent empty 200
@@ -1412,27 +1448,24 @@ describe('serve handler over a real socket', () => {
 
       // a snapshot with exitStatus but pending 'close' keeps streaming —
       // ending on exitStatus alone would drop bytes still on the pipe
+      const gapCtl = new AbortController();
       const gap = await fetch(`${base}/api/v1/terminals/term-gap/output?follow`, {
         headers: auth,
+        signal: gapCtl.signal,
       });
       assert.equal(gap.status, 200);
       const gapReader = gap.body!.getReader();
-      const gapDec = new TextDecoder();
-      let gapStream = '';
-      const gapPump = async (): Promise<void> => {
-        const { value, done: d } = await gapReader.read();
-        if (!d && value !== undefined) gapStream += gapDec.decode(value);
-      };
-      await gapPump();
-      assert.match(gapStream, /data: "head\\n"/);
-      live!.data('tail\n');
-      live!.exit({ exitCode: 0, signal: null });
-      for (let i = 0; i < 10 && !gapStream.includes('event: exit'); i++) {
-        await gapPump();
+      try {
+        const gapHead = await readSseUntil(gapReader, 'data: "head\\n"');
+        assert.match(gapHead, /data: "head\\n"/);
+        live!.data('tail\n');
+        live!.exit({ exitCode: 0, signal: null });
+        const gapStream = await readSseUntil(gapReader, 'event: exit');
+        assert.match(gapStream, /data: "tail\\n"/);
+        assert.match(gapStream, /event: exit\ndata: \{"exitCode":0/);
+      } finally {
+        await closeSse(gapReader, gapCtl);
       }
-      assert.match(gapStream, /data: "tail\\n"/);
-      assert.match(gapStream, /event: exit\ndata: \{"exitCode":0/);
-      await gapReader.cancel();
     } finally {
       await new Promise<void>(r => server.close(() => r()));
     }
