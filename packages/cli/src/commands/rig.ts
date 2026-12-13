@@ -510,7 +510,7 @@ async function cmdWatch(
   resolved: RigRepo | { error: string }
 ): Promise<void> {
   console.error(
-    'warning: `bro fleet rig watch` is deprecated; use `bro fleet rig next` to evaluate freshness on re-entry — a daemon-owned rig cadence is planned but not yet implemented'
+    'warning: `bro fleet rig watch` is deprecated; use `bro fleet rig sync` for a checkout-freshness pass — a daemon-owned rig cadence is planned but not yet implemented'
   );
   const { repo } = needRepo(resolved);
   const everySec = everyArg(argv, cfg);
@@ -572,7 +572,7 @@ async function cmdWatch(
 function cmdInstall(argv: string[], cfg: RigConfig, resolved: RigRepo | { error: string }): never {
   const { repo } = needRepo(resolved);
   console.error(
-    'warning: `bro fleet rig install` is deprecated; use `bro fleet rig next` to evaluate freshness on re-entry — a daemon-owned rig cadence is planned but not yet implemented'
+    'warning: `bro fleet rig install` is deprecated; use `bro fleet rig sync` for a checkout-freshness pass — a daemon-owned rig cadence is planned but not yet implemented'
   );
   const everySec = everyArg(argv, cfg);
   const win = Math.max(cfg.pulseSec, everySec);
