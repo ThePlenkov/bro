@@ -18,7 +18,17 @@ import {
   unregisterConnector,
   type Connector,
 } from './connectors.ts';
-import { isJsonData, probesHold, readCacheFile, statProbe, writeCacheFile } from './hook-cache.ts';
+import {
+  isJsonData,
+  probesHold,
+  probesHoldAsync,
+  readCacheFile,
+  readCacheFileAsync,
+  statProbe,
+  statProbeAsync,
+  writeCacheFile,
+  writeCacheFileAsync,
+} from './hook-cache.ts';
 import type { Guard } from './guards.ts';
 
 // ambient repo/agent/store pins must not reach fixture git children or
@@ -108,6 +118,22 @@ describe('hook-cache primitives', () => {
     assert.equal(readCacheFile(f), undefined);
     writeCacheFile(f, { v: 1, x: 'y' }, 'r-');
     assert.deepEqual(readCacheFile(f), { v: 1, x: 'y' });
+  });
+
+  test('async cache twins tolerate garbage, round-trip, and fingerprint like sync', async () => {
+    const dir = tmpDir('bro-hc-');
+    const f = join(dir, 'async-r.json');
+    assert.equal((await statProbeAsync(f)).exists, false);
+    writeFileSync(f, '{not json');
+    assert.equal(await readCacheFileAsync(f), undefined);
+    await writeCacheFileAsync(f, { v: 1, x: 'async' }, 'async-r-');
+    assert.deepEqual(await readCacheFileAsync(f), { v: 1, x: 'async' });
+    const probe = await statProbeAsync(f);
+    assert.equal(probe.exists, true);
+    assert.equal(await probesHoldAsync([probe]), true);
+    const blocker = join(dir, 'blocker');
+    writeFileSync(blocker, 'not a dir');
+    await assert.doesNotReject(writeCacheFileAsync(join(blocker, 'x.json'), { v: 1 }, 'x-'));
   });
 });
 

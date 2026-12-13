@@ -81,6 +81,7 @@ async function loadTsConfigAsync(name: string, path: string): Promise<unknown> {
     return undefined;
   }
   const abs = resolve(path);
+  // eslint-disable-next-line -- no-unsanitized/method false positive: abs is resolve() of a fixed CONFIG_LAYER_FILES candidate inside the scan's own layer dirs; the imported value stays unknown until absorbLayerRaw validates it
   return unwrapDefault(await import(pathToFileURL(abs).href));
 }
 
@@ -233,6 +234,9 @@ async function scanConfigLayerAsync(
   dirs: string[],
   sink: LayerScanSink
 ): Promise<void> {
+  // The async IO boundaries below already convert stat/read failures to
+  // values; this top-level guard keeps the empty-scan exit explicit.
+  if (dirs.length === 0) return;
   for (const dir of dirs) {
     if (await scanConfigLayerDirAsync(layer, dir, sink)) {
       return;

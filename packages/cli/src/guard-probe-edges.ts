@@ -11,7 +11,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  loadConfig,
+  loadConfigAsync,
   firstOpenPrForBranchAsync,
   gitTryAsync as gitTryAsyncCore,
   GIT_SYNC_PROBE_TIMEOUT_MS as PROBE_TIMEOUT_MS,
@@ -70,14 +70,16 @@ async function asyncHasUnpushed(cwd: string, branch: string): Promise<boolean | 
   return ahead === undefined ? undefined : ahead !== '0';
 }
 
-/** Review-host probe edge — genuinely async end to end: connector
- *  selection rides the async remote probe and the host read uses the
- *  facade's async twin. A sync-only facade is unverifiable; wrapping its
- *  blocking method in a promise would only move the stall, not remove it.
- *  The probe runs quiet — guard probes ride the hook path, where facade
- *  ambiguity diagnostics are noise against the silent-plane contract. */
+/** Review-host probe edge — genuinely async end to end: config discovery
+ *  rides the async layer scan, connector selection rides the async remote
+ *  probe, and the host read uses the facade's async twin. A sync-only facade
+ *  is unverifiable; wrapping its blocking method in a promise would only move
+ *  the stall, not remove it. The probe runs quiet — guard probes ride the hook
+ *  path, where facade ambiguity diagnostics are noise against the silent-plane
+ *  contract. */
 async function openPrAsync(cwd: string, branch: string): Promise<number | null | undefined> {
-  const host = await reviewHostAsync(cwd, loadConfig(cwd).connectors, { quiet: true }).catch(
+  const config = await loadConfigAsync(cwd);
+  const host = await reviewHostAsync(cwd, config.connectors, { quiet: true }).catch(
     () => undefined
   );
   return firstOpenPrForBranchAsync(host, branch);

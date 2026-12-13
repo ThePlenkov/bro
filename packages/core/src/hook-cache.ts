@@ -90,6 +90,7 @@ function cacheRecordOfText(text: string): Record<string, unknown> | undefined {
 /** Parse one cache record; undefined on missing/corrupt/wrong-shape. */
 export function readCacheFile(file: string): Record<string, unknown> | undefined {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
     return cacheRecordOfText(readFileSync(file, 'utf8'));
   } catch {
     return undefined;
@@ -137,6 +138,7 @@ function probeHit(path: string, st: { mtimeMs: number; size: number }): FileProb
 
 export function statProbe(path: string): FileProbe {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is a config-scan candidate or cache-record fingerprint, never caller input
     return probeHit(path, statSync(path));
   } catch {
     return { path, exists: false };
@@ -169,12 +171,10 @@ export function probesHold(probes: readonly FileProbe[]): boolean {
 
 /** Async `statProbe` — the probe-path twin for parallel sweeps. */
 export async function statProbeAsync(path: string): Promise<FileProbe> {
-  try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is a config-scan candidate or cache-record fingerprint, never caller input
-    return probeHit(path, await statAsync(path));
-  } catch {
-    return { path, exists: false };
-  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is a config-scan candidate or cache-record fingerprint, never caller input
+  const stats = await statAsync(path).catch(() => undefined);
+  if (stats === undefined) return { path, exists: false };
+  return probeHit(path, stats);
 }
 
 /** Async `probesHold` — the stats overlap rather than serializing. */
@@ -189,9 +189,11 @@ export async function probesHoldAsync(probes: readonly FileProbe[]): Promise<boo
 export async function readCacheFileAsync(
   file: string
 ): Promise<Record<string, unknown> | undefined> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
+  const text = await readFileAsync(file, 'utf8').catch(() => undefined);
+  if (text === undefined) return undefined;
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
-    return cacheRecordOfText(await readFileAsync(file, 'utf8'));
+    return cacheRecordOfText(text);
   } catch {
     return undefined;
   }
@@ -259,6 +261,38 @@ export function resolvedDirHash(dir: string): { dir: string; hash: string } {
   return { dir: d, hash: cacheKey(d) };
 }
 
+/** The throwing IO half of async writeCacheFile — the public wrapper owns
+ *  the never-throws boundary. */
+async function writeCacheFileIo(file: string, record: object, prefix: string): Promise<void> {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
+  await mkdirAsync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  await rmAsync(tmp, { force: true });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
+  await writeFileAsync(tmp, JSON.stringify(record), { mode: 0o600 });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
+  await renameAsync(tmp, file);
+  const dir = dirname(file);
+  const cutoff = Date.now() - CACHE_SWEEP_MS;
+  await Promise.all(
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the cache record's own dirname
+    (await readdirAsync(dir)).map(async f => {
+      try {
+        if (!f.startsWith(prefix)) {
+          return;
+        }
+        const path = join(dir, f);
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the cache dirname with one readdir entry
+        if ((await statAsync(path)).mtimeMs < cutoff) {
+          await rmAsync(path, { force: true });
+        }
+      } catch {
+        // sweep is best-effort
+      }
+    })
+  );
+}
+
 /** Async `writeCacheFile` — same atomic tmp+rename contract and the
  *  same opportunistic sweep, with the IO overlapped. Owner-only mode
  *  is pinned by unlinking any planted tmp first, then writing with an
@@ -268,35 +302,8 @@ export async function writeCacheFileAsync(
   record: object,
   prefix: string
 ): Promise<void> {
-  try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
-    await mkdirAsync(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await rmAsync(tmp, { force: true });
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
-    await writeFileAsync(tmp, JSON.stringify(record), { mode: 0o600 });
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
-    await renameAsync(tmp, file);
-    const dir = dirname(file);
-    const cutoff = Date.now() - CACHE_SWEEP_MS;
-    await Promise.all(
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the cache record's own dirname
-      (await readdirAsync(dir)).map(async f => {
-        try {
-          if (!f.startsWith(prefix)) {
-            return;
-          }
-          const path = join(dir, f);
-          // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the cache dirname with one readdir entry
-          if ((await statAsync(path)).mtimeMs < cutoff) {
-            await rmAsync(path, { force: true });
-          }
-        } catch {
-          // sweep is best-effort
-        }
-      })
-    );
-  } catch {
-    // caching is best-effort — a failed write degrades to recompute
-  }
+  // caching is best-effort — the boundary converts any IO failure to a
+  // value and a failed write degrades to recompute, never a rejection
+  const failure = await writeCacheFileIo(file, record, prefix).catch(() => true);
+  if (failure === true) return;
 }

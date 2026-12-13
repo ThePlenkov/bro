@@ -2471,6 +2471,7 @@ function mainWorktreeRoot(cwd: string): string | null {
       if (!statSync(gitfile).isFile()) {
         continue;
       }
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- gitfile is the sibling-dir .git marker the scan itself constructed
       if (gitfilePinsCommon(readFileSync(gitfile, 'utf8'), dir, common)) {
         return dir;
       }
@@ -2740,10 +2741,13 @@ function layerRecordHitValid(hit: Partial<ConfigLayerHit> | null, layer: ConfigL
   if (hit.layer !== layer || typeof hit.dir !== 'string' || typeof hit.file !== 'string') {
     return false;
   }
-  if (typeof hit.raw !== 'object' || hit.raw === null || Array.isArray(hit.raw)) {
+  // `hit` is cache input wearing a partial compile-time shape — keep the
+  // runtime payload unknown until the object/array checks below prove it.
+  const raw: unknown = hit.raw;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return false;
   }
-  if (!isJsonData(hit.raw)) {
+  if (!isJsonData(raw)) {
     return false;
   }
   return hit.pluginsRaw === undefined || isJsonData(hit.pluginsRaw);
@@ -3032,7 +3036,12 @@ function routingEntryPinned(
   if (entry.model !== undefined) {
     return true;
   }
-  if (config.providers[entry.provider]?.model !== undefined) {
+  // hasOwn pins the lookup to configured keys — a routing entry naming an
+  // unknown provider must read as unpinned here, never as an inherited member.
+  const provider = Object.hasOwn(config.providers, entry.provider)
+    ? config.providers[entry.provider]
+    : undefined;
+  if (provider?.model !== undefined) {
     return true;
   }
   console.error(
