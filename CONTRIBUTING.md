@@ -433,6 +433,35 @@ need the full operational context:
   "never dangerouslySetInnerHTML" — the comment is the guard the next
   refactor reads.
 
+  Async/scanner lexicon, learned in one night of bot rounds (write the
+  right side first): error handling in an async function → the
+  error-as-value idiom (`.catch(() => undefined)` AT the io boundary,
+  then top-level if-with-return guards) — eslint-plugin-security-node
+  lexically counts an error handler ONLY as a named catch-handler
+  reference, an if-with-return guard, or a top-level return inside the
+  async declaration, so a `.then`-chain or a try hanging off a nested
+  closure reads as unhandled even when it is not; an arrow whose body
+  returns void → braces (`() => { resolve(); }`, not
+  `() => resolve()`), the shorthand reads as a value-returning arrow
+  to the void rules; a host object method passed as a reference
+  (`host.method` in a wiring table) → an arrow invoking through the
+  receiver (`(a) => host.method(a)`), extraction strips `this` and
+  unbound-method fires; moving or twinning code (sync→async twins,
+  extracted modules) → Codacy re-lexes shifted lines as 'Added' even
+  when byte-identical to main, so the per-line eslint-disable with a
+  written justification (the repo's idiom, see agents.ts) belongs on
+  the genuinely-flagged line in the NEW location, not in a wave of
+  refactoring; error messages → never echo unvalidated outside content
+  (injection surface AND the exact trigger of the non-literal rules)
+  — static text plus a code, the operator reads the journal for detail;
+  generated artifacts (plugin adapters, command docs, completion
+  contracts) → regenerate AND commit in the same commit as the source
+  change, CI gates freshness and a stale bundle fails build-test
+  before any test runs; before `git push` → `git status` must be clean
+  — verify what you push, not what you have (a fix sitting uncommitted
+  in the working tree passes local typecheck while CI fails on the
+  pushed pre-fix commit).
+
   Merge-cycle prevention checklist (recurring review findings): validate
   configuration at every ingress, not only in a sibling loader — schema
   bounds must match parser predicates, and cross-field invariants such as
