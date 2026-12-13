@@ -1,0 +1,99 @@
+# ship-pr — take one OPEN pull request from wherever it stalled to merged,
+# with proof. Unlike ship-bead (bead → PR), the item already exists as a PR;
+# the pipeline is the convergence loop.
+#
+#   assess → refresh → act → gate → merge → evidence
+#
+# Run: `bd mol pour ship-pr --var pr=1696`
+#
+# Stage contract:
+#   assess:   read the exit gate — mergeable_state, required checks,
+#             unresolved threads, review staleness, conflicts with main.
+#             Verdicts: converge | rebase-first | blocked-human | drop
+#   refresh:  rebase/update the branch onto current main when the diff
+#             rotted behind main; skip when the gate does not require it.
+#   act:      every unresolved thread gets fixed in product code and
+#             resolved with evidence, or a substantive in-thread rebuttal
+#             with proof — never resolve-only. Bot findings are real until
+#             proven otherwise (this session: 15/16 were real).
+#   gate:     required checks green on the head push; flaky-infra failures
+#             rerun once before human escalation.
+#   merge:    squash-merge through the merge API when the gate is green;
+#             auto-merge arm when the project's ruleset supports it.
+#   evidence: post-merge verification that the change works on the default
+#             branch — the shipped artifact exercised, not the diff re-read.
+
+formula = "ship-pr"
+description = "Converge one open PR to merged: assess the exit gate, refresh onto main if rotted, fix every review thread with evidence, merge on green, prove post-merge."
+version = 1
+type = "workflow"
+
+[vars.pr]
+description = "The open PR number to ship"
+required = true
+
+[[steps]]
+id = "assess"
+title = "Read the exit gate for PR {{pr}}"
+type = "agent"
+description = """
+Collect for PR {{pr}}: mergeable_state, required-check conclusions on head,
+unresolved review threads (id, author, path, verdict), merge conflicts,
+staleness behind main. Output the verdict: converge | rebase-first |
+blocked-human | drop, with one line of evidence per factor.
+"""
+
+[[steps]]
+id = "refresh"
+title = "Rebase PR {{pr}} onto main if rotted"
+type = "agent"
+description = """
+When assess verdicts rebase-first: fetch the PR head into a worktree,
+rebase onto origin/main resolving conflicts by hunk (audit against the
+target tip, preserve concurrent work), push with --force-with-lease.
+Skip entirely when assess verdicts converge.
+"""
+
+[[steps]]
+id = "act"
+title = "Fix every unresolved thread on PR {{pr}}"
+type = "agent"
+description = """
+For each unresolved thread: reproduce the finding against the head tree.
+Real finding → fix in product code, commit, reply in-thread with the
+commit sha and evidence, resolve. False positive → substantive rebuttal
+in-thread with the proof, resolve. Never resolve-only. Never batch-fix
+without per-thread evidence. Committing triggers fresh bot reviews —
+new threads re-enter this step until zero remain.
+"""
+
+[[steps]]
+id = "gate"
+title = "Required checks green on PR {{pr}}"
+type = "agent"
+description = """
+Wait the required checks on the final head. Infra-flaky failures (runner
+starvation, cancelled) rerun once via the API; real failures return to
+the act step. Green gate → merge step.
+"""
+
+[[steps]]
+id = "merge"
+title = "Squash-merge PR {{pr}}"
+type = "agent"
+description = """
+Merge through the API with merge_method=squash. Never force-push main.
+If the ruleset blocks despite green checks, report the exact blocker —
+do not bypass.
+"""
+
+[[steps]]
+id = "evidence"
+title = "Prove PR {{pr}} works on main"
+type = "agent"
+description = """
+Post-merge: verify the change on the default branch — run the shipped
+artifact or the exact CI command against origin/main, not a re-read of
+the diff. One line of proof closes the loop; a red verdict opens a
+fix-forward, never a silent revert.
+"""
