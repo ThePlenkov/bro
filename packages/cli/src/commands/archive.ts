@@ -29,8 +29,10 @@ import {
 import {
   type AcpxArchiveClient,
   type AcpxArchiveLiveness,
+  type AcpxLocalSessionsCache,
   AcpxArchiveRecordMissingError,
   acpxExportResultRecordId,
+  createAcpxLocalSessionsCache,
   createArchiveClient,
   type GitSidecar,
   gitSidecar,
@@ -563,11 +565,16 @@ export function acpxFusedSessionActive(
  *  lifecycle hint — stale-live and stale-idle both lie — so acpx-native
  *  rows are decided by present-tense owner/turn evidence first, with bro
  *  journal rows consulted only when acpx proves the runtime inactive. */
-async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
+async function honestSessionActive(
+  session: ArchiveSession,
+  listCache?: AcpxLocalSessionsCache
+): Promise<boolean> {
   const rows = await defaultJournalRows('', session);
   const runtime = await probeArchiveSessionLiveness(
     acpxArchiveLookupKey(session),
-    session.cwd ?? undefined
+    session.cwd ?? undefined,
+    {},
+    listCache
   ).catch(() => undefined);
   if (runtime === undefined) return true;
   return acpxFusedSessionActive(session.active, rows, runtime);
@@ -580,11 +587,15 @@ export async function defaultArchiveSessions(dir: string): Promise<ArchiveSessio
   const ledger: LedgerFacade = await ledgerFacadeAsync(dir, prefer);
   const rows = await ledger.sessions();
   const registryCache: RegistryReadCache = new Map();
+  // one enumeration shares one acpx list spawn per agent across every
+  // session liveness probe (bro-vvlzr) — without the memo the sweep's
+  // spawn cost scales per session instead of per agent
+  const listCache = createAcpxLocalSessionsCache();
   return mapPool(4, rows, async row => {
     const session = ledgerSession(row);
     const acpSessionId = await archiveRegistryAcpSessionId(row, rows, registryCache);
     const withProvenance = { ...session, ...(acpSessionId === undefined ? {} : { acpSessionId }) };
-    return { ...withProvenance, active: await honestSessionActive(withProvenance) };
+    return { ...withProvenance, active: await honestSessionActive(withProvenance, listCache) };
   });
 }
 
