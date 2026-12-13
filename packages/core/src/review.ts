@@ -219,6 +219,17 @@ export interface ScanOpts {
   onProgress?: (done: number, total: number) => void;
 }
 
+/** One review-thread write — the host-neutral shape a batching connector
+ *  can fold into one host call. `reply` carries the body it posts;
+ *  `resolve` only flips the thread's resolution state. */
+export type ReviewThreadMutation =
+  { action: 'reply'; threadId: string; body: string } | { action: 'resolve'; threadId: string };
+
+/** One outcome per input mutation, at the same array index. Implementations
+ *  must preserve per-mutation attribution: a failed batch member never
+ *  erases the outcomes of its siblings. */
+export type ReviewThreadMutationOutcome = { ok: true } | { ok: false; error: string };
+
 /** One label write in `labelPrs` — add + remove on a single PR. */
 export interface PrLabelOp {
   t: PrTarget;
@@ -487,6 +498,10 @@ export interface ReviewFacade {
   react?(target: PrTarget | string, reaction: ReactionKind, remove?: boolean): ReactionResult;
   resolveThread(id: string, unresolve?: boolean): void;
   replyThread(id: string, body: string): void;
+  /** Apply many thread writes with one outcome per input index. Optional
+   *  fast path — a connector may fold the writes into fewer host calls;
+   *  callers fall back to resolveThread/replyThread when absent. */
+  applyThreadMutations?(mutations: readonly ReviewThreadMutation[]): ReviewThreadMutationOutcome[];
   /** Dismiss a review — clears its standing verdict on the host so
    *  reviewDecision can move (the GitHub `dismissPullRequestReview`
    *  mutation; `reviewId` is the VetoReview.id the probe reported).

@@ -393,6 +393,8 @@ export type {
   ReviewComment,
   ReviewFacade,
   ReviewThread,
+  ReviewThreadMutation,
+  ReviewThreadMutationOutcome,
   ScanOpts,
   VetoReview,
 } from './review.ts';

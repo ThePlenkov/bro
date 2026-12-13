@@ -2,8 +2,20 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isCommandError, type ReviewFacade } from '@broject/core';
-import { cleanupAfterMerge, deferExternalRef, isDeferComment, resolvePr } from './act.ts';
+import {
+  isCommandError,
+  registerConnector,
+  type ReviewFacade,
+  type ReviewThreadMutation,
+  unregisterConnector,
+} from '@broject/core';
+import {
+  applyActPlan,
+  cleanupAfterMerge,
+  deferExternalRef,
+  isDeferComment,
+  resolvePr,
+} from './act.ts';
 import { sweepMergedPrLabels } from './act-land.ts';
 import { git, initRepo, inside, tmpDir } from './testrepo.ts';
 
@@ -177,6 +189,53 @@ test('defer replies recognize both canonical arrow and legacy to markers', () =>
   assert.equal(isDeferComment('deferred -> bro-123'), true);
   assert.equal(isDeferComment('deferred to bro-123'), true);
   assert.equal(isDeferComment('please fix this'), false);
+});
+
+test('applyActPlan collects a plan into one facade batch instead of per-thread writes', () => {
+  const batches: ReviewThreadMutation[][] = [];
+  let directWrites = 0;
+  const rev = {
+    resolveRepo: () => 'o/r',
+    prLink: (_repo: string, pr: number) => `[#${pr}](https://example.test/pull/${pr})`,
+    applyThreadMutations: (mutations: readonly ReviewThreadMutation[]) => {
+      batches.push([...mutations]);
+      return mutations.map(() => ({ ok: true as const }));
+    },
+    resolveThread: () => {
+      directWrites += 1;
+    },
+    replyThread: () => {
+      directWrites += 1;
+    },
+  } as unknown as ReviewFacade;
+  const connector = { name: 'act-plan-batch-test', auth: () => null, reviews: () => rev };
+  registerConnector(connector);
+  const { root, main } = initRepo('bro-act-plan-batch-', m =>
+    writeFileSync(
+      join(m, 'bro.config.json'),
+      JSON.stringify({ connectors: { reviews: connector.name } })
+    )
+  );
+  try {
+    inside(main, root, () => {
+      applyActPlan({
+        pr: 7,
+        threads: [
+          { thread_id: 'THR_1', action: 'resolve', comment: 'fixed' },
+          { thread_id: 'THR_2', action: 'reply', comment: 'noted' },
+        ],
+      });
+    });
+  } finally {
+    unregisterConnector(connector.name);
+  }
+  assert.equal(directWrites, 0);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0], [
+    { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+    { action: 'resolve', threadId: 'THR_1' },
+    { action: 'reply', threadId: 'THR_2', body: 'noted' },
+  ]);
 });
 
 /** Run fn with CommandError captured — returns the code it would exit

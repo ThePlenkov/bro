@@ -66,6 +66,9 @@ case "$1 $2" in
         esac ;;
       *"dismissPullRequestReview"*) if [ -n "$FAKE_GH_DISMISS_ERR" ]; then echo "$FAKE_GH_DISMISS_ERR" >&2; exit 1; fi
           echo '{"data":{"dismissPullRequestReview":{"pullRequestReview":{"id":"PRR_dismissed","state":"DISMISSED"}}}}' ;;
+      *"m0:"*) if [ -n "$FAKE_GH_BATCH_TRANSPORT_ERR" ]; then echo 'transport offline' >&2; exit 1; fi
+          if [ -n "$FAKE_GH_BATCH_OUT" ]; then echo "$FAKE_GH_BATCH_OUT";
+          else echo '{"data":{"m0":{"thread":{"isResolved":true}}}}'; fi ;;
       *"headRefOid headRefName baseRefName"*) echo "$FAKE_GH_PR_META" ;;
       *) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"THR_1","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer-bot","__typename":"Bot"},"path":"a.ts","line":3,"body":"fix this","createdAt":"2026-01-01"}]}}]}}}}}' ;;
     esac ;;
@@ -749,6 +752,86 @@ describe('githubReview', { skip: WIN32 }, () => {
       const lines = readFileSync(log, 'utf8');
       assert.match(lines, /resolveReviewThread/);
       assert.match(lines, /unresolveReviewThread/);
+    });
+  });
+
+  test('applyThreadMutations folds reply+resolve mutations into one aliased call', () => {
+    const batch = {
+      data: {
+        m0: { comment: { id: 'C1' } },
+        m1: { thread: { isResolved: true } },
+        m2: { thread: { isResolved: true } },
+      },
+    };
+    withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify(batch) }, log => {
+      const outcomes = githubReview().applyThreadMutations?.([
+        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+        { action: 'resolve', threadId: 'THR_1' },
+        { action: 'resolve', threadId: 'THR_2' },
+      ]);
+      assert.deepEqual(outcomes, [{ ok: true }, { ok: true }, { ok: true }]);
+      const lines = readFileSync(log, 'utf8');
+      assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
+      assert.match(lines, /m0: addPullRequestReviewThreadReply/);
+      assert.match(lines, /m1: resolveReviewThread/);
+      assert.match(lines, /m2: resolveReviewThread/);
+    });
+  });
+
+  test('applyThreadMutations keeps a partial alias failure isolated', () => {
+    const batch = {
+      data: {
+        m0: { comment: { id: 'C1' } },
+        m1: null,
+        m2: { thread: { isResolved: true } },
+      },
+      errors: [{ message: 'host rejected one mutation', path: ['m1'] }],
+    };
+    withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify(batch) }, log => {
+      const outcomes = githubReview().applyThreadMutations?.([
+        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+        { action: 'resolve', threadId: 'THR_1' },
+        { action: 'resolve', threadId: 'THR_2' },
+      ]);
+      assert.deepEqual(
+        outcomes?.map(o => o.ok),
+        [true, false, true]
+      );
+      assert.match(outcomes?.[1]?.ok === false ? outcomes[1].error : '', /mutation/);
+      const lines = readFileSync(log, 'utf8');
+      assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
+    });
+  });
+
+  test('applyThreadMutations degrades a transport-wide batch failure to the per-thread path', () => {
+    withFakeGh({ FAKE_GH_BATCH_TRANSPORT_ERR: '1' }, log => {
+      const outcomes = githubReview().applyThreadMutations?.([
+        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+        { action: 'resolve', threadId: 'THR_2' },
+      ]);
+      assert.deepEqual(outcomes, [{ ok: true }, { ok: true }]);
+      const lines = readFileSync(log, 'utf8');
+      const calls = lines.split('\n').filter(l => l.startsWith('api graphql'));
+      assert.equal(calls.length, 3);
+      assert.equal(calls.filter(l => l.includes('m0:')).length, 1);
+    });
+  });
+
+  test('applyThreadMutations chunks aliases instead of crossing the batch bound', () => {
+    const data = Object.fromEntries(
+      Array.from({ length: 25 }, (_, i) => [`m${i}`, { thread: { isResolved: true } }])
+    );
+    withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify({ data }) }, log => {
+      const outcomes = githubReview().applyThreadMutations?.(
+        Array.from({ length: 26 }, (_, i) => ({ action: 'resolve' as const, threadId: `THR_${i}` }))
+      );
+      assert.equal(outcomes?.length, 26);
+      assert.equal(
+        outcomes?.every(o => o.ok),
+        true
+      );
+      const lines = readFileSync(log, 'utf8');
+      assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 2);
     });
   });
 
