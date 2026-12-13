@@ -15,8 +15,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { Readable, Writable } from 'node:stream';
-import type { AgentContext } from '@agentclientprotocol/sdk';
-import { agent, ndJsonStream } from '@agentclientprotocol/sdk';
+import type { AgentContext } from '@agentclientprotocol/sdk/unstable';
+import { agent, ndJsonStream } from '@agentclientprotocol/sdk/unstable';
 import type { ProviderEntry } from '@broject/core';
 import { loadConfig } from '@broject/core';
 import type {

@@ -103,3 +103,24 @@ describe('width-aware wrapping', () => {
     assert.equal(text.includes('ls') && text.indexOf('#1') > 10, true);
   });
 });
+
+test('nested-session tool content renders as an explicit reference line', () => {
+  const rows = acpCardRows(
+    tool({ content: [{ type: 'session_reference', sessionId: 'child-session' }] }),
+    80
+  );
+  assert.deepEqual(
+    rows.map(row => lineText(row.segments)),
+    ['▸ nested session child-session']
+  );
+});
+
+test('a long nested-session id stays inside the requested width', () => {
+  const rows = acpCardRows(
+    tool({ content: [{ type: 'session_reference', sessionId: 'x'.repeat(100) }] }),
+    20
+  );
+  for (const row of rows) {
+    assert.ok(lineText(row.segments).length <= 20, 'row exceeds the requested width');
+  }
+});

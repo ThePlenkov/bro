@@ -1,6 +1,6 @@
 // Helpers for turning ACP content blocks into sanitised, renderer-independent text.
 
-import type { ContentBlock } from "@agentclientprotocol/sdk";
+import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 import { sanitise } from "./sanitiser.ts";
 
 /**

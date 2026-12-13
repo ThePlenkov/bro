@@ -379,6 +379,20 @@ describe('AcpRenderer — tool output cards (spec bro-l8wqu)', () => {
     assert.deepEqual(lines.slice(1), ['│  [image]', '│  [mystery]']);
   });
 
+  test('session reference content stays visible as a bracketed session marker', () => {
+    const { lines, out } = sink();
+    const r = new AcpRenderer(out, { color: false });
+    r.update(
+      upd('tool_call', {
+        toolCallId: 't1',
+        title: 'delegate',
+        status: 'completed',
+        content: [{ type: 'session', sessionId: 'child-session' }],
+      })
+    );
+    assert.deepEqual(lines.slice(1), ['│  [session child-session]']);
+  });
+
   test('a late content-carrying repeat lands the card exactly once', () => {
     const { lines, out } = sink();
     const r = new AcpRenderer(out, { color: false });

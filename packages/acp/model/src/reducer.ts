@@ -22,7 +22,7 @@ import type {
   ToolCallLocation,
   ToolCallStatus,
   ToolKind,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 import { contentBlockText } from "./content.ts";
 import { sanitise } from "./sanitiser.ts";
 import type {
@@ -181,6 +181,8 @@ function mapToolCallContent(content: readonly ToolCallContent[] | null | undefin
         // Client terminals are not supported (design 5.1): recorded so the renderer can show
         // "terminal output unavailable" instead of trying to embed anything from it.
         return { type: "terminal_unavailable" };
+      case "session":
+        return { type: "session_reference", sessionId: sanitise(entry.sessionId) };
     }
   });
 }
@@ -732,10 +734,49 @@ function handlePlanUpdate(session: Session, update: Extract<SessionUpdate, { ses
   };
 }
 
-/** One entry per handled `sessionUpdate` variant — adding a variant is a table row, not a
- *  switch arm. */
+/** v2 `plan_update` — the keyed successor of the v1 `plan` variant. The model surface is a
+ *  SINGLE entry-list plan, so an items-type update maps exactly like v1 (replace in full, flag
+ *  the turn); a markdown plan has no surface here and takes the explicit-ignore path like every
+ *  other unimplemented semantic. Multi-plan keying cannot be represented — the single surface
+ *  holds the latest items plan, and `plan_removed` clears it. */
+function handlePlanUpdateV2(
+  session: Session,
+  update: Extract<SessionUpdate, { sessionUpdate: "plan_update" }>,
+  onDebug?: (info: ModelDebugInfo) => void,
+): Session {
+  const content = update.plan;
+  if (content.type !== "items") {
+    onDebug?.({ kind: "ignored_session_update", sessionUpdate: update.sessionUpdate });
+    return session;
+  }
+  const entries: readonly PlanEntry[] = content.entries.map((entry) => ({
+    ...entry,
+    content: sanitise(entry.content),
+  }));
+  return {
+    ...session,
+    plan: entries,
+    turn: session.turn ? { ...session.turn, planReportedThisTurn: true } : session.turn,
+  };
+}
+
+/** A recognised variant outside the implemented subset. The table names it explicitly (so a
+ *  new SDK union member is a compile error here) and the debug hook records the deliberate skip. */
+function ignoreSessionUpdate(
+  session: Session,
+  update: SessionUpdate,
+  _at: number,
+  onDebug?: (info: ModelDebugInfo) => void,
+): Session {
+  onDebug?.({ kind: "ignored_session_update", sessionUpdate: update.sessionUpdate });
+  return session;
+}
+
+/** One entry per recognised `sessionUpdate` variant — adding a variant is a table row, not a
+ *  switch arm. The exhaustive mapped type is the migration guard: a new union member does not
+ *  fall through silently. */
 const SESSION_UPDATE_HANDLERS: {
-  [U in SessionUpdate as U["sessionUpdate"]]?: SessionUpdateHandler<U>;
+  [U in SessionUpdate as U["sessionUpdate"]]: SessionUpdateHandler<U>;
 } = {
   user_message_chunk: (session, update) =>
     handleTextChunk(session, "user_message", update.messageId ?? null, contentBlockText(update.content)),
@@ -751,6 +792,17 @@ const SESSION_UPDATE_HANDLERS: {
   config_option_update: (session, update) => replaceConfigOptions(session, update.configOptions),
   current_mode_update: (session, update, _at, onDebug) => handleCurrentMode(session, update.currentModeId, onDebug),
   available_commands_update: (session, update) => ({ ...session, commands: sanitiseCommands(update.availableCommands) }),
+  plan_update: (session, update, _at, onDebug) => handlePlanUpdateV2(session, update, onDebug),
+  plan_removed: (session) => ({ ...session, plan: [] }),
+  notice: ignoreSessionUpdate,
+  compaction_update: ignoreSessionUpdate,
+  compaction_summary_chunk: ignoreSessionUpdate,
+  prompt_suggestions_update: ignoreSessionUpdate,
+  cursor_update: ignoreSessionUpdate,
+  session_rewound: ignoreSessionUpdate,
+  subagent_update: ignoreSessionUpdate,
+  session_message: ignoreSessionUpdate,
+  session_message_chunk: ignoreSessionUpdate,
 };
 
 function handleSessionUpdate(
@@ -763,10 +815,9 @@ function handleSessionUpdate(
   const handler = Object.getOwnPropertyDescriptor(SESSION_UPDATE_HANDLERS, update.sessionUpdate)
     ?.value as SessionUpdateHandler | undefined;
   if (handler === undefined) {
-    // Every other variant (notice, compaction_update, compaction_summary_chunk, plan_update,
-    // plan_removed, and any string the v1 union does not define at all) is out of the
-    // implemented subset: ignored, not an error (spec "Unknown updates are ignored, not
-    // errors").
+    // A string the SDK union does not define at all is out of the implemented subset:
+    // ignored, not an error (spec "Unknown updates are ignored, not errors"). Recognised but
+    // unimplemented variants are named in the table above and reported as `ignored_session_update`.
     onDebug?.({ kind: "unknown_session_update", sessionUpdate: update.sessionUpdate });
     return session;
   }

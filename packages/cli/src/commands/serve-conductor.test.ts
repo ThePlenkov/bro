@@ -12,7 +12,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -20,7 +19,7 @@ import {
   type SessionConfigOption,
   type SessionUpdate,
   type StopReason,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { fakeAcpAgent } from '@broject/providers/testkit';
 import { AcpLaneCooldown, otelJournal, type AcpTerminals } from '@broject/providers';
 import {
@@ -131,7 +130,14 @@ async function postMessages(
   cfg: ConductorConfig = CFG
 ): Promise<{ r: Response; url: string; close: () => Promise<void> }> {
   const { url, post, close } = await boot(fake, cfg);
-  return { r: await post(body), url, close };
+  try {
+    return { r: await post(body), url, close };
+  } catch (error) {
+    // a failed first request must not strand the listening server before the
+    // caller ever receives its close handle
+    await close().catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Collected text_delta payloads from a parsed SSE stream. */
@@ -3350,17 +3356,45 @@ async function upstreamStub(): Promise<{
       );
     });
   });
-  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
-  const { port } = server.address() as AddressInfo;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    calls,
-    close: () => new Promise<void>(r => server.close(() => r())),
-  };
+  const closeServer = () => new Promise<void>(r => server.close(() => r()));
+  try {
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+    const address = server.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('upstream stub has no loopback port');
+    }
+    return {
+      url: `http://127.0.0.1:${address.port}`,
+      calls,
+      close: closeServer,
+    };
+  } catch (error) {
+    // construction failures after bind must not strand the listening stub
+    await closeServer().catch(() => undefined);
+    throw error;
+  }
 }
 
 describe('conductor fast lane (bro-6asnu)', () => {
   /** fast-lane cfg pointing at the test's stub upstream. */
+  /** Upstream stubs close even when the boot between listen and
+   *  assertions rejects — the listener is never stranded outside a
+   *  cleanup scope. */
+  const withUpstream = async (
+    fn: (up: {
+      url: string;
+      calls: { path?: string; apiKey?: string; body: { model?: string } }[];
+      close: () => Promise<void>;
+    }) => Promise<void>
+  ): Promise<void> => {
+    const up = await upstreamStub();
+    try {
+      await fn(up);
+    } finally {
+      await up.close();
+    }
+  };
+
   const fastCfg = (upstream: string, model?: string): ConductorConfig => ({
     ...CFG,
     fast: { upstream, apiKey: 'up-key', model, maxTokens: 2048 },
@@ -3380,86 +3414,90 @@ describe('conductor fast lane (bro-6asnu)', () => {
   };
 
   test('a classifier-shaped call byte-forwards upstream — no session/new', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'session answer' });
-    const { r, close } = await postMessages(fake, CLASSIFIER_BODY, fastCfg(up.url));
-    try {
-      assert.equal(r.status, 200);
-      const body = (await r.json()) as { content: { text: string }[] };
-      assert.equal(body.content[0]?.text, 'upstream-answer');
-      // the whole call rode the upstream — credential swapped, path and
-      // model forwarded verbatim (no pin configured)
-      assert.equal(up.calls.length, 1);
-      assert.equal(up.calls[0]?.path, '/v1/messages');
-      assert.equal(up.calls[0]?.apiKey, 'up-key');
-      assert.equal(up.calls[0]?.body.model, 'dv-acp/swe-2-max');
-      // and no acp session was paid
-      assert.equal(fake.sessions.length, 0);
-      assert.equal(fake.prompts.length, 0);
-    } finally {
-      await close();
-      await up.close();
-    }
+    await withUpstream(async up => {
+      const { r, close } = await postMessages(fake, CLASSIFIER_BODY, fastCfg(up.url));
+      try {
+        assert.equal(r.status, 200);
+        const body = (await r.json()) as { content: { text: string }[] };
+        assert.equal(body.content[0]?.text, 'upstream-answer');
+        // the whole call rode the upstream — credential swapped, path and
+        // model forwarded verbatim (no pin configured)
+        assert.equal(up.calls.length, 1);
+        assert.equal(up.calls[0]?.path, '/v1/messages');
+        assert.equal(up.calls[0]?.apiKey, 'up-key');
+        assert.equal(up.calls[0]?.body.model, 'dv-acp/swe-2-max');
+        // and no acp session was paid
+        assert.equal(fake.sessions.length, 0);
+        assert.equal(fake.prompts.length, 0);
+      } finally {
+        await close();
+      }
+    });
   });
 
   test('fast.model rewrites the forwarded body — the inherited-lane fix', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'x' });
-    const { r, close } = await postMessages(
-      fake,
-      CLASSIFIER_BODY,
-      fastCfg(up.url, 'claude-haiku-4-5')
-    );
-    try {
-      assert.equal(r.status, 200);
-      // the conductor-only id never reaches the upstream
-      assert.equal(up.calls[0]?.body.model, 'claude-haiku-4-5');
-      assert.equal(fake.sessions.length, 0);
-    } finally {
-      await close();
-      await up.close();
-    }
+    await withUpstream(async up => {
+      const { r, close } = await postMessages(
+        fake,
+        CLASSIFIER_BODY,
+        fastCfg(up.url, 'claude-haiku-4-5')
+      );
+      try {
+        assert.equal(r.status, 200);
+        // the conductor-only id never reaches the upstream
+        assert.equal(up.calls[0]?.body.model, 'claude-haiku-4-5');
+        assert.equal(fake.sessions.length, 0);
+      } finally {
+        await close();
+      }
+    });
   });
 
   test('a tool-carrying call conducts even inside the token cap', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'agent answer', configOptions: [MODEL_OPTION] });
-    const { post, close } = await boot(fake, fastCfg(up.url));
-    try {
-      const r = await post({
-        model: 'x',
-        max_tokens: 512,
-        tools: [{ name: 'Bash', description: 'run', input_schema: {} }],
-        messages: [{ role: 'user', content: 'x' }],
-        stream: false,
-      });
-      assert.equal(r.status, 200);
-      assert.equal(fake.sessions.length, 1);
-      assert.equal(up.calls.length, 0);
-    } finally {
-      await close();
-      await up.close();
-    }
+    await withUpstream(async up => {
+      const { post, close } = await boot(fake, fastCfg(up.url));
+      try {
+        const r = await post({
+          model: 'x',
+          max_tokens: 512,
+          tools: [{ name: 'Bash', description: 'run', input_schema: {} }],
+          messages: [{ role: 'user', content: 'x' }],
+          stream: false,
+        });
+        assert.equal(r.status, 200);
+        assert.equal(fake.sessions.length, 1);
+        assert.equal(up.calls.length, 0);
+      } finally {
+        await close();
+      }
+    });
   });
 
   test('a session-scale cap conducts — compaction stays on the session lane', async () => {
-    const up = await upstreamStub();
+    // the fake is fallible construction — build it before any listening server
     const fake = fakeAcpAgent({ replyText: 'agent answer', configOptions: [MODEL_OPTION] });
-    const { post, close } = await boot(fake, fastCfg(up.url));
-    try {
-      const r = await post({
-        model: 'x',
-        max_tokens: 32_000,
-        messages: [{ role: 'user', content: 'summarize the whole thread' }],
-        stream: false,
-      });
-      assert.equal(r.status, 200);
-      assert.equal(fake.sessions.length, 1);
-      assert.equal(up.calls.length, 0);
-    } finally {
-      await close();
-      await up.close();
-    }
+    await withUpstream(async up => {
+      const { post, close } = await boot(fake, fastCfg(up.url));
+      try {
+        const r = await post({
+          model: 'x',
+          max_tokens: 32_000,
+          messages: [{ role: 'user', content: 'summarize the whole thread' }],
+          stream: false,
+        });
+        assert.equal(r.status, 200);
+        assert.equal(fake.sessions.length, 1);
+        assert.equal(up.calls.length, 0);
+      } finally {
+        await close();
+      }
+    });
   });
 
   test('an unarmed lane still conducts the fast-shaped call', async () => {

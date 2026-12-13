@@ -1,4 +1,4 @@
-import type { AnyMessage } from '@agentclientprotocol/sdk';
+import type { AnyMessage } from '@agentclientprotocol/sdk/unstable';
 import { ACP_PROXY_WRITE_HIGH_WATER, latch } from './acp-proxy-types.ts';
 
 export interface Outbound {

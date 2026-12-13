@@ -25,7 +25,7 @@ import {
   testRepoInit,
   type BusBroker,
 } from '@broject/core';
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import {
   AGENT_ARCHIVE_KEEP_BYTES,
   AGENT_ARCHIVE_MAX_BYTES,

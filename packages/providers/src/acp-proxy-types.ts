@@ -35,7 +35,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { ndJsonStream } from '@agentclientprotocol/sdk';
+import { ndJsonStream } from '@agentclientprotocol/sdk/unstable';
 import type {
   AnyMessage,
   AvailableCommand,
@@ -43,7 +43,7 @@ import type {
   JsonRpcId,
   SessionUpdate,
   Stream,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { acpChildEnv } from './acp.ts';
 import { agentTurnPlane, type AgentTurnPlane } from './acp-events.ts';
 import { otelSpan, type OtelSpan } from './otel.ts';

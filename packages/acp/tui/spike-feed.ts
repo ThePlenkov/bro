@@ -16,7 +16,11 @@
  * with a minimal synthesized request.
  */
 import { readFileSync } from 'node:fs';
-import type { LoadSessionResponse, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
+import type {
+  LoadSessionResponse,
+  SessionUpdate,
+  StopReason,
+} from '@agentclientprotocol/sdk/unstable';
 import {
   createSession,
   type ModelEvent,

@@ -1,7 +1,8 @@
 // Mechanical enforcement of acp-session's closed-subtree + layering contract.
 //
 //   R1  Bare imports are whitelist-only: `node:*` builtins,
-//       `@broject/acp-model`, and type-only `@agentclientprotocol/sdk`.
+//       `@broject/acp-model`, and type-only `@agentclientprotocol/sdk/unstable`
+//       (the complete v1 schema bro carries: fork, usage, MCP-over-ACP).
 //       No @opentui/*, no solid-js, no other @broject/* — not even
 //       type-only. Everything the package needs from bro travels as
 //       injected arguments, never as an import.
@@ -77,7 +78,8 @@ test('import graph: closed subtree + layer direction', () => {
 
       // R1: bare-import whitelist.
       if (spec === '@broject/acp-model' || spec.startsWith('node:')) continue;
-      if (typeOnly && spec === '@agentclientprotocol/sdk') continue;
+      // deliberate entrypoint policy: type-only coherence uses the complete unstable v1 schema
+      if (typeOnly && spec === '@agentclientprotocol/sdk/unstable') continue;
       offenders.push(`${file}: bare import '${spec}' is not whitelisted`);
     }
   }

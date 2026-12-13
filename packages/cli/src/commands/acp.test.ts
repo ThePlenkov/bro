@@ -4,6 +4,7 @@ import { capture, initRepo, git } from './testrepo.ts';
 import { runAcpCommand } from './acp.ts';
 import { existsSync, readdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+// stable client intentionally — independent transport peer interop coverage.
 import { client, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type {
   AnyMessage,

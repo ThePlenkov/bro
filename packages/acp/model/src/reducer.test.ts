@@ -131,6 +131,82 @@ test("a fresh turn_started commits the dropped turn's reported plan", () => {
   assert.equal(plans[0]?.kind === 'plan' ? plans[0].entries[0]?.content : '', 'step one');
 });
 
+test('a v2 plan_update with items content replaces the live plan in full', () => {
+  let s = createSession();
+  s = reduce(s, started());
+  s = reduce(
+    s,
+    upd(
+      {
+        sessionUpdate: 'plan_update',
+        plan: {
+          type: 'items',
+          planId: 'p1',
+          entries: [{ content: 'step one', priority: 'high', status: 'pending' }],
+        },
+      },
+      1100
+    )
+  );
+  assert.equal(s.plan.length, 1);
+  assert.equal(s.plan[0]?.content, 'step one');
+  // and the turn flags it reported, like the v1 plan variant does
+  assert.equal(s.turn?.planReportedThisTurn, true);
+  // a second update replaces in full, keyed or not — the model surface
+  // is a single plan
+  s = reduce(
+    s,
+    upd(
+      {
+        sessionUpdate: 'plan_update',
+        plan: {
+          type: 'items',
+          planId: 'p1',
+          entries: [{ content: 'step two', priority: 'low', status: 'in_progress' }],
+        },
+      },
+      1200
+    )
+  );
+  assert.equal(s.plan.length, 1);
+  assert.equal(s.plan[0]?.content, 'step two');
+});
+
+test('a v2 plan_removed clears the live plan', () => {
+  let s = createSession();
+  s = reduce(s, started());
+  s = reduce(
+    s,
+    upd(
+      {
+        sessionUpdate: 'plan_update',
+        plan: {
+          type: 'items',
+          planId: 'p1',
+          entries: [{ content: 'step one', priority: 'high', status: 'pending' }],
+        },
+      },
+      1100
+    )
+  );
+  s = reduce(s, upd({ sessionUpdate: 'plan_removed', planId: 'p1' }, 1200));
+  assert.equal(s.plan.length, 0);
+});
+
+test('a v2 markdown plan_update has no model surface — explicitly ignored', () => {
+  let s = createSession();
+  s = reduce(s, started());
+  const before = s.plan;
+  s = reduce(
+    s,
+    upd(
+      { sessionUpdate: 'plan_update', plan: { type: 'markdown', planId: 'p1', content: '# plan' } },
+      1100
+    )
+  );
+  assert.equal(s.plan, before);
+});
+
 test('a second turn_started keeps the pending permission tracking', () => {
   let s = createSession();
   s = reduce(s, started());
@@ -150,4 +226,48 @@ test('a second turn_started keeps the pending permission tracking', () => {
   s = reduce(s, started(9000));
   assert.equal(s.state, 'requires_action');
   assert.equal(s.turn?.openPermissionToolCallIds.length, 1);
+});
+
+test('a session tool-content reference is preserved as an explicit model content variant', () => {
+  let s = createSession();
+  s = reduce(s, started());
+  s = reduce(
+    s,
+    upd(
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tool-session',
+        title: 'delegate',
+        status: 'completed',
+        content: [{ type: 'session', sessionId: 'child-session' }],
+      },
+      1100
+    )
+  );
+
+  const item = [...s.items.values()].find(i => i.kind === 'tool_call');
+  assert.equal(item?.kind, 'tool_call');
+  assert.deepEqual(item?.kind === 'tool_call' ? item.content : [], [
+    { type: 'session_reference', sessionId: 'child-session' },
+  ]);
+});
+
+test('recognised but unimplemented unstable updates are explicit ignores, not silent drops', () => {
+  for (const sessionUpdate of ['prompt_suggestions_update', 'cursor_update', 'session_rewound']) {
+    const s0 = createSession();
+    const debug: string[] = [];
+    const s1 = reduce(s0, upd({ sessionUpdate }, 1100), info => debug.push(info.kind));
+    assert.equal(s1, s0);
+    assert.deepEqual(debug, ['ignored_session_update']);
+  }
+});
+
+test('a genuinely unknown update string remains an unknown-update debug signal', () => {
+  const s0 = createSession();
+  const debug: string[] = [];
+  const s1 = reduce(s0, upd({ sessionUpdate: 'future_update' }, 1100), info =>
+    debug.push(info.kind)
+  );
+  assert.equal(s1, s0);
+  assert.deepEqual(debug, ['unknown_session_update']);
 });

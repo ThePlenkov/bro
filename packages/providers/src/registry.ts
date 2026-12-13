@@ -68,10 +68,10 @@ export interface AcpSeam {
    *  agent: a multi-provider gateway hands each lane its own agent,
    *  and the lane's name is in the label. */
   peer?:
-    | import('@agentclientprotocol/sdk').AgentApp
-    | ((by: string) => import('@agentclientprotocol/sdk').AgentApp);
+    | import('@agentclientprotocol/sdk/unstable').AgentApp
+    | ((by: string) => import('@agentclientprotocol/sdk/unstable').AgentApp);
   cwd?: string;
-  onUpdate?: (update: import('@agentclientprotocol/sdk').SessionUpdate) => void;
+  onUpdate?: (update: import('@agentclientprotocol/sdk/unstable').SessionUpdate) => void;
   /** Teardown signal for `acpOpen` — aborting it while the handshake
    *  is still pending closes the conn, which rejects the init request
    *  and releases the ref'd deadline timer that would otherwise pin
@@ -82,7 +82,7 @@ export interface AcpSeam {
    *  fs is never served locally, terminal runs through the local
    *  AcpTerminals registry (bro-z7afs). A brokered transport advertises
    *  the union and relays the calls through `bridge`. */
-  clientCapabilities?: import('@agentclientprotocol/sdk').ClientCapabilities;
+  clientCapabilities?: import('@agentclientprotocol/sdk/unstable').ClientCapabilities;
   /** Passthrough delegate — set ⇒ EVERY agent→client request
    *  (session/request_permission, fs/*, terminal/*, elicitation/create,
    *  mcp/message) forwards to it; unset ⇒ request_permission is denied

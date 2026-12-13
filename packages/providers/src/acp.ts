@@ -21,7 +21,12 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { client, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
+import {
+  client,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from '@agentclientprotocol/sdk/unstable';
 import type {
   ActiveSession,
   ClientApp,
@@ -40,7 +45,7 @@ import type {
   SessionUpdate,
   StopReason,
   ActiveSessionMessage,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { isSystemoneFamily, JudgeUnavailable, MAX_TIMER_MS, modelBase } from '@broject/core';
 import { JUDGE_PROMPT_MARK } from '@broject/acp-session';
 import { agentTurnPlane } from './acp-events.ts';
@@ -565,7 +570,7 @@ async function acpOp(
 function seamPeer(
   opts: ProviderWireOpts,
   by: string
-): import('@agentclientprotocol/sdk').AgentApp | undefined {
+): import('@agentclientprotocol/sdk/unstable').AgentApp | undefined {
   const peer = opts.acp?.peer;
   if (peer === undefined) return undefined;
   return typeof peer === 'function' ? peer(by) : peer;
