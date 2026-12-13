@@ -17,6 +17,7 @@ import {
   findPrForReattach,
   loopPolicy,
   loopWatch,
+  pushLine,
   topFillers,
   wallWaitUntil,
   type LoopCtx,
@@ -398,6 +399,24 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
 
     assert.equal(await loopPolicy.tryClaim(w.ctx), false);
     assert.equal(w.ctx.q.drained, false);
+  });
+});
+
+describe('pushLine — the operator-visible gate capacity', () => {
+  test('parallel mode reports the lifted parallelCap denominator', () => {
+    const w = world({}, { maxOpen: 1, parallel: 3 });
+    assert.equal(
+      pushLine(w.ctx, undefined, ['bro-a'], 1),
+      'loop: bro-a pushed — worker pending (gate 1/3)'
+    );
+  });
+
+  test('serial mode keeps maxOpen as the denominator', () => {
+    const w = world({}, { maxOpen: 2, parallel: 1 });
+    assert.equal(
+      pushLine(w.ctx, undefined, ['bro-a'], 1),
+      'loop: bro-a pushed — worker pending (gate 1/2)'
+    );
   });
 });
 

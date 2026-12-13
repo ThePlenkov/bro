@@ -3967,10 +3967,19 @@ function holdForInfra(ctx: LoopCtx, what: string, err: unknown): false {
   return false;
 }
 
-function pushLine(ctx: LoopCtx, pr: number | undefined, ids: string[], gate: number): string {
+export function pushLine(
+  ctx: LoopCtx,
+  pr: number | undefined,
+  ids: string[],
+  gate: number
+): string {
+  // the denominator is the gate capacity the scheduler actually
+  // enforces — parallel mode lifts maxOpen through parallelCap, so a
+  // raw maxOpen would under-report the fleet width on every push line
+  const cap = parallelCap(ctx.cfg.maxOpen, ctx.cfg.parallel);
   return pr === undefined
-    ? `loop: ${ids.join(', ')} pushed — worker pending (gate ${gate}/${ctx.cfg.maxOpen})`
-    : `loop: ${ids.join(', ')} → PR ${prRef(ctx, pr)} (gate ${gate}/${ctx.cfg.maxOpen})`;
+    ? `loop: ${ids.join(', ')} pushed — worker pending (gate ${gate}/${cap})`
+    : `loop: ${ids.join(', ')} → PR ${prRef(ctx, pr)} (gate ${gate}/${cap})`;
 }
 
 /** The round-robin: each tick services the gate stack oldest-first,
