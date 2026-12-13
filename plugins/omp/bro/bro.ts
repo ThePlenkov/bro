@@ -2035,16 +2035,18 @@ function commonDirCall(dir, timeoutMs) {
 *  the same way `--path-format=absolute` does, but keeps a symlinked
 *  dir's alias, and callers hash the result (busSocketPath) —
 *  canonicalize so one repo yields one socket. */
-function cacheResolvedCommon(key, dir, common) {
+function resolvedCommonDir(dir, common) {
 	const abs = resolve(dir, common);
 	try {
-		const canonical = realpathSync(abs);
-		cacheGitCommonDir(key, canonical);
-		return canonical;
+		return realpathSync(abs);
 	} catch {
-		cacheGitCommonDir(key, abs);
 		return abs;
 	}
+}
+function cacheResolvedCommon(key, dir, common) {
+	const resolved = resolvedCommonDir(dir, common);
+	cacheGitCommonDir(key, resolved);
+	return resolved;
 }
 /** The repo's common git dir, absolute — the one place per-repo runtime
 *  state belongs, so linked worktrees resolve to the SAME directory
