@@ -13,6 +13,9 @@
  *   exits; never two concurrent loops, spec bro-2duu9)
  *   bro loop --batch 8          clump up to 8 same-affinity beads per
  *                               work item — one worker, one PR
+ *   bro loop --parallel 4       up to 4 collision-free clumps in flight —
+ *                               beads sharing any affinity key never
+ *                               co-run; unclear file domains serialize
  *   bro loop --dry-run          print the first item's plan, change nothing
  *   bro loop --agent 'claude -p "$(cat {promptFile})"'
  *   bro loop --agent kilo-cli   spawn through providers.kilo-cli (acp/cli)

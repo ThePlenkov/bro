@@ -45290,3 +45290,82 @@ curve (claim vs release/close rate).
 - Not per-event dedup at write time — `pr-open` rows on every watch
   arm are honest observations; consumers take first-per-pr.
 - Not a metrics engine — derived views are readers over the journal.
+
+## bro-5z43f — `bro loop --parallel K`: collision-free clump fan-out
+
+### Problem — bro-5z43f — `bro loop --parallel K`: collision-free clump fan-out
+
+The loop's gate stack can hold several open PRs, but the serial claim
+pick treats every ready bead as interchangeable. Running independent
+beads one at a time leaves fleet capacity idle, while naive fan-out can
+put two agents on overlapping files and manufacture rebase/review
+conflicts. `--parallel K` therefore needs a proof rule, not a race:
+beads may fly together only when their declared file domains are
+provably disjoint.
+
+### Design — bro-5z43f — `bro loop --parallel K`: collision-free clump fan-out
+
+#### Domain keys and disjointness
+
+The disjointness proof uses the same canonical affinity keys batching
+uses (`spec:*`, `epic:*`, `area:*`, `path:*`), inverted: any shared key
+means the beads touch the same domain and must never be in flight in
+separate clumps. A clump's domain is the union of every member's keys,
+not merely the lead's binding key, because secondary labels and path
+prefixes widen the files the clump may edit.
+
+Path keys are file-domain intervals. Exact `path:` keys collide, and a
+directory-scoped key collides with every descendant-or-equal path key
+of the same kind: `path:packages/cli` overlaps
+`path:packages/cli/src/foo.ts`. The boundary is the path separator, so
+sibling names such as `packages/cli` and `packages/cli2` remain
+disjoint. Non-path keys collide only by exact canonical equality; an
+`area:cli` label does not by itself prove overlap with every
+`path:packages/cli*` descendant.
+
+A bead with no affinity keys cannot prove disjointness from anything.
+It is the serial fallback: it may claim only onto an empty fleet, and
+while it is in flight no other clump may claim. Fail-conservative is
+intentional — unclear domains serialize rather than optimistically
+overlap.
+
+#### Fleet cap interaction
+
+`parallel K` is the operator-declared fan-out width. For `K > 1` the
+local gate-stack capacity is `max(loop.maxOpen, K)` (`parallelCap`), so
+the default `maxOpen: 1` does not stillborn the mode and a larger
+explicit `maxOpen` still wins. For `K <= 1` the legacy serial shape is
+unchanged and `maxOpen` alone applies. The cap counts in-flight clumps,
+not individual batched beads: clump members ride their lead's slot.
+`maxOpenTotal` remains the separate hard fleet-wide ceiling and is not
+lifted by parallel mode. Operator-visible gate fractions use the same
+effective `parallelCap` denominator the scheduler enforces.
+
+#### Held, inconclusive, and drained ticks
+
+A ready queue whose candidates all fail the disjointness proof or the
+parallel cap is collision-held, not drained: those beads become
+claimable when their domain leaves the air or fleet capacity frees.
+Equally, a tick that admits candidates but picks no lead because every
+candidate fails the dependency ladder or loses a claim race is
+inconclusive, not drained. Neither shape may write the terminal
+`drained` verdict; the next tick must re-probe readiness. A drain is
+reserved for the queue truly having no claimable work.
+
+#### Width validation
+
+The parallel width is a positive integer (`>= 1`). Fractional input
+such as `--parallel 2.5` is a usage error, not a value to floor or
+silently compare as a fractional cap. Invalid input fails before the
+run starts; `1` explicitly selects the legacy serial mode.
+
+### Acceptance — bro-5z43f — `bro loop --parallel K`: collision-free clump fan-out
+
+- Same-key beads never co-schedule; a keyless bead serializes the
+  fleet; a keyless occupant blocks all later claims.
+- `path:packages/cli` and `path:packages/cli/src/foo.ts` collide in
+  either direction, while `packages/cli` and `packages/cli2` do not.
+- The admission cap is `parallelCap(maxOpen, parallel)`, counts clumps,
+  and is reflected in push output.
+- Collision-held and raced/inconclusive picks leave `drained` false.
+- `--parallel 2.5` exits as a usage error; `--parallel 2` is accepted.
