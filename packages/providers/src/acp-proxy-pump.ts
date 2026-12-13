@@ -83,6 +83,16 @@ class PumpMachine {
    *  park the read behind work the charge no longer represents
    *  (the exact deadlock this bound exists to prevent). */
   private bypassed = 0;
+  /** One-shot intake-accounting wake shared by the saturated wait. A
+   *  bypass charge decays on an outbound write settle, not on room(): that
+   *  settle can make held+bypassed drop below the read bound while every
+   *  HELD message's owner is still full. Without a distinct wake the pump
+   *  stays parked on room() for the wrong condition — exactly the circular
+   *  wait the bypass bound was meant to avoid. This is deliberately not a
+   *  'room' result: only owner room clears the bypass accounting. */
+  private settleWake:
+    | { promise: Promise<'settle'>; resolve: () => void; current: boolean }
+    | undefined;
   /** ONE outstanding room() subscription at a time — the parked wait
    *  re-arms on every intake result, and a waiter that loses the
    *  race stays registered until the next release, so re-arming per
@@ -145,7 +155,38 @@ class PumpMachine {
     this.bypassed++;
     void this.opts.out.nextSettle().then(() => {
       this.bypassed = Math.max(0, this.bypassed - 1);
+      const wake = this.settleWake;
+      if (wake?.current) {
+        this.settleWake = undefined;
+        wake.resolve();
+      }
     });
+  }
+
+  /** The next bypass-charge decay as one reusable promise. The pump has
+   *  only one saturated wait at a time, so sharing the promise keeps the
+   *  wait shape allocation-free without a listener set. */
+  private nextBypassSettle(): Promise<'settle'> {
+    if (this.settleWake?.current) return this.settleWake.promise;
+    let resolveWake!: () => void;
+    const promise = new Promise<'settle'>(resolve => {
+      resolveWake = () => resolve('settle');
+    });
+    const wake = { promise, resolve: resolveWake, current: true };
+    this.settleWake = wake;
+    void promise.then(() => {
+      if (this.settleWake === wake) this.settleWake = undefined;
+    });
+    return promise;
+  }
+
+  /** Resume consuming after a paused intake once the read-side accounting
+   *  drops below its bound. Owner room is NOT required here: held data may
+   *  stay held, but the bound exists precisely so liveness traffic behind
+   *  it can still be consumed and bypass the queue. */
+  private resumeIntake(): void {
+    this.intakePaused = false;
+    this.read ??= this.reader.read();
   }
 
   private owner(m: AnyMessage): Outbound {
@@ -245,17 +286,27 @@ class PumpMachine {
 
   /** Handle a saturated intake, returning whether the loop should continue. */
   private async waitForIntakeRoom(): Promise<boolean> {
-    const r: 'room' | { readonly read: WireRead } | undefined =
+    const room = this.roomReady();
+    const wait =
       this.read === undefined
-        ? await this.untilStop(this.roomReady())
-        : await this.untilStop(
-            Promise.race([this.roomReady(), this.read.then(v => ({ read: v }) as const)])
-          );
+        ? Promise.race([room, this.nextBypassSettle()])
+        : Promise.race([
+            room,
+            this.nextBypassSettle(),
+            this.read.then(v => ({ read: v }) as const),
+          ]);
+    const r: 'room' | 'settle' | { readonly read: WireRead } | undefined =
+      await this.untilStop(wait);
     if (r === undefined) return false;
     if (r === 'room') {
       this.bypassed = 0;
-      this.intakePaused = false;
-      this.read ??= this.reader.read();
+      this.resumeIntake();
+      return true;
+    }
+    if (r === 'settle') {
+      if (this.opts.held.length + this.bypassed < ACP_PROXY_READ_HIGH_WATER) {
+        this.resumeIntake();
+      }
       return true;
     }
     this.read = undefined;

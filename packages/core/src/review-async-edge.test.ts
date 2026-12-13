@@ -10,7 +10,7 @@ const facade = (edge: unknown): ReviewFacade =>
     currentPr: () => null,
     prsForBranch: () => [],
     prsForBranchAsync: edge,
-  }) as ReviewFacade;
+  }) as unknown as ReviewFacade;
 
 describe('firstOpenPrForBranchAsync sync-throw degradation', () => {
   test('a non-async edge that throws synchronously degrades to undefined, not a rejection', async () => {

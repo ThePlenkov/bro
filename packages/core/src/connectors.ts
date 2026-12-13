@@ -967,11 +967,18 @@ export async function reviewHostAsync(
   opts: Pick<FacadeOpts, 'quiet'> = {}
 ): Promise<ReviewFacade> {
   const pick = await pickConnectorAsync('reviews', { dir }, { prefer, quiet: opts.quiet });
-  const factory = pick.reviews;
-  if (factory === undefined) {
+  if (pick.reviews === undefined) {
     throw new Error(`connector "${pick.name}" does not provide "reviews"`);
   }
-  return factory({ dir });
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.reviews({ dir });
+}
+    throw new Error(`connector "${pick.name}" does not provide "reviews"`);
+  }
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.reviews({ dir });
 }
 
 /** Async ledger facade resolution — machine-wide enumeration paths use
@@ -982,11 +989,12 @@ export async function ledgerFacadeAsync(
   prefer?: Record<string, string>
 ): Promise<LedgerFacade> {
   const pick = await pickConnectorAsync('ledger', { dir }, { prefer });
-  const factory = pick.ledger;
-  if (factory === undefined) {
+  if (pick.ledger === undefined) {
     throw new Error(`connector "${pick.name}" does not provide "ledger"`);
   }
-  return factory({ dir });
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.ledger({ dir });
 }
 
 /** facade('mergeQueue') — null when `connectors.mergeQueue` isn't

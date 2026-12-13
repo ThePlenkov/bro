@@ -194,7 +194,18 @@ export async function acpProxy(
     const fail = (code: number, message: string): void => {
       writeLocal({ jsonrpc: '2.0', id, error: { code, message } } as AnyMessage);
     };
-    const local = seamCallback('broLocal');
+    // The seam object itself is untrusted input: `Reflect.get` can run a
+    // throwing getter. Read it behind the same ownership discipline as the
+    // handler invocation — a synchronous escape takes the ordinary error
+    // path through writeLocal, so the up-leg hold charged above releases on
+    // every failure before the response write takes the slot over.
+    let local: AcpProxySeam['broLocal'];
+    try {
+      local = seamCallback('broLocal');
+    } catch (err) {
+      fail(-32603, errText(err));
+      return;
+    }
     if (local === undefined) {
       fail(-32601, `${method}: no local handler`);
       return;

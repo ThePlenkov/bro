@@ -397,7 +397,16 @@ export const str = (v: unknown): string | undefined => (typeof v === 'string' ? 
 /** A thrown value's log text — a seam/hook can reject with ANYTHING
  *  (null, a bare string, a non-Error object); reading `e.message`
  *  inside the catch throws a second error on a nullish reject. */
-export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+export const errText = (e: unknown): string => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    // Hostile rejections are wire input too: a null-prototype object or a
+    // throwing toString must degrade to a printable placeholder, never
+    // throw inside an error path that owns a response or a ledger slot.
+    return '<unprintable error>';
+  }
+};
 /** A broken stop probe must be visible, but a long-lived session must not
  * turn every prompt into a warning. This is deliberately process-local:
  * diagnostics are best effort and must never add a persistence failure path

@@ -97,3 +97,88 @@ test('a newly held downstream owner joins the room wait while upstream stays sat
     await pump;
   }
 });
+
+/** Saturated ledger whose bypass settle waiters the test releases one at
+ *  a time. room() never opens — the regression under test is exactly the
+ *  case where write progress lowers bypass accounting without owner room. */
+function saturatedOutbound(): Outbound & { settleOne: () => void } {
+  const settleWaiters: Array<() => void> = [];
+  return {
+    send: () => Promise.resolve(),
+    hold: () => () => {},
+    spare: () => false,
+    room: () => new Promise<void>(() => {}),
+    nextSettle: () =>
+      new Promise<void>(resolve => {
+        settleWaiters.push(resolve);
+      }),
+    lastProgressAt: () => 0,
+    settleOne: () => {
+      settleWaiters.shift()?.();
+    },
+  };
+}
+
+const waitUntil = async (ok: () => boolean, what: string): Promise<void> => {
+  const start = Date.now();
+  while (!ok()) {
+    if (Date.now() - start > 1000) assert.fail(`timed out waiting for ${what}`);
+    await settle(5);
+  }
+};
+
+test('a downstream settle wakes saturated intake while the held upstream owner stays full', async () => {
+  const wire = new TransformStream<AnyMessage>();
+  const writer = wire.writable.getWriter();
+  const up = saturatedOutbound();
+  const down = saturatedOutbound();
+  const routed: string[] = [];
+  let done = false;
+  let finish!: () => void;
+  const donePromise = new Promise<void>(resolve => {
+    finish = () => {
+      done = true;
+      resolve();
+    };
+  });
+  const pump = runPump({
+    stream: { readable: wire.readable, writable: wire.writable },
+    tag: 'test',
+    out: down,
+    outFor: m => (((m as { method?: string }).method ?? '').startsWith('_bro/') ? up : down),
+    ctrl: m => (m as { method?: string }).method === 'session/cancel',
+    held: [],
+    isDone: () => done,
+    done: donePromise,
+    log: () => {},
+    route: m => {
+      routed.push(String((m as { method?: string }).method));
+    },
+  });
+  try {
+    // One upstream-owned `_bro/` request stays HELD behind a permanently
+    // full up ledger. Sixty-four bypassing cancels then push
+    // held+bypassed past the read bound; the last one is consumed while
+    // already saturated, leaving the pump paused with no read outstanding.
+    void writer.write(request(1, '_bro/status')).catch(() => {});
+    for (let i = 0; i < 64; i++) {
+      void writer.write(request(i + 2, 'session/cancel')).catch(() => {});
+    }
+    await waitUntil(() => routed.length === 64, 'the bypass flood to route');
+    await settle(20);
+    // Write progress settles two bypass charges, but neither owner's room()
+    // opens. The decay alone brings held+bypassed below the bound and must
+    // re-arm intake; before the distinct settle wake the pump stayed parked
+    // on room() and the next cancel stayed unread forever.
+    down.settleOne();
+    down.settleOne();
+    await settle(20);
+    void writer.write(request(66, 'session/cancel')).catch(() => {});
+    await waitUntil(() => routed.length === 65, 'intake to resume after bypass settle');
+    assert.deepEqual(routed.filter(m => m === 'session/cancel').length, 65);
+  } finally {
+    finish();
+    await writer.close().catch(() => {});
+    await pump;
+  }
+});

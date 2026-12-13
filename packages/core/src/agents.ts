@@ -1004,7 +1004,11 @@ export function readAgentRegistry(dir: string): Record<string, AgentRegistryEntr
 /** Async registry path — probe sweeps use the bounded async git twin so
  *  machine-wide enumeration never serializes behind spawnSync. */
 export async function agentRegistryPathAsync(dir: string): Promise<string | null> {
-  const common = await gitCommonDirAsync(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
+  // Registry identity must follow the worktree's CURRENT repository, not a
+  // path-only positive cache entry: a retargeted/replaced worktree path can
+  // otherwise read the previous owner's agents.json for the cache TTL. The
+  // probe is still bounded and async; it simply re-resolves on every read.
+  const common = await gitCommonDirAsync(dir, GIT_SYNC_PROBE_TIMEOUT_MS, { cache: false });
   return common === null ? null : join(common, 'bro', 'agents.json');
 }
 

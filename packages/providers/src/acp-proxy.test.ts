@@ -486,6 +486,46 @@ describe('acpProxy — verbatim forwarding', () => {
     }
   });
 
+  test('a null-prototype rejection still answers — hostile error formatting cannot strand the hold', async () => {
+    const r = rig(
+      { replyText: 'ok' },
+      {
+        broLocal: async () => {
+          throw Object.create(null);
+        },
+      }
+    );
+    try {
+      const sessionId = await openSession(r.acp, '/tmp/proxy-repo');
+      await assert.rejects(
+        r.acp.request('_bro/archiveStatus', { sessionId }),
+        (e: unknown) =>
+          e instanceof RequestError && e.code === -32603 && /<unprintable error>/.test(e.message)
+      );
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
+  test('a throwing broLocal getter is answered as a JSON-RPC error — the up-leg hold still releases', async () => {
+    const seam = Object.defineProperty({}, 'broLocal', {
+      get() {
+        throw new Error('hostile seam getter');
+      },
+    }) as AcpProxySeam;
+    const r = rig({ replyText: 'ok' }, seam);
+    try {
+      const sessionId = await openSession(r.acp, '/tmp/proxy-repo');
+      await assert.rejects(
+        r.acp.request('_bro/archiveStatus', { sessionId }),
+        (e: unknown) =>
+          e instanceof RequestError && e.code === -32603 && /hostile seam getter/.test(e.message)
+      );
+    } finally {
+      assert.equal(await close(r), 0);
+    }
+  });
+
   test('_bro/ without a local handler answers method-not-found — never a hang, never forwarded', async () => {
     const r = rig({ replyText: 'ok' });
     try {
