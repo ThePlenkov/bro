@@ -277,8 +277,8 @@ function createCtx(resources: CtxResources): Ctx {
   return ctx;
 }
 
-function parallelWidth(raw: string | undefined, configured: number): number {
-  const value = num(raw, configured, 1);
+function parallelWidth(input: { raw: string | undefined; configured: number }): number {
+  const value = num(input.raw, input.configured, 1);
   if (Number.isInteger(value)) {
     return value;
   }
@@ -299,7 +299,7 @@ export function effectiveLoopConfig(cfg: LoopConfig, argv: string[]): LoopConfig
     worktreeWarn: num(flag(argv, '--worktree-warn'), cfg.worktreeWarn, 0),
     diskMinSlots: num(flag(argv, '--disk-min-slots'), cfg.diskMinSlots, 0),
     batch: num(flag(argv, '--batch'), cfg.batch, 1),
-    parallel: parallelWidth(flag(argv, '--parallel'), cfg.parallel),
+    parallel: parallelWidth({ raw: flag(argv, '--parallel'), configured: cfg.parallel }),
     batchMinPriority: flag(argv, '--batch-min-priority')
       ? Number(flag(argv, '--batch-min-priority'))
       : cfg.batchMinPriority,
