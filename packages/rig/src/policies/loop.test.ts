@@ -278,6 +278,15 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
   const keyed = (id: string, label: string): ReadyBead =>
     bead(id, { labels: [label], priority: 3 });
   const keyless = (id: string): ReadyBead => bead(id, { priority: 3 });
+  // bead fixtures bind once — the truth table references the bindings
+  // instead of repeating string arguments per row
+  const flyCli = keyed('bro-fly', 'area:cli');
+  const collideCli = keyed('bro-collide', 'area:cli');
+  const freeWeb = keyed('bro-free', 'area:web');
+  const freeCore = keyed('bro-free', 'area:core');
+  const keylessBead = keyless('bro-keyless');
+  const aCli = keyed('bro-a', 'area:cli');
+  const bWeb = keyed('bro-b', 'area:web');
 
   const claimingWorld = (cfgOver: Partial<LoopConfig> = { parallel: 3 }): World => {
     const w = world({}, cfgOver);
@@ -303,45 +312,45 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
   const CASES: ParallelCase[] = [
     {
       name: 'a candidate colliding with an in-flight domain is never co-scheduled',
-      flying: [[keyed('bro-fly', 'area:cli')]],
-      ready: [keyed('bro-collide', 'area:cli'), keyed('bro-free', 'area:web')],
+      flying: [[flyCli]],
+      ready: [collideCli, freeWeb],
       pick: 'bro-free',
     },
     {
       name: 'every candidate colliding holds the queue — collision is not a drain',
-      flying: [[keyed('bro-fly', 'area:cli')]],
-      ready: [keyed('bro-collide', 'area:cli')],
+      flying: [[flyCli]],
+      ready: [collideCli],
       held: true,
     },
     {
       name: 'serial fallback — a keyless bead claims onto an empty fleet',
       flying: [],
-      ready: [keyless('bro-keyless')],
+      ready: [keylessBead],
       pick: 'bro-keyless',
     },
     {
       name: 'serial fallback — a keyless bead cannot join a keyed fleet',
-      flying: [[keyed('bro-fly', 'area:cli')]],
-      ready: [keyless('bro-keyless')],
+      flying: [[flyCli]],
+      ready: [keylessBead],
       held: true,
     },
     {
       name: 'a keyless occupant serializes the fleet — even keyed beads hold',
       flying: [[keyless('bro-keyless-fly')]],
-      ready: [keyed('bro-free', 'area:web')],
+      ready: [freeWeb],
       held: true,
     },
     {
       name: 'cap enforcement — a fleet at the parallel width admits nothing',
       flying: [[keyed('bro-a', 'area:cli')], [keyed('bro-b', 'area:web')]],
-      ready: [keyed('bro-free', 'area:core')],
+      ready: [freeCore],
       cfg: { parallel: 2, maxOpen: 2 },
       held: true,
     },
     {
       name: 'parallel off — the legacy pick pays no collision attention',
-      flying: [[keyed('bro-fly', 'area:cli')]],
-      ready: [keyed('bro-collide', 'area:cli')],
+      flying: [[flyCli]],
+      ready: [collideCli],
       cfg: { parallel: 1 },
       pick: 'bro-collide',
     },
