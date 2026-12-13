@@ -63,6 +63,16 @@ export interface RequiredCheckSpec {
   app?: string;
 }
 
+/** One ruleset read: the required contexts AND their app pins derived
+ *  from the same applicable-rulesets snapshot (bro-3ski8). Reading both
+ *  from one fetch keeps the evidence poll's API cost flat and rules out
+ *  the two-fetch race where the contexts and the pins observe different
+ *  PR bases. */
+export interface RequiredCheckSnapshot {
+  contexts: string[];
+  specs: RequiredCheckSpec[];
+}
+
 export interface ReviewComment {
   author: string;
   bot: boolean;
@@ -410,6 +420,12 @@ export interface ReviewFacade {
    *  without it leaves inheritance matching name-only, the pre-scoping
    *  semantics. */
   requiredStatusCheckSpecs?(t: PrTarget): RequiredCheckSpec[];
+  /** Both ruleset reads from ONE applicable-rulesets resolution — the
+   *  host fetches the ruleset list and detail documents once and derives
+   *  contexts and specs from that single snapshot. Preferred over the
+   *  separate reads when present: half the API cost per evidence poll
+   *  and no cross-read race on the PR base. */
+  requiredCheckSnapshot?(t: PrTarget): RequiredCheckSnapshot;
   /** Every check reported on one commit — check-runs plus legacy
    *  commit statuses — as CheckInfo rows (BRO-21 post-merge evidence).
    *  Optional — a host without it leaves the evidence engine

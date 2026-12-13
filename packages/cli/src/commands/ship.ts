@@ -110,6 +110,7 @@ export type ShipHost = Pick<
   | 'prMeta'
   | 'requiredStatusChecks'
   | 'requiredStatusCheckSpecs'
+  | 'requiredCheckSnapshot'
   | 'commitChecks'
   | 'commitTree'
 >;

@@ -5,7 +5,13 @@
  * evidence engine (S7), so the wake-pass resume reads exactly what the
  * CLI reads.
  */
-import { CommandError, type PrMeta, type PrTarget, type ReviewFacade } from '@broject/core';
+import {
+  CommandError,
+  type PrMeta,
+  type PrTarget,
+  type RequiredCheckSpec,
+  type ReviewFacade,
+} from '@broject/core';
 import type {
   AbandonPrs,
   ActGatePrRef,
@@ -18,7 +24,12 @@ import type {
 /** The host surface an evidence read needs. */
 export type EvidenceHost = Pick<
   ReviewFacade,
-  'prMeta' | 'requiredStatusChecks' | 'requiredStatusCheckSpecs' | 'commitChecks' | 'commitTree'
+  | 'prMeta'
+  | 'requiredStatusChecks'
+  | 'requiredStatusCheckSpecs'
+  | 'requiredCheckSnapshot'
+  | 'commitChecks'
+  | 'commitTree'
 >;
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -109,15 +120,39 @@ function treeInheritance(
 
 /** Required-check name → the app/integration the ruleset pins it to
  *  (bro-3ski8) — the scoping key inheritance matches PR-head rows on.
- *  undefined when the host cannot say or no context is pinned. */
-function appPins(rev: EvidenceHost, t: PrTarget): Record<string, string> | undefined {
-  const specs = rev.requiredStatusCheckSpecs?.(t);
+ *  undefined when the host cannot say or no context is pinned. The
+ *  table is prototype-less: a context literally named `__proto__` is
+ *  a legitimate pin key and must store like any other. */
+function appPinTable(
+  specs: readonly RequiredCheckSpec[] | undefined
+): Record<string, string> | undefined {
   if (specs === undefined) return undefined;
-  const pins: Record<string, string> = {};
+  const pins: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const spec of specs) {
     if (spec.app !== undefined && spec.app !== '') pins[spec.name] = spec.app;
   }
   return Object.keys(pins).length > 0 ? pins : undefined;
+}
+
+/** The ruleset read — one snapshot when the host offers it, the two
+ *  separate reads otherwise. The contexts are primary evidence input
+ *  (their failure propagates, as before); the specs are supplementary
+ *  — they only scope inheritance — so a failing specs read degrades
+ *  itself to pin-less and never takes the direct landed evidence
+ *  down with it. */
+function rulesetReads(
+  rev: EvidenceHost,
+  t: PrTarget
+): { contexts: string[]; specs?: readonly RequiredCheckSpec[] } {
+  if (rev.requiredCheckSnapshot !== undefined) return rev.requiredCheckSnapshot(t);
+  const contexts = rev.requiredStatusChecks?.(t) ?? [];
+  let specs: readonly RequiredCheckSpec[] | undefined;
+  try {
+    specs = rev.requiredStatusCheckSpecs?.(t);
+  } catch {
+    specs = undefined;
+  }
+  return specs === undefined ? { contexts } : { contexts, specs };
 }
 
 /** One evidence read — host failures are unverifiable, never green. A
@@ -158,12 +193,12 @@ function landedObservation(read: {
   sha: string;
 }): EvidenceObservation {
   const { rev, t, meta, base, sha } = read;
-  const required = rev.requiredStatusChecks?.(t) ?? [];
+  const rulesets = rulesetReads(rev, t);
   const checks = rev.commitChecks?.(t.repo, sha) ?? [];
-  const obs: EvidenceObservation = { ...base, required, checks };
-  const pins = appPins(rev, t);
+  const obs: EvidenceObservation = { ...base, required: rulesets.contexts, checks };
+  const pins = appPinTable(rulesets.specs);
   if (pins !== undefined) obs.requiredApps = pins;
-  const inherit = treeInheritance(rev, t, meta, sha, required, checks);
+  const inherit = treeInheritance(rev, t, meta, sha, rulesets.contexts, checks);
   if (inherit !== undefined) obs.inherit = inherit;
   return obs;
 }

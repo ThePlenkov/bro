@@ -39,6 +39,7 @@ import type {
   ReactionKind,
   ReactionResult,
   RequiredCheckSpec,
+  RequiredCheckSnapshot,
   ReviewThread,
   ScanOpts,
   StackMembership,
@@ -218,7 +219,10 @@ type Ruleset = {
   rules?: Array<{
     type?: string;
     parameters?: {
-      required_status_checks?: Array<{ context?: string; integration_id?: number | string }>;
+      required_status_checks?: Array<{
+        context?: string;
+        integration_id?: number | string | null;
+      }>;
     };
   }>;
 };
@@ -299,7 +303,7 @@ const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
 const requiredDeclarations = (
   rulesets: Ruleset[],
   baseRef: string
-): Array<{ context?: string; integration_id?: number | string }> =>
+): Array<{ context?: string; integration_id?: number | string | null }> =>
   rulesets
     .filter(r => r.enforcement !== 'disabled')
     .filter(r => appliesToRef(r, baseRef))
@@ -318,15 +322,23 @@ const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
 ];
 
 /** The required checks with their integration pins (bro-3ski8) —
- *  deduped by context, first declaration wins. A context declared
- *  without integration_id accepts a report from any source, so its
- *  spec carries no app. */
+ *  deduped by context, pinned over unpinned. A pin is strictly more
+ *  specific information, so merging duplicate declarations across
+ *  rulesets never loses it: an unpinned first declaration upgrades
+ *  when a later ruleset pins the same context. A context declared
+ *  without integration_id — or with the API's explicit null — accepts
+ *  a report from any source, so its spec carries no app. */
 const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] => {
   const byName = new Map<string, RequiredCheckSpec>();
   for (const check of requiredDeclarations(rulesets, baseRef)) {
-    if (check.context === undefined || byName.has(check.context)) continue;
+    if (check.context === undefined) continue;
+    // != null: the API answers integration_id null at runtime, and
+    // String(null) must never become the literal pin 'null'.
+    const pin = check.integration_id != null ? String(check.integration_id) : undefined;
+    const existing = byName.get(check.context);
+    if (existing !== undefined && (existing.app !== undefined || pin === undefined)) continue;
     const spec: RequiredCheckSpec = { name: check.context };
-    if (check.integration_id !== undefined) spec.app = String(check.integration_id);
+    if (pin !== undefined) spec.app = pin;
     byName.set(check.context, spec);
   }
   return [...byName.values()];
@@ -374,14 +386,21 @@ function applicableRulesets(t: PrTarget): { rulesets: Ruleset[]; baseRef: string
   return { rulesets, baseRef };
 }
 
-function requiredStatusChecks(t: PrTarget): string[] {
+/** Both ruleset reads from ONE applicable-rulesets resolution — the
+ *  contexts and their app pins derive from the same snapshot, so one
+ *  evidence poll pays one ruleset fetch and the two answers can never
+ *  observe different PR bases (bro-3ski8). */
+function requiredCheckSnapshot(t: PrTarget): RequiredCheckSnapshot {
   const { rulesets, baseRef } = applicableRulesets(t);
-  return requiredContexts(rulesets, baseRef);
+  return { contexts: requiredContexts(rulesets, baseRef), specs: requiredSpecs(rulesets, baseRef) };
+}
+
+function requiredStatusChecks(t: PrTarget): string[] {
+  return requiredCheckSnapshot(t).contexts;
 }
 
 function requiredStatusCheckSpecs(t: PrTarget): RequiredCheckSpec[] {
-  const { rulesets, baseRef } = applicableRulesets(t);
-  return requiredSpecs(rulesets, baseRef);
+  return requiredCheckSnapshot(t).specs;
 }
 
 function checkAnnotations(
@@ -2483,6 +2502,7 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     commitTree,
     requiredStatusChecks,
     requiredStatusCheckSpecs,
+    requiredCheckSnapshot,
     checkAnnotations,
     reviewedShas,
 

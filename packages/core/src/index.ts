@@ -388,6 +388,7 @@ export type {
   ReactionKind,
   ReactionResult,
   RequiredCheckSpec,
+  RequiredCheckSnapshot,
   ReviewComment,
   ReviewFacade,
   ReviewThread,
