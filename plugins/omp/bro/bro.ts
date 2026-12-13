@@ -2901,22 +2901,30 @@ function hookCacheEnabled(env = process.env) {
 function hookCacheDir(dir) {
 	if (!hookCacheEnabled()) return null;
 	try {
-		const common = gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
-		return common === null ? null : join(common, "bro", "hooks", "cache");
+		return cacheDirOfCommon(gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS));
 	} catch {
 		return null;
 	}
+}
+/** The pure tail both hookCacheDir twins share. */
+function cacheDirOfCommon(common) {
+	return common === null ? null : join(common, "bro", "hooks", "cache");
 }
 /** First-8-hex sha256 of the input — cache-file names never carry raw
 *  paths (spaces, unicode, length) or session ids. */
 function cacheKey(input) {
 	return createHash("sha256").update(input).digest("hex").slice(0, 8);
 }
+/** The pure decode both readCacheFile twins share — a non-object
+*  root is not a cache record. */
+function cacheRecordOfText(text) {
+	const raw = JSON.parse(text);
+	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+}
 /** Parse one cache record; undefined on missing/corrupt/wrong-shape. */
 function readCacheFile(file) {
 	try {
-		const raw = JSON.parse(readFileSync(file, "utf8"));
-		return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+		return cacheRecordOfText(readFileSync(file, "utf8"));
 	} catch {
 		return;
 	}
@@ -2948,15 +2956,18 @@ function writeCacheFile(file, record, prefix) {
 }
 /** Snapshot one path — statSync only when it exists (missing is the
 *  common case and stays one syscall). */
+/** The pure hit shape both statProbe twins share. */
+function probeHit(path, st) {
+	return {
+		path,
+		exists: true,
+		mtimeMs: st.mtimeMs,
+		size: st.size
+	};
+}
 function statProbe(path) {
 	try {
-		const st = statSync(path);
-		return {
-			path,
-			exists: true,
-			mtimeMs: st.mtimeMs,
-			size: st.size
-		};
+		return probeHit(path, statSync(path));
 	} catch {
 		return {
 			path,
@@ -2964,16 +2975,18 @@ function statProbe(path) {
 		};
 	}
 }
+/** One recorded probe against its fresh stat — the pure comparison
+*  both probesHold twins share. */
+function probeHolds(recorded, now) {
+	if (typeof recorded.path !== "string" || typeof recorded.exists !== "boolean") return false;
+	if (now.exists !== recorded.exists) return false;
+	return !now.exists || now.mtimeMs === recorded.mtimeMs && now.size === recorded.size;
+}
 /** Every recorded probe still holds? A flipped existence bit or a
 *  changed mtime/size anywhere misses. A recorded-exists path missing
 *  its stats is doubt → stale (fail-safe toward rescan). */
 function probesHold(probes) {
-	for (const p of probes) {
-		if (typeof p.path !== "string" || typeof p.exists !== "boolean") return false;
-		const now = statProbe(p.path);
-		if (now.exists !== p.exists) return false;
-		if (now.exists && (now.mtimeMs !== p.mtimeMs || now.size !== p.size)) return false;
-	}
+	for (const p of probes) if (!probeHolds(p, statProbe(p.path))) return false;
 	return true;
 }
 /** Deep JSON-data check — a record that can't round-trip (functions,
@@ -6379,6 +6392,15 @@ function loadTsConfig(name, path) {
 		return JSON.parse(out);
 	}
 }
+/** The load-failure warning both config-file read twins emit — the
+*  hint translates the loader's raw error into the repo's fix. */
+function warnConfigLoadFailure(name, err) {
+	const msg = err instanceof Error ? err.message : String(err);
+	let hint = ` (${msg})`;
+	if (/module is not defined|exports is not defined/.test(msg)) hint = " (this repo is ESM — use `export default`, not module.exports)";
+	else if (/Transform failed|Expected identifier/.test(msg)) hint = " (this dir resolves as CommonJS — use `module.exports` or add `\"type\": \"module\"` to package.json)";
+	console.error(`warning: ${name} failed to load — skipping${hint}`);
+}
 /** Reads one config file; undefined = failed (caller falls back to
 *  jsonl-only — a broken file must not silently enable beads). */
 function readConfigFile(name, path) {
@@ -6386,11 +6408,7 @@ function readConfigFile(name, path) {
 		if (name.endsWith(".ts")) return loadTsConfig(name, path);
 		return JSON.parse(readFileSync(path, "utf8"));
 	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		let hint = ` (${msg})`;
-		if (/module is not defined|exports is not defined/.test(msg)) hint = " (this repo is ESM — use `export default`, not module.exports)";
-		else if (/Transform failed|Expected identifier/.test(msg)) hint = " (this dir resolves as CommonJS — use `module.exports` or add `\"type\": \"module\"` to package.json)";
-		console.error(`warning: ${name} failed to load — skipping${hint}`);
+		warnConfigLoadFailure(name, err);
 		return;
 	}
 }
@@ -6428,11 +6446,17 @@ function mainWorktreeRoot(cwd) {
 		const gitfile = join(dir, ".git");
 		try {
 			if (!statSync(gitfile).isFile()) continue;
-			const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitfile, "utf8"));
-			if (m && resolve(dir, m[1].trim()) === common) return dir;
+			if (gitfilePinsCommon(readFileSync(gitfile, "utf8"), dir, common)) return dir;
 		} catch {}
 	}
 	return null;
+}
+/** The pure `.git`-file match both mainWorktreeRoot twins share — the
+*  checkout's own marker is the only back-pointer a `--separate-git-dir`
+*  layout leaves. */
+function gitfilePinsCommon(content, dir, common) {
+	const target = /^gitdir:\s*(.+)$/m.exec(content)?.[1];
+	return target !== void 0 && resolve(dir, target.trim()) === common;
 }
 /** The three config layers, ascending precedence — global user, then
 *  committed project, then gitignored local override. */
@@ -6518,29 +6542,57 @@ function layerRecordFile(cacheDir, dirHash, layer) {
 function layerRecordKey(base, layer) {
 	return cacheKey(layer === "global" ? `${base}@${globalConfigDir()}` : base);
 }
+/** The hit payload half of record validation — a hand-edited or
+*  version-stale record must not feed a malformed hit to the merge. */
+function layerRecordHitValid(hit, layer) {
+	if (hit === null) return true;
+	if (typeof hit !== "object" || Array.isArray(hit)) return false;
+	if (hit.layer !== layer || typeof hit.dir !== "string" || typeof hit.file !== "string") return false;
+	if (typeof hit.raw !== "object" || hit.raw === null || Array.isArray(hit.raw)) return false;
+	if (!isJsonData(hit.raw)) return false;
+	return hit.pluginsRaw === void 0 || isJsonData(hit.pluginsRaw);
+}
+/** Pure record validation both layer-record read twins share: every
+*  field the merge contract needs is proven here, EXCEPT the probe
+*  fingerprint hold (that check is IO — statProbe vs statProbeAsync).
+*  Undefined means miss → live scan (fail-open). */
+function layerRecordShape(rec, base, layer) {
+	if (rec.v !== 1 || rec.dir !== base || rec.layer !== layer) return;
+	if (!Array.isArray(rec.probes) || !Array.isArray(rec.broken)) return;
+	if (!rec.broken.every((b) => typeof b === "string")) return;
+	if (typeof rec.ts === "number" && Date.now() - rec.ts >= TS_LAYER_RECORD_TTL_MS) return;
+	const hit = rec.hit;
+	if (!layerRecordHitValid(hit, layer)) return;
+	return {
+		probes: rec.probes,
+		hit,
+		broken: rec.broken
+	};
+}
 function readLayerRecord(cacheDir, base, layer) {
 	if (cacheDir === null) return;
 	try {
 		const rec = readCacheFile(layerRecordFile(cacheDir, layerRecordKey(base, layer), layer));
-		if (rec === void 0 || rec.v !== 1 || rec.dir !== base || rec.layer !== layer) return;
-		if (!Array.isArray(rec.probes) || !Array.isArray(rec.broken) || !rec.broken.every((b) => typeof b === "string")) return;
-		if (typeof rec.ts === "number" && Date.now() - rec.ts >= TS_LAYER_RECORD_TTL_MS) return;
-		if (!probesHold(rec.probes)) return;
-		const hit = rec.hit;
-		if (hit !== null && (typeof hit !== "object" || Array.isArray(hit) || hit.layer !== layer || typeof hit.dir !== "string" || typeof hit.file !== "string" || typeof hit.raw !== "object" || hit.raw === null || Array.isArray(hit.raw) || !isJsonData(hit.raw) || hit.pluginsRaw !== void 0 && !isJsonData(hit.pluginsRaw))) return;
+		if (rec === void 0) return;
+		const shape = layerRecordShape(rec, base, layer);
+		if (shape === void 0 || !probesHold(shape.probes)) return;
 		return {
-			hit,
-			broken: rec.broken
+			hit: shape.hit,
+			broken: shape.broken
 		};
 	} catch {
 		return;
 	}
 }
-function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
-	if (cacheDir === null) return;
+/** Pure record construction both write twins share. Undefined means the
+*  scan result must not be cached: a scan that touched an existing .ts
+*  may have evaluated code, so the record is written only when the
+*  parsed shapes serialize losslessly — functions/cycles would silently
+*  corrupt on the way back. */
+function buildLayerRecord(base, layer, probes, hit, broken) {
 	const tsTainted = probes.some((p) => p.exists && p.path.endsWith(".ts"));
 	if (hit !== null && (!isJsonData(hit.raw) || hit.pluginsRaw !== void 0 && !isJsonData(hit.pluginsRaw))) return;
-	const record = {
+	return {
 		v: 1,
 		dir: base,
 		layer,
@@ -6549,6 +6601,11 @@ function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
 		hit,
 		broken
 	};
+}
+function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
+	if (cacheDir === null) return;
+	const record = buildLayerRecord(base, layer, probes, hit, broken);
+	if (record === void 0) return;
 	writeCacheFile(layerRecordFile(cacheDir, layerRecordKey(base, layer), layer), record, "config-layer-");
 }
 /** One candidate config file — 'missing' lets the next name try,
@@ -6557,12 +6614,10 @@ function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
 *  layer. `probes`, when passed, records the stat fingerprint of every
 *  candidate looked at — the layer record cache's invalidation set
 *  (spec bro-gwh2a). */
-function probeLayerCandidate(layer, dir, name, layers, broken, probes) {
-	const path = join(dir, name);
-	const probe = statProbe(path);
-	probes?.push(probe);
-	if (!probe.exists) return "missing";
-	const raw = readConfigFile(name, path);
+/** The pure half of a candidate probe, given the file's loaded raw —
+*  both scan IO twins share it. A valid non-object root ("str", […], 42)
+*  is not a config — spreading it would silently produce garbage keys. */
+function absorbLayerRaw(layer, dir, name, path, raw, layers, broken) {
 	if (raw === void 0 || !isPlainObject(raw)) {
 		if (raw !== void 0) console.error(`${name}: root must be an object — skipping`);
 		broken.push(path);
@@ -6581,6 +6636,13 @@ function probeLayerCandidate(layer, dir, name, layers, broken, probes) {
 	});
 	return "loaded";
 }
+function probeLayerCandidate(layer, dir, name, layers, broken, probes) {
+	const path = join(dir, name);
+	const probe = statProbe(path);
+	probes?.push(probe);
+	if (!probe.exists) return "missing";
+	return absorbLayerRaw(layer, dir, name, path, readConfigFile(name, path), layers, broken);
+}
 /** Probe one dir's candidate names for a layer — the first existing
 *  file wins the dir. A broken file stops the dir's remaining names
 *  (.ts precedence never promotes the sibling .json) but not the layer:
@@ -6596,7 +6658,11 @@ function scanConfigLayerDir(layer, dir, layers, broken, probes) {
 function scanConfigLayer(layer, dirs, layers, broken, probes) {
 	for (const dir of dirs) if (scanConfigLayerDir(layer, dir, layers, broken, probes)) return;
 }
-function loadConfig(cwd = process.cwd(), sections = {}, only) {
+/** The pure merge tail both loadConfig twins share — given the layer
+*  scan result, every step here is computation: precedence merge,
+*  section schemas, the global-only fleet-cap pin, and the routing
+*  chain cross-validation. */
+function configFromLayers({ layers, broken }, sections) {
 	const fallback = (stores) => {
 		const config = {
 			...DEFAULT_CONFIG,
@@ -6605,7 +6671,6 @@ function loadConfig(cwd = process.cwd(), sections = {}, only) {
 		applySections(config, {}, sections);
 		return config;
 	};
-	const { layers, broken } = loadConfigLayers(cwd, only);
 	if (layers.length === 0) return fallback(broken.length > 0 ? ["jsonl"] : [...DEFAULT_CONFIG.stores]);
 	let merged = {};
 	for (const hit of layers) merged = deepMerge(merged, hit.raw);
@@ -6619,27 +6684,49 @@ function loadConfig(cwd = process.cwd(), sections = {}, only) {
 		plugins: Array.isArray(merged.plugins) ? merged.plugins.filter((v) => typeof v === "string") : []
 	};
 	applySections(config, merged, sections);
+	pinGlobalFleetCaps(config, layers);
+	dropUnpinnedRoutingEntries(config);
+	return config;
+}
+/** fleet.providerCaps is machine-wide operator policy — the caps are
+*  counted across every repo and every session source, so only the
+*  global layer may set them. A repo-layer entry (committed policy or
+*  a checkout's local file) would let one repo raise its own ceiling;
+*  warn and pin the global-layer value over whatever the merge made. */
+function pinGlobalFleetCaps(config, layers) {
 	if (layers.some((l) => l.layer !== "global" && isPlainObject(l.raw.fleet) && "providerCaps" in l.raw.fleet)) console.error("bro.config: fleet.providerCaps is global-only operator policy — repo-layer value ignored (set it in the global config)");
 	const globalFleet = layers.find((l) => l.layer === "global")?.raw.fleet;
 	config.fleet = {
 		...config.fleet,
 		providerCaps: fleetProviderCaps(isPlainObject(globalFleet) ? globalFleet.providerCaps : void 0)
 	};
+}
+/** One routing-chain entry is sound only WITH its model pin — inline,
+*  or inherited from providers.<name>.model. An unpinned entry falls
+*  back to the lane default at use-time and leaks the wrong model into
+*  the lane (drill 2026-10-30 minimax-model-mismatch, bro-1lvvx). */
+function routingEntryPinned(cls, config, entry) {
+	if (entry.model !== void 0) return true;
+	if (config.providers[entry.provider]?.model !== void 0) return true;
+	console.error(`bro.config: fleet.routing.${cls}.chain entry '${entry.provider}' pins no model and providers.${entry.provider} carries none — entry dropped`);
+	return false;
+}
+/** Cross-section validation — the sections parse independently, so the
+*  routing chain drops land here where both sides are resolved. An
+*  entry naming an unknown provider stays a use-time error, not a
+*  parse-time drop. */
+function dropUnpinnedRoutingEntries(config) {
 	for (const [cls, row] of Object.entries(config.fleet.routing)) {
-		const chain = row.chain.filter((e) => {
-			if (e.model !== void 0) return true;
-			if (config.providers[e.provider]?.model !== void 0) return true;
-			console.error(`bro.config: fleet.routing.${cls}.chain entry '${e.provider}' pins no model and providers.${e.provider} carries none — entry dropped`);
-			return false;
-		});
-		if (chain.length !== row.chain.length) {
-			if (chain.length === 0) {
-				console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
-				delete config.fleet.routing[cls];
-			} else row.chain = chain;
-		}
+		const chain = row.chain.filter((e) => routingEntryPinned(cls, config, e));
+		if (chain.length === row.chain.length) continue;
+		if (chain.length === 0) {
+			console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
+			delete config.fleet.routing[cls];
+		} else row.chain = chain;
 	}
-	return config;
+}
+function loadConfig(cwd = process.cwd(), sections = {}, only) {
+	return configFromLayers(loadConfigLayers(cwd, only), sections);
 }
 /** Relative specs anchor at the config's own dir — an inherited config's
 *  `./x.ts` plugin must resolve in the main worktree, not the linked

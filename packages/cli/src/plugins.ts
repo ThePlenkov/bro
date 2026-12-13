@@ -28,6 +28,7 @@ import {
   hasHelpFlag,
   isMode,
   loadConfig,
+  loadConfigAsync,
   meshSection,
   printUsage,
   querySection,
@@ -1502,6 +1503,14 @@ export function pluginConfigSections(): Record<string, ConfigSection<unknown>> {
  *  checkout enclosing the state dir must not re-root). */
 export function loadBroConfig(cwd: string = process.cwd(), only?: readonly ConfigLayerName[]) {
   return loadConfig(cwd, pluginConfigSections(), only);
+}
+
+/** Async loadBroConfig — the probe-path twin (bro-olc46). Archive and
+ *  guard probes resolve per-worktree connector pins inside parallel
+ *  async sweeps, where the sync twin's spawnSync/execFileSync layer scan
+ *  would freeze unrelated probes on a cold cache. Same merged answer. */
+export function loadBroConfigAsync(cwd: string = process.cwd(), only?: readonly ConfigLayerName[]) {
+  return loadConfigAsync(cwd, pluginConfigSections(), only);
 }
 
 /** configDiagnostics over the full registry — core sections merged with

@@ -10,8 +10,17 @@
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import {
+  mkdir as mkdirAsync,
+  readdir as readdirAsync,
+  readFile as readFileAsync,
+  rename as renameAsync,
+  rm as rmAsync,
+  stat as statAsync,
+  writeFile as writeFileAsync,
+} from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from './git.ts';
+import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir, gitCommonDirAsync } from './git.ts';
 import { writePrivateFileSync } from './private-files.ts';
 
 /** One fingerprinted path — `exists` false means "this file was absent
@@ -38,8 +47,26 @@ export function hookCacheDir(dir: string): string | null {
     return null;
   }
   try {
-    const common = gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
-    return common === null ? null : join(common, 'bro', 'hooks', 'cache');
+    return cacheDirOfCommon(gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS));
+  } catch {
+    return null;
+  }
+}
+
+/** The pure tail both hookCacheDir twins share. */
+function cacheDirOfCommon(common: string | null): string | null {
+  return common === null ? null : join(common, 'bro', 'hooks', 'cache');
+}
+
+/** Async `hookCacheDir` — the probe-path twin: the sync form's spawnSync
+ *  freezes a parallel sweep, so async callers (config discovery inside
+ *  archive probes) take this one. Same fail-open contract. */
+export async function hookCacheDirAsync(dir: string): Promise<string | null> {
+  if (!hookCacheEnabled()) {
+    return null;
+  }
+  try {
+    return cacheDirOfCommon(await gitCommonDirAsync(dir, GIT_SYNC_PROBE_TIMEOUT_MS));
   } catch {
     return null;
   }
@@ -51,13 +78,19 @@ export function cacheKey(input: string): string {
   return createHash('sha256').update(input).digest('hex').slice(0, 8);
 }
 
+/** The pure decode both readCacheFile twins share — a non-object
+ *  root is not a cache record. */
+function cacheRecordOfText(text: string): Record<string, unknown> | undefined {
+  const raw: unknown = JSON.parse(text);
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : undefined;
+}
+
 /** Parse one cache record; undefined on missing/corrupt/wrong-shape. */
 export function readCacheFile(file: string): Record<string, unknown> | undefined {
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : undefined;
+    return cacheRecordOfText(readFileSync(file, 'utf8'));
   } catch {
     return undefined;
   }
@@ -97,13 +130,29 @@ export function writeCacheFile(file: string, record: object, prefix: string): vo
 
 /** Snapshot one path — statSync only when it exists (missing is the
  *  common case and stays one syscall). */
+/** The pure hit shape both statProbe twins share. */
+function probeHit(path: string, st: { mtimeMs: number; size: number }): FileProbe {
+  return { path, exists: true, mtimeMs: st.mtimeMs, size: st.size };
+}
+
 export function statProbe(path: string): FileProbe {
   try {
-    const st = statSync(path);
-    return { path, exists: true, mtimeMs: st.mtimeMs, size: st.size };
+    return probeHit(path, statSync(path));
   } catch {
     return { path, exists: false };
   }
+}
+
+/** One recorded probe against its fresh stat — the pure comparison
+ *  both probesHold twins share. */
+function probeHolds(recorded: FileProbe, now: FileProbe): boolean {
+  if (typeof recorded.path !== 'string' || typeof recorded.exists !== 'boolean') {
+    return false;
+  }
+  if (now.exists !== recorded.exists) {
+    return false;
+  }
+  return !now.exists || (now.mtimeMs === recorded.mtimeMs && now.size === recorded.size);
 }
 
 /** Every recorded probe still holds? A flipped existence bit or a
@@ -111,18 +160,41 @@ export function statProbe(path: string): FileProbe {
  *  its stats is doubt → stale (fail-safe toward rescan). */
 export function probesHold(probes: readonly FileProbe[]): boolean {
   for (const p of probes) {
-    if (typeof p.path !== 'string' || typeof p.exists !== 'boolean') {
-      return false;
-    }
-    const now = statProbe(p.path);
-    if (now.exists !== p.exists) {
-      return false;
-    }
-    if (now.exists && (now.mtimeMs !== p.mtimeMs || now.size !== p.size)) {
+    if (!probeHolds(p, statProbe(p.path))) {
       return false;
     }
   }
   return true;
+}
+
+/** Async `statProbe` — the probe-path twin for parallel sweeps. */
+export async function statProbeAsync(path: string): Promise<FileProbe> {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is a config-scan candidate or cache-record fingerprint, never caller input
+    return probeHit(path, await statAsync(path));
+  } catch {
+    return { path, exists: false };
+  }
+}
+
+/** Async `probesHold` — the stats overlap rather than serializing. */
+export async function probesHoldAsync(probes: readonly FileProbe[]): Promise<boolean> {
+  const verdicts = await Promise.all(
+    probes.map(async p => probeHolds(p, await statProbeAsync(p.path)))
+  );
+  return verdicts.every(Boolean);
+}
+
+/** Async `readCacheFile` — same undefined-on-any-failure contract. */
+export async function readCacheFileAsync(
+  file: string
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
+    return cacheRecordOfText(await readFileAsync(file, 'utf8'));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Deep JSON-data check — a record that can't round-trip (functions,
@@ -185,4 +257,46 @@ export function isJsonData(v: unknown, depth = 0): boolean {
 export function resolvedDirHash(dir: string): { dir: string; hash: string } {
   const d = resolve(dir);
   return { dir: d, hash: cacheKey(d) };
+}
+
+/** Async `writeCacheFile` — same atomic tmp+rename contract and the
+ *  same opportunistic sweep, with the IO overlapped. Owner-only mode
+ *  is pinned by unlinking any planted tmp first, then writing with an
+ *  explicit 0600. Never throws. */
+export async function writeCacheFileAsync(
+  file: string,
+  record: object,
+  prefix: string
+): Promise<void> {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
+    await mkdirAsync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await rmAsync(tmp, { force: true });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
+    await writeFileAsync(tmp, JSON.stringify(record), { mode: 0o600 });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
+    await renameAsync(tmp, file);
+    const dir = dirname(file);
+    const cutoff = Date.now() - CACHE_SWEEP_MS;
+    await Promise.all(
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the cache record's own dirname
+      (await readdirAsync(dir)).map(async f => {
+        try {
+          if (!f.startsWith(prefix)) {
+            return;
+          }
+          const path = join(dir, f);
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the cache dirname with one readdir entry
+          if ((await statAsync(path)).mtimeMs < cutoff) {
+            await rmAsync(path, { force: true });
+          }
+        } catch {
+          // sweep is best-effort
+        }
+      })
+    );
+  } catch {
+    // caching is best-effort — a failed write degrades to recompute
+  }
 }

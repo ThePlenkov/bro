@@ -58,7 +58,7 @@ import {
   type SessionRow,
 } from '@broject/core';
 import type { SessionJournalRow, SessionStoreConfig } from '@broject/session-store';
-import { loadBroConfig } from '../plugins.ts';
+import { loadBroConfig, loadBroConfigAsync } from '../plugins.ts';
 import { composeSessionStore, type SessionStoreComposition } from '../session-store.ts';
 import { flag, positionals } from './args.ts';
 
@@ -242,7 +242,15 @@ function archiveReviewHostResolver(): (cwd: string) => Promise<ReviewFacade> {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
-    const host = (async () => reviewHostAsync(key, loadBroConfig(key).connectors))();
+    // config discovery rides the genuinely async twin (bro-olc46): the
+    // sync loadBroConfig scan can block the event loop for the whole git
+    // probe budget on a cold worktree cache, freezing every unrelated
+    // probe in a machine-wide archive scan. The per-worktree connector
+    // pin is unchanged — only the IO edge moved.
+    const host = (async () => {
+      const config = await loadBroConfigAsync(key);
+      return reviewHostAsync(key, config.connectors);
+    })();
     cache.set(key, host);
     // a rejected resolution is not a cacheable answer — without eviction
     // the rejection replays forever and one transient config/host failure
@@ -568,7 +576,7 @@ async function honestSessionActive(session: ArchiveSession): Promise<boolean> {
 /** Production enumeration — the session ledger is bro's machine-wide
  *  session store; every host's row normalizes into an ArchiveSession. */
 export async function defaultArchiveSessions(dir: string): Promise<ArchiveSession[]> {
-  const prefer = loadBroConfig(dir).connectors;
+  const prefer = (await loadBroConfigAsync(dir)).connectors;
   const ledger: LedgerFacade = await ledgerFacadeAsync(dir, prefer);
   const rows = await ledger.sessions();
   const registryCache: RegistryReadCache = new Map();
