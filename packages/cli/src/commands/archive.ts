@@ -373,17 +373,18 @@ function cachedRegistryRead(cwd: string, cache?: RegistryReadCache) {
   }
   const hit = cache.get(cwd);
   if (hit !== undefined) return hit;
-  // the raw promise is cached so a legitimate absent registry (resolving
-  // undefined) stays memoized; only a REJECTED read is evicted, letting
-  // the next row retry instead of replaying one transient failure. The
-  // catch branch here observes the eviction path; callers degrade the
-  // rejection to undefined themselves.
+  // the DEGRADED promise is cached — hit and miss must hand callers the
+  // same shape, and caching the raw read would replay its rejection into
+  // every later row of the same enumeration. A legitimate absent registry
+  // (resolving undefined) stays memoized; only a REJECTED read is evicted,
+  // letting the next row retry instead of replaying one transient failure.
   const read = readAgentRegistryAsync(cwd);
-  cache.set(cwd, read);
+  const degraded = read.catch(() => undefined);
+  cache.set(cwd, degraded);
   read.catch(() => {
-    if (cache.get(cwd) === read) cache.delete(cwd);
+    if (cache.get(cwd) === degraded) cache.delete(cwd);
   });
-  return read.catch(() => undefined);
+  return degraded;
 }
 
 export async function archiveRegistryAcpSessionId(

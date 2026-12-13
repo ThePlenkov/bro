@@ -301,7 +301,12 @@ class PumpMachine {
       await this.untilStop(wait);
     if (r === undefined) return false;
     if (r === 'room') {
-      this.bypassed = 0;
+      // Room may belong to ANY owner in the hold — a `_bro/` answer held
+      // on upstream room says nothing about the downstream leg the bypass
+      // charges were incurred against. Only discharge them when the
+      // charged leg itself has spare depth; otherwise they still represent
+      // real downstream saturation and the bound must keep counting.
+      if (this.opts.out.spare()) this.bypassed = 0;
       this.resumeIntake();
       return true;
     }
