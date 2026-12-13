@@ -6548,8 +6548,9 @@ function layerRecordHitValid(hit, layer) {
 	if (hit === null) return true;
 	if (typeof hit !== "object" || Array.isArray(hit)) return false;
 	if (hit.layer !== layer || typeof hit.dir !== "string" || typeof hit.file !== "string") return false;
-	if (typeof hit.raw !== "object" || hit.raw === null || Array.isArray(hit.raw)) return false;
-	if (!isJsonData(hit.raw)) return false;
+	const raw = hit.raw;
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+	if (!isJsonData(raw)) return false;
 	return hit.pluginsRaw === void 0 || isJsonData(hit.pluginsRaw);
 }
 /** Pure record validation both layer-record read twins share: every
@@ -6707,7 +6708,7 @@ function pinGlobalFleetCaps(config, layers) {
 *  the lane (drill 2026-10-30 minimax-model-mismatch, bro-1lvvx). */
 function routingEntryPinned(cls, config, entry) {
 	if (entry.model !== void 0) return true;
-	if (config.providers[entry.provider]?.model !== void 0) return true;
+	if ((Object.hasOwn(config.providers, entry.provider) ? config.providers[entry.provider] : void 0)?.model !== void 0) return true;
 	console.error(`bro.config: fleet.routing.${cls}.chain entry '${entry.provider}' pins no model and providers.${entry.provider} carries none — entry dropped`);
 	return false;
 }
