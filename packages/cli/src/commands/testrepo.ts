@@ -558,14 +558,25 @@ switch (cmdName) {
       return r
     })
     const reasons = flags.reason === undefined ? [] : [].concat(flags.reason)
-    rows.forEach((r, i) => {
+    const closeRow = (r, i) => {
       r.status = 'closed'
       const stamp = new Date().toISOString()
       r.updated_at = stamp
       r.closed_at = stamp
       if (reasons[i]) r.close_reason = reasons[i]
       else if (typeof flags.reason === 'string') r.close_reason = flags.reason
-    })
+    }
+    // FAKE_BD_CLOSE_FAIL_AFTER=<n> — the backend closed n rows of the
+    // multi-id batch before exiting nonzero. Sweep must report that
+    // partial mutation instead of treating the chunk as all-or-nothing.
+    const failAfter = Number(process.env.FAKE_BD_CLOSE_FAIL_AFTER)
+    if (Number.isInteger(failAfter) && failAfter >= 0 && failAfter < rows.length) {
+      rows.slice(0, failAfter).forEach(closeRow)
+      save(db)
+      console.error('fake bd: close partially applied before failing')
+      process.exit(1)
+    }
+    rows.forEach(closeRow)
     save(db)
     break
   }

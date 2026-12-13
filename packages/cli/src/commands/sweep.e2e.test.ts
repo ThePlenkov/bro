@@ -334,6 +334,37 @@ describe('bro sweep open', () => {
     });
   });
 
+  test('a failed multi-id close reports the rows the failed chunk still closed', () => {
+    const f = fixture([
+      open('fx-debt-0', { labels: ['debt'], metadata: { path: 'gone-0.ts' } }),
+      open('fx-debt-1', { labels: ['debt'], metadata: { path: 'gone-1.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open'], { FAKE_BD_CLOSE_FAIL_AFTER: '1' });
+      assert.notEqual(r.code, 0);
+      assert.match(r.stderr, /bd close failed/);
+      assert.match(r.stdout, /sweep open: 1 stale bead/);
+      assert.match(r.stdout, /closed\tfx-debt-0\tdead file gone-0\.ts/);
+      assert.doesNotMatch(r.stdout, /closed\tfx-debt-1/);
+      assert.equal(bead(f.db, 'fx-debt-0')?.status, 'closed');
+      assert.equal(bead(f.db, 'fx-debt-1')?.status, 'open');
+    });
+  });
+
+  test('windows drive-absolute debt paths are rejected on every platform', () => {
+    const f = fixture([
+      open('fx-debt-drive', { labels: ['debt'], metadata: { path: 'C:/outside.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: nothing stale/);
+      assert.match(r.stdout, /skipped\tfx-debt-drive\tmetadata.path is not repo-relative/);
+      assert.equal(bead(f.db, 'fx-debt-drive')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
   test('non-repo-relative debt paths are reported and never closed', () => {
     const f = fixture([
       open('fx-debt-outside', { labels: ['debt'], metadata: { path: '../outside.ts' } }),
@@ -618,6 +649,41 @@ describe('bro sweep run', () => {
         assert.equal(readBeads(f.db).length, 1);
       });
     }
+  });
+
+  test('a symlinked .agents/sweep escaping the repo refuses and writes nothing outside', () => {
+    const f = fixture([closed('fx-old', 60, { labels: ['sweep:distilled'] })]);
+    inside(f.main, f.root, () => {
+      const outside = join(f.root, 'outside-sweep-target');
+      mkdirSync(outside, { recursive: true });
+      mkdirSync(join(f.main, '.agents'), { recursive: true });
+      dirLink({ target: outside, path: join(f.main, '.agents', 'sweep') });
+
+      const r = f.run(['run']);
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /resolves outside the repository root/);
+      // nothing landed outside the repo, and the bead survives — no prune
+      assert.equal(readdirSync(outside).length, 0);
+      assert.ok(readBeads(f.db).some(b => b.id === 'fx-old'));
+    });
+  });
+
+  test('a symlinked sweep dir staying inside the repo is not confinement-refused', () => {
+    const f = fixture([closed('fx-old', 60, { labels: ['sweep:distilled'] })]);
+    inside(f.main, f.root, () => {
+      const insideTarget = join(f.main, 'in-repo-vault');
+      mkdirSync(insideTarget, { recursive: true });
+      mkdirSync(join(f.main, '.agents'), { recursive: true });
+      dirLink({ target: insideTarget, path: join(f.main, '.agents', 'sweep') });
+
+      const r = f.run(['run']);
+      // the confinement check passes — in-repo resolution is fine. git
+      // itself cannot commit through the symlink, so the sync-verify
+      // backstop refuses prune instead: nothing burns, nothing escapes.
+      assert.equal(r.code, 1, r.stderr);
+      assert.doesNotMatch(r.stderr, /resolves outside the repository root/);
+      assert.ok(readBeads(f.db).some(b => b.id === 'fx-old'));
+    });
   });
 
   test('nothing old enough → done without touching the archive', () => {
