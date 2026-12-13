@@ -1487,7 +1487,12 @@ export function removeMergedWorktree(
   if (worktreeOccupied(root, main, probe)) {
     return false;
   }
-  // initialized submodules need a second --force to override
+  return executeMergedRemoval(root, here, main);
+}
+
+/** The removal proper, once every guard has passed — initialized
+ *  submodules need a second --force to override. */
+function executeMergedRemoval(root: string, here: WorktreeInfo, main: WorktreeInfo): boolean {
   const force = hasSubmodules(root) ? ['--force', '--force'] : ['--force'];
   const res = gitTry(['-C', main.path, 'worktree', 'remove', ...force, root]);
   if (res.code !== 0) {
