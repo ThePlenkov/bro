@@ -52,6 +52,7 @@ import { bundleAdapter } from './bundle-adapter.ts';
 import { renderSkillCommand, SkillCommandError, skillCommands } from './skill-command.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const drift = [];
 const CHECK = process.argv.includes('--check');
 const SYNC_VERSION = process.argv.includes('--sync-version');
 if (SYNC_VERSION && CHECK) {
@@ -587,6 +588,53 @@ PATH, then \`npx -y @broject/bro@${manifest.version}\`.
 `;
 }
 
+/** Reduce the CLI contract to the rows /bro completion can consume.
+ *  Hidden rows are omitted entirely; subs keep only their machine-declared
+ *  keys. The generated adapter embeds this serialized form rather than the
+ *  whole contract so generated bundles do not carry unrelated flag/exit
+ *  schemas. */
+function completionCommandRow(command) {
+  const row = {
+    summary: command?.summary,
+    spellings: Array.isArray(command?.spellings)
+      ? command.spellings.filter(spelling => typeof spelling === 'string')
+      : undefined,
+  };
+  const subs = Object.keys(command?.contract?.subs ?? {}).sort();
+  if (subs.length === 0) {
+    return row;
+  }
+  return { ...row, contract: { subs: Object.fromEntries(subs.map(sub => [sub, {}])) } };
+}
+
+function completionContractJson() {
+  const cli = readJson('contract/cli.json');
+  const groups = Object.fromEntries(
+    Object.entries(cli.groups ?? {}).map(([name, group]) => [
+      name,
+      { summary: group?.summary },
+    ])
+  );
+  const commands = Object.fromEntries(
+    Object.entries(cli.commands ?? {})
+      .filter(([, command]) => command?.hidden !== true)
+      .map(([name, command]) => [name, completionCommandRow(command)])
+  );
+  return JSON.stringify({ groups, commands });
+}
+
+function completionContractModule() {
+  return `// GENERATED from contract/cli.json by scripts/gen-plugins.ts — do not hand-edit.
+// eslint-disable-next-line xss/no-mixed-html -- serialized completion-contract JSON, not HTML.
+export const BRO_COMPLETION_CONTRACT_JSON = ${JSON.stringify(completionContractJson())};
+`;
+}
+
+// Materialize the adapter-core contract module before bundling: rolldown
+// reads this file while building the standalone pi/omp adapters, and check
+// mode records it as drift like every other generated artifact.
+emit('packages/agent-plugins/adapter-core/src/completion-contract.ts', completionContractModule());
+
 /** Per-adapter opt-outs — opencode plugins are bare modules: no skills
  *  tree, no shell hook launcher. Anything not listed gets both. */
 const ADAPTER_OPTS: Record<string, { skills?: boolean; runSh?: boolean }> = {
@@ -727,8 +775,6 @@ const VERSIONED_SOURCES = [
   'integrations/kilo/README.md',
 ];
 const PIN_RE = /@broject\/bro@[\w.:-]+/g;
-
-const drift = [];
 
 /** Remove symlinked path components above `path` so generated writes can't
  *  follow a link outside the checkout. Returns true when drift was recorded
