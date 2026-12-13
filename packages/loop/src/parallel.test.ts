@@ -83,6 +83,25 @@ describe('clustering correctness — same-domain beads never co-scheduled', () =
     assert.equal(domainClear(bead({ title: 'work.ts: other fix' }), inf), false);
   });
 
+  test('a directory path collides with descendant-or-equal path keys', () => {
+    const inf = inflightDomains([[bead({ title: 'packages/cli: tighten the flag' })]]);
+    assert.equal(domainClear(bead({ title: 'packages/cli/src/foo.ts: fix nil' }), inf), false);
+    assert.equal(domainClear(bead({ title: 'packages/cli: another fix' }), inf), false);
+    // the inverse direction prices the same overlap — an occupant's
+    // file inside a candidate's directory scope still collides
+    const fileInflight = inflightDomains([[bead({ title: 'packages/cli/src/foo.ts: fix nil' })]]);
+    assert.equal(
+      domainClear(bead({ title: 'packages/cli: tighten the flag' }), fileInflight),
+      false
+    );
+  });
+
+  test('path prefixes do not overreach across sibling names or non-path kinds', () => {
+    const inf = inflightDomains([[bead({ title: 'packages/cli: tighten the flag' })]]);
+    assert.equal(domainClear(bead({ title: 'packages/cli2/src/foo.ts: fix nil' }), inf), true);
+    assert.equal(domainClear(bead({ labels: ['area:cli'] }), inf), true);
+  });
+
   test('a spec-keyed bead collides with a clump MEMBER key, not just the lead', () => {
     // the flying clump's member carries area:core as a secondary key —
     // the whole footprint prices the collision

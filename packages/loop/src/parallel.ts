@@ -75,6 +75,32 @@ export function parallelAdmit(
   return inflight.count < cap && domainClear(bead, inflight);
 }
 
+/** Canonical-key collision. Exact keys collide for every kind; a
+ *  `path:` key is a file-domain interval, so an ancestor directory
+ *  collides with every descendant-or-equal path under it. The slash
+ *  boundary keeps siblings distinct — `packages/cli` and
+ *  `packages/cli2` overlap neither textually nor on disk. */
+function keysCollide(a: string, b: string): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a.startsWith('path:') || !b.startsWith('path:')) {
+    return false;
+  }
+  const pa = a.slice('path:'.length);
+  const pb = b.slice('path:'.length);
+  return pa.startsWith(`${pb}/`) || pb.startsWith(`${pa}/`);
+}
+
+function keyClear(key: string, inflight: Set<string>): boolean {
+  for (const occupied of inflight) {
+    if (keysCollide(key, occupied)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The per-bead disjointness verdict, cap-free — shared by the lead
  *  pick and the clump-member fill. A clump member never enlarges the
  *  fleet count, so the cap is the lead pick's concern; the domain
@@ -89,5 +115,5 @@ export function domainClear(bead: BatchableBead, inflight: InflightDomains): boo
     // fleet and then serializes it (the serial fallback)
     return inflight.count === 0;
   }
-  return keys.every(k => !inflight.keys.has(k));
+  return keys.every(k => keyClear(k, inflight.keys));
 }
