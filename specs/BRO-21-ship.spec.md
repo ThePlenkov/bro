@@ -344,6 +344,14 @@ Post-merge proof:
   unavailable trees keep the missing-check semantics below. A check
   that does report on the landed sha — even a failing one — is always
   the direct evidence and is never overridden by inheritance.
+  Inheritance is scoped by the reporting app (bro-3ski8): a required
+  check the ruleset pins to one integration inherits only a PR-head row
+  that same app reported — a same-named row from any other app, or one
+  the host cannot attribute, is never the pinned check's proof, because
+  name-only matching could cross-inherit a foreign run for content the
+  pinned check never evaluated. A context the ruleset does not pin
+  accepts a report from any source, the host's own semantics, and keeps
+  name-only matching.
 
 Unknown is never green. A missing check or an unreachable host yields
 `unverifiable`. The report uses PR

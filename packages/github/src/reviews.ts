@@ -38,6 +38,7 @@ import type {
   ReviewFacade,
   ReactionKind,
   ReactionResult,
+  RequiredCheckSpec,
   ReviewThread,
   ScanOpts,
   StackMembership,
@@ -147,6 +148,7 @@ interface CommitCheckRun {
   name?: string;
   status?: string;
   conclusion?: string | null;
+  app?: { id?: number | string } | null;
 }
 
 interface CommitStatus {
@@ -157,11 +159,15 @@ interface CommitStatus {
 const runInfo = (r: CommitCheckRun): CheckInfo => {
   const done = r.status === 'completed';
   const conclusion = r.conclusion ?? '';
-  return {
+  const info: CheckInfo = {
     name: r.name ?? '',
     state: done ? conclusion.toUpperCase() : (r.status ?? 'queued').toUpperCase(),
     bucket: done ? (RUN_CONCLUSION_BUCKET.get(conclusion) ?? 'fail') : 'pending',
   };
+  // The reporting app's integration id — the scoping key tree-identical
+  // evidence inheritance matches against the ruleset's pin (bro-3ski8).
+  if (r.app?.id !== undefined) info.app = String(r.app.id);
+  return info;
 };
 
 const statusInfo = (st: CommitStatus): CheckInfo => ({
@@ -211,7 +217,9 @@ type Ruleset = {
   conditions?: { ref_name?: { include?: string[]; exclude?: string[] } };
   rules?: Array<{
     type?: string;
-    parameters?: { required_status_checks?: Array<{ context?: string }> };
+    parameters?: {
+      required_status_checks?: Array<{ context?: string; integration_id?: number | string }>;
+    };
   }>;
 };
 
@@ -286,22 +294,43 @@ const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
   return anyRefMatches(condition.include, baseRef) && !anyRefMatches(condition.exclude, baseRef);
 };
 
+/** Every required-check declaration of the applicable live rulesets,
+ *  in declaration order. */
+const requiredDeclarations = (
+  rulesets: Ruleset[],
+  baseRef: string
+): Array<{ context?: string; integration_id?: number | string }> =>
+  rulesets
+    .filter(r => r.enforcement !== 'disabled')
+    .filter(r => appliesToRef(r, baseRef))
+    .flatMap(r =>
+      (r.rules ?? [])
+        .filter(rule => rule.type === 'required_status_checks')
+        .flatMap(rule => rule.parameters?.required_status_checks ?? [])
+    );
+
 const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
   ...new Set(
-    rulesets
-      .filter(r => r.enforcement !== 'disabled')
-      .filter(r => appliesToRef(r, baseRef))
-      .flatMap(r =>
-        (r.rules ?? [])
-          .filter(rule => rule.type === 'required_status_checks')
-          .flatMap(rule =>
-            (rule.parameters?.required_status_checks ?? []).flatMap(check =>
-              check.context === undefined ? [] : [check.context]
-            )
-          )
-      )
+    requiredDeclarations(rulesets, baseRef).flatMap(check =>
+      check.context === undefined ? [] : [check.context]
+    )
   ),
 ];
+
+/** The required checks with their integration pins (bro-3ski8) —
+ *  deduped by context, first declaration wins. A context declared
+ *  without integration_id accepts a report from any source, so its
+ *  spec carries no app. */
+const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] => {
+  const byName = new Map<string, RequiredCheckSpec>();
+  for (const check of requiredDeclarations(rulesets, baseRef)) {
+    if (check.context === undefined || byName.has(check.context)) continue;
+    const spec: RequiredCheckSpec = { name: check.context };
+    if (check.integration_id !== undefined) spec.app = String(check.integration_id);
+    byName.set(check.context, spec);
+  }
+  return [...byName.values()];
+};
 
 function listedRulesets(raw: unknown): Ruleset[] {
   const pages = Array.isArray(raw) ? raw : [];
@@ -332,7 +361,8 @@ function detailedRulesets(
     .map(r => detail(`repos/${repo}/rulesets/${rulesetId(r)}`));
 }
 
-function requiredStatusChecks(t: PrTarget): string[] {
+/** The PR base's applicable live rulesets, detail documents only. */
+function applicableRulesets(t: PrTarget): { rulesets: Ruleset[]; baseRef: string } {
   const { baseRef } = prMeta(t);
   const raw = ghJson<unknown>([
     'api',
@@ -341,7 +371,17 @@ function requiredStatusChecks(t: PrTarget): string[] {
     `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
   ]);
   const rulesets = detailedRulesets(t.repo, raw, path => ghJson<Ruleset>(['api', path]));
+  return { rulesets, baseRef };
+}
+
+function requiredStatusChecks(t: PrTarget): string[] {
+  const { rulesets, baseRef } = applicableRulesets(t);
   return requiredContexts(rulesets, baseRef);
+}
+
+function requiredStatusCheckSpecs(t: PrTarget): RequiredCheckSpec[] {
+  const { rulesets, baseRef } = applicableRulesets(t);
+  return requiredSpecs(rulesets, baseRef);
 }
 
 function checkAnnotations(
@@ -2442,6 +2482,7 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     commitChecks,
     commitTree,
     requiredStatusChecks,
+    requiredStatusCheckSpecs,
     checkAnnotations,
     reviewedShas,
 

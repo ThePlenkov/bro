@@ -387,6 +387,7 @@ export type {
   PrTarget,
   ReactionKind,
   ReactionResult,
+  RequiredCheckSpec,
   ReviewComment,
   ReviewFacade,
   ReviewThread,

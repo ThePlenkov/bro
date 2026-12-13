@@ -109,6 +109,7 @@ export type ShipHost = Pick<
   | 'prLink'
   | 'prMeta'
   | 'requiredStatusChecks'
+  | 'requiredStatusCheckSpecs'
   | 'commitChecks'
   | 'commitTree'
 >;
@@ -209,8 +210,7 @@ function persist(ctx: RunCtx): void {
 }
 
 type StageEnd =
-  | { status: 'done' }
-  | { status: 'parked' | 'final'; verdict: ShipVerdict; reasons: string[] };
+  { status: 'done' } | { status: 'parked' | 'final'; verdict: ShipVerdict; reasons: string[] };
 type StageHandler = (ctx: RunCtx) => Promise<StageEnd>;
 
 /** merge — the bro merge cycle, observed: the last green gate snapshot

@@ -35,6 +35,10 @@ export interface EvidenceCheck {
   name: string;
   bucket: string;
   state?: string;
+  /** The reporting app's identity as the host names it — absent when
+   *  the host cannot attribute the report. The scoping key an
+   *  app-pinned required check matches on before inheriting. */
+  app?: string;
 }
 
 /** The PR-head evidence a tree-identical landed commit may inherit.
@@ -61,6 +65,14 @@ export interface EvidenceObservation {
   /** required check names for the branch — empty: every check the
    *  commit reports is treated as required */
   required: string[];
+  /** Required-check name → the app/integration the host's ruleset pins
+   *  that context to. Absent pins mean the ruleset accepts a report
+   *  from any source — name-only matching, the host's own semantics.
+   *  A pinned check never inherits a row another app (or no
+   *  attributable app) reported: name-only matching could cross-inherit
+   *  a same-named foreign run as proof of content the pinned check
+   *  never evaluated (bro-3ski8). */
+  requiredApps?: Readonly<Record<string, string>>;
   checks?: EvidenceCheck[];
   /** optional PR-head evidence for checks the landed commit never got */
   inherit?: EvidenceInheritance;
@@ -157,6 +169,23 @@ function sharedTree(inherit: EvidenceInheritance): string | undefined {
   return tree;
 }
 
+/** The head rows that may stand in for a missing required row — exact
+ *  pass/fail buckets under the required name only. An app-pinned
+ *  required check scopes the match to rows the pinned app itself
+ *  reported: a same-named row from any other app, or one the host
+ *  cannot attribute, is never the pinned check's proof. */
+function inheritableRows(
+  checks: EvidenceCheck[],
+  name: string,
+  pin: string | undefined
+): EvidenceCheck[] {
+  return checks.filter(c => {
+    if (c.name !== name) return false;
+    if (c.bucket !== 'pass' && c.bucket !== 'fail') return false;
+    return pin === undefined || c.app === pin;
+  });
+}
+
 /** Inherit one missing row from the PR head only when both commit
  *  objects name the same tree. Only settled rows are content proof: a
  *  pass can prove green, and a genuine failure can prove red, while
@@ -173,7 +202,7 @@ function inheritedRow(row: EvidenceCheckRow, obs: EvidenceObservation, landedSha
   // Aggregate only settled duplicate head rows: cancellation noise must
   // not mask a genuine exact-bucket failure, and pending/skipped runs
   // carry no content proof either way.
-  const settled = inherit.checks.filter(c => c.name === row.name && (c.bucket === 'pass' || c.bucket === 'fail'));
+  const settled = inheritableRows(inherit.checks, row.name, obs.requiredApps?.[row.name]);
   if (settled.length === 0) return row;
   const head = rowFor(row.name, settled);
   return {

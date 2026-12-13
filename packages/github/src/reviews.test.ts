@@ -390,6 +390,48 @@ describe('githubReview', { skip: WIN32 }, () => {
     );
   });
 
+  test('commitChecks carries the reporting app identity of each check-run', () => {
+    const runs = {
+      check_runs: [
+        { name: 'build', status: 'completed', conclusion: 'success', app: { id: 12345 } },
+        { name: 'legacy', status: 'completed', conclusion: 'success' },
+      ],
+    };
+    withFakeGh({ FAKE_GH_RUNS: JSON.stringify(runs), FAKE_GH_STATUS: '{"statuses":[]}' }, () => {
+      const got = githubReview().commitChecks!('acme/widgets', 'abc123');
+      assert.equal(got.find(c => c.name === 'build')?.app, '12345');
+      assert.equal(got.find(c => c.name === 'legacy')?.app, undefined);
+    });
+  });
+
+  test('requiredStatusCheckSpecs carries the ruleset integration pin per context', () => {
+    const detail = JSON.stringify({
+      enforcement: 'active',
+      conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } },
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: {
+            required_status_checks: [
+              { context: 'build-test', integration_id: 12345 },
+              { context: 'CodeQL' },
+            ],
+          },
+        },
+      ],
+    });
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: detail,
+    };
+    withFakeGh(env, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+        { name: 'CodeQL' },
+      ]);
+    });
+  });
+
   test('requiredStatusChecks resolves detail documents, never summary-only list rows', () => {
     const detail = (include: string[], contexts: string[]) =>
       JSON.stringify({

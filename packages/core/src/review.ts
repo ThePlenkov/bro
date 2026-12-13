@@ -46,6 +46,21 @@ export interface CheckInfo {
   state: string;
   /** Rollup bucket — pass | fail | pending | skipping | cancel. */
   bucket: string;
+  /** The reporting app's identity as the host names it (GitHub: the
+   *  check-run app's integration id as a string). Absent when the host
+   *  cannot attribute the report — a legacy commit status carries no
+   *  app identity. Tree-identical evidence inheritance scopes on it:
+   *  a ruleset-pinned required check never inherits a row another app
+   *  (or no attributable app) reported. */
+  app?: string;
+}
+
+/** One required status check as the host's ruleset declares it — the
+ *  context name plus the integration pinned to report it. `app` absent
+ *  means the ruleset accepts the context from any source. */
+export interface RequiredCheckSpec {
+  name: string;
+  app?: string;
 }
 
 export interface ReviewComment {
@@ -389,6 +404,12 @@ export interface ReviewFacade {
    * contexts whose check-run never appeared on the head. */
   requiredStatusChecks?(t: PrTarget): string[];
   requiredStatusChecksAsync?(t: PrTarget): Promise<string[]>;
+  /** The ruleset's required status checks WITH the integration each
+   *  context is pinned to (bro-3ski8) — the scoping key tree-identical
+   *  evidence inheritance matches PR-head rows on. Optional: a host
+   *  without it leaves inheritance matching name-only, the pre-scoping
+   *  semantics. */
+  requiredStatusCheckSpecs?(t: PrTarget): RequiredCheckSpec[];
   /** Every check reported on one commit — check-runs plus legacy
    *  commit statuses — as CheckInfo rows (BRO-21 post-merge evidence).
    *  Optional — a host without it leaves the evidence engine

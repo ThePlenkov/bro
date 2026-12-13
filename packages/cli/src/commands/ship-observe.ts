@@ -18,7 +18,7 @@ import type {
 /** The host surface an evidence read needs. */
 export type EvidenceHost = Pick<
   ReviewFacade,
-  'prMeta' | 'requiredStatusChecks' | 'commitChecks' | 'commitTree'
+  'prMeta' | 'requiredStatusChecks' | 'requiredStatusCheckSpecs' | 'commitChecks' | 'commitTree'
 >;
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -107,6 +107,19 @@ function treeInheritance(
   }
 }
 
+/** Required-check name → the app/integration the ruleset pins it to
+ *  (bro-3ski8) — the scoping key inheritance matches PR-head rows on.
+ *  undefined when the host cannot say or no context is pinned. */
+function appPins(rev: EvidenceHost, t: PrTarget): Record<string, string> | undefined {
+  const specs = rev.requiredStatusCheckSpecs?.(t);
+  if (specs === undefined) return undefined;
+  const pins: Record<string, string> = {};
+  for (const spec of specs) {
+    if (spec.app !== undefined && spec.app !== '') pins[spec.name] = spec.app;
+  }
+  return Object.keys(pins).length > 0 ? pins : undefined;
+}
+
 /** One evidence read — host failures are unverifiable, never green. A
  *  pinned sha (the fanout-validated merge commit) wins over the host's
  *  prMeta answer: the evidence checks the exact commit the child
@@ -127,15 +140,32 @@ export function observeEvidence(
   if (sha !== undefined) base.sha = sha;
   if (rev.commitChecks === undefined || sha === undefined) return { obs: base, meta };
   try {
-    const required = rev.requiredStatusChecks?.(t) ?? [];
-    const checks = rev.commitChecks(t.repo, sha);
-    const obs: EvidenceObservation = { ...base, required, checks };
-    const inherit = treeInheritance(rev, t, meta, sha, required, checks);
-    if (inherit !== undefined) obs.inherit = inherit;
-    return { obs, meta };
+    return { obs: landedObservation({ rev, t, meta, base, sha }), meta };
   } catch (err) {
     return { obs: { ...base, error: errText(err) }, meta };
   }
+}
+
+/** The landed commit's checks plus every opportunistic overlay the
+ *  host can answer — ruleset app pins and tree-identical PR-head
+ *  inheritance. Throws propagate: the caller reads them as
+ *  unverifiable, never green. */
+function landedObservation(read: {
+  rev: EvidenceHost;
+  t: PrTarget;
+  meta: PrMeta;
+  base: EvidenceObservation;
+  sha: string;
+}): EvidenceObservation {
+  const { rev, t, meta, base, sha } = read;
+  const required = rev.requiredStatusChecks?.(t) ?? [];
+  const checks = rev.commitChecks?.(t.repo, sha) ?? [];
+  const obs: EvidenceObservation = { ...base, required, checks };
+  const pins = appPins(rev, t);
+  if (pins !== undefined) obs.requiredApps = pins;
+  const inherit = treeInheritance(rev, t, meta, sha, required, checks);
+  if (inherit !== undefined) obs.inherit = inherit;
+  return obs;
 }
 
 const LIFECYCLES: ReadonlySet<string> = new Set<PrLifecycle>(['OPEN', 'MERGED', 'CLOSED']);
