@@ -4,6 +4,7 @@
  * is pending: gate OK, threads/failures to act on, or timeout.
  */
 import type { ExitGate, PrActState } from './types.ts';
+import { rebaseNeeded } from './exit-gate.ts';
 import { watchBegin, watchEnd, type PendingWatch } from './pending-watch.ts';
 
 export interface GateWaitResult {
@@ -80,7 +81,9 @@ export interface WaitOptions {
 export function gatePending(state: PrActState): boolean {
   return (
     state.state === 'OPEN' &&
-    (state.ciPending > 0 || state.reviewersPending > 0 || state.mergeable === 'UNKNOWN')
+    (state.ciPending > 0 ||
+      state.reviewersPending > 0 ||
+      (state.mergeable === 'UNKNOWN' && !rebaseNeeded(state)))
   );
 }
 

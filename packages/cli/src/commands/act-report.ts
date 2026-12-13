@@ -16,7 +16,8 @@ export function gateLines(state: PrActState, gate: ExitGate): string[] {
     // clickable by convention (AGENTS.md): user-facing PR refs are links —
     // state.url is the PR's own html_url, so this is also GHE-safe
     `pr=[#${state.pr}](${state.url}) ${state.headRef}`,
-    `mergeable=${state.mergeable} merge_state=${state.mergeState} draft=${state.isDraft}`,
+    `mergeable=${state.mergeable} merge_state=${state.mergeState} draft=${state.isDraft} ` +
+      `rebase_needed=${gate.rebase_needed}`,
     `open_threads=${gate.open_threads} ci_pending=${gate.ci_pending} ` +
       `ci_failing=${gate.ci_failing} ` +
       `reviewers_pending=${gate.reviewers_pending} ` +
@@ -66,8 +67,9 @@ export function printStatus(state: PrActState, gate: ExitGate, stale = false): v
     }
   }
   const live = listWatches(process.cwd()).filter(l => l.alive && l.watch.pr === state.pr);
+  const firstLive = live.at(0);
   console.log(
-    `watch=${live.length > 0 ? `live pid=${live[0]!.watch.pid}` : `none — \`bro act wait ${state.pr}\` arms one`}`
+    `watch=${firstLive !== undefined ? `live pid=${firstLive.watch.pid}` : `none — \`bro act wait ${state.pr}\` arms one`}`
   );
   for (const b of gate.blockers) {
     console.log(`  blocker: ${b}`);

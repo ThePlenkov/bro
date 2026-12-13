@@ -19,6 +19,7 @@ test('gatePending: only pending signals keep waiting', () => {
   assert.equal(gatePending(open({ ciPending: 1 })), true);
   assert.equal(gatePending(open({ reviewersPending: 1 })), true);
   assert.equal(gatePending(open({ mergeable: 'UNKNOWN' })), true);
+  assert.equal(gatePending(open({ mergeable: 'UNKNOWN', mergeState: 'DIRTY' })), false);
   assert.equal(gatePending(open()), false);
   assert.equal(gatePending(open({ openThreads: 3 })), false);
   assert.equal(gatePending(open({ state: 'MERGED', ciPending: 1 })), false);
