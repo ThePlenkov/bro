@@ -32,6 +32,7 @@ import { agent, RequestError } from '@agentclientprotocol/sdk/unstable';
 import { AcpServer } from '@agentclientprotocol/sdk/experimental/server';
 import { createNodeHttpHandler } from '@agentclientprotocol/sdk/experimental/node';
 import type {
+  AgentCapabilities,
   AgentContext,
   AgentRequestContext,
   ClientCapabilities,
@@ -39,6 +40,7 @@ import type {
   InitializeRequest,
   InitializeResponse,
   NewSessionRequest,
+  SessionCapabilities,
 } from '@agentclientprotocol/sdk/unstable';
 import {
   acpSessionRetain,
@@ -134,19 +136,60 @@ function hasBackedCapability(value: Record<string, unknown>): boolean {
   );
 }
 
-/** Session-capability flags the brokered surface can back. This is an
- *  allowlist, not a rest-spread blocklist: a future SDK capability must be
- *  reviewed here before the broker can advertise it. `close` is registered;
- *  `additionalDirectories` and `systemPrompt` ride verbatim in session/new. */
+/** The compile-time upgrade guard tying this projection to the SDK's
+ *  capability keys: each Record is exhaustive over `keyof`, so a v2 bump
+ *  that adds a capability key fails typecheck HERE until a human classifies
+ *  it as advertised or masked — a newly-supported capability can never hide
+ *  behind the allowlist silently. `mask` is the default-safe verdict for
+ *  surfaces the broker does not register. */
+const AGENT_CAP_PROJECTION: Record<keyof AgentCapabilities, 'advertise' | 'mask'> = {
+  loadSession: 'mask',
+  promptCapabilities: 'advertise',
+  mcpCapabilities: 'advertise',
+  // the session table rides verbatim in session/new but is filtered
+  // separately through SESSION_CAP_PROJECTION
+  sessionCapabilities: 'advertise',
+  auth: 'mask',
+  providers: 'mask',
+  quota: 'mask',
+  _meta: 'advertise',
+};
+
+/** Session-capability flags the brokered surface can back — `close` is
+ *  registered; `additionalDirectories` and `systemPrompt` ride verbatim in
+ *  session/new. Same exhaustive-guard posture as the top-level table. */
+const SESSION_CAP_PROJECTION: Record<keyof SessionCapabilities, 'advertise' | 'mask'> = {
+  list: 'mask',
+  delete: 'mask',
+  additionalDirectories: 'advertise',
+  systemPrompt: 'advertise',
+  fork: 'mask',
+  archive: 'mask',
+  status: 'mask',
+  options: 'mask',
+  title: 'mask',
+  resume: 'mask',
+  close: 'advertise',
+  _meta: 'advertise',
+};
+
+/** The keys a projection advertises — derived from the table by entries,
+ *  never restated and never a computed access, so the table above is the
+ *  single source of truth. */
+const advertisedKeySet = (projection: Record<string, 'advertise' | 'mask'>): ReadonlySet<string> =>
+  new Set(
+    Object.entries(projection)
+      .filter(([, verdict]) => verdict === 'advertise')
+      .map(([key]) => key)
+  );
+
+const SESSION_CAP_ADVERTISED = advertisedKeySet(SESSION_CAP_PROJECTION);
+const AGENT_CAP_ADVERTISED = advertisedKeySet(AGENT_CAP_PROJECTION);
+
 function maskSessionCapabilities(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const source = value as Record<string, unknown>;
-  const kept = capabilityObject([
-    ['close', source.close],
-    ['additionalDirectories', source.additionalDirectories],
-    ['systemPrompt', source.systemPrompt],
-    ['_meta', source._meta],
-  ]);
+  const kept = capabilityObject(Object.entries(source).filter(([key]) => SESSION_CAP_ADVERTISED.has(key)));
   return hasBackedCapability(kept) ? kept : undefined;
 }
 
@@ -158,11 +201,11 @@ function maskSessionCapabilities(value: unknown): Record<string, unknown> | unde
 function maskAgentCapabilities(agentCapabilities: unknown): InitializeResponse['agentCapabilities'] {
   if (typeof agentCapabilities !== 'object' || agentCapabilities === null) return undefined;
   const source = agentCapabilities as Record<string, unknown>;
-  const masked = capabilityObject([
-    ['promptCapabilities', source.promptCapabilities],
-    ['mcpCapabilities', source.mcpCapabilities],
-    ['_meta', source._meta],
-  ]);
+  const masked = capabilityObject(
+    Object.entries(source).filter(
+      ([key]) => key !== 'sessionCapabilities' && AGENT_CAP_ADVERTISED.has(key)
+    )
+  );
   const maskedSession = maskSessionCapabilities(source.sessionCapabilities);
   if (maskedSession !== undefined) masked.sessionCapabilities = maskedSession;
   return hasBackedCapability(masked) ? masked : undefined;

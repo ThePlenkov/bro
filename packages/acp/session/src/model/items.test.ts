@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { ArchiveRow } from '../archive/index.ts';
 import { dayLabel, hhmm } from '../wire/fmt.ts';
-import { type Item, MAX_ITEMS, type Op, SessionModel, type ToolItem } from './items.ts';
+import { copyItem, type Item, MAX_ITEMS, type Op, SessionModel, type ToolItem } from './items.ts';
 
 /** The item's text payload — every non-tool item carries one. */
 const txt = (i: Item | undefined): string => (i !== undefined && 'text' in i ? i.text : '');
@@ -211,6 +211,15 @@ describe('SessionModel — content classification', () => {
     const tool = m.items[0]! as ToolItem;
     assert.deepEqual(tool.content, [{ kind: 'terminal', id: 'term-9' }]);
     assert.ok(m.dump().join('\n').includes('terminal output is not archived'));
+  });
+
+  test('session references survive the dump and the copy path', () => {
+    const m = new SessionModel();
+    m.feed(done([{ type: 'session', sessionId: 'child-1' }]));
+    const tool = m.items[0]! as ToolItem;
+    assert.deepEqual(tool.content, [{ kind: 'session', sessionId: 'child-1' }]);
+    assert.ok(m.dump().join('\n').includes('[session child-1]'));
+    assert.ok(copyItem(tool).includes('[session child-1]'));
   });
 
   test('unknown content types stay visible', () => {

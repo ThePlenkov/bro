@@ -734,6 +734,32 @@ function handlePlanUpdate(session: Session, update: Extract<SessionUpdate, { ses
   };
 }
 
+/** v2 `plan_update` — the keyed successor of the v1 `plan` variant. The model surface is a
+ *  SINGLE entry-list plan, so an items-type update maps exactly like v1 (replace in full, flag
+ *  the turn); a markdown plan has no surface here and takes the explicit-ignore path like every
+ *  other unimplemented semantic. Multi-plan keying cannot be represented — the single surface
+ *  holds the latest items plan, and `plan_removed` clears it. */
+function handlePlanUpdateV2(
+  session: Session,
+  update: Extract<SessionUpdate, { sessionUpdate: "plan_update" }>,
+  onDebug?: (info: ModelDebugInfo) => void,
+): Session {
+  const content = update.plan;
+  if (content.type !== "items") {
+    onDebug?.({ kind: "ignored_session_update", sessionUpdate: update.sessionUpdate });
+    return session;
+  }
+  const entries: readonly PlanEntry[] = content.entries.map((entry) => ({
+    ...entry,
+    content: sanitise(entry.content),
+  }));
+  return {
+    ...session,
+    plan: entries,
+    turn: session.turn ? { ...session.turn, planReportedThisTurn: true } : session.turn,
+  };
+}
+
 /** A recognised variant outside the implemented subset. The table names it explicitly (so a
  *  new SDK union member is a compile error here) and the debug hook records the deliberate skip. */
 function ignoreSessionUpdate(
@@ -766,8 +792,8 @@ const SESSION_UPDATE_HANDLERS: {
   config_option_update: (session, update) => replaceConfigOptions(session, update.configOptions),
   current_mode_update: (session, update, _at, onDebug) => handleCurrentMode(session, update.currentModeId, onDebug),
   available_commands_update: (session, update) => ({ ...session, commands: sanitiseCommands(update.availableCommands) }),
-  plan_update: ignoreSessionUpdate,
-  plan_removed: ignoreSessionUpdate,
+  plan_update: (session, update, _at, onDebug) => handlePlanUpdateV2(session, update, onDebug),
+  plan_removed: (session) => ({ ...session, plan: [] }),
   notice: ignoreSessionUpdate,
   compaction_update: ignoreSessionUpdate,
   compaction_summary_chunk: ignoreSessionUpdate,

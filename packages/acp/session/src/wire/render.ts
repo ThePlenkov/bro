@@ -397,7 +397,7 @@ export class AcpRenderer {
       case 'terminal':
         return [`│  ${this.dim(`terminal output is not archived (terminal ${c.id})`)}`];
       case 'session':
-        return [`│  ${this.dim(`[session ${c.sessionId}]`)}`];
+        return [`│  ${this.dim(clip(`[session ${c.sessionId}]`))}`];
       case 'unknown':
         return [`│  ${this.dim(`[${c.type}]`)}`];
     }

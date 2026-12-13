@@ -114,3 +114,13 @@ test('nested-session tool content renders as an explicit reference line', () => 
     ['▸ nested session child-session']
   );
 });
+
+test('a long nested-session id stays inside the requested width', () => {
+  const rows = acpCardRows(
+    tool({ content: [{ type: 'session_reference', sessionId: 'x'.repeat(100) }] }),
+    20
+  );
+  for (const row of rows) {
+    assert.ok(lineText(row.segments).length <= 20, 'row exceeds the requested width');
+  }
+});

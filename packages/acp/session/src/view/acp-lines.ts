@@ -393,7 +393,7 @@ export const acpCardRows = /* NOSONAR typescript:S3776 */ (
     } else if (c.type === 'session_reference') {
       blank();
       rows.push({
-        segments: [{ text: `▸ nested session ${clipTo(c.sessionId, w - 16)}`, token: 'arg' }],
+        segments: [{ text: `▸ nested session ${clipTo(c.sessionId, w - 17)}`, token: 'arg' }],
       });
     } else {
       if (EMPTY_OUTPUT(c.text)) continue;

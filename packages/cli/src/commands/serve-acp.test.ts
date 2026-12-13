@@ -90,8 +90,20 @@ function openClient(url: string): TestClient {
 
 /** The serve wiring every test repeats — a fake upstream agent behind
  *  the real brokered transport. */
-const listenAcp = (fake: FakeAcpAgent) =>
-  listen(deps({ acp: acpTransport(CFG, { acp: { peer: fake.app } }) }));
+const listenAcp = async (fake: FakeAcpAgent) => {
+  // the transport pool outlives the HTTP server unless disposed — close
+  // the logical transport before the listening server so no upstream
+  // pool state survives the test
+  const transport = acpTransport(CFG, { acp: { peer: fake.app } });
+  const r = await listen(deps({ acp: transport }));
+  return {
+    url: r.url,
+    close: async () => {
+      transport.dispose();
+      await r.close();
+    },
+  };
+};
 
 describe('serve /api/v1/acp — the native ACP transport', () => {
   test('initialize answers the upstream handshake with brokered capabilities masked', async () => {

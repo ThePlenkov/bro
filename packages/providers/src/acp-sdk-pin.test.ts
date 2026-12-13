@@ -3,7 +3,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import type { SessionUpdate, ToolCallContent } from '@agentclientprotocol/sdk/unstable';
+import type {
+  AgentCapabilities,
+  AuthMethod,
+  SessionUpdate,
+  ToolCallContent,
+} from '@agentclientprotocol/sdk/unstable';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const SDK_RANGE = '^2.15.0';
@@ -44,10 +49,13 @@ function declaresSdk(path: string): boolean {
 }
 
 function sdkDeclaringPackages(): string[] {
-  return packageFiles(join(ROOT, 'packages'))
-    .filter(declaresSdk)
-    .map(path => relative(ROOT, path))
-    .sort();
+  return (
+    packageFiles(join(ROOT, 'packages'))
+      .filter(declaresSdk)
+      // relative() is backslash-separated on Windows — normalize before the POSIX compare
+      .map(path => relative(ROOT, path).replaceAll('\\', '/'))
+      .sort()
+  );
 }
 
 function assertWorkspaceRanges(lock: Lockfile): void {
@@ -73,4 +81,13 @@ test('the live dependency typechecks the unstable v2 surfaces this migration con
   const cursorUpdate: SessionUpdate = { sessionUpdate: 'cursor_update', cursorId: 'cursor-1' };
   assert.equal(sessionContent.type, 'session');
   assert.equal(cursorUpdate.sessionUpdate, 'cursor_update');
+});
+
+test('the unstable entry exports the auth/capability types the resume path consumes', () => {
+  // a rename of either type in a future v2 fails THIS test's compile,
+  // not the acp-worker usage site — the pin guard exercises them directly
+  const authMethod: AuthMethod = { type: 'terminal', id: 'devin', name: 'Devin login' };
+  const capabilities: AgentCapabilities = {};
+  assert.equal(authMethod.id, 'devin');
+  assert.deepEqual(capabilities, {});
 });
