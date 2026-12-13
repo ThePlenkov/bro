@@ -2905,6 +2905,15 @@ function claimClump(ctx: LoopCtx, seen: Set<string>, budget: number): ReadyBead[
   }
   const lead = pickLead(ctx, candidates);
   if (!lead) {
+    // A parallel admission with no picked lead is inconclusive, not
+    // drained: every admitted candidate may have failed the dep gate
+    // or raced away, while a still-disjoint bead behind them remains
+    // claimable on the next probe. Only an empty admitted set is the
+    // collision hold claimClump marked above; both shapes must keep
+    // tryClaim from writing the terminal drain verdict.
+    if (ctx.cfg.parallel > 1 && candidates.length > 0) {
+      ctx.q.parallelHeld = true;
+    }
     if (foreign > 0) {
       ctx.deps.say(`loop: ${foreign} foreign-scope bead(s) remain — not claimable in this project`);
     }

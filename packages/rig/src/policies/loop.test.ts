@@ -387,6 +387,18 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
       }
     });
   }
+
+  test('a raced admitted candidate is an inconclusive tick, never a drain', async () => {
+    const w = claimingWorld({ parallel: 2, maxOpen: 2, maxOpenTotal: 0, diskMinSlots: 0 });
+    w.ctx.q.stack.push(member([flyCli], w.root));
+    w.candidates.push({ candidates: [freeWeb], foreign: 0 });
+    // the candidate passes the disjointness proof but loses the claim
+    // race inside pickLead — the queue still owes another probe
+    w.ctx.deps.claimUpTo = () => [];
+
+    assert.equal(await loopPolicy.tryClaim(w.ctx), false);
+    assert.equal(w.ctx.q.drained, false);
+  });
 });
 
 describe('loopPolicy.onPark — the park transition', () => {
