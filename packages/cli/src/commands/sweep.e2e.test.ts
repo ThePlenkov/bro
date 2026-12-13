@@ -651,6 +651,41 @@ describe('bro sweep run', () => {
     }
   });
 
+  test('a symlinked .agents/sweep escaping the repo refuses and writes nothing outside', () => {
+    const f = fixture([closed('fx-old', 60, { labels: ['sweep:distilled'] })]);
+    inside(f.main, f.root, () => {
+      const outside = join(f.root, 'outside-sweep-target');
+      mkdirSync(outside, { recursive: true });
+      mkdirSync(join(f.main, '.agents'), { recursive: true });
+      dirLink({ target: outside, path: join(f.main, '.agents', 'sweep') });
+
+      const r = f.run(['run']);
+      assert.equal(r.code, 1, r.stderr);
+      assert.match(r.stderr, /resolves outside the repository root/);
+      // nothing landed outside the repo, and the bead survives — no prune
+      assert.equal(readdirSync(outside).length, 0);
+      assert.ok(readBeads(f.db).some(b => b.id === 'fx-old'));
+    });
+  });
+
+  test('a symlinked sweep dir staying inside the repo is not confinement-refused', () => {
+    const f = fixture([closed('fx-old', 60, { labels: ['sweep:distilled'] })]);
+    inside(f.main, f.root, () => {
+      const insideTarget = join(f.main, 'in-repo-vault');
+      mkdirSync(insideTarget, { recursive: true });
+      mkdirSync(join(f.main, '.agents'), { recursive: true });
+      dirLink({ target: insideTarget, path: join(f.main, '.agents', 'sweep') });
+
+      const r = f.run(['run']);
+      // the confinement check passes — in-repo resolution is fine. git
+      // itself cannot commit through the symlink, so the sync-verify
+      // backstop refuses prune instead: nothing burns, nothing escapes.
+      assert.equal(r.code, 1, r.stderr);
+      assert.doesNotMatch(r.stderr, /resolves outside the repository root/);
+      assert.ok(readBeads(f.db).some(b => b.id === 'fx-old'));
+    });
+  });
+
   test('nothing old enough → done without touching the archive', () => {
     const f = fixture([closed('fx-recent', 5)]);
     inside(f.main, f.root, () => {

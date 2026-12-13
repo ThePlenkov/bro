@@ -180,6 +180,16 @@ const windowsDriveAbsolute = (path: string): boolean =>
   path[1] === ':' &&
   (path[2] === '/' || path[2] === '\\');
 
+/** Boundary-safe containment test on two realpaths: `rel` escaping means
+ *  `..` exactly, a `..`-prefixed hop, or an absolute result (cross-drive
+ *  on win32). Equality — the root itself — is contained. */
+function realpathEscapes(realRoot: string, realTarget: string): boolean {
+  const rel = relative(realRoot, realTarget);
+  // the first hop is '..' exactly when the target is the parent or
+  // beneath it — boundary-safe without a second startsWith operand
+  return isAbsolute(rel) || rel.split(sep)[0] === '..';
+}
+
 /** Structured debt metadata is repo-relative by contract. Anything
  *  absolute or escaping the root is reported and skipped — never a write
  *  candidate, never a silent drop. */
@@ -233,8 +243,7 @@ function repoRelative(root: string, path: string): string | undefined {
     // realpath failure makes the evidence unverifiable rather than confined.
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
     const realTarget = realpathSync(probe);
-    const realRel = relative(realRoot, realTarget);
-    if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+    if (realpathEscapes(realRoot, realTarget)) {
       return undefined;
     }
   } catch {
@@ -1011,6 +1020,26 @@ function printRunDryRun(cfg: SweepCfg, gate: TaskRow[], burn: TaskRow[], flatten
   }
 }
 
+/** The archive dir's lexical confinement (syncedArtifactDir) collapses
+ *  `..` but says nothing about symlinks: a symlinked component under
+ *  .agents can resolve outside the repo, and bd export would write the
+ *  archive outside the synced set while verifyArchiveSynced then fails
+ *  to find it. Realpath the ensured dir against the real root —
+ *  symlinked parents that stay inside the repo are fine; escapes refuse. */
+function assertSweepDirConfined(root: string, absDir: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- root comes from dataRefRoot, the repo-confined data dir
+  const realRoot = realpathSync(root);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- absDir is ensured just above; realpath only reads it
+  const realDir = realpathSync(absDir);
+  if (realpathEscapes(realRoot, realDir)) {
+    fail(
+      'sweep dir resolves outside the repository root through a symlink — ' +
+        'refusing to archive outside the synced set',
+      1
+    );
+  }
+}
+
 /** Archive — issues JSONL + per-bead provenance dump (bd prune drops
  *  provenance rows with the bead — verified behavior, so the dump
  *  joins the archive). Returns the issues file for the sync check plus
@@ -1025,6 +1054,7 @@ function archiveBurn(
 ): { issuesFile: string; provFailed: string[] } {
   const absDir = resolve(root, cfg.dir);
   ensureSweepDir(absDir);
+  assertSweepDirConfined(root, absDir);
   const issuesFile = join(absDir, `${ts}.jsonl`);
   const provFile = join(absDir, `${ts}.provenance.jsonl`);
   bd(['export', '-o', issuesFile], root);
