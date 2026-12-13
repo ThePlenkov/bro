@@ -52,6 +52,7 @@ import {
   gitDirOf,
   isLinkedGitDir,
   parseWorktreePorcelain,
+  type ProcRootOverride,
   removeMergedWorktree,
   type WorktreeInfo,
 } from './work.ts';
@@ -662,12 +663,13 @@ function releaseMergedCheckout(
   here: WorktreeInfo,
   main: WorktreeInfo | undefined,
   gitDir: string | null,
-  headRef: string
+  headRef: string,
+  probe: ProcRootOverride
 ): boolean {
   if (gitDir && isLinkedGitDir(gitDir) && main) {
     // linked worktree on the merged branch — remove it, then the caller
     // retires the branch it sat on
-    return removeMergedWorktree(root, here, main);
+    return removeMergedWorktree(root, here, main, probe);
   }
   if (main !== undefined && here.path === main.path) {
     // the main checkout itself sits on the merged branch — switch back to
@@ -691,7 +693,11 @@ function releaseMergedCheckout(
  * only ever runs after a merge that actually landed. Best-effort — every
  * step reports and a dirty tree is kept, never force-removed.
  */
-export function cleanupAfterMerge(headRef: string, headSha: string): void {
+export function cleanupAfterMerge(
+  headRef: string,
+  headSha: string,
+  probe: ProcRootOverride = {}
+): void {
   const cwd = process.cwd();
   // cwd may be a subdirectory — resolve the containing worktree root
   // before matching against `worktree list` paths
@@ -701,7 +707,10 @@ export function cleanupAfterMerge(headRef: string, headSha: string): void {
   const here = all.find(w => w.path === root);
   const gitDir = gitDirOf(cwd);
 
-  if (here?.branch === headRef && !releaseMergedCheckout(root, here, main, gitDir, headRef)) {
+  if (
+    here?.branch === headRef &&
+    !releaseMergedCheckout(root, here, main, gitDir, headRef, probe)
+  ) {
     return;
   }
   // the watcher need not run inside the PR's worktree — a detached wait
@@ -716,7 +725,7 @@ export function cleanupAfterMerge(headRef: string, headSha: string): void {
         w.prunable === undefined &&
         existsSync(w.path)
     );
-    if (holder !== undefined && !removeMergedWorktree(holder.path, holder, main)) {
+    if (holder !== undefined && !removeMergedWorktree(holder.path, holder, main, probe)) {
       return;
     }
   }

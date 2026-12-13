@@ -1376,6 +1376,45 @@ export function isAncestor(tip: string, oid: string): boolean {
   return gitTry(['merge-base', '--is-ancestor', tip, oid]).code === 0;
 }
 
+/** Test-only process-table override for fixture isolation. Production
+ *  callers omit it and scan the host table; a test can point at an empty
+ *  fixture root so an external editor/watch process inspecting the
+ *  fixture cannot veto the behavior under test. */
+export interface ProcRootOverride {
+  procDir?: string;
+}
+
+/** Every live-occupant veto for a merged worktree, reported at the
+ *  point of refusal. A process rooted in the tree — cwd inside it, or
+ *  argv executing its files (a `node <wt>/dist serve` runs deleted code
+ *  after removal; bro-1usa8's zombie serve) — and a hook/registry claim
+ *  both outrank the merge verdict on the PR: it says nothing about what
+ *  the worktree is still HOSTING. */
+function worktreeOccupied(root: string, main: WorktreeInfo, probe: ProcRootOverride): boolean {
+  const rooted = processesRootedIn(root, probe.procDir);
+  if (rooted.length > 0) {
+    const who = rooted.map(h => `${h.pid} (${h.cmd.slice(0, 80)})`).join(', ');
+    console.error(`cleanup: ${root} hosts live process(es): ${who} — worktree kept`);
+    return true;
+  }
+  if (worktreeHasLiveSession(root, probe.procDir)) {
+    console.error(`cleanup: ${root} is a live session's worktree — worktree kept`);
+    return true;
+  }
+  // a registry-pinned agent occupant whose process runs OUTSIDE the
+  // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
+  // the registry is the only witness (bro-giznr)
+  const occupants = Object.entries(readAgentRegistry(main.path)).filter(
+    ([, e]) => typeof e.worktree === 'string' && resolve(e.worktree) === resolve(root)
+  );
+  if (occupants.length > 0) {
+    const who = occupants.map(([, e]) => e.agentId).join(', ');
+    console.error(`cleanup: ${root} hosts registry agent(s): ${who} — worktree kept`);
+    return true;
+  }
+  return false;
+}
+
 /** Remove the linked worktree the merged branch was checked out in,
  *  via the main checkout. Returns false when the tree must be kept —
  *  locked (explicit human intent; `work leave` holds the same line even
@@ -1389,7 +1428,8 @@ export function isAncestor(tip: string, oid: string): boolean {
 export function removeMergedWorktree(
   root: string,
   here: WorktreeInfo,
-  main: WorktreeInfo
+  main: WorktreeInfo,
+  probe: ProcRootOverride = {}
 ): boolean {
   if (here.locked !== undefined) {
     const why = here.locked ? ` (${here.locked})` : '';
@@ -1398,30 +1438,7 @@ export function removeMergedWorktree(
     );
     return false;
   }
-  // a process rooted in the tree — cwd inside it, or argv executing its
-  // files (a `node <wt>/dist serve` runs deleted code after removal;
-  // bro-1usa8's zombie serve) — the merge verdict on the PR says
-  // nothing about what the worktree is still HOSTING. Kept, not lost.
-  const rooted = processesRootedIn(root);
-  if (rooted.length > 0) {
-    const who = rooted.map(h => `${h.pid} (${h.cmd.slice(0, 80)})`).join(', ');
-    console.error(`cleanup: ${root} hosts live process(es): ${who} — worktree kept`);
-    return false;
-  }
-  if (worktreeHasLiveSession(root)) {
-    console.error(`cleanup: ${root} is a live session's worktree — worktree kept`);
-    return false;
-  }
-  // a registry-pinned agent occupant whose process runs OUTSIDE the
-  // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
-  // the merge verdict says nothing about who still works inside
-  // (bro-giznr: the cleanup removed a tree under a live pane agent)
-  const occupants = Object.entries(readAgentRegistry(main.path)).filter(
-    ([, e]) => typeof e.worktree === 'string' && resolve(e.worktree) === resolve(root)
-  );
-  if (occupants.length > 0) {
-    const who = occupants.map(([mol, e]) => e.agentId ?? mol).join(', ');
-    console.error(`cleanup: ${root} hosts registry agent(s): ${who} — worktree kept`);
+  if (worktreeOccupied(root, main, probe)) {
     return false;
   }
   const status = gitTry([
