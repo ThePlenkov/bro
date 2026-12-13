@@ -122,6 +122,7 @@ export type {
   SinkDef,
   SinkType,
 } from './config.ts';
+export { loadConfigAsync, loadConfigLayersAsync } from './config-async.ts';
 export {
   API_WIRES,
   cliCommandModel,

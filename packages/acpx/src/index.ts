@@ -106,7 +106,7 @@ async function agentNameFromArchive(archive: string): Promise<string> {
   return agent;
 }
 
-interface AcpxLocalSessionRecord {
+export interface AcpxLocalSessionRecord {
   recordId: string;
   acpSessionId?: string;
   name?: string;
@@ -187,6 +187,57 @@ function archiveIdentityMatches(
   return record.cwd === cwd;
 }
 
+/** One `acpx <agent> sessions list --local` spawn, validated. */
+async function listLocalSessionRecords(
+  agent: string,
+  options: AcpxCliOptions
+): Promise<AcpxLocalSessionRecord[]> {
+  const listed = await runAcpxArgv<unknown>([agent, 'sessions', 'list', '--local'], options);
+  if (!Array.isArray(listed)) {
+    throw new Error(`acpx ${agent} sessions list --local returned non-array JSON`);
+  }
+  return listed.map(localSessionRecord);
+}
+
+/** Per-agent memo for `sessions list --local` (bro-vvlzr). A machine-wide
+ *  archive enumeration probes one liveness per SESSION, but the list
+ *  answer is per AGENT — sessions sharing an agent share one spawn
+ *  instead of scaling the sweep's spawn count with the ledger. Keyed by
+ *  the agent token exactly (argv identity, never cwd-scoped: `--local`
+ *  is machine-wide for the agent; the cwd filter applies to matching,
+ *  not to listing). Mirrors archive.ts's RegistryReadCache idiom: the
+ *  promise itself is memoized so concurrent probes of one agent join
+ *  the same in-flight spawn, and a REJECTED read is evicted so one
+ *  transient acpx failure retries on the next session rather than
+ *  replaying machine-wide. The cache's lifetime is one enumeration —
+ *  export/prune resolution deliberately re-lists because record state
+ *  (closed, presence) is the destructive operation's evidence. */
+export type AcpxLocalSessionsCache = Map<string, Promise<AcpxLocalSessionRecord[]>>;
+
+export function createAcpxLocalSessionsCache(): AcpxLocalSessionsCache {
+  return new Map();
+}
+
+function listLocalSessionRecordsCached(
+  agent: string,
+  options: AcpxCliOptions,
+  cache: AcpxLocalSessionsCache | undefined
+): Promise<AcpxLocalSessionRecord[]> {
+  if (cache === undefined) {
+    return listLocalSessionRecords(agent, options);
+  }
+  const hit = cache.get(agent);
+  if (hit !== undefined) {
+    return hit;
+  }
+  const read = listLocalSessionRecords(agent, options);
+  cache.set(agent, read);
+  read.catch(() => {
+    if (cache.get(agent) === read) cache.delete(agent);
+  });
+  return read;
+}
+
 /** Resolve bro's `<host>:<sid>` archive identity against acpx's local
  *  records before invoking a name-scoped CLI verb. acpx 0.24's export
  *  positional is a session NAME, while bro's sid is usually the ACP session
@@ -196,13 +247,10 @@ function archiveIdentityMatches(
 async function resolveArchiveRecord(
   key: ArchiveSessionKey,
   cwd: string | undefined,
-  options: AcpxCliOptions
+  options: AcpxCliOptions,
+  cache?: AcpxLocalSessionsCache
 ): Promise<AcpxLocalSessionRecord | undefined> {
-  const listed = await runAcpxArgv<unknown>([key.agent, 'sessions', 'list', '--local'], options);
-  if (!Array.isArray(listed)) {
-    throw new Error(`acpx ${key.agent} sessions list --local returned non-array JSON`);
-  }
-  const records = listed.map(localSessionRecord);
+  const records = await listLocalSessionRecordsCached(key.agent, options, cache);
   const matches = records.filter(record => archiveIdentityMatches(record, key, cwd));
   if (matches.length === 0) return undefined;
   if (matches.length !== 1) {
@@ -399,11 +447,12 @@ const withRecordTime = (
 export async function probeArchiveSessionLiveness(
   session: string,
   cwd?: string,
-  options: AcpxCliOptions = {}
+  options: AcpxCliOptions = {},
+  listCache?: AcpxLocalSessionsCache
 ): Promise<AcpxArchiveLiveness> {
   const key = splitArchiveSessionKey(session);
   try {
-    const record = await resolveArchiveRecord(key, cwd, options);
+    const record = await resolveArchiveRecord(key, cwd, options, listCache);
     if (record === undefined) {
       return { state: 'missing', reason: 'no acpx-local record' };
     }

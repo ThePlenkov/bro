@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  createAcpxLocalSessionsCache,
   createArchiveClient,
   probeArchiveSessionLiveness,
   splitArchiveSessionKey,
@@ -457,6 +458,106 @@ test(
         ).state,
         'unverifiable'
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'liveness probes share one sessions list spawn per agent through the cache',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-list-cache-'));
+    try {
+      const twoRecords = JSON.stringify([
+        {
+          acpxRecordId: 'rec-1',
+          acpSessionId: 'sess-1',
+          name: 'work-one',
+          cwd: '/repo',
+          closed: true,
+        },
+        {
+          acpxRecordId: 'rec-2',
+          acpSessionId: 'sess-2',
+          name: 'work-two',
+          cwd: '/repo',
+          closed: true,
+        },
+      ]);
+      const rig = fakeAcpx(dir, twoRecords);
+      const cache = createAcpxLocalSessionsCache();
+      const [first, second] = await Promise.all([
+        probeArchiveSessionLiveness('claude:sess-1', '/repo', { executable: rig.fake }, cache),
+        probeArchiveSessionLiveness('claude:sess-2', '/repo', { executable: rig.fake }, cache),
+      ]);
+      assert.equal(first.state, 'inactive');
+      assert.equal(second.state, 'inactive');
+      const lists = rig.calls().filter(call => call.includes('list'));
+      assert.equal(lists.length, 1, 'two same-agent probes spawned more than one list');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'the list cache is keyed per agent — foreign agents still list their own records',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-list-cache-agents-'));
+    try {
+      const rig = fakeAcpx(dir, '[]');
+      const cache = createAcpxLocalSessionsCache();
+      await probeArchiveSessionLiveness('claude:nope', '/repo', { executable: rig.fake }, cache);
+      await probeArchiveSessionLiveness('codex:nope', '/repo', { executable: rig.fake }, cache);
+      const lists = rig.calls().filter(call => call.includes('list'));
+      assert.equal(lists.length, 2, 'per-agent batching collapsed distinct agents');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'a rejected list is evicted — the next probe retries instead of replaying the failure',
+  posixOnly,
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-acpx-list-cache-evict-'));
+    try {
+      const failing = join(dir, 'failing-acpx');
+      writeFileSync(failing, '#!/bin/sh\nexit 1\n', 'utf8');
+      chmodSync(failing, 0o755);
+      const cache = createAcpxLocalSessionsCache();
+      const bad = await probeArchiveSessionLiveness(
+        'claude:sess-1',
+        '/repo',
+        {
+          executable: failing,
+        },
+        cache
+      );
+      assert.equal(bad.state, 'unverifiable');
+      const rig = fakeAcpx(
+        dir,
+        JSON.stringify([
+          {
+            acpxRecordId: 'rec-1',
+            acpSessionId: 'sess-1',
+            name: 'work-one',
+            cwd: '/repo',
+            closed: true,
+          },
+        ])
+      );
+      const good = await probeArchiveSessionLiveness(
+        'claude:sess-1',
+        '/repo',
+        { executable: rig.fake },
+        cache
+      );
+      assert.equal(good.state, 'inactive', 'the evicted failure replayed instead of retrying');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
-import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir, gitTry } from './git.ts';
+import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from './git.ts';
 import {
   cacheKey,
   type FileProbe,
@@ -2324,7 +2324,7 @@ export function defineConfig<T extends Partial<BroConfig> & Record<string, unkno
 // Unwrap the default export — a real ESM namespace (Module tag) OR tsx's
 // plain {default: …} shape — while `export default null` must still hit
 // the non-object fallback, not leak a wrapper through `??`
-function unwrapDefault(mod: unknown): unknown {
+export function unwrapDefault(mod: unknown): unknown {
   if (typeof mod !== 'object' || mod === null) {
     return mod;
   }
@@ -2374,6 +2374,20 @@ function loadTsConfig(name: string, path: string): unknown {
   }
 }
 
+/** The load-failure warning both config-file read twins emit — the
+ *  hint translates the loader's raw error into the repo's fix. */
+export function warnConfigLoadFailure(name: string, err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err);
+  let hint = ` (${msg})`;
+  if (/module is not defined|exports is not defined/.test(msg)) {
+    hint = ' (this repo is ESM — use `export default`, not module.exports)';
+  } else if (/Transform failed|Expected identifier/.test(msg)) {
+    hint =
+      ' (this dir resolves as CommonJS — use `module.exports` or add `"type": "module"` to package.json)';
+  }
+  console.error(`warning: ${name} failed to load — skipping${hint}`);
+}
+
 /** Reads one config file; undefined = failed (caller falls back to
  *  jsonl-only — a broken file must not silently enable beads). */
 function readConfigFile(name: string, path: string): unknown {
@@ -2383,15 +2397,7 @@ function readConfigFile(name: string, path: string): unknown {
     }
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    let hint = ` (${msg})`;
-    if (/module is not defined|exports is not defined/.test(msg)) {
-      hint = ' (this repo is ESM — use `export default`, not module.exports)';
-    } else if (/Transform failed|Expected identifier/.test(msg)) {
-      hint =
-        ' (this dir resolves as CommonJS — use `module.exports` or add `"type": "module"` to package.json)';
-    }
-    console.error(`warning: ${name} failed to load — skipping${hint}`);
+    warnConfigLoadFailure(name, err);
     return undefined;
   }
 }
@@ -2465,8 +2471,8 @@ function mainWorktreeRoot(cwd: string): string | null {
       if (!statSync(gitfile).isFile()) {
         continue;
       }
-      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitfile, 'utf8'));
-      if (m && resolve(dir, m[1].trim()) === common) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- gitfile is the sibling-dir .git marker the scan itself constructed
+      if (gitfilePinsCommon(readFileSync(gitfile, 'utf8'), dir, common)) {
         return dir;
       }
     } catch {
@@ -2474,6 +2480,14 @@ function mainWorktreeRoot(cwd: string): string | null {
     }
   }
   return null;
+}
+
+/** The pure `.git`-file match both mainWorktreeRoot twins share — the
+ *  checkout's own marker is the only back-pointer a `--separate-git-dir`
+ *  layout leaves. */
+export function gitfilePinsCommon(content: string, dir: string, common: string): boolean {
+  const target = /^gitdir:\s*(.+)$/m.exec(content)?.[1];
+  return target !== undefined && resolve(dir, target.trim()) === common;
 }
 
 /** The three config layers, ascending precedence — global user, then
@@ -2698,7 +2712,7 @@ interface LayerRecord {
  *  .json-only scans have no expiry (the fingerprint IS the content). */
 const TS_LAYER_RECORD_TTL_MS = 60_000;
 
-function layerRecordFile(cacheDir: string, dirHash: string, layer: ConfigLayerName): string {
+export function layerRecordFile(cacheDir: string, dirHash: string, layer: ConfigLayerName): string {
   return join(cacheDir, `config-layer-${layer}-${dirHash}.json`);
 }
 
@@ -2711,8 +2725,66 @@ function layerRecordFile(cacheDir: string, dirHash: string, layer: ConfigLayerNa
  *  from `base` (already the record's `dir` pin); recomputing their
  *  worktree-root twin on every read would cost a git probe a hit must
  *  not pay. */
-function layerRecordKey(base: string, layer: ConfigLayerName): string {
+export function layerRecordKey(base: string, layer: ConfigLayerName): string {
   return cacheKey(layer === 'global' ? `${base}@${globalConfigDir()}` : base);
+}
+
+/** The hit payload half of record validation — a hand-edited or
+ *  version-stale record must not feed a malformed hit to the merge. */
+function layerRecordHitValid(hit: Partial<ConfigLayerHit> | null, layer: ConfigLayerName): boolean {
+  if (hit === null) {
+    return true;
+  }
+  if (typeof hit !== 'object' || Array.isArray(hit)) {
+    return false;
+  }
+  if (hit.layer !== layer || typeof hit.dir !== 'string' || typeof hit.file !== 'string') {
+    return false;
+  }
+  // `hit` is cache input wearing a partial compile-time shape — keep the
+  // runtime payload unknown until the object/array checks below prove it.
+  const raw: unknown = hit.raw;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return false;
+  }
+  if (!isJsonData(raw)) {
+    return false;
+  }
+  return hit.pluginsRaw === undefined || isJsonData(hit.pluginsRaw);
+}
+
+/** Pure record validation both layer-record read twins share: every
+ *  field the merge contract needs is proven here, EXCEPT the probe
+ *  fingerprint hold (that check is IO — statProbe vs statProbeAsync).
+ *  Undefined means miss → live scan (fail-open). */
+export function layerRecordShape(
+  rec: Record<string, unknown>,
+  base: string,
+  layer: ConfigLayerName
+): { probes: FileProbe[]; hit: ConfigLayerHit | null; broken: string[] } | undefined {
+  if (rec.v !== 1 || rec.dir !== base || rec.layer !== layer) {
+    return undefined;
+  }
+  if (!Array.isArray(rec.probes) || !Array.isArray(rec.broken)) {
+    return undefined;
+  }
+  if (!rec.broken.every(b => typeof b === 'string')) {
+    return undefined;
+  }
+  // TTL only bounds records whose scan touched .ts — everything else
+  // lives purely on the mtime/size fingerprint
+  if (typeof rec.ts === 'number' && Date.now() - rec.ts >= TS_LAYER_RECORD_TTL_MS) {
+    return undefined;
+  }
+  const hit = rec.hit as Partial<ConfigLayerHit> | null;
+  if (!layerRecordHitValid(hit, layer)) {
+    return undefined;
+  }
+  return {
+    probes: rec.probes as FileProbe[],
+    hit: hit as ConfigLayerHit | null,
+    broken: rec.broken as string[],
+  };
 }
 
 function readLayerRecord(
@@ -2726,46 +2798,47 @@ function readLayerRecord(
   try {
     const file = layerRecordFile(cacheDir, layerRecordKey(base, layer), layer);
     const rec = readCacheFile(file);
-    if (rec === undefined || rec.v !== 1 || rec.dir !== base || rec.layer !== layer) {
+    if (rec === undefined) {
       return undefined;
     }
-    if (
-      !Array.isArray(rec.probes) ||
-      !Array.isArray(rec.broken) ||
-      !rec.broken.every(b => typeof b === 'string')
-    ) {
+    const shape = layerRecordShape(rec, base, layer);
+    if (shape === undefined || !probesHold(shape.probes)) {
       return undefined;
     }
-    // TTL only bounds records whose scan touched .ts — everything else
-    // lives purely on the mtime/size fingerprint
-    if (typeof rec.ts === 'number' && Date.now() - rec.ts >= TS_LAYER_RECORD_TTL_MS) {
-      return undefined;
-    }
-    if (!probesHold(rec.probes as FileProbe[])) {
-      return undefined;
-    }
-    const hit = rec.hit as Partial<ConfigLayerHit> | null;
-    // a hand-edited or version-stale record must not feed a malformed
-    // hit to the merge — prove the fields the result contract needs
-    if (
-      hit !== null &&
-      (typeof hit !== 'object' ||
-        Array.isArray(hit) ||
-        hit.layer !== layer ||
-        typeof hit.dir !== 'string' ||
-        typeof hit.file !== 'string' ||
-        typeof hit.raw !== 'object' ||
-        hit.raw === null ||
-        Array.isArray(hit.raw) ||
-        !isJsonData(hit.raw) ||
-        (hit.pluginsRaw !== undefined && !isJsonData(hit.pluginsRaw)))
-    ) {
-      return undefined;
-    }
-    return { hit: hit as ConfigLayerHit | null, broken: rec.broken as string[] };
+    return { hit: shape.hit, broken: shape.broken };
   } catch {
     return undefined; // any cache failure → live scan (fail-open)
   }
+}
+
+/** Pure record construction both write twins share. Undefined means the
+ *  scan result must not be cached: a scan that touched an existing .ts
+ *  may have evaluated code, so the record is written only when the
+ *  parsed shapes serialize losslessly — functions/cycles would silently
+ *  corrupt on the way back. */
+export function buildLayerRecord(
+  base: string,
+  layer: ConfigLayerName,
+  probes: FileProbe[],
+  hit: ConfigLayerHit | null,
+  broken: string[]
+): LayerRecord | undefined {
+  const tsTainted = probes.some(p => p.exists && p.path.endsWith('.ts'));
+  if (
+    hit !== null &&
+    (!isJsonData(hit.raw) || (hit.pluginsRaw !== undefined && !isJsonData(hit.pluginsRaw)))
+  ) {
+    return undefined;
+  }
+  return {
+    v: 1,
+    dir: base,
+    layer,
+    ...(tsTainted ? { ts: Date.now() } : {}),
+    probes,
+    hit,
+    broken,
+  };
 }
 
 function writeLayerRecord(
@@ -2779,26 +2852,10 @@ function writeLayerRecord(
   if (cacheDir === null) {
     return;
   }
-  // a scan that touched an existing .ts may have evaluated code — the
-  // record is still written (parse once per TTL window) but only when
-  // the parsed shapes serialize losslessly; functions/cycles would
-  // silently corrupt on the way back
-  const tsTainted = probes.some(p => p.exists && p.path.endsWith('.ts'));
-  if (
-    hit !== null &&
-    (!isJsonData(hit.raw) || (hit.pluginsRaw !== undefined && !isJsonData(hit.pluginsRaw)))
-  ) {
+  const record = buildLayerRecord(base, layer, probes, hit, broken);
+  if (record === undefined) {
     return;
   }
-  const record: LayerRecord = {
-    v: 1,
-    dir: base,
-    layer,
-    ...(tsTainted ? { ts: Date.now() } : {}),
-    probes,
-    hit,
-    broken,
-  };
   writeCacheFile(
     layerRecordFile(cacheDir, layerRecordKey(base, layer), layer),
     record,
@@ -2812,23 +2869,18 @@ function writeLayerRecord(
  *  layer. `probes`, when passed, records the stat fingerprint of every
  *  candidate looked at — the layer record cache's invalidation set
  *  (spec bro-gwh2a). */
-function probeLayerCandidate(
+/** The pure half of a candidate probe, given the file's loaded raw —
+ *  both scan IO twins share it. A valid non-object root ("str", […], 42)
+ *  is not a config — spreading it would silently produce garbage keys. */
+export function absorbLayerRaw(
   layer: ConfigLayerName,
   dir: string,
   name: string,
+  path: string,
+  raw: unknown,
   layers: ConfigLayerHit[],
-  broken: string[],
-  probes?: FileProbe[]
-): 'missing' | 'broken' | 'loaded' {
-  const path = join(dir, name);
-  const probe = statProbe(path);
-  probes?.push(probe);
-  if (!probe.exists) {
-    return 'missing';
-  }
-  const raw = readConfigFile(name, path);
-  // a valid non-object root ("str", […], 42) is not a config —
-  // spreading it would silently produce garbage keys
+  broken: string[]
+): 'broken' | 'loaded' {
   if (raw === undefined || !isPlainObject(raw)) {
     if (raw !== undefined) {
       console.error(`${name}: root must be an object — skipping`);
@@ -2849,6 +2901,23 @@ function probeLayerCandidate(
     ...('plugins' in raw ? { pluginsRaw: raw.plugins } : {}),
   });
   return 'loaded';
+}
+
+function probeLayerCandidate(
+  layer: ConfigLayerName,
+  dir: string,
+  name: string,
+  layers: ConfigLayerHit[],
+  broken: string[],
+  probes?: FileProbe[]
+): 'missing' | 'broken' | 'loaded' {
+  const path = join(dir, name);
+  const probe = statProbe(path);
+  probes?.push(probe);
+  if (!probe.exists) {
+    return 'missing';
+  }
+  return absorbLayerRaw(layer, dir, name, path, readConfigFile(name, path), layers, broken);
 }
 
 /** Probe one dir's candidate names for a layer — the first existing
@@ -2886,13 +2955,13 @@ function scanConfigLayer(
   }
 }
 
-export function loadConfig(
-  cwd: string = process.cwd(),
-  /** Plugin-registered section schemas — key = configKey, applied over the
-   *  merged raw. A throwing schema falls back to schema(undefined). */
-  sections: Record<string, ConfigSection<unknown>> = {},
-  /** Layer subset — forwarded to loadConfigLayers. */
-  only?: readonly ConfigLayerName[]
+/** The pure merge tail both loadConfig twins share — given the layer
+ *  scan result, every step here is computation: precedence merge,
+ *  section schemas, the global-only fleet-cap pin, and the routing
+ *  chain cross-validation. */
+export function configFromLayers(
+  { layers, broken }: ConfigLayersResult,
+  sections: Record<string, ConfigSection<unknown>>
 ): BroConfig & Record<string, unknown> {
   // every exit path applies section schemas — a registered plugin
   // section must resolve to its defaults even with no usable config file
@@ -2901,7 +2970,6 @@ export function loadConfig(
     applySections(config, {}, sections);
     return config;
   };
-  const { layers, broken } = loadConfigLayers(cwd, only);
   if (layers.length === 0) {
     // a config that exists but fails never silently enables beads —
     // jsonl-only in that case, defaults otherwise
@@ -2925,11 +2993,20 @@ export function loadConfig(
       : [],
   };
   applySections(config, merged, sections);
-  // fleet.providerCaps is machine-wide operator policy — the caps are
-  // counted across every repo and every session source, so only the
-  // global layer may set them. A repo-layer entry (committed policy or
-  // a checkout's local file) would let one repo raise its own ceiling;
-  // warn and pin the global-layer value over whatever the merge made.
+  pinGlobalFleetCaps(config, layers);
+  dropUnpinnedRoutingEntries(config);
+  return config;
+}
+
+/** fleet.providerCaps is machine-wide operator policy — the caps are
+ *  counted across every repo and every session source, so only the
+ *  global layer may set them. A repo-layer entry (committed policy or
+ *  a checkout's local file) would let one repo raise its own ceiling;
+ *  warn and pin the global-layer value over whatever the merge made. */
+function pinGlobalFleetCaps(
+  config: BroConfig & Record<string, unknown>,
+  layers: readonly ConfigLayerHit[]
+): void {
   const repoCaps = layers.some(
     l => l.layer !== 'global' && isPlainObject(l.raw.fleet) && 'providerCaps' in l.raw.fleet
   );
@@ -2945,36 +3022,62 @@ export function loadConfig(
       isPlainObject(globalFleet) ? globalFleet.providerCaps : undefined
     ),
   };
-  // cross-section validation — the sections parse independently, but a
-  // routing chain entry is only sound WITH its model pin: inline, or
-  // inherited from providers.<name>.model. An unpinned entry falls back
-  // to the lane default at use-time and leaks the wrong model into the
-  // lane (drill 2026-10-30 minimax-model-mismatch, bro-1lvvx). The drop
-  // lands here where both sections are resolved; an entry naming an
-  // unknown provider stays a use-time error, not a parse-time drop.
+}
+
+/** One routing-chain entry is sound only WITH its model pin — inline,
+ *  or inherited from providers.<name>.model. An unpinned entry falls
+ *  back to the lane default at use-time and leaks the wrong model into
+ *  the lane (drill 2026-10-30 minimax-model-mismatch, bro-1lvvx). */
+function routingEntryPinned(
+  cls: string,
+  config: BroConfig & Record<string, unknown>,
+  entry: { provider: string; model?: string }
+): boolean {
+  if (entry.model !== undefined) {
+    return true;
+  }
+  // hasOwn pins the lookup to configured keys — a routing entry naming an
+  // unknown provider must read as unpinned here, never as an inherited member.
+  const provider = Object.hasOwn(config.providers, entry.provider)
+    ? config.providers[entry.provider]
+    : undefined;
+  if (provider?.model !== undefined) {
+    return true;
+  }
+  console.error(
+    `bro.config: fleet.routing.${cls}.chain entry '${entry.provider}' pins no model and providers.${entry.provider} carries none — entry dropped`
+  );
+  return false;
+}
+
+/** Cross-section validation — the sections parse independently, so the
+ *  routing chain drops land here where both sides are resolved. An
+ *  entry naming an unknown provider stays a use-time error, not a
+ *  parse-time drop. */
+function dropUnpinnedRoutingEntries(config: BroConfig & Record<string, unknown>): void {
   for (const [cls, row] of Object.entries(config.fleet.routing)) {
-    const chain = row.chain.filter(e => {
-      if (e.model !== undefined) {
-        return true;
-      }
-      if (config.providers[e.provider]?.model !== undefined) {
-        return true;
-      }
-      console.error(
-        `bro.config: fleet.routing.${cls}.chain entry '${e.provider}' pins no model and providers.${e.provider} carries none — entry dropped`
-      );
-      return false;
-    });
-    if (chain.length !== row.chain.length) {
-      if (chain.length === 0) {
-        console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
-        delete config.fleet.routing[cls];
-      } else {
-        row.chain = chain;
-      }
+    const chain = row.chain.filter(e => routingEntryPinned(cls, config, e));
+    if (chain.length === row.chain.length) {
+      continue;
+    }
+    if (chain.length === 0) {
+      console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
+      delete config.fleet.routing[cls];
+    } else {
+      row.chain = chain;
     }
   }
-  return config;
+}
+
+export function loadConfig(
+  cwd: string = process.cwd(),
+  /** Plugin-registered section schemas — key = configKey, applied over the
+   *  merged raw. A throwing schema falls back to schema(undefined). */
+  sections: Record<string, ConfigSection<unknown>> = {},
+  /** Layer subset — forwarded to loadConfigLayers. */
+  only?: readonly ConfigLayerName[]
+): BroConfig & Record<string, unknown> {
+  return configFromLayers(loadConfigLayers(cwd, only), sections);
 }
 
 /** Relative specs anchor at the config's own dir — an inherited config's

@@ -7,8 +7,19 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { registerConnector, scrubEnv, testGit } from '@broject/core';
-import { archiveEligibleProbeFor, GUARD_PROBES, parseIdleFloor } from './guard-probes.ts';
+import {
+  registerConnector,
+  scrubEnv,
+  testGit,
+  unregisterConnector,
+  type ReviewFacade,
+} from '@broject/core';
+import {
+  archiveEligibleProbeFor,
+  defaultArchiveEligibleEdges,
+  GUARD_PROBES,
+  parseIdleFloor,
+} from './guard-probes.ts';
 import { SPEC_CONNECTORS } from './spec-connectors.ts';
 import { initRepo, insideAsync, installFakeBd } from './commands/testrepo.ts';
 
@@ -339,6 +350,35 @@ describe('archive-eligible probe — the retention verdict as a guard predicate'
       })
     )({}, '/wt');
     assert.equal(typeof r === 'boolean' ? r : r.ok, true);
+  });
+
+  test('the production openPr edge reads its connector pin through async config discovery', async () => {
+    const name = 'archive-probe-config-fixture';
+    const reads: string[] = [];
+    const host = {
+      prsForBranchAsync: async (branch: string) => {
+        reads.push(branch);
+        return branch === 'feature' ? [42] : [];
+      },
+    } as unknown as ReviewFacade;
+    const connector = { name, reviews: () => host };
+    const { root, main } = initRepo('bro-archive-openpr-config-', dir => {
+      writeFileSync(
+        join(dir, 'bro.config.ts'),
+        `export default { connectors: { reviews: ${JSON.stringify(name)} } };\n`
+      );
+    });
+    registerConnector(connector);
+    try {
+      await insideAsync(main, root, async () => {
+        const openPr = defaultArchiveEligibleEdges().openPr;
+        assert.equal(await openPr(main, 'feature'), 42);
+        assert.equal(await openPr(main, 'main'), null);
+        assert.deepEqual(reads, ['feature', 'main']);
+      });
+    } finally {
+      unregisterConnector(name);
+    }
   });
 
   test('the production registry entry executes on a real path instead of only the injected factory', async () => {
