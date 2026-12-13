@@ -277,7 +277,18 @@ function createCtx(resources: CtxResources): Ctx {
   return ctx;
 }
 
-function effectiveLoopConfig(cfg: LoopConfig, argv: string[]): LoopConfig {
+function parallelWidth(raw: string | undefined, configured: number): number {
+  const value = num(raw, configured, 1);
+  if (Number.isInteger(value)) {
+    return value;
+  }
+  // a fractional width has no honest fleet interpretation — cap 2.5
+  // admits three clumps once the count comparison truncates the width
+  console.error('bro loop: invalid parallel width (must be an integer >= 1)');
+  process.exit(2);
+}
+
+export function effectiveLoopConfig(cfg: LoopConfig, argv: string[]): LoopConfig {
   return {
     ...cfg,
     mergeTimeoutMin: num(flag(argv, '--merge-timeout'), cfg.mergeTimeoutMin),
@@ -288,7 +299,7 @@ function effectiveLoopConfig(cfg: LoopConfig, argv: string[]): LoopConfig {
     worktreeWarn: num(flag(argv, '--worktree-warn'), cfg.worktreeWarn, 0),
     diskMinSlots: num(flag(argv, '--disk-min-slots'), cfg.diskMinSlots, 0),
     batch: num(flag(argv, '--batch'), cfg.batch, 1),
-    parallel: num(flag(argv, '--parallel'), cfg.parallel, 1),
+    parallel: parallelWidth(flag(argv, '--parallel'), cfg.parallel),
     batchMinPriority: flag(argv, '--batch-min-priority')
       ? Number(flag(argv, '--batch-min-priority'))
       : cfg.batchMinPriority,
