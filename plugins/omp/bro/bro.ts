@@ -8555,7 +8555,7 @@ const beadsConnector = {
 				if (own.length > 0) {
 					let wiring = "";
 					try {
-						const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors);
+						const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors, { quiet: true });
 						const cur = rev.currentPrAsync === void 0 ? await Promise.resolve(rev.currentPr()) : await rev.currentPrAsync();
 						if (cur && cur.state === "OPEN" && own[0].id !== void 0) wiring = ` — or wire the landing: \`bro act wait ${cur.pr} --bead ${own[0].id} --merge --cleanup\` (the bead closes when the commits land, never at handoff)`;
 					} catch {}
@@ -8650,11 +8650,13 @@ async function remoteUrlAsync(dir) {
 	return r.code === 0 && r.out.trim() !== "" ? r.out.trim() : void 0;
 }
 /** Auto-detect picks memoized per (kind, dir, remote URL, registry
-*  shape) — a command resolves the same facade twice (auth gate, then
-*  the facade itself); the memo keeps the ambiguity warning single.
-*  The URL sits in the key so a mid-process `git remote set-url`
-*  re-resolves instead of serving a stale pick; registry length does
-*  the same for a later registerConnector. */
+*  shape, diagnostics mode) — a command resolves the same facade twice
+*  (auth gate, then the facade itself); the memo keeps the ambiguity
+*  warning single. The URL sits in the key so a mid-process
+*  `git remote set-url` re-resolves instead of serving a stale pick;
+*  registry length does the same for a later registerConnector. The
+*  diagnostics mode sits in the key because quiet hook resolution must
+*  not consume the one warning an operator spelling would have seen. */
 const pickMemo = /* @__PURE__ */ new Map();
 /** Ambiguity warning policy — only the bare eligible[0] fallback
 *  deserves a pin hint: a remote or project-layout claim is the
@@ -8670,6 +8672,13 @@ function warnIfAmbiguous(kind, providers, pick, claimed) {
 	if (pick === providers[0] && others.length > 0 && others.every(nameOnly)) return;
 	console.error(`warning: ${providers.map((c) => c.name).join(", ")} all provide "${kind}" — using ${pick.name}; set connectors.${kind} in bro.config.json`);
 }
+/** Hook planes need the same pick with none of the operator advice. The
+*  seam stays outside warnIfAmbiguous so the warning policy itself keeps
+*  one shape: decide whether an ambiguous pick deserves a pin hint. */
+function warnAmbiguityUnlessQuiet(kind, providers, pick, claimed, quiet) {
+	if (quiet) return;
+	warnIfAmbiguous(kind, providers, pick, claimed);
+}
 /** The named-connector short-circuit — an explicit `connector:`/`prefer`
 *  pin wins outright and never pays the remote probe. */
 function namedConnector(kind, providers, opts) {
@@ -8682,8 +8691,8 @@ function namedConnector(kind, providers, opts) {
 /** Auto-detect once the remote URL is resolved — memo + remote/dir
 *  match + ambiguity warning. Shared by the sync and async picks so
 *  both resolve through identical precedence. */
-function pickConnectorAuto(kind, ctx, providers, url) {
-	const key = `${kind}\0${ctx.dir}\0${url ?? ""}\0${registry.length}`;
+function pickConnectorAuto(kind, ctx, providers, url, quiet = false) {
+	const key = `${kind}\0${ctx.dir}\0${url ?? ""}\0${registry.length}\0${String(quiet)}`;
 	const memo = pickMemo.get(key);
 	if (memo !== void 0) return memo;
 	const eligible = providers.filter((c) => c.optIn !== true && !c.optInFacades?.includes(kind));
@@ -8691,7 +8700,7 @@ function pickConnectorAuto(kind, ctx, providers, url) {
 	const dir = remote === void 0 ? eligible.find((c) => c.matchDir?.(ctx.dir)) : void 0;
 	const pick = remote ?? dir ?? eligible[0];
 	if (!pick) throw new Error(providers.length === 0 ? `no connector provides "${kind}"` : `every "${kind}" provider is opt-in — set connectors.${kind} in bro.config.json`);
-	warnIfAmbiguous(kind, providers, pick, remote !== void 0 || dir !== void 0);
+	warnAmbiguityUnlessQuiet(kind, providers, pick, remote !== void 0 || dir !== void 0, quiet);
 	pickMemo.set(key, pick);
 	return pick;
 }
@@ -8699,13 +8708,13 @@ function pickConnectorAuto(kind, ctx, providers, url) {
 *  probing so both resolve through the same precedence. */
 function pickConnector(kind, ctx, opts) {
 	const providers = registry.filter((c) => typeof c[kind] === "function");
-	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, remoteUrl(ctx.dir));
+	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, remoteUrl(ctx.dir), opts.quiet === true);
 }
 /** Async pickConnector — the remote probe rides gitTryAsync so a hook
 *  sweep's resolution doesn't freeze sibling timers on spawnSync. */
 async function pickConnectorAsync(kind, ctx, opts) {
 	const providers = registry.filter((c) => typeof c[kind] === "function");
-	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, await remoteUrlAsync(ctx.dir));
+	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, await remoteUrlAsync(ctx.dir), opts.quiet === true);
 }
 /** Resolve the facade a command needs. Throws when nothing provides it —
 *  callers that probe rather than require should catch or pre-check
@@ -8734,8 +8743,11 @@ async function facadeNameAsync(kind, ctx, opts = {}) {
 }
 /** facade('reviews') bound to a dir — the common resolution path for
 *  review-host commands (act/debt/hooks). */
-function reviewHost(dir = process.cwd(), prefer) {
-	return facade("reviews", { dir }, { prefer });
+function reviewHost(dir = process.cwd(), prefer, opts = {}) {
+	return facade("reviews", { dir }, {
+		prefer,
+		quiet: opts.quiet
+	});
 }
 /** Async-resolution tasksAsync — the probe-path twin for hook sweeps:
 *  identical precedence, but the connector pick's remote probe rides

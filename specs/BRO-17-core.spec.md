@@ -5423,8 +5423,11 @@ writes its own perf row via `flushPerf`; bro-36sx7.9 removes the
 duplicate for the `bro hooks` spelling too), `registerTelegramSink`
 (no sink delivery happens on the hook path — `deliverSinks` is only
 reached from `bro notify`/`bus`/`serve`), the doc-verb `fallback`, and
-`--version`/`--help` command handling (argv goes straight to
-`runHooksCommand`, which already treats unknown events fail-open).
+`--version` and the bootstrap's generic `--help` command handling.
+Explicit help is instead answered inside `runHooksCommand` (`--help` or
+`-h`, including the bootstrap's `bro help hooks` rewrite) before the
+stdin read; a bare invocation remains the silent launcher capability
+probe, and unknown events still fail open.
 
 Replicated verbatim: the `BRO_LOG_TIMESTAMP=1` console wrap — it is
 env-gated (zero cost unset) and keeps `hooks install`/`perf`/`status`

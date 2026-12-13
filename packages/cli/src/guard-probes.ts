@@ -306,7 +306,7 @@ async function asyncHasUnpushed(cwd: string, branch: string): Promise<boolean | 
  *  failure is undefined → fail closed. */
 function openPrSync(cwd: string, branch: string): number | null | undefined {
   try {
-    const prs = reviewHost(cwd, loadConfig(cwd).connectors).prsForBranch(branch);
+    const prs = reviewHost(cwd, loadConfig(cwd).connectors, { quiet: true }).prsForBranch(branch);
     return prs.length === 0 ? null : prs[0];
   } catch {
     return undefined;
