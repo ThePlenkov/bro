@@ -66,6 +66,7 @@ import {
   printUsage,
   type ReviewFacade,
   readAgentRegistry,
+  readAgentRegistryFile,
   reviewHost,
   sessionIdFromEnv,
   sessionProject,
@@ -85,6 +86,7 @@ import {
   liveWorkDetails,
   ownerTag,
   processesRootedIn,
+  registryEntryHoldsClaim,
   worktreeClaim,
   worktreeClaimInfo,
   worktreeGitDir,
@@ -1403,9 +1405,27 @@ function worktreeOccupied(root: string, main: WorktreeInfo, probe: ProcRootOverr
   }
   // a registry-pinned agent occupant whose process runs OUTSIDE the
   // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
-  // the registry is the only witness (bro-giznr)
-  const occupants = Object.entries(readAgentRegistry(main.path)).filter(
-    ([, e]) => typeof e.worktree === 'string' && resolve(e.worktree) === resolve(root)
+  // the registry is the only witness (bro-giznr). The row is a claim,
+  // not proof of life: fuse it with the same pid/pidStart/.exit/handle
+  // evidence the litter sweep reads, or a dead worker vetoes forever.
+  const registryPath = agentRegistryPath(main.path);
+  if (registryPath === null) {
+    console.error(`cleanup: agent registry path unverifiable — worktree kept`);
+    return true;
+  }
+  let registry: Record<string, AgentRegistryEntry>;
+  try {
+    registry = readAgentRegistryFile(registryPath);
+  } catch {
+    console.error(`cleanup: agent registry unreadable — worktree kept`);
+    return true;
+  }
+  const agentsHome = join(dirname(registryPath), 'agents');
+  const occupants = Object.entries(registry).filter(
+    ([, e]) =>
+      typeof e.worktree === 'string' &&
+      resolve(e.worktree) === resolve(root) &&
+      registryEntryHoldsClaim(agentsHome, e)
   );
   if (occupants.length > 0) {
     const who = occupants.map(([, e]) => e.agentId).join(', ');
