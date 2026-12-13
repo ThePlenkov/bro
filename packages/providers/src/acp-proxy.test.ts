@@ -500,7 +500,7 @@ describe('acpProxy — verbatim forwarding', () => {
       await assert.rejects(
         r.acp.request('_bro/archiveStatus', { sessionId }),
         (e: unknown) =>
-          e instanceof RequestError && e.code === -32603 && /<unprintable error>/.test(e.message)
+          e instanceof RequestError && e.code === -32603 && /\[unprintable error\]/.test(e.message)
       );
     } finally {
       assert.equal(await close(r), 0);

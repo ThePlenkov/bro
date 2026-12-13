@@ -170,7 +170,9 @@ class PumpMachine {
     if (this.settleWake?.current) return this.settleWake.promise;
     let resolveWake!: () => void;
     const promise = new Promise<'settle'>(resolve => {
-      resolveWake = () => resolve('settle');
+      resolveWake = () => {
+        resolve('settle');
+      };
     });
     const wake = { promise, resolve: resolveWake, current: true };
     this.settleWake = wake;

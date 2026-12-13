@@ -404,7 +404,7 @@ export const errText = (e: unknown): string => {
     // Hostile rejections are wire input too: a null-prototype object or a
     // throwing toString must degrade to a printable placeholder, never
     // throw inside an error path that owns a response or a ledger slot.
-    return '<unprintable error>';
+    return '[unprintable error]';
   }
 };
 /** A broken stop probe must be visible, but a long-lived session must not

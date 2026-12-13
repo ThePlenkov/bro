@@ -249,6 +249,7 @@ function commonDirCall(
 function resolvedCommonDir(dir: string, common: string): string {
   const abs = resolve(dir, common);
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing the already resolve()d git-common path, same trust boundary as the sync twin and mainWorktreeRoot
     return realpathSync(abs);
   } catch {
     return abs;
