@@ -56,7 +56,7 @@ import {
 } from '@broject/core';
 import type { ExitCode } from '@broject/core';
 import { NatsBridge, type LocalBus } from '@broject/mesh';
-import { flag } from './args.ts';
+import { flag, positionals } from './args.ts';
 import { driveLockPath, runDriveCommand } from './drive.ts';
 import { runLoopCommand } from './loop.ts';
 import { driveSection, MAX_INTERVAL_SEC, MIN_INTERVAL_SEC } from './drive-config.ts';
@@ -242,9 +242,7 @@ function recordedPidAlive(rec: DaemonRecord): boolean {
 }
 
 export type DaemonUpDecision =
-  | { kind: 'refuse-worker' }
-  | { kind: 'already'; pid: number }
-  | { kind: 'spawn' };
+  { kind: 'refuse-worker' } | { kind: 'already'; pid: number } | { kind: 'spawn' };
 
 /** `up` is idempotent: a live supervisor (daemon-spawned or a raw
  *  `bro drive --every`) reports rather than doubles; workers pin
@@ -965,6 +963,16 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
   if (verb === undefined) {
     usage();
   }
+  // strict per-surface validation (bro audit P0a): the deprecation
+  // signposts once pointed at a `--rig` spelling this dispatcher
+  // silently ignored while starting the default drive daemon — a
+  // mistyped or migrated flag must error loudly, never steer the
+  // supervisor into the wrong kind. The daemon surface is exactly
+  // `--every` + `--loop`; nothing else parses here.
+  positionals(argv, new Set(['--every']), {
+    boolFlags: new Set(['--loop', '--help']),
+    strict: true,
+  });
   const main = mainWorktree().path;
   const broCfg = loadBroConfig(main) as Record<string, unknown>;
   const isLoop = argv.includes('--loop');
