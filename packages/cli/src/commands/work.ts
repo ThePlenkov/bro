@@ -66,6 +66,7 @@ import {
   printUsage,
   type ReviewFacade,
   readAgentRegistry,
+  readAgentRegistryFile,
   reviewHost,
   sessionIdFromEnv,
   sessionProject,
@@ -85,6 +86,7 @@ import {
   liveWorkDetails,
   ownerTag,
   processesRootedIn,
+  registryEntryHoldsClaim,
   worktreeClaim,
   worktreeClaimInfo,
   worktreeGitDir,
@@ -1403,9 +1405,27 @@ function worktreeOccupied(root: string, main: WorktreeInfo, probe: ProcRootOverr
   }
   // a registry-pinned agent occupant whose process runs OUTSIDE the
   // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
-  // the registry is the only witness (bro-giznr)
-  const occupants = Object.entries(readAgentRegistry(main.path)).filter(
-    ([, e]) => typeof e.worktree === 'string' && resolve(e.worktree) === resolve(root)
+  // the registry is the only witness (bro-giznr). The row is a claim,
+  // not proof of life: fuse it with the same pid/pidStart/.exit/handle
+  // evidence the litter sweep reads, or a dead worker vetoes forever.
+  const registryPath = agentRegistryPath(main.path);
+  if (registryPath === null) {
+    console.error(`cleanup: agent registry path unverifiable — worktree kept`);
+    return true;
+  }
+  let registry: Record<string, AgentRegistryEntry>;
+  try {
+    registry = readAgentRegistryFile(registryPath);
+  } catch {
+    console.error(`cleanup: agent registry unreadable — worktree kept`);
+    return true;
+  }
+  const agentsHome = join(dirname(registryPath), 'agents');
+  const occupants = Object.entries(registry).filter(
+    ([, e]) =>
+      typeof e.worktree === 'string' &&
+      resolve(e.worktree) === resolve(root) &&
+      registryEntryHoldsClaim(agentsHome, e)
   );
   if (occupants.length > 0) {
     const who = occupants.map(([, e]) => e.agentId).join(', ');
@@ -1457,7 +1477,22 @@ export function removeMergedWorktree(
     );
     return false;
   }
-  // initialized submodules need a second --force to override
+  // deletion-time revalidation: a concurrent respawn can publish a live
+  // claim AFTER the first occupancy verdict but before removal — re-read
+  // the evidence at the last possible moment so the window shrinks to the
+  // remove syscall itself. The double scan is cheap; the alternative is a
+  // deleted checkout under a starting worker. Full fencing against a claim
+  // landing DURING the syscall needs registry write locking — beyond a
+  // bugfix bead's scope.
+  if (worktreeOccupied(root, main, probe)) {
+    return false;
+  }
+  return executeMergedRemoval(root, here, main);
+}
+
+/** The removal proper, once every guard has passed — initialized
+ *  submodules need a second --force to override. */
+function executeMergedRemoval(root: string, here: WorktreeInfo, main: WorktreeInfo): boolean {
   const force = hasSubmodules(root) ? ['--force', '--force'] : ['--force'];
   const res = gitTry(['-C', main.path, 'worktree', 'remove', ...force, root]);
   if (res.code !== 0) {
