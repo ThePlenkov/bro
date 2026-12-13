@@ -100,7 +100,7 @@ There are at least three formula families, not the two visible in the checked-in
 ## 3. Overlap triage — what is redundant, what is merely layered
 
 | Overlap/collision | Verified evidence | Audit verdict |
-|---|---|---|
+| --- | --- | --- |
 | `bro query <plan>` vs `bro run <plan>` vs grouped `bro plan query <plan>` | The query plugin's own summary advertises both `bro query <plan.toml>` and `kind = "query"` via `bro run` (`packages/cli/src/plugins.ts:1302-1319`); `run` is the generic kind dispatcher (`plugins.ts:1393-1398`). | Layered invocation, not harmful duplication. Keep `bro plan run` as generic executor and `bro plan query` as domain convenience; flat `bro query` remains compatibility. Do not create more per-kind aliases. |
 | `delegate --detach` vs `agents run` | `--detach` is explicitly “the same spawn 'bro agents run' resolves” (`packages/cli/src/commands/delegate.ts:146-150`) and calls `spawnStepAgent` with an adhoc step (`delegate.ts:208-243`). | Same mechanism, different use case. Keep `delegate --detach` as the agent-to-agent work activation surface; keep `agents run` as operator/backend supervision. Document the boundary rather than merging. |
 | `act merge` vs `merge` vs `ship` | `bro merge` is the idempotent full cycle (`packages/cli/src/commands/merge.ts:1-9`); ship composes that cycle with evidence (`packages/cli/src/commands/ship.ts:1-9`); `act merge` is the primitive in `act-land.ts`. | Not redundant. Confusing naming, but capabilities are layered. Keep all three; improve help text instead of collapsing. |
@@ -165,7 +165,7 @@ Notes:
 Grouped compatibility mapping for current flat spellings. Ellipses mean “same arguments”.
 
 | Current spelling | Canonical spelling | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `bro act …` | `bro review act …` | no behavior change |
 | `bro merge …` | `bro review merge …` | full merge cycle; distinct from `review act merge` primitive |
 | `bro debt …` | `bro review debt …` | no behavior change |
@@ -224,7 +224,7 @@ Grouped compatibility mapping for current flat spellings. Ellipses mean “same 
 | `bro spec …` | `bro spec …` | group host already canonical |
 | `bro wtf …` | `bro self retrospect capture …` | alias already exists; keep as convenience |
 | `bro unwind …` | `bro work drill up …` | alias already exists; keep as convenience |
-| `bro plugins list|install|uninstall …` | `bro clients list|install|uninstall …` | duplicate surface deprecation |
+| `bro plugins list\|install\|uninstall …` | `bro clients list\|install\|uninstall …` | duplicate surface deprecation |
 | `bro test …` | hidden dev command, unchanged spelling | hide from normal help; no capability removal |
 | `bro stamp …` | hidden internal command, unchanged spelling | hide from normal help; no capability removal |
 | `bro watchdog …` | hidden/dogfood command, unchanged spelling | hide or externalize; no capability removal |
@@ -265,7 +265,7 @@ Do not mass-deprecate flat spellings. The plugin contract explicitly says `flatD
 Ratings are qualitative audit judgments from static evidence. “Cost” includes model/token cost, runtime cost, and maintenance/cognitive cost.
 
 | Abstraction | Reliability value | Cost | Integration value | Cognitive load | Audit verdict |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | `BroPlugin` registry | High: one typed registration contract | Low runtime, medium implementation | High: external plugins/config/docs/plans share one seam | Medium | Keep. Do not conflate with client adapters. |
 | Facades/connectors | High: honest capability absence and vendor isolation | Low runtime, medium type complexity | High: GitHub/GitLab/tasks/judge/events share contracts | Medium | Keep. This is one of the strongest architecture pieces. |
 | Skills | Low as enforcement; medium as behavioral guidance | High prompt/token surface at 51 skills | High for host adoption | High | Consolidate. Keep policy-heavy workflow skills; generate/reference simple command docs instead of one thin skill per command. |
@@ -288,7 +288,7 @@ Ratings are qualitative audit judgments from static evidence. “Cost” include
 Effort/risk/reversibility are implementation judgments, not measurements.
 
 | Rank | Proposal | Evidence strength | Benefit | Effort | Risk | Reversibility | Why |
-|---:|---|---|---|---|---|---|---|
+| ---: | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Fix broken `daemon up --rig` deprecation target or revert warning | Very high — direct source contradiction | High correctness/trust | Medium | Medium | High | Users currently receive advice for a flag that is not implemented and can silently start the wrong daemon. |
 | 2 | Make `bro clients` canonical; deprecate `plugins list/install/uninstall` | Very high — overlapping adapter-management affordances | High cognitive/API clarity | Low | Low | High | Duplicate user affordance, already acknowledged in `clients.ts` comments; `clients` also carries manifest rows/policy, so migration must preserve those additions. |
 | 3 | Hide `test`, `watchdog`, `stamp` from normal help | High — source calls them dev/advisory/operational mechanics | Medium-high onboarding clarity | Low | Low | High | Hidden commands remain dispatchable; no capability loss. |

@@ -33,7 +33,7 @@ The current implementation is not yet an evaluation harness in the required sens
 ### 2.1 What is already useful
 
 | Component | Verified behavior | Reuse decision |
-|---|---|---|
+| --- | --- | --- |
 | Run-ledger schema | `runLedgerSchema` captures identity, pinning, variant, repeat, timing, token/cost/process metrics, outcome, commands, interventions, and identities (`packages/cli/src/benchmark/run-ledger.ts:8-72`). Nullable metrics are explicit (`run-ledger.ts:22-40`). | **Reuse as an export contract**, not as executable infrastructure. |
 | Evidence collector | Evidence joins only by matching `runId`; mismatches throw (`packages/cli/src/benchmark/collector.ts:80-84`, `153-171`). Unknown/non-integer measurements remain `null` rather than being coerced to zero (`collector.ts:69-79`, `108-119`). | **Reuse the rule**. Implement independently in the analyzer. |
 | Paired-row admission | `toPairedResult` refuses incomplete rows and names unknown metrics (`collector.ts:173-203`). The CLI also validates row shape before appending (`dogfood.ts:989-1074`). | **Reuse semantics**, but do not require bro to validate benchmark output. |
@@ -61,7 +61,7 @@ The benchmark unit tests are also pointed in the right direction: the fixture pr
 I read the parallel ecosystem audit where available and independently checked upstream project documentation. The tool choice should be conservative:
 
 | Tool | Verified upstream capability | Fit for this job | Decision |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **Harbor** | “Framework for evaluating and optimizing agents”; evaluates arbitrary agents including Claude Code, OpenHands, Codex CLI; runs benchmarks locally in Docker or in parallel through providers; official harness for Terminal-Bench 2.0. Sources: <https://raw.githubusercontent.com/harbor-framework/harbor/main/README.md>, <https://github.com/harbor-framework/harbor>. | Direct fit: container isolation, agent integrations, repeated jobs, verifier rewards, trajectories, artifacts. | **Primary substrate.** |
 | **Harbor task format / Terminal-Bench** | A task is `instruction.md`, `task.toml`, `environment/`, `solution/`, and `tests/`; tests write `/logs/verifier/reward.txt` or `reward.json`. Tasks are documented as independent, isolated, reproducible. Source: <https://docs.harborframework.com/tasks/overview.md>. Terminal-Bench itself says tasks include an English instruction, verification test script, and oracle solution: <https://raw.githubusercontent.com/harbor-framework/terminal-bench-1/main/README.md>. | Direct fit for objective end-state requirements and oracle smoke tests. | **Reuse format.** Do not adopt the public Terminal-Bench dataset as the main corpus because it measures general terminal competence, not bro lifecycle lift. |
 | **Harbor custom agents** | Custom agents can subclass `BaseInstalledAgent` or `BaseAgent`; custom classes are passed as `module.path:ClassName`; `configure()` is the right place for files/credentials/MCP setup that must happen every trial. Source: <https://docs.harborframework.com/agents/custom-agents.md>. | Needed for the bro arm. | **Implement one thin adapter per host agent**, preferably by composing/subclassing the existing host integration. |
@@ -93,7 +93,7 @@ Do not optimize for a composite score after seeing results. Multi-dimensional ve
 ### 4.2 Arms
 
 | Arm | Meaning | Required constraints |
-|---|---|---|
+| --- | --- | --- |
 | `bare` | Existing Harbor coding-agent integration, no bro plugin/hooks/MCP/config. | Same agent CLI version, model, prompt, timeout, image, resources, network, credentials class. |
 | `bro` | Same agent and model, plus pinned bro installation and host adapter/hooks. | The only intentional difference is bro presence/configuration. Bro version must be a pinned tarball/commit or npm version, never floating `npx latest`. |
 | `native` | Optional host-native hooks/skills/memory without bro. | Include only if it can be configured reproducibly; otherwise omit rather than fake equivalence. |
@@ -149,7 +149,7 @@ Verifier placement is an explicit tradeoff. Harbor supports shared verification 
 ### 4.7 Metrics and source-of-truth mapping
 
 | Metric | Source in target runner | Rule |
-|---|---|---|
+| --- | --- | --- |
 | success/outcome | Harbor verifier `reward.txt`/`reward.json` | `pass` only for full required reward; otherwise `fail`; use `partial` only for predefined partial outcomes, never for crashes. |
 | wall time | Harbor/orchestrator timestamps | Include agent + verifier separately if available; paired-result `wallMs` should mean end-to-end trial time. |
 | time to green | first time verifier would pass if measurable; otherwise end-to-end pass time | If continuous polling is not implemented, use trial completion time and document the approximation. |
@@ -259,7 +259,7 @@ Minimum report per cohort:
 - success count / trials per `task × model × arm`;
 - Wilson interval for success proportion, while acknowledging task clustering;
 - median and IQR for wall time, cost, tokens, tool calls, act rounds;
-- cost per successful task = total measured cost / successes, with missing-cost rows excluded and counted;
+- cost per successful task computed **only over rows with measured cost** (numerator and denominator restricted to the same measured subset); rows with missing cost never enter either side, and the excluded count/percent is reported beside the figure — a full-cohort cost is never implied when measurement is partial;
 - paired repeat/block deltas for bro minus bare, but no causal significance claims in a small pilot;
 - counts/percent missing for every nullable metric;
 - infrastructure-failure count separated from agent/task failure;

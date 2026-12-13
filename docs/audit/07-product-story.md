@@ -55,7 +55,7 @@ Everything larger — especially `loop`, fleet/serve UI, convoy, mesh, and routi
 
 ### 2.2 Verified supervisor-shaped parts that must not be hidden
 
-**[Verified As-Is]** bro also contains supervisory runtimes. `bro loop` claims ready beads, creates worktrees, spawns configured agents, polls act gates, respawns fix/rebase rounds, merges, closes beads, and repeats (`packages/cli/src/commands/loop.ts:1-44`; implementation in `packages/rig/src/policies/loop.ts:2072-2280`). `bro daemon`, `bro drive`, `bro watch`, `bro serve`, convoy, and pipeline are additional control planes inventoried in `01-inventory.md:75-95`.
+**[Verified As-Is]** bro also contains supervisory runtimes. `bro loop` claims ready beads, creates worktrees, spawns configured agents, polls act gates, respawns fix/rebase rounds, merges, closes beads, and repeats (`packages/cli/src/commands/loop.ts:1-13`; implementation in `packages/rig/src/policies/loop.ts:2072-2280`). `bro daemon`, `bro drive`, `bro watch`, `bro serve`, convoy, and pipeline are additional control planes inventoried in `01-inventory.md:75-95`.
 
 These do not make the companion story false, but they make it conditional:
 
@@ -164,13 +164,13 @@ Two distinct pains are verified and should not be conflated:
 ## 4. Verified command stories for the owner-flagged examples
 
 | Command | What source verifies | Product role recommended |
-|---|---|---|
+| --- | --- | --- |
 | `bro act` | `status` evaluates the PR exit gate and exits nonzero when blocked after emitting the contract (`packages/cli/src/commands/act.ts:72-113`); `threads` emits unresolved TSV (`packages/cli/src/commands/act.ts:115-153`); `merge` refuses a blocked gate and re-fetches inside the merge slot (`packages/cli/src/commands/act-land.ts:220-331`). | **Core wedge.** First command after “hello”. |
 | `bro debt` | `collect` scans merged PRs and refreshes the ledger unless dry-run/list-only (`packages/cli/src/commands/debt.ts:43-84`); unresolved threads become open debt rows, host-resolved threads become audit notes (`packages/debt/src/collect.ts:91-121`). | **Core wedge.** “Merged is not done.” |
 | `bro goal` | Session-scoped persistent condition; stop hook emits context; judge optional and fail-open; turn budget supported (`packages/cli/src/commands/goal.ts:223-359`). | **Companion primitive.** Good first-class docs citizen. |
 | `bro ship <PR>` | Composes the act-gated merge cycle with post-merge evidence; proof bundle at `<git-common>/bro/ship/<run>/evidence.json`. In a normal run `proven` is the success exit; `dry-run` also exits 0 as an explicit no-write simulation (`packages/cli/src/commands/ship.ts:71-97`, `715-728`). Evidence verdicts are `proven`, `red`, `unverifiable`; unknown/missing proof is never proven (`packages/pipeline/src/stages/evidence.ts:5-18`, `194-249`). | **Core-adjacent proof.** Document after act merge; do not sell the full intent pipeline as the simple path. |
 | `bro wtf` | Alias for `retrospect capture`; stores verbatim complaint as bead; retro record creates prevention beads; status gates unanswered wtfs (`packages/cli/src/commands/retrospect.ts:1-12`, `64-78`, `108-148`). | **Reflection primitive.** Useful, but effectiveness unmeasured. |
-| `bro loop` | Autonomous backlog runner: claim, worktree, spawn, act-gate service, fix/rebase rounds, merge/close/repeat (`packages/cli/src/commands/loop.ts:1-44`; `packages/rig/src/policies/loop.ts:2072-2280`). | **Optional orchestration.** Advanced guide, not quickstart. |
+| `bro loop` | Autonomous backlog runner: claim, worktree, spawn, act-gate service, fix/rebase rounds, merge/close/repeat (`packages/cli/src/commands/loop.ts:1-13`; `packages/rig/src/policies/loop.ts:2072-2280`). | **Optional orchestration.** Advanced guide, not quickstart. |
 | `bro fleet delegate` | `--wait` bounded ask; `--detach` registry spawn; provenance and admission control (`packages/cli/src/commands/delegate.ts:1-13`, `146-150`). | **Peer delegation.** Advanced but companion-native. |
 
 ---
@@ -289,7 +289,7 @@ Only after the user trusts the manual loop:
 
 ```bash
 bro loop --dry-run --agent '<agent command with {promptFile}>'
-bro fleet delegate --provider <name> --wait 'review this diff'
+bro fleet delegate --provider `<name>` --wait 'review this diff'
 ```
 
 Maturity warning: `loop` spawns agents and supervises PRs. It is not required for the wedge and is not proof of cost savings.
@@ -422,7 +422,7 @@ Model-driven routing must stay in the experimental bucket. The owner spec itself
 Start with a seam chooser:
 
 | I want to… | Use this seam | Verified contract |
-|---|---|---|
+| --- | --- | --- |
 | add a `bro <name>` command | external `BroPlugin` | `packages/core/src/plugin.ts:36-96` |
 | bind a task/review/spec/judge/etc. backend | `Connector` + facade | `packages/core/src/connectors.ts:1-23`, `83-117`, `202-230` |
 | contribute lifecycle context/gates | `Connector.hooks` | `packages/core/src/connectors.ts:165-200` |
@@ -639,7 +639,7 @@ These are scripts/storyboards, not claims of recorded end-to-end runs. Commands 
 3. Flash the honest failure if the demo repo lacks the provider:
 
    ```text
-   delegate --wait needs a provider — pass --provider <name> or declare fleet.routing.<class>.chain
+   delegate --wait needs a provider — pass --provider `<name>` or declare fleet.routing.<class>.chain
    ```
 
    This exact failure is source-verified (`packages/cli/src/commands/delegate-provider.ts:11-20`) and already honestly represented in the site capture scene (`site/src/scenes/orchestration.ts:24-33`).

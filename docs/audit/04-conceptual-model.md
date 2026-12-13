@@ -40,7 +40,7 @@ This reduction is **not** evidence-supported as current behavior because the CLI
 “Public status” means visible in the non-hidden CLI/skills at this commit; it does not mean the concept is enforced.
 
 | Concept | Meaning and responsibility — verified As-Is unless marked | Status | Synonyms / collisions in the wild |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **command** | A CLI invocation surface backed by a plugin `run(argv)` function. A plugin declares `name`, `summary`, `run`, optional `argvPrefix`, group, alias, deprecation, hidden flag, contract, config, docs, connectors, and plan runner (`packages/core/src/plugin.ts:36-96`). Grouped dispatch is a real tree: root plugins plus one command per group (`packages/cli/src/index.ts:36-58`). | Public mechanism; hidden commands exist. | “subcommand”, “verb”, “surface”. A command is not necessarily a capability boundary: aliases and group hosts are commands too. |
 | **skill** | A Markdown instruction/policy package referenced by `BroPlugin.skill` and materialized into agent clients. It is not executable and does not enforce state transitions; execution is the plugin's `run` function (`plugin.ts:45-46`; architecture verification in `02-architecture.md` §4). | Public integration artifact. | “slash command”, “playbook”. Many are thin wrappers over CLI commands; a skill citation is advisory. |
 | **hook** | A host lifecycle event seam. Host bindings call `hooks/run.sh`; it is fail-open, prefers local dist/PATH, and has no network fallback (`hooks/run.sh:1-7`, `:1185-1195`, `:1238-1249`). Internal dispatch handles session-start, compaction, prompt-submit, pre/post-tool, stop, permission (`packages/cli/src/commands/hooks.ts:3176-3243`). `ConnectorHooks` are connector probes, not independent host hooks (`packages/core/src/connectors.ts:170-200`). | Mostly hidden infrastructure. | “hook”, “connector probe”, “guard”. Stop/pre-tool hooks can emit hard blocks only within the host hook contract. |
@@ -139,7 +139,7 @@ flowchart LR
 ## 5. Extension contracts — Verified As-Is
 
 | Contract | Responsibility | Evidence |
-|---|---|---|
+| --- | --- | --- |
 | `BroPlugin` | Capability registration: command, skill, config schema, docs, connectors, plan schema/runner, group, alias/deprecation/hidden metadata, CLI contract. | `packages/core/src/plugin.ts:36-96` |
 | CLI group | Namespace `bro <group> <member>`; group membership resolves lazily so external plugins can join. A same-named plugin is the group host. | `packages/cli/src/index.ts:36-58`; `plugin.ts:66-72`; `packages/cli/src/plugins.ts:1440-1466` |
 | External plugin module | Config `plugins` imports modules relative to repo; valid entries register; broken modules warn and are skipped rather than taking down the CLI. | `packages/cli/src/plugins.ts:1994-2032` |
@@ -155,7 +155,7 @@ Critical reading: the extension architecture is real and typed, but the word **p
 ## 6. Collision register and reconciliation
 
 | Collision | Evidence | Reconciliation — Target proposal |
-|---|---|---|
+| --- | --- | --- |
 | **formula** has at least three meanings | pipeline TOML (`packages/pipeline/src/formula.ts:1-8`), Beads formula/molecule (`packages/convoy/src/types.ts:1-5`), router markdown formula (`packages/router-routes/src/formula.ts:1-24`) | Never use bare “formula” in user-facing text. Say **pipeline formula**, **Beads formula**, or **routing formula**. Long-term, consider renaming the experimental routing contract rather than the working pipeline baseline. |
 | **plugin** means bro extension and host-client adapter | registry contract (`plugin.ts:36-96`); adapter installer (`commands/plugins.ts:1-34`); `bro clients` duplicate (`clients.ts:1-17`) | Reserve **plugin** for BroPlugin extensions. Use **client adapter** for host/agent plugin files. Make `bro clients` the only client-adapter mutation surface. |
 | **rig** means checkout freshness and lifecycle verdict engine | `commands/rig.ts:387-416` vs `packages/rig/src/next.ts:1-5` | Publicly treat rig as the local bro installation/control-plane instance. Treat `@broject/rig` as an internal package; document `rig next` as a re-entry verdict, not backlog scheduling. Long-term a less loaded public name may be warranted, but this is high-churn. |
@@ -172,7 +172,7 @@ Critical reading: the extension architecture is real and typed, but the word **p
 The implementation's repeated quality rules, verified in source:
 
 | Quality dimension | Concrete rule | Evidence |
-|---|---|---|
+| --- | --- | --- |
 | Capability honesty | Absence of a facade means absence of capability, never a fake implementation. | `connectors.ts:1-5` |
 | Deterministic control first | Act exit gate stays deterministic; judge v1 is shadow-only. | `core/src/judge.ts:8-9` |
 | Unknown is not success | Ship: missing checks, unreachable host, exhausted wait are `unverifiable`; only `proven` is proof success. Explicit `--dry-run` exits 0 but produces no evidence. | `commands/ship.ts:87-97`, `:417-423`, `:715-728` |

@@ -145,7 +145,7 @@ Important boundary: `site/` is a static documentation/catalog frontend. It is pr
 ## 3. Durable state ownership — Verified As-Is
 
 | State plane | Owner of truth | Bro writes/reads | Durability and trust notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `.beads` / Dolt database | **Beads (`bd`)**, behind `TaskStore` | Claims, task creation/close, molecule DAG state, provenance, formulas, merge-slot primitive | `bd` is invoked through a timeout-supervised wrapper; PATH lookup is the contract (`packages/core/src/bd.ts:1-19`, `123-169`). Shared across linked worktrees through git common-dir discovery (`commands/work.ts:25-29`). |
 | Git branches/worktrees | **git** | `bro work enter/leave/prune`, loop worktree lifecycle, stack edges | Filesystem isolation per worktree; state planes remain shared. Fresh branches have inherited upstream tracking cleared best-effort (`commands/work.ts:775-795`, `844-882`). |
 | `<git-common>/bro/hooks/<session>.*` | **bro hook machinery** | Arming markers, stop-gate one-shot markers, skill hint markers, perf/trace state | Arming is pure per-aspect file creation to avoid torn JSON (`hooks.ts:587-620`). Marker TTL is seven days (`hooks.ts:596`). |
@@ -275,7 +275,7 @@ The pipeline library is provider-agnostic. Production bindings live in `packages
 
 ### 7.3 `bro loop`
 
-`bro loop` is an autonomous backlog runner, not merely a prompt convention: claim → fresh sibling worktree → spawn configured agent → drive act gate/merge/fix rounds → close → repeat (`commands/loop.ts:1-44`). One incumbent per repo is serialized by `bro/loop.lock`; a second loop stands by rather than running concurrently (`loop.ts:9-13`).
+`bro loop` is an autonomous backlog runner, not merely a prompt convention: claim → fresh sibling worktree → spawn configured agent → drive act gate/merge/fix rounds → close → repeat (`commands/loop.ts:1-13`). One incumbent per repo is serialized by `bro/loop.lock`; a second loop stands by rather than running concurrently (`loop.ts:9-13`).
 
 Defaults in `@broject/loop` include `everySec=300`, `stallMin=45`, `crashExitMs=10_000`, `mergeTimeoutMin=45`, `fixRounds=3`, `maxOpen=1`, `maxOpenTotal=10`, `batch=1` (`packages/loop/src/types.ts:111-134`). A worker dying inside `crashExitMs` is treated as environment failure and parked loudly rather than reopened into a respawn burn (`commands/loop.ts:31-43`).
 
@@ -318,7 +318,7 @@ The ACP proxy implements the same seam in-process. A turn-end response is held w
 ### Advisory versus hard enforcement matrix
 
 | Mechanism | Verdict | Exact mechanism |
-|---|---|---|
+| --- | --- | --- |
 | Session-start/post-compaction/prompt-submit lines | Advisory context | Connector hook lines become context; no decision block. |
 | Skill citation after mutation | Advisory | `armPostTool` returns text reminder once per session (`hooks.ts:2559-2566`). |
 | Goal reminder/judge verdict | Advisory | Source explicitly says never `decision:block` (`commands/goal.ts:25-27`, `223-227`). |
@@ -398,7 +398,7 @@ Critical note: `admit: () => true` means ship intentionally authorizes spawn-lik
 ### Retry and cycle limits — Verified As-Is
 
 | Surface | Limit/recovery |
-|---|---|
+| --- | --- |
 | Stop gate | One hard block per aspect per session; later demoted to hints. Goal reminders exempt because they are context only. |
 | ACP stop gate | Exactly one gate re-prompt; gate turn is never re-gated. |
 | Pipeline stage attempts | `maxAttempts` default 3 per stage entry. |
@@ -586,7 +586,7 @@ sequenceDiagram
 ### Beads / Herdr / other systems — Verified As-Is with explicit boundary notes
 
 | Dependency | Ends where | Bro begins |
-|---|---|---|
+| --- | --- | --- |
 | **bd / Beads** | Owns durable task rows, actor identity, claims, formulas, molecule DAG, dependency edges, close reasons, provenance, merge-slot primitive. Bro does not implement Dolt storage or bd claim atomicity. | Bro chooses/schedules (`next`), classifies molecule steps, orchestrates convoy/loop, writes work orders, derives lifecycle verdicts, projects debt/retro/spec records through the task facade. |
 | **git** | Owns branches, worktrees, merge mechanics, common-git-dir layout. | Bro creates sibling worktrees, clears dangerous inherited upstream config, uses common dir as shared state anchor, and builds lifecycle/policy around git state. |
 | **gh/glab/review host** | Owns PRs, checks, threads, reviewers, mergeability, approvals, host merge/queue APIs. | Bro normalizes through `ReviewFacade`, computes gate blockers, drives fix/defer/merge workflow, harvests merged-PR threads into debt. |
@@ -626,7 +626,7 @@ sequenceDiagram
 ### Epistemic classification of the major machinery
 
 | Category | Machinery |
-|---|---|
+| --- | --- |
 | **Source-verified baseline machinery** | Plugin/CLI dispatch; host hooks; task claiming; sibling worktrees; convoy molecules; loop supervision; act gate/merge; review-debt harvest; retro beads; pipeline formulas and journals; fleet spawn admission. “Source-verified” here means the implementation and tests were read; this audit did not execute an end-to-end runtime workflow. |
 | **Experimental / mode-gated** | Fleet router, matrix, spawn-decider shadow/enforce routing; routed outcome measurements; mesh federation transports; some plane-catalog/serve surfaces. These may affect behavior only when configured/armed; they are not evidence that model-driven routing is the baseline. |
 | **Target proposal / unmeasured hypothesis** | “External process control improves reliability/cost on inexpensive models”; recursive peer delegation as a safe general coordination pattern; bro remaining purely a companion while operating autonomous loops. The code contains mechanisms relevant to these hypotheses, not measurements proving them. |

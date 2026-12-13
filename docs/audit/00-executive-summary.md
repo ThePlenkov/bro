@@ -29,7 +29,7 @@ Bro's strongest enforcement is narrow and deterministic: connector pre-tool veto
 
 ## Differentiation
 
-No scanned ecosystem tool exactly combines portable open-PR gate state, unresolved-thread semantics, post-merge review debt, Beads-backed local state, cross-host fail-open hooks, and pluggable backends (`03-ecosystem.md:275-300`). The ingredients are commoditizing individually; the narrow `act + debt` combination is bro's strongest defensible wedge. The ACP policy seam is interesting but experimental. Fleet dashboards, terminal multiplexing, generic hooks/skills, cloud delegation, model routing, and broad orchestration are crowded ecosystem categories and should not be presented as bro's moat.
+No scanned ecosystem tool exactly combines portable open-PR gate state, unresolved-thread semantics, post-merge review debt, Beads-backed local state, cross-host fail-open hooks, and pluggable backends (`03-ecosystem.md:275-300`). The ingredients are commoditizing individually, and gstack in particular already gates on checks, review-bot state, unresolved threads, merge state, and base movement (`09-critique.md` §4.3) — the defensible wedge is narrower than portable gating alone: the persistent post-merge review-debt ledger plus the deterministic cross-backend lifecycle contract. The ACP policy seam is interesting but experimental. Fleet dashboards, terminal multiplexing, generic hooks/skills, cloud delegation, model routing, and broad orchestration are crowded ecosystem categories and should not be presented as bro's moat.
 
 ## Unnecessary complexity and correctness debt
 

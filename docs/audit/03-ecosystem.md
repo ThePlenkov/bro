@@ -44,7 +44,7 @@ External-system statements are labeled “documented” because they come from o
 This table is the basis for the later build/reuse/integrate/remove assessment.
 
 | bro capability | verified implementation / owner claim | nearest ecosystem overlap | preliminary verdict |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Beads-backed task tracking | **[As-Is]** `packages/core/src/connectors.ts:1-22` defines connectors as optional capability facades; `FacadeMap` includes `tasks`, `reviews`, `judge`, `events`, etc. at `packages/core/src/connectors.ts:86-117`; the Beads connector implementation starts at `packages/core/src/connectors.ts:451-475`. `bro next` delegates queue state to `bd`, filters/scopes project prefixes, and atomically claims (`packages/cli/src/commands/next.ts:1-24`, `packages/cli/src/commands/next.ts:71-85`). | Beads now owns dependency graphs, atomic claims, memory, sync, formulas, molecules, and gates natively. | **Reuse.** Bro should be a thin scheduler/work-order renderer over `bd`, not a second task system. |
 | `act` review-gate loop | **[As-Is]** `packages/cli/src/commands/act.ts:1-13` defines status/annotations/merge/threads as mechanics; `cmdStatus` fetches PR state, evaluates the exit gate, and fails nonzero when not green (`packages/cli/src/commands/act.ts:72-112`). Unresolved threads are exposed as TSV (`packages/cli/src/commands/act.ts:119-133`). Judge integration is currently shadow-only and fail-open (`packages/cli/src/commands/act.ts:167-213`). | Codex/Copilot review, gh-aw safe outputs, gstack review panels, Detent gates, Beads `gh:pr`/`gh:run` gates. None scanned exactly combines unresolved-thread state + merge gating + post-merge debt across hosts, but parts are converging. | **Build the gate engine; integrate review producers.** This is bro's strongest defensible core. |
 | Review-debt ledger | **[As-Is]** `packages/cli/src/commands/debt.ts:1-8` exposes collect/status/next/update/triage/watch; collection includes `review-threads` and refreshes the ledger (`packages/cli/src/commands/debt.ts:71-83`). | Beads can store follow-up issues, but I found no documented upstream feature that specifically harvests unresolved review threads from merged PRs into a ledger. gstack and gh-aw automate review/CI but are not the same ledger. | **Build.** Potentially differentiated. Must be measured and exported into Beads/GitHub rather than becoming another silo. |
@@ -69,7 +69,7 @@ This table is the basis for the later build/reuse/integrate/remove assessment.
 The following repositories were found through the assigned list plus GitHub search for active agent control planes, worktree orchestration, and cross-harness skill systems. Stars are included only to show ecosystem attention; they do not validate implementation quality. Metadata was collected through the GitHub API on 2026-12-12 UTC.
 
 | system | stars | last push observed | one-line documented position |
-|---|---:|---|---|
+| --- | ---: | --- | --- |
 | `affaan-m/ECC` | 321,823 | 2026-12-10 | plan→test→implement→review→verify→remember→improve harness with many agents/skills/hooks |
 | `obra/superpowers` | 336,870 | 2026-12-12 | composable software-development methodology and skills for many coding agents |
 | `garrytan/gstack` | 143,771 | 2026-12-12 | review/guard/evidence system that publicly evaluates itself and deletes losing skills |
@@ -109,7 +109,7 @@ The important discovery is not any one project. It is the **category density**: 
 Legend: “documented” means present in official docs/READMEs as of 2026-12-12; it does not mean independently tested here.
 
 | system | skills + hooks | delegation + visibility | state + workflow enforcement | cost + reflection | portability + onboarding |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | **Claude Code** | Agent Skills use progressive disclosure; hooks can be shell commands, HTTP endpoints, MCP calls, LLM prompts, or subagents across many lifecycle events. | Subagents have independent context/prompt/tools/model permissions; `claude agents` gives one screen for background sessions; experimental teams add shared task lists and teammate messaging. | Hooks can block/approve tool calls and stop events; teams add shared task state. | `/usage` exposes local token/cost estimates; subagents consume the same plan; teams are explicitly high-token-cost. | Strong CLI/Desktop ecosystem; best inside Anthropic/Claude ecosystem. |
 | **OpenAI Codex** | Uses the open Agent Skills standard; plugins distribute skills/connectors; hooks are trusted scripts/MCP tools across lifecycle events. | Custom subagents run in parallel; `/subagents` inspects threads; cloud tasks continue while the local computer sleeps and can open PRs. | Approvals/sandboxing, hooks, cloud environments, GitHub code review. | Docs warn subagents increase token use; cloud is convenient but vendor-bound. | CLI, cloud, IDE/mobile surfaces, npm/install script/Homebrew. |
 | **OpenCode** | Markdown/JSONC agents, commands, plugins, and a policy system. | Background child subagents report to parents; server API exposes sessions, agents, skills, worktrees, PTYs, usage; desktop/web/TUI surfaces. | Policies are binary allow/deny, only tighten, and cover providers/tools/plugins/skills/server pairing. | Can use existing providers/subscriptions; server exposes usage. | Open-source, cross-platform, broad model/provider support; strong CLI portability. |
@@ -122,7 +122,7 @@ Legend: “documented” means present in official docs/READMEs as of 2026-12-12
 ### 2.3 Skill/methodology systems
 
 | system | what is documented | relevance to bro |
-|---|---|---|
+| --- | --- | --- |
 | **Superpowers** (`obra/superpowers`) | A methodology built from composable skills: clarify intent, write spec, get chunked signoff, implementation plan, TDD/YAGNI/DRY, subagent-driven development. It advertises installation across Claude Code, Codex, Cursor, Devin, Gemini, Copilot, OpenCode and others. | Strong overlap with bro's skills/policy carrier. But it is still mostly prompt/methodology distribution, not bro's deterministic gate/ledger mechanics. |
 | **ECC** (`affaan-m/ECC`) | Large harness claiming 72 agents, 328 skills, command shims, hooks, rules, memory, continuous learning, AgentShield, and capability-limited adapters across harnesses. | Direct breadth competitor. Bro cannot win a count of skills/hooks. Bro can win only by being smaller, verifiable, and measurable. |
 | **gstack** (`garrytan/gstack`) | Review panel, destructive-command guard, QA, ship flow, evidence-bearing PRs. Notably publishes measured planted-bug and destructive-command evaluations, including cost multipliers and negative caveats, and claims to delete skills that lose. | Most important methodological competitor because it publishes measurements. Bro currently does not publish equivalent paired cost/reliability evidence. |
@@ -135,7 +135,7 @@ The gstack numbers deserve explicit attention because they are the kind of evide
 ### 2.4 State, orchestration, and visibility planes
 
 | system | documented capabilities | collision with bro |
-|---|---|---|
+| --- | --- | --- |
 | **Beads** (`gastownhall/beads`) | Dolt-backed distributed graph issue tracker; `bd ready`, atomic `bd update --claim`, memory (`bd remember`), compaction, messaging, sync through Dolt remotes, embedded/server storage, experimental HTTP backend. Current docs define formulas in TOML/JSON, molecules as executable epics, parallel ready children, `bd ready --mol`, and gates for human/timer/GitHub run/GitHub PR/bead waits. | Very high. Bro correctly chose Beads as state substrate, but now must not reimplement formulas/molecules/gates/memory around it. |
 | **Gas Town** (`gastownhall/gastown`) | Multi-agent orchestration over Beads: Mayor/rigs/crew/polecats, hooks, convoys, formulas/molecules, refinery merge queue, escalation, scheduler, witness/deacon/dogs watchdogs, mailboxes/identities/handoffs. Claims 20–30-agent scale. | Direct overlap with convoy/loop/fleet/refinery. It is more opinionated and heavier, but proves the category exists. |
 | **Herdr** (`herdrdev/herdr`) | Rust binary/runtime owning terminals; detach without stopping work; machine linking; working/blocked/idle pane state; CLI and socket API; plugins; session restore/handoff; reusable agent skill. | Bro already has a Herdr connector. Herdr should own terminal/process visibility; bro should own workflow state fed into it. |
@@ -147,7 +147,7 @@ The gstack numbers deserve explicit attention because they are the kind of evide
 ### 2.5 CI/workflow automation engines
 
 | system | documented capabilities | relevance |
-|---|---|---|
+| --- | --- | --- |
 | **GitHub Agentic Workflows (`gh aw`)** | Markdown + YAML frontmatter compiled into standard GitHub Actions; Copilot/Claude/Codex/Gemini/Pi engines; read-only sandboxed agent jobs by default; validated `safe-outputs` jobs for writes; trigger/cost controls; model routing (`router`, `economy`); hard per-run AI credit caps; OpenTelemetry spans with model/token attributes. | Strong overlap for repository automation and cost governance. Bro should integrate as an execution/CI target rather than recreate CI-hosted automation. |
 | **Dagger** | Programmable software delivery engine, local-first, content-addressed incremental execution, containers, SDKs in multiple languages, full OpenTelemetry trace. | Strong overlap for `ship` verification/evidence pipelines. Bro should not build a general pipeline runner; it can emit/consume evidence around Dagger runs. |
 | **ACP** | Standardizes editor↔agent communication over JSON-RPC stdio locally; HTTP/WebSocket remote scenarios are documented as work in progress. | Bro's ACP proxy edge is aligned with a real standard, but remote maturity is not guaranteed. |
@@ -155,7 +155,7 @@ The gstack numbers deserve explicit attention because they are the kind of evide
 ### 2.6 Evaluation and observability frameworks
 
 | framework | documented capability | recommended use for bro |
-|---|---|---|
+| --- | --- | --- |
 | **Harbor** (`harbor-framework/harbor`) | From Terminal-Bench creators; evaluates arbitrary agents such as Claude Code/OpenHands/Codex CLI in buildable benchmark environments; runs many trials in parallel through execution providers; official harness for Terminal-Bench 2. | Use for paired bare-vs-bro trials rather than finishing a custom arena runner. |
 | **NVIDIA SkillEvaluator** | Validates Agent Skills/plugins with 500+ static rules, quality/security/overlap/compatibility checks, synthetic data, live agent evaluation measuring skill lift, CI templates. | Validate bro's skills and measure whether each skill actually improves outcomes. |
 | **coding.sh** (`jackulau/coding.sh`) | Local-first recorder for prompts, model calls, tool calls, file changes, cost; SQLite index; local viewer/MCP; converts failures into evals. | Best fit for dogfooding observability and the central cost/reliability hypothesis. |
@@ -255,7 +255,7 @@ Decision meanings:
 - **Remove:** retire, stop expanding, or quarantine behind an experiment flag.
 
 | capability | decision | concrete recommendation |
-|---|---|---|
+| --- | --- | --- |
 | Beads-backed task tracking | **Reuse + integrate** | Use upstream `bd ready`, `bd update --claim`, `bd remember`, formulas/molecules/gates, and sync as the source of truth. Keep bro's `TaskStore` facade as a portability boundary. Remove any parallel memory/task semantics. Add conformance tests against a real `bd` binary because Beads is evolving quickly. |
 | `act` review-gate loop | **Build + integrate** | Build the deterministic evaluator, state schema, CLI exit contract, and review-thread ledger integration. Do **not** build another AI reviewer. Integrate findings from GitHub/Copilot/Codex review, SAST/check runs, gstack-style review panels, and human threads. Publish `bro act` as CLI plus GitHub Action/MCP tool if useful. |
 | Review-debt ledger | **Build** | This is the clearest gap found in the scan. Keep it. Store canonical debt in Beads/GitHub issues where possible, but preserve the ledger's evidence links and post-merge semantics. Measure: debt closed per merged PR, recurrence, human time saved, false-positive rate. |
@@ -332,7 +332,7 @@ Everything else — `fleet`, `serve` UI, `convoy`, `loop`, `router`, `acp`, full
 
 ### T2 — Collapse convoy/molecule logic onto upstream Beads
 
-**[Target]** Keep the parts already delegated to native `bd` formulas/molecules/gates, and collapse bro's remaining scheduling/supervision semantics onto upstream Beads or an existing orchestrator wherever equivalent. Bro should add only what upstream lacks: spawning policy, gate evaluation enrichment, act/debt integration, and evidence artifacts. This reduces maintenance and makes bro complementary to Gas Town rather than a smaller copy.
+**[Target]** Keep the parts already delegated to native `bd` formulas/molecules/gates, and reuse upstream Beads **state primitives** — task rows, dependency DAG state, atomic claims, formula/molecule storage, memory, sync — instead of maintaining parallel storage semantics. Do **not** expect upstream Beads to absorb orchestration policy: its project charter explicitly assigns routing, assignment, retry, scheduling, and workflow semantics to the orchestration layer above it (`09-critique.md` §4.1, with the corrected upstream citation). Bro keeps spawning policy, gate evaluation enrichment, act/debt integration, and evidence artifacts as a small, explicit, optional orchestration layer. This reduces maintenance and makes bro complementary to Gas Town rather than a smaller copy, without asking upstream to violate its charter.
 
 ### T3 — Turn `act` into the portable contract
 

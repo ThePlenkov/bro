@@ -153,8 +153,8 @@ However, the Beads boundary and gstack evidence substantially change the interpr
 
 The audit correctly notes that Beads owns task state, dependencies, atomic claims, memory/sync primitives, formulas, molecules, and gates. But upstream Beads' project charter explicitly says:
 
-- “Beads should not know about orchestration layers built on top of it” (`/tmp/beads-upstream/engdocs/PROJECT_CHARTER.md:29-34`);
-- “The orchestration layer owns orchestration policy: agent routing, task assignment strategy, model choice, retry plans, scheduling, workflow semantics, and cross-system coordination” (`PROJECT_CHARTER.md:36-39`).
+- “Beads should not know about orchestration layers built on top of it” (`engdocs/PROJECT_CHARTER.md:29-34` in `gastownhall/beads`, <https://github.com/gastownhall/beads/blob/main/engdocs/PROJECT_CHARTER.md>, verified 2026-12-12);
+- “The orchestration layer owns orchestration policy: agent routing, task assignment strategy, model choice, retry plans, scheduling, workflow semantics, and cross-system coordination” (`engdocs/PROJECT_CHARTER.md:36-39`, same upstream URL).
 
 Therefore A3/T2 need a hard split:
 
@@ -261,6 +261,8 @@ The right ranking is still not Very High, but Medium understates schema/design m
 
 This is especially important because hooks are automatic and cross-host.
 
+**Partial evidence added in the remediation round (verified at the audit commit):** there is no redaction. `traceEntry` copies the raw `command` string, `file_path`/`path`/`files` arrays, and the tool name verbatim into the entry (`packages/cli/src/commands/hooks.ts:1498-1520`); no `redact`/`scrub`/`mask` logic exists anywhere on the hooks write path (grep across `hooks.ts` finds only the unrelated git-env scrub comment at `:609`). A credential-bearing URL or token embedded in a shell command therefore persists in the journal exactly as typed. The open questions narrow to: who can read the file (see §5.8 evidence), how long it persists, and whether users understand traces are written.
+
 ### 5.2 Prompt-injection and untrusted-content boundaries
 
 Review threads, mailbox messages, bead text, lessons, and retrospective notes are inserted back into agent context. The audit treats deterministic context injection as a benefit but does not model it as untrusted input. Missing tests/questions:
@@ -272,6 +274,8 @@ Review threads, mailbox messages, bead text, lessons, and retrospective notes ar
 - Does bro preserve host/system-prompt hierarchy or merely concatenate text?
 
 This is central to a companion that mediates external review content.
+
+**Partial evidence added in the remediation round:** no trust-boundary delimiter vocabulary exists on the injection path. Grepping the act/thread surfaces (`packages/cli/src/commands/act.ts`, `packages/cli/src/guard-probes.ts`) for `untrusted`, `trust boundary`, or delimiter markers finds nothing — review-thread bodies flow into agent context as plain concatenated text, and bot-authored comments are not structurally differentiated from human ones at the seam. The questions above therefore stand as verified gaps, not hypotheticals.
 
 ### 5.3 Hook latency and token overhead as a first-order cost
 
@@ -304,6 +308,8 @@ The write-ahead pipeline design is strong, but the audit did not test malformed/
 
 The audit credits loopback serve security, but does not examine the broader filesystem trust model: git-common hook state, agent registries, session sqlite, sockets, temporary files, worktrees, and archive directories on shared machines. Who can overwrite markers, inject claims, or read sensitive traces? Are permissions consistently enforced?
 
+**Partial evidence added in the remediation round:** enforcement is split. The XDG state root is owner-only (`$XDG_STATE_HOME/bro` is `drwx------` on the audit machine), but the git-common journal directory is not: `.git/bro/` files such as `act-checks.jsonl` and `act-resolves.jsonl` are `-rw-r--r--` — world-readable on a shared machine — and no `chmod`/`mode` enforcement exists on the hooks write path (the only `chmod` hits in `packages/core` are test fixtures). Review-gate state and session metadata are therefore exposed to any local user, and nothing prevents a local user from overwriting them either (group/other write depends on umask, not on bro).
+
 ### 5.9 External connector failure semantics
 
 The facade abstraction is real, but the audit did not deeply compare connector behavior under rate limiting, pagination, partial GraphQL/REST failures, authentication expiry, or inconsistent host states. A portable contract is only as strong as its degraded-mode semantics.
@@ -321,7 +327,7 @@ No audit question covers whether a newer bro can read older state and whether an
 ## 6. Roadmap calibration review
 
 | Item | Audit ranking | Critic assessment |
-|---|---|---|
+| --- | --- | --- |
 | P0 daemon `--rig` | Medium effort/risk | Misaggregated. Warning/parser correction is low/low; implementing the rig leg is high/medium-high and belongs in C1. |
 | P0 duplicate/hidden cleanup | Low effort/risk | Mostly right for warnings/hidden flags. Slightly understated for `clients` because manifest rows/policy must be preserved; still low. |
 | D5 backend matrix | Low-Medium | Right direction, but must include actual published artifact shape, Node-version release policy, host versions, and degraded feature matrix. |
@@ -356,7 +362,7 @@ These conclusions survived adversarial checking and should not be weakened:
 Status meanings: **accurate** = citation supported the claim; **corrected** = material citation/claim error fixed; **partial** = evidence supports a narrower claim than the prose implies.
 
 | # | Claim/citation cluster | Result |
-|---:|---|---|
+| ---: | --- | --- |
 | 1 | `plugins.ts:1440-1466` group metadata and derived membership | accurate |
 | 2 | `index.ts:36-58` grouped commands mounted beside root plugins | accurate |
 | 3 | `specs/BRO-4-cli.spec.md:95-107` flat spellings as aliases/no bulk retirement | accurate |
