@@ -448,10 +448,15 @@ need the full operational context:
   receiver (`(a) => host.method(a)`), extraction strips `this` and
   unbound-method fires; moving or twinning code (sync→async twins,
   extracted modules) → Codacy re-lexes shifted lines as 'Added' even
-  when byte-identical to main, so the per-line eslint-disable with a
-  written justification (the repo's idiom, see agents.ts) belongs on
-  the genuinely-flagged line in the NEW location, not in a wave of
-  refactoring; error messages → never echo unvalidated outside content
+  when byte-identical to main. The two scanners need different answers
+  there: the local `check:sast` sweep honors a per-line eslint-disable
+  with a written justification on the genuinely-flagged line in the
+  NEW location (never in a wave of refactoring); Codacy's security-node
+  integration does NOT honor inline disables at all (see the
+  `.codacy.yml` agents.ts/acp-watch entries) — there the fixes, in
+  order of preference, are restructuring to the error-as-value idiom
+  or a file-scoped `.codacy.yml` exclude_paths entry as documented
+  last resort; error messages → never echo unvalidated outside content
   (injection surface AND the exact trigger of the non-literal rules)
   — static text plus a code, the operator reads the journal for detail;
   generated artifacts (plugin adapters, command docs, completion
