@@ -99,9 +99,17 @@ interface CompletionRequest {
 /** The committed machine contract, reduced and serialized by
  *  scripts/gen-plugins.ts. In the shipped adapter this module is bundled,
  *  so the rows are part of the single-file artifact. */
-export const BRO_COMPLETION_CONTRACT = JSON.parse(
-  BRO_COMPLETION_CONTRACT_JSON
-) as CliCompletionContract;
+// fail-open at module load: the rows are a generated artifact, and a
+// corrupted bundle must not crash the host session before any handler
+// registers — completion degrades to no-dropdown instead (the adapter's
+// documented fail-open guarantee).
+export const BRO_COMPLETION_CONTRACT = (() => {
+  try {
+    return JSON.parse(BRO_COMPLETION_CONTRACT_JSON) as CliCompletionContract;
+  } catch {
+    return {};
+  }
+})();
 
 function entrySink(): EntrySink {
   return { entries: [], seen: new Set<string>() };
