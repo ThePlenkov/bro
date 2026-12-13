@@ -131,7 +131,10 @@ function reviewerAndSastBlockers(state: PrActState): string[] {
 /** Merge-shape blockers. BEHIND means the merge can't proceed without an
  *  update; BLOCKED is not listed — required-review blocks are intentionally
  *  bypassed via --admin, and UNSTABLE overlaps the all-checks ci_pending
- *  count. */
+ *  count. When the rebase verdict stands, the behind-line is suppressed:
+ *  updating the branch can't cure conflicts, so the rebase is the only
+ *  actionable verdict (GitHub's mergeStateStatus is a single enum, but a
+ *  synthesized or non-GitHub state can carry both signals). */
 function mergeReadinessBlockers(state: PrActState, rebase: boolean): string[] {
   const out: string[] = [];
   if (rebase) {
@@ -140,7 +143,7 @@ function mergeReadinessBlockers(state: PrActState, rebase: boolean): string[] {
   if (state.mergeable === 'UNKNOWN' && !rebase) {
     out.push('mergeability still computing — recheck');
   }
-  if (state.mergeState === 'BEHIND') {
+  if (state.mergeState === 'BEHIND' && !rebase) {
     out.push('branch is behind the base — update it');
   }
   if (state.isDraft) {
