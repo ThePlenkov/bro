@@ -28,6 +28,7 @@ export const loopSection: ConfigSection<LoopConfig> = raw => {
       | 'worktreeMb'
       | 'diskMinSlots'
       | 'batch'
+      | 'parallel'
       | 'batchMinPriority'
       | 'parkedKeep'
       | 'parkedTtlDays'
@@ -70,6 +71,7 @@ export const loopSection: ConfigSection<LoopConfig> = raw => {
     worktreeMb: num('worktreeMb', 1),
     diskMinSlots: num('diskMinSlots', 0, Number.POSITIVE_INFINITY, true),
     batch: num('batch', 1, Number.POSITIVE_INFINITY, true),
+    parallel: num('parallel', 1, Number.POSITIVE_INFINITY, true),
     batchMinPriority: num('batchMinPriority', 0, Number.POSITIVE_INFINITY, true),
     parkedKeep: num('parkedKeep', 0, Number.POSITIVE_INFINITY, true),
     parkedTtlDays: num('parkedTtlDays', 0, Number.POSITIVE_INFINITY, true),
@@ -96,6 +98,7 @@ loopSection.jsonSchema = js.obj({
   worktreeMb: js.num(1),
   diskMinSlots: js.num(0),
   batch: js.num(1),
+  parallel: js.num(1),
   batchMinPriority: js.num(0),
   parkedKeep: js.num(0),
   parkedTtlDays: js.num(0),

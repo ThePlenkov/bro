@@ -73,6 +73,7 @@ describe('loopSection', () => {
       worktreeMb: 350,
       diskMinSlots: 3,
       batch: 6,
+      parallel: 4,
       batchMinPriority: 2,
       parkedKeep: 5,
       parkedTtlDays: 30,
@@ -97,11 +98,19 @@ describe('loopSection', () => {
       worktreeMb: 350,
       diskMinSlots: 3,
       batch: 6,
+      parallel: 4,
       batchMinPriority: 2,
       parkedKeep: 5,
       parkedTtlDays: 30,
       parkedWakeMin: 45,
     });
+  });
+
+  test('parallel — non-integer and sub-1 widths fall back to serial', () => {
+    assert.equal(loopSection({ parallel: 4 }).parallel, 4);
+    assert.equal(loopSection({ parallel: 0 }).parallel, DEFAULT_LOOP_CONFIG.parallel);
+    assert.equal(loopSection({ parallel: 2.5 }).parallel, DEFAULT_LOOP_CONFIG.parallel);
+    assert.equal(loopSection({ parallel: '4' }).parallel, DEFAULT_LOOP_CONFIG.parallel);
   });
 
   test('parked pool knobs — 0 means off/uncapped, negatives and junk fall back', () => {

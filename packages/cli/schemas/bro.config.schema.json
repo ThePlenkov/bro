@@ -1146,6 +1146,10 @@
           "type": "number",
           "minimum": 1
         },
+        "parallel": {
+          "type": "number",
+          "minimum": 1
+        },
         "batchMinPriority": {
           "type": "number",
           "minimum": 0

@@ -288,6 +288,7 @@ function effectiveLoopConfig(cfg: LoopConfig, argv: string[]): LoopConfig {
     worktreeWarn: num(flag(argv, '--worktree-warn'), cfg.worktreeWarn, 0),
     diskMinSlots: num(flag(argv, '--disk-min-slots'), cfg.diskMinSlots, 0),
     batch: num(flag(argv, '--batch'), cfg.batch, 1),
+    parallel: num(flag(argv, '--parallel'), cfg.parallel, 1),
     batchMinPriority: flag(argv, '--batch-min-priority')
       ? Number(flag(argv, '--batch-min-priority'))
       : cfg.batchMinPriority,

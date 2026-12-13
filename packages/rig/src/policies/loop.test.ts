@@ -248,8 +248,7 @@ describe('loopPolicy.select — the claim pick', () => {
   test('ceiling hold does not drain a queue while the gate stack is settling', async () => {
     const w = world({}, { maxOpenTotal: 1 });
     let open = true;
-    w.ctx.deps.openFleetPrs = () =>
-      (open ? [{ pr: 1, headRef: 'loop/held', state: 'OPEN' }] : []);
+    w.ctx.deps.openFleetPrs = () => (open ? [{ pr: 1, headRef: 'loop/held', state: 'OPEN' }] : []);
     w.ctx.q.stack.push(member([], w.root));
     w.candidates.push({ candidates: [], foreign: 0 });
 
@@ -272,6 +271,93 @@ describe('loopPolicy.select — the claim pick', () => {
     assert.deepEqual(w.said, [
       'loop: 3 foreign-scope bead(s) remain — not claimable in this project',
     ]);
+  });
+});
+
+describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
+  const keyed = (id: string, label: string): ReadyBead =>
+    bead(id, { labels: [label], priority: 3 });
+
+  const claimingWorld = (cfgOver: Partial<LoopConfig> = { parallel: 3 }): World => {
+    const w = world({}, cfgOver);
+    w.ctx.deps.claimUpTo = beads => beads.slice(0, 1);
+    // rigNext's dep-gate probes store.neighbors — an empty edge set
+    // reads actionable; the base harness omits the method entirely
+    (w.ctx.deps.tasks as { neighbors?: unknown }).neighbors = () => [];
+    return w;
+  };
+
+  /** rigNext's ladder probes the store row — an open, unclaimed row
+   *  reads 'step'; without it the pick skips every candidate. */
+  const openRows = (w: World, ids: string[]): void => {
+    for (const id of ids) {
+      w.statuses.set(id, 'open');
+    }
+  };
+
+  test('a candidate colliding with an in-flight domain is never co-scheduled', () => {
+    const w = claimingWorld();
+    w.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w.root));
+    openRows(w, ['bro-collide', 'bro-free']);
+    w.candidates.push({
+      candidates: [keyed('bro-collide', 'area:cli'), keyed('bro-free', 'area:web')],
+      foreign: 0,
+    });
+    const picked = loopPolicy.select(w.ctx);
+    assert.equal(picked?.[0]?.id, 'bro-free');
+  });
+
+  test('every candidate colliding holds the queue — collision is not a drain', () => {
+    const w = claimingWorld();
+    w.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w.root));
+    w.candidates.push({ candidates: [keyed('bro-collide', 'area:cli')], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx), undefined);
+    assert.equal(w.ctx.q.parallelHeld, true);
+    assert.equal(w.ctx.q.drained, false);
+  });
+
+  test('serial fallback — a keyless bead claims only onto an empty fleet', () => {
+    const w = claimingWorld();
+    // empty fleet: the keyless bead claims (it will serialize while it flies)
+    openRows(w, ['bro-keyless']);
+    w.candidates.push({ candidates: [bead('bro-keyless', { priority: 3 })], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, 'bro-keyless');
+
+    // a keyed clump in flight: the keyless bead cannot prove disjointness
+    const w2 = claimingWorld();
+    w2.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w2.root));
+    w2.candidates.push({
+      candidates: [bead('bro-keyless', { priority: 3 })],
+      foreign: 0,
+    });
+    assert.equal(loopPolicy.select(w2.ctx), undefined);
+    assert.equal(w2.ctx.q.parallelHeld, true);
+  });
+
+  test('a keyless occupant serializes the fleet — even keyed beads hold', () => {
+    const w = claimingWorld();
+    w.ctx.q.stack.push(member([bead('bro-keyless-fly', { priority: 3 })], w.root));
+    w.candidates.push({ candidates: [keyed('bro-free', 'area:web')], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx), undefined);
+    assert.equal(w.ctx.q.parallelHeld, true);
+  });
+
+  test('parallel off — the legacy pick pays no collision attention', () => {
+    const w = claimingWorld({ parallel: 1 });
+    w.ctx.q.stack.push(member([keyed('bro-fly', 'area:cli')], w.root));
+    openRows(w, ['bro-collide']);
+    w.candidates.push({ candidates: [keyed('bro-collide', 'area:cli')], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx)?.[0]?.id, 'bro-collide');
+    assert.equal(w.ctx.q.parallelHeld, undefined);
+  });
+
+  test('cap enforcement — a fleet at the parallel width admits nothing', () => {
+    const w = claimingWorld({ parallel: 2, maxOpen: 2 });
+    w.ctx.q.stack.push(member([keyed('bro-a', 'area:cli')], w.root));
+    w.ctx.q.stack.push(member([keyed('bro-b', 'area:web')], w.root));
+    w.candidates.push({ candidates: [keyed('bro-free', 'area:core')], foreign: 0 });
+    assert.equal(loopPolicy.select(w.ctx), undefined);
+    assert.equal(w.ctx.q.parallelHeld, true);
   });
 });
 

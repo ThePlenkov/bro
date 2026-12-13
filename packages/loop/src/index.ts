@@ -30,6 +30,14 @@ export {
   LEARN_RETRO_CLOSEOUT,
   SPAWN_QUOTA_POLICY,
 } from './prompt.ts';
+export {
+  clumpKeys,
+  domainClear,
+  inflightDomains,
+  parallelAdmit,
+  parallelCap,
+  type InflightDomains,
+} from './parallel.ts';
 export { memberAction } from './schedule.ts';
 export type {
   GateSnapshot,
