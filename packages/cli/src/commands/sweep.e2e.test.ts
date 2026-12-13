@@ -334,6 +334,37 @@ describe('bro sweep open', () => {
     });
   });
 
+  test('a failed multi-id close reports the rows the failed chunk still closed', () => {
+    const f = fixture([
+      open('fx-debt-0', { labels: ['debt'], metadata: { path: 'gone-0.ts' } }),
+      open('fx-debt-1', { labels: ['debt'], metadata: { path: 'gone-1.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open'], { FAKE_BD_CLOSE_FAIL_AFTER: '1' });
+      assert.notEqual(r.code, 0);
+      assert.match(r.stderr, /bd close failed/);
+      assert.match(r.stdout, /sweep open: 1 stale bead/);
+      assert.match(r.stdout, /closed\tfx-debt-0\tdead file gone-0\.ts/);
+      assert.doesNotMatch(r.stdout, /closed\tfx-debt-1/);
+      assert.equal(bead(f.db, 'fx-debt-0')?.status, 'closed');
+      assert.equal(bead(f.db, 'fx-debt-1')?.status, 'open');
+    });
+  });
+
+  test('windows drive-absolute debt paths are rejected on every platform', () => {
+    const f = fixture([
+      open('fx-debt-drive', { labels: ['debt'], metadata: { path: 'C:/outside.ts' } }),
+    ]);
+    inside(f.main, f.root, () => {
+      const r = f.run(['open']);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /sweep open: nothing stale/);
+      assert.match(r.stdout, /skipped\tfx-debt-drive\tmetadata.path is not repo-relative/);
+      assert.equal(bead(f.db, 'fx-debt-drive')?.status, 'open');
+      assert.equal(closeCalls(f.root).length, 0);
+    });
+  });
+
   test('non-repo-relative debt paths are reported and never closed', () => {
     const f = fixture([
       open('fx-debt-outside', { labels: ['debt'], metadata: { path: '../outside.ts' } }),
