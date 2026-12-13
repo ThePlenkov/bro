@@ -25,6 +25,23 @@ test('gatePending: only pending signals keep waiting', () => {
   assert.equal(gatePending(open({ state: 'MERGED', ciPending: 1 })), false);
 });
 
+test('a conflicted PR short-circuits pending CI to the rebase verdict', async () => {
+  assert.equal(gatePending(open({ ciPending: 2, mergeState: 'DIRTY' })), false);
+  assert.equal(gatePending(open({ reviewersPending: 1, mergeable: 'CONFLICTING' })), false);
+
+  const res = await waitForGate(fetcher([open({ ciPending: 2, mergeState: 'DIRTY' })]), {
+    intervalMs: 0,
+    timeoutMs: 60_000,
+  });
+  assert.equal(res.timedOut, false);
+  assert.equal(res.polls, 1);
+  assert.equal(res.gate.rebase_needed, true);
+  assert.ok(
+    res.gate.blockers.some(blocker => blocker.includes('rebase needed')),
+    `expected the rebase verdict, got ${res.gate.blockers.join('; ')}`
+  );
+});
+
 test('waitForGate settles when the gate is green', async () => {
   const res = await waitForGate(fetcher([open({ ciPending: 1 }), open()]), {
     intervalMs: 0,

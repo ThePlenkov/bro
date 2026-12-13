@@ -67,6 +67,10 @@ case "$1 $2" in
       *"dismissPullRequestReview"*) if [ -n "$FAKE_GH_DISMISS_ERR" ]; then echo "$FAKE_GH_DISMISS_ERR" >&2; exit 1; fi
           echo '{"data":{"dismissPullRequestReview":{"pullRequestReview":{"id":"PRR_dismissed","state":"DISMISSED"}}}}' ;;
       *"m0:"*) if [ -n "$FAKE_GH_BATCH_TRANSPORT_ERR" ]; then echo 'transport offline' >&2; exit 1; fi
+          case "$@" in
+            *addPullRequestReviewThreadReply*) if [ -n "$FAKE_GH_REPLY_BATCH_OUT" ]; then echo "$FAKE_GH_REPLY_BATCH_OUT"; exit 0; fi ;;
+            *resolveReviewThread*) if [ -n "$FAKE_GH_RESOLVE_BATCH_OUT" ]; then echo "$FAKE_GH_RESOLVE_BATCH_OUT"; exit 0; fi ;;
+          esac
           if [ -n "$FAKE_GH_BATCH_OUT" ]; then echo "$FAKE_GH_BATCH_OUT";
           else echo '{"data":{"m0":{"thread":{"isResolved":true}}}}'; fi ;;
       *"headRefOid headRefName baseRefName"*) echo "$FAKE_GH_PR_META" ;;
@@ -755,52 +759,69 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
-  test('applyThreadMutations folds reply+resolve mutations into one aliased call', () => {
-    const batch = {
+  test('applyThreadMutations runs reply and resolve phases as separate aliased calls', () => {
+    const replyBatch = { data: { m0: { comment: { id: 'C1' } } } };
+    const resolveBatch = {
       data: {
-        m0: { comment: { id: 'C1' } },
+        m0: { thread: { isResolved: true } },
         m1: { thread: { isResolved: true } },
-        m2: { thread: { isResolved: true } },
       },
     };
-    withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify(batch) }, log => {
-      const outcomes = githubReview().applyThreadMutations?.([
-        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
-        { action: 'resolve', threadId: 'THR_1' },
-        { action: 'resolve', threadId: 'THR_2' },
-      ]);
-      assert.deepEqual(outcomes, [{ ok: true }, { ok: true }, { ok: true }]);
-      const lines = readFileSync(log, 'utf8');
-      assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
-      assert.match(lines, /m0: addPullRequestReviewThreadReply/);
-      assert.match(lines, /m1: resolveReviewThread/);
-      assert.match(lines, /m2: resolveReviewThread/);
-    });
+    withFakeGh(
+      {
+        FAKE_GH_REPLY_BATCH_OUT: JSON.stringify(replyBatch),
+        FAKE_GH_RESOLVE_BATCH_OUT: JSON.stringify(resolveBatch),
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.([
+          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+          { action: 'resolve', threadId: 'THR_1' },
+          { action: 'resolve', threadId: 'THR_2' },
+        ]);
+        assert.deepEqual(outcomes, [{ ok: true }, { ok: true }, { ok: true }]);
+        const calls = readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(l => l.startsWith('api graphql'));
+        assert.equal(calls.length, 2);
+        assert.match(calls[0] ?? '', /m0: addPullRequestReviewThreadReply/);
+        assert.doesNotMatch(calls[0] ?? '', /resolveReviewThread/);
+        assert.match(calls[1] ?? '', /m0: resolveReviewThread/);
+        assert.match(calls[1] ?? '', /m1: resolveReviewThread/);
+        assert.doesNotMatch(calls[1] ?? '', /addPullRequestReviewThreadReply/);
+      }
+    );
   });
 
-  test('applyThreadMutations keeps a partial alias failure isolated', () => {
-    const batch = {
-      data: {
-        m0: { comment: { id: 'C1' } },
-        m1: null,
-        m2: { thread: { isResolved: true } },
-      },
-      errors: [{ message: 'host rejected one mutation', path: ['m1'] }],
+  test('a failed reply vetoes only its own thread resolve — other threads still resolve', () => {
+    const replyBatch = {
+      data: { m0: null },
+      errors: [{ message: 'host rejected the reply', path: ['m0'] }],
     };
-    withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify(batch) }, log => {
-      const outcomes = githubReview().applyThreadMutations?.([
-        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
-        { action: 'resolve', threadId: 'THR_1' },
-        { action: 'resolve', threadId: 'THR_2' },
-      ]);
-      assert.deepEqual(
-        outcomes?.map(o => o.ok),
-        [true, false, true]
-      );
-      assert.match(outcomes?.[1]?.ok === false ? outcomes[1].error : '', /mutation/);
-      const lines = readFileSync(log, 'utf8');
-      assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
-    });
+    const resolveBatch = { data: { m0: { thread: { isResolved: true } } } };
+    withFakeGh(
+      {
+        FAKE_GH_REPLY_BATCH_OUT: JSON.stringify(replyBatch),
+        FAKE_GH_RESOLVE_BATCH_OUT: JSON.stringify(resolveBatch),
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.([
+          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+          { action: 'resolve', threadId: 'THR_1' },
+          { action: 'resolve', threadId: 'THR_2' },
+        ]);
+        assert.deepEqual(
+          outcomes?.map(o => o.ok),
+          [false, false, true]
+        );
+        assert.match(outcomes?.[1]?.ok === false ? outcomes[1].error : '', /resolve skipped/);
+        const calls = readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(l => l.startsWith('api graphql'));
+        assert.equal(calls.length, 2);
+        assert.match(calls[1] ?? '', /id0=THR_2/);
+        assert.doesNotMatch(calls[1] ?? '', /THR_1/);
+      }
+    );
   });
 
   test('applyThreadMutations degrades a transport-wide batch failure to the per-thread path', () => {
@@ -812,8 +833,10 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.deepEqual(outcomes, [{ ok: true }, { ok: true }]);
       const lines = readFileSync(log, 'utf8');
       const calls = lines.split('\n').filter(l => l.startsWith('api graphql'));
-      assert.equal(calls.length, 3);
-      assert.equal(calls.filter(l => l.includes('m0:')).length, 1);
+      // failed reply batch + direct reply retry, then failed resolve batch +
+      // direct resolve retry — the phase boundary survives the fallback path
+      assert.equal(calls.length, 4);
+      assert.equal(calls.filter(l => l.includes('m0:')).length, 2);
     });
   });
 

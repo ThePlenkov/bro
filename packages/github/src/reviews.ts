@@ -2352,15 +2352,78 @@ function executeThreadMutationBatch(
   }
 }
 
+interface IndexedThreadMutation {
+  index: number;
+  mutation: ReviewThreadMutation;
+}
+
+function executeThreadMutationPhase(
+  items: readonly IndexedThreadMutation[]
+): Map<number, ReviewThreadMutationOutcome> {
+  const outcomes = new Map<number, ReviewThreadMutationOutcome>();
+  for (let start = 0; start < items.length; start += THREAD_MUTATION_BATCH_SIZE) {
+    const chunkItems = items.slice(start, start + THREAD_MUTATION_BATCH_SIZE);
+    const chunk = chunkItems.map(item => item.mutation);
+    const chunkOutcomes = executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk);
+    const outcomeIterator = chunkOutcomes.values();
+    chunkItems.forEach(item => {
+      // Both producers above contract one outcome per input mutation, so the
+      // iterator walks the same length as chunkItems without positional indexing.
+      outcomes.set(
+        item.index,
+        outcomeIterator.next().value ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    });
+  }
+  return outcomes;
+}
+
+/** Reply and resolve writes are separate phases even though GraphQL mutation
+ *  fields execute serially: field errors do not abort later fields, so one
+ *  batch cannot make a resolve conditional on its reply. A failed reply
+ *  therefore vetoes every resolve on that thread — closing it would hide
+ *  the evidence the reply was supposed to attach. Other threads resolve
+ *  normally. */
 function applyThreadMutationsBatched(
   mutations: readonly ReviewThreadMutation[]
 ): ReviewThreadMutationOutcome[] {
-  const outcomes: ReviewThreadMutationOutcome[] = [];
-  for (let start = 0; start < mutations.length; start += THREAD_MUTATION_BATCH_SIZE) {
-    const chunk = mutations.slice(start, start + THREAD_MUTATION_BATCH_SIZE);
-    outcomes.push(...(executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk)));
+  const indexed = mutations.map((mutation, index) => ({ mutation, index }));
+  const replies = indexed.filter(item => item.mutation.action === 'reply');
+  const resolves = indexed.filter(item => item.mutation.action === 'resolve');
+  const replyOutcomes = executeThreadMutationPhase(replies);
+  const failedReplies = new Set<string>();
+  for (const item of replies) {
+    if (replyOutcomes.get(item.index)?.ok !== true) {
+      failedReplies.add(item.mutation.threadId);
+    }
   }
-  return outcomes;
+  const eligibleResolves = resolves.filter(item => !failedReplies.has(item.mutation.threadId));
+  const resolveOutcomes = executeThreadMutationPhase(eligibleResolves);
+  return indexed.map(item => {
+    if (item.mutation.action === 'reply') {
+      return (
+        replyOutcomes.get(item.index) ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    }
+    if (failedReplies.has(item.mutation.threadId)) {
+      return {
+        ok: false,
+        error: 'reply mutation failed; resolve skipped to keep the thread evidence visible',
+      };
+    }
+    return (
+      resolveOutcomes.get(item.index) ?? {
+        ok: false,
+        error: 'host returned no outcome for the thread mutation',
+      }
+    );
+  });
 }
 
 const REACTION_ALIASES = new Map<ReactionKind, string>([
