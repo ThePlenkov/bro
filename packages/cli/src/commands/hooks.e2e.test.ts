@@ -2835,6 +2835,54 @@ describe('hooks e2e — slim dist/hooks.js entry (bro-36sx7.7)', () => {
     });
   });
 
+  test('explicit hooks help prints the lifecycle contract without reading stdin', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      for (const args of [['--help'], ['-h'], ['post-tool', '--help']]) {
+        const slim = spawnSync(process.execPath, [HOOKS_DIST, ...args], {
+          cwd: f.main,
+          // no input at all — help is an operator path and must never
+          // block behind the event payload read
+          env: e2eEnv({ XDG_STATE_HOME: join(f.root, 'xdg-state') }),
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        assert.equal(slim.status, 0, `${args.join(' ')}: ${slim.stderr}`);
+        assert.equal(slim.stderr, '', `${args.join(' ')} stderr`);
+        assert.match(slim.stdout, /bro hooks <event>/);
+        assert.match(slim.stdout, /session-start/);
+        assert.match(slim.stdout, /bro telemetry/);
+        assert.match(slim.stdout, /hidden plumbing/);
+      }
+      for (const args of [
+        ['hooks', '--help'],
+        ['help', 'hooks'],
+      ]) {
+        const full = runCli(args, {
+          cwd: f.main,
+          env: { XDG_STATE_HOME: join(f.root, 'xdg-state') },
+        });
+        assert.equal(full.code, 0, full.stderr);
+        assert.equal(full.stderr, '');
+        assert.match(full.stdout, /bro hooks <event>/);
+      }
+    });
+  });
+
+  test('lifecycle events keep stderr silent when review facades are ambiguous', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      // No origin remote and no connectors.reviews pin: github and gitlab
+      // both provide reviews. Operator commands may warn about that pin;
+      // lifecycle hooks fire constantly and must stay silent by contract.
+      for (const event of ['session-start', 'prompt-submit', 'stop']) {
+        const r = hook(f, event, { session_id: 'silent-plane', prompt: 'hello' });
+        assert.equal(r.code, 0, `${event} exit`);
+        assert.equal(r.stderr, '', `${event} stderr`);
+      }
+    });
+  });
+
   /** A fake plugin root whose walk-up lands on a marker dist — the
    *  launcher keys on dist/index.js existing, then prefers hooks.js. */
   function fakePluginDist(root: string, withHooksJs: boolean): string {

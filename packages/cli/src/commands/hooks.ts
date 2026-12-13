@@ -79,6 +79,7 @@ import {
   GIT_SYNC_PROBE_TIMEOUT_MS,
   gitCommonDir,
   gitTry,
+  hasHelpFlag,
   isMode,
   ledgerFacade,
   loadConfig,
@@ -160,6 +161,36 @@ import {
   toCursorHookOutput,
 } from '../cursor-hook.ts';
 import { deriveToolSuccess } from '../host-matrix.ts';
+
+/** Explicit operator help for the hidden lifecycle plane. A bare
+ *  `bro hooks` is the launcher capability probe and must stay silent, so
+ *  discoverability lives behind the standard help spellings only. */
+const HOOKS_USAGE = `bro hooks — agent lifecycle hook plumbing (hidden)
+
+Usage:
+  bro hooks <event>                    dispatch one host lifecycle event: JSON stdin → control JSON stdout
+  bro hooks install|uninstall          write/remove the git-hook shims
+  bro hooks perf [--session <id>] [--json]
+                                       hook + command latency report
+  bro hooks status [--since <dur>] [--json]
+                                       launcher spool health report
+  bro hooks --help                     this text
+
+Lifecycle events:
+  session-start post-compaction pre-compact prompt-submit pre-tool post-tool stop permission
+
+Git-hook and worker entrypoints:
+  prepare-commit-msg reference-transaction post-merge post-merge-run snapshot-render
+
+Contract:
+  Hooks are silent by design: lifecycle events exit 0, write only hook-control
+  JSON on stdout, and fail open. Unknown events are forward-compatible no-ops.
+  A bare \`bro hooks\` is the launcher capability probe and stays silent.
+
+Surface:
+  This command is hidden plumbing for agent hosts. \`bro telemetry\` is the
+  visible operator alias for \`bro hooks perf\`; root help therefore renders it
+  as \`telemetry→hooks perf\`. Use \`bro fleet telemetry\` for the grouped spelling.`;
 
 // --- hook filesystem boundary -------------------------------------------------
 //
@@ -3551,31 +3582,28 @@ function runPerf(argv: string[]): void {
 
 // --- dispatch -----------------------------------------------------------------
 
-/** post-merge and its detached worker are git-hook events — same
- *  pre-gate, no-stdin placement as the shim events: the dispatcher only
- *  schedules the refresh, the worker does it; both fail open and never
- *  block a merge (the catch covers a throw before the worker's own). */
-async function runPostMergeEvent(event: string | undefined): Promise<boolean> {
-  if (event === 'post-merge') {
-    try {
-      const { emitPostMerge } = await lazyPostMerge();
-      emitPostMerge(process.cwd());
-    } catch {
-      // fail-open
-    }
-    emitHook({ name: 'post-merge', payload: {}, meta: { dir: process.cwd() } });
-    return true;
+/** post-merge is a git-hook event — same pre-gate, no-stdin placement as
+ *  the shim events. The dispatcher only schedules the refresh and fails
+ *  open so a broken refresh can never block a merge. */
+async function runPostMergeSchedule(): Promise<void> {
+  try {
+    const { emitPostMerge } = await lazyPostMerge();
+    emitPostMerge(process.cwd());
+  } catch {
+    // fail-open
   }
-  if (event === 'post-merge-run') {
-    try {
-      const { runPostMergeRefresh } = await lazyPostMerge();
-      runPostMergeRefresh(process.cwd());
-    } catch {
-      // fail-open
-    }
-    return true;
+  emitHook({ name: 'post-merge', payload: {}, meta: { dir: process.cwd() } });
+}
+
+/** The detached post-merge worker — fail-open for the same reason as the
+ *  scheduling event: the merge already happened and must not be blocked. */
+async function runPostMergeWorker(): Promise<void> {
+  try {
+    const { runPostMergeRefresh } = await lazyPostMerge();
+    runPostMergeRefresh(process.cwd());
+  } catch {
+    // fail-open
   }
-  return false;
 }
 
 /** Write the host-derived outcome into `tool_response.success` for the
@@ -3596,6 +3624,56 @@ function normalizeToolOutcome(event: string, input: HookInput, raw: unknown): Ho
   return { ...input, tool_response: { ...response, success } };
 }
 
+type PreGateHandler = (argv: string[]) => void | Promise<void>;
+
+/** Pre-gate commands keyed by their event spelling. Every entry runs on
+ *  argv alone and never reads stdin; the data table keeps dispatch out
+ *  of a chain of event comparisons. */
+const PRE_GATE_HANDLERS = new Map<string, PreGateHandler>([
+  // install/uninstall are operator commands, not hook events — they
+  // report a verdict on stderr and never read stdin.
+  [
+    'install',
+    () => {
+      runCommitHookCommand('install');
+    },
+  ],
+  [
+    'uninstall',
+    () => {
+      runCommitHookCommand('uninstall');
+    },
+  ],
+  // Git-hook events: argv carries the event data, not a JSON payload.
+  ['prepare-commit-msg', runPrepareCommitMsg],
+  ['reference-transaction', runRefGuard],
+  ['post-merge', runPostMergeSchedule],
+  ['post-merge-run', runPostMergeWorker],
+  // Reports over local journals/spools — operator commands that must not
+  // block behind a hook payload that was never sent.
+  [
+    'perf',
+    argv => {
+      runPerf(argv);
+    },
+  ],
+  [
+    'status',
+    async argv => {
+      // The ledger worker's lazy cadence (bro-izpyk.1.1): drain pending
+      // spool rows first so the read — and later facade reads — sees a
+      // fresh ledger. Best-effort: missing node:sqlite or an unwritable
+      // state dir degrades to ok:false, never a failed status.
+      await drainHookSpool().catch(() => {});
+      const spool = await lazyHookSpool();
+      console.log(spool.renderHookSpoolStatus(argv));
+    },
+  ],
+  // The detached Tier-1 renderer hooks.js spawns when a mode-active
+  // session's snapshot missed or went stale (specs/bro-izpyk.2.md).
+  ['snapshot-render', runSnapshotRender],
+]);
+
 /** Pre-gate lane — the operator commands and git-hook events that run
  *  on argv alone and never read stdin (a git hook's stdin can be a
  *  terminal, and reading it would block forever). They stay ahead of
@@ -3603,57 +3681,22 @@ function normalizeToolOutcome(event: string, input: HookInput, raw: unknown): Ho
  *  installed shim IS the opt-in — gating on .beads/bro.config would
  *  silently deaden a hook the repo installed. */
 async function runPreGateCommand(event: string | undefined, argv: string[]): Promise<boolean> {
-  // install/uninstall are operator commands, not hook events — they
-  // report a verdict on stderr and never read stdin
-  if (event === 'install' || event === 'uninstall') {
-    runCommitHookCommand(event);
+  // Explicit help is an operator path, not an event: print and return
+  // before readRaw can wait on a payload stdin that help never has. The
+  // bare command remains the silent capability probe launchers depend on.
+  if (hasHelpFlag(argv)) {
+    console.log(HOOKS_USAGE);
     return true;
   }
-  // prepare-commit-msg is a git-hook event (argv, not a JSON payload) —
-  // same no-stdin rule as the operator commands, and same pre-gate
-  // placement
-  if (event === 'prepare-commit-msg') {
-    await runPrepareCommitMsg(argv);
-    return true;
+  if (event === undefined) {
+    return false;
   }
-  // reference-transaction is a git-hook event too — argv for the phase
-  // and ppid, stdin for the update list; same pre-gate placement
-  if (event === 'reference-transaction') {
-    await runRefGuard(argv);
-    return true;
+  const handler = PRE_GATE_HANDLERS.get(event);
+  if (handler === undefined) {
+    return false;
   }
-  if (await runPostMergeEvent(event)) {
-    return true;
-  }
-  // `bro hooks perf` is a report over the perf journal — same no-stdin
-  // operator placement as install/uninstall: it must not block reading
-  // a payload that was never sent.
-  if (event === 'perf') {
-    runPerf(argv);
-    return true;
-  }
-  // `bro hooks status` is the report over the hook spool the launcher's
-  // run.sh writes (start/end pairs — a start without an end is a host
-  // kill) — same no-stdin operator placement as perf. It is also the
-  // ledger worker's lazy cadence (bro-izpyk.1.1): drain pending spool
-  // rows into ledger.db first so the read — and every later facade read —
-  // sees a fresh ledger. Best-effort: a missing node:sqlite or an
-  // unwritable state dir degrades to ok:false, never a failed status.
-  if (event === 'status') {
-    await drainHookSpool().catch(() => {});
-    const spool = await lazyHookSpool();
-    console.log(spool.renderHookSpoolStatus(argv));
-    return true;
-  }
-  // `snapshot-render` is the detached Tier-1 renderer hooks.js spawns
-  // when a mode-active session's snapshot missed or went stale
-  // (specs/bro-izpyk.2.md) — argv-only like the other operator commands:
-  // it must not block reading a payload that was never sent.
-  if (event === 'snapshot-render') {
-    await runSnapshotRender(argv);
-    return true;
-  }
-  return false;
+  await handler(argv);
+  return true;
 }
 
 /** The detached Tier-1 snapshot renderer — argv-only, best-effort:

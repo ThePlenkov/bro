@@ -35,7 +35,9 @@ const resolvedRepo = (rev: ReturnType<typeof reviewHost>) =>
 async function gateLine(dir: string, target?: PrTarget): Promise<string | null> {
   try {
     const cfg = loadConfig(dir);
-    const rev = reviewHost(dir, cfg.connectors);
+    // Hook probes are not operator surfaces — facade-resolution advice
+    // must never become per-event stderr noise.
+    const rev = reviewHost(dir, cfg.connectors, { quiet: true });
     let t = target;
     if (!t) {
       const cur = await currentPr(rev);
@@ -89,7 +91,7 @@ interface PrProbe {
 async function prProbe(dir: string): Promise<PrProbe | null> {
   try {
     const cfg = loadConfig(dir);
-    const rev = reviewHost(dir, cfg.connectors);
+    const rev = reviewHost(dir, cfg.connectors, { quiet: true });
     const cur = await currentPr(rev);
     if (!cur || cur.state !== 'OPEN') {
       return null;
@@ -220,7 +222,9 @@ export const actConnector: Connector = {
     },
     async promptSubmit(ctx, prompt) {
       try {
-        const t = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors).parsePrRef(prompt);
+        const t = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors, { quiet: true }).parsePrRef(
+          prompt
+        );
         const line = t ? await gateLine(ctx.dir, t) : null;
         return line ? [line] : [];
       } catch {
