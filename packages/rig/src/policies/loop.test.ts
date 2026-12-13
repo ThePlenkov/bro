@@ -275,18 +275,20 @@ describe('loopPolicy.select — the claim pick', () => {
 });
 
 describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
-  const keyed = (id: string, label: string): ReadyBead =>
-    bead(id, { labels: [label], priority: 3 });
-  const keyless = (id: string): ReadyBead => bead(id, { priority: 3 });
+  // object params — a bare string pair is exactly the generic-typing
+  // shape the string-arguments rule exists to catch
+  const keyed = (k: { id: string; label: string }): ReadyBead =>
+    bead(k.id, { labels: [k.label], priority: 3 });
+  const keyless = (k: { id: string }): ReadyBead => bead(k.id, { priority: 3 });
   // bead fixtures bind once — the truth table references the bindings
   // instead of repeating string arguments per row
-  const flyCli = keyed('bro-fly', 'area:cli');
-  const collideCli = keyed('bro-collide', 'area:cli');
-  const freeWeb = keyed('bro-free', 'area:web');
-  const freeCore = keyed('bro-free', 'area:core');
-  const keylessBead = keyless('bro-keyless');
-  const aCli = keyed('bro-a', 'area:cli');
-  const bWeb = keyed('bro-b', 'area:web');
+  const flyCli = keyed({ id: 'bro-fly', label: 'area:cli' });
+  const collideCli = keyed({ id: 'bro-collide', label: 'area:cli' });
+  const freeWeb = keyed({ id: 'bro-free', label: 'area:web' });
+  const freeCore = keyed({ id: 'bro-free', label: 'area:core' });
+  const keylessBead = keyless({ id: 'bro-keyless' });
+  const aCli = keyed({ id: 'bro-a', label: 'area:cli' });
+  const bWeb = keyed({ id: 'bro-b', label: 'area:web' });
 
   const claimingWorld = (cfgOver: Partial<LoopConfig> = { parallel: 3 }): World => {
     const w = world({}, cfgOver);
@@ -294,6 +296,11 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
     // rigNext's dep-gate probes store.neighbors — an empty edge set
     // reads actionable; the base harness omits the method entirely
     (w.ctx.deps.tasks as { neighbors?: unknown }).neighbors = () => [];
+    // rigNext's ladder probes the store row — default every bead to an
+    // open, unclaimed row so the pick reads 'step' without per-bead setup
+    const tasks = w.ctx.deps.tasks as { get: (id: string) => unknown };
+    const origGet = tasks.get;
+    tasks.get = (id: string) => origGet.call(tasks, id) ?? { id, status: 'open' };
     return w;
   };
 
@@ -336,13 +343,16 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
     },
     {
       name: 'a keyless occupant serializes the fleet — even keyed beads hold',
-      flying: [[keyless('bro-keyless-fly')]],
+      flying: [[keyless({ id: 'bro-keyless-fly' })]],
       ready: [freeWeb],
       held: true,
     },
     {
       name: 'cap enforcement — a fleet at the parallel width admits nothing',
-      flying: [[keyed('bro-a', 'area:cli')], [keyed('bro-b', 'area:web')]],
+      flying: [
+        [keyed({ id: 'bro-a', label: 'area:cli' })],
+        [keyed({ id: 'bro-b', label: 'area:web' })],
+      ],
       ready: [freeCore],
       cfg: { parallel: 2, maxOpen: 2 },
       held: true,
@@ -362,19 +372,18 @@ describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
       for (const clump of c.flying) {
         w.ctx.q.stack.push(member(clump, w.root));
       }
-      // rigNext's ladder probes the store row — an open, unclaimed row
-      // reads 'step'; without it the pick skips every candidate
-      for (const b of c.ready) {
-        w.statuses.set(b.id, 'open');
-      }
       w.candidates.push({ candidates: c.ready, foreign: 0 });
       const picked = loopPolicy.select(w.ctx);
+      // the fleet is observation-only — a pick never lands or parks
+      assert.equal(w.ctx.q.stack.length, c.flying.length);
+      assert.equal(w.ctx.q.drained, false);
+      assert.equal(w.ctx.q.claimed, 0);
       if (c.pick !== undefined) {
         assert.equal(picked?.[0]?.id, c.pick);
+        assert.equal(picked?.length, 1);
       } else {
         assert.equal(picked, undefined);
         assert.equal(w.ctx.q.parallelHeld, c.held === true ? true : undefined);
-        assert.equal(w.ctx.q.drained, false);
       }
     });
   }
