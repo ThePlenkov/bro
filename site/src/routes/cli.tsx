@@ -61,7 +61,7 @@ function Home() {
         <InstallSection />
       </main>
       <footer className="foot">
-        <p>bro doesn't fix your code. bro makes sure it gets fixed.</p>
+        <p>bro doesn't fix your code. It makes 'fixed' verifiable.</p>
         <p className="links">
           <a href={DOCS}>docs</a> · <a href={`${BASE_URL}debt`}>debt</a> ·{' '}
           <a href={GITHUB}>github</a> · <a href="https://www.npmjs.com/package/@broject/bro">npm</a>{' '}
@@ -137,12 +137,13 @@ function OptionalOrchestration() {
         ))}
       </ol>
       <p>
-        Fine, it orchestrates now. Still no swarm by default, no token bonfire. Your agent keeps its
-        own session — bro hooks into its lifecycle and keeps it honest. When you do want many
-        agents, one facade spawns them — native processes, tmux panes, Gas City, ACP providers —
-        under a fleet cap, and they reach you through a mailbox, not a wait loop. Long waits go to a
-        background shell — <code>bro review act wait</code>, <code>bro review watch</code> — not
-        even a subagent: zero tokens while the gate settles, and your agent keeps working.{' '}
+        It orchestrates too — as optional power, not the price of admission. Your agent keeps its
+        own session; bro's hooks rehydrate state at lifecycle boundaries and stop-gates fire at most
+        once per aspect before demoting to hints. When you do want many agents, one facade spawns
+        them — native processes, tmux panes, Gas City, ACP providers — under a fleet cap, and they
+        reach you through a mailbox, not a wait loop. Long waits go to a background shell —{' '}
+        <code>bro review act wait</code>, <code>bro review watch</code> — not even a subagent: zero
+        tokens while the gate settles, and your agent keeps working.{' '}
         <strong>Gates, not loops.</strong>
       </p>
     </section>

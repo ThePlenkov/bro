@@ -12,12 +12,18 @@ rot the moment the conversation drifts.
 bro's bet: **mechanics belong in a CLI, policy belongs in a skill, and
 neither belongs inline in a prompt.**
 
-bro is not a plugin — it's a system. The CLI is the mechanics; the
-client plugins are transport; hooks put the state back in front of the
-agent at every lifecycle boundary; skills carry the policy; connectors
-swap the backends (review host, task store, agent plane, events); the
-judge and guards decide and nudge. Remove any layer and the prompt has
-to carry it again — that's the rot bro exists to prevent.
+bro is a small control plane your agent can carry. The CLI is the
+mechanics; the client plugins are transport; hooks put the state back
+in front of the agent at every lifecycle boundary; skills carry the
+policy; connectors swap the backends (review host, task store, agent
+plane, events); the judge and guards decide and nudge. Remove any
+layer and the prompt has to carry it again — that's the rot bro
+exists to prevent. bro doesn't make the model smarter and doesn't
+claim lower cost or higher reliability — what it keeps is the
+deterministic bookkeeping the conversation can't: the PR gate, the
+review-debt ledger, the session goal, the proof the merge landed
+green. Orchestration (fleet/convoy/loop) is optional power, not the
+price of admission.
 
 And bro is developed by bro itself: a bead becomes a convoy becomes a
 PR, `act` gates the merge, `debt` sweeps what reviewers left behind,

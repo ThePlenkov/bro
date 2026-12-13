@@ -5,9 +5,9 @@ import DefaultSearchDialog from '../components/search';
 import { SiteNav } from '../components/SiteNav';
 import shellCss from '../styles/shell.css?url';
 
-const title = 'bro — toolkit for agent workflows';
+const title = "bro — the agent's bookkeeping sidekick";
 const description =
-  'bro stays the core. Connect your agents, carry the policy, close the lifecycle. CLI, skills, portable agent plugins and brouter.';
+  'bro keeps the receipts: deterministic PR gate, review-debt ledger, session goals and lifecycle hooks for the agents you already have. CLI, skills, portable agent plugins and brouter.';
 
 export const Route = createRootRoute({
   head: () => ({
