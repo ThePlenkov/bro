@@ -299,21 +299,24 @@ export function resolvedDirHash(dir: string): { dir: string; hash: string } {
  *  or file at the tmp name refuses the create outright. No unlink-first:
  *  the unlink-then-write window IS the race (an attacker re-plants the
  *  symlink in between and the write follows it). */
-async function writeCacheTmpAsync(file: string, data: string): Promise<string> {
+async function writeCacheTmpAsync(file: string, data: string): Promise<string | undefined> {
   for (let attempt = 0; attempt < TMP_WRITE_ATTEMPTS; attempt++) {
     const tmp = cacheTmpPath(file, attempt);
-    try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
-      await writeFileAsync(tmp, data, { flag: 'wx', mode: 0o600 });
+    // error-as-value: writeFileAsync resolves undefined, so a defined
+    // result here IS the rejection — no throw inside an async body, the
+    // exhaustion/collision outcome degrades to recompute by contract
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
+    const err = await writeFileAsync(tmp, data, { flag: 'wx', mode: 0o600 }).catch(
+      (e: unknown) => e
+    );
+    if (err === undefined) {
       return tmp;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-        continue;
-      }
-      throw err;
+    }
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      return undefined;
     }
   }
-  throw new Error('cache tmp names exhausted');
+  return undefined;
 }
 
 /** The throwing IO half of async writeCacheFile — the public wrapper owns
@@ -322,6 +325,9 @@ async function writeCacheFileIo(file: string, record: object, prefix: string): P
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the sha256-named hook-cache record of the scan's own dir key
   await mkdirAsync(dirname(file), { recursive: true });
   const tmp = await writeCacheTmpAsync(file, JSON.stringify(record));
+  if (tmp === undefined) {
+    return; // tmp names exhausted or unwritable — the miss degrades to recompute
+  }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- paths derive from the sha256-named hook-cache record of the scan's own dir key
   await renameAsync(tmp, file);
   const dir = dirname(file);
