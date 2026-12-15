@@ -223,7 +223,8 @@ export interface ScanOpts {
  *  can fold into one host call. `reply` carries the body it posts;
  *  `resolve` only flips the thread's resolution state. */
 export type ReviewThreadMutation =
-  { action: 'reply'; threadId: string; body: string } | { action: 'resolve'; threadId: string };
+  | { action: 'reply'; threadId: string; body: string }
+  | { action: 'resolve'; threadId: string };
 
 /** One outcome per input mutation, at the same array index. Implementations
  *  must preserve per-mutation attribution: a failed batch member never
@@ -383,6 +384,14 @@ export interface ReviewFacade {
    *  names none. */
   parsePrRef(text: string): PrTarget | null;
 
+  /** Gate-polling digest — one cheap host call returning an opaque string
+   *  that changes whenever any gate-relevant PR input changes (head sha,
+   *  state, mergeability, review verdict, CI rollup, thread/comment
+   *  activity). Optional: hosts without it leave digest-gated polling
+   *  on the full-fetch path. The string is opaque — equality is the only
+   *  contract, never structure. */
+  prDigest?(t: PrTarget): string;
+  prDigestAsync?(t: PrTarget): Promise<string>;
   prMeta(t: PrTarget): PrMeta;
   /** Async twins of the gate-path reads — sync spawnSync methods block
    *  the event loop AND every other probe's timeout timer when they run

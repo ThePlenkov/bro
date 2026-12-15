@@ -34,6 +34,7 @@ import {
   staleStatus,
   waitForGate,
   watchVerdict,
+  digestGatedFetcher,
 } from '@broject/act';
 import {
   acquireFileLock,
@@ -159,7 +160,7 @@ export function gateStateFetcher(
   cache: ReturnType<typeof prStateCache>,
   ledger: ReturnType<typeof resolveLedger>
 ): () => Promise<{ state: PrActState; gate: ExitGate }> {
-  return async () => {
+  const fullFetch = async () => {
     const state = await fetchPrActState(rev, t, {
       ignoreChecks: act.ignoreChecks,
       selfCheck: act.selfCheck,
@@ -175,6 +176,18 @@ export function gateStateFetcher(
     });
     return { state, gate: evaluateExitGate(state, { requireApproval: act.requireApproval }) };
   };
+  // Digest-gated polling (bro-s9oy8): a quiet poll costs ONE host probe
+  // instead of the full 5-7-call fetch; anything gate-relevant moving
+  // re-pins through exactly one full fetch. Hosts without the probe pass
+  // straight through — pre-digest behavior.
+  const probe =
+    rev.prDigestAsync !== undefined
+      ? () => rev.prDigestAsync?.(t) ?? Promise.resolve('')
+      : rev.prDigest !== undefined
+        ? () => Promise.resolve().then(() => rev.prDigest?.(t) ?? '')
+        : null;
+  const gated = digestGatedFetcher(fullFetch, probe);
+  return async () => (await gated()).result;
 }
 
 /** The gh-token login, probed once per process — bro's own replies
