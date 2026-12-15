@@ -170,7 +170,14 @@ export function gateStateFetcher(
       docsMaxRounds: act.docsMaxRounds,
       requireApproval: act.requireApproval,
       approvers: act.approvers,
-      stateCache: cache,
+      // The pinning fetch must bypass the shared 30s state cache
+      // (codeant on #1822): the digest is probed NOW, and a cache hit
+      // can predate the state the digest describes — pinning the new
+      // digest to that stale entry would serve it forever, since every
+      // later probe matches. The safe direction is result ≥ digest:
+      // probe first, then a genuinely fresh fetch. Quiet polls stay at
+      // one probe each; the cache keeps serving non-loop consumers.
+      stateCache: null,
       resolveLedger: ledger,
       selfLogin: selfLoginMemo(),
     });
