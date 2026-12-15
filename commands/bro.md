@@ -33,18 +33,18 @@ install), fall back to this abridged profile:
 If the prompt names a family below exactly, read that family's
 `skills/<name>/SKILL.md` and proceed under its policy:
 
-| Invocation       | CLI family         | Skill for policy         |
-| ---------------- | ------------------ | ------------------------ |
-| `/bro act [PR]`  | `bro review act`   | `skills/act/SKILL.md`    |
-| `/bro debt`      | `bro review debt`  | `skills/debt/SKILL.md`   |
-| `/bro work`      | `bro work`         | `skills/work/SKILL.md`   |
-| `/bro loop`      | `bro flow loop`    | `skills/loop/SKILL.md`   |
-| `/bro next`      | `bro flow next`    | `skills/next/SKILL.md`   |
-| `/bro fleet`     | `bro fleet`        | `skills/agents/SKILL.md` |
-| `/bro watch`     | `bro review watch` | `skills/watch/SKILL.md`  |
-| `/bro drive`     | `bro review drive` | `skills/drive/SKILL.md`  |
+| Invocation       | CLI family          | Skill for policy         |
+| ---------------- | ------------------- | ------------------------ |
+| `/bro act [PR]`  | `bro review act`    | `skills/act/SKILL.md`    |
+| `/bro debt`      | `bro review debt`   | `skills/debt/SKILL.md`   |
+| `/bro work`      | `bro work`          | `skills/work/SKILL.md`   |
+| `/bro loop`      | `bro flow loop`     | `skills/loop/SKILL.md`   |
+| `/bro next`      | `bro flow next`     | `skills/next/SKILL.md`   |
+| `/bro fleet`     | `bro fleet`         | `skills/agents/SKILL.md` |
+| `/bro watch`     | `bro review watch`  | `skills/watch/SKILL.md`  |
+| `/bro drive`     | `bro review drive`  | `skills/drive/SKILL.md`  |
 | `/bro status`    | `bro status --deep` | `skills/status/SKILL.md` |
-| `/bro ship [PR]` | `bro ship`         | `skills/ship/SKILL.md`   |
+| `/bro ship [PR]` | `bro ship`          | `skills/ship/SKILL.md`   |
 
 ## 3. Route by intent
 
@@ -58,7 +58,7 @@ Anything else — including names of skills not listed above (`/bro drill`,
 2. Pick the single best match for the prompt's intent.
 3. Read that skill's SKILL.md fully and proceed under its policy.
 4. Two close candidates → ask one clarifying question before proceeding.
-5. An *explanation* request (`why`, `explain`, `how does`) routes for
+5. An explanation request (`why`, `explain`, `how does`) routes for
    reading and advice — matching a skill picks its knowledge, it is not
    authorization to start a mutating workflow the prompt never asked for.
 
@@ -76,6 +76,6 @@ Full CLI reference: `bro help`.
 
 - **Read the skill before driving a family.** Policy (waiting, arming, stop-gate) lives in the skill — run the CLI for state.
 - **Never re-derive mechanics here.** A gap is a skill change, not a longer prompt.
-- The profile shapes _how_ you work; the routed skill owns _what_ you do. Never let profile wording override a skill's explicit policy.
+- The profile shapes how you work; the routed skill owns what you do. Never let profile wording override a skill's explicit policy.
 
 Requires `bro` on PATH or `npx -y @broject/bro@0.3`.

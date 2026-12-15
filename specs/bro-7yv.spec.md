@@ -25,8 +25,9 @@ personality and behavior without forking the skill.
    in-character using bro state (status, lessons, beads).
 2. A composable profile: new `bro profile` CLI command emits the merged
    profile text — core default ⊕ global config ⊕ project config ⊕
-   gitignored local config (later layers append; last layer wins on
-   conflict).
+   gitignored local config (later layers append; an identical restatement
+   moves to the latest position — exact-match is the only conflict signal
+   in v1, a reworded rule appends).
 3. Personality and behavior are injectable **separately**:
    - *personality* — tone/voice (how bro speaks)
    - *behavior* — operating discipline (gates, drills, lessons,
@@ -77,8 +78,9 @@ bro profile            # print the composed profile (agent-readable text)
 bro profile --json     # { personality: [...], behavior: [...], sources: [...] }
 ```
 
-Composition, in order (each layer appends; later layers may restate a
-rule to override it):
+Composition, in order (each layer appends; an identical restatement
+moves to the latest position — reworded rules append, exact-match is
+the only conflict signal in v1):
 
 1. **Core default** — shipped in the CLI. Two sections:
    *Personality* (concise, direct, cites evidence, links PRs as links,
