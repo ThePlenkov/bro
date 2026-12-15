@@ -39,6 +39,14 @@ describe('profileSection', () => {
     assert.throws(() => profileSection('junk'), /profile/);
   });
 
+  it('an array section is rejected — fragments live under personality/behavior', () => {
+    assert.throws(() => profileSection(['x']), /profile/);
+  });
+
+  it('unknown keys are rejected — a typo must not silently vanish', () => {
+    assert.throws(() => profileSection({ behaviour: 'x' }), /behaviour/);
+  });
+
   it('jsonSchema accepts the documented shapes', () => {
     const schema = profileSection.jsonSchema;
     assert.ok(schema);

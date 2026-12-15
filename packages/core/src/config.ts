@@ -25,6 +25,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse, type ParseError } from 'jsonc-parser';
 import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir, gitTry } from './git.ts';
 import {
@@ -2375,13 +2376,39 @@ function loadTsConfig(name: string, path: string): unknown {
 }
 
 /** Reads one config file; undefined = failed (caller falls back to
- *  jsonl-only — a broken file must not silently enable beads). */
+ *  jsonl-only — a broken file must not silently enable beads). Hand-edited
+ *  user config is JSONC, not JSON (CONTRIBUTING: parse with jsonc-parser,
+ *  throw on collected errors) — strict JSON is a subset, so this widens
+ *  nothing and un-breaks commented configs. The `__proto__` key keeps
+ *  its JSON.parse semantics (own property → refused downstream); see
+ *  the guard inside. */
 function readConfigFile(name: string, path: string): unknown {
   try {
     if (name.endsWith('.ts')) {
       return loadTsConfig(name, path);
     }
-    return JSON.parse(readFileSync(path, 'utf8'));
+    const text = readFileSync(path, 'utf8');
+    if (/["']__proto__["']\s*:/.test(text)) {
+      // JSON.parse makes '__proto__' an own property, which the config
+      // layer refuses downstream with a warning; jsonc-parser builds by
+      // assignment, where the key would set the prototype instead. Plain
+      // JSON keeps that exact path; a JSONC file carrying the reserved
+      // key is refused outright.
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new Error('__proto__ is a reserved key — it is refused everywhere in bro.config');
+      }
+    }
+    const errors: ParseError[] = [];
+    const parsed = parse(text, errors, { allowTrailingComma: true });
+    if (errors.length > 0) {
+      const first = errors[0]!;
+      throw new Error(
+        `${first.error}${first.offset !== undefined ? ` (offset ${first.offset})` : ''}`
+      );
+    }
+    return parsed;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     let hint = ` (${msg})`;

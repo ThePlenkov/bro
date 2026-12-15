@@ -8,6 +8,7 @@ import {
   type BroHostBinding,
   type BroHostShape,
 } from './host.ts';
+import { isBroFastPath } from './core.ts';
 
 interface TestCtx extends BroContext {
   notes: string[];
@@ -105,3 +106,67 @@ test(
   'a host broCommand intercepts /bro argv before the CLI passthrough',
   assertBoardCommandIntercepted
 );
+
+interface SentMessage {
+  message: { customType?: string; content?: string; display?: boolean };
+  options: { deliverAs?: string; triggerTurn?: boolean };
+}
+
+function recordingApi(capture: CommandCapture & { sent: SentMessage[] }): BroHostApi<TestCtx> {
+  return {
+    ...api,
+    registerCommand(name, options) {
+      capture.commands.set(name, options.handler);
+    },
+    sendMessage(message, options) {
+      capture.sent.push({
+        message: message as SentMessage['message'],
+        options: (options ?? {}) as SentMessage['options'],
+      });
+    },
+  };
+}
+
+test('/bro with a non-family prompt routes to the model — never execs the CLI', async () => {
+  const capture: CommandCapture & { sent: SentMessage[] } = {
+    handlers: new Map(),
+    commands: new Map(),
+    intercepted: [],
+    sent: [],
+  };
+  createBroDriver(makeBinding(capture.handlers), recordingApi(capture));
+  const handler = capture.commands.get('bro');
+  assert.ok(handler);
+  await handler('why is CI red', interactiveCtx());
+  // no CLI exec — the passthrough never ran
+  assert.deepEqual(capture.intercepted, []);
+  assert.equal(capture.sent.length, 1);
+  assert.equal(capture.sent[0]!.options.triggerTurn, true);
+  assert.match(capture.sent[0]!.message.content ?? '', /why is CI red/);
+  assert.match(capture.sent[0]!.message.content ?? '', /skill/);
+});
+
+test('fast-path decision — table families and curated verbs exec, prose routes', () => {
+  for (const family of [
+    'act',
+    'debt',
+    'work',
+    'loop',
+    'next',
+    'fleet',
+    'watch',
+    'drive',
+    'status',
+    'ship',
+    'wtf',
+    'drill',
+    'learn',
+    'retrospect',
+  ]) {
+    assert.equal(isBroFastPath(family), true, family);
+  }
+  for (const prose of ['explain', 'why', 'how', 'stack', 'convoy', '']) {
+    assert.equal(isBroFastPath(prose), false, prose);
+  }
+  assert.equal(isBroFastPath(undefined), false);
+});

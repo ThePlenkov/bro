@@ -994,6 +994,29 @@ describe('config layers (spec bro-9vmx)', () => {
     }
   });
 
+  test('a JSONC bro.config.json parses — comments and trailing commas allowed', () => {
+    const undo = withGlobalConfig({ personality: 'sarcastic' });
+    try {
+      const dir = tmpDir('bro-config-');
+      writeFileSync(
+        join(dir, 'bro.config.json'),
+        [
+          '{',
+          '  // chosen by the team',
+          '  "sdd": { "mode": "gate" }, // trailing comma',
+          '}',
+        ].join('\n')
+      );
+      const { layers, broken } = loadConfigLayers(dir);
+      assert.equal(broken.length, 0);
+      const projectLayer = layers.find(l => l.layer === 'project');
+      assert.ok(projectLayer);
+      assert.equal((projectLayer.raw as Record<string, unknown>).sdd.mode, 'gate');
+    } finally {
+      undo();
+    }
+  });
+
   test('a broken layer contributes nothing but a valid layer still loads', () => {
     const undo = withGlobalConfig({ personality: 'sarcastic' });
     try {

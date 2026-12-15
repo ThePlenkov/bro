@@ -109,6 +109,43 @@ const BRO_COMMANDS = [
 		description: "bro goal — goal tracking, hooks remind every turn"
 	}
 ];
+/** The `/bro` fast path (spec bro-7yv): argv heads that exec the CLI
+*  directly — the curated verbs plus the dispatch-table families the
+*  canonical `skills/bro/SKILL.md` fast path names. Anything else is
+*  prose and routes to the model. */
+const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
+	...BRO_COMMANDS.flatMap((c) => [c.name, c.verb]),
+	"debt",
+	"work",
+	"next",
+	"fleet",
+	"watch",
+	"drive",
+	"status",
+	"ship",
+	"help"
+]);
+/** `/bro <head>` → exec the CLI (true) or hand the text to the model
+*  as a routing prompt (false). */
+function isBroFastPath(first) {
+	return first !== void 0 && BRO_FAST_PATH_FAMILIES.has(first);
+}
+/** The model-turn prompt for a non-family `/bro` — the transport for
+*  hosts whose command handlers bypass skills (pi, omp, opencode exec
+*  argv directly). Keeps the routing decision of the canonical
+*  `skills/bro/SKILL.md` §3–4; edit both together. */
+function broRoutingPrompt(prompt) {
+	return [
+		"You are the agent running under bro. The user invoked `/bro` with:",
+		"",
+		prompt,
+		"",
+		"Do this now:",
+		"1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work.",
+		"2. Find the bro skill that best matches this intent among the bro skills available to you (act, debt, work, drill, wtf, learn, convoy, next, goal, judge, …). Read its SKILL.md fully and proceed under its policy. Exact family names (act|debt|work|loop|next|fleet|watch|drive|status|ship) map to the `bro <family>` CLI plus that family's skill.",
+		"3. If no bro skill matches, answer directly in character under the profile."
+	].join("\n");
+}
 /**
 * `node` on PATH, not process.execPath — a host may ship as a compiled
 * binary whose execPath IS that binary, so running it with our own
@@ -989,12 +1026,13 @@ function createBroDriver(host, api) {
 			display: true
 		}, { triggerTurn: false });
 	};
-	/** The shared surfaces. `/bro` is a thin passthrough — `bro
-	*  act|next|fleet|drill` reachable without leaving the editor — and
-	*  `bro_status` hands the model the same board JSON the widget
-	*  renders. Both are the same on every host, so both live here. */
+	/** The shared surfaces. `/bro` is the profile-driven router (spec
+	*  bro-7yv): a fast-path family execs the CLI; anything else is a
+	*  PROMPT to the model — the model adopts the bro profile, finds the
+	*  matching bro skill, and proceeds under its policy. `bro_status`
+	*  hands the model the same board JSON the widget renders. */
 	api.registerCommand("bro", {
-		description: "bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)",
+		description: "bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|drill|…), anything else routes to the model",
 		getArgumentCompletions: host.argumentCompletions,
 		async handler(args, ctx) {
 			const trimmed = args.trim();
@@ -1008,6 +1046,14 @@ function createBroDriver(host, api) {
 				if (await host.broCommand?.(argv, ctx, driver) === true) return;
 			} catch {
 				host.notify(ctx, `bro ${argv.join(" ")}: host command failed`, "error");
+				return;
+			}
+			if (!isBroFastPath(argv[0])) {
+				api.sendMessage({
+					customType: "bro-prompt",
+					content: broRoutingPrompt(trimmed),
+					display: true
+				}, { triggerTurn: true });
 				return;
 			}
 			await dispatchArgs(argv, ctx);

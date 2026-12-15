@@ -17,11 +17,12 @@ work under its policy.
 
 ## 1. Adopt the bro profile
 
-Run `bro profile` (or `npx -y @broject/bro@0.3 profile`) and operate
-under what it prints — its personality and behavior rules govern
-everything you do in this session, including this routing decision.
+Run `bro profile` and operate under what it prints — its personality and
+behavior rules govern everything you do in this session, including this
+routing decision.
 
-If the CLI is unavailable, fall back to this abridged profile:
+If the CLI is missing, or it does not know the `profile` verb (an older
+install), fall back to this abridged profile:
 
 - Ambient state is context, not a block — act on it, do not stall on it.
 - Probe the lesson store before re-investigating a known problem.
@@ -34,18 +35,18 @@ If the CLI is unavailable, fall back to this abridged profile:
 If the prompt names a family below exactly, read that family's
 `skills/<name>/SKILL.md` and proceed under its policy:
 
-| Invocation       | CLI family         | Skill for policy         |
-| ---------------- | ------------------ | ------------------------ |
-| `/bro act [PR]`  | `bro review act`   | `skills/act/SKILL.md`    |
-| `/bro debt`      | `bro review debt`  | `skills/debt/SKILL.md`   |
-| `/bro work`      | `bro work`         | `skills/work/SKILL.md`   |
-| `/bro loop`      | `bro flow loop`    | `skills/loop/SKILL.md`   |
-| `/bro next`      | `bro flow next`    | `skills/next/SKILL.md`   |
-| `/bro fleet`     | `bro fleet`        | `skills/agents/SKILL.md` |
-| `/bro watch`     | `bro review watch` | `skills/watch/SKILL.md`  |
-| `/bro drive`     | `bro review drive` | `skills/drive/SKILL.md`  |
-| `/bro status`    | `bro status`       | `skills/status/SKILL.md` |
-| `/bro ship [PR]` | `bro ship`         | `skills/ship/SKILL.md`   |
+| Invocation       | CLI family          | Skill for policy         |
+| ---------------- | ------------------- | ------------------------ |
+| `/bro act [PR]`  | `bro review act`    | `skills/act/SKILL.md`    |
+| `/bro debt`      | `bro review debt`   | `skills/debt/SKILL.md`   |
+| `/bro work`      | `bro work`          | `skills/work/SKILL.md`   |
+| `/bro loop`      | `bro flow loop`     | `skills/loop/SKILL.md`   |
+| `/bro next`      | `bro flow next`     | `skills/next/SKILL.md`   |
+| `/bro fleet`     | `bro fleet`         | `skills/agents/SKILL.md` |
+| `/bro watch`     | `bro review watch`  | `skills/watch/SKILL.md`  |
+| `/bro drive`     | `bro review drive`  | `skills/drive/SKILL.md`  |
+| `/bro status`    | `bro status --deep` | `skills/status/SKILL.md` |
+| `/bro ship [PR]` | `bro ship`          | `skills/ship/SKILL.md`   |
 
 ## 3. Route by intent
 
@@ -54,10 +55,14 @@ Anything else — including names of skills not listed above (`/bro drill`,
 (`/bro why is CI red`, `/bro explain the act gate`):
 
 1. Scan the bro skills attached to this session — the bro plugin's skill
-   list, matched on description triggers.
+   list, matched on description triggers. This `bro` router skill itself
+   is not a candidate.
 2. Pick the single best match for the prompt's intent.
 3. Read that skill's SKILL.md fully and proceed under its policy.
 4. Two close candidates → ask one clarifying question before proceeding.
+5. An _explanation_ request (`why`, `explain`, `how does`) routes for
+   reading and advice — matching a skill picks its knowledge, it is not
+   authorization to start a mutating workflow the prompt never asked for.
 
 ## 4. No match — answer in character
 

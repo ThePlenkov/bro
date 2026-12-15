@@ -518,6 +518,18 @@ describe('transforms', () => {
     assert.match(prompts[0]?.text ?? '', /^bro status/);
   });
 
+  test('/bro with prose routes to the model — the CLI is never execed', async () => {
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'why is CI red' } });
+    assert.equal(prompts.length, 1);
+    const text = prompts[0]?.text ?? '';
+    assert.match(text, /why is CI red/);
+    assert.match(text, /skill/);
+    // the exec path prefixes its payload with `bro <args>:` — its absence
+    // is the proof the CLI never ran for a prose prompt
+    assert.doesNotMatch(text, /^bro why/);
+  });
+
   test('/bro keeps a quoted multiword argument in one argv entry', async () => {
     // exact argv-join key — only matches when "a b c" arrives unsplit
     respond({ 'learn capture a b c': 'note kept' });
@@ -571,10 +583,7 @@ describe('transforms', () => {
     // name — the native-owned goal lands on bro:goal, the rest are bare
     for (const c of BRO_COMMANDS) {
       const slash = c.name === 'goal' ? 'bro:goal' : c.name;
-      assert.ok(
-        text.includes(`/${slash}`),
-        `help must list /${slash} — got:\n${text}`
-      );
+      assert.ok(text.includes(`/${slash}`), `help must list /${slash} — got:\n${text}`);
     }
   });
 

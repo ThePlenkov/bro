@@ -140,6 +140,48 @@ export const BRO_COMMANDS: ReadonlyArray<{
   },
 ];
 
+/** The `/bro` fast path (spec bro-7yv): argv heads that exec the CLI
+ *  directly — the curated verbs plus the dispatch-table families the
+ *  canonical `skills/bro/SKILL.md` fast path names. Anything else is
+ *  prose and routes to the model. */
+const BRO_FAST_PATH_FAMILIES: ReadonlySet<string> = new Set([
+  ...BRO_COMMANDS.flatMap(c => [c.name, c.verb]),
+  'debt',
+  'work',
+  'next',
+  'fleet',
+  'watch',
+  'drive',
+  'status',
+  'ship',
+  // `bro help <topic>` is a deterministic CLI passthrough — routing it
+  // to the model would only degrade it
+  'help',
+]);
+
+/** `/bro <head>` → exec the CLI (true) or hand the text to the model
+ *  as a routing prompt (false). */
+export function isBroFastPath(first: string | undefined): boolean {
+  return first !== undefined && BRO_FAST_PATH_FAMILIES.has(first);
+}
+
+/** The model-turn prompt for a non-family `/bro` — the transport for
+ *  hosts whose command handlers bypass skills (pi, omp, opencode exec
+ *  argv directly). Keeps the routing decision of the canonical
+ *  `skills/bro/SKILL.md` §3–4; edit both together. */
+export function broRoutingPrompt(prompt: string): string {
+  return [
+    'You are the agent running under bro. The user invoked `/bro` with:',
+    '',
+    prompt,
+    '',
+    'Do this now:',
+    '1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work.',
+    "2. Find the bro skill that best matches this intent among the bro skills available to you (act, debt, work, drill, wtf, learn, convoy, next, goal, judge, …). Read its SKILL.md fully and proceed under its policy. Exact family names (act|debt|work|loop|next|fleet|watch|drive|status|ship) map to the `bro <family>` CLI plus that family's skill.",
+    '3. If no bro skill matches, answer directly in character under the profile.',
+  ].join('\n');
+}
+
 /**
  * `node` on PATH, not process.execPath — a host may ship as a compiled
  * binary whose execPath IS that binary, so running it with our own

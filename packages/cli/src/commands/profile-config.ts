@@ -45,13 +45,22 @@ function normalizeFragments(field: 'personality' | 'behavior', raw: unknown): st
 }
 
 /** bro.config `profile` section — personality + behavior fragments,
- *  appended over the core default in composition order. */
+ *  appended over the core default in composition order. Strict shape:
+ *  an array or an unknown key throws — the emitted schema rejects both,
+ *  and a typo'd rule must not silently vanish. */
 export const profileSection: ConfigSection<ProfileFragments> = raw => {
   if (raw === undefined) return { personality: [], behavior: [] };
-  if (typeof raw !== 'object' || raw === null) {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new Error('bro.config: profile expects an object with personality/behavior fragments');
   }
   const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key !== 'personality' && key !== 'behavior') {
+      throw new Error(
+        `bro.config: profile has unknown key "${key}" — expected personality/behavior`
+      );
+    }
+  }
   return {
     personality: normalizeFragments('personality', obj.personality),
     behavior: normalizeFragments('behavior', obj.behavior),

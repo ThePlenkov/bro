@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { CORE_PROFILE, type ProfileFragments } from './profile-config.ts';
-import { composeProfile, mergeProfiles, profileArgs, renderProfileText } from './profile.ts';
+import {
+  composeProfile,
+  mergeProfiles,
+  profileArgs,
+  renderProfileText,
+  runProfileCommand,
+} from './profile.ts';
 
 const frag = (personality: string[], behavior: string[]): ProfileFragments => ({
   personality,
@@ -36,6 +42,12 @@ describe('mergeProfiles', () => {
     const core: ProfileFragments = { personality: ['Speak tersely'], behavior: [] };
     const merged = mergeProfiles(core, [frag(['Speak tersely'], []), frag(['Speak tersely'], [])]);
     assert.deepEqual(merged.personality, ['Speak tersely']);
+  });
+
+  it('a restated rule takes the latest position — local precedence is visible', () => {
+    const core: ProfileFragments = { personality: ['A', 'B'], behavior: [] };
+    const merged = mergeProfiles(core, [frag(['A'], [])]);
+    assert.deepEqual(merged.personality, ['B', 'A']);
   });
 });
 
@@ -82,6 +94,78 @@ describe('composeProfile', () => {
       JSON.stringify({ profile: { personality: [7] } })
     );
     assert.throws(() => composeProfile(dir), /local/);
+  });
+
+  it('global → project → local all compose, hermetically', () => {
+    const dir = tmp();
+    const xdg = mkdtempSync(join(tmpdir(), 'bro-profile-xdg-'));
+    dirs.push(xdg);
+    mkdirSync(join(xdg, 'bro'), { recursive: true });
+    writeFileSync(
+      join(xdg, 'bro', 'config.json'),
+      JSON.stringify({ profile: { personality: ['global voice'] } })
+    );
+    writeFileSync(
+      join(dir, 'bro.config.json'),
+      JSON.stringify({ profile: { personality: ['project voice'] } })
+    );
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      JSON.stringify({ profile: { personality: ['local voice'] } })
+    );
+    const saved = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = xdg;
+    try {
+      const p = composeProfile(dir);
+      assert.deepEqual(p.personality, [
+        ...CORE_PROFILE.personality,
+        'global voice',
+        'project voice',
+        'local voice',
+      ]);
+      assert.deepEqual(
+        p.sources.map(s => s.layer),
+        ['global', 'project', 'local']
+      );
+    } finally {
+      if (saved === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = saved;
+    }
+  });
+});
+
+describe('profileArgs contract', () => {
+  it('explicit help carries exit code 0 (stdout render site)', () => {
+    assert.throws(
+      () => profileArgs(['--help']),
+      (err: { code?: number }) => err.code === 0
+    );
+    assert.throws(
+      () => profileArgs(['-h']),
+      (err: { code?: number }) => err.code === 0
+    );
+  });
+
+  it('unknown flags are usage errors — exit code 2', () => {
+    assert.throws(
+      () => profileArgs(['--bogus']),
+      (err: { code?: number }) => err.code === 2
+    );
+  });
+});
+
+describe('runProfileCommand', () => {
+  it('--json writes the composed profile to the injected writer', () => {
+    const lines: string[] = [];
+    runProfileCommand(['--json'], line => lines.push(line));
+    const parsed = JSON.parse(lines[0]) as {
+      personality: string[];
+      behavior: string[];
+      sources: unknown[];
+    };
+    assert.deepEqual(parsed.personality, CORE_PROFILE.personality);
+    assert.deepEqual(parsed.behavior, CORE_PROFILE.behavior);
+    assert.deepEqual(parsed.sources, []);
   });
 });
 

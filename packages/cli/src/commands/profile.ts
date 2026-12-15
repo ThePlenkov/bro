@@ -24,9 +24,10 @@ export interface ComposedProfile extends ProfileFragments {
 }
 
 /** Merge base ⊕ layers in order: genuinely new fragments append; an
- *  identical restatement dedupes (exact-match is the only conflict
- *  signal in v1 — a rule reworded by a later layer appends; documented
- *  limitation, spec specs/bro-7yv.spec.md). */
+ *  identical restatement moves to the latest position (delete/reinsert)
+ *  so the winning layer's precedence is visible in the rendered order.
+ *  Exact-match is the only conflict signal in v1 — a rule reworded by a
+ *  later layer appends; documented limitation (spec specs/bro-7yv.spec.md). */
 export function mergeProfiles(
   base: ProfileFragments,
   layerFragments: ProfileFragments[]
@@ -35,9 +36,11 @@ export function mergeProfiles(
     const out = [...base[field]];
     for (const layer of layerFragments) {
       for (const rule of layer[field]) {
-        if (!out.includes(rule)) {
-          out.push(rule);
+        const at = out.indexOf(rule);
+        if (at !== -1) {
+          out.splice(at, 1);
         }
+        out.push(rule);
       }
     }
     return out;
@@ -83,26 +86,28 @@ export interface ProfileArgs {
   json: boolean;
 }
 
-/** `bro profile [--json]` — strict: an unknown flag is a typo, not an
- *  option. */
+/** `bro profile [--json]` — the stream+code contract (spec bro-1znlu):
+ *  explicit help exits 0 so its text lands on stdout; an unknown flag is
+ *  a usage error (exit 2, stderr) — a typo must not look like a flag. */
+const PROFILE_USAGE = 'usage: bro profile [--json]';
+
 export function profileArgs(argv: string[]): ProfileArgs {
   if (hasHelpFlag(argv)) {
-    printUsage('bro profile [--json]', EXIT.usage);
+    printUsage(PROFILE_USAGE, 0);
   }
   for (const arg of argv) {
     if (arg !== '--json') {
-      throw new Error(`bro profile: unknown flag ${arg} — expected --json`);
+      printUsage(`${PROFILE_USAGE} — unknown flag ${arg}`, EXIT.usage);
     }
   }
   return { json: argv.includes('--json') };
 }
 
-export function runProfileCommand(argv: string[]): void {
+export function runProfileCommand(
+  argv: string[],
+  write: (text: string) => void = console.log
+): void {
   const args = profileArgs(argv);
   const profile = composeProfile(process.cwd());
-  if (args.json) {
-    console.log(JSON.stringify(profile, null, 2));
-  } else {
-    console.log(renderProfileText(profile));
-  }
+  write(args.json ? JSON.stringify(profile, null, 2) : renderProfileText(profile));
 }
