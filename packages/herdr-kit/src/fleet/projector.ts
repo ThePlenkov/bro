@@ -618,10 +618,7 @@ function stateOf(j: PaneJob, path: string, led: PaneLed): FleetPaneState {
   const prev = readFleetState(path);
   const degraded = j.title === basename(j.ws.tree.path);
   const title =
-    degraded &&
-    prev?.title !== undefined &&
-    prev.title !== '' &&
-    prev.slug === j.slug
+    degraded && prev?.title !== undefined && prev.title !== '' && prev.slug === j.slug
       ? prev.title
       : j.title;
   return {
@@ -639,6 +636,9 @@ function stateOf(j: PaneJob, path: string, led: PaneLed): FleetPaneState {
       model: j.proj.model,
       log: j.proj.log,
       lane: j.proj.acp === true ? ('acp' as const) : undefined,
+      // bro-2dc — the label's robot rides the doc; the lane itself is
+      // untouched (acp-watch and the session view keep their semantics)
+      agentOwned: j.proj.agentOwned === true ? true : undefined,
       events: j.proj.events,
       session: j.proj.session,
     }),

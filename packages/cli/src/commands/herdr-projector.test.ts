@@ -985,6 +985,44 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     }
   );
 
+  test('a CLI-provider bro agent wears the robot too (bro-2dc)', macosParity, () => {
+    const root = mkdtempSync(join(tmpdir(), 'proj-robot-'));
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, '.git', 'bro', 'agents'), { recursive: true });
+    writeFileSync(
+      join(root, '.git', 'bro', 'agents.json'),
+      JSON.stringify({
+        'mol-1': {
+          agentId: 'a1',
+          backend: 'herdr',
+          worktree: root,
+          provider: 'cursor',
+          spawnedAt: new Date(NOW).toISOString(),
+        },
+      })
+    );
+    const stateDir = stateDirOf();
+    const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
+    writeFileSync(
+      join(stateDir, `state-${scope}.json`),
+      JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
+    );
+    const { calls } = fleetPass(root, stateDir, {
+      scenario: {
+        worktrees: [{ path: root, open_workspace_id: 'w1' }],
+        workspaces: [{ workspace_id: 'w1', label: 'old' }],
+      },
+      state: {},
+    });
+    const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
+    // the doc carries the ownership fact — the plugin's robotsRead reads it
+    assert.equal(st?.agentOwned, true);
+    // the lane stays untouched — a CLI provider is not the acp lane
+    assert.equal(st?.lane, undefined);
+    const rename = calls.find(c => c.slice(0, 2).join(' ') === 'workspace rename');
+    assert.deepEqual(rename?.slice(0, 4), ['workspace', 'rename', 'w1', `🤖 ${basename(root)}`]);
+  });
+
   test('an acp agentId with path traversal cannot escape the events directory', () => {
     const root = mkdtempSync(join(tmpdir(), 'proj-acp-traversal-'));
     execFileSync('git', ['init', '-q'], { cwd: root });
