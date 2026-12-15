@@ -2162,7 +2162,11 @@ function prDigestImpl(t: PrTarget): string {
           reviewDecision?: string | null;
           updatedAt?: string;
           reviewRequests?: { nodes?: unknown[] };
-          reviewThreads?: { nodes?: { isResolved?: boolean }[] };
+          reviewThreads?: {
+            totalCount?: number;
+            nodes?: { isResolved?: boolean }[];
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+          };
           commits?: {
             nodes?: {
               commit?: {
@@ -2181,7 +2185,7 @@ function prDigestImpl(t: PrTarget): string {
     'api',
     'graphql',
     '-f',
-    `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid state mergeable mergeStateStatus isDraft reviewDecision updatedAt reviewRequests(first:50){nodes{id}} reviewThreads(first:100){nodes{isResolved}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{status} ... on StatusContext{state}}}}}}}}}}`,
+    `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid state mergeable mergeStateStatus isDraft reviewDecision updatedAt reviewRequests(first:50){nodes{id}} reviewThreads(first:100){totalCount nodes{isResolved} pageInfo{hasNextPage endCursor}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{status} ... on StatusContext{state}}}}}}}}}}`,
     '-f',
     `o=${owner}`,
     '-f',
@@ -2202,7 +2206,48 @@ function prDigestImpl(t: PrTarget): string {
     const run = c as { status?: string; state?: string };
     return run.status !== undefined ? run.status !== 'COMPLETED' : run.state === 'PENDING';
   }).length;
-  const unresolved = (pr.reviewThreads?.nodes ?? []).filter(n => n.isResolved === false).length;
+  // Thread pages beyond the first: a >100-thread PR must not silently
+  // truncate the unresolved count — a resolve past the boundary would
+  // leave the digest unchanged and the waiter serving stale state
+  // (amazon-q on #1822). Extra pages cost one call each and only ever
+  // happen on huge PRs; the cap bounds a pathological thread count.
+  const threadNodes = [...(pr.reviewThreads?.nodes ?? [])];
+  let pageInfo = pr.reviewThreads?.pageInfo;
+  const totalCount = pr.reviewThreads?.totalCount ?? threadNodes.length;
+  let pages = 1;
+  while (pageInfo?.hasNextPage === true && pages < 10) {
+    const more = ghJson<{
+      data?: {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              nodes?: { isResolved?: boolean }[];
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            };
+          } | null;
+        };
+      };
+      errors?: unknown;
+    }>([
+      'api',
+      'graphql',
+      '-f',
+      `query=query($o:String!,$r:String!,$pr:Int!,$after:String!){repository(owner:$o,name:$r){pullRequest(number:$pr){reviewThreads(first:100,after:$after){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}`,
+      '-f',
+      `o=${owner}`,
+      '-f',
+      `r=${name}`,
+      '-F',
+      `pr=${t.pr}`,
+      '-f',
+      `after=${pageInfo.endCursor ?? ''}`,
+    ]);
+    const page = more.data?.repository?.pullRequest?.reviewThreads;
+    threadNodes.push(...(page?.nodes ?? []));
+    pageInfo = page?.pageInfo;
+    pages += 1;
+  }
+  const unresolved = threadNodes.filter(n => n.isResolved === false).length;
   // JSON.stringify key order is insertion-stable here — the digest is
   // opaque by contract, equality is the only use.
   return JSON.stringify({
@@ -2215,6 +2260,7 @@ function prDigestImpl(t: PrTarget): string {
     updatedAt: pr.updatedAt ?? '',
     rr: pr.reviewRequests?.nodes?.length ?? 0,
     unresolved,
+    threadCount: totalCount,
     rollup: rollup?.state ?? null,
     pending,
   });

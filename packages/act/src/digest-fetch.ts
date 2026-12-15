@@ -32,16 +32,23 @@ export function digestGatedFetcher<T>(
   if (probe === null) {
     return async () => ({ result: await fullFetch(), source: 'full' });
   }
-  let reference: string | null = null;
-  let last: T | null = null;
+  // One nullable slot instead of parallel reference/last vars — the
+  // pairing can never tear, and the quiet-path check stays a single
+  // comparison (codescene complex-conditional finding on #1822).
+  let pinned: { digest: string; result: T } | null = null;
   return async () => {
     const digest = await probe();
-    if (reference !== null && digest === reference && last !== null) {
-      return { result: last, source: 'cached' };
+    if (pinned?.digest === digest) {
+      return { result: pinned.result, source: 'cached' };
     }
     const result = await fullFetch();
-    last = result;
-    reference = digest;
+    // A probe that errors or returns garbage must never pin: an empty
+    // digest would make every subsequent poll read 'unchanged' and serve
+    // stale state forever (amazon-q on #1822). Throwing probes propagate
+    // — the waiter's retry semantics already handle a failed poll.
+    if (digest !== '') {
+      pinned = { digest, result };
+    }
     return { result, source: 'full' };
   };
 }

@@ -80,3 +80,17 @@ test('the reference digest is pinned per fetch — interleaved activity never se
   assert.equal(r.source, 'cached');
   assert.equal(r.result.n, 3, 'the LATEST full result is what quiet polls serve');
 });
+
+test('an empty digest never pins — a broken probe cannot freeze the waiter on stale state', async () => {
+  let fullCalls = 0;
+  const fetcher = digestGatedFetcher(
+    async () => {
+      fullCalls += 1;
+      return { n: fullCalls };
+    },
+    async () => '' // broken/undefined-coerced probe (amazon-q #1822)
+  );
+  await fetcher();
+  await fetcher();
+  assert.equal(fullCalls, 2, 'every poll pays the full fetch — never a false unchanged verdict');
+});
