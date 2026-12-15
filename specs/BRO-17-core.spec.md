@@ -29590,6 +29590,17 @@ open-time `desiredLabel` uses the same fleet-state lane read
 `labelFor` takes the projection so one classification writes both
 surfaces.
 
+**Amended by bro-2dc (operator decision 2026-12-15):** `🤖` now marks
+every bro-spawned agent session regardless of provider — a live
+registry-backed bro agent (`agentOwned` in the fleet-state doc) wears
+the robot on a CLI provider too. `⚙️` remains for human worktrees
+(armed claim/marker arms with no live bro agent). Foreign host sessions
+(user-run opencode/claude discovered from session planes) never set
+`agentOwned`. The CLI herdr connector labels its workspace `🤖 <name>`
+at `worktree open`, so a spawned workspace never shows unlabeled. The
+lane semantics themselves are unchanged — only the label icon reads
+the new field.
+
 ### Changes — bro-l8wqu — one human-readable session pane per managed workspace
 
 - `fleet-state.ts` — `FleetPaneState` gains `lane?: 'acp'` and

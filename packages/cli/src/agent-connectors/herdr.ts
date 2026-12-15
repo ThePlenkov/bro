@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
+import { openArgs } from './herdr-open.ts';
 import { bdActor } from '@broject/core';
 import { assertMutableConfig } from '../config-policy.ts';
 import type { AgentConnectorEnv } from './core.ts';
@@ -117,19 +118,13 @@ interface HerdrOpenInput {
   kind: string;
 }
 
+/** The `worktree open` argv lives in herdr-open.ts (bro-2dc) — a leaf
+ *  module so tests can pin the argv without this connector graph. */
+
 function openHerdrAgent(input: HerdrOpenInput): void {
   const { spec, main, parentWorkspace, kind } = input;
   const opened = herdrCall({
-    args: [
-      'worktree',
-      'open',
-      ...(parentWorkspace === undefined
-        ? ['--cwd', resolve(main)]
-        : ['--workspace', parentWorkspace]),
-      '--path',
-      resolve(spec.repoRoot),
-      '--no-focus',
-    ],
+    args: openArgs(main, spec.repoRoot, parentWorkspace),
     cwd: spec.repoRoot,
   });
   const ws = workspaceId(opened);

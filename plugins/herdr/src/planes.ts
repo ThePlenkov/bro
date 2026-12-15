@@ -21,7 +21,7 @@ import {
   worktreeGone,
   worktreeList,
 } from './lib.ts';
-import { type Lane, lanesRead } from './lanes.ts';
+import { type Lane, lanesRead, robotsRead } from './lanes.ts';
 
 export interface Planes {
   /** The bro repo being reconciled. */
@@ -54,6 +54,9 @@ export interface Planes {
    *  the session-owning agent's provider is a headless acp worker:
    *  the workspace composes exactly one pane (spec bro-l8wqu). */
   lanes: Record<string, Lane>;
+  /** Per-worktree bro-ownership (bro-2dc) — a live registry-backed
+   *  bro agent owns the tree, whatever its provider type. */
+  robots: Record<string, true>;
 }
 
 export function readPlanes(repo: string): Planes {
@@ -85,6 +88,7 @@ export function readPlanes(repo: string): Planes {
       Object.values(state.sessions).map(s => [s.pane_id, paneExists(s.pane_id)])
     ),
     lanes: lanesRead(gitCommonDir(main) ?? main),
+    robots: robotsRead(gitCommonDir(main) ?? main),
   };
 }
 
@@ -122,5 +126,6 @@ export function diffKey(p: Planes): string {
     statusPanes: p.statusPanes,
     sessionPanes: p.sessionPanes,
     lanes: p.lanes,
+    robots: p.robots,
   });
 }

@@ -90,6 +90,7 @@ const planes = (over: Partial<Planes> = {}): Planes => ({
   statusPanes: {},
   sessionPanes: {},
   lanes: {},
+  robots: {},
   ...over,
 });
 
