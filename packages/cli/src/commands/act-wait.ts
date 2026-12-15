@@ -160,7 +160,7 @@ export function gateStateFetcher(
   cache: ReturnType<typeof prStateCache>,
   ledger: ReturnType<typeof resolveLedger>
 ): () => Promise<{ state: PrActState; gate: ExitGate }> {
-  const fullFetch = async () => {
+  const makeFetch = (useCache: boolean) => async () => {
     const state = await fetchPrActState(rev, t, {
       ignoreChecks: act.ignoreChecks,
       selfCheck: act.selfCheck,
@@ -177,7 +177,7 @@ export function gateStateFetcher(
       // later probe matches. The safe direction is result ≥ digest:
       // probe first, then a genuinely fresh fetch. Quiet polls stay at
       // one probe each; the cache keeps serving non-loop consumers.
-      stateCache: null,
+      stateCache: useCache ? cache : null,
       resolveLedger: ledger,
       selfLogin: selfLoginMemo(),
     });
@@ -193,7 +193,13 @@ export function gateStateFetcher(
       : rev.prDigest !== undefined
         ? () => Promise.resolve().then(() => rev.prDigest?.(t) ?? '')
         : null;
-  const gated = digestGatedFetcher(fullFetch, probe);
+  if (probe === null) {
+    // No probe — nothing is ever pinned under a digest, the stale-pin
+    // hazard cannot occur, and the shared cache keeps deduplicating
+    // concurrent wait/merge processes exactly as before (kilo on #1822).
+    return makeFetch(true);
+  }
+  const gated = digestGatedFetcher(makeFetch(false), probe);
   return async () => (await gated()).result;
 }
 
