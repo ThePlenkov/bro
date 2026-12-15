@@ -15,7 +15,7 @@
 - Work in a linked worktree: `bro work enter bro-7yv` first; finish with `bro work leave` and `bd close bro-7yv`.
 - Never hand-edit generated files: `packages/cli/schemas/bro.config.schema.json`, `commands/bro.md`, `plugins/*/bro/skills/**` come from generators.
 - Biome formatting; cognitive complexity ≤15; fail loudly on config errors.
-- The top-level `personality` enum (`PERSONALITIES = terse|mentor|sarcastic` in `packages/core/src/config.ts:63`) is a *different*, existing mechanism for spawn behavior — do not wire it to `profile.personality` and do not change it.
+- The top-level `personality` enum (`PERSONALITIES = terse|mentor|sarcastic` in `packages/core/src/config.ts:63`) is a _different_, existing mechanism for spawn behavior — do not wire it to `profile.personality` and do not change it.
 - The embedded fallback profile in the skill stays short (skill is inlined into client context on every `/bro`).
 
 ## Review Focus
@@ -31,10 +31,12 @@
 ### Task 1: `profileSection` config section + core default profile
 
 **Files:**
+
 - Create: `packages/cli/src/commands/profile-config.ts`
 - Test: `packages/cli/src/commands/profile-config.test.ts`
 
 **Interfaces:**
+
 - Consumes: `ConfigSection` type and `js` schema helpers from `@broject/core` (pattern: `packages/learn/src/config.ts:25` — parser function + `.jsonSchema` assignment).
 - Produces:
   - `CORE_PROFILE: { personality: string[]; behavior: string[] }` — the core default wording (spec §The design, item 1; final wording is the builder's, must cover: concise, evidence-first, PR references as links, never performatively agreeable / ambient state is context not block / probe lessons before re-investigating / gate before claiming done / drill invariants on descent / fail loudly on project errors / never hand-edit generated code).
@@ -51,15 +53,17 @@
 ### Task 2: composition + `bro profile` command
 
 **Files:**
+
 - Create: `packages/cli/src/commands/profile.ts`
 - Test: `packages/cli/src/commands/profile.test.ts`
 
 **Interfaces:**
+
 - Consumes: `CORE_PROFILE`, `profileSection` (Task 1); `loadConfigLayers` from `@broject/core` (returns `{ layers, broken }`, layer hits carry `layer`, `file`/path, `raw` — see adapter mirror `packages/omp/bro/bro.ts:6423-6600`).
 - Produces:
-  - `mergeProfiles(base: ProfileFragments, layerFragments: { personality: string[]; behavior: string[] }[]): ProfileFragments` — pure: concat in order, then dedupe: a later exact-match (trimmed) fragment *replaces* the earlier occurrence's position (last-wins per Review Focus 1), genuinely new fragments append.
+  - `mergeProfiles(base: ProfileFragments, layerFragments: { personality: string[]; behavior: string[] }[]): ProfileFragments` — pure: concat in order, then dedupe: a later exact-match (trimmed) fragment _replaces_ the earlier occurrence's position (last-wins per Review Focus 1), genuinely new fragments append.
   - `composeProfile(dir: string): { personality: string[]; behavior: string[]; sources: { layer: string; file: string }[] }` — loads layers via `loadConfigLayers`, extracts `raw.profile` through `profileSection` per layer (a throw from the section is rethrown prefixed with the layer + file — Review Focus 3), merges over `CORE_PROFILE`.
-  - `renderProfileText(p): string` — `# bro profile` header, `## Personality` and `## Behavior` sections, one `- ` rule per fragment, `sources` rendered as a trailing comment line per contributing layer.
+  - `renderProfileText(p): string` — `# bro profile` header, `## Personality` and `## Behavior` sections, one bullet rule per fragment, `sources` rendered as a trailing comment line per contributing layer.
   - `export function runProfileCommand(argv: string[]): void` — strict flags: `--json` only (pattern: `packages/cli/src/commands/pulse.ts` `pulseArgs`/`rejectUnknownFlags`); `--json` prints `{ personality, behavior, sources }`; default prints `renderProfileText`.
 
 - [ ] **Step 1: Write the failing test** — `mergeProfiles`: core-only passthrough; later layer appends; restated rule last-wins (Review Focus 1); order core < global < project < local preserved. `composeProfile` against a tmp fixture dir with `bro.config.json` + `bro.config.local.json` (write config files with `profile` sections; global layer contributes nothing there — covered by mergeProfiles unit); malformed fragment → error message contains layer name and file (Review Focus 3); fixture dir without any config → core default only (Review Focus 2, 4). `runProfileCommand` `['--json']` → JSON on stdout with the three keys; `['--bogus']` → throws.
@@ -71,10 +75,12 @@
 ### Task 3: registry registration + generated schema/docs + smoke
 
 **Files:**
+
 - Modify: `packages/cli/src/plugins.ts` — add after the `learn` entry (`packages/cli/src/plugins.ts:966-973`): `definePlugin({ name: 'profile', group: 'self', summary: 'Composable bro profile — core ⊕ config layers: personality + behavior [--json]', run: runProfileCommand, configKey: 'profile', configSchema: profileSection })`; add the import.
 - Generated: `packages/cli/schemas/bro.config.schema.json` (build + `gen:config-schema`), command docs (`gen:command-docs`), plus whatever `check:contract` flags.
 
 **Interfaces:**
+
 - Consumes: `runProfileCommand`, `profileSection` (Tasks 1–2).
 - Produces: `bro profile` reachable through the standard registry dispatch; `profile` validated as a config section by `configDiagnostics`.
 
@@ -87,10 +93,12 @@
 ### Task 4: `/bro` skill rewrite + plugin materialization
 
 **Files:**
+
 - Modify: `skills/bro/SKILL.md` — full rewrite (canonical; every client resolves this one file).
 - Generated: `commands/bro.md`, `plugins/{cursor,devin,omp}/bro/skills/bro/SKILL.md`, integration skill links — via `npm run gen:plugins`.
 
 **Interfaces:**
+
 - Consumes: `bro profile` command (Task 3) as the profile source named in the skill text.
 - Produces: the `/bro` behavior contract for all clients.
 

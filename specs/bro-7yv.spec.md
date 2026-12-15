@@ -72,7 +72,7 @@ personality and behavior without forking the skill.
 
 ### `bro profile` command (`packages/cli/src/commands/profile.ts`)
 
-```
+```text
 bro profile            # print the composed profile (agent-readable text)
 bro profile --json     # { personality: [...], behavior: [...], sources: [...] }
 ```
