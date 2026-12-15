@@ -2215,7 +2215,7 @@ function prDigestImpl(t: PrTarget): string {
   let pageInfo = pr.reviewThreads?.pageInfo;
   const totalCount = pr.reviewThreads?.totalCount ?? threadNodes.length;
   let pages = 1;
-  while (pageInfo?.hasNextPage === true && pages < 10) {
+  while (pageInfo?.hasNextPage === true && pageInfo.endCursor != null && pages < 10) {
     const more = ghJson<{
       data?: {
         repository?: {
@@ -2240,7 +2240,7 @@ function prDigestImpl(t: PrTarget): string {
       '-F',
       `pr=${t.pr}`,
       '-f',
-      `after=${pageInfo.endCursor ?? ''}`,
+      `after=${pageInfo.endCursor}`,
     ]);
     const page = more.data?.repository?.pullRequest?.reviewThreads;
     threadNodes.push(...(page?.nodes ?? []));
