@@ -44,6 +44,7 @@ import { DRILL_PLAN_VERSION, type DrillPlan, drillSection, parseDrillPlan } from
 import { guardSection } from '@broject/guard';
 import { judgeSection } from '@broject/judge';
 import { learnSection } from '@broject/learn';
+import { profileSection } from './commands/profile-config.ts';
 import { loopSection } from '@broject/loop';
 import { otelSection } from '@broject/otel';
 import {
@@ -83,6 +84,7 @@ import { runHerdrCommand } from './commands/herdr.ts';
 import { runHooksCommand } from './commands/hooks.ts';
 import { runJudgeCommand } from './commands/judge.ts';
 import { runLearnCommand } from './commands/learn.ts';
+import { runProfileCommand } from './commands/profile.ts';
 import { runLoopCommand } from './commands/loop.ts';
 import { runMcpCommand } from './commands/mcp.ts';
 import { runMergeCommand } from './commands/merge.ts';
@@ -971,6 +973,16 @@ export const PLUGINS: BroPlugin[] = [
     skill: 'learn',
     configKey: 'learn',
     configSchema: learnSection,
+  }),
+  definePlugin({
+    name: 'profile',
+    group: 'self',
+    // composable bro profile — core ⊕ config layers (spec: bro-7yv);
+    // `/bro` tells the agent to run this and operate under what it prints
+    summary: 'Composable bro profile — core ⊕ config layers: personality + behavior [--json]',
+    run: runProfileCommand,
+    configKey: 'profile',
+    configSchema: profileSection,
   }),
   definePlugin({
     name: 'goal',

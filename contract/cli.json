@@ -67,6 +67,7 @@
         "retrospect",
         "wtf",
         "learn",
+        "profile",
         "skills",
         "judge",
         "dogfood",
@@ -1138,6 +1139,20 @@
       "hidden": false,
       "skill": "learn",
       "configKey": "learn",
+      "plan": false,
+      "external": false
+    },
+    "profile": {
+      "name": "profile",
+      "group": "self",
+      "summary": "Composable bro profile — core ⊕ config layers: personality + behavior [--json]",
+      "spellings": [
+        "profile",
+        "self profile"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "configKey": "profile",
       "plan": false,
       "external": false
     },
