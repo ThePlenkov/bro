@@ -43,7 +43,7 @@ If the prompt names a family below exactly, read that family's
 | `/bro fleet`     | `bro fleet`         | `skills/agents/SKILL.md` |
 | `/bro watch`     | `bro review watch`  | `skills/watch/SKILL.md`  |
 | `/bro drive`     | `bro review drive`  | `skills/drive/SKILL.md`  |
-| `/bro status`    | `bro status --deep` | `skills/status/SKILL.md` |
+| `/bro status`    | `bro status`       | `skills/status/SKILL.md` |
 | `/bro ship [PR]` | `bro ship`          | `skills/ship/SKILL.md`   |
 
 ## 3. Route by intent

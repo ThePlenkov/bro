@@ -35,18 +35,18 @@ install), fall back to this abridged profile:
 If the prompt names a family below exactly, read that family's
 `skills/<name>/SKILL.md` and proceed under its policy:
 
-| Invocation       | CLI family          | Skill for policy         |
-| ---------------- | ------------------- | ------------------------ |
-| `/bro act [PR]`  | `bro review act`    | `skills/act/SKILL.md`    |
-| `/bro debt`      | `bro review debt`   | `skills/debt/SKILL.md`   |
-| `/bro work`      | `bro work`          | `skills/work/SKILL.md`   |
-| `/bro loop`      | `bro flow loop`     | `skills/loop/SKILL.md`   |
-| `/bro next`      | `bro flow next`     | `skills/next/SKILL.md`   |
-| `/bro fleet`     | `bro fleet`         | `skills/agents/SKILL.md` |
-| `/bro watch`     | `bro review watch`  | `skills/watch/SKILL.md`  |
-| `/bro drive`     | `bro review drive`  | `skills/drive/SKILL.md`  |
-| `/bro status`    | `bro status --deep` | `skills/status/SKILL.md` |
-| `/bro ship [PR]` | `bro ship`          | `skills/ship/SKILL.md`   |
+| Invocation       | CLI family         | Skill for policy         |
+| ---------------- | ------------------ | ------------------------ |
+| `/bro act [PR]`  | `bro review act`   | `skills/act/SKILL.md`    |
+| `/bro debt`      | `bro review debt`  | `skills/debt/SKILL.md`   |
+| `/bro work`      | `bro work`         | `skills/work/SKILL.md`   |
+| `/bro loop`      | `bro flow loop`    | `skills/loop/SKILL.md`   |
+| `/bro next`      | `bro flow next`    | `skills/next/SKILL.md`   |
+| `/bro fleet`     | `bro fleet`        | `skills/agents/SKILL.md` |
+| `/bro watch`     | `bro review watch` | `skills/watch/SKILL.md`  |
+| `/bro drive`     | `bro review drive` | `skills/drive/SKILL.md`  |
+| `/bro status`    | `bro status`       | `skills/status/SKILL.md` |
+| `/bro ship [PR]` | `bro ship`         | `skills/ship/SKILL.md`   |
 
 ## 3. Route by intent
 
