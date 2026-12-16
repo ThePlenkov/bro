@@ -2402,11 +2402,19 @@ function readConfigFile(name: string, path: string): unknown {
       return loadTsConfig(name, path);
     }
     const text = readFileSync(path, 'utf8');
-    // The raw-text scan must not see inside comments — a JSONC comment
-    // merely mentioning `"__proto__":` would otherwise route the file to
-    // strict JSON.parse, which rejects the comments and skips the whole
-    // layer (codeant on #1824). Stripped with spaces so offsets survive.
-    if (/["']__proto__["']\s*:/.test(stripComments(text, ' '))) {
+    // Two raw-text scan traps, both closed here:
+    // - comments: a JSONC comment merely mentioning `"__proto__":` would
+    //   route the file to strict JSON.parse, which rejects the comments
+    //   and skips the whole layer (codeant on #1824) — strip first, with
+    //   spaces so offsets survive;
+    // - escapes: `"\u005f\u005fproto__"` decodes to the reserved key
+    //   without matching the regex, and jsonc-parser builds objects by
+    //   assignment — the key would hit the prototype setter (coderabbit
+    //   on #1824) — decode unicode escapes before scanning.
+    const scanText = stripComments(text, ' ').replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16))
+    );
+    if (/["']__proto__["']\s*:/.test(scanText)) {
       // JSON.parse makes '__proto__' an own property, which the config
       // layer refuses downstream with a warning; jsonc-parser builds by
       // assignment, where the key would set the prototype instead. Plain

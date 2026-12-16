@@ -107,9 +107,10 @@ const BRO_COMMANDS = [
 *  canonical `skills/bro/SKILL.md` fast path names. Anything else is
 *  prose and routes to the model. */
 const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
-	...BRO_COMMANDS.flatMap((c) => [c.name, c.verb]),
+	"act",
 	"debt",
 	"work",
+	"loop",
 	"next",
 	"fleet",
 	"watch",
@@ -117,7 +118,9 @@ const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
 	"status",
 	"ship",
 	"profile",
-	"help"
+	"help",
+	"--help",
+	"-h"
 ]);
 /** `/bro <head>` → exec the CLI (true) or hand the text to the model
 *  as a routing prompt (false). */
@@ -135,9 +138,10 @@ function broRoutingPrompt(prompt) {
 		prompt,
 		"",
 		"Do this now:",
-		"1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work.",
+		"1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work. If the CLI is missing or does not know the `profile` verb (an older install), fall back to this abridged profile: ambient state is context, not a block; probe the lesson store before re-investigating; run the gate before claiming done; fail loudly on project errors; concise, evidence-first; render PR references as links.",
 		"2. Find the bro skill that best matches this intent among the bro skills available to you (act, debt, work, drill, wtf, learn, convoy, next, goal, judge, …). Read its SKILL.md fully and proceed under its policy. Exact family names (act|debt|work|loop|next|fleet|watch|drive|status|ship) map to the `bro <family>` CLI plus that family's skill.",
-		"3. If no bro skill matches, answer directly in character under the profile."
+		"3. An explanation request (`why`, `explain`, `how does`) routes for reading and advice — matching a skill picks its knowledge, it is NOT authorization to start a mutating workflow the prompt never asked for.",
+		"4. If no bro skill matches, answer directly in character under the profile."
 	].join("\n");
 }
 /**
@@ -1779,7 +1783,7 @@ async function BroSetup(ctx) {
 					if (!sessionID || !ctx.session?.prompt) return;
 					await ctx.session.prompt({
 						sessionID,
-						text: broRoutingPrompt(args.join(" "))
+						text: broRoutingPrompt(prompt?.text ?? "")
 					});
 					return;
 				}

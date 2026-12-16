@@ -159,14 +159,27 @@ test('fast-path decision — table families and curated verbs exec, prose routes
     'status',
     'ship',
     'profile',
+    'help',
+    '--help',
+    '-h',
+  ]) {
+    assert.equal(isBroFastPath(family), true, family);
+  }
+  // wtf/drill/learn/retrospect are host-native slash commands, but as
+  // `/bro <head>` prose they are intent-routed — the documented fast
+  // path is exactly the dispatch table (coderabbit on #1824)
+  for (const prose of [
+    'explain',
+    'why',
+    'how',
+    'stack',
+    'convoy',
     'wtf',
     'drill',
     'learn',
     'retrospect',
+    '',
   ]) {
-    assert.equal(isBroFastPath(family), true, family);
-  }
-  for (const prose of ['explain', 'why', 'how', 'stack', 'convoy', '']) {
     assert.equal(isBroFastPath(prose), false, prose);
   }
   assert.equal(isBroFastPath(undefined), false);

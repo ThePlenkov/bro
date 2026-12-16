@@ -114,9 +114,10 @@ export function profileArgs(argv: string[]): ProfileArgs {
 
 export function runProfileCommand(
   argv: string[],
-  write: (text: string) => void = console.log
+  write: (text: string) => void = console.log,
+  cwd: string = process.cwd()
 ): void {
   const args = profileArgs(argv);
-  const profile = composeProfile(process.cwd());
+  const profile = composeProfile(cwd);
   write(args.json ? JSON.stringify(profile, null, 2) : renderProfileText(profile));
 }

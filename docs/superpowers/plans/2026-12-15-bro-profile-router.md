@@ -87,7 +87,7 @@
 - [ ] **Step 1: Register** the plugin entry + import.
 - [ ] **Step 2: Regenerate** — `npm run build && npm run gen:config-schema && npm run gen:command-docs`.
 - [ ] **Step 3: Verify gates** — `npm run check:config-schema && npm run check:command-docs && npm run check:contract` → all exit 0. Fix flagged fixtures/contract snapshots if the registry change requires it (regenerate, never hand-edit).
-- [ ] **Step 4: Smoke** — in a tmp dir with a `bro.config.local.json` carrying `profile.personality: 'dry-witted'`: `node packages/cli/dist/index.js profile | grep dry-witted` → matches; `node packages/cli/dist/index.js profile --json` → parses as JSON with `sources` naming the local layer. Also confirm the emitted schema still contains the top-level `personality` enum untouched.
+- [ ] **Step 4: Smoke** — capture the absolute CLI path first (`CLI="$(pwd)/packages/cli/dist/index.js"`), then in a tmp dir with a `bro.config.local.json` carrying `profile.personality: 'dry-witted'`: `node "$CLI" profile | grep dry-witted` → matches; `node "$CLI" profile --json` → parses as JSON with `sources` naming the local layer (the relative path would resolve inside the tmp dir and find nothing — coderabbit on #1824). Also confirm the emitted schema still contains the top-level `personality` enum untouched.
 - [ ] **Step 5: Commit** — `git commit -m "feat(profile): register bro profile in the plugin registry"`
 
 ### Task 4: `/bro` skill rewrite + plugin materialization

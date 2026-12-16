@@ -1263,7 +1263,10 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
             if (!sessionID || !ctx.session?.prompt) {
               return;
             }
-            await ctx.session.prompt({ sessionID, text: broRoutingPrompt(args.join(' ')) });
+            // splitArgs drops line breaks, indentation and quote marks —
+            // the routing prompt must carry what the user actually typed
+            // (coderabbit on #1824: code examples lost their structure)
+            await ctx.session.prompt({ sessionID, text: broRoutingPrompt(prompt?.text ?? '') });
             return;
           }
           await run(sessionID, args, `bro ${args.join(' ')}`);

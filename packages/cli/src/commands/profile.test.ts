@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CORE_PROFILE, type ProfileFragments } from './profile-config.ts';
 import {
   composeProfile,
@@ -53,12 +53,24 @@ describe('mergeProfiles', () => {
 
 describe('composeProfile', () => {
   const dirs: string[] = [];
+  let savedXdg: string | undefined;
+  let isolatedXdg: string;
   const tmp = (): string => {
     const dir = mkdtempSync(join(tmpdir(), 'bro-profile-'));
     dirs.push(dir);
     return dir;
   };
+  beforeEach(() => {
+    // hermetic by default: the developer's real global config must never
+    // leak into these assertions (coderabbit on #1824)
+    savedXdg = process.env.XDG_CONFIG_HOME;
+    isolatedXdg = mkdtempSync(join(tmpdir(), 'bro-profile-xdgiso-'));
+    dirs.push(isolatedXdg);
+    process.env.XDG_CONFIG_HOME = isolatedXdg;
+  });
   afterEach(() => {
+    if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = savedXdg;
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
@@ -157,7 +169,21 @@ describe('profileArgs contract', () => {
 describe('runProfileCommand', () => {
   it('--json writes the composed profile to the injected writer', () => {
     const lines: string[] = [];
-    runProfileCommand(['--json'], line => lines.push(line));
+    // isolated cwd + XDG: neither the repo's own project config nor the
+    // developer's global config may leak into the assertion (coderabbit
+    // on #1824)
+    const dir = mkdtempSync(join(tmpdir(), 'bro-profile-cmd-'));
+    const xdg = mkdtempSync(join(tmpdir(), 'bro-profile-cmd-xdg-'));
+    const saved = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = xdg;
+    try {
+      runProfileCommand(['--json'], line => lines.push(line), dir);
+    } finally {
+      if (saved === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = saved;
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(xdg, { recursive: true, force: true });
+    }
     const parsed = JSON.parse(lines[0]) as {
       personality: string[];
       behavior: string[];

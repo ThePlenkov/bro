@@ -50,48 +50,6 @@ const HOOKS_COMMAND = "hooks";
 const NPX_COMMAND = "npx";
 const NPX_YES_FLAG = "-y";
 const NPX_OFFLINE_FLAG = "--prefer-offline";
-[...[
-	{
-		name: "act",
-		verb: "act",
-		description: "bro act — PR review gate, threads, resolve"
-	},
-	{
-		name: "wtf",
-		verb: "wtf",
-		description: "bro wtf — frustration → retrospect capture, any language"
-	},
-	{
-		name: "retro",
-		verb: "retrospect",
-		description: "bro retrospect — learn + backlog review"
-	},
-	{
-		name: "learn",
-		verb: "learn",
-		description: "bro learn — lessons and backlog"
-	},
-	{
-		name: "drill",
-		verb: "drill",
-		description: "bro drill — deep research routine, scoped investigation"
-	},
-	{
-		name: "judge",
-		verb: "judge",
-		description: "bro judge — typed decision on session state"
-	},
-	{
-		name: "loop",
-		verb: "loop",
-		description: "bro loop — iterations with exit condition or formula"
-	},
-	{
-		name: "goal",
-		verb: "goal",
-		description: "bro goal — goal tracking, hooks remind every turn"
-	}
-].flatMap((c) => [c.name, c.verb])];
 /**
 * `node` on PATH, not process.execPath — a host may ship as a compiled
 * binary whose execPath IS that binary, so running it with our own
