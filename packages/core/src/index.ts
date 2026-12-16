@@ -103,6 +103,7 @@ export {
   probeConfigFile,
   providersSection,
   querySection,
+  decodeConfigText,
   repoOptedIn,
   sddSection,
   SDD_MODES,

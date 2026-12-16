@@ -31,6 +31,7 @@ import {
   type BroConfig,
   CONFIG_SCHEMA_URL,
   checkSkillLock,
+  decodeConfigText,
   hasHelpFlag,
   initBeadsStealth,
   type LockedSkill,
@@ -41,6 +42,7 @@ import {
   type SkillDrift,
   withFileLock,
 } from '@broject/core';
+import { applyEdits, modify } from 'jsonc-parser';
 import { materializeDevinSubagents } from '@broject/devin';
 import { loadBroConfig } from '../plugins.ts';
 import { FORMULA_FILES, SKILL_FILES } from '../skills-data.ts';
@@ -98,9 +100,12 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
+    // the local layer is hand-edited config — JSONC, like every loader
+    // reads it (bro-2dc review wave); strict JSON was a setup-only
+    // refusal of files every other surface accepts
+    parsed = decodeConfigText(readFileSync(path, 'utf8'));
   } catch (err) {
-    console.error(`error: ${basename(path)} is not valid JSON — ${(err as Error).message}`);
+    console.error(`error: ${basename(path)} is not valid JSONC — ${(err as Error).message}`);
     runtimeFailure();
   }
   // Valid JSON can still be an invalid config — a non-object or a mistyped
@@ -285,7 +290,24 @@ export function writeConfig(opts: {
     if (existed && JSON.stringify(existing) === JSON.stringify(out)) {
       return 'bro.config.local.json already up to date';
     }
-    writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+    if (!existed) {
+      writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+    } else {
+      // JSONC-aware write (bro-2dc review wave): edits land per key on
+      // the raw text so the user's comments and formatting survive; a
+      // fresh file has nothing to preserve and keeps the stringify
+      // shape. Applied sequentially — one applyEdits per key — so two
+      // insertions never compute against the same span (overlapping
+      // edits are a hard error in applyEdits).
+      let text = readFileSync(path, 'utf8');
+      for (const [key, value] of Object.entries(out)) {
+        const edits = modify(text, [key], value as unknown, {
+          formattingOptions: { tabSize: 2, insertSpaces: true },
+        });
+        if (edits.length > 0) text = applyEdits(text, edits);
+      }
+      writeFileSync(path, `${text}\n`, 'utf8');
+    }
     const stores = merged.stores ?? effective.stores;
     const hint = existed ? '' : ' — gitignored (machine-local overrides live here)';
     return `${existed ? 'updated' : 'wrote'} bro.config.local.json (stores: ${stores.join(', ')})${hint}`;

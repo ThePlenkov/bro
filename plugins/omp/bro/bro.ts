@@ -7460,6 +7460,29 @@ function warnConfigLoadFailure(name, err) {
 	else if (/Transform failed|Expected identifier/.test(msg)) hint = " (this dir resolves as CommonJS — use `module.exports` or add `\"type\": \"module\"` to package.json)";
 	console.error(`warning: ${name} failed to load — skipping${hint}`);
 }
+/** The JSONC decode both config loaders share: hand-edited user config
+*  is JSONC (CONTRIBUTING) — comments and trailing commas parse,
+*  collected errors throw with a readable code. The `__proto__` key
+*  keeps its JSON.parse semantics (own property → refused downstream);
+*  the reserved-key scan runs on comment-stripped, escape-decoded text
+*  so a comment merely mentioning the key cannot route the file to the
+*  strict path (codeant on #1824). One helper so the sync and async
+*  loaders cannot drift. */
+function decodeConfigText(text) {
+	const scanText = stripComments(text, " ").replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+	if (/["']__proto__["']\s*:/.test(scanText)) try {
+		return JSON.parse(text);
+	} catch {
+		throw new Error("__proto__ is a reserved key — it is refused everywhere in bro.config");
+	}
+	const errors = [];
+	const parsed = parse(text, errors, { allowTrailingComma: true });
+	if (errors.length > 0) {
+		const first = errors[0];
+		throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
+	}
+	return parsed;
+}
 /** Reads one config file; undefined = failed (caller falls back to
 *  jsonl-only — a broken file must not silently enable beads). Hand-edited
 *  user config is JSONC, not JSON (CONTRIBUTING: parse with jsonc-parser,
@@ -7470,20 +7493,7 @@ function warnConfigLoadFailure(name, err) {
 function readConfigFile(name, path) {
 	try {
 		if (name.endsWith(".ts")) return loadTsConfig(name, path);
-		const text = readFileSync(path, "utf8");
-		const scanText = stripComments(text, " ").replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-		if (/["']__proto__["']\s*:/.test(scanText)) try {
-			return JSON.parse(text);
-		} catch {
-			throw new Error("__proto__ is a reserved key — it is refused everywhere in bro.config");
-		}
-		const errors = [];
-		const parsed = parse(text, errors, { allowTrailingComma: true });
-		if (errors.length > 0) {
-			const first = errors[0];
-			throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
-		}
-		return parsed;
+		return decodeConfigText(readFileSync(path, "utf8"));
 	} catch (err) {
 		warnConfigLoadFailure(name, err);
 		return;

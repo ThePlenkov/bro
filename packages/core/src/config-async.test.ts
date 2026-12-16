@@ -76,6 +76,26 @@ describe('loadConfigAsync parity', () => {
     assert.deepEqual(asyncConfig.stores, loadConfig(dir).stores);
   });
 
+  test('a JSONC project layer parses on the async path too — parity with sync (bro-2dc)', async () => {
+    const dir = fixture({
+      'bro.config.json': [
+        '{',
+        '  // team choice',
+        '  "connectors": { "reviews": "gitlab" },',
+        '}',
+      ].join('\n'),
+    });
+    const asyncConfig = await loadConfigAsync(dir);
+    assert.equal(asyncConfig.connectors.reviews, 'gitlab');
+    assert.deepEqual(asyncConfig, loadConfig(dir));
+  });
+
+  test('a __proto__ key is refused on the async path the same as sync', async () => {
+    const dir = fixture({ 'bro.config.json': '{"providers":{"__proto__":"x"}}' });
+    const asyncConfig = await loadConfigAsync(dir);
+    assert.deepEqual(asyncConfig, loadConfig(dir));
+  });
+
   test('repeated loads replay the layer record cache to the same answer', async () => {
     const dir = fixture({ 'bro.config.json': { connectors: { reviews: 'cached-pin' } } });
     testRepoInit(dir, 'main');

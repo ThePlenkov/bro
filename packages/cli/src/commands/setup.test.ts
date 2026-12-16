@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, test } from 'node:test';
-import { CONFIG_SCHEMA_URL } from '@broject/core';
+import { CONFIG_SCHEMA_URL, decodeConfigText } from '@broject/core';
 import { installFiles, readPackTree, resolvePackDir, writeConfig } from './setup.ts';
 import { git, initRepo, inside, tmpDir } from './testrepo.ts';
 
@@ -345,6 +345,22 @@ describe('writeConfig', () => {
       const parsed = JSON.parse(written) as Record<string, unknown>;
       assert.equal(parsed.$schema, CONFIG_SCHEMA_URL);
       assert.equal(Object.keys(parsed)[0], '$schema');
+    });
+  });
+
+  test('a hand-edited JSONC local config survives setup — comments kept (bro-2dc)', () => {
+    const dir = tmp('bro-setup-');
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      ['{', '  // machine quirks live here', '  "stores": ["jsonl"],', '}'].join('\n')
+    );
+    inDir(dir, () => {
+      writeConfig({ beads: false });
+      const written = readFileSync(join(dir, 'bro.config.local.json'), 'utf8');
+      // the user's comment survives the read-modify-write
+      assert.match(written, /machine quirks live here/);
+      const parsed = decodeConfigText(written) as Record<string, unknown>;
+      assert.deepEqual(parsed.stores, ['jsonl']);
     });
   });
 

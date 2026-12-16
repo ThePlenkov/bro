@@ -33,18 +33,27 @@ install), fall back to this abridged profile:
 If the prompt names a family below exactly, read that family's
 `skills/<name>/SKILL.md` and proceed under its policy:
 
-| Invocation       | CLI family          | Skill for policy         |
-| ---------------- | ------------------- | ------------------------ |
-| `/bro act [PR]`  | `bro review act`    | `skills/act/SKILL.md`    |
-| `/bro debt`      | `bro review debt`   | `skills/debt/SKILL.md`   |
-| `/bro work`      | `bro work`          | `skills/work/SKILL.md`   |
-| `/bro loop`      | `bro flow loop`     | `skills/loop/SKILL.md`   |
-| `/bro next`      | `bro flow next`     | `skills/next/SKILL.md`   |
-| `/bro fleet`     | `bro fleet`         | `skills/agents/SKILL.md` |
-| `/bro watch`     | `bro review watch`  | `skills/watch/SKILL.md`  |
-| `/bro drive`     | `bro review drive`  | `skills/drive/SKILL.md`  |
+| Invocation       | CLI family         | Skill for policy         |
+| ---------------- | ------------------ | ------------------------ |
+| `/bro act [PR]`  | `bro review act`   | `skills/act/SKILL.md`    |
+| `/bro debt`      | `bro review debt`  | `skills/debt/SKILL.md`   |
+| `/bro work`      | `bro work`         | `skills/work/SKILL.md`   |
+| `/bro loop`      | `bro flow loop`    | `skills/loop/SKILL.md`   |
+| `/bro next`      | `bro flow next`    | `skills/next/SKILL.md`   |
+| `/bro fleet`     | `bro fleet`        | `skills/agents/SKILL.md` |
+| `/bro watch`     | `bro review watch` | `skills/watch/SKILL.md`  |
+| `/bro drive`     | `bro review drive` | `skills/drive/SKILL.md`  |
 | `/bro status`    | `bro status`       | `skills/status/SKILL.md` |
-| `/bro ship [PR]` | `bro ship`          | `skills/ship/SKILL.md`   |
+| `/bro ship [PR]` | `bro ship`         | `skills/ship/SKILL.md`   |
+| `/bro drill …`   | `bro drill`        | `skills/drill/SKILL.md`  |
+| `/bro wtf …`     | `bro wtf`          | `skills/wtf/SKILL.md`    |
+| `/bro learn …`   | `bro learn`        | `skills/learn/SKILL.md`  |
+| `/bro judge …`   | `bro judge`        | `skills/judge/SKILL.md`  |
+| `/bro goal …`    | `bro goal`         | `skills/goal/SKILL.md`   |
+| `/bro retro …`   | `bro retrospect`   | `skills/wtf/SKILL.md`    |
+
+The fast-path set above is exactly what the native hosts exec — every
+other prompt routes by intent (section 3).
 
 ## 3. Route by intent
 

@@ -2389,6 +2389,44 @@ export function warnConfigLoadFailure(name: string, err: unknown): void {
   console.error(`warning: ${name} failed to load — skipping${hint}`);
 }
 
+/** The JSONC decode both config loaders share: hand-edited user config
+ *  is JSONC (CONTRIBUTING) — comments and trailing commas parse,
+ *  collected errors throw with a readable code. The `__proto__` key
+ *  keeps its JSON.parse semantics (own property → refused downstream);
+ *  the reserved-key scan runs on comment-stripped, escape-decoded text
+ *  so a comment merely mentioning the key cannot route the file to the
+ *  strict path (codeant on #1824). One helper so the sync and async
+ *  loaders cannot drift. */
+export function decodeConfigText(text: string): unknown {
+  const scanText = stripComments(text, ' ').replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16))
+  );
+  if (/["']__proto__["']\s*:/.test(scanText)) {
+    // JSON.parse makes '__proto__' an own property, which the config
+    // layer refuses downstream with a warning; jsonc-parser builds by
+    // assignment, where the key would set the prototype instead. Plain
+    // JSON keeps that exact path; a JSONC file carrying the reserved
+    // key is refused outright.
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error('__proto__ is a reserved key — it is refused everywhere in bro.config');
+    }
+  }
+  const errors: ParseError[] = [];
+  const parsed = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0) {
+    // ParseError.error is a numeric ParseErrorCode enum — print it or
+    // the message reads as a bare number (amazon-q + kilo on #1824).
+    // offset is non-optional in the ParseError type and jsonc-parser
+    // always assigns it, so it prints unconditionally (kilo on #1824:
+    // verified against the parser source — every push carries offset)
+    const first = errors[0];
+    throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
+  }
+  return parsed;
+}
+
 /** Reads one config file; undefined = failed (caller falls back to
  *  jsonl-only — a broken file must not silently enable beads). Hand-edited
  *  user config is JSONC, not JSON (CONTRIBUTING: parse with jsonc-parser,
@@ -2402,43 +2440,7 @@ function readConfigFile(name: string, path: string): unknown {
       return loadTsConfig(name, path);
     }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- config discovery reads dynamic paths by design; path comes from the layer scan, never from request input
-    const text = readFileSync(path, 'utf8');
-    // Two raw-text scan traps, both closed here:
-    // - comments: a JSONC comment merely mentioning `"__proto__":` would
-    //   route the file to strict JSON.parse, which rejects the comments
-    //   and skips the whole layer (codeant on #1824) — strip first, with
-    //   spaces so offsets survive;
-    // - escapes: `"\u005f\u005fproto__"` decodes to the reserved key
-    //   without matching the regex, and jsonc-parser builds objects by
-    //   assignment — the key would hit the prototype setter (coderabbit
-    //   on #1824) — decode unicode escapes before scanning.
-    const scanText = stripComments(text, ' ').replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
-      String.fromCharCode(parseInt(hex, 16))
-    );
-    if (/["']__proto__["']\s*:/.test(scanText)) {
-      // JSON.parse makes '__proto__' an own property, which the config
-      // layer refuses downstream with a warning; jsonc-parser builds by
-      // assignment, where the key would set the prototype instead. Plain
-      // JSON keeps that exact path; a JSONC file carrying the reserved
-      // key is refused outright.
-      try {
-        return JSON.parse(text);
-      } catch {
-        throw new Error('__proto__ is a reserved key — it is refused everywhere in bro.config');
-      }
-    }
-    const errors: ParseError[] = [];
-    const parsed = parse(text, errors, { allowTrailingComma: true });
-    if (errors.length > 0) {
-      // ParseError.error is a numeric ParseErrorCode enum — print it or
-      // the message reads as a bare number (amazon-q + kilo on #1824).
-      // offset is non-optional in the ParseError type and jsonc-parser
-      // always assigns it, so it prints unconditionally (kilo on #1824:
-      // verified against the parser source — every push carries offset)
-      const first = errors[0];
-      throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
-    }
-    return parsed;
+    return decodeConfigText(readFileSync(path, 'utf8'));
   } catch (err) {
     warnConfigLoadFailure(name, err);
     return undefined;
