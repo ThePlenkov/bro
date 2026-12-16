@@ -103,6 +103,7 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
     // the local layer is hand-edited config — JSONC, like every loader
     // reads it (bro-2dc review wave); strict JSON was a setup-only
     // refusal of files every other surface accepts
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- setup reads the repo's own config path by design; never request input
     parsed = decodeConfigText(readFileSync(path, 'utf8'));
   } catch (err) {
     console.error(`error: ${basename(path)} is not valid JSONC — ${(err as Error).message}`);
