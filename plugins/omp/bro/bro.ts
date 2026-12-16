@@ -2759,7 +2759,7 @@ function checkBeads(dir) {
 	if (!compat.ok) throw new BdCompatError(`bd${compat.version ? ` ${compat.version}` : ""} drifted off the contract bro speaks — ` + compat.problems.join("; "));
 	if (compat.store !== "reachable") throw new Error(compat.store === "error" ? `bd store probe failed — ${compat.storeErr}` : `bd list failed — ${compat.storeErr || "no beads database found"} (run \`bd init\` if beads is not initialized here)`);
 }
-// ../../bro/node_modules/jsonc-parser/lib/esm/impl/scanner.js
+// node_modules/jsonc-parser/lib/esm/impl/scanner.js
 /**
 * Creates a JSON scanner on the given text.
 * If ignoreTrivia is set, whitespaces or comments are ignored.
@@ -3155,7 +3155,7 @@ new Array(maxCachedValues).fill(0).map((_, index) => {
 }), new Array(maxCachedValues).fill(0).map((_, index) => {
 	return "\r\n" + "	".repeat(index);
 });
-// ../../bro/node_modules/jsonc-parser/lib/esm/impl/parser.js
+// node_modules/jsonc-parser/lib/esm/impl/parser.js
 var ParseOptions;
 (function(ParseOptions) {
 	ParseOptions.DEFAULT = { allowTrailingComma: false };
@@ -3422,7 +3422,7 @@ function stripComments$1(text, replaceCh) {
 	} while (kind !== 17);
 	return parts.join("");
 }
-// ../../bro/node_modules/jsonc-parser/lib/esm/main.js
+// node_modules/jsonc-parser/lib/esm/main.js
 var ScanError;
 (function(ScanError) {
 	ScanError[ScanError["None"] = 0] = "None";
@@ -9971,7 +9971,7 @@ function taskStoreFromPick(pick, dir) {
 * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 "".isWellFormed;
-// ../../bro/node_modules/smol-toml/dist/index.js
+// node_modules/smol-toml/dist/index.js
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause
