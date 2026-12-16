@@ -822,10 +822,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
         );
         return;
       }
-      // the dispatch table maps `/bro status` to `bro status --deep`
-      // (skills/bro/SKILL.md §2) — native hosts apply the same mapping
-      // or the two paths show different output (coderabbit on #1824)
-      await dispatchArgs(argv[0] === 'status' ? ['status', '--deep', ...argv.slice(1)] : argv, ctx);
+      await dispatchArgs(argv, ctx);
     },
   });
 

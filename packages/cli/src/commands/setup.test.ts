@@ -387,6 +387,59 @@ describe('writeConfig', () => {
     });
   });
 
+  test('a sibling connector change keeps comments in the unchanged entries (coderabbit #1824)', () => {
+    const dir = tmp('bro-setup-');
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      [
+        '{',
+        '  "connectors": {',
+        '    // pinned by hand — do not reformat',
+        '    "reviews": "gitlab"',
+        '  }',
+        '}',
+      ].join('\n')
+    );
+    inDir(dir, () => {
+      writeConfig({ beads: false, connectors: { docs: 'github' } });
+      const written = readFileSync(join(dir, 'bro.config.local.json'), 'utf8');
+      // the per-entry edit adds docs without replacing the connectors
+      // object — the comment next to reviews survives
+      assert.match(written, /pinned by hand/);
+      const parsed = decodeConfigText(written) as Record<string, unknown>;
+      assert.deepEqual(parsed.connectors, { reviews: 'gitlab', docs: 'github' });
+    });
+  });
+
+  test('duplicate property names refuse the mutation before anything writes (coderabbit #1824)', () => {
+    const dir = tmp('bro-setup-');
+    const path = join(dir, 'bro.config.local.json');
+    const original = '{"stores":["jsonl"],"stores":["jsonl"]}';
+    writeFileSync(path, original);
+    inDir(dir, () => {
+      const before = readFileSync(path, 'utf8');
+      try {
+        writeConfig({ beads: true });
+      } catch {
+        // runtimeFailure may throw or exit-ish depending on the harness
+      }
+      // whatever the failure channel, the file must be byte-identical
+      assert.equal(readFileSync(path, 'utf8'), before);
+    });
+  });
+
+  test('a no-change setup run neither rewrites the file nor reports updated (coderabbit #1824)', () => {
+    const dir = tmp('bro-setup-');
+    inDir(dir, () => {
+      writeConfig({ beads: false, stores: ['jsonl'] });
+      const path = join(dir, 'bro.config.local.json');
+      const afterFirst = readFileSync(path, 'utf8');
+      const result = writeConfig({ beads: false, stores: ['jsonl'] });
+      assert.match(result, /already up to date/);
+      assert.equal(readFileSync(path, 'utf8'), afterFirst);
+    });
+  });
+
   test('existing keys survive; a pinned $schema is never clobbered', () => {
     const dir = tmp('bro-setup-');
     writeFileSync(

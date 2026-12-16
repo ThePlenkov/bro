@@ -25,7 +25,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parse, type ParseError, printParseErrorCode, stripComments } from 'jsonc-parser';
+import { type Node as JsonNode, parse, type ParseError, parseTree, printParseErrorCode } from 'jsonc-parser';
 import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from './git.ts';
 import {
@@ -2397,11 +2397,28 @@ export function warnConfigLoadFailure(name: string, err: unknown): void {
  *  so a comment merely mentioning the key cannot route the file to the
  *  strict path (codeant on #1824). One helper so the sync and async
  *  loaders cannot drift. */
+/** Structural reserved-key detection: walked on the parse tree so a
+ *  string VALUE containing `"__proto__":` is not a key (coderabbit on
+ *  #1824 — the raw-text regex matched inside strings and routed valid
+ *  JSONC files to the strict path, skipping the whole layer). The key
+ *  node's value is escape-decoded by the parser, so the `\u005f` form
+ *  is caught here without a separate decoding pass. */
+function hasProtoKey(text: string): boolean {
+  const walk = (node: JsonNode | undefined): boolean => {
+    if (node === undefined) return false;
+    if (node.type === 'object') {
+      for (const prop of node.children ?? []) {
+        const keyNode = prop.children?.[0];
+        if (keyNode !== undefined && keyNode.value === '__proto__') return true;
+      }
+    }
+    return (node.children ?? []).some(child => walk(child));
+  };
+  return walk(parseTree(text));
+}
+
 export function decodeConfigText(text: string): unknown {
-  const scanText = stripComments(text, ' ').replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
-    String.fromCharCode(parseInt(hex, 16))
-  );
-  if (/["']__proto__["']\s*:/.test(scanText)) {
+  if (hasProtoKey(text)) {
     // JSON.parse makes '__proto__' an own property, which the config
     // layer refuses downstream with a warning; jsonc-parser builds by
     // assignment, where the key would set the prototype instead. Plain

@@ -1787,12 +1787,7 @@ async function BroSetup(ctx) {
 					});
 					return;
 				}
-				const execArgs = args[0] === "status" ? [
-					"status",
-					"--deep",
-					...args.slice(1)
-				] : args;
-				await run(sessionID, execArgs, `bro ${execArgs.join(" ")}`);
+				await run(sessionID, args, `bro ${args.join(" ")}`);
 			}
 		});
 		for (const c of BRO_COMMANDS) {

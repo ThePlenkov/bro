@@ -1289,11 +1289,7 @@ function createBroDriver(host, api) {
 				}, { triggerTurn: true });
 				return;
 			}
-			await dispatchArgs(argv[0] === "status" ? [
-				"status",
-				"--deep",
-				...argv.slice(1)
-			] : argv, ctx);
+			await dispatchArgs(argv, ctx);
 		}
 	});
 	const natives = new Set(host.nativeCommands ?? []);

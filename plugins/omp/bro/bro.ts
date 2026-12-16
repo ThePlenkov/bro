@@ -1292,11 +1292,7 @@ function createBroDriver(host, api) {
 				}, { triggerTurn: true });
 				return;
 			}
-			await dispatchArgs(argv[0] === "status" ? [
-				"status",
-				"--deep",
-				...argv.slice(1)
-			] : argv, ctx);
+			await dispatchArgs(argv, ctx);
 		}
 	});
 	const natives = new Set(host.nativeCommands ?? []);
@@ -3208,6 +3204,101 @@ function parse$1(text, errors = [], options = ParseOptions.DEFAULT) {
 	return currentParent[0];
 }
 /**
+* Parses the given text and returns a tree representation the JSON content. On invalid input, the parser tries to be as fault tolerant as possible, but still return a result.
+*/
+function parseTree$1(text, errors = [], options = ParseOptions.DEFAULT) {
+	let currentParent = {
+		type: "array",
+		offset: -1,
+		length: -1,
+		children: [],
+		parent: void 0
+	};
+	function ensurePropertyComplete(endOffset) {
+		if (currentParent.type === "property") {
+			currentParent.length = endOffset - currentParent.offset;
+			currentParent = currentParent.parent;
+		}
+	}
+	function onValue(valueNode) {
+		currentParent.children.push(valueNode);
+		return valueNode;
+	}
+	visit(text, {
+		onObjectBegin: (offset) => {
+			currentParent = onValue({
+				type: "object",
+				offset,
+				length: -1,
+				parent: currentParent,
+				children: []
+			});
+		},
+		onObjectProperty: (name, offset, length) => {
+			currentParent = onValue({
+				type: "property",
+				offset,
+				length: -1,
+				parent: currentParent,
+				children: []
+			});
+			currentParent.children.push({
+				type: "string",
+				value: name,
+				offset,
+				length,
+				parent: currentParent
+			});
+		},
+		onObjectEnd: (offset, length) => {
+			ensurePropertyComplete(offset + length);
+			currentParent.length = offset + length - currentParent.offset;
+			currentParent = currentParent.parent;
+			ensurePropertyComplete(offset + length);
+		},
+		onArrayBegin: (offset, length) => {
+			currentParent = onValue({
+				type: "array",
+				offset,
+				length: -1,
+				parent: currentParent,
+				children: []
+			});
+		},
+		onArrayEnd: (offset, length) => {
+			currentParent.length = offset + length - currentParent.offset;
+			currentParent = currentParent.parent;
+			ensurePropertyComplete(offset + length);
+		},
+		onLiteralValue: (value, offset, length) => {
+			onValue({
+				type: getNodeType(value),
+				offset,
+				length,
+				parent: currentParent,
+				value
+			});
+			ensurePropertyComplete(offset + length);
+		},
+		onSeparator: (sep, offset, length) => {
+			if (currentParent.type === "property") {
+				if (sep === ":") currentParent.colonOffset = offset;
+				else if (sep === ",") ensurePropertyComplete(offset);
+			}
+		},
+		onError: (error, offset, length) => {
+			errors.push({
+				error,
+				offset,
+				length
+			});
+		}
+	}, options);
+	const result = currentParent.children[0];
+	if (result) delete result.parent;
+	return result;
+}
+/**
 * Parses the given text and invokes the visitor functions for each object, array and literal reached.
 */
 function visit(text, visitor, options = ParseOptions.DEFAULT) {
@@ -3401,26 +3492,17 @@ function visit(text, visitor, options = ParseOptions.DEFAULT) {
 	if (_scanner.getToken() !== 17) handleError(9, [], []);
 	return true;
 }
-/**
-* Takes JSON with JavaScript-style comments and remove
-* them. Optionally replaces every none-newline character
-* of comments with a replaceCharacter
-*/
-function stripComments$1(text, replaceCh) {
-	let _scanner = createScanner(text), parts = [], kind, offset = 0, pos;
-	do {
-		pos = _scanner.getPosition();
-		kind = _scanner.scan();
-		switch (kind) {
-			case 12:
-			case 13:
-			case 17:
-				if (offset !== pos) parts.push(text.substring(offset, pos));
-				if (replaceCh !== void 0) parts.push(_scanner.getTokenValue().replace(/[^\r\n]/g, replaceCh));
-				offset = _scanner.getPosition();
-		}
-	} while (kind !== 17);
-	return parts.join("");
+function getNodeType(value) {
+	switch (typeof value) {
+		case "boolean": return "boolean";
+		case "number": return "number";
+		case "string": return "string";
+		case "object":
+			if (!value) return "null";
+			else if (Array.isArray(value)) return "array";
+			return "object";
+		default: return "null";
+	}
 }
 // node_modules/jsonc-parser/lib/esm/main.js
 var ScanError;
@@ -3459,11 +3541,9 @@ var SyntaxKind;
 */
 const parse = parse$1;
 /**
-* Takes JSON with JavaScript-style comments and remove
-* them. Optionally replaces every none-newline character
-* of comments with a replaceCharacter
+* Parses the given text and returns a tree representation the JSON content. On invalid input, the parser tries to be as fault tolerant as possible, but still return a result.
 */
-const stripComments = stripComments$1;
+const parseTree = parseTree$1;
 var ParseErrorCode;
 (function(ParseErrorCode) {
 	ParseErrorCode[ParseErrorCode["InvalidSymbol"] = 1] = "InvalidSymbol";
@@ -7468,9 +7548,25 @@ function warnConfigLoadFailure(name, err) {
 *  so a comment merely mentioning the key cannot route the file to the
 *  strict path (codeant on #1824). One helper so the sync and async
 *  loaders cannot drift. */
+/** Structural reserved-key detection: walked on the parse tree so a
+*  string VALUE containing `"__proto__":` is not a key (coderabbit on
+*  #1824 — the raw-text regex matched inside strings and routed valid
+*  JSONC files to the strict path, skipping the whole layer). The key
+*  node's value is escape-decoded by the parser, so the `\u005f` form
+*  is caught here without a separate decoding pass. */
+function hasProtoKey(text) {
+	const walk = (node) => {
+		if (node === void 0) return false;
+		if (node.type === "object") for (const prop of node.children ?? []) {
+			const keyNode = prop.children?.[0];
+			if (keyNode !== void 0 && keyNode.value === "__proto__") return true;
+		}
+		return (node.children ?? []).some((child) => walk(child));
+	};
+	return walk(parseTree(text));
+}
 function decodeConfigText(text) {
-	const scanText = stripComments(text, " ").replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-	if (/["']__proto__["']\s*:/.test(scanText)) try {
+	if (hasProtoKey(text)) try {
 		return JSON.parse(text);
 	} catch {
 		throw new Error("__proto__ is a reserved key — it is refused everywhere in bro.config");

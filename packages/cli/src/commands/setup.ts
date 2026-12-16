@@ -42,7 +42,7 @@ import {
   type SkillDrift,
   withFileLock,
 } from '@broject/core';
-import { applyEdits, modify } from 'jsonc-parser';
+import { type Node as JsonNode, applyEdits, modify, parseTree } from 'jsonc-parser';
 import { materializeDevinSubagents } from '@broject/devin';
 import { loadBroConfig } from '../plugins.ts';
 import { FORMULA_FILES, SKILL_FILES } from '../skills-data.ts';
@@ -135,7 +135,7 @@ function writeChangedKeys(
   path: string,
   existing: Partial<BroConfig>,
   out: Record<string, unknown>
-): void {
+): boolean {
   const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
   const before = existing as Record<string, unknown>;
   const changedKeys = Object.entries(out).filter(([key, value]) => {
@@ -146,16 +146,82 @@ function writeChangedKeys(
     }
     return differs(prev, value);
   });
+  // Nothing changed — the write must not happen at all: even a no-edit
+  // rewrite would append a newline and report a phantom update
+  // (coderabbit on #1824)
+  if (changedKeys.length === 0) {
+    return false;
+  }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- setup edits the repo's own config path by design; never request input
   let text = readFileSync(path, 'utf8');
+  // Duplicate property names make the mutation inconsistent: the
+  // decoder keeps the LAST occurrence while jsonc-parser's editor
+  // rewrites the FIRST (verified against jsonc-parser 3.3.1) — setup
+  // would report success while the effective config never changes.
+  // Refuse before anything mutates (coderabbit on #1824).
+  const duplicates = duplicateKeysInText(text);
+  if (duplicates.length > 0) {
+    console.error(
+      `error: ${path} has duplicate propert${duplicates.length === 1 ? 'y' : 'ies'} ${duplicates.map(d => `"${d}"`).join(', ')} — remove the duplicates before setup edits the file`
+    );
+    runtimeFailure();
+  }
   for (const [key, value] of changedKeys) {
+    if (key === 'connectors' && typeof value === 'object' && value !== null) {
+      // Per-entry edits — replacing the whole connectors object would
+      // strip comments inside UNCHANGED entries (coderabbit on #1824).
+      // Entries are only ever merged in, never removed by setup, so a
+      // per-key walk covers every change setup can introduce.
+      const prevMap = (typeof before.connectors === 'object' && before.connectors !== null
+        ? before.connectors
+        : {}) as Record<string, unknown>;
+      for (const [name, entry] of Object.entries(value as Record<string, unknown>)) {
+        // eslint-disable-next-line security/detect-object-injection -- names iterate the connectors object setup is writing, never external input
+        if (!differs(prevMap[name], entry)) continue;
+        const edits = modify(text, ['connectors', name], entry, {
+          formattingOptions: { tabSize: 2, insertSpaces: true },
+        });
+        if (edits.length > 0) text = applyEdits(text, edits);
+      }
+      continue;
+    }
     const edits = modify(text, [key], value as unknown, {
       formattingOptions: { tabSize: 2, insertSpaces: true },
     });
     if (edits.length > 0) text = applyEdits(text, edits);
   }
+  // Preserve the file's own final-newline state — appending one blindly
+  // is itself a phantom change on every run
+  const finalText = text.endsWith('\n') ? text : `${text}\n`;
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-owned config path as the read above
-  writeFileSync(path, `${text}\n`, 'utf8');
+  writeFileSync(path, finalText, 'utf8');
+  return true;
+}
+
+/** Duplicate property names at any object level of a JSONC text —
+ *  walked on the parse tree, not regexed: a string VALUE containing
+ *  `"x":` is not a duplicate key. */
+function duplicateKeysInText(text: string): string[] {
+  const tree = parseTree(text);
+  const found = new Set<string>();
+  const walk = (node: JsonNode | undefined): void => {
+    if (node === undefined) return;
+    if (node.type === 'object' && node.children !== undefined) {
+      const seen = new Set<string>();
+      for (const prop of node.children) {
+        const keyNode = prop.children?.[0];
+        if (keyNode !== undefined && typeof keyNode.value === 'string') {
+          if (seen.has(keyNode.value)) found.add(keyNode.value);
+          seen.add(keyNode.value);
+        }
+        if (prop.children?.[1] !== undefined) walk(prop.children[1]);
+      }
+      return;
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(tree);
+  return [...found];
 }
 
 /** The local layer is machine-local state — the same `.git/info/exclude`
@@ -340,7 +406,9 @@ export function writeConfig(opts: {
     if (!existed) {
       writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
     } else {
-      writeChangedKeys(path, existing, out);
+      if (!writeChangedKeys(path, existing, out)) {
+        return 'bro.config.local.json already up to date';
+      }
     }
     const stores = merged.stores ?? effective.stores;
     const hint = existed ? '' : ' — gitignored (machine-local overrides live here)';

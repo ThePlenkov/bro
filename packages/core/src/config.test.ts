@@ -10,6 +10,7 @@ import {
   loadConfig,
   loadConfigLayers,
   repoOptedIn,
+  decodeConfigText,
 } from './config.ts';
 import { scrubEnv, testGit } from './testkit.ts';
 
@@ -155,6 +156,27 @@ describe('loadConfig serve.providers', () => {
       console.error = original;
     }
   });
+  test('decodeConfigText: __proto__ inside a string value is not a key — the layer loads (coderabbit #1824)', () => {
+    const parsed = decodeConfigText(
+      ['{', '  // a comment makes this JSONC', '  "note": "avoid \'__proto__\': keys",', '  "stores": ["jsonl"]', '}'].join('\n')
+    ) as Record<string, unknown>;
+    assert.deepEqual(parsed.stores, ['jsonl']);
+  });
+
+  test('decodeConfigText: an escaped __proto__ key in a JSONC file is still refused (coderabbit #1824)', () => {
+    assert.throws(
+      () => decodeConfigText(['{', '  // jsonc', '  "\\u005f\\u005fproto__": "x",', '}'].join('\n')),
+      /__proto__ is a reserved key/
+    );
+  });
+
+  test('decodeConfigText: an unescaped __proto__ key in a JSONC file is refused', () => {
+    assert.throws(
+      () => decodeConfigText(['{', '  // jsonc', '  "__proto__": "x",', '}'].join('\n')),
+      /__proto__ is a reserved key/
+    );
+  });
+
   test('the __proto__ route is refused — it is a reserved key', () => {
     // JSON.parse creates '__proto__' as an OWN property — an object
     // literal would set the prototype instead
