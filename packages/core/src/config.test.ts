@@ -1020,6 +1020,28 @@ describe('config layers (spec bro-9vmx)', () => {
     }
   });
 
+  test('a JSONC comment merely mentioning "__proto__" does not skip the layer', () => {
+    const undo = withGlobalConfig({});
+    try {
+      const dir = tmpDir('bro-config-');
+      writeFileSync(
+        join(dir, 'bro.config.json'),
+        [
+          '{',
+          '  // do not use "__proto__": as a key here',
+          '  "sdd": { "mode": "gate" },',
+          '}',
+        ].join('\n')
+      );
+      const { layers, broken } = loadConfigLayers(dir);
+      assert.equal(broken.length, 0, 'comment-only proto mention must not break the layer');
+      const projectLayer = layers.find(l => l.layer === 'project');
+      assert.ok(projectLayer, 'the layer loads');
+    } finally {
+      undo();
+    }
+  });
+
   test('a broken layer contributes nothing but a valid layer still loads', () => {
     const undo = withGlobalConfig({ personality: 'sarcastic' });
     try {

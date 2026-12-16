@@ -25,7 +25,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parse, type ParseError, printParseErrorCode } from 'jsonc-parser';
+import { parse, type ParseError, printParseErrorCode, stripComments } from 'jsonc-parser';
 import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from './git.ts';
 import {
@@ -2402,7 +2402,11 @@ function readConfigFile(name: string, path: string): unknown {
       return loadTsConfig(name, path);
     }
     const text = readFileSync(path, 'utf8');
-    if (/["']__proto__["']\s*:/.test(text)) {
+    // The raw-text scan must not see inside comments — a JSONC comment
+    // merely mentioning `"__proto__":` would otherwise route the file to
+    // strict JSON.parse, which rejects the comments and skips the whole
+    // layer (codeant on #1824). Stripped with spaces so offsets survive.
+    if (/["']__proto__["']\s*:/.test(stripComments(text, ' '))) {
       // JSON.parse makes '__proto__' an own property, which the config
       // layer refuses downstream with a warning; jsonc-parser builds by
       // assignment, where the key would set the prototype instead. Plain

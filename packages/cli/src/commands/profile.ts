@@ -21,6 +21,10 @@ interface ProfileSource {
 
 export interface ComposedProfile extends ProfileFragments {
   sources: ProfileSource[];
+  /** Malformed config files the composition skipped — surfaced, never
+   *  silent: a user whose bro.config.local.json is broken must SEE that
+   *  their rules did not apply (codeant on #1824). */
+  broken: string[];
 }
 
 /** Merge base ⊕ layers in order: genuinely new fragments append; an
@@ -51,7 +55,7 @@ export function mergeProfiles(
 /** Load every config layer's `profile` section — a malformed fragment
  *  fails loudly with the layer and file named, never a silent skip. */
 export function composeProfile(dir: string): ComposedProfile {
-  const { layers } = loadConfigLayers(dir);
+  const { layers, broken } = loadConfigLayers(dir);
   const fragments: ProfileFragments[] = [];
   const sources: ProfileSource[] = [];
   for (const hit of layers) {
@@ -66,16 +70,21 @@ export function composeProfile(dir: string): ComposedProfile {
     }
     sources.push({ layer: hit.layer, file: hit.file });
   }
-  return { ...mergeProfiles(CORE_PROFILE, fragments), sources };
+  return { ...mergeProfiles(CORE_PROFILE, fragments), sources, broken };
 }
 
 /** Render the profile as agent-readable markdown. */
 export function renderProfileText(p: ComposedProfile): string {
+  const warnings = p.broken.map(
+    file => `> ⚠ skipped malformed config file: ${file} — its rules do NOT apply`
+  );
   const section = (title: string, rules: string[]): string[] =>
     rules.length === 0 ? [] : [`## ${title}`, ...rules.map(rule => `- ${rule}`), ''];
   return [
     '# bro profile',
     '',
+    ...warnings,
+    ...(warnings.length > 0 ? [''] : []),
     ...section('Personality', p.personality),
     ...section('Behavior', p.behavior),
     ...p.sources.map(source => `<!-- source: ${source.layer} · ${source.file} -->`),

@@ -183,6 +183,7 @@ describe('renderProfileText', () => {
       personality: ['one', 'two'],
       behavior: ['rule'],
       sources: [{ layer: 'project', file: '/x/bro.config.json' }],
+      broken: [],
     });
     assert.match(text, /# bro profile/);
     assert.match(text, /## Personality/);
@@ -190,5 +191,17 @@ describe('renderProfileText', () => {
     assert.match(text, /- one/);
     assert.match(text, /- rule/);
     assert.match(text, /project.*bro\.config\.json/);
+  });
+
+  it('surfaces skipped malformed config files — never a silent incomplete profile', () => {
+    const text = renderProfileText({
+      personality: [],
+      behavior: [],
+      sources: [],
+      broken: ['/x/bro.config.local.json'],
+    });
+    assert.match(text, /skipped malformed config file/);
+    assert.match(text, /bro\.config\.local\.json/);
+    assert.match(text, /do NOT apply/);
   });
 });
