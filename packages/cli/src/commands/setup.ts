@@ -123,6 +123,38 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
   return parsed as Partial<BroConfig>;
 }
 
+/** The JSONC-aware local-config write (bro-2dc review wave): edits land
+ *  per key on the raw text so the user's comments and formatting
+ *  survive. Only CHANGED keys get edits — an unchanged subtree is never
+ *  re-serialized, so comments inside it survive too (kody on #1824:
+ *  rewriting an unchanged nested value strips its comments). Applied
+ *  sequentially — one applyEdits per key — so two insertions never
+ *  compute against the same span (overlapping edits are a hard error
+ *  in applyEdits). */
+function writeChangedKeys(
+  path: string,
+  existing: Partial<BroConfig>,
+  out: Record<string, unknown>
+): void {
+  const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
+  const before = existing as Record<string, unknown>;
+  const changedKeys = Object.entries(out).filter(([key, value]) => {
+    const prev = before[key];
+    if (key === 'connectors' && typeof value === 'object' && value !== null) {
+      return connectorsChanged(prev, value);
+    }
+    return differs(prev, value);
+  });
+  let text = readFileSync(path, 'utf8');
+  for (const [key, value] of changedKeys) {
+    const edits = modify(text, [key], value as unknown, {
+      formattingOptions: { tabSize: 2, insertSpaces: true },
+    });
+    if (edits.length > 0) text = applyEdits(text, edits);
+  }
+  writeFileSync(path, `${text}\n`, 'utf8');
+}
+
 /** The local layer is machine-local state — the same `.git/info/exclude`
  *  contract the debt ledger and `bd init --stealth` already keep (spec:
  *  specs/bro-9vmx.md): what setup writes must never be committable by
@@ -304,31 +336,7 @@ export function writeConfig(opts: {
     if (!existed) {
       writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
     } else {
-      // JSONC-aware write (bro-2dc review wave): edits land per key on
-      // the raw text so the user's comments and formatting survive; a
-      // fresh file has nothing to preserve and keeps the stringify
-      // shape. Only CHANGED keys get edits — an unchanged subtree is
-      // never re-serialized, so comments inside it survive too (kody on
-      // #1824: rewriting an unchanged nested value strips its comments).
-      // Applied sequentially — one applyEdits per key — so two
-      // insertions never compute against the same span (overlapping
-      // edits are a hard error in applyEdits).
-      const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
-      const before = existing as Record<string, unknown>;
-      const changedKeys = Object.entries(out).filter(([key, value]) => {
-        if (key === 'connectors' && typeof value === 'object' && value !== null) {
-          return connectorsChanged(before[key], value);
-        }
-        return differs(before[key], value);
-      });
-      let text = readFileSync(path, 'utf8');
-      for (const [key, value] of changedKeys) {
-        const edits = modify(text, [key], value as unknown, {
-          formattingOptions: { tabSize: 2, insertSpaces: true },
-        });
-        if (edits.length > 0) text = applyEdits(text, edits);
-      }
-      writeFileSync(path, `${text}\n`, 'utf8');
+      writeChangedKeys(path, existing, out);
     }
     const stores = merged.stores ?? effective.stores;
     const hint = existed ? '' : ' — gitignored (machine-local overrides live here)';
