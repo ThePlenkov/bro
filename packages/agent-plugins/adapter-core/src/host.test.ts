@@ -138,9 +138,15 @@ test('/bro with a non-family prompt routes to the model — never execs the CLI'
   const handler = capture.commands.get('bro');
   assert.ok(handler);
   await handler('why is CI red', interactiveCtx());
-  // no CLI exec — the passthrough never ran
-  assert.deepEqual(capture.intercepted, []);
+  // no CLI exec — the proof is the observable channel, not `intercepted`:
+  // the binding's `run` is not injectable, but an exec always surfaces
+  // through sendMessage as a `bro-output` message (dispatchArgs sends it
+  // unconditionally). Exactly one message, typed `bro-prompt`, means the
+  // CLI never ran — a regression that execs and then routes emits the
+  // output message too and fails the count. (coderabbit on #1824: the
+  // old `intercepted` deepEqual was vacuous — makeBinding never records)
   assert.equal(capture.sent.length, 1);
+  assert.equal(capture.sent[0]!.message.customType, 'bro-prompt');
   assert.equal(capture.sent[0]!.options.triggerTurn, true);
   assert.match(capture.sent[0]!.message.content ?? '', /why is CI red/);
   assert.match(capture.sent[0]!.message.content ?? '', /skill/);

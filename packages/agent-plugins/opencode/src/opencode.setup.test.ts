@@ -525,14 +525,16 @@ describe('transforms', () => {
 
   test('/bro with prose routes to the model — the CLI is never execed', async () => {
     const { commands, prompts } = await makeSetup();
+    const baseline = calls().length;
     await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'why is CI red' } });
     assert.equal(prompts.length, 1);
     const text = prompts[0]?.text ?? '';
     assert.match(text, /why is CI red/);
     assert.match(text, /skill/);
-    // the exec path prefixes its payload with `bro <args>:` — its absence
-    // is the proof the CLI never ran for a prose prompt
-    assert.doesNotMatch(text, /^bro why/);
+    // the stub-call log is the proof the CLI never ran: an exec whose
+    // output never reaches the prompt would still spawn the stub
+    // (coderabbit on #1824 — the prefix check alone could not see that)
+    assert.equal(calls().length, baseline, 'prose prompt must not spawn the CLI');
   });
 
   test('/bro keeps a quoted multiword argument in one argv entry', async () => {

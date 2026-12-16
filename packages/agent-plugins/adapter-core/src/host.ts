@@ -795,7 +795,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
   api.registerCommand('bro', {
     // eslint-disable-next-line xss/no-mixed-html -- CLI command help text, never rendered as HTML
     description:
-      'bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|drill|…), anything else routes to the model',
+      'bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|…), anything else routes to the model',
     getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
     async handler(args: string, ctx: Ctx) {
       const trimmed = args.trim();
