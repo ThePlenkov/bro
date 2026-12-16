@@ -234,6 +234,16 @@ function ensureLocalConfigExcluded(): void {
 }
 
 /** Exported for tests — writes/merges the gitignored local layer. */
+/** Connectors compare per key — an unchanged subtree is never
+ *  re-serialized, so comments inside it survive (kody on #1824).
+ *  Extracted flat: nesting this inside writeConfig's filter arrow was
+ *  the depth-2 block codescene flags as a bumpy road. */
+function connectorsChanged(prev: unknown, value: object): boolean {
+  const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
+  const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<string, unknown>;
+  return Object.entries(value as Record<string, unknown>).some(([k, v]) => differs(prevMap[k], v));
+}
+
 export function writeConfig(opts: {
   beads: boolean;
   personality?: string;
@@ -306,17 +316,10 @@ export function writeConfig(opts: {
       const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
       const before = existing as Record<string, unknown>;
       const changedKeys = Object.entries(out).filter(([key, value]) => {
-        const prev = before[key];
         if (key === 'connectors' && typeof value === 'object' && value !== null) {
-          const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<
-            string,
-            unknown
-          >;
-          return Object.entries(value as Record<string, unknown>).some(([k, v]) =>
-            differs(prevMap[k], v)
-          );
+          return connectorsChanged(before[key], value);
         }
-        return differs(prev, value);
+        return differs(before[key], value);
       });
       let text = readFileSync(path, 'utf8');
       for (const [key, value] of changedKeys) {
