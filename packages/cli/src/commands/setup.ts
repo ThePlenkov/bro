@@ -136,7 +136,6 @@ function writeChangedKeys(
   existing: Partial<BroConfig>,
   out: Record<string, unknown>
 ): boolean {
-  const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
   const before = existing as Record<string, unknown>;
   const changedKeys = Object.entries(out).filter(([key, value]) => {
     // eslint-disable-next-line security/detect-object-injection -- keys come from the config object setup itself just built, never external input
@@ -167,28 +166,10 @@ function writeChangedKeys(
     runtimeFailure();
   }
   for (const [key, value] of changedKeys) {
-    if (key === 'connectors' && typeof value === 'object' && value !== null) {
-      // Per-entry edits — replacing the whole connectors object would
-      // strip comments inside UNCHANGED entries (coderabbit on #1824).
-      // Entries are only ever merged in, never removed by setup, so a
-      // per-key walk covers every change setup can introduce.
-      const prevMap = (typeof before.connectors === 'object' && before.connectors !== null
-        ? before.connectors
-        : {}) as Record<string, unknown>;
-      for (const [name, entry] of Object.entries(value as Record<string, unknown>)) {
-        // eslint-disable-next-line security/detect-object-injection -- names iterate the connectors object setup is writing, never external input
-        if (!differs(prevMap[name], entry)) continue;
-        const edits = modify(text, ['connectors', name], entry, {
-          formattingOptions: { tabSize: 2, insertSpaces: true },
-        });
-        if (edits.length > 0) text = applyEdits(text, edits);
-      }
-      continue;
-    }
-    const edits = modify(text, [key], value as unknown, {
-      formattingOptions: { tabSize: 2, insertSpaces: true },
-    });
-    if (edits.length > 0) text = applyEdits(text, edits);
+    text =
+      key === 'connectors' && typeof value === 'object' && value !== null
+        ? editConnectorEntries(text, before, value as Record<string, unknown>)
+        : applyModify(text, [key], value);
   }
   // Preserve the file's own final-newline state — appending one blindly
   // is itself a phantom change on every run
@@ -202,26 +183,61 @@ function writeChangedKeys(
  *  walked on the parse tree, not regexed: a string VALUE containing
  *  `"x":` is not a duplicate key. */
 function duplicateKeysInText(text: string): string[] {
-  const tree = parseTree(text);
+  // An iterative walk keeps the nesting shallow — the recursion shape
+  // was itself a CodeScene deep-nesting finding on #1824
   const found = new Set<string>();
-  const walk = (node: JsonNode | undefined): void => {
-    if (node === undefined) return;
-    if (node.type === 'object' && node.children !== undefined) {
-      const seen = new Set<string>();
-      for (const prop of node.children) {
-        const keyNode = prop.children?.[0];
-        if (keyNode !== undefined && typeof keyNode.value === 'string') {
-          if (seen.has(keyNode.value)) found.add(keyNode.value);
-          seen.add(keyNode.value);
-        }
-        if (prop.children?.[1] !== undefined) walk(prop.children[1]);
-      }
-      return;
+  const stack = [parseTree(text)].filter((n): n is JsonNode => n !== undefined);
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.type === 'object') {
+      for (const dup of duplicatesInObject(node)) found.add(dup);
     }
-    for (const child of node.children ?? []) walk(child);
-  };
-  walk(tree);
+    stack.push(...(node.children ?? []));
+  }
   return [...found];
+}
+
+function duplicatesInObject(node: JsonNode): string[] {
+  const seen = new Set<string>();
+  const dups: string[] = [];
+  for (const prop of node.children ?? []) {
+    const keyNode = prop.children?.[0];
+    if (keyNode === undefined || typeof keyNode.value !== 'string') continue;
+    if (seen.has(keyNode.value)) dups.push(keyNode.value);
+    seen.add(keyNode.value);
+  }
+  return dups;
+}
+
+function differs(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) !== JSON.stringify(b);
+}
+
+function applyModify(text: string, path: string[], value: unknown): string {
+  const edits = modify(text, path, value, {
+    formattingOptions: { tabSize: 2, insertSpaces: true },
+  });
+  return edits.length > 0 ? applyEdits(text, edits) : text;
+}
+
+// Per-entry edits — replacing the whole connectors object would strip
+// comments inside UNCHANGED entries (coderabbit on #1824). Entries are
+// only ever merged in, never removed by setup, so a per-key walk covers
+// every change setup can introduce.
+function editConnectorEntries(
+  text: string,
+  before: Record<string, unknown>,
+  connectors: Record<string, unknown>
+): string {
+  const prevMap = (typeof before.connectors === 'object' && before.connectors !== null
+    ? before.connectors
+    : {}) as Record<string, unknown>;
+  let out = text;
+  for (const [name, entry] of Object.entries(connectors)) {
+    // eslint-disable-next-line security/detect-object-injection -- names iterate the connectors object setup is writing, never external input
+    if (!differs(prevMap[name], entry)) continue;
+    out = applyModify(out, ['connectors', name], entry);
+  }
+  return out;
 }
 
 /** The local layer is machine-local state — the same `.git/info/exclude`
@@ -340,7 +356,6 @@ function ensureLocalConfigExcluded(): void {
  *  Extracted flat: nesting this inside writeConfig's filter arrow was
  *  the depth-2 block codescene flags as a bumpy road. */
 function connectorsChanged(prev: unknown, value: object): boolean {
-  const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
   const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<string, unknown>;
   // eslint-disable-next-line security/detect-object-injection -- keys iterate the connectors object setup is writing, never external input
   return Object.entries(value as Record<string, unknown>).some(([k, v]) => differs(prevMap[k], v));
