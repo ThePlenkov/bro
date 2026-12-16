@@ -297,11 +297,29 @@ export function writeConfig(opts: {
       // JSONC-aware write (bro-2dc review wave): edits land per key on
       // the raw text so the user's comments and formatting survive; a
       // fresh file has nothing to preserve and keeps the stringify
-      // shape. Applied sequentially — one applyEdits per key — so two
+      // shape. Only CHANGED keys get edits — an unchanged subtree is
+      // never re-serialized, so comments inside it survive too (kody on
+      // #1824: rewriting an unchanged nested value strips its comments).
+      // Applied sequentially — one applyEdits per key — so two
       // insertions never compute against the same span (overlapping
       // edits are a hard error in applyEdits).
+      const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
+      const before = existing as Record<string, unknown>;
+      const changedKeys = Object.entries(out).filter(([key, value]) => {
+        const prev = before[key];
+        if (key === 'connectors' && typeof value === 'object' && value !== null) {
+          const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<
+            string,
+            unknown
+          >;
+          return Object.entries(value as Record<string, unknown>).some(([k, v]) =>
+            differs(prevMap[k], v)
+          );
+        }
+        return differs(prev, value);
+      });
       let text = readFileSync(path, 'utf8');
-      for (const [key, value] of Object.entries(out)) {
+      for (const [key, value] of changedKeys) {
         const edits = modify(text, [key], value as unknown, {
           formattingOptions: { tabSize: 2, insertSpaces: true },
         });

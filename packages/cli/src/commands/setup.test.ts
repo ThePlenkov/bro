@@ -364,6 +364,29 @@ describe('writeConfig', () => {
     });
   });
 
+  test('a comment inside an unchanged nested key survives the setup write (bro-2dc)', () => {
+    const dir = tmp('bro-setup-');
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      [
+        '{',
+        '  "connectors": {',
+        '    // pinned by hand — do not reformat',
+        '    "reviews": "gitlab"',
+        '  }',
+        '}',
+      ].join('\n')
+    );
+    inDir(dir, () => {
+      writeConfig({ beads: false });
+      const written = readFileSync(join(dir, 'bro.config.local.json'), 'utf8');
+      assert.match(written, /pinned by hand/);
+      const parsed = decodeConfigText(written) as Record<string, unknown>;
+      assert.equal(parsed.$schema, CONFIG_SCHEMA_URL);
+      assert.deepEqual(parsed.connectors, { reviews: 'gitlab' });
+    });
+  });
+
   test('existing keys survive; a pinned $schema is never clobbered', () => {
     const dir = tmp('bro-setup-');
     writeFileSync(
