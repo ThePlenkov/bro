@@ -139,12 +139,14 @@ function writeChangedKeys(
   const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
   const before = existing as Record<string, unknown>;
   const changedKeys = Object.entries(out).filter(([key, value]) => {
+    // eslint-disable-next-line security/detect-object-injection -- keys come from the config object setup itself just built, never external input
     const prev = before[key];
     if (key === 'connectors' && typeof value === 'object' && value !== null) {
       return connectorsChanged(prev, value);
     }
     return differs(prev, value);
   });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- setup edits the repo's own config path by design; never request input
   let text = readFileSync(path, 'utf8');
   for (const [key, value] of changedKeys) {
     const edits = modify(text, [key], value as unknown, {
@@ -152,6 +154,7 @@ function writeChangedKeys(
     });
     if (edits.length > 0) text = applyEdits(text, edits);
   }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-owned config path as the read above
   writeFileSync(path, `${text}\n`, 'utf8');
 }
 
@@ -273,6 +276,7 @@ function ensureLocalConfigExcluded(): void {
 function connectorsChanged(prev: unknown, value: object): boolean {
   const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
   const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<string, unknown>;
+  // eslint-disable-next-line security/detect-object-injection -- keys iterate the connectors object setup is writing, never external input
   return Object.entries(value as Record<string, unknown>).some(([k, v]) => differs(prevMap[k], v));
 }
 
