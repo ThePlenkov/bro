@@ -1269,7 +1269,10 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
             await ctx.session.prompt({ sessionID, text: broRoutingPrompt(prompt?.text ?? '') });
             return;
           }
-          await run(sessionID, args, `bro ${args.join(' ')}`);
+          // same mapping as the shared host driver: `/bro status` runs
+          // `bro status --deep` per the dispatch table (coderabbit #1824)
+          const execArgs = args[0] === 'status' ? ['status', '--deep', ...args.slice(1)] : args;
+          await run(sessionID, execArgs, `bro ${execArgs.join(' ')}`);
         },
       });
       for (const c of BRO_COMMANDS) {
