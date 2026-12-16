@@ -536,12 +536,17 @@ describe('transforms', () => {
   });
 
   test('/bro keeps a quoted multiword argument in one argv entry', async () => {
-    // exact argv-join key — only matches when "a b c" arrives unsplit
-    respond({ 'learn capture a b c': 'note kept' });
+    // exact argv-join key — only matches when "a b c" arrives unsplit.
+    // The verb is arbitrary — this exercises argv joining on the exec
+    // passthrough, not verb semantics. A fast-path verb is required:
+    // non-fast-path heads (`learn`, `drill`, …) route to the model by
+    // design since the routing-contract round (spec bro-7yv §2 —
+    // fast path is the compact dispatch table only).
+    respond({ 'ship a b c': 'note kept' });
     const { commands, prompts } = await makeSetup();
-    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'learn capture "a b c"' } });
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'ship "a b c"' } });
     assert.match(prompts[0]?.text ?? '', /note kept/);
-    assert.match(prompts[0]?.text ?? '', /^bro learn capture a b c/);
+    assert.match(prompts[0]?.text ?? '', /^bro ship a b c/);
   });
 
   test('bare /bro shows the plugin-scoped help instead of running status', async () => {
