@@ -480,6 +480,8 @@ export function toolBodyLines /* NOSONAR typescript:S3776 */(
       for (const l of (c.cur ?? '').split('\n')) if (l !== '') all.push(`+ ${l}`);
     } else if (c.kind === 'terminal') {
       all.push(`terminal output is not archived (terminal ${c.id})`);
+    } else if (c.kind === 'session') {
+      all.push(`[session ${c.sessionId}]`);
     } else {
       all.push(`[${c.type}]`);
     }
@@ -510,6 +512,8 @@ export function toolBodyMd(item: ToolItem): string {
       );
     } else if (c.kind === 'terminal') {
       out.push(`terminal output is not archived (terminal ${c.id})`);
+    } else if (c.kind === 'session') {
+      out.push(`[session ${c.sessionId}]`);
     } else {
       out.push(`[${c.type}]`);
     }

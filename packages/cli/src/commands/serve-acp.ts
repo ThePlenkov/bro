@@ -28,10 +28,11 @@
 
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { agent, RequestError } from '@agentclientprotocol/sdk';
+import { agent, RequestError } from '@agentclientprotocol/sdk/unstable';
 import { AcpServer } from '@agentclientprotocol/sdk/experimental/server';
 import { createNodeHttpHandler } from '@agentclientprotocol/sdk/experimental/node';
 import type {
+  AgentCapabilities,
   AgentContext,
   AgentRequestContext,
   ClientCapabilities,
@@ -39,7 +40,8 @@ import type {
   InitializeRequest,
   InitializeResponse,
   NewSessionRequest,
-} from '@agentclientprotocol/sdk';
+  SessionCapabilities,
+} from '@agentclientprotocol/sdk/unstable';
 import {
   acpSessionRetain,
   AcpDeadLoopError,
@@ -118,29 +120,95 @@ const BROKER_CLIENT_CAPS: ClientCapabilities = {
   elicitation: { form: {}, url: {} },
 };
 
-/** Session-capability flags the brokered surface cannot back —
- *  session/list · delete · resume · fork stay unregistered here, so
- *  forwarding their flags would promise calls that answer
- *  method-not-found. `close` and `additionalDirectories` DO pass: the
- *  former is registered, the latter rides verbatim in session/new. */
-function maskAgentCapabilities(
-  agentCapabilities: InitializeResponse['agentCapabilities']
-): InitializeResponse['agentCapabilities'] {
-  const {
-    loadSession: _l,
-    providers: _p,
-    nes: _n,
-    sessionCapabilities: sc,
-    ...rest
-  } = agentCapabilities as Record<string, unknown>;
-  if (typeof sc !== 'object' || sc === null) {
-    return rest as InitializeResponse['agentCapabilities'];
-  }
-  const { list: _a, delete: _b, resume: _c, fork: _d, ...kept } = sc as Record<string, unknown>;
-  const hasAny = Object.values(kept).some(v => v !== undefined && v !== null);
-  return (
-    hasAny ? { ...rest, sessionCapabilities: kept } : rest
-  ) as InitializeResponse['agentCapabilities'];
+/** Present capability entries as an object — undefined and null both mean
+ *  "not advertised" in the schema, so they never reach the wire. */
+function capabilityObject(
+  entries: readonly (readonly [string, unknown])[]
+): Record<string, unknown> {
+  return Object.fromEntries(entries.filter(([, value]) => value !== undefined && value !== null));
+}
+
+/** A capability object's `_meta` is annotation, not support. Anything
+ *  else non-null means at least one registered surface remains. */
+function hasBackedCapability(value: Record<string, unknown>): boolean {
+  return Object.entries(value).some(
+    ([key, entry]) => key !== '_meta' && entry !== undefined && entry !== null
+  );
+}
+
+/** The compile-time upgrade guard tying this projection to the SDK's
+ *  capability keys: each Record is exhaustive over `keyof`, so a v2 bump
+ *  that adds a capability key fails typecheck HERE until a human classifies
+ *  it as advertised or masked — a newly-supported capability can never hide
+ *  behind the allowlist silently. `mask` is the default-safe verdict for
+ *  surfaces the broker does not register. */
+const AGENT_CAP_PROJECTION: Record<keyof AgentCapabilities, 'advertise' | 'mask'> = {
+  loadSession: 'mask',
+  promptCapabilities: 'advertise',
+  mcpCapabilities: 'advertise',
+  // the session table rides verbatim in session/new but is filtered
+  // separately through SESSION_CAP_PROJECTION
+  sessionCapabilities: 'advertise',
+  auth: 'mask',
+  providers: 'mask',
+  quota: 'mask',
+  _meta: 'advertise',
+};
+
+/** Session-capability flags the brokered surface can back — `close` is
+ *  registered; `additionalDirectories` and `systemPrompt` ride verbatim in
+ *  session/new. Same exhaustive-guard posture as the top-level table. */
+const SESSION_CAP_PROJECTION: Record<keyof SessionCapabilities, 'advertise' | 'mask'> = {
+  list: 'mask',
+  delete: 'mask',
+  additionalDirectories: 'advertise',
+  systemPrompt: 'advertise',
+  fork: 'mask',
+  archive: 'mask',
+  status: 'mask',
+  options: 'mask',
+  title: 'mask',
+  resume: 'mask',
+  close: 'advertise',
+  _meta: 'advertise',
+};
+
+/** The keys a projection advertises — derived from the table by entries,
+ *  never restated and never a computed access, so the table above is the
+ *  single source of truth. */
+const advertisedKeySet = (projection: Record<string, 'advertise' | 'mask'>): ReadonlySet<string> =>
+  new Set(
+    Object.entries(projection)
+      .filter(([, verdict]) => verdict === 'advertise')
+      .map(([key]) => key)
+  );
+
+const SESSION_CAP_ADVERTISED = advertisedKeySet(SESSION_CAP_PROJECTION);
+const AGENT_CAP_ADVERTISED = advertisedKeySet(AGENT_CAP_PROJECTION);
+
+function maskSessionCapabilities(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const source = value as Record<string, unknown>;
+  const kept = capabilityObject(Object.entries(source).filter(([key]) => SESSION_CAP_ADVERTISED.has(key)));
+  return hasBackedCapability(kept) ? kept : undefined;
+}
+
+/** The broker never advertises a call that answers method-not-found. This
+ *  top-level capability table is likewise an allowlist: prompt/MCP capabilities
+ *  are transport-independent, the session table is filtered separately, and
+ *  loadSession/providers/quota/auth stay masked until the broker registers the
+ *  methods they promise. */
+function maskAgentCapabilities(agentCapabilities: unknown): InitializeResponse['agentCapabilities'] {
+  if (typeof agentCapabilities !== 'object' || agentCapabilities === null) return undefined;
+  const source = agentCapabilities as Record<string, unknown>;
+  const masked = capabilityObject(
+    Object.entries(source).filter(
+      ([key]) => key !== 'sessionCapabilities' && AGENT_CAP_ADVERTISED.has(key)
+    )
+  );
+  const maskedSession = maskSessionCapabilities(source.sessionCapabilities);
+  if (maskedSession !== undefined) masked.sessionCapabilities = maskedSession;
+  return hasBackedCapability(masked) ? masked : undefined;
 }
 
 /** Server-defined (-32000..-32099 is implementation's): the session
@@ -150,17 +218,22 @@ function maskAgentCapabilities(
 const SESSION_BUSY = -32001;
 
 /** The dead-loop refusal (spec bro-b961a) — the client's own churn was
- *  stopped before it cost a session. The client waits and retries. */
+ *  stopped before it cost a session. v2 unstable names -32003
+ *  quota_exceeded; the deliberate interpretation here is a LOCAL churn
+ *  quota, not upstream account quota. The client waits and retries. */
 const DEAD_LOOP = -32003;
 
 /** The wall cooldown's refusal (spec bro-i6811) — the ACCOUNT refused
- *  the work, so no session was opened. The client waits out the
- *  retry-after the message names and comes back. */
+ *  the work, so no session was opened. v2 unstable names -32004
+ *  overloaded; the cooldown is exactly retry-later overload. The client
+ *  waits out the retry-after the message names and comes back. */
 const COOLDOWN = -32004;
 
 /** The provider lane cap's refusal (spec bro-x601l) — the account's
- *  session budget is full: a cap/quit verdict the client waits out and
- *  retries, the same park class as the cooldown's. */
+ *  session budget is full. Kept distinct from upstream quota_exceeded
+ *  (-32003): this is broker lane capacity, not the account quota meter.
+ *  If upstream later standardizes structured quota error data, revisit
+ *  this implementation-private split rather than overloading it silently. */
 const PROVIDER_CAP = -32005;
 
 /** A brokered turn is session-scoped — thinking, tool calls, subagents
@@ -769,8 +842,10 @@ export function acpTransport(
       const sess = sessionOf(ctx.params, st);
       sess?.peer.ctx.notify<Record<string, unknown>>('session/cancel', ctx.params).catch(() => {});
     });
-    // session/load · resume · fork · list · delete · providers_* ·
-    // logout · nes_* · document_* stay unregistered — the SDK answers
+    // session/load · resume · fork · list · delete · archive ·
+    // unarchive · status · options · set_title · rewind · providers_* ·
+    // quota/status · auth/status · logout · MCP-over-ACP agent methods ·
+    // nes_* · document_* stay unregistered — the SDK answers
     // method-not-found and advertised capabilities never offer them
   };
 

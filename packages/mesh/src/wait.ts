@@ -20,7 +20,13 @@ import { taskStore } from '@broject/core';
 import { formatRigUri, parseRigUri } from './identity.ts';
 import { localCheckout, type MeshPeer } from './peers.ts';
 import { storeFor } from './post.ts';
-import { CAPABILITY_RE, replicaAgeMs, replicaDir, shippedIssues } from './pull.ts';
+import {
+  CAPABILITY_RE,
+  replicaAgeMs,
+  replicaDir,
+  replicaSyncedAtMs,
+  shippedIssues,
+} from './pull.ts';
 
 export interface ExternalRef {
   /** the dep's project slot — a canonical mesh:// rig uri */
@@ -123,6 +129,10 @@ export interface DepRead {
   /** the replica's age — set only on replica planes, undefined when
    *  the replica is absent entirely */
   replicaAgeMs?: number;
+  /** the replica materialization stamp captured by this read. Visibility
+   *  comparisons use this fixed stamp; deriving it later from replicaAgeMs
+   *  lets a slow read make a stale replica look freshly synced. */
+  replicaSyncedAtMs?: number;
   /** every read failure this pass observed — transient by verdict:
    *  the wait tolerates consecutive failures before settling
    *  `unreadable` */
@@ -205,7 +215,11 @@ export function readDepState(plane: WaitPlane, id: string, timeoutMs?: number): 
 
   if (plane.replica) {
     // the replica answers its own presence — no manifest/.dolt/root
-    // stamp means nothing materialized yet; `bro mesh pull` is the fix
+    // stamp means nothing materialized yet; `bro mesh pull` is the fix.
+    // Capture the exact stamp for visibility; the age annotation re-reads
+    // the same shallow filesystem stamp and never feeds the verdict.
+    const syncedAt = replicaSyncedAtMs(plane.peerDir);
+    out.replicaSyncedAtMs = syncedAt;
     out.replicaAgeMs = replicaAgeMs(plane.peerDir);
     const shipTimeout = left();
     const shipped =

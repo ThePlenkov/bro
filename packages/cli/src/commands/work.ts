@@ -66,6 +66,7 @@ import {
   printUsage,
   type ReviewFacade,
   readAgentRegistry,
+  readAgentRegistryFile,
   reviewHost,
   sessionIdFromEnv,
   sessionProject,
@@ -85,6 +86,7 @@ import {
   liveWorkDetails,
   ownerTag,
   processesRootedIn,
+  registryEntryHoldsClaim,
   worktreeClaim,
   worktreeClaimInfo,
   worktreeGitDir,
@@ -93,6 +95,7 @@ import {
 } from '@broject/rig';
 import { parseStackBranch } from '@broject/stack';
 import { assertMutableConfig } from '../config-policy.ts';
+import { alignWorktreeIdentity } from '../git-host-identity.ts';
 import { flag, positionals } from './args.ts';
 import { collectLoopRuns, type LoopRunView } from './loop-state.ts';
 import { cleanupTmpDirs, workerTmpRoots } from './tmp-sweep.ts';
@@ -775,6 +778,12 @@ export function createWorktree(opts: EnterWorktreeOpts): WorktreeCreateResult {
   if (res.code !== 0) {
     fail(`git worktree add failed — ${res.err}`);
   }
+  // the mint is the hazard window — git may have planted the base's
+  // tracking config on the new branch (bro-48j); clear it before anything
+  // else reads the branch as pushable
+  if (!branchExists) {
+    clearInheritedUpstream(branch);
+  }
   // a stack edge is only a real edge when the base is a local branch —
   // a raw commit-ish (--base abc123 / origin/main) yields no merge order.
   // The edge records HERE, right after the add: it is part of the
@@ -832,6 +841,46 @@ function worktreeAddArgs(
     args.push(base);
   }
   return args;
+}
+
+/** bro-48j — a fresh work branch must not inherit the base branch's
+ *  tracking config. git auto-plants `branch.<branch>.remote`/`.merge`
+ *  off the start point: a remote-tracking base (origin/main — the enter
+ *  default since bro-k0kzv) under the stock autoSetupMerge=true, or a
+ *  local base under inherit/always. With push.default=upstream a bare
+ *  `git push` then follows that merge target and lands the work branch
+ *  ONTO the base branch. A work branch has no remote life of its own
+ *  until its first explicit `push -u`, so both keys go: the inherited
+ *  base target is removed, and the push.default modes that require an
+ *  upstream (upstream/simple without push.autoSetupRemote) then fail
+ *  loudly with "no upstream branch" instead of silently targeting the
+ *  base — current/matching follow their own branch-name rules and never
+ *  inherit the base. Fresh mints only — an existing branch checked out
+ *  by name may legitimately track its own remote ref. Best-effort, like
+ *  the stack edge: a failed unset must not break enter, but the note
+ *  must not claim a clear that did not land — a surviving merge target
+ *  still routes upstream-mode pushes onto the base. */
+function clearInheritedUpstream(branch: string): void {
+  const merge = gitTry(['config', '--get', `branch.${branch}.merge`]);
+  if (merge.code !== 0) {
+    return;
+  }
+  if (merge.out.trim() === `refs/heads/${branch}`) {
+    return; // tracks its own remote ref — a legit upstream, keep it
+  }
+  const cleared = gitTry(['config', '--unset', `branch.${branch}.merge`]);
+  gitTry(['config', '--unset', `branch.${branch}.remote`]);
+  if (cleared.code === 0) {
+    console.error(
+      `work: note — cleared inherited tracking for ${branch}; ` +
+        'a bare push must not target the base branch — set its own upstream with git push -u REMOTE HEAD'
+    );
+    return;
+  }
+  console.error(
+    `work: warning — could not clear inherited tracking for ${branch} (${cleared.err.trim()}); ` +
+      'a bare push may still target the base branch — set its own upstream with git push -u REMOTE HEAD'
+  );
 }
 
 /** The base ref when it records a real stack edge — a local branch
@@ -953,6 +1002,19 @@ export function enterWorktree(opts: EnterWorktreeOpts): EnterWorktreeResult {
   return finishWorktreeEnter(opts, createWorktree(opts));
 }
 
+/** The enter-time identity alignment's one output line — warnings go to
+ *  stderr, everything else to stdout (bro-16l). */
+function printIdentityOutcome(line: string | undefined): void {
+  if (line === undefined) {
+    return;
+  }
+  if (line.startsWith('warning:')) {
+    console.error(line);
+    return;
+  }
+  console.log(line);
+}
+
 function cmdEnter(argv: string[]): void {
   const pos = positionals(argv, new Set(['--branch', '--base']));
   const slug = pos[0];
@@ -995,6 +1057,10 @@ note: gitignored dirs (node_modules, dist) are not shared — install deps there
   if (r.stacked) {
     console.log(`stacked on ${base} — merge order runs bottom-up`);
   }
+  // bro-16l — the first commit is the cheapest place to carry the right
+  // identity; the alignment is best-effort and skips silently when the
+  // remote does not classify
+  printIdentityOutcome(alignWorktreeIdentity(r.path, 'origin'));
   if (r.claim.claimed) {
     console.log(`claimed bead ${r.claim.claimed} for this session`);
     if (r.claim.leaseWarning !== undefined) {
@@ -1312,6 +1378,63 @@ export function isAncestor(tip: string, oid: string): boolean {
   return gitTry(['merge-base', '--is-ancestor', tip, oid]).code === 0;
 }
 
+/** Test-only process-table override for fixture isolation. Production
+ *  callers omit it and scan the host table; a test can point at an empty
+ *  fixture root so an external editor/watch process inspecting the
+ *  fixture cannot veto the behavior under test. */
+export interface ProcRootOverride {
+  procDir?: string;
+}
+
+/** Every live-occupant veto for a merged worktree, reported at the
+ *  point of refusal. A process rooted in the tree — cwd inside it, or
+ *  argv executing its files (a `node <wt>/dist serve` runs deleted code
+ *  after removal; bro-1usa8's zombie serve) — and a hook/registry claim
+ *  both outrank the merge verdict on the PR: it says nothing about what
+ *  the worktree is still HOSTING. */
+function worktreeOccupied(root: string, main: WorktreeInfo, probe: ProcRootOverride): boolean {
+  const rooted = processesRootedIn(root, probe.procDir);
+  if (rooted.length > 0) {
+    const who = rooted.map(h => `${h.pid} (${h.cmd.slice(0, 80)})`).join(', ');
+    console.error(`cleanup: ${root} hosts live process(es): ${who} — worktree kept`);
+    return true;
+  }
+  if (worktreeHasLiveSession(root, probe.procDir)) {
+    console.error(`cleanup: ${root} is a live session's worktree — worktree kept`);
+    return true;
+  }
+  // a registry-pinned agent occupant whose process runs OUTSIDE the
+  // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
+  // the registry is the only witness (bro-giznr). The row is a claim,
+  // not proof of life: fuse it with the same pid/pidStart/.exit/handle
+  // evidence the litter sweep reads, or a dead worker vetoes forever.
+  const registryPath = agentRegistryPath(main.path);
+  if (registryPath === null) {
+    console.error(`cleanup: agent registry path unverifiable — worktree kept`);
+    return true;
+  }
+  let registry: Record<string, AgentRegistryEntry>;
+  try {
+    registry = readAgentRegistryFile(registryPath);
+  } catch {
+    console.error(`cleanup: agent registry unreadable — worktree kept`);
+    return true;
+  }
+  const agentsHome = join(dirname(registryPath), 'agents');
+  const occupants = Object.entries(registry).filter(
+    ([, e]) =>
+      typeof e.worktree === 'string' &&
+      resolve(e.worktree) === resolve(root) &&
+      registryEntryHoldsClaim(agentsHome, e)
+  );
+  if (occupants.length > 0) {
+    const who = occupants.map(([, e]) => e.agentId).join(', ');
+    console.error(`cleanup: ${root} hosts registry agent(s): ${who} — worktree kept`);
+    return true;
+  }
+  return false;
+}
+
 /** Remove the linked worktree the merged branch was checked out in,
  *  via the main checkout. Returns false when the tree must be kept —
  *  locked (explicit human intent; `work leave` holds the same line even
@@ -1325,7 +1448,8 @@ export function isAncestor(tip: string, oid: string): boolean {
 export function removeMergedWorktree(
   root: string,
   here: WorktreeInfo,
-  main: WorktreeInfo
+  main: WorktreeInfo,
+  probe: ProcRootOverride = {}
 ): boolean {
   if (here.locked !== undefined) {
     const why = here.locked ? ` (${here.locked})` : '';
@@ -1334,30 +1458,7 @@ export function removeMergedWorktree(
     );
     return false;
   }
-  // a process rooted in the tree — cwd inside it, or argv executing its
-  // files (a `node <wt>/dist serve` runs deleted code after removal;
-  // bro-1usa8's zombie serve) — the merge verdict on the PR says
-  // nothing about what the worktree is still HOSTING. Kept, not lost.
-  const rooted = processesRootedIn(root);
-  if (rooted.length > 0) {
-    const who = rooted.map(h => `${h.pid} (${h.cmd.slice(0, 80)})`).join(', ');
-    console.error(`cleanup: ${root} hosts live process(es): ${who} — worktree kept`);
-    return false;
-  }
-  if (worktreeHasLiveSession(root)) {
-    console.error(`cleanup: ${root} is a live session's worktree — worktree kept`);
-    return false;
-  }
-  // a registry-pinned agent occupant whose process runs OUTSIDE the
-  // tree (a herdr/tmux pane keeps its own cwd) is invisible to /proc —
-  // the merge verdict says nothing about who still works inside
-  // (bro-giznr: the cleanup removed a tree under a live pane agent)
-  const occupants = Object.entries(readAgentRegistry(main.path)).filter(
-    ([, e]) => typeof e.worktree === 'string' && resolve(e.worktree) === resolve(root)
-  );
-  if (occupants.length > 0) {
-    const who = occupants.map(([mol, e]) => e.agentId ?? mol).join(', ');
-    console.error(`cleanup: ${root} hosts registry agent(s): ${who} — worktree kept`);
+  if (worktreeOccupied(root, main, probe)) {
     return false;
   }
   const status = gitTry([
@@ -1376,7 +1477,22 @@ export function removeMergedWorktree(
     );
     return false;
   }
-  // initialized submodules need a second --force to override
+  // deletion-time revalidation: a concurrent respawn can publish a live
+  // claim AFTER the first occupancy verdict but before removal — re-read
+  // the evidence at the last possible moment so the window shrinks to the
+  // remove syscall itself. The double scan is cheap; the alternative is a
+  // deleted checkout under a starting worker. Full fencing against a claim
+  // landing DURING the syscall needs registry write locking — beyond a
+  // bugfix bead's scope.
+  if (worktreeOccupied(root, main, probe)) {
+    return false;
+  }
+  return executeMergedRemoval(root, here, main);
+}
+
+/** The removal proper, once every guard has passed — initialized
+ *  submodules need a second --force to override. */
+function executeMergedRemoval(root: string, here: WorktreeInfo, main: WorktreeInfo): boolean {
   const force = hasSubmodules(root) ? ['--force', '--force'] : ['--force'];
   const res = gitTry(['-C', main.path, 'worktree', 'remove', ...force, root]);
   if (res.code !== 0) {

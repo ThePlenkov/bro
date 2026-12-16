@@ -28,6 +28,7 @@ import {
   hasHelpFlag,
   isMode,
   loadConfig,
+  loadConfigAsync,
   meshSection,
   printUsage,
   querySection,
@@ -54,10 +55,12 @@ import {
   type QueryPlan,
 } from '@broject/query';
 import { parsePlanDoc, RETRO_PLAN_VERSION, type RetroPlan } from '@broject/retro';
+import { sessionStoreSection } from '@broject/session-store';
 import { runAcpCommand } from './commands/acp.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
 import { runAgentsCommand } from './commands/agents.ts';
+import { archivePlugin } from './plugin-archive.ts';
 import { runStampCommand } from './commands/buildstamp.ts';
 import { runBusCommand } from './commands/bus.ts';
 import { runCheckCommand } from './commands/check.ts';
@@ -592,12 +595,15 @@ export const PLUGINS: BroPlugin[] = [
       },
     },
   }),
+  archivePlugin,
   definePlugin({
     name: 'sessions',
     group: 'fleet',
     summary:
       'Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]',
     run: argv => runSessionsCommand(argv),
+    configKey: 'sessionStore',
+    configSchema: sessionStoreSection,
     contract: {
       flags: {
         '--json': '{sessions, warnings} — epoch-ms times, full sids',
@@ -1509,6 +1515,14 @@ export function pluginConfigSections(): Record<string, ConfigSection<unknown>> {
  *  checkout enclosing the state dir must not re-root). */
 export function loadBroConfig(cwd: string = process.cwd(), only?: readonly ConfigLayerName[]) {
   return loadConfig(cwd, pluginConfigSections(), only);
+}
+
+/** Async loadBroConfig — the probe-path twin (bro-olc46). Archive and
+ *  guard probes resolve per-worktree connector pins inside parallel
+ *  async sweeps, where the sync twin's spawnSync/execFileSync layer scan
+ *  would freeze unrelated probes on a cold cache. Same merged answer. */
+export function loadBroConfigAsync(cwd: string = process.cwd(), only?: readonly ConfigLayerName[]) {
+  return loadConfigAsync(cwd, pluginConfigSections(), only);
 }
 
 /** configDiagnostics over the full registry — core sections merged with

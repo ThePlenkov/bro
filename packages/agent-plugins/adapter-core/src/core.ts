@@ -154,6 +154,10 @@ const BRO_FAST_PATH_FAMILIES: ReadonlySet<string> = new Set([
   'drive',
   'status',
   'ship',
+  // `bro profile` is a deterministic CLI passthrough — the routing
+  // prompt itself instructs the model to exec it, so routing it to the
+  // model would only degrade it (amazon-q + kilo on #1824)
+  'profile',
   // `bro help <topic>` is a deterministic CLI passthrough — routing it
   // to the model would only degrade it
   'help',

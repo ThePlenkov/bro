@@ -139,17 +139,26 @@ function skipCommandOptions(words: readonly string[], start: number): number {
   return index;
 }
 
+function broPackageToken(name: string | undefined): boolean {
+  if (name === undefined) return false;
+  if (name === 'bro') return true;
+  if (name.startsWith('bro@')) {
+    const version = name.slice('bro@'.length);
+    return version.length > 0 && !version.includes('/');
+  }
+  const scoped = '@broject/bro';
+  if (name === scoped) return true;
+  if (!name.startsWith(`${scoped}@`)) return false;
+  const version = name.slice(scoped.length + 1);
+  return version.length > 0 && !version.includes('/');
+}
+
 function packageIndex(words: readonly string[]): number {
   const first = words.at(0);
   if (first === 'bro') return 0;
   if (first !== 'npx') return -1;
   const index = skipOptions(words, 1);
-  const name = words.at(index);
-  return name === 'bro' ||
-    /^bro@[^/]+$/.test(name ?? '') ||
-    /^@broject\/bro(?:@[^/]+)?$/.test(name ?? '')
-    ? index
-    : -1;
+  return broPackageToken(words.at(index)) ? index : -1;
 }
 
 function commandIndex(words: readonly string[], tool: string): number {
@@ -237,6 +246,13 @@ function classify(words: CommandWords): CommandResult | null {
 }
 
 export type { GateAspect };
+
+/** Command-position segments as plain words, with quoted spans discarded.
+ *  Shared by hook-entry classifiers whose policy differs from arm/exec
+ *  classification but whose shell-position rule must not drift. */
+export function shellCommandSegments(command: string): readonly (readonly string[])[] {
+  return commandSegments(command).map(values);
+}
 
 export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | null {
   for (const segment of commandSegments(cmd)) {

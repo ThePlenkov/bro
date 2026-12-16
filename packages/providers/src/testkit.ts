@@ -2,7 +2,7 @@
  *  providers and judge suites. Each queued `{status, body}` is served
  *  in order (the last repeats); `calls` records url + init so tests
  *  assert on the request that went out. */
-import { agent, RequestError } from '@agentclientprotocol/sdk';
+import { agent, RequestError } from '@agentclientprotocol/sdk/unstable';
 import type {
   AgentApp,
   AgentCapabilities,
@@ -14,7 +14,7 @@ import type {
   SessionConfigOption,
   SessionUpdate,
   StopReason,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import type { FetchFn } from './http.ts';
 
 export interface Call {

@@ -15,7 +15,7 @@
  *            feature; --force overrides explicitly, never silently.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, statSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, statSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   bd,
@@ -41,6 +41,7 @@ import { beadsDir, inlineFormulaDoc, pourFormula } from '@broject/convoy';
 import { listLessons } from '@broject/learn';
 import { stringify } from 'smol-toml';
 import { positionals } from './args.ts';
+import { parseWorktreePorcelain, type WorktreeInfo } from './work.ts';
 import { loadBroConfig } from '../plugins.ts';
 
 const DAY_MS = 86_400_000;
@@ -153,21 +154,40 @@ function addLandedCandidates(
   prefix: string | undefined,
   candidates: Map<string, OpenCandidate>
 ): void {
-  const refs = new Map<string, OrphanRef>();
-  for (const ref of parseOrphanRefs(readOrphans(dir))) {
-    if (inPrefix(ref.id, prefix) && !refs.has(ref.id)) {
-      refs.set(ref.id, ref);
-    }
-  }
+  const refs = parseOrphanRefs(readOrphans(dir))
+    .filter(ref => inPrefix(ref.id, prefix))
+    .reduce((byId, ref) => byId.set(ref.id, byId.get(ref.id) ?? ref), new Map<string, OrphanRef>());
   const rows = new Map(
     getTasks(store, [...refs.keys()], SWEEP_READ_TIMEOUT_MS).map(row => [row.id, row])
   );
-  for (const ref of refs.values()) {
-    const row = rows.get(ref.id);
-    if (row !== undefined && writableOpen(row, prefix)) {
+  type RowRef = { ref: OrphanRef; row: TaskRow };
+  const writableRow = (entry: { ref: OrphanRef; row?: TaskRow }): entry is RowRef =>
+    entry.row !== undefined && writableOpen(entry.row, prefix);
+  [...refs.values()]
+    .map(ref => ({ ref, row: rows.get(ref.id) }))
+    .filter(writableRow)
+    .forEach(({ ref, row }) => {
       addFact(candidates, row, landedFact(ref));
-    }
-  }
+    });
+}
+
+/** Branchy validation stays string operations: one ASCII drive letter,
+ *  a colon, then either Windows separator. Host-platform `isAbsolute`
+ *  cannot see this shape on POSIX, but a shared store crosses hosts. */
+const windowsDriveAbsolute = (path: string): boolean =>
+  path.length >= 3 &&
+  ((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z')) &&
+  path[1] === ':' &&
+  (path[2] === '/' || path[2] === '\\');
+
+/** Boundary-safe containment test on two realpaths: `rel` escaping means
+ *  `..` exactly, a `..`-prefixed hop, or an absolute result (cross-drive
+ *  on win32). Equality — the root itself — is contained. */
+function realpathEscapes(realRoot: string, realTarget: string): boolean {
+  const rel = relative(realRoot, realTarget);
+  // the first hop is '..' exactly when the target is the parent or
+  // beneath it — boundary-safe without a second startsWith operand
+  return isAbsolute(rel) || rel.split(sep)[0] === '..';
 }
 
 /** Structured debt metadata is repo-relative by contract. Anything
@@ -177,7 +197,7 @@ function repoRelative(root: string, path: string): string | undefined {
   // Windows-absolute shapes (`C:\...`, `\\host\share`) are relative on
   // POSIX but absolute in intent — a shared store crosses hosts, so reject
   // them on every platform rather than resolving them inside the root.
-  if (isAbsolute(path) || /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('\\\\')) {
+  if (isAbsolute(path) || windowsDriveAbsolute(path) || path.startsWith('\\\\')) {
     return undefined;
   }
   const rel = relative(root, resolve(root, path));
@@ -217,10 +237,13 @@ function repoRelative(root: string, path: string): string | undefined {
       }
       probe = present(dir) ? dir : probe;
     }
+    // probe is present by lstat (possibly a dangling symlink), so realpath
+    // must resolve IT rather than falling back to the lexical in-repo path:
+    // a dangling symlink to an outside directory is still an escape, and a
+    // realpath failure makes the evidence unverifiable rather than confined.
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same confinement chain
-    const realTarget = existsSync(probe) ? realpathSync(probe) : probe;
-    const realRel = relative(realRoot, realTarget);
-    if (realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+    const realTarget = realpathSync(probe);
+    if (realpathEscapes(realRoot, realTarget)) {
       return undefined;
     }
   } catch {
@@ -229,51 +252,140 @@ function repoRelative(root: string, path: string): string | undefined {
   return rel;
 }
 
+/** Every live checkout sharing this repository — bd discovers the store
+ *  through the git common dir, so a debt file present in ANY linked
+ *  worktree is live even when this checkout does not carry that branch's
+ *  files. Prunable/missing entries contribute no evidence; a failed list
+ *  is undefined, which callers treat as unprovable rather than falling
+ *  back to the current checkout alone. */
+type WorktreeRootProbe = { path?: string; inaccessible: boolean };
+
+/** Probe one porcelain entry without letting a missing checkout masquerade
+ *  as evidence either way. */
+function probeWorktreeRoot(w: WorktreeInfo): WorktreeRootProbe {
+  if (w.bare || w.prunable !== undefined) {
+    return { inaccessible: false };
+  }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- git's own worktree-list output names checkout roots
+    lstatSync(w.path);
+    return { path: w.path, inaccessible: false };
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    // An inaccessible checkout is not an empty one — it may still hold the
+    // live file, so sibling evidence as a whole is unprovable.
+    return { inaccessible: code !== 'ENOENT' && code !== 'ENOTDIR' };
+  }
+}
+
+function sharedWorktreeRoots(dir: string, timeoutMs: number): string[] | undefined {
+  const wt = gitTry(['-C', dir, 'worktree', 'list', '--porcelain'], timeoutMs);
+  if (wt.code !== 0) {
+    return undefined;
+  }
+  const probes = parseWorktreePorcelain(wt.out).map(probeWorktreeRoot);
+  if (probes.some(p => p.inaccessible)) {
+    return undefined;
+  }
+  const roots = probes.flatMap(p => (p.path === undefined ? [] : [p.path]));
+  return roots.length === 0 ? undefined : [...new Set(roots)];
+}
+
+/** Dead-file proof across every live sibling checkout: present anywhere
+ *  means live; missing everywhere means dead. One unreadable or
+ *  unconfinable checkout makes the verdict inconclusive — never close on
+ *  evidence only the current worktree could not disprove. */
+function fileMissingAcrossWorktrees(roots: string[], path: string): boolean | undefined {
+  let inconclusive = false;
+  for (const root of roots) {
+    const rel = repoRelative(root, path);
+    if (rel === undefined) {
+      inconclusive = true;
+      continue;
+    }
+    const missing = fileMissing(resolve(root, rel));
+    if (missing === false) {
+      return false;
+    }
+    if (missing === undefined) {
+      inconclusive = true;
+    }
+  }
+  return inconclusive ? undefined : true;
+}
+
+type DeadFileScan =
+  | { kind: 'fact'; row: TaskRow; fact: string }
+  | { kind: 'skip'; row: TaskRow; reason: string }
+  | { kind: 'none'; row: TaskRow };
+
+/** Classify one debt row without iterating: every early return is a
+ *  validation guard, and the caller's scan stays a filter/map pipeline. */
+function scanDeadFileRow(roots: string[], row: TaskRow): DeadFileScan {
+  const pathRaw = row.metadata?.path;
+  // Non-file debt rows (stale-PR sweep debt, thread-level findings)
+  // carry no path or an empty one — absence is not a dead-file signal.
+  if (typeof pathRaw !== 'string' || pathRaw.trim() === '') {
+    return { kind: 'none', row };
+  }
+  // Trim once so scan and write-time re-probe read the same file.
+  const path = pathRaw.trim();
+  if (path.includes('\\')) {
+    // Separator semantics are platform-dependent: a path written on
+    // Windows means something different from its POSIX reading, and we
+    // cannot tell which the bead's author meant. Unverifiable, not dead.
+    return {
+      kind: 'skip',
+      row,
+      reason: 'metadata.path carries backslashes — separator semantics unverifiable',
+    };
+  }
+  const rel = repoRelative(roots[0] ?? '', path);
+  if (rel === undefined) {
+    return { kind: 'skip', row, reason: `metadata.path is not repo-relative: ${path}` };
+  }
+  // Tri-state like the write-time probe: only ENOENT-positive absence in
+  // every sibling checkout is dead-file evidence; a live file anywhere —
+  // or one inconclusive checkout — is never a close licence.
+  const missing = fileMissingAcrossWorktrees(roots, path);
+  if (missing === true) {
+    return { kind: 'fact', row, fact: `dead file ${path}` };
+  }
+  if (missing === undefined) {
+    return {
+      kind: 'skip',
+      row,
+      reason: 'metadata.path unreadable — dead-file evidence inconclusive',
+    };
+  }
+  return { kind: 'none', row };
+}
+
+const deadFileFact = (scan: DeadFileScan): scan is Extract<DeadFileScan, { kind: 'fact' }> =>
+  scan.kind === 'fact';
+const deadFileSkip = (scan: DeadFileScan): scan is Extract<DeadFileScan, { kind: 'skip' }> =>
+  scan.kind === 'skip';
+
 /** Dead-file leg — one bulk open debt-bead read; the filesystem check is
- *  existsSync on metadata.path alone (never prose extraction). */
+ *  a positive missing proof on metadata.path alone (never prose extraction),
+ *  swept across every worktree sharing the bead store. */
 function addDeadFileCandidates(
-  root: string,
+  roots: string[],
   store: TaskStore,
   prefix: string | undefined,
   candidates: Map<string, OpenCandidate>
 ): void {
   const filter = { status: 'open', labels: ['debt'], limit: 0 };
   const rows = store.listWithTimeout?.(filter, SWEEP_READ_TIMEOUT_MS) ?? store.list(filter);
-  for (const row of rows) {
-    if (!writableOpen(row, prefix)) {
-      continue;
-    }
-    const pathRaw = row.metadata?.path;
-    // Non-file debt rows (stale-PR sweep debt, thread-level findings)
-    // carry no path or an empty one — absence is not a dead-file signal.
-    if (typeof pathRaw !== 'string' || pathRaw.trim() === '') {
-      continue;
-    }
-    // Trim once so scan and write-time re-probe read the same file.
-    const path = pathRaw.trim();
-    if (path.includes('\\')) {
-      // Separator semantics are platform-dependent: a path written on
-      // Windows means something different from its POSIX reading, and we
-      // cannot tell which the bead's author meant. Unverifiable, not dead.
-      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path carries backslashes — separator semantics unverifiable`);
-      continue;
-    }
-    const rel = repoRelative(root, path);
-    if (rel === undefined) {
-      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path is not repo-relative: ${sanitize(path)}`);
-      continue;
-    }
-    // Tri-state like the write-time probe: only ENOENT-positive absence is
-    // dead-file evidence; inaccessible or inconclusive paths are skipped,
-    // never closed on a guess.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root
-    const missing = fileMissing(resolve(root, rel));
-    if (missing === true) {
-      addFact(candidates, row, `dead file ${path}`);
-    } else if (missing === undefined) {
-      console.log(`skipped\t${sanitize(row.id)}\tmetadata.path unreadable — dead-file evidence inconclusive`);
-    }
-  }
+  const scans = rows
+    .filter(row => writableOpen(row, prefix))
+    .map(row => scanDeadFileRow(roots, row));
+  scans.filter(deadFileFact).forEach(scan => {
+    addFact(candidates, scan.row, scan.fact);
+  });
+  scans.filter(deadFileSkip).forEach(scan => {
+    console.log(`skipped\t${sanitize(scan.row.id)}\t${sanitize(scan.reason)}`);
+  });
 }
 
 function staleOpenCandidates(dir: string): OpenCandidate[] {
@@ -284,10 +396,8 @@ function staleOpenCandidates(dir: string): OpenCandidate[] {
   // beads — sweep would close them. Ownership is unprovable without the
   // prefix, so the write legs refuse to run and say why.
   if (prefix === undefined) {
-    // eslint-disable-next-line xss/no-mixed-html -- fail() writes to stderr in a CLI; there is no HTML context
     fail(
-      'task store has no issue_prefix — sweep cannot prove bead ownership, refusing writes. Set one: bd config set issue_prefix <prefix>',
-      // eslint-disable-next-line xss/no-mixed-html -- same: CLI exit constant, not markup
+      'task store has no issue_prefix — sweep cannot prove bead ownership, refusing writes. Set one: bd config set issue_prefix PREFIX',
       EXIT.error
     );
   }
@@ -297,7 +407,14 @@ function staleOpenCandidates(dir: string): OpenCandidate[] {
   if (root === null) {
     fail('not inside a git worktree — the dead-file check needs the repo root', EXIT.error);
   }
-  addDeadFileCandidates(root, store, prefix, candidates);
+  const roots = sharedWorktreeRoots(dir, SWEEP_READ_TIMEOUT_MS);
+  if (roots === undefined) {
+    fail(
+      'git worktree list failed — dead-file evidence across sibling checkouts is unprovable',
+      EXIT.error
+    );
+  }
+  addDeadFileCandidates(roots, store, prefix, candidates);
   return [...candidates.values()];
 }
 
@@ -327,6 +444,20 @@ function fileMissing(p: string): boolean | undefined {
   }
 }
 
+/** Sweep's filesystem-write seam: callers pass either bd's own formulas
+ *  directory or the operator-configured archive directory after the synced-
+ *  set confinement check. Centralizing the two writes keeps that trust
+ *  boundary explicit instead of scattering fs calls through the stages. */
+function ensureSweepDir(path: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- sweep-owned formulas dir or archive-dir-confined operator path
+  mkdirSync(path, { recursive: true });
+}
+
+function writeSweepFile(path: string, content: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same sweep filesystem-write seam as ensureSweepDir
+  writeFileSync(path, content);
+}
+
 /** One candidate's conservative argv cost: id + one `--reason` token
  *  pair, with slack for separators and quoting. */
 const closeArgvCost = (c: OpenCandidate): number => c.id.length + closeReason(c).length + 24;
@@ -351,6 +482,140 @@ function closeChunks(candidates: OpenCandidate[]): OpenCandidate[][] {
   return out;
 }
 
+/** Rows `bd update --json` printed for the conditional close prep. Only a
+ *  row the mutation itself reports as blocked+unassigned is close-prepared;
+ *  malformed output is backend contract drift, never an empty success. */
+function closePreparedRow(row: unknown): TaskRow {
+  if (typeof row !== 'object') {
+    throw new BdCompatError('bd update --json rows lack a string `id` — output shape drifted');
+  }
+  if (row === null) {
+    throw new BdCompatError('bd update --json rows lack a string `id` — output shape drifted');
+  }
+  const r = row as TaskRow;
+  if (typeof r.id !== 'string') {
+    throw new BdCompatError('bd update --json rows lack a string `id` — output shape drifted');
+  }
+  return r;
+}
+
+/** The prepared close marker is the state the guarded update itself
+ *  reports: blocked and still unassigned. */
+function closePreparedId(row: unknown): string | undefined {
+  const r = closePreparedRow(row);
+  if ((r.status ?? '').toLowerCase() !== 'blocked') {
+    return undefined;
+  }
+  if ((r.assignee ?? '').trim() !== '') {
+    return undefined;
+  }
+  return r.id;
+}
+
+function parseClosePreparedIds(out: string): Set<string> {
+  if (out.trim() === '') {
+    return new Set();
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(out) as unknown;
+  } catch (err) {
+    throw new BdCompatError(
+      `bd update returned malformed JSON — ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (!Array.isArray(payload)) {
+    throw new BdCompatError('bd update --json returned a non-array shape — output drifted');
+  }
+  const ids = payload.flatMap(row => {
+    const id = closePreparedId(row);
+    return id === undefined ? [] : [id];
+  });
+  return new Set(ids);
+}
+
+/** Best-effort compensation for the close prep's intermediate state. The
+ *  same CAS shape means rows already closed by a partial `bd close` (or
+ *  independently mutated) are untouched; only still-blocked+unassigned rows
+ *  return to open. */
+function rollbackClosePrepared(dir: string, ids: string[]): void {
+  if (ids.length === 0) {
+    return;
+  }
+  const r = bdTry(
+    ['update', ...ids, '--status', 'open', '--if-status', 'blocked', '--if-assignee', ''],
+    CLOSE_TIMEOUT_MS,
+    dir
+  );
+  if (r.code !== 0 && r.code !== 13) {
+    console.error(
+      `warning: rollback of prepared sweep closes failed — ${r.err || `exit ${r.code}`}; ` +
+        'rows may be left blocked; inspect and reopen them manually'
+    );
+  }
+}
+
+/** `bd close` has no compare-and-set guard, so the close is two-phase.
+ *  First one bulk guarded update moves rows that are STILL open+unassigned
+ *  to blocked; bd's claim CAS requires status open, so a successful
+ *  transition closes the claim race before the reason-carrying close write.
+ *  Exit 13 is bd's documented all-guard-mismatch result — those racers are
+ *  skips, while rows whose own mutation succeeded are still close-prepared. */
+function prepareOpenClose(dir: string, candidates: OpenCandidate[]): Set<string> {
+  const ids = candidates.map(c => c.id);
+  const args = [
+    'update',
+    ...ids,
+    '--status',
+    'blocked',
+    '--if-status',
+    'open',
+    '--if-assignee',
+    '',
+    '--json',
+  ];
+  const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
+  if (r.code !== 0 && r.code !== 13) {
+    rollbackClosePrepared(dir, ids);
+    fail(`bd conditional close prepare failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
+  }
+  try {
+    return parseClosePreparedIds(r.out);
+  } catch (err) {
+    rollbackClosePrepared(dir, ids);
+    throw err;
+  }
+}
+
+/** Best-effort post-failure read: a multi-id close can commit a prefix of
+ *  its batch and still exit nonzero (or die after a partial flush). When
+ *  the verification read itself is down, the original close error stays
+ *  authoritative and the partial report degrades to prior chunks only. */
+function readWriteVerificationRows(
+  store: TaskStore,
+  candidates: OpenCandidate[]
+): Map<string, TaskRow> | undefined {
+  try {
+    return new Map(
+      getTasks(
+        store,
+        candidates.map(c => c.id),
+        CLOSE_TIMEOUT_MS
+      ).map(row => [row.id, row])
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+function closedWithinFailedChunk(store: TaskStore, candidates: OpenCandidate[]): OpenCandidate[] {
+  const rows = readWriteVerificationRows(store, candidates);
+  if (rows === undefined) {
+    return [];
+  }
+  return candidates.filter(c => (rows.get(c.id)?.status ?? '').toLowerCase() === 'closed');
+}
+
 /** The write shape is bulk even when a huge queue chunks argv: each
  *  `bd close` carries many ids plus one positionally-mapped --reason per
  *  id — never a per-bead shell-out loop. */
@@ -366,42 +631,55 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
   const store = taskStore(dir);
   const prefix = store.prefix();
   const root = dataRefRoot(dir);
+  const roots = root === null ? undefined : sharedWorktreeRoots(dir, CLOSE_TIMEOUT_MS);
   if (prefix === undefined) {
     // inPrefix treats an unknown prefix as a wildcard — that is the scan's
     // fail-open fallback for read-only reporting, never a write licence.
     for (const c of candidates) {
-      console.log(`skipped\t${sanitize(c.id)}\tstore prefix unreadable at write time — not closing`);
+      console.log(
+        `skipped\t${sanitize(c.id)}\tstore prefix unreadable at write time — not closing`
+      );
     }
     return closed;
   }
   for (const chunk of closeChunks(candidates)) {
     const rows = new Map(
-      getTasks(store, chunk.map(c => c.id), CLOSE_TIMEOUT_MS).map(row => [row.id, row])
+      getTasks(
+        store,
+        chunk.map(c => c.id),
+        CLOSE_TIMEOUT_MS
+      ).map(row => [row.id, row])
     );
     const live = chunk.filter(c => {
       const row = rows.get(c.id);
       if (row === undefined || !writableOpen(row, prefix)) {
-        console.log(`skipped\t${sanitize(c.id)}\tclaim or status changed since the scan — not closing`);
+        console.log(
+          `skipped\t${sanitize(c.id)}\tclaim or status changed since the scan — not closing`
+        );
         return false;
       }
       const deadFileLeg = c.facts.some(f => f.startsWith('dead file '));
-      if (root === null && deadFileLeg) {
+      if (roots === undefined && deadFileLeg) {
         // No root at write time means no re-probe is possible — and a
         // dead-file verdict REQUIRES positive write-time proof. Independent
         // evidence (landed work) still closes on its own merits.
         const rest = c.facts.filter(f => !f.startsWith('dead file '));
         if (rest.length === 0) {
-          console.log(`skipped\t${sanitize(c.id)}\troot unavailable at write time — dead-file evidence unprovable`);
+          console.log(
+            `skipped\t${sanitize(c.id)}\troot unavailable at write time — dead-file evidence unprovable`
+          );
           return false;
         }
-        console.log(`amended\t${sanitize(c.id)}\troot unavailable — dead-file facts dropped, closing on the rest`);
+        console.log(
+          `amended\t${sanitize(c.id)}\troot unavailable — dead-file facts dropped, closing on the rest`
+        );
         c.facts = rest;
       }
       if (deadFileLeg && row.labels !== undefined && !(row.labels ?? []).includes('debt')) {
         console.log(`skipped\t${sanitize(c.id)}\tdebt label lost since the scan — not closing`);
         return false;
       }
-      if (root !== null && deadFileLeg) {
+      if (roots !== undefined && deadFileLeg) {
         // A dead-file verdict must positively re-prove at write time. When
         // the re-probe fails — the file reappeared, or the path evidence
         // degraded since the scan — only the dead-file FACT is stale: a
@@ -412,9 +690,9 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
         const path = typeof row.metadata?.path === 'string' ? row.metadata.path.trim() : '';
         // Same platform-semantics rejection as the scan — a backslash path
         // is unverifiable evidence, never a close licence.
-        const rel = path === '' || path.includes('\\') ? undefined : repoRelative(root, path);
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- repoRelative confines path inside root, realpath-verified
-        const missing = rel === undefined ? undefined : fileMissing(resolve(root, rel));
+        const rel =
+          path === '' || path.includes('\\') ? undefined : repoRelative(roots[0] ?? '', path);
+        const missing = rel === undefined ? undefined : fileMissingAcrossWorktrees(roots, path);
         if (missing === true) {
           return true;
         }
@@ -441,22 +719,40 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
     if (live.length === 0) {
       continue;
     }
-    const args = ['close', ...live.map(c => c.id)];
-    for (const c of live) {
+    const prepared = prepareOpenClose(dir, live);
+    const closeable = live.filter(c => {
+      if (prepared.has(c.id)) {
+        return true;
+      }
+      console.log(
+        `skipped\t${sanitize(c.id)}\tclaim or status changed while closing — not closing`
+      );
+      return false;
+    });
+    if (closeable.length === 0) {
+      continue;
+    }
+    const args = ['close', ...closeable.map(c => c.id)];
+    for (const c of closeable) {
       args.push('--reason', closeReason(c));
     }
     const r = bdTry(args, CLOSE_TIMEOUT_MS, dir);
     if (r.code !== 0) {
-      // Earlier chunks may already have closed beads — the operator must see
-      // them even though the run dies here, or the close report lies by
-      // omission about a partially-mutated store.
-      if (closed.length > 0) {
-        printOpenCandidates(closed, false);
+      rollbackClosePrepared(
+        dir,
+        closeable.map(c => c.id)
+      );
+      // Earlier chunks may already have closed beads — and THIS chunk is
+      // not atomic either: bd can commit a prefix before its nonzero exit.
+      // Re-read the failed chunk so every actually-closed row reaches the
+      // report even though the run dies here.
+      const partiallyClosed = [...closed, ...closedWithinFailedChunk(store, closeable)];
+      if (partiallyClosed.length > 0) {
+        printOpenCandidates(partiallyClosed, false);
       }
-      // eslint-disable-next-line xss/no-mixed-html -- fail() writes to stderr in a CLI; there is no HTML context
       fail(`bd close failed — ${r.err || `exit ${r.code}`}`, EXIT.error);
     }
-    closed.push(...live);
+    closed.push(...closeable);
   }
   return closed;
 }
@@ -465,8 +761,12 @@ function closeOpenCandidates(dir: string, candidates: OpenCandidate[]): OpenCand
  *  path can carry terminal control sequences into the sweep report. Strip
  *  C0/C1 controls before anything reaches the tty or a close reason. */
 const sanitize = (s: string): string =>
-  // eslint-disable-next-line no-control-regex -- matching control characters is the entire point of the sanitiser
-  s.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+  [...s]
+    .map(ch => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code < 32 || (code >= 127 && code <= 159) ? '?' : ch;
+    })
+    .join('');
 
 function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void {
   console.log(
@@ -474,7 +774,9 @@ function printOpenCandidates(candidates: OpenCandidate[], dryRun: boolean): void
       `${dryRun ? ' — no writes' : ''}`
   );
   for (const c of candidates) {
-    console.log(`${dryRun ? 'candidate' : 'closed'}\t${sanitize(c.id)}\t${sanitize(c.facts.join('; '))}`);
+    console.log(
+      `${dryRun ? 'candidate' : 'closed'}\t${sanitize(c.id)}\t${sanitize(c.facts.join('; '))}`
+    );
   }
 }
 
@@ -662,9 +964,9 @@ function cmdDistill(dir: string, dryRun: boolean): void {
   // keeps declared `agent` step types through `bd mol pour`
   const name = `bro-sweep-distill-${randomBytes(3).toString('hex')}`;
   const formulasDir = join(beadsDir(), 'formulas');
-  mkdirSync(formulasDir, { recursive: true });
+  ensureSweepDir(formulasDir);
   const file = join(formulasDir, `${name}.formula.toml`);
-  writeFileSync(
+  writeSweepFile(
     file,
     stringify(
       inlineFormulaDoc(
@@ -718,6 +1020,26 @@ function printRunDryRun(cfg: SweepCfg, gate: TaskRow[], burn: TaskRow[], flatten
   }
 }
 
+/** The archive dir's lexical confinement (syncedArtifactDir) collapses
+ *  `..` but says nothing about symlinks: a symlinked component under
+ *  .agents can resolve outside the repo, and bd export would write the
+ *  archive outside the synced set while verifyArchiveSynced then fails
+ *  to find it. Realpath the ensured dir against the real root —
+ *  symlinked parents that stay inside the repo are fine; escapes refuse. */
+function assertSweepDirConfined(root: string, absDir: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- root comes from dataRefRoot, the repo-confined data dir
+  const realRoot = realpathSync(root);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- absDir is ensured just above; realpath only reads it
+  const realDir = realpathSync(absDir);
+  if (realpathEscapes(realRoot, realDir)) {
+    fail(
+      'sweep dir resolves outside the repository root through a symlink — ' +
+        'refusing to archive outside the synced set',
+      1
+    );
+  }
+}
+
 /** Archive — issues JSONL + per-bead provenance dump (bd prune drops
  *  provenance rows with the bead — verified behavior, so the dump
  *  joins the archive). Returns the issues file for the sync check plus
@@ -731,7 +1053,8 @@ function archiveBurn(
   ts: string
 ): { issuesFile: string; provFailed: string[] } {
   const absDir = resolve(root, cfg.dir);
-  mkdirSync(absDir, { recursive: true });
+  ensureSweepDir(absDir);
+  assertSweepDirConfined(root, absDir);
   const issuesFile = join(absDir, `${ts}.jsonl`);
   const provFile = join(absDir, `${ts}.provenance.jsonl`);
   bd(['export', '-o', issuesFile], root);
@@ -750,7 +1073,7 @@ function archiveBurn(
       provFailed.push(r.id);
     }
   }
-  writeFileSync(provFile, provLines.join('\n') + (provLines.length > 0 ? '\n' : ''));
+  writeSweepFile(provFile, provLines.join('\n') + (provLines.length > 0 ? '\n' : ''));
   console.log(`archive: ${cfg.dir}/${ts}.jsonl (+${provRows} provenance rows)`);
   return { issuesFile, provFailed };
 }

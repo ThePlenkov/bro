@@ -14,6 +14,8 @@ aliases: []
 ## Design
 
 ## Verify
+<!-- markdownlint-disable -->
+
 
 
 <!-- Migrated source: specs/judgments/spec.md; preserved verbatim. -->

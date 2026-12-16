@@ -42,6 +42,7 @@ const blockedGate: ExitGate = {
   fix_rounds: 0,
   max_rounds: 3,
   docs_only: false,
+  rebase_needed: false,
   reopened_threads: 0,
 };
 
@@ -72,7 +73,11 @@ describe('gateLines', () => {
     const lines = gateLines(mergedState, blockedGate);
     assert.deepEqual(printed.slice(0, lines.length), lines);
     assert.equal(lines.at(-1), 'exit_gate=BLOCKED');
-    assert.equal(lines[1], 'mergeable=UNKNOWN merge_state=UNKNOWN draft=false');
+    assert.equal(lines[1], 'mergeable=UNKNOWN merge_state=UNKNOWN draft=false rebase_needed=false');
+    assert.equal(
+      gateLines(mergedState, { ...blockedGate, rebase_needed: true })[1],
+      'mergeable=UNKNOWN merge_state=UNKNOWN draft=false rebase_needed=true'
+    );
     assert.equal(lines[0], 'pr=[#7](https://example.test/o/r/pull/7) feat/example');
   });
 });

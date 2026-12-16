@@ -27,7 +27,7 @@
  */
 import { closeSync, constants, fstatSync, openSync, readSync, renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import { eventsFile, proxyEventsFile, sizeOf } from '@broject/acp-session';
 import {
   appendPrivateFileSync,

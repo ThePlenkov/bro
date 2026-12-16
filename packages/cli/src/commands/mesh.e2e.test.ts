@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  assertCleanMeshPull,
   initRepo,
   inside,
   installFakeBd,
@@ -150,9 +151,7 @@ describe('bro mesh', () => {
       });
       assert.equal(add.code, 0, add.stderr);
 
-      const pull = runCli(['mesh', 'pull'], { cwd: main, env });
-      assert.equal(pull.code, 0, pull.stderr);
-      assert.match(pull.stdout, /pulled 1\/1/);
+      assertCleanMeshPull({ cwd: main, env });
 
       const inbox = runCli(['mesh', 'inbox'], { cwd: main, env });
       assert.equal(inbox.code, 0, inbox.stderr);

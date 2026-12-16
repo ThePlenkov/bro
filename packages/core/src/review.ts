@@ -46,6 +46,31 @@ export interface CheckInfo {
   state: string;
   /** Rollup bucket — pass | fail | pending | skipping | cancel. */
   bucket: string;
+  /** The reporting app's identity as the host names it (GitHub: the
+   *  check-run app's integration id as a string). Absent when the host
+   *  cannot attribute the report — a legacy commit status carries no
+   *  app identity. Tree-identical evidence inheritance scopes on it:
+   *  a ruleset-pinned required check never inherits a row another app
+   *  (or no attributable app) reported. */
+  app?: string;
+}
+
+/** One required status check as the host's ruleset declares it — the
+ *  context name plus the integration pinned to report it. `app` absent
+ *  means the ruleset accepts the context from any source. */
+export interface RequiredCheckSpec {
+  name: string;
+  app?: string;
+}
+
+/** One ruleset read: the required contexts AND their app pins derived
+ *  from the same applicable-rulesets snapshot (bro-3ski8). Reading both
+ *  from one fetch keeps the evidence poll's API cost flat and rules out
+ *  the two-fetch race where the contexts and the pins observe different
+ *  PR bases. */
+export interface RequiredCheckSnapshot {
+  contexts: string[];
+  specs: RequiredCheckSpec[];
 }
 
 export interface ReviewComment {
@@ -194,6 +219,17 @@ export interface ScanOpts {
   onProgress?: (done: number, total: number) => void;
 }
 
+/** One review-thread write — the host-neutral shape a batching connector
+ *  can fold into one host call. `reply` carries the body it posts;
+ *  `resolve` only flips the thread's resolution state. */
+export type ReviewThreadMutation =
+  { action: 'reply'; threadId: string; body: string } | { action: 'resolve'; threadId: string };
+
+/** One outcome per input mutation, at the same array index. Implementations
+ *  must preserve per-mutation attribution: a failed batch member never
+ *  erases the outcomes of its siblings. */
+export type ReviewThreadMutationOutcome = { ok: true } | { ok: false; error: string };
+
 /** One label write in `labelPrs` — add + remove on a single PR. */
 export interface PrLabelOp {
   t: PrTarget;
@@ -280,6 +316,23 @@ export interface MergeQueueFacade {
   enqueue(t: PrTarget, opts?: EnqueueOpts): 'enqueued' | 'merged';
 }
 
+/** First host PR for a branch through the genuinely async facade twin.
+ *  `undefined` means unverifiable — either the facade has no async edge
+ *  or the host read failed; `null` means the host verified no open PR. */
+export async function firstOpenPrForBranchAsync(
+  host: ReviewFacade | undefined,
+  branch: string
+): Promise<number | null | undefined> {
+  if (host?.prsForBranchAsync === undefined) return undefined;
+  // the call itself is inside an async arrow: a connector whose edge is
+  // not declared `async` can throw synchronously (before any promise
+  // exists), and that throw must degrade to the same unverifiable
+  // `undefined` as a rejection — never escape the probe as a hard error.
+  const prs = await (async () => host.prsForBranchAsync?.(branch))().catch(() => undefined);
+  if (prs === undefined) return undefined;
+  return prs.length === 0 ? null : prs[0];
+}
+
 export interface ReviewFacade {
   /** Identity rules for references parsed from free text. Hosts may have
    *  case-insensitive URLs (GitHub) or case-sensitive project paths. */
@@ -303,6 +356,11 @@ export interface ReviewFacade {
    *  the host's listing order — stack sync needs them to see a member's
    *  merge land. */
   prsForBranch(branch: string, state?: 'open' | 'all'): number[];
+  /** Async twin — probe paths must not serialize behind a sync host CLI.
+   *  Optional while connector migration completes; probe callers that
+   *  require non-blocking evidence must treat absence as unverifiable
+   *  rather than wrap the sync method in a promise. */
+  prsForBranchAsync?(branch: string, state?: 'open' | 'all'): Promise<number[]>;
   /** Every open PR on the repo — {pr, headRef} rows for one-call
    *  discovery (the watch gates tick wants the set, not N per-branch
    *  lookups), most recently updated first (act's no-target auto-resolve
@@ -389,11 +447,28 @@ export interface ReviewFacade {
    * contexts whose check-run never appeared on the head. */
   requiredStatusChecks?(t: PrTarget): string[];
   requiredStatusChecksAsync?(t: PrTarget): Promise<string[]>;
+  /** The ruleset's required status checks WITH the integration each
+   *  context is pinned to (bro-3ski8) — the scoping key tree-identical
+   *  evidence inheritance matches PR-head rows on. Optional: a host
+   *  without it leaves inheritance matching name-only, the pre-scoping
+   *  semantics. */
+  requiredStatusCheckSpecs?(t: PrTarget): RequiredCheckSpec[];
+  /** Both ruleset reads from ONE applicable-rulesets resolution — the
+   *  host fetches the ruleset list and detail documents once and derives
+   *  contexts and specs from that single snapshot. Preferred over the
+   *  separate reads when present: half the API cost per evidence poll
+   *  and no cross-read race on the PR base. */
+  requiredCheckSnapshot?(t: PrTarget): RequiredCheckSnapshot;
   /** Every check reported on one commit — check-runs plus legacy
    *  commit statuses — as CheckInfo rows (BRO-21 post-merge evidence).
    *  Optional — a host without it leaves the evidence engine
    *  `unverifiable`, never green. Throws when the host cannot be read. */
   commitChecks?(repo: string, sha: string): CheckInfo[];
+  /** The git tree sha one commit carries — the content address behind
+   *  BRO-21 tree-identical evidence inheritance. Optional: a host that
+   *  cannot answer leaves inheritance dark and the evidence semantics
+   *  unchanged. Throws when the host cannot be read. */
+  commitTree?(repo: string, sha: string): string | undefined;
   /** Check name → failure-annotation count at a head sha. `null` means
    *  the run exists but its annotations could not be fetched — a caller
    *  that gates on findings must count it as unknown, not zero. An
@@ -423,6 +498,10 @@ export interface ReviewFacade {
   react?(target: PrTarget | string, reaction: ReactionKind, remove?: boolean): ReactionResult;
   resolveThread(id: string, unresolve?: boolean): void;
   replyThread(id: string, body: string): void;
+  /** Apply many thread writes with one outcome per input index. Optional
+   *  fast path — a connector may fold the writes into fewer host calls;
+   *  callers fall back to resolveThread/replyThread when absent. */
+  applyThreadMutations?(mutations: readonly ReviewThreadMutation[]): ReviewThreadMutationOutcome[];
   /** Dismiss a review — clears its standing verdict on the host so
    *  reviewDecision can move (the GitHub `dismissPullRequestReview`
    *  mutation; `reviewId` is the VetoReview.id the probe reported).

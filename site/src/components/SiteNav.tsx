@@ -6,13 +6,13 @@ export const products = [
     name: 'bro CLI',
     tag: '01 / close the loop',
     description:
-      'Task → agent → PR → gate → debt. Deterministic lifecycle closure, with your existing agents.',
+      'Task → agent → PR → gate → debt. Deterministic lifecycle bookkeeping, with your existing agents.',
   },
   {
     path: 'skills',
     name: 'bro skill system',
     tag: '02 / carry the policy',
-    description: 'Agent Skills, hooks and guard. Policy in Markdown. Mechanics in the CLI.',
+    description: 'Agent Skills, hooks and guards. Policy in Markdown. Mechanics in the CLI.',
   },
   {
     path: 'plugins',

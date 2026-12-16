@@ -1011,7 +1011,10 @@ describe('config layers (spec bro-9vmx)', () => {
       assert.equal(broken.length, 0);
       const projectLayer = layers.find(l => l.layer === 'project');
       assert.ok(projectLayer);
-      assert.equal((projectLayer.raw as Record<string, unknown>).sdd.mode, 'gate');
+      assert.equal(
+      (projectLayer.raw as Record<string, Record<string, unknown>>).sdd.mode,
+      'gate'
+    );
     } finally {
       undo();
     }

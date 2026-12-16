@@ -16,6 +16,7 @@ import {
   type TaskStoreAsync,
 } from '@broject/core';
 import type { NamedProbe, ProbeResult } from '@broject/guard';
+import { type ArchiveEligibleEdges, defaultArchiveEligibleEdges } from './guard-probe-edges.ts';
 import {
   driftEnv,
   driftRow,
@@ -216,6 +217,142 @@ const coreVendor: NamedProbe = (args, dir): ProbeResult => {
       };
 };
 
+/** `archive-eligible` — the bro-acpx retention verdict as a guard
+ *  predicate (spec bro-acpx §4). ONE probe, never a stop-gate: ok=true
+ *  means the worktree's sessions may leave the store, and the guard's
+ *  `say` is a suggestion — archival never blocks a Stop.
+ *
+ *  The legs are the archive command's own, fail closed: unverifiably
+ *  clean is dirty, no upstream is unpushed, an unreachable review host
+ *  is an open PR. `args.minIdle` (`<N>d`) is an age floor on the newest
+ *  bro journal activity under the git-common dir — age alone never
+ *  qualifies, it only holds a finished session back. */
+const DAY_MS = 86_400_000;
+
+/** Parse the `<N>d` age floor — same spelling `bro agents prune
+ *  --older-than` uses. Invalid input fails loud: a restriction that
+ *  silently drops becomes a no-op. */
+export function parseIdleFloor(raw: unknown): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'string') {
+    throw new TypeError(`archive-eligible args.minIdle must be "<N>d", got ${typeof raw}`);
+  }
+  const m = /^(\d+)d$/.exec(raw);
+  if (m === null) {
+    throw new Error(`archive-eligible args.minIdle must be "<N>d", got "${raw}"`);
+  }
+  return Number(m[1]) * DAY_MS;
+}
+
+/** One leg of the eligibility verdict — a probe the archive command
+ *  already owns, re-read as a pass/fail row with its refusal detail. */
+interface EligibilityLeg {
+  eligible: boolean;
+  detail: string;
+}
+
+interface LegContext {
+  edges: ArchiveEligibleEdges;
+  dir: string;
+  floorMs: number;
+}
+
+async function cleanLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const clean = await ctx.edges.gitClean(ctx.dir);
+  if (clean === true) return { eligible: true, detail: 'worktree clean' };
+  return {
+    eligible: false,
+    detail: clean === undefined ? 'worktree cleanliness unverifiable' : 'worktree dirty',
+  };
+}
+
+async function unpushedLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const branch = await ctx.edges.branch(ctx.dir);
+  if (branch === undefined) return { eligible: false, detail: 'branch unverifiable' };
+  const unpushed = await ctx.edges.hasUnpushed(ctx.dir, branch);
+  return unpushed === false
+    ? { eligible: true, detail: 'nothing unpushed' }
+    : {
+        eligible: false,
+        detail:
+          unpushed === undefined
+            ? 'unpushed state unverifiable'
+            : 'unpushed commits or no upstream',
+      };
+}
+
+async function prLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const branch = await ctx.edges.branch(ctx.dir);
+  if (branch === undefined) {
+    return { eligible: false, detail: 'branch unverifiable' };
+  }
+  const pr = await ctx.edges.openPr(ctx.dir, branch);
+  if (pr === null) return { eligible: true, detail: 'no open PR' };
+  return {
+    eligible: false,
+    detail: pr === undefined ? 'review host unreachable — unverifiable' : `open PR #${pr}`,
+  };
+}
+
+async function livenessLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const active = await ctx.edges.activeSessions(ctx.dir);
+  if (active === 0) return { eligible: true, detail: 'no active sessions' };
+  return {
+    eligible: false,
+    detail: active === undefined ? 'session liveness unverifiable' : `${active} active session(s)`,
+  };
+}
+
+async function idleLeg(ctx: LegContext): Promise<EligibilityLeg> {
+  const mtimes = await ctx.edges.journalMtimes(ctx.dir);
+  if (mtimes === undefined) {
+    return { eligible: false, detail: 'journal activity unverifiable' };
+  }
+  const newest = mtimes.reduce((a, b) => Math.max(a, b), 0);
+  const idleMs = newest === 0 ? Number.POSITIVE_INFINITY : ctx.edges.now() - newest;
+  if (idleMs < ctx.floorMs) {
+    return {
+      eligible: false,
+      detail: `idle ${Math.floor(idleMs / DAY_MS)}d < minIdle ${Math.floor(ctx.floorMs / DAY_MS)}d`,
+    };
+  }
+  return { eligible: true, detail: `idle ≥${Math.floor(ctx.floorMs / DAY_MS)}d` };
+}
+
+export type { ArchiveEligibleEdges } from './guard-probe-edges.ts';
+export { defaultArchiveEligibleEdges } from './guard-probe-edges.ts';
+
+/** The dir-binding factory — the registry entry. A probe fires
+ *  (ok=true) only when every leg verifies: clean worktree, nothing
+ *  unpushed, no open PR, and the idle floor satisfied — one table of
+ *  legs, the first failure is the detail. */
+export function archiveEligibleProbeFor(edges: ArchiveEligibleEdges): NamedProbe {
+  return async (args, dir): Promise<ProbeResult> => {
+    let floorMs: number;
+    try {
+      floorMs = parseIdleFloor(args?.minIdle);
+    } catch (err) {
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+    const ctx: LegContext = { edges, dir, floorMs };
+    const legs = await Promise.all([
+      livenessLeg(ctx),
+      idleLeg(ctx),
+      cleanLeg(ctx),
+      unpushedLeg(ctx),
+      prLeg(ctx),
+    ]);
+    const refusal = legs.find(leg => !leg.eligible);
+    if (refusal !== undefined) {
+      return { ok: false, detail: refusal.detail };
+    }
+    return {
+      ok: true,
+      detail: `idle ≥${Math.floor(floorMs / DAY_MS)}d, no active sessions, worktree clean, nothing unpushed, no open PR`,
+    };
+  };
+}
+
 /** The registry — closed on purpose (spec: unknown names fail their
  *  clause, so an engine that doesn't get this map can't silently
  *  approve a spec-drift guard). `guard test` and the hook emit paths
@@ -223,4 +360,5 @@ const coreVendor: NamedProbe = (args, dir): ProbeResult => {
 export const GUARD_PROBES: Readonly<Record<string, NamedProbe>> = {
   'spec-drift': specDrift,
   'core-vendor': coreVendor,
+  'archive-eligible': archiveEligibleProbeFor(defaultArchiveEligibleEdges()),
 };

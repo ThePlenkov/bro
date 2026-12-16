@@ -66,6 +66,13 @@ case "$1 $2" in
         esac ;;
       *"dismissPullRequestReview"*) if [ -n "$FAKE_GH_DISMISS_ERR" ]; then echo "$FAKE_GH_DISMISS_ERR" >&2; exit 1; fi
           echo '{"data":{"dismissPullRequestReview":{"pullRequestReview":{"id":"PRR_dismissed","state":"DISMISSED"}}}}' ;;
+      *"m0:"*) if [ -n "$FAKE_GH_BATCH_TRANSPORT_ERR" ]; then echo 'transport offline' >&2; exit 1; fi
+          case "$@" in
+            *addPullRequestReviewThreadReply*) if [ -n "$FAKE_GH_REPLY_BATCH_OUT" ]; then echo "$FAKE_GH_REPLY_BATCH_OUT"; exit 0; fi ;;
+            *resolveReviewThread*) if [ -n "$FAKE_GH_RESOLVE_BATCH_OUT" ]; then echo "$FAKE_GH_RESOLVE_BATCH_OUT"; exit 0; fi ;;
+          esac
+          if [ -n "$FAKE_GH_BATCH_OUT" ]; then echo "$FAKE_GH_BATCH_OUT";
+          else echo '{"data":{"m0":{"thread":{"isResolved":true}}}}'; fi ;;
       *"headRefOid headRefName baseRefName"*) echo "$FAKE_GH_PR_META" ;;
       *) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"THR_1","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer-bot","__typename":"Bot"},"path":"a.ts","line":3,"body":"fix this","createdAt":"2026-01-01"}]}}]}}}}}' ;;
     esac ;;
@@ -78,6 +85,7 @@ case "$1 $2" in
       *pulls\\?*) echo '[{"number":9,"head":"work/x"},{"number":11,"head":"loop/y"}]' ;;
       *check-runs\\?*) if [ -n "$FAKE_GH_RUNS" ]; then echo "$FAKE_GH_RUNS";
           else echo '{"check_runs":[{"id":1,"name":"build"},{"id":2,"name":"kilo"},{"id":3,"name":"build"},{"id":4,"name":"lint"}]}'; fi ;;
+      *git/commits/*) if [ -n "$FAKE_GH_COMMIT" ]; then echo "$FAKE_GH_COMMIT"; else echo '{"tree":{"sha":"tree123"}}'; fi ;;
       *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
           echo "$FAKE_GH_ASYNC_POLL" ;;
@@ -206,6 +214,18 @@ describe('githubReview', { skip: WIN32 }, () => {
   test('checks returns [] when the host reports no checks', () => {
     withFakeGh({ FAKE_GH_NO_CHECKS: '1' }, () => {
       assert.deepEqual(githubReview().checks(target), []);
+    });
+  });
+
+  test('prsForBranchAsync lists through the async gh edge and preserves the state filter', async () => {
+    await withFakeGhAsync(async log => {
+      const list = githubReview().prsForBranchAsync;
+      assert.equal(typeof list, 'function');
+      const rows = await list?.('work/x', 'all');
+      assert.deepEqual(rows, [9]);
+      const args = readFileSync(log, 'utf8');
+      assert.match(args, /repo view --json owner,name/);
+      assert.match(args, /pr list --head work\/x --state all --repo acme\/widgets --json number/);
     });
   });
 
@@ -375,6 +395,145 @@ describe('githubReview', { skip: WIN32 }, () => {
         assert.match(lines, /repos\/acme\/widgets\/commits\/abc123\/status\?per_page=100&page=1/);
       }
     );
+  });
+
+  test('commitTree reads the commit object tree sha', () => {
+    const tree = 'b'.repeat(40);
+    withFakeGh({ FAKE_GH_COMMIT: JSON.stringify({ tree: { sha: tree } }) }, log => {
+      assert.equal(githubReview().commitTree?.('acme/widgets', 'a'.repeat(40)), tree);
+      assert.match(readFileSync(log, 'utf8'), /repos\/acme\/widgets\/git\/commits\/[a-f]{40}/);
+    });
+    assert.throws(
+      () => githubReview().commitTree?.('acme/widgets', 'not-a-sha'),
+      /invalid commit sha/
+    );
+  });
+
+  test('commitChecks carries the reporting app identity of each check-run', () => {
+    const runs = {
+      check_runs: [
+        { name: 'build', status: 'completed', conclusion: 'success', app: { id: 12345 } },
+        { name: 'legacy', status: 'completed', conclusion: 'success' },
+      ],
+    };
+    withFakeGh({ FAKE_GH_RUNS: JSON.stringify(runs), FAKE_GH_STATUS: '{"statuses":[]}' }, () => {
+      const got = githubReview().commitChecks!('acme/widgets', 'abc123');
+      assert.equal(got.find(c => c.name === 'build')?.app, '12345');
+      assert.equal(got.find(c => c.name === 'legacy')?.app, undefined);
+    });
+  });
+
+  test('requiredStatusCheckSpecs carries the ruleset integration pin per context', () => {
+    const detail = JSON.stringify({
+      enforcement: 'active',
+      conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } },
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: {
+            required_status_checks: [
+              { context: 'build-test', integration_id: 12345 },
+              { context: 'CodeQL' },
+            ],
+          },
+        },
+      ],
+    });
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: detail,
+    };
+    withFakeGh(env, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+        { name: 'CodeQL' },
+      ]);
+    });
+  });
+
+  const pinDetail = (
+    include: string[],
+    checks: Array<{ context: string; integration_id?: number | null }>
+  ) =>
+    JSON.stringify({
+      enforcement: 'active',
+      conditions: { ref_name: { include, exclude: [] } },
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: { required_status_checks: checks },
+        },
+      ],
+    });
+
+  test('requiredStatusCheckSpecs prefers a pinned declaration over an unpinned duplicate', () => {
+    // the SAME context unpinned in the earlier ruleset, pinned in the
+    // later one — merging must never lose the pin
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([
+        [
+          { id: 101, enforcement: 'active', name: 'main' },
+          { id: 102, enforcement: 'active', name: 'main-extra' },
+        ],
+      ]),
+      FAKE_GH_RULESET_101: pinDetail(['refs/heads/main'], [{ context: 'build-test' }]),
+      FAKE_GH_RULESET_102: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: 12345 }]
+      ),
+    };
+    withFakeGh(env, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+      ]);
+    });
+    // and the reverse order — a pin never downgrades to unpinned either
+    const reversed = {
+      ...env,
+      FAKE_GH_RULESET_101: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: 12345 }]
+      ),
+      FAKE_GH_RULESET_102: pinDetail(['refs/heads/main'], [{ context: 'build-test' }]),
+    };
+    withFakeGh(reversed, () => {
+      assert.deepEqual(githubReview().requiredStatusCheckSpecs?.(target), [
+        { name: 'build-test', app: '12345' },
+      ]);
+    });
+  });
+
+  test('requiredStatusCheckSpecs treats a null integration_id as no pin', () => {
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: null }]
+      ),
+    };
+    withFakeGh(env, () => {
+      const specs = githubReview().requiredStatusCheckSpecs?.(target);
+      assert.deepEqual(specs, [{ name: 'build-test' }]);
+      assert.notEqual(specs?.[0]?.app, 'null');
+    });
+  });
+
+  test('requiredCheckSnapshot derives contexts and specs from ONE ruleset fetch', () => {
+    const env = {
+      FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+      FAKE_GH_RULESET_101: pinDetail(
+        ['refs/heads/main'],
+        [{ context: 'build-test', integration_id: 12345 }, { context: 'CodeQL' }]
+      ),
+    };
+    withFakeGh(env, log => {
+      const snap = githubReview().requiredCheckSnapshot?.(target);
+      assert.deepEqual(snap?.contexts, ['build-test', 'CodeQL']);
+      assert.deepEqual(snap?.specs, [{ name: 'build-test', app: '12345' }, { name: 'CodeQL' }]);
+      const lines = readFileSync(log, 'utf8');
+      const listFetches = lines.match(/rulesets\?includes_parents=true/g) ?? [];
+      assert.equal(listFetches.length, 1, 'one ruleset-list fetch per snapshot');
+    });
   });
 
   test('requiredStatusChecks resolves detail documents, never summary-only list rows', () => {
@@ -597,6 +756,105 @@ describe('githubReview', { skip: WIN32 }, () => {
       const lines = readFileSync(log, 'utf8');
       assert.match(lines, /resolveReviewThread/);
       assert.match(lines, /unresolveReviewThread/);
+    });
+  });
+
+  test('applyThreadMutations runs reply and resolve phases as separate aliased calls', () => {
+    const replyBatch = { data: { m0: { comment: { id: 'C1' } } } };
+    const resolveBatch = {
+      data: {
+        m0: { thread: { isResolved: true } },
+        m1: { thread: { isResolved: true } },
+      },
+    };
+    withFakeGh(
+      {
+        FAKE_GH_REPLY_BATCH_OUT: JSON.stringify(replyBatch),
+        FAKE_GH_RESOLVE_BATCH_OUT: JSON.stringify(resolveBatch),
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.([
+          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+          { action: 'resolve', threadId: 'THR_1' },
+          { action: 'resolve', threadId: 'THR_2' },
+        ]);
+        assert.deepEqual(outcomes, [{ ok: true }, { ok: true }, { ok: true }]);
+        const calls = readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(l => l.startsWith('api graphql'));
+        assert.equal(calls.length, 2);
+        assert.match(calls[0] ?? '', /m0: addPullRequestReviewThreadReply/);
+        assert.doesNotMatch(calls[0] ?? '', /resolveReviewThread/);
+        assert.match(calls[1] ?? '', /m0: resolveReviewThread/);
+        assert.match(calls[1] ?? '', /m1: resolveReviewThread/);
+        assert.doesNotMatch(calls[1] ?? '', /addPullRequestReviewThreadReply/);
+      }
+    );
+  });
+
+  test('a failed reply vetoes only its own thread resolve — other threads still resolve', () => {
+    const replyBatch = {
+      data: { m0: null },
+      errors: [{ message: 'host rejected the reply', path: ['m0'] }],
+    };
+    const resolveBatch = { data: { m0: { thread: { isResolved: true } } } };
+    withFakeGh(
+      {
+        FAKE_GH_REPLY_BATCH_OUT: JSON.stringify(replyBatch),
+        FAKE_GH_RESOLVE_BATCH_OUT: JSON.stringify(resolveBatch),
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.([
+          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+          { action: 'resolve', threadId: 'THR_1' },
+          { action: 'resolve', threadId: 'THR_2' },
+        ]);
+        assert.deepEqual(
+          outcomes?.map(o => o.ok),
+          [false, false, true]
+        );
+        assert.match(outcomes?.[1]?.ok === false ? outcomes[1].error : '', /resolve skipped/);
+        const calls = readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(l => l.startsWith('api graphql'));
+        assert.equal(calls.length, 2);
+        assert.match(calls[1] ?? '', /id0=THR_2/);
+        assert.doesNotMatch(calls[1] ?? '', /THR_1/);
+      }
+    );
+  });
+
+  test('applyThreadMutations degrades a transport-wide batch failure to the per-thread path', () => {
+    withFakeGh({ FAKE_GH_BATCH_TRANSPORT_ERR: '1' }, log => {
+      const outcomes = githubReview().applyThreadMutations?.([
+        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+        { action: 'resolve', threadId: 'THR_2' },
+      ]);
+      assert.deepEqual(outcomes, [{ ok: true }, { ok: true }]);
+      const lines = readFileSync(log, 'utf8');
+      const calls = lines.split('\n').filter(l => l.startsWith('api graphql'));
+      // failed reply batch + direct reply retry, then failed resolve batch +
+      // direct resolve retry — the phase boundary survives the fallback path
+      assert.equal(calls.length, 4);
+      assert.equal(calls.filter(l => l.includes('m0:')).length, 2);
+    });
+  });
+
+  test('applyThreadMutations chunks aliases instead of crossing the batch bound', () => {
+    const data = Object.fromEntries(
+      Array.from({ length: 25 }, (_, i) => [`m${i}`, { thread: { isResolved: true } }])
+    );
+    withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify({ data }) }, log => {
+      const outcomes = githubReview().applyThreadMutations?.(
+        Array.from({ length: 26 }, (_, i) => ({ action: 'resolve' as const, threadId: `THR_${i}` }))
+      );
+      assert.equal(outcomes?.length, 26);
+      assert.equal(
+        outcomes?.every(o => o.ok),
+        true
+      );
+      const lines = readFileSync(log, 'utf8');
+      assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 2);
     });
   });
 

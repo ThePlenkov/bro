@@ -44,6 +44,7 @@ import { PLUGINS, GROUP_META } from '../plugins.ts';
 import { registerAgentConnector } from '../agent-connectors/core.ts';
 import { runActCommand } from './act.ts';
 import { runAgentsCommand } from './agents.ts';
+import { runArchiveCommand } from './archive.ts';
 import { runClaimCommand } from './claim.ts';
 import { buildDump, type ContractDump } from './contract.ts';
 import { runConvoyCommand } from './convoy.ts';
@@ -636,6 +637,37 @@ async function emitRigNext(): Promise<unknown> {
   return JSON.parse(JSON.stringify(rigNext(main, 'fx-1', { store })));
 }
 
+/** `bro archive status --json` — one archivable row through the command's
+ *  real table/JSON emit path, with every shell edge injected. */
+async function emitArchiveStatus(): Promise<unknown> {
+  const root = tmpDir('bro-schema-archive-');
+  return emittedDoc(() =>
+    runArchiveCommand(['status', '--json'], {
+      dir: root,
+      archiveDir: join(root, 'archive'),
+      sessions: () => [
+        {
+          key: 'claude:sess-1',
+          host: 'claude',
+          sid: 'sess-1',
+          agentId: 'agent-1',
+          cwd: root,
+          branch: 'main',
+          active: false,
+          lastSeen: 1000,
+        },
+      ],
+      edges: {
+        gitClean: () => true,
+        hasUnpushed: () => false,
+        openPr: () => null,
+        headSha: () => 'head1',
+        baseSha: () => 'base0',
+      },
+    })
+  );
+}
+
 /** `bro sessions --json` — {sessions, warnings} over a seeded ledger. */
 async function emitSessions(): Promise<unknown> {
   const { ledger } = ledgerFixture();
@@ -979,6 +1011,10 @@ const PRODUCERS: Record<string, Producer> = {
     // the real API seam.
     emit: async () => ({ pr: 7, head_sha: SHA, checks: [] }),
     breakRequired: dropKey('head_sha'),
+  },
+  'schemas/cli/archive-status.schema.json': {
+    emit: emitArchiveStatus,
+    breakRequired: dropKey('sessions'),
   },
   'schemas/cli/agents-status.schema.json': {
     emit: emitAgentsStatus,

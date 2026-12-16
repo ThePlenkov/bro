@@ -1,7 +1,8 @@
 // Public API of `acp-model`: the sanitiser, the session model types and the reducer.
 //
 // This package is framework-free (design D2): no Solid, OpenTUI or Paseo imports, and no runtime
-// import of `@agentclientprotocol/sdk` (its types are used only as `import type`). See
+// import of `@agentclientprotocol/sdk/unstable` (its complete v1 schema types are used only as
+// `import type`). See
 // test/import-graph.test.ts, which asserts this mechanically by walking this package's own
 // source imports.
 
@@ -21,6 +22,7 @@ export type {
   AgentInfo,
   AgentMessageItem,
   ConnectionState,
+  IgnoredUpdateDebugInfo,
   InvalidModelsDebugInfo,
   Item,
   ItemOrigin,

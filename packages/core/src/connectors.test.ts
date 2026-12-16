@@ -11,11 +11,13 @@ import {
   facadeAuth,
   facadeName,
   isOwnClaim,
+  ledgerFacadeAsync,
   parallelWorkLines,
   postToolLines,
   preToolVerdicts,
   promptContextLines,
   registerConnector,
+  reviewHostAsync,
   sessionStartLines,
   sessionStartProbe,
   stopGateContributions,
@@ -48,6 +50,33 @@ const fakeTasks =
   (tag: string): ((ctx: { dir: string }) => TaskStore) =>
   () =>
     ({ tag }) as unknown as TaskStore;
+
+/** Capture console.error lines without letting a failing assertion leak
+ *  the replacement into the rest of the suite. */
+function captureConsoleErrors(fn: (errs: string[]) => void): string[] {
+  const errs: string[] = [];
+  const orig = console.error;
+  console.error = (m: unknown) => {
+    errs.push(String(m));
+  };
+  try {
+    fn(errs);
+  } finally {
+    console.error = orig;
+  }
+  return errs;
+}
+
+/** One extra tasks provider for ambiguity-policy tests — registration is
+ *  process-global, so every test returns the registry it borrowed. */
+function withTasksProvider(name: string, fn: () => void): void {
+  registerConnector({ name, tasks: fakeTasks(name) });
+  try {
+    fn();
+  } finally {
+    unregisterConnector(name);
+  }
+}
 
 /** Scripted bd — `list` cats $FAKE_BD_LIST_FILE (written by withClaimRepo). */
 const FAKE_BD = `#!/bin/sh
@@ -154,6 +183,29 @@ describe('connectors', () => {
     assert.equal(store.tag, 'acme');
   });
 
+  test('async facade factories invoke through the connector receiver', async () => {
+    registerConnector({
+      name: 'acme-this-reviews',
+      reviews() {
+        return { receiver: this.name } as never;
+      },
+    });
+    registerConnector({
+      name: 'acme-this-ledger',
+      ledger() {
+        return { receiver: this.name } as never;
+      },
+    });
+    const reviews = (await reviewHostAsync(process.cwd(), {
+      reviews: 'acme-this-reviews',
+    })) as unknown as { receiver: string };
+    const ledger = (await ledgerFacadeAsync(process.cwd(), {
+      ledger: 'acme-this-ledger',
+    })) as unknown as { receiver: string };
+    assert.equal(reviews.receiver, 'acme-this-reviews');
+    assert.equal(ledger.receiver, 'acme-this-ledger');
+  });
+
   test('tasksAsync exposes getMany only when the sync store really batches', async () => {
     registerConnector({ name: 'acme-serial', tasks: fakeTasks('serial') });
     const serial = tasksAsync(process.cwd(), { tasks: 'acme-serial' });
@@ -222,21 +274,40 @@ describe('connectors', () => {
   });
 
   test('ambiguous providers warn once across auth + facade resolution', () => {
-    // beads + acme-tasks both serve 'tasks'; no remote match → the pick
+    // beads + the plugin both serve 'tasks'; no remote match → the pick
     // is memoized, so ensureAuth's probe and the command's facade() call
     // print the ambiguity notice a single time
-    const errs: string[] = [];
-    const orig = console.error;
-    console.error = (m: unknown) => errs.push(String(m));
-    try {
-      withRepo(null, dir => {
-        facadeAuth('tasks', { dir });
-        facade('tasks', { dir });
+    withTasksProvider('acme-ambiguous', () => {
+      const errs = captureConsoleErrors(() => {
+        withRepo(null, dir => {
+          facadeAuth('tasks', { dir });
+          facade('tasks', { dir });
+        });
+        // Hook planes resolve through the same pick but cannot emit operator
+        // warnings — they fire constantly behind the agent's back. `quiet`
+        // suppresses only the ambiguity notice; the pick itself is unchanged.
+        withRepo(null, dir => {
+          facade('tasks', { dir }, { quiet: true });
+        });
       });
-    } finally {
-      console.error = orig;
-    }
-    assert.equal(errs.filter(l => l.includes('all provide "tasks"')).length, 1);
+      assert.equal(errs.filter(l => l.includes('all provide "tasks"')).length, 1);
+    });
+  });
+
+  test('quiet hook resolution does not consume the operator ambiguity warning', () => {
+    withTasksProvider('acme-quiet-first', () => {
+      let afterQuiet = 0;
+      const errs = captureConsoleErrors(captured => {
+        withRepo(null, dir => {
+          facade('tasks', { dir }, { quiet: true });
+          afterQuiet = captured.length;
+          facade('tasks', { dir });
+          facadeAuth('tasks', { dir });
+        });
+      });
+      assert.equal(afterQuiet, 0);
+      assert.equal(errs.filter(l => l.includes('all provide "tasks"')).length, 1);
+    });
   });
 
   test('hook collectors are fail-open and return arrays', async () => {

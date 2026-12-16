@@ -532,7 +532,7 @@ const beadsConnector: Connector = {
         if (own.length > 0) {
           let wiring = '';
           try {
-            const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors);
+            const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors, { quiet: true });
             const cur =
               rev.currentPrAsync === undefined
                 ? await Promise.resolve(rev.currentPr())
@@ -672,14 +672,20 @@ export interface FacadeOpts {
   connector?: string;
   /** facade → connector precedence from bro.config.json `connectors`. */
   prefer?: Record<string, string>;
+  /** Suppress operator diagnostics (the ambiguity pin hint). Hook planes
+   *  set this: their stderr contract is silence, and they fire far too
+   *  often for configuration advice to be a per-invocation warning. */
+  quiet?: boolean;
 }
 
 /** Auto-detect picks memoized per (kind, dir, remote URL, registry
- *  shape) — a command resolves the same facade twice (auth gate, then
- *  the facade itself); the memo keeps the ambiguity warning single.
- *  The URL sits in the key so a mid-process `git remote set-url`
- *  re-resolves instead of serving a stale pick; registry length does
- *  the same for a later registerConnector. */
+ *  shape, diagnostics mode) — a command resolves the same facade twice
+ *  (auth gate, then the facade itself); the memo keeps the ambiguity
+ *  warning single. The URL sits in the key so a mid-process
+ *  `git remote set-url` re-resolves instead of serving a stale pick;
+ *  registry length does the same for a later registerConnector. The
+ *  diagnostics mode sits in the key because quiet hook resolution must
+ *  not consume the one warning an operator spelling would have seen. */
 const pickMemo = new Map<string, Connector>();
 
 /** Ambiguity warning policy — only the bare eligible[0] fallback
@@ -717,6 +723,22 @@ function warnIfAmbiguous(
   );
 }
 
+/** Hook planes need the same pick with none of the operator advice. The
+ *  seam stays outside warnIfAmbiguous so the warning policy itself keeps
+ *  one shape: decide whether an ambiguous pick deserves a pin hint. */
+function warnAmbiguityUnlessQuiet(
+  kind: string,
+  providers: Connector[],
+  pick: Connector,
+  claimed: boolean,
+  quiet: boolean
+): void {
+  if (quiet) {
+    return;
+  }
+  warnIfAmbiguous(kind, providers, pick, claimed);
+}
+
 /** The named-connector short-circuit — an explicit `connector:`/`prefer`
  *  pin wins outright and never pays the remote probe. */
 function namedConnector<K extends keyof FacadeMap>(
@@ -742,9 +764,10 @@ function pickConnectorAuto<K extends keyof FacadeMap>(
   kind: K,
   ctx: ConnectorCtx,
   providers: Connector[],
-  url: string | undefined
+  url: string | undefined,
+  quiet = false
 ): Connector {
-  const key = `${kind}\0${ctx.dir}\0${url ?? ''}\0${registry.length}`;
+  const key = `${kind}\0${ctx.dir}\0${url ?? ''}\0${registry.length}\0${String(quiet)}`;
   const memo = pickMemo.get(key);
   if (memo !== undefined) {
     return memo;
@@ -769,7 +792,7 @@ function pickConnectorAuto<K extends keyof FacadeMap>(
   }
   // a remote or project-layout claim is the designed winner, not an
   // ambiguity — the warning exists for the bare eligible[0] fallback
-  warnIfAmbiguous(kind, providers, pick, remote !== undefined || dir !== undefined);
+  warnAmbiguityUnlessQuiet(kind, providers, pick, remote !== undefined || dir !== undefined, quiet);
   pickMemo.set(key, pick);
   return pick;
 }
@@ -784,7 +807,7 @@ function pickConnector<K extends keyof FacadeMap>(
   const providers = registry.filter(c => typeof c[kind as keyof Connector] === 'function');
   return (
     namedConnector(kind, providers, opts) ??
-    pickConnectorAuto(kind, ctx, providers, remoteUrl(ctx.dir))
+    pickConnectorAuto(kind, ctx, providers, remoteUrl(ctx.dir), opts.quiet === true)
   );
 }
 
@@ -798,7 +821,7 @@ async function pickConnectorAsync<K extends keyof FacadeMap>(
   const providers = registry.filter(c => typeof c[kind as keyof Connector] === 'function');
   return (
     namedConnector(kind, providers, opts) ??
-    pickConnectorAuto(kind, ctx, providers, await remoteUrlAsync(ctx.dir))
+    pickConnectorAuto(kind, ctx, providers, await remoteUrlAsync(ctx.dir), opts.quiet === true)
   );
 }
 
@@ -928,9 +951,44 @@ export function ensureTasksBackend(dir: string, prefer?: Record<string, string>)
  *  review-host commands (act/debt/hooks). */
 export function reviewHost(
   dir: string = process.cwd(),
-  prefer?: Record<string, string>
+  prefer?: Record<string, string>,
+  opts: Pick<FacadeOpts, 'quiet'> = {}
 ): ReviewFacade {
-  return facade('reviews', { dir }, { prefer });
+  return facade('reviews', { dir }, { prefer, quiet: opts.quiet });
+}
+
+/** Async reviewHost — connector selection rides the bounded async remote
+ *  probe so probe sweeps do not serialize on spawnSync before they even
+ *  reach the host. The returned facade is the same connector contract;
+ *  callers use its async method twins where probe parallelism matters. */
+export async function reviewHostAsync(
+  dir: string = process.cwd(),
+  prefer?: Record<string, string>,
+  opts: Pick<FacadeOpts, 'quiet'> = {}
+): Promise<ReviewFacade> {
+  const pick = await pickConnectorAsync('reviews', { dir }, { prefer, quiet: opts.quiet });
+  if (pick.reviews === undefined) {
+    throw new Error(`connector "${pick.name}" does not provide "reviews"`);
+  }
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.reviews({ dir });
+}
+
+/** Async ledger facade resolution — machine-wide enumeration paths use
+ *  the same async connector pick as review probes instead of paying a
+ *  synchronous remote probe before reading the ledger. */
+export async function ledgerFacadeAsync(
+  dir: string = process.cwd(),
+  prefer?: Record<string, string>
+): Promise<LedgerFacade> {
+  const pick = await pickConnectorAsync('ledger', { dir }, { prefer });
+  if (pick.ledger === undefined) {
+    throw new Error(`connector "${pick.name}" does not provide "ledger"`);
+  }
+  // Invoke through the receiver — connector factories are object methods,
+  // and extracting the function would strip a plugin's `this`.
+  return pick.ledger({ dir });
 }
 
 /** facade('mergeQueue') — null when `connectors.mergeQueue` isn't
@@ -1405,6 +1463,9 @@ export interface ProbeTiming {
   ms: number;
   timedOut?: true;
   failed?: true;
+  /** Output hit the connector byte cap — the child was killed and the
+   *  retained stdout is a prefix, not the probe's full answer. */
+  truncated?: true;
 }
 
 /** Report one timing row per probe — wired to the perf journal by the

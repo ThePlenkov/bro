@@ -17,6 +17,7 @@ import {
   findPrForReattach,
   loopPolicy,
   loopWatch,
+  pushLine,
   topFillers,
   wallWaitUntil,
   type LoopCtx,
@@ -248,8 +249,7 @@ describe('loopPolicy.select — the claim pick', () => {
   test('ceiling hold does not drain a queue while the gate stack is settling', async () => {
     const w = world({}, { maxOpenTotal: 1 });
     let open = true;
-    w.ctx.deps.openFleetPrs = () =>
-      (open ? [{ pr: 1, headRef: 'loop/held', state: 'OPEN' }] : []);
+    w.ctx.deps.openFleetPrs = () => (open ? [{ pr: 1, headRef: 'loop/held', state: 'OPEN' }] : []);
     w.ctx.q.stack.push(member([], w.root));
     w.candidates.push({ candidates: [], foreign: 0 });
 
@@ -272,6 +272,151 @@ describe('loopPolicy.select — the claim pick', () => {
     assert.deepEqual(w.said, [
       'loop: 3 foreign-scope bead(s) remain — not claimable in this project',
     ]);
+  });
+});
+
+describe('loopPolicy.select — parallel-mode disjointness (bro-5z43f)', () => {
+  // object params — a bare string pair is exactly the generic-typing
+  // shape the string-arguments rule exists to catch
+  const keyed = (k: { id: string; label: string }): ReadyBead =>
+    bead(k.id, { labels: [k.label], priority: 3 });
+  const keyless = (k: { id: string }): ReadyBead => bead(k.id, { priority: 3 });
+  // bead fixtures bind once — the truth table references the bindings
+  // instead of repeating string arguments per row
+  const flyCli = keyed({ id: 'bro-fly', label: 'area:cli' });
+  const collideCli = keyed({ id: 'bro-collide', label: 'area:cli' });
+  const freeWeb = keyed({ id: 'bro-free', label: 'area:web' });
+  const freeCore = keyed({ id: 'bro-free', label: 'area:core' });
+  const keylessBead = keyless({ id: 'bro-keyless' });
+  const aCli = keyed({ id: 'bro-a', label: 'area:cli' });
+  const bWeb = keyed({ id: 'bro-b', label: 'area:web' });
+
+  const claimingWorld = (cfgOver: Partial<LoopConfig> = { parallel: 3 }): World => {
+    const w = world({}, cfgOver);
+    w.ctx.deps.claimUpTo = beads => beads.slice(0, 1);
+    // rigNext's dep-gate probes store.neighbors — an empty edge set
+    // reads actionable; the base harness omits the method entirely
+    (w.ctx.deps.tasks as { neighbors?: unknown }).neighbors = () => [];
+    // rigNext's ladder probes the store row — default every bead to an
+    // open, unclaimed row so the pick reads 'step' without per-bead setup
+    const tasks = w.ctx.deps.tasks as { get: (id: string) => unknown };
+    const origGet = tasks.get;
+    tasks.get = (id: string) => origGet.call(tasks, id) ?? { id, status: 'open' };
+    return w;
+  };
+
+  /** One clustering case — the in-flight fleet, the ready queue, and
+   *  the pick expectation. Data-driven: the clustering truth table IS
+   *  the spec, so the table carries it row by row. */
+  interface ParallelCase {
+    name: string;
+    flying: ReadyBead[][];
+    ready: ReadyBead[];
+    cfg?: Partial<LoopConfig>;
+    pick?: string;
+    held?: boolean;
+  }
+
+  const CASES: ParallelCase[] = [
+    {
+      name: 'a candidate colliding with an in-flight domain is never co-scheduled',
+      flying: [[flyCli]],
+      ready: [collideCli, freeWeb],
+      pick: 'bro-free',
+    },
+    {
+      name: 'every candidate colliding holds the queue — collision is not a drain',
+      flying: [[flyCli]],
+      ready: [collideCli],
+      held: true,
+    },
+    {
+      name: 'serial fallback — a keyless bead claims onto an empty fleet',
+      flying: [],
+      ready: [keylessBead],
+      pick: 'bro-keyless',
+    },
+    {
+      name: 'serial fallback — a keyless bead cannot join a keyed fleet',
+      flying: [[flyCli]],
+      ready: [keylessBead],
+      held: true,
+    },
+    {
+      name: 'a keyless occupant serializes the fleet — even keyed beads hold',
+      flying: [[keyless({ id: 'bro-keyless-fly' })]],
+      ready: [freeWeb],
+      held: true,
+    },
+    {
+      name: 'cap enforcement — a fleet at the parallel width admits nothing',
+      flying: [
+        [keyed({ id: 'bro-a', label: 'area:cli' })],
+        [keyed({ id: 'bro-b', label: 'area:web' })],
+      ],
+      ready: [freeCore],
+      cfg: { parallel: 2, maxOpen: 2 },
+      held: true,
+    },
+    {
+      name: 'parallel off — the legacy pick pays no collision attention',
+      flying: [[flyCli]],
+      ready: [collideCli],
+      cfg: { parallel: 1 },
+      pick: 'bro-collide',
+    },
+  ];
+
+  for (const c of CASES) {
+    test(c.name, () => {
+      const w = claimingWorld(c.cfg ?? { parallel: 3 });
+      for (const clump of c.flying) {
+        w.ctx.q.stack.push(member(clump, w.root));
+      }
+      w.candidates.push({ candidates: c.ready, foreign: 0 });
+      const picked = loopPolicy.select(w.ctx);
+      // the fleet is observation-only — a pick never lands or parks
+      assert.equal(w.ctx.q.stack.length, c.flying.length);
+      assert.equal(w.ctx.q.drained, false);
+      assert.equal(w.ctx.q.claimed, 0);
+      if (c.pick !== undefined) {
+        assert.equal(picked?.[0]?.id, c.pick);
+        assert.equal(picked?.length, 1);
+      } else {
+        assert.equal(picked, undefined);
+        assert.equal(w.ctx.q.parallelHeld, c.held === true ? true : undefined);
+      }
+    });
+  }
+
+  test('a raced admitted candidate is an inconclusive tick, never a drain', async () => {
+    const w = claimingWorld({ parallel: 2, maxOpen: 2, maxOpenTotal: 0, diskMinSlots: 0 });
+    w.ctx.q.stack.push(member([flyCli], w.root));
+    w.candidates.push({ candidates: [freeWeb], foreign: 0 });
+    // the candidate passes the disjointness proof but loses the claim
+    // race inside pickLead — the queue still owes another probe
+    w.ctx.deps.claimUpTo = () => [];
+
+    assert.equal(await loopPolicy.tryClaim(w.ctx), false);
+    assert.equal(w.ctx.q.drained, false);
+  });
+});
+
+describe('pushLine — the operator-visible gate capacity', () => {
+  test('parallel mode reports the lifted parallelCap denominator', () => {
+    const w = world({}, { maxOpen: 1, parallel: 3 });
+    assert.equal(
+      pushLine(w.ctx, undefined, ['bro-a'], 1),
+      'loop: bro-a pushed — worker pending (gate 1/3)'
+    );
+  });
+
+  test('serial mode keeps maxOpen as the denominator', () => {
+    const w = world({}, { maxOpen: 2, parallel: 1 });
+    assert.equal(
+      pushLine(w.ctx, undefined, ['bro-a'], 1),
+      'loop: bro-a pushed — worker pending (gate 1/2)'
+    );
   });
 });
 

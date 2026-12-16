@@ -17,7 +17,7 @@
     "build": "tsdown"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.8.0"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   },
   "files": [
     "dist"
@@ -34,5 +34,6 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "bro's Pi agent plugin adapter"
+  "description": "bro's Pi agent plugin adapter",
+  "private": true
 }

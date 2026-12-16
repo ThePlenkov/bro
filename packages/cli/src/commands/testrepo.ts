@@ -211,6 +211,16 @@ export function runCli(
   };
 }
 
+/** Run a successful one-peer `mesh pull` and pin both channels. Exit 0 is
+ *  not enough here: per-peer sync failures are reported yet still exit 0,
+ *  so the summary and the empty error channel are the real success signal. */
+export function assertCleanMeshPull(opts: { cwd: string; env?: Record<string, string> }): void {
+  const pull = runCli(['mesh', 'pull'], opts);
+  assert.equal(pull.code, 0, pull.stderr);
+  assert.equal(pull.stderr, '');
+  assert.equal(pull.stdout, 'pulled 1/1 peer(s)\n');
+}
+
 /** Minimal `bd` — a JSON-file store behind a node shim, covering the
  *  surface the loop path shells out to. The db path travels via
  *  FAKE_BD_DB (inherited by the CLI's own bd calls AND the spawned
@@ -279,6 +289,37 @@ const ownDb = path.join(dir, '.beads', 'beads.json')
 const DB = process.env.BEADS_DIR
   ? path.join(process.env.BEADS_DIR, 'beads.json')
   : fs.existsSync(ownDb) ? ownDb : ENV_DB
+// FAKE_BD_HOOK=<json file> — deterministic mid-command mutation for
+// check→write race tests. The hook counts matching command invocations
+// across separate bd processes in <hook>.count; on the requested occurrence
+// it applies declarative fixture actions BEFORE this process reads the store.
+// Supported ops: writeFile {path,content}, setMetadataPath {id,value}.
+const hookCmd = pos[0] === undefined && args[0] === '--version' ? '--version' : pos[0]
+const HOOK = process.env.FAKE_BD_HOOK
+if (HOOK && fs.existsSync(HOOK)) {
+  const spec = JSON.parse(fs.readFileSync(HOOK, 'utf8'))
+  if (spec.command === hookCmd) {
+    const counter = HOOK + '.count'
+    let seen = 0
+    try { seen = Number(fs.readFileSync(counter, 'utf8')) } catch {}
+    seen += 1
+    fs.writeFileSync(counter, String(seen))
+    if (seen === spec.occurrence) {
+      for (const action of spec.actions || []) {
+        if (action.op === 'writeFile') {
+          fs.mkdirSync(path.dirname(action.path), { recursive: true })
+          fs.writeFileSync(action.path, action.content || '')
+        } else if (action.op === 'setMetadataPath') {
+          const raw = load()
+          const target = raw.rows.find((r) => r.id === action.id)
+          if (!target) fail('hook row missing: ' + action.id)
+          target.metadata = { ...(target.metadata || {}), path: action.value }
+          save(raw)
+        } else fail('hook op ' + action.op)
+      }
+    }
+  }
+}
 const db = load()
 // mkdir is the fixture store's atomic compare-and-set primitive: a
 // merge-slot acquire must serialize load+write, not just rename the
@@ -427,17 +468,63 @@ switch (cmdName) {
     break
   }
   case 'update': {
-    const r = row(pos[1])
-    if (!r) fail('not found: ' + pos[1])
+    const ids = pos.slice(1)
+    if (ids.length === 0) fail('update <id>…')
     if (flags.claim === true) {
+      const r = row(ids[0])
+      if (!r) fail('not found: ' + ids[0])
       if (r.status !== 'open') fail('already claimed: ' + r.id)
       r.status = 'in_progress'
       r.assignee = 'tester'
       r.updated_at = new Date().toISOString()
-    } else {
+      save(db)
+      break
+    }
+    // Conditional-update CAS (--if-status/--if-assignee): each id is its
+    // own atomic mutation, like real bd; guard mismatches exit 13 while
+    // successful ids still print on stdout. FAKE_BD_CLAIM_BEFORE_GUARD is
+    // the race injector — it claims the named id inside the write's check
+    // step, so only a real compare-and-set can refuse the close.
+    const updated = []
+    const failures = []
+    const raceClaims = String(process.env.FAKE_BD_CLAIM_BEFORE_GUARD || '').split(',').filter(Boolean)
+    for (const id of ids) {
+      const r = row(id)
+      if (!r) {
+        failures.push({ id, error: 'issue not found', guard_mismatch: false })
+        continue
+      }
+      if (raceClaims.includes(id)) {
+        r.status = 'in_progress'
+        r.assignee = 'racer'
+        r.updated_at = new Date().toISOString()
+      }
+      const staleStatus = flags['if-status'] !== undefined && r.status !== String(flags['if-status'])
+      const staleAssignee = flags['if-assignee'] !== undefined && String(r.assignee || '') !== String(flags['if-assignee'])
+      if (staleStatus || staleAssignee) {
+        const why = staleStatus
+          ? 'status mismatch: ' + id + ' is ' + r.status + ', expected ' + String(flags['if-status'])
+          : 'assignee mismatch: ' + id + ' is held by "' + String(r.assignee || '') + '", expected "' + String(flags['if-assignee']) + '"'
+        failures.push({ id, error: why, guard_mismatch: true })
+        continue
+      }
       for (const [k, v] of Object.entries(flags)) {
-        if (k === 'json') continue
-        if (k === 'set-labels') { r.labels = String(v).split(',') }
+        if (['json', 'claim', 'force', 'session', 'if-status', 'if-assignee', 'if-revision'].includes(k)) continue
+        if (k === 'set-metadata') {
+          for (const pair of [].concat(v)) {
+            const eq = String(pair).indexOf('=')
+            if (eq > 0) {
+              r.metadata = r.metadata || {}
+              r.metadata[String(pair).slice(0, eq)] = String(pair).slice(eq + 1)
+            }
+          }
+        }
+        else if (k === 'unset-metadata') {
+          for (const key of [].concat(v)) {
+            if (r.metadata) delete r.metadata[String(key)]
+          }
+        }
+        else if (k === 'set-labels') { r.labels = String(v).split(',') }
         // real bd: add-label appends, remove-label drops — repeatable
         // flags arrive as an array from the arg scan above
         else if (k === 'add-label') { r.labels = [...new Set([...(r.labels || []), ...[].concat(v)])] }
@@ -454,8 +541,19 @@ switch (cmdName) {
       // real bd stamps updated_at on every write — LIFO and
       // most-recently-touched ordering depend on it
       r.updated_at = new Date().toISOString()
+      updated.push(r)
     }
     save(db)
+    if (args.includes('--json') && updated.length > 0) jsonOut(updated)
+    if (failures.length > 0) {
+      for (const f of failures) console.error('Error updating ' + f.id + ': ' + f.error)
+      console.error(JSON.stringify({
+        error: failures.length + ' of ' + ids.length + ' issues failed to update',
+        failed: failures,
+        schema_version: 1,
+      }))
+      process.exit(failures.every((f) => f.guard_mismatch) ? 13 : 1)
+    }
     break
   }
   case 'close': {
@@ -470,14 +568,25 @@ switch (cmdName) {
       return r
     })
     const reasons = flags.reason === undefined ? [] : [].concat(flags.reason)
-    rows.forEach((r, i) => {
+    const closeRow = (r, i) => {
       r.status = 'closed'
       const stamp = new Date().toISOString()
       r.updated_at = stamp
       r.closed_at = stamp
       if (reasons[i]) r.close_reason = reasons[i]
       else if (typeof flags.reason === 'string') r.close_reason = flags.reason
-    })
+    }
+    // FAKE_BD_CLOSE_FAIL_AFTER=<n> — the backend closed n rows of the
+    // multi-id batch before exiting nonzero. Sweep must report that
+    // partial mutation instead of treating the chunk as all-or-nothing.
+    const failAfter = Number(process.env.FAKE_BD_CLOSE_FAIL_AFTER)
+    if (Number.isInteger(failAfter) && failAfter >= 0 && failAfter < rows.length) {
+      rows.slice(0, failAfter).forEach(closeRow)
+      save(db)
+      console.error('fake bd: close partially applied before failing')
+      process.exit(1)
+    }
+    rows.forEach(closeRow)
     save(db)
     break
   }
@@ -1584,6 +1693,19 @@ const markPrOpened = (s) => {
 // one sleeps (bro-zpa93)
 const delayMs = Number((load().delays ?? {})[process.env.BRO_BEAD_ID] ?? 0)
 if (delayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs)
+// Event-shaped holds beat wall-clock delays under a saturated shard: the
+// fairness test's long worker waits until the fast member's merge exists,
+// so CPU starvation cannot erase the overlap the assertion proves.
+const holdForMerges = Number((load().holdForMerges ?? {})[process.env.BRO_BEAD_ID] ?? 0)
+if (holdForMerges > 0) {
+  const deadline = Date.now() + 15000
+  for (;;) {
+    const events = load().events ?? []
+    if (events.filter((e) => e.merge !== undefined).length >= holdForMerges) break
+    if (Date.now() >= deadline) throw new Error('timed out waiting for the fast member merge')
+    pause(25)
+  }
+}
 if (prompt.includes('review-threads')) {
   // fix round — resolve the threads and stop
   withState((s) => { s.threads = [] })
@@ -1714,7 +1836,7 @@ switch (scenario) {
       return true
     })
     if (walled) {
-      const resetAt = new Date(Date.now() + 1200).toISOString()
+      const resetAt = new Date(Date.now() + 500).toISOString()
       withState((s) => {
         s.events = (s.events ?? []).concat([
           { wallSpawn: process.env.BRO_BEAD_ID || null, branch, at: Date.now(), resetAt },

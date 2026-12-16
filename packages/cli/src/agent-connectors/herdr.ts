@@ -1,18 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
-import { bdActor } from '@broject/core';
+import { resolve } from 'node:path';
+import { mainWorktreeRoot, patchAgentRegistry } from '@broject/core';
 import { assertMutableConfig } from '../config-policy.ts';
 import type { AgentConnectorEnv } from './core.ts';
 import {
   AgentNotFound,
   agentsHome,
-  commitSpawn,
   externalGuardOf,
   findAgentEntry,
   fleetCapOf,
+  isPhantomAdhoc,
   markStoppedEntry,
   prepareSpawn,
+  probeStep,
   readAgentRegistry,
   registerAgentConnector,
   releaseSpawnLease,
@@ -20,6 +21,7 @@ import {
   stepParent,
   withAgentRegistryLock,
 } from './core.ts';
+
 import type {
   AgentConnector,
   AgentInfo,
@@ -45,13 +47,19 @@ function herdrCall(input: HerdrCallInput): Record<string, unknown> {
     env: process.env,
   });
   if (result.status !== 0) {
+    const parts: string[] = [];
+    if (result.error instanceof Error) parts.push(result.error.message);
+    if (typeof result.stderr === 'string' && result.stderr.trim() !== '') {
+      parts.push(result.stderr.trim());
+    }
+    if (result.status !== null) parts.push(`exit ${String(result.status)}`);
     throw new SpawnError(
-      `herdr ${args.slice(0, 2).join(' ')} failed — ${result.stderr?.trim() || result.error?.message || result.status}`,
+      `herdr ${args.slice(0, 2).join(' ')} failed — ${parts.join(' · ')}`,
       'unavailable'
     );
   }
   try {
-    const parsed = JSON.parse(result.stdout ?? '') as HerdrResult;
+    const parsed = JSON.parse(result.stdout) as HerdrResult;
     return parsed.result ?? {};
   } catch {
     throw new SpawnError(
@@ -69,6 +77,19 @@ function workId(input: { value: string }): string {
     .replace(/_/g, '-');
   const suffix = createHash('sha256').update(value).digest('hex').slice(0, 8);
   return `${safe.slice(0, 22) || 'bro-worker'}-${suffix}`;
+}
+
+/** The MAIN repo root a herdr workspace anchors to — core's
+ *  mainWorktreeRoot handles every layout (standard checkout, bro's
+ *  linked-worktree siblings `<repo>--<slug>`, --separate-git-dir
+ *  back-pointers) and returns null when git cannot answer; a non-repo
+ *  has no herdr workspace to anchor, so this fails loud. */
+function mainRepoRoot(dir: string): string {
+  const root = mainWorktreeRoot(dir);
+  if (root === null) {
+    throw new SpawnError('herdr spawn requires a git repository', 'config');
+  }
+  return root;
 }
 
 function agentInfo(input: { step: string; entry: AgentRegistryEntry }): AgentInfo {
@@ -117,7 +138,12 @@ interface HerdrOpenInput {
   kind: string;
 }
 
-function openHerdrAgent(input: HerdrOpenInput): void {
+/** Opens the workspace, starts the agent, delivers the prompt. Returns
+ *  the started agent's NAME — null until `agent start` succeeded, so
+ *  the failure path stops only an agent that actually exists (a
+ *  molStep-derived stop against a not-yet-started attempt can hit a
+ *  live agent of an earlier broken run under the same name). */
+function openHerdrAgent(input: HerdrOpenInput): string | null {
   const { spec, main, parentWorkspace, kind } = input;
   const opened = herdrCall({
     args: [
@@ -128,6 +154,9 @@ function openHerdrAgent(input: HerdrOpenInput): void {
         : ['--workspace', parentWorkspace]),
       '--path',
       resolve(spec.repoRoot),
+      // the workspace must be trusted BEFORE the agent starts — a trust
+      // dialog races the prompt delivery and eats it (bro-8zs dogfood)
+      '--trust-repository',
       '--no-focus',
     ],
     cwd: spec.repoRoot,
@@ -136,52 +165,53 @@ function openHerdrAgent(input: HerdrOpenInput): void {
   const pane = paneId(herdrCall({ args: ['pane', 'list', '--workspace', ws], cwd: spec.repoRoot }));
   const name = workId({ value: spec.molStep });
   herdrCall({
-    args: ['agent', 'start', name, '--kind', kind, '--pane', pane],
+    args: ['agent', 'start', name, '--kind', kind, '--pane', pane, ...startAgentArgs(kind)],
     cwd: spec.repoRoot,
   });
-  herdrCall({ args: ['agent', 'prompt', name, spec.prompt], cwd: spec.repoRoot });
-}
-
-interface HerdrCommitInput {
-  dir: string;
-  home: string;
-  spec: SpawnSpec;
-  prepared: ReturnType<typeof prepareSpawn>;
-  existing: AgentRegistryEntry | undefined;
-}
-
-function commitHerdrAgent(input: HerdrCommitInput): AgentInfo {
-  const { dir, home, spec, prepared, existing } = input;
-  commitSpawn(
-    dir,
-    home,
-    'herdr',
-    spec,
-    {},
-    {
-      agentId: prepared.agentId,
-      claimed: existing !== undefined,
-      actor: existing === undefined ? undefined : bdActor(spec.beadsDir),
-      phantom: existing === undefined && spec.molStep.startsWith('adhoc-'),
-      previousAssignee: undefined,
-      existing,
-      lease: prepared.lease,
-      runId: prepared.runId,
-    }
-  );
-  const entry = readAgentRegistry(dir)[spec.molStep];
-  if (entry === undefined) {
-    throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
+  try {
+    herdrCall({ args: ['agent', 'prompt', name, spec.prompt], cwd: spec.repoRoot });
+  } catch (error) {
+    // a started agent whose prompt never landed is untracked the moment
+    // this throws — the caller keys its cleanup on the returned name it
+    // never receives. Stop it here, while the name is still known.
+    stopHerdrAgent(name, spec.repoRoot);
+    throw error;
   }
-  return agentInfo({ step: spec.molStep, entry });
+  return name;
+}
+
+/** Argv appended after `--` for the started agent, per kind. `cursor`
+ *  defaults to --trust: without it a fresh workspace's trust dialog
+ *  races the prompt delivery and swallows the brief (bro-8zs dogfood);
+ *  approval policy itself stays the user's cli-config choice. The
+ *  separator is required — herdr rejects unknown options before `--`. */
+function startAgentArgs(kind: string): string[] {
+  return kind === 'cursor' ? ['--', '--trust'] : [];
+}
+
+/** Best-effort stop of a herdr agent whose start outlived its spawn —
+ *  the registry row it would belong to was never written, so without
+ *  this the pane agent runs unregistered until its TTL. */
+function stopHerdrAgent(name: string, repoRoot: string): void {
+  try {
+    herdrCall({ args: ['agent', 'stop', name], cwd: repoRoot });
+  } catch {
+    return; // the agent never started or already exited
+  }
+}
+
+/** The knobs bag with its possibly-absent boundary — callers pass the
+ *  literal bag (no dynamic keys); the ?? fallback is legitimate here
+ *  because the parameter type says the key may be absent. */
+function knobsOrEmpty(bag: Record<string, unknown> | undefined): Record<string, unknown> {
+  return bag ?? {};
 }
 
 export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
   const dir = ctx.dir;
-  const knobs = env.agents.herdr ?? {};
+  const knobs = knobsOrEmpty(env.agents.herdr);
   const kind = typeof knobs.kind === 'string' && knobs.kind !== '' ? knobs.kind : 'devin';
   const parentWorkspace = typeof knobs.workspace === 'string' ? knobs.workspace : undefined;
-  const main = dirname(dir);
   const find = (id: string) => findAgentEntry(dir, 'herdr', id);
 
   return {
@@ -191,22 +221,48 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
       assertMutableConfig(dir);
       const home = agentsHome(dir);
       if (home === null) throw new SpawnError('herdr requires a git worktree', 'config');
-      const mol = stepParent(spec.beadsDir, spec.molStep);
-      if (mol === undefined) throw new SpawnError(`cannot resolve ${spec.molStep}`, 'input');
+      const main = mainRepoRoot(dir);
+      // agents-run adhoc contract (spec bro-fqen0): a minted adhoc-<hex>
+      // step is never a bead — skip parent resolution for phantoms, keep
+      // it loud for every real step (claimRequired never shortcuts).
+      const step = probeStep(spec.beadsDir, spec.molStep);
+      if (!isPhantomAdhoc(spec, step) && stepParent(spec.beadsDir, spec.molStep) === undefined) {
+        throw new SpawnError(`cannot resolve ${spec.molStep}`, 'input');
+      }
       return withAgentRegistryLock(dir, () => {
         const prepared = prepareSpawn(dir, home, 'herdr', spec, {
           isLive: entry => entry.stopped !== true,
           liveDetail: entry => `herdr agent ${entry.agentId}`,
+          claimAs: spec.molStep,
           cap: { max: fleetCapOf(env), env },
           env,
           external: externalGuardOf(env),
         });
+        let startedAgent: string | null = null;
         try {
-          openHerdrAgent({ spec, main, parentWorkspace, kind });
-          const existing = readAgentRegistry(dir)[spec.molStep];
-          return commitHerdrAgent({ dir, home, spec, prepared, existing });
+          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind });
+          const hit = Object.entries(readAgentRegistry(dir)).find(
+            ([step]) => step === spec.molStep
+          );
+          if (hit === undefined) {
+            throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
+          }
+          return agentInfo({ step: hit[0], entry: hit[1] });
         } catch (error) {
+          // stop ONLY an agent this attempt actually started — a
+          // molStep-derived stop against a not-yet-started attempt
+          // could hit an earlier broken run's live agent
+          if (startedAgent !== null) {
+            stopHerdrAgent(startedAgent, spec.repoRoot);
+          }
           releaseSpawnLease(dir, prepared.lease);
+          // the row prepareSpawn wrote reads live unless stopped — mark
+          // it terminal so the fleet neither counts it against the cap
+          // nor refuses a respawn over it
+          patchAgentRegistry(dir, spec.molStep, {
+            spawnError: error instanceof Error ? error.message : String(error),
+            stopped: true,
+          });
           throw error;
         }
       });

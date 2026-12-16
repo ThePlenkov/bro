@@ -208,6 +208,15 @@ describe('matrix conformance — declared gaps stay gaps', () => {
     const events = manifestEvents(HOOK_MATRIX.hosts.codex!.manifest!);
     assert.equal(events.has('PostToolUseFailure'), false);
   });
+
+  test('devin declares and wires no pre-compact or pre-tool surface', () => {
+    const host = HOOK_MATRIX.hosts.devin!;
+    const events = manifestEvents(host.manifest!);
+    assert.equal(host.events['pre-compact'], undefined);
+    assert.equal(host.events['pre-tool'], undefined);
+    assert.equal(events.has('PreCompact'), false);
+    assert.equal(events.has('PreToolUse'), false);
+  });
 });
 
 // --- in-process extension hosts ------------------------------------------------

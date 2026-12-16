@@ -129,6 +129,7 @@ const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
 	"drive",
 	"status",
 	"ship",
+	"profile",
 	"help"
 ]);
 /** `/bro <head>` → exec the CLI (true) or hand the text to the model
@@ -643,6 +644,232 @@ function createCommandResolver(opts = {}) {
 		return resolved;
 	};
 }
+// packages/agent-plugins/adapter-core/src/completion-contract.ts
+const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: <target> <+1|-1|emoji>\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_<plane>_<read> tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"profile\":{\"summary\":\"Composable bro profile — core ⊕ config layers: personality + behavior [--json]\",\"spellings\":[\"profile\",\"self profile\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"list\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session <id>] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as <provider>/<model> [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall <client>\",\"spellings\":[\"clients\"]}}}";
+// packages/agent-plugins/adapter-core/src/completions.ts
+/**
+* `/bro` argument completion derived from the machine CLI contract.
+*
+* The adapter cannot shell out on every keystroke, and a hand-maintained
+* command table is exactly the drift this surface exists to prevent. So
+* the completer is a pure function over the contract rows completion can
+* consume. `scripts/gen-plugins.ts` reduces `contract/cli.json` to those
+* rows and rolldown inlines them into the shipped single-file adapters. A
+* command, group member, or contract-declared subcommand changes the
+* dropdown by regenerating the plugin artifacts — never by editing a
+* parallel vocabulary here.
+*
+* Position semantics mirror the host completion hook: the host passes
+* everything after `/bro` and replaces it with the accepted item's
+* `value`.
+*
+*   position 1  `/bro <x`        groups + flat verbs, prefix-filtered
+*   position 2  `/bro review <x` group → members
+*               `/bro act <x`    verb → contract-declared subcommands
+*   position 3  `/bro review act <x` grouped verb → subcommands
+*   deeper                       null — flags and values are not guessed
+*
+* An empty first token stays null so bare `/bro` still submits the board
+* refresh. An empty second token opens the member/subcommand list: that
+* discovery moment is why the dropdown exists.
+*/
+/** The committed machine contract, reduced and serialized by
+*  scripts/gen-plugins.ts. In the shipped adapter this module is bundled,
+*  so the rows are part of the single-file artifact. */
+const BRO_COMPLETION_CONTRACT = (() => {
+	try {
+		return JSON.parse(BRO_COMPLETION_CONTRACT_JSON);
+	} catch {
+		return {};
+	}
+})();
+function entrySink() {
+	return {
+		entries: [],
+		seen: /* @__PURE__ */ new Set()
+	};
+}
+function addEntry(sink, entry) {
+	if (sink.seen.has(entry.name)) return;
+	sink.seen.add(entry.name);
+	sink.entries.push(entry);
+}
+/** Position-1 vocabulary: groups first, then every visible flat verb.
+*  A group host (`plan`, `mesh`) has one value either way, so duplicates
+*  collapse by name. */
+function firstEntries(contract) {
+	const sink = entrySink();
+	for (const [name, group] of Object.entries(contract.groups ?? {})) addEntry(sink, {
+		name,
+		description: group.summary
+	});
+	for (const [name, command] of Object.entries(contract.commands ?? {})) if (command.hidden !== true) addEntry(sink, {
+		name,
+		description: command.summary
+	});
+	return sink.entries;
+}
+/** The visible members of one group, read from invocation spellings
+*  rather than group membership alone. That distinction matters for a
+*  group host: `plan` is in the plan group but `bro plan plan` is not a
+*  spelling, so it must not complete. */
+function memberName(probe) {
+	if (!probe.spelling.startsWith(probe.prefix)) return;
+	const member = probe.spelling.slice(probe.prefix.length);
+	if (member === "") return;
+	return member.includes(" ") ? void 0 : member;
+}
+function groupedMember(probe) {
+	for (const spelling of probe.command.spellings ?? []) {
+		const member = memberName({
+			spelling,
+			prefix: probe.prefix
+		});
+		if (member !== void 0) return member;
+	}
+}
+function groupEntries(query) {
+	const sink = entrySink();
+	const prefix = `${query.name} `;
+	for (const command of Object.values(query.contract.commands ?? {})) {
+		if (command.hidden === true) continue;
+		const member = groupedMember({
+			command,
+			prefix
+		});
+		if (member !== void 0) addEntry(sink, {
+			name: member,
+			description: command.summary
+		});
+	}
+	return sink.entries;
+}
+function mergeEntries(lists) {
+	const sink = entrySink();
+	for (const list of lists) for (const entry of list) addEntry(sink, entry);
+	return sink.entries;
+}
+/** Items for one vocabulary filtered by the typed token. `value` is
+*  the full replacement of the argument prefix, so position-2 items
+*  carry the head word. */
+function pick(query) {
+	const out = [];
+	for (const entry of query.entries) {
+		if (!entry.name.startsWith(query.token)) continue;
+		const item = {
+			value: query.head === void 0 ? entry.name : `${query.head} ${entry.name}`,
+			label: entry.name
+		};
+		if (entry.description !== void 0) item.description = entry.description;
+		out.push(item);
+	}
+	return out;
+}
+function firstPosition(request) {
+	if (request.token.length === 0) return null;
+	return pick({
+		entries: firstEntries(request.contract),
+		token: request.token
+	});
+}
+function commandRow(query) {
+	for (const [name, row] of Object.entries(query.contract.commands ?? {})) if (name === query.name) return row;
+}
+function verbEntries(query) {
+	const command = commandRow(query);
+	if (command === void 0) return [];
+	if (command.hidden === true) return [];
+	return Object.keys(command.contract?.subs ?? {}).map((name) => ({ name }));
+}
+function groupExists(query) {
+	return Object.hasOwn(query.contract.groups ?? {}, query.name);
+}
+/** Position 2 — the head's group members, else the verb's
+*  contract-declared subcommands. A group host (`pipeline`, `mesh`) is
+*  both, so its members and subcommands merge; an unknown head offers
+*  nothing. */
+function secondPosition(request) {
+	const head = request.tokens[0] ?? "";
+	const query = {
+		contract: request.contract,
+		name: head
+	};
+	if (groupExists(query)) return pick({
+		entries: mergeEntries([groupEntries(query), verbEntries(query)]),
+		token: request.token,
+		head
+	});
+	const subs = verbEntries(query);
+	if (subs.length === 0) return null;
+	return pick({
+		entries: subs,
+		token: request.token,
+		head
+	});
+}
+function visibleGroupedCommand(probe) {
+	if (probe.command.hidden === true) return false;
+	return (probe.command.spellings ?? []).includes(probe.spelling);
+}
+function groupedVerbSubs(query) {
+	const spelling = `${query.group} ${query.member}`;
+	for (const command of Object.values(query.contract.commands ?? {})) if (visibleGroupedCommand({
+		command,
+		spelling
+	})) return Object.keys(command.contract?.subs ?? {}).map((name) => ({ name }));
+	return [];
+}
+/** Position 3 — a grouped verb's contract-declared subcommands. The
+*  value carries the full grouped spelling because the host replaces
+*  the whole argument prefix. */
+function thirdPosition(request) {
+	const group = request.tokens[0] ?? "";
+	const member = request.tokens[1] ?? "";
+	if (!groupExists({
+		contract: request.contract,
+		name: group
+	})) return null;
+	if (member === "") return null;
+	const subs = groupedVerbSubs({
+		contract: request.contract,
+		group,
+		member
+	});
+	if (subs.length === 0) return null;
+	return pick({
+		entries: subs,
+		token: request.token,
+		head: `${group} ${member}`
+	});
+}
+function blockedToken(token) {
+	if (token.startsWith("\"")) return true;
+	if (token.startsWith("'")) return true;
+	return token.startsWith("-");
+}
+/** `/bro` argument completion over one CLI contract. Returns null when
+*  there is nothing honest to offer: an empty first token, a quoted
+*  token, a flag, an unknown head, a verb with no contract-declared
+*  subcommands, or anything past the grouped-verb subcommand
+*  position. */
+function completeBroArguments(contract, argumentPrefix) {
+	const tokens = argumentPrefix.split(" ");
+	const request = {
+		contract,
+		tokens,
+		token: tokens[tokens.length - 1] ?? ""
+	};
+	if (blockedToken(request.token)) return null;
+	if (tokens.length === 1) return firstPosition(request);
+	if (tokens.length === 2) return secondPosition(request);
+	if (tokens.length === 3) return thirdPosition(request);
+	return null;
+}
+/** The adapter's completion hook — the live checkout contract in
+*  development, the inlined contract in a shipped bundle. */
+function broArgumentCompletions(argumentPrefix) {
+	return completeBroArguments(BRO_COMPLETION_CONTRACT, argumentPrefix);
+}
 const CONTEXT_MESSAGE_TYPE = "bro-context";
 const TEXT_CONTENT_TYPE = "text";
 const TUI_MODE = "tui";
@@ -691,6 +918,7 @@ function promptText(event) {
 	return typeof turn.text === "string" ? turn.text : "";
 }
 function sharedBinding(host) {
+	const argumentCompletions = host.argumentCompletions?.bind(host);
 	return {
 		events: {
 			...LINEAGE_EVENTS,
@@ -703,7 +931,7 @@ function sharedBinding(host) {
 		paint: host.paint,
 		clear: clearBoardWidgets,
 		notify: host.notify,
-		argumentCompletions: void 0,
+		argumentCompletions,
 		refuseStop: host.refuseStop,
 		stopAlreadyRefused: host.stopAlreadyRefused,
 		stopAborted: host.stopAborted,
@@ -761,6 +989,7 @@ function trackHydration(raw, started, isCurrent, handlers) {
 * tools without a second channel.
 */
 function createBroDriver(host, api) {
+	const hostArgumentCompletions = host.argumentCompletions?.bind(host);
 	let board = null;
 	/** The cwd `board` was probed in — the snapshot is repo state, so a
 	*  consumer in another repository must never inherit it. Null-board
@@ -1039,7 +1268,7 @@ function createBroDriver(host, api) {
 	*  hands the model the same board JSON the widget renders. */
 	api.registerCommand("bro", {
 		description: "bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|drill|…), anything else routes to the model",
-		getArgumentCompletions: host.argumentCompletions,
+		getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
 		async handler(args, ctx) {
 			const trimmed = args.trim();
 			if (trimmed === "") {
@@ -1070,7 +1299,7 @@ function createBroDriver(host, api) {
 		const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
 		api.registerCommand(name, {
 			description: c.description,
-			getArgumentCompletions: host.argumentCompletions,
+			getArgumentCompletions: hostArgumentCompletions,
 			async handler(args, ctx) {
 				const argv = [c.verb, ...splitArgs(args)];
 				await dispatchArgs(argv, ctx);
@@ -2084,16 +2313,18 @@ function commonDirCall(dir, timeoutMs) {
 *  the same way `--path-format=absolute` does, but keeps a symlinked
 *  dir's alias, and callers hash the result (busSocketPath) —
 *  canonicalize so one repo yields one socket. */
-function cacheResolvedCommon(key, dir, common) {
+function resolvedCommonDir(dir, common) {
 	const abs = resolve(dir, common);
 	try {
-		const canonical = realpathSync(abs);
-		cacheGitCommonDir(key, canonical);
-		return canonical;
+		return realpathSync(abs);
 	} catch {
-		cacheGitCommonDir(key, abs);
 		return abs;
 	}
+}
+function cacheResolvedCommon(key, dir, common) {
+	const resolved = resolvedCommonDir(dir, common);
+	cacheGitCommonDir(key, resolved);
+	return resolved;
 }
 /** The repo's common git dir, absolute — the one place per-repo runtime
 *  state belongs, so linked worktrees resolve to the SAME directory
@@ -2234,6 +2465,16 @@ async function supervisedAsync(args, timeoutMs) {
 		]
 	};
 }
+/** The default bd call budget. BRO_BD_TIMEOUT_MS is an escape hatch for
+*  constrained operators and fast failure-injection tests; invalid input
+*  fails loud rather than silently widening or narrowing the budget. */
+function bdTimeoutMs() {
+	const raw = process.env.BRO_BD_TIMEOUT_MS;
+	if (raw === void 0) return 15e3;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n <= 0) throw new Error(`BRO_BD_TIMEOUT_MS must be a positive millisecond number, got "${raw}"`);
+	return n;
+}
 /** A missing `bd` reads "ENOENT" on a bare spawn but
 *  "failed to run command 'bd': No such file or directory" under the
 *  timeout supervisor — normalize so every consumer's ENOENT check
@@ -2243,7 +2484,8 @@ function normalizeSpawnErr(err) {
 	return /failed to (run command|execute process)[^\n]*no such file or directory/i.test(err) ? `ENOENT ${err}` : err;
 }
 function bd(args, cwd) {
-	const s = supervised(args, 15e3);
+	const timeoutMs = bdTimeoutMs();
+	const s = supervised(args, timeoutMs);
 	return execFileSync(s.cmd, s.argv, {
 		encoding: "utf8",
 		cwd,
@@ -2254,13 +2496,13 @@ function bd(args, cwd) {
 			"pipe"
 		],
 		windowsHide: true,
-		timeout: 15e3
+		timeout: timeoutMs
 	});
 }
 /** Non-throwing bd — same contract as gitTry for paths where beads is
 *  optional (merge slot, hooks): a missing binary or absent database must
 *  degrade, not stall. */
-function bdTry(args, timeoutMs = 15e3, cwd) {
+function bdTry(args, timeoutMs = bdTimeoutMs(), cwd) {
 	const s = supervised(args, timeoutMs);
 	const proc = spawnSync(s.cmd, s.argv, {
 		cwd,
@@ -2296,19 +2538,20 @@ function bdJson(args, cwd) {
 *  execFileSync-style shape (`.code/.stdout/.stderr`) so isBdNotFound
 *  and friends classify async failures exactly like sync ones. */
 function bdAsync(args, cwd) {
-	return supervisedAsync(args, 15e3).then((s) => {
+	const timeoutMs = bdTimeoutMs();
+	return supervisedAsync(args, timeoutMs).then((s) => {
 		const { proc, done } = spawnCollect(s.cmd, s.argv, cwd, void 0, { detached: true });
 		return new Promise((resolve, reject) => {
 			let timedOut = false;
 			const timer = setTimeout(() => {
 				timedOut = true;
 				killGroup(proc);
-			}, 15e3);
+			}, timeoutMs);
 			timer.unref?.();
 			done.then(({ code, out, err, error }) => {
 				clearTimeout(timer);
 				if (timedOut) {
-					reject(Object.assign(/* @__PURE__ */ new Error(`bd ${args[0] ?? ""} timed out after 15000ms`), {
+					reject(Object.assign(/* @__PURE__ */ new Error(`bd ${args[0] ?? ""} timed out after ${timeoutMs}ms`), {
 						code: "ETIMEDOUT",
 						stdout: out,
 						stderr: err,
@@ -2339,7 +2582,7 @@ function bdAsync(args, cwd) {
 }
 /** Non-throwing async bd — the spawnSync bdTry's twin for probe paths
 *  where beads is optional and must degrade, never stall. */
-function bdTryAsync(args, timeoutMs = 15e3, cwd) {
+function bdTryAsync(args, timeoutMs = bdTimeoutMs(), cwd) {
 	return supervisedAsync(args, timeoutMs).then((s) => {
 		const { proc, done } = spawnCollect(s.cmd, s.argv, cwd, void 0, { detached: true });
 		return new Promise((resolve) => {
@@ -3093,10 +3336,11 @@ function openPrivateSync({ path, flags }) {
 *  rides on the VERIFIED descriptor, not the open — O_TRUNC at open
 *  would empty a foreign-owned planted file before the owner check
 *  could refuse it. */
-function writePrivateFileSync({ path, data }) {
+function writePrivateFileSync({ path, data, exclusive }) {
+	const excl = exclusive === true ? constants.O_EXCL : 0;
 	const fd = openPrivateSync({
 		path,
-		flags: constants.O_WRONLY | constants.O_CREAT
+		flags: constants.O_WRONLY | constants.O_CREAT | excl
 	});
 	try {
 		privateFs.truncate(fd, 0);
@@ -3127,22 +3371,30 @@ function hookCacheEnabled(env = process.env) {
 function hookCacheDir(dir) {
 	if (!hookCacheEnabled()) return null;
 	try {
-		const common = gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
-		return common === null ? null : join(common, "bro", "hooks", "cache");
+		return cacheDirOfCommon(gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS));
 	} catch {
 		return null;
 	}
+}
+/** The pure tail both hookCacheDir twins share. */
+function cacheDirOfCommon(common) {
+	return common === null ? null : join(common, "bro", "hooks", "cache");
 }
 /** First-8-hex sha256 of the input — cache-file names never carry raw
 *  paths (spaces, unicode, length) or session ids. */
 function cacheKey(input) {
 	return createHash("sha256").update(input).digest("hex").slice(0, 8);
 }
+/** The pure decode both readCacheFile twins share — a non-object
+*  root is not a cache record. */
+function cacheRecordOfText(text) {
+	const raw = JSON.parse(text);
+	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+}
 /** Parse one cache record; undefined on missing/corrupt/wrong-shape. */
 function readCacheFile(file) {
 	try {
-		const raw = JSON.parse(readFileSync(file, "utf8"));
-		return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : void 0;
+		return cacheRecordOfText(readFileSync(file, "utf8"));
 	} catch {
 		return;
 	}
@@ -3150,20 +3402,50 @@ function readCacheFile(file) {
 /** Files older than this under the cache prefixes get swept on write —
 *  session-keyed records must not accumulate. Best-effort. */
 const CACHE_SWEEP_MS = 864e5;
+/** Bounded exclusive-tmp attempts — an attacker who preplants every
+*  retry name in a writable cache dir degrades the write to a recompute
+*  (fail-open), never to a followed symlink. */
+const TMP_WRITE_ATTEMPTS = 5;
+/** Tmp names stay pid-keyed (a reader/sweep can tell them apart) with a
+*  counter suffix per retry — the first name is the legacy one, later
+*  attempts step aside from whatever occupies it. */
+function cacheTmpPath(file, attempt) {
+	return attempt === 0 ? `${file}.${process.pid}.tmp` : `${file}.${process.pid}.${attempt}.tmp`;
+}
+/** Create the tmp record EXCLUSIVELY (O_EXCL — 'wx'): any pre-existing
+*  name — a planted symlink above all — refuses the open instead of
+*  being followed to a victim or truncated. On EEXIST a fresh counter
+*  name retires the collision; the last failure throws into the
+*  never-throws boundary. The rename onto the record path is atomic and
+*  not part of the race. */
+function writeCacheTmpSync(file, data) {
+	for (let attempt = 0; attempt < TMP_WRITE_ATTEMPTS; attempt++) {
+		const tmp = cacheTmpPath(file, attempt);
+		try {
+			writePrivateFileSync({
+				path: tmp,
+				data,
+				exclusive: true
+			});
+			return tmp;
+		} catch (err) {
+			if (err.code === "EEXIST") continue;
+			throw err;
+		}
+	}
+	throw new Error("cache tmp names exhausted");
+}
 /** Atomic write (tmp + rename — the snapshot contract: a reader mid-
 *  write sees the old record or none, never a torn one) plus the
 *  opportunistic same-prefix sweep. Records carry full config/guard
-*  payloads, so the write is owner-only (0600 via the private-files
-*  contract — a planted permissive tmp gets repaired, not inherited).
+*  payloads, so the write is owner-only and the tmp create is EXCLUSIVE
+*  (0600 via the private-files contract, O_EXCL against planted tmp
+*  names — a symlinked tmp is retried around, never followed).
 *  Never throws. */
 function writeCacheFile(file, record, prefix) {
 	try {
 		mkdirSync(dirname(file), { recursive: true });
-		const tmp = `${file}.${process.pid}.tmp`;
-		writePrivateFileSync({
-			path: tmp,
-			data: JSON.stringify(record)
-		});
+		const tmp = writeCacheTmpSync(file, JSON.stringify(record));
 		renameSync(tmp, file);
 		const dir = dirname(file);
 		const cutoff = Date.now() - CACHE_SWEEP_MS;
@@ -3174,15 +3456,18 @@ function writeCacheFile(file, record, prefix) {
 }
 /** Snapshot one path — statSync only when it exists (missing is the
 *  common case and stays one syscall). */
+/** The pure hit shape both statProbe twins share. */
+function probeHit(path, st) {
+	return {
+		path,
+		exists: true,
+		mtimeMs: st.mtimeMs,
+		size: st.size
+	};
+}
 function statProbe(path) {
 	try {
-		const st = statSync(path);
-		return {
-			path,
-			exists: true,
-			mtimeMs: st.mtimeMs,
-			size: st.size
-		};
+		return probeHit(path, statSync(path));
 	} catch {
 		return {
 			path,
@@ -3190,16 +3475,18 @@ function statProbe(path) {
 		};
 	}
 }
+/** One recorded probe against its fresh stat — the pure comparison
+*  both probesHold twins share. */
+function probeHolds(recorded, now) {
+	if (typeof recorded.path !== "string" || typeof recorded.exists !== "boolean") return false;
+	if (now.exists !== recorded.exists) return false;
+	return !now.exists || now.mtimeMs === recorded.mtimeMs && now.size === recorded.size;
+}
 /** Every recorded probe still holds? A flipped existence bit or a
 *  changed mtime/size anywhere misses. A recorded-exists path missing
 *  its stats is doubt → stale (fail-safe toward rescan). */
 function probesHold(probes) {
-	for (const p of probes) {
-		if (typeof p.path !== "string" || typeof p.exists !== "boolean") return false;
-		const now = statProbe(p.path);
-		if (now.exists !== p.exists) return false;
-		if (now.exists && (now.mtimeMs !== p.mtimeMs || now.size !== p.size)) return false;
-	}
+	for (const p of probes) if (!probeHolds(p, statProbe(p.path))) return false;
 	return true;
 }
 /** Deep JSON-data check — a record that can't round-trip (functions,
@@ -6605,6 +6892,15 @@ function loadTsConfig(name, path) {
 		return JSON.parse(out);
 	}
 }
+/** The load-failure warning both config-file read twins emit — the
+*  hint translates the loader's raw error into the repo's fix. */
+function warnConfigLoadFailure(name, err) {
+	const msg = err instanceof Error ? err.message : String(err);
+	let hint = ` (${msg})`;
+	if (/module is not defined|exports is not defined/.test(msg)) hint = " (this repo is ESM — use `export default`, not module.exports)";
+	else if (/Transform failed|Expected identifier/.test(msg)) hint = " (this dir resolves as CommonJS — use `module.exports` or add `\"type\": \"module\"` to package.json)";
+	console.error(`warning: ${name} failed to load — skipping${hint}`);
+}
 /** Reads one config file; undefined = failed (caller falls back to
 *  jsonl-only — a broken file must not silently enable beads). Hand-edited
 *  user config is JSONC, not JSON (CONTRIBUTING: parse with jsonc-parser,
@@ -6625,15 +6921,11 @@ function readConfigFile(name, path) {
 		const parsed = (0, import_main.parse)(text, errors, { allowTrailingComma: true });
 		if (errors.length > 0) {
 			const first = errors[0];
-			throw new Error(`${first.error}${first.offset !== void 0 ? ` (offset ${first.offset})` : ""}`);
+			throw new Error(`${(0, import_main.printParseErrorCode)(first.error)}${first.offset !== void 0 ? ` (offset ${first.offset})` : ""}`);
 		}
 		return parsed;
 	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		let hint = ` (${msg})`;
-		if (/module is not defined|exports is not defined/.test(msg)) hint = " (this repo is ESM — use `export default`, not module.exports)";
-		else if (/Transform failed|Expected identifier/.test(msg)) hint = " (this dir resolves as CommonJS — use `module.exports` or add `\"type\": \"module\"` to package.json)";
-		console.error(`warning: ${name} failed to load — skipping${hint}`);
+		warnConfigLoadFailure(name, err);
 		return;
 	}
 }
@@ -6671,11 +6963,17 @@ function mainWorktreeRoot(cwd) {
 		const gitfile = join(dir, ".git");
 		try {
 			if (!statSync(gitfile).isFile()) continue;
-			const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitfile, "utf8"));
-			if (m && resolve(dir, m[1].trim()) === common) return dir;
+			if (gitfilePinsCommon(readFileSync(gitfile, "utf8"), dir, common)) return dir;
 		} catch {}
 	}
 	return null;
+}
+/** The pure `.git`-file match both mainWorktreeRoot twins share — the
+*  checkout's own marker is the only back-pointer a `--separate-git-dir`
+*  layout leaves. */
+function gitfilePinsCommon(content, dir, common) {
+	const target = /^gitdir:\s*(.+)$/m.exec(content)?.[1];
+	return target !== void 0 && resolve(dir, target.trim()) === common;
 }
 /** The three config layers, ascending precedence — global user, then
 *  committed project, then gitignored local override. */
@@ -6761,29 +7059,58 @@ function layerRecordFile(cacheDir, dirHash, layer) {
 function layerRecordKey(base, layer) {
 	return cacheKey(layer === "global" ? `${base}@${globalConfigDir()}` : base);
 }
+/** The hit payload half of record validation — a hand-edited or
+*  version-stale record must not feed a malformed hit to the merge. */
+function layerRecordHitValid(hit, layer) {
+	if (hit === null) return true;
+	if (typeof hit !== "object" || Array.isArray(hit)) return false;
+	if (hit.layer !== layer || typeof hit.dir !== "string" || typeof hit.file !== "string") return false;
+	const raw = hit.raw;
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+	if (!isJsonData(raw)) return false;
+	return hit.pluginsRaw === void 0 || isJsonData(hit.pluginsRaw);
+}
+/** Pure record validation both layer-record read twins share: every
+*  field the merge contract needs is proven here, EXCEPT the probe
+*  fingerprint hold (that check is IO — statProbe vs statProbeAsync).
+*  Undefined means miss → live scan (fail-open). */
+function layerRecordShape(rec, base, layer) {
+	if (rec.v !== 1 || rec.dir !== base || rec.layer !== layer) return;
+	if (!Array.isArray(rec.probes) || !Array.isArray(rec.broken)) return;
+	if (!rec.broken.every((b) => typeof b === "string")) return;
+	if (typeof rec.ts === "number" && Date.now() - rec.ts >= TS_LAYER_RECORD_TTL_MS) return;
+	const hit = rec.hit;
+	if (!layerRecordHitValid(hit, layer)) return;
+	return {
+		probes: rec.probes,
+		hit,
+		broken: rec.broken
+	};
+}
 function readLayerRecord(cacheDir, base, layer) {
 	if (cacheDir === null) return;
 	try {
 		const rec = readCacheFile(layerRecordFile(cacheDir, layerRecordKey(base, layer), layer));
-		if (rec === void 0 || rec.v !== 1 || rec.dir !== base || rec.layer !== layer) return;
-		if (!Array.isArray(rec.probes) || !Array.isArray(rec.broken) || !rec.broken.every((b) => typeof b === "string")) return;
-		if (typeof rec.ts === "number" && Date.now() - rec.ts >= TS_LAYER_RECORD_TTL_MS) return;
-		if (!probesHold(rec.probes)) return;
-		const hit = rec.hit;
-		if (hit !== null && (typeof hit !== "object" || Array.isArray(hit) || hit.layer !== layer || typeof hit.dir !== "string" || typeof hit.file !== "string" || typeof hit.raw !== "object" || hit.raw === null || Array.isArray(hit.raw) || !isJsonData(hit.raw) || hit.pluginsRaw !== void 0 && !isJsonData(hit.pluginsRaw))) return;
+		if (rec === void 0) return;
+		const shape = layerRecordShape(rec, base, layer);
+		if (shape === void 0 || !probesHold(shape.probes)) return;
 		return {
-			hit,
-			broken: rec.broken
+			hit: shape.hit,
+			broken: shape.broken
 		};
 	} catch {
 		return;
 	}
 }
-function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
-	if (cacheDir === null) return;
+/** Pure record construction both write twins share. Undefined means the
+*  scan result must not be cached: a scan that touched an existing .ts
+*  may have evaluated code, so the record is written only when the
+*  parsed shapes serialize losslessly — functions/cycles would silently
+*  corrupt on the way back. */
+function buildLayerRecord(base, layer, probes, hit, broken) {
 	const tsTainted = probes.some((p) => p.exists && p.path.endsWith(".ts"));
 	if (hit !== null && (!isJsonData(hit.raw) || hit.pluginsRaw !== void 0 && !isJsonData(hit.pluginsRaw))) return;
-	const record = {
+	return {
 		v: 1,
 		dir: base,
 		layer,
@@ -6792,6 +7119,11 @@ function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
 		hit,
 		broken
 	};
+}
+function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
+	if (cacheDir === null) return;
+	const record = buildLayerRecord(base, layer, probes, hit, broken);
+	if (record === void 0) return;
 	writeCacheFile(layerRecordFile(cacheDir, layerRecordKey(base, layer), layer), record, "config-layer-");
 }
 /** One candidate config file — 'missing' lets the next name try,
@@ -6800,12 +7132,10 @@ function writeLayerRecord(cacheDir, base, layer, probes, hit, broken) {
 *  layer. `probes`, when passed, records the stat fingerprint of every
 *  candidate looked at — the layer record cache's invalidation set
 *  (spec bro-gwh2a). */
-function probeLayerCandidate(layer, dir, name, layers, broken, probes) {
-	const path = join(dir, name);
-	const probe = statProbe(path);
-	probes?.push(probe);
-	if (!probe.exists) return "missing";
-	const raw = readConfigFile(name, path);
+/** The pure half of a candidate probe, given the file's loaded raw —
+*  both scan IO twins share it. A valid non-object root ("str", […], 42)
+*  is not a config — spreading it would silently produce garbage keys. */
+function absorbLayerRaw(layer, dir, name, path, raw, layers, broken) {
 	if (raw === void 0 || !isPlainObject(raw)) {
 		if (raw !== void 0) console.error(`${name}: root must be an object — skipping`);
 		broken.push(path);
@@ -6824,6 +7154,13 @@ function probeLayerCandidate(layer, dir, name, layers, broken, probes) {
 	});
 	return "loaded";
 }
+function probeLayerCandidate(layer, dir, name, layers, broken, probes) {
+	const path = join(dir, name);
+	const probe = statProbe(path);
+	probes?.push(probe);
+	if (!probe.exists) return "missing";
+	return absorbLayerRaw(layer, dir, name, path, readConfigFile(name, path), layers, broken);
+}
 /** Probe one dir's candidate names for a layer — the first existing
 *  file wins the dir. A broken file stops the dir's remaining names
 *  (.ts precedence never promotes the sibling .json) but not the layer:
@@ -6839,7 +7176,11 @@ function scanConfigLayerDir(layer, dir, layers, broken, probes) {
 function scanConfigLayer(layer, dirs, layers, broken, probes) {
 	for (const dir of dirs) if (scanConfigLayerDir(layer, dir, layers, broken, probes)) return;
 }
-function loadConfig(cwd = process.cwd(), sections = {}, only) {
+/** The pure merge tail both loadConfig twins share — given the layer
+*  scan result, every step here is computation: precedence merge,
+*  section schemas, the global-only fleet-cap pin, and the routing
+*  chain cross-validation. */
+function configFromLayers({ layers, broken }, sections) {
 	const fallback = (stores) => {
 		const config = {
 			...DEFAULT_CONFIG,
@@ -6848,7 +7189,6 @@ function loadConfig(cwd = process.cwd(), sections = {}, only) {
 		applySections(config, {}, sections);
 		return config;
 	};
-	const { layers, broken } = loadConfigLayers(cwd, only);
 	if (layers.length === 0) return fallback(broken.length > 0 ? ["jsonl"] : [...DEFAULT_CONFIG.stores]);
 	let merged = {};
 	for (const hit of layers) merged = deepMerge(merged, hit.raw);
@@ -6862,27 +7202,49 @@ function loadConfig(cwd = process.cwd(), sections = {}, only) {
 		plugins: Array.isArray(merged.plugins) ? merged.plugins.filter((v) => typeof v === "string") : []
 	};
 	applySections(config, merged, sections);
+	pinGlobalFleetCaps(config, layers);
+	dropUnpinnedRoutingEntries(config);
+	return config;
+}
+/** fleet.providerCaps is machine-wide operator policy — the caps are
+*  counted across every repo and every session source, so only the
+*  global layer may set them. A repo-layer entry (committed policy or
+*  a checkout's local file) would let one repo raise its own ceiling;
+*  warn and pin the global-layer value over whatever the merge made. */
+function pinGlobalFleetCaps(config, layers) {
 	if (layers.some((l) => l.layer !== "global" && isPlainObject(l.raw.fleet) && "providerCaps" in l.raw.fleet)) console.error("bro.config: fleet.providerCaps is global-only operator policy — repo-layer value ignored (set it in the global config)");
 	const globalFleet = layers.find((l) => l.layer === "global")?.raw.fleet;
 	config.fleet = {
 		...config.fleet,
 		providerCaps: fleetProviderCaps(isPlainObject(globalFleet) ? globalFleet.providerCaps : void 0)
 	};
+}
+/** One routing-chain entry is sound only WITH its model pin — inline,
+*  or inherited from providers.<name>.model. An unpinned entry falls
+*  back to the lane default at use-time and leaks the wrong model into
+*  the lane (drill 2026-10-30 minimax-model-mismatch, bro-1lvvx). */
+function routingEntryPinned(cls, config, entry) {
+	if (entry.model !== void 0) return true;
+	if ((Object.hasOwn(config.providers, entry.provider) ? config.providers[entry.provider] : void 0)?.model !== void 0) return true;
+	console.error(`bro.config: fleet.routing.${cls}.chain entry '${entry.provider}' pins no model and providers.${entry.provider} carries none — entry dropped`);
+	return false;
+}
+/** Cross-section validation — the sections parse independently, so the
+*  routing chain drops land here where both sides are resolved. An
+*  entry naming an unknown provider stays a use-time error, not a
+*  parse-time drop. */
+function dropUnpinnedRoutingEntries(config) {
 	for (const [cls, row] of Object.entries(config.fleet.routing)) {
-		const chain = row.chain.filter((e) => {
-			if (e.model !== void 0) return true;
-			if (config.providers[e.provider]?.model !== void 0) return true;
-			console.error(`bro.config: fleet.routing.${cls}.chain entry '${e.provider}' pins no model and providers.${e.provider} carries none — entry dropped`);
-			return false;
-		});
-		if (chain.length !== row.chain.length) {
-			if (chain.length === 0) {
-				console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
-				delete config.fleet.routing[cls];
-			} else row.chain = chain;
-		}
+		const chain = row.chain.filter((e) => routingEntryPinned(cls, config, e));
+		if (chain.length === row.chain.length) continue;
+		if (chain.length === 0) {
+			console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
+			delete config.fleet.routing[cls];
+		} else row.chain = chain;
 	}
-	return config;
+}
+function loadConfig(cwd = process.cwd(), sections = {}, only) {
+	return configFromLayers(loadConfigLayers(cwd, only), sections);
 }
 /** Relative specs anchor at the config's own dir — an inherited config's
 *  `./x.ts` plugin must resolve in the main worktree, not the linked
@@ -8800,7 +9162,7 @@ const beadsConnector = {
 				if (own.length > 0) {
 					let wiring = "";
 					try {
-						const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors);
+						const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors, { quiet: true });
 						const cur = rev.currentPrAsync === void 0 ? await Promise.resolve(rev.currentPr()) : await rev.currentPrAsync();
 						if (cur && cur.state === "OPEN" && own[0].id !== void 0) wiring = ` — or wire the landing: \`bro act wait ${cur.pr} --bead ${own[0].id} --merge --cleanup\` (the bead closes when the commits land, never at handoff)`;
 					} catch {}
@@ -8895,11 +9257,13 @@ async function remoteUrlAsync(dir) {
 	return r.code === 0 && r.out.trim() !== "" ? r.out.trim() : void 0;
 }
 /** Auto-detect picks memoized per (kind, dir, remote URL, registry
-*  shape) — a command resolves the same facade twice (auth gate, then
-*  the facade itself); the memo keeps the ambiguity warning single.
-*  The URL sits in the key so a mid-process `git remote set-url`
-*  re-resolves instead of serving a stale pick; registry length does
-*  the same for a later registerConnector. */
+*  shape, diagnostics mode) — a command resolves the same facade twice
+*  (auth gate, then the facade itself); the memo keeps the ambiguity
+*  warning single. The URL sits in the key so a mid-process
+*  `git remote set-url` re-resolves instead of serving a stale pick;
+*  registry length does the same for a later registerConnector. The
+*  diagnostics mode sits in the key because quiet hook resolution must
+*  not consume the one warning an operator spelling would have seen. */
 const pickMemo = /* @__PURE__ */ new Map();
 /** Ambiguity warning policy — only the bare eligible[0] fallback
 *  deserves a pin hint: a remote or project-layout claim is the
@@ -8915,6 +9279,13 @@ function warnIfAmbiguous(kind, providers, pick, claimed) {
 	if (pick === providers[0] && others.length > 0 && others.every(nameOnly)) return;
 	console.error(`warning: ${providers.map((c) => c.name).join(", ")} all provide "${kind}" — using ${pick.name}; set connectors.${kind} in bro.config.json`);
 }
+/** Hook planes need the same pick with none of the operator advice. The
+*  seam stays outside warnIfAmbiguous so the warning policy itself keeps
+*  one shape: decide whether an ambiguous pick deserves a pin hint. */
+function warnAmbiguityUnlessQuiet(kind, providers, pick, claimed, quiet) {
+	if (quiet) return;
+	warnIfAmbiguous(kind, providers, pick, claimed);
+}
 /** The named-connector short-circuit — an explicit `connector:`/`prefer`
 *  pin wins outright and never pays the remote probe. */
 function namedConnector(kind, providers, opts) {
@@ -8927,8 +9298,8 @@ function namedConnector(kind, providers, opts) {
 /** Auto-detect once the remote URL is resolved — memo + remote/dir
 *  match + ambiguity warning. Shared by the sync and async picks so
 *  both resolve through identical precedence. */
-function pickConnectorAuto(kind, ctx, providers, url) {
-	const key = `${kind}\0${ctx.dir}\0${url ?? ""}\0${registry.length}`;
+function pickConnectorAuto(kind, ctx, providers, url, quiet = false) {
+	const key = `${kind}\0${ctx.dir}\0${url ?? ""}\0${registry.length}\0${String(quiet)}`;
 	const memo = pickMemo.get(key);
 	if (memo !== void 0) return memo;
 	const eligible = providers.filter((c) => c.optIn !== true && !c.optInFacades?.includes(kind));
@@ -8936,7 +9307,7 @@ function pickConnectorAuto(kind, ctx, providers, url) {
 	const dir = remote === void 0 ? eligible.find((c) => c.matchDir?.(ctx.dir)) : void 0;
 	const pick = remote ?? dir ?? eligible[0];
 	if (!pick) throw new Error(providers.length === 0 ? `no connector provides "${kind}"` : `every "${kind}" provider is opt-in — set connectors.${kind} in bro.config.json`);
-	warnIfAmbiguous(kind, providers, pick, remote !== void 0 || dir !== void 0);
+	warnAmbiguityUnlessQuiet(kind, providers, pick, remote !== void 0 || dir !== void 0, quiet);
 	pickMemo.set(key, pick);
 	return pick;
 }
@@ -8944,13 +9315,13 @@ function pickConnectorAuto(kind, ctx, providers, url) {
 *  probing so both resolve through the same precedence. */
 function pickConnector(kind, ctx, opts) {
 	const providers = registry.filter((c) => typeof c[kind] === "function");
-	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, remoteUrl(ctx.dir));
+	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, remoteUrl(ctx.dir), opts.quiet === true);
 }
 /** Async pickConnector — the remote probe rides gitTryAsync so a hook
 *  sweep's resolution doesn't freeze sibling timers on spawnSync. */
 async function pickConnectorAsync(kind, ctx, opts) {
 	const providers = registry.filter((c) => typeof c[kind] === "function");
-	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, await remoteUrlAsync(ctx.dir));
+	return namedConnector(kind, providers, opts) ?? pickConnectorAuto(kind, ctx, providers, await remoteUrlAsync(ctx.dir), opts.quiet === true);
 }
 /** Resolve the facade a command needs. Throws when nothing provides it —
 *  callers that probe rather than require should catch or pre-check
@@ -8979,8 +9350,11 @@ async function facadeNameAsync(kind, ctx, opts = {}) {
 }
 /** facade('reviews') bound to a dir — the common resolution path for
 *  review-host commands (act/debt/hooks). */
-function reviewHost(dir = process.cwd(), prefer) {
-	return facade("reviews", { dir }, { prefer });
+function reviewHost(dir = process.cwd(), prefer, opts = {}) {
+	return facade("reviews", { dir }, {
+		prefer,
+		quiet: opts.quiet
+	});
 }
 /** Async-resolution tasksAsync — the probe-path twin for hook sweeps:
 *  identical precedence, but the connector pick's remote probe rides
@@ -9037,7 +9411,7 @@ function taskStoreFromPick(pick, dir) {
 * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 "".isWellFormed;
-// node_modules/smol-toml/dist/index.js
+// ../../bro/node_modules/smol-toml/dist/index.js
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause

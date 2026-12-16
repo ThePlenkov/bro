@@ -20,6 +20,7 @@ import {
   isBdNotFound,
   probeBdCompat,
   initBeadsStealth,
+  bdTimeoutMs,
   bdTryAsync,
 } from './bd.ts';
 
@@ -286,6 +287,24 @@ exit 0
       if (previousCount === undefined) delete process.env.FAKE_TIMEOUT_COUNT;
       else process.env.FAKE_TIMEOUT_COUNT = previousCount;
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe('bdTimeoutMs', () => {
+  test('BRO_BD_TIMEOUT_MS overrides the default budget and invalid input fails loud', () => {
+    const prev = process.env.BRO_BD_TIMEOUT_MS;
+    try {
+      delete process.env.BRO_BD_TIMEOUT_MS;
+      assert.equal(bdTimeoutMs(), 15_000);
+      process.env.BRO_BD_TIMEOUT_MS = '350';
+      assert.equal(bdTimeoutMs(), 350);
+      process.env.BRO_BD_TIMEOUT_MS = 'soon';
+      assert.throws(() => bdTimeoutMs(), /positive millisecond number/);
+    } finally {
+      if (prev === undefined) delete process.env.BRO_BD_TIMEOUT_MS;
+      else process.env.BRO_BD_TIMEOUT_MS = prev;
     }
   });
 });

@@ -57,6 +57,10 @@ export function usage(exitCode: ExitCode = 2): never {
                                 lead's affinity key (spec/epic/area/path),
                                 one worktree, one worker, one PR
                                 (loop.batch, 1 = solo)
+  --parallel K                   max collision-free clumps in flight —
+                                beads sharing any affinity key never
+                                co-run; unclear domains serialize
+                                (loop.parallel, 1 = serial)
   --every SEC                    supervised loop cadence, ≥${MIN_INTERVAL_SEC}s
   --interval SEC                 gate poll interval, ≥0.1s (60)`,
     exitCode
@@ -101,6 +105,7 @@ const LOOP_VALUE_FLAGS = new Set([
   '--disk-min-slots',
   '--batch',
   '--batch-min-priority',
+  '--parallel',
   '--interval',
   '--every',
   '--label',

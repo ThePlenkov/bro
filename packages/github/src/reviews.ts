@@ -38,7 +38,11 @@ import type {
   ReviewFacade,
   ReactionKind,
   ReactionResult,
+  RequiredCheckSpec,
+  RequiredCheckSnapshot,
   ReviewThread,
+  ReviewThreadMutation,
+  ReviewThreadMutationOutcome,
   ScanOpts,
   StackMembership,
   VetoReview,
@@ -147,6 +151,7 @@ interface CommitCheckRun {
   name?: string;
   status?: string;
   conclusion?: string | null;
+  app?: { id?: number | string } | null;
 }
 
 interface CommitStatus {
@@ -157,11 +162,15 @@ interface CommitStatus {
 const runInfo = (r: CommitCheckRun): CheckInfo => {
   const done = r.status === 'completed';
   const conclusion = r.conclusion ?? '';
-  return {
+  const info: CheckInfo = {
     name: r.name ?? '',
     state: done ? conclusion.toUpperCase() : (r.status ?? 'queued').toUpperCase(),
     bucket: done ? (RUN_CONCLUSION_BUCKET.get(conclusion) ?? 'fail') : 'pending',
   };
+  // The reporting app's integration id — the scoping key tree-identical
+  // evidence inheritance matches against the ruleset's pin (bro-3ski8).
+  if (r.app?.id !== undefined) info.app = String(r.app.id);
+  return info;
 };
 
 const statusInfo = (st: CommitStatus): CheckInfo => ({
@@ -187,6 +196,14 @@ function commitChecks(repo: string, sha: string): CheckInfo[] {
   return [...runs.map(runInfo), ...statuses.map(statusInfo)].filter(c => c.name !== '');
 }
 
+/** The git tree sha a commit carries — the content address BRO-21
+ *  evidence compares before inheriting PR-scoped check results. */
+function commitTree(repo: string, sha: string): string | undefined {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error('commitTree: invalid commit sha');
+  const commit = ghJson<{ tree?: { sha?: string } }>(['api', `repos/${repo}/git/commits/${sha}`]);
+  return commit.tree?.sha;
+}
+
 /** Every page of a 100-per-page endpoint, read until a short page. */
 function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
   const out: T[] = [];
@@ -203,7 +220,12 @@ type Ruleset = {
   conditions?: { ref_name?: { include?: string[]; exclude?: string[] } };
   rules?: Array<{
     type?: string;
-    parameters?: { required_status_checks?: Array<{ context?: string }> };
+    parameters?: {
+      required_status_checks?: Array<{
+        context?: string;
+        integration_id?: number | string | null;
+      }>;
+    };
   }>;
 };
 
@@ -278,22 +300,68 @@ const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
   return anyRefMatches(condition.include, baseRef) && !anyRefMatches(condition.exclude, baseRef);
 };
 
+/** Every required-check declaration of the applicable live rulesets,
+ *  in declaration order. */
+const requiredDeclarations = (
+  rulesets: Ruleset[],
+  baseRef: string
+): Array<{ context?: string; integration_id?: number | string | null }> =>
+  rulesets
+    .filter(r => r.enforcement !== 'disabled')
+    .filter(r => appliesToRef(r, baseRef))
+    .flatMap(r =>
+      (r.rules ?? [])
+        .filter(rule => rule.type === 'required_status_checks')
+        .flatMap(rule => rule.parameters?.required_status_checks ?? [])
+    );
+
 const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
   ...new Set(
-    rulesets
-      .filter(r => r.enforcement !== 'disabled')
-      .filter(r => appliesToRef(r, baseRef))
-      .flatMap(r =>
-        (r.rules ?? [])
-          .filter(rule => rule.type === 'required_status_checks')
-          .flatMap(rule =>
-            (rule.parameters?.required_status_checks ?? []).flatMap(check =>
-              check.context === undefined ? [] : [check.context]
-            )
-          )
-      )
+    requiredDeclarations(rulesets, baseRef).flatMap(check =>
+      check.context === undefined ? [] : [check.context]
+    )
   ),
 ];
+
+/** The required checks with their integration pins (bro-3ski8) —
+ *  deduped by context, pinned over unpinned. A pin is strictly more
+ *  specific information, so merging duplicate declarations across
+ *  rulesets never loses it: an unpinned first declaration upgrades
+ *  when a later ruleset pins the same context. A context declared
+ *  without integration_id — or with the API's explicit null — accepts
+ *  a report from any source, so its spec carries no app. */
+/** The integration pin one declaration carries — undefined when the
+ *  API answers no id OR an explicit null: String(null) must never
+ *  become the literal pin 'null'. */
+const pinOf = (check: { integration_id?: number | string | null }): string | undefined => {
+  if (check.integration_id == null) return undefined;
+  return String(check.integration_id);
+};
+
+/** Whether the incoming declaration replaces the spec the merge holds:
+ *  a missing spec always yields; a pin is strictly more specific than
+ *  no pin, so an unpinned spec upgrades — a pinned one never does. */
+const specUpgrades = (
+  existing: RequiredCheckSpec | undefined,
+  pin: string | undefined
+): boolean => {
+  if (existing === undefined) return true;
+  if (pin === undefined) return false;
+  return existing.app === undefined;
+};
+
+const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] => {
+  const byName = new Map<string, RequiredCheckSpec>();
+  for (const check of requiredDeclarations(rulesets, baseRef)) {
+    if (check.context === undefined) continue;
+    const pin = pinOf(check);
+    if (!specUpgrades(byName.get(check.context), pin)) continue;
+    const spec: RequiredCheckSpec = { name: check.context };
+    if (pin !== undefined) spec.app = pin;
+    byName.set(check.context, spec);
+  }
+  return [...byName.values()];
+};
 
 function listedRulesets(raw: unknown): Ruleset[] {
   const pages = Array.isArray(raw) ? raw : [];
@@ -324,7 +392,8 @@ function detailedRulesets(
     .map(r => detail(`repos/${repo}/rulesets/${rulesetId(r)}`));
 }
 
-function requiredStatusChecks(t: PrTarget): string[] {
+/** The PR base's applicable live rulesets, detail documents only. */
+function applicableRulesets(t: PrTarget): { rulesets: Ruleset[]; baseRef: string } {
   const { baseRef } = prMeta(t);
   const raw = ghJson<unknown>([
     'api',
@@ -333,7 +402,24 @@ function requiredStatusChecks(t: PrTarget): string[] {
     `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
   ]);
   const rulesets = detailedRulesets(t.repo, raw, path => ghJson<Ruleset>(['api', path]));
-  return requiredContexts(rulesets, baseRef);
+  return { rulesets, baseRef };
+}
+
+/** Both ruleset reads from ONE applicable-rulesets resolution — the
+ *  contexts and their app pins derive from the same snapshot, so one
+ *  evidence poll pays one ruleset fetch and the two answers can never
+ *  observe different PR bases (bro-3ski8). */
+function requiredCheckSnapshot(t: PrTarget): RequiredCheckSnapshot {
+  const { rulesets, baseRef } = applicableRulesets(t);
+  return { contexts: requiredContexts(rulesets, baseRef), specs: requiredSpecs(rulesets, baseRef) };
+}
+
+function requiredStatusChecks(t: PrTarget): string[] {
+  return requiredCheckSnapshot(t).contexts;
+}
+
+function requiredStatusCheckSpecs(t: PrTarget): RequiredCheckSpec[] {
+  return requiredCheckSnapshot(t).specs;
 }
 
 function checkAnnotations(
@@ -2138,6 +2224,208 @@ function graphql(query: string, vars: Record<string, string>): void {
   }
 }
 
+/** GitHub accepts far more aliases than this, but small chunks keep one
+ *  malformed/host-rejected mutation batch from becoming a second rate-limit
+ *  problem of its own. */
+const THREAD_MUTATION_BATCH_SIZE = 25;
+
+function threadMutationField(mutation: ReviewThreadMutation, index: number): string {
+  if (mutation.action === 'reply') {
+    return (
+      `m${index}: addPullRequestReviewThreadReply` +
+      `(input:{pullRequestReviewThreadId:$t${index},body:$b${index}}){comment{id}}`
+    );
+  }
+  return `m${index}: resolveReviewThread(input:{threadId:$id${index}}){thread{isResolved}}`;
+}
+
+function threadMutationVariables(
+  mutation: ReviewThreadMutation,
+  index: number
+): [string, string][] {
+  if (mutation.action === 'reply') {
+    return [
+      [`t${index}`, mutation.threadId],
+      [`b${index}`, mutation.body],
+    ];
+  }
+  return [[`id${index}`, mutation.threadId]];
+}
+
+function threadMutationVariableTypes(mutation: ReviewThreadMutation, index: number): string[] {
+  return mutation.action === 'reply'
+    ? [`$t${index}:ID!`, `$b${index}:String!`]
+    : [`$id${index}:ID!`];
+}
+
+function threadMutationBatchArgs(mutations: readonly ReviewThreadMutation[]): string[] {
+  const types = mutations.flatMap((m, i) => threadMutationVariableTypes(m, i));
+  const fields = mutations.map((m, i) => threadMutationField(m, i));
+  const args = ['api', 'graphql', '-f', `query=mutation(${types.join(',')}){${fields.join(' ')}}`];
+  for (const [key, value] of mutations.flatMap((m, i) => threadMutationVariables(m, i))) {
+    args.push('-f', `${key}=${value}`);
+  }
+  return args;
+}
+
+function applyThreadMutationDirect(mutation: ReviewThreadMutation): void {
+  if (mutation.action === 'reply') {
+    graphql(
+      'mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b}){comment{id}}}',
+      { t: mutation.threadId, b: mutation.body }
+    );
+    return;
+  }
+  graphql('mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}', {
+    id: mutation.threadId,
+  });
+}
+
+function fallbackThreadMutations(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  return mutations.map(mutation => {
+    try {
+      applyThreadMutationDirect(mutation);
+      return { ok: true };
+    } catch {
+      // Host errors can quote the mutation input; the outcome attributes
+      // the failure without replaying untrusted content into a later error.
+      return { ok: false, error: 'host thread mutation failed' };
+    }
+  });
+}
+
+function mutationErrorHitsAlias(errors: unknown, alias: string): boolean {
+  if (!Array.isArray(errors)) {
+    return false;
+  }
+  return errors.some(err => {
+    if (typeof err !== 'object' || err === null) {
+      return false;
+    }
+    const path = (err as { path?: unknown }).path;
+    return Array.isArray(path) && path[0] === alias;
+  });
+}
+
+function missingAliasOutcome(errors: unknown, alias: string): ReviewThreadMutationOutcome {
+  return {
+    ok: false,
+    error: mutationErrorHitsAlias(errors, alias)
+      ? 'host reported the thread mutation failed'
+      : 'host returned no result for the thread mutation',
+  };
+}
+
+function parseThreadMutationBatch(
+  res: { data?: Record<string, unknown | null> | null; errors?: unknown },
+  count: number
+): ReviewThreadMutationOutcome[] | undefined {
+  const data = res.data;
+  if (data === undefined || data === null) {
+    return undefined;
+  }
+  const fields = new Map(Object.entries(data));
+  return Array.from({ length: count }, (_, index) => {
+    const alias = `m${index}`;
+    const outcome = fields.get(alias);
+    return outcome !== null && outcome !== undefined
+      ? ({ ok: true } as const)
+      : missingAliasOutcome(res.errors, alias);
+  });
+}
+
+function executeThreadMutationBatch(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] | undefined {
+  try {
+    const res = ghJson<{ data?: Record<string, unknown | null> | null; errors?: unknown }>(
+      threadMutationBatchArgs(mutations)
+    );
+    return parseThreadMutationBatch(res, mutations.length);
+  } catch {
+    // The batch never reached a GraphQL verdict (spawn, auth, network, or
+    // unparseable transport answer): nothing here proves any mutation
+    // landed, so the caller may safely retry operation-by-operation.
+    return undefined;
+  }
+}
+
+interface IndexedThreadMutation {
+  index: number;
+  mutation: ReviewThreadMutation;
+}
+
+function executeThreadMutationPhase(
+  items: readonly IndexedThreadMutation[]
+): Map<number, ReviewThreadMutationOutcome> {
+  const outcomes = new Map<number, ReviewThreadMutationOutcome>();
+  for (let start = 0; start < items.length; start += THREAD_MUTATION_BATCH_SIZE) {
+    const chunkItems = items.slice(start, start + THREAD_MUTATION_BATCH_SIZE);
+    const chunk = chunkItems.map(item => item.mutation);
+    const chunkOutcomes = executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk);
+    const outcomeIterator = chunkOutcomes.values();
+    chunkItems.forEach(item => {
+      // Both producers above contract one outcome per input mutation, so the
+      // iterator walks the same length as chunkItems without positional indexing.
+      outcomes.set(
+        item.index,
+        outcomeIterator.next().value ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    });
+  }
+  return outcomes;
+}
+
+/** Reply and resolve writes are separate phases even though GraphQL mutation
+ *  fields execute serially: field errors do not abort later fields, so one
+ *  batch cannot make a resolve conditional on its reply. A failed reply
+ *  therefore vetoes every resolve on that thread — closing it would hide
+ *  the evidence the reply was supposed to attach. Other threads resolve
+ *  normally. */
+function applyThreadMutationsBatched(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  const indexed = mutations.map((mutation, index) => ({ mutation, index }));
+  const replies = indexed.filter(item => item.mutation.action === 'reply');
+  const resolves = indexed.filter(item => item.mutation.action === 'resolve');
+  const replyOutcomes = executeThreadMutationPhase(replies);
+  const failedReplies = new Set<string>();
+  for (const item of replies) {
+    if (replyOutcomes.get(item.index)?.ok !== true) {
+      failedReplies.add(item.mutation.threadId);
+    }
+  }
+  const eligibleResolves = resolves.filter(item => !failedReplies.has(item.mutation.threadId));
+  const resolveOutcomes = executeThreadMutationPhase(eligibleResolves);
+  return indexed.map(item => {
+    if (item.mutation.action === 'reply') {
+      return (
+        replyOutcomes.get(item.index) ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    }
+    if (failedReplies.has(item.mutation.threadId)) {
+      return {
+        ok: false,
+        error: 'reply mutation failed; resolve skipped to keep the thread evidence visible',
+      };
+    }
+    return (
+      resolveOutcomes.get(item.index) ?? {
+        ok: false,
+        error: 'host returned no outcome for the thread mutation',
+      }
+    );
+  });
+}
+
 const REACTION_ALIASES = new Map<ReactionKind, string>([
   ['+1', 'THUMBS_UP'],
   ['thumbs_up', 'THUMBS_UP'],
@@ -2371,6 +2659,24 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         dir
       ).map(p => p.number);
     },
+    async prsForBranchAsync(branch, state) {
+      const rows = await ghJsonAsync<Array<{ number: number }>>(
+        [
+          'pr',
+          'list',
+          '--head',
+          branch,
+          '--state',
+          state === 'all' ? 'all' : 'open',
+          '--repo',
+          await resolveRepoAsync([], dir),
+          '--json',
+          'number',
+        ],
+        dir
+      );
+      return rows.map(p => p.number);
+    },
     createPr(input) {
       return createPr(dir, input);
     },
@@ -2432,7 +2738,10 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     labelPrs,
     checks,
     commitChecks,
+    commitTree,
     requiredStatusChecks,
+    requiredStatusCheckSpecs,
+    requiredCheckSnapshot,
     checkAnnotations,
     reviewedShas,
 
@@ -2491,6 +2800,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         'mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b}){comment{id}}}',
         { t: id, b: body }
       );
+    },
+    applyThreadMutations(mutations) {
+      return applyThreadMutationsBatched(mutations);
     },
     dismissReview(_t, reviewId, message) {
       // message is NON_NULL on DismissPullRequestReviewInput — the

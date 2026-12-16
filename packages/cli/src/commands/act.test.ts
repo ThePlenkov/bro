@@ -2,10 +2,22 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isCommandError, type ReviewFacade } from '@broject/core';
-import { cleanupAfterMerge, deferExternalRef, isDeferComment, resolvePr } from './act.ts';
+import {
+  isCommandError,
+  registerConnector,
+  type ReviewFacade,
+  type ReviewThreadMutation,
+  unregisterConnector,
+} from '@broject/core';
+import {
+  applyActPlan,
+  cleanupAfterMerge,
+  deferExternalRef,
+  isDeferComment,
+  resolvePr,
+} from './act.ts';
 import { sweepMergedPrLabels } from './act-land.ts';
-import { git, initRepo, inside } from './testrepo.ts';
+import { git, initRepo, inside, tmpDir } from './testrepo.ts';
 
 const repo = () =>
   initRepo('bro-act-cleanup-', m => writeFileSync(join(m, '.gitignore'), 'node_modules/\n'));
@@ -28,11 +40,18 @@ function fixture(): { root: string; main: string; linked: string; sha: string } 
 // explicit rather than reporting a false product failure on the macOS leg.
 const macosParity = { skip: process.platform !== 'linux' };
 
+/** The host agent/IDE scans every fixture repository it notices
+ *  (`git cat-file --batch-check` children parented to the session
+ *  supervisor were observed rooted in these trees). That is a correct
+ *  production veto, but external to the behavior under test — scan an
+ *  empty process-table fixture so the cleanup verdict stays deterministic. */
+const probe = { procDir: tmpDir('bro-act-empty-proc-') };
+
 describe('cleanupAfterMerge', () => {
   test('removes the linked worktree and the merged branch', macosParity, () => {
     const { root, main, linked, sha } = fixture();
     inside(linked, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(existsSync(linked), false);
       assert.equal(git(['branch', '--list', 'work/x'], main).trim(), '');
       // the command re-roots itself in the main checkout
@@ -45,7 +64,7 @@ describe('cleanupAfterMerge', () => {
     mkdirSync(join(linked, 'node_modules'), { recursive: true });
     writeFileSync(join(linked, 'node_modules', 'x.js'), 'x');
     inside(linked, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(existsSync(linked), false);
       assert.equal(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
@@ -55,7 +74,7 @@ describe('cleanupAfterMerge', () => {
     const { root, main, linked, sha } = fixture();
     writeFileSync(join(linked, 'wip.txt'), 'not committed');
     inside(linked, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(existsSync(join(linked, 'wip.txt')), true);
       assert.notEqual(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
@@ -66,7 +85,7 @@ describe('cleanupAfterMerge', () => {
     const sub = join(linked, 'src', 'deep');
     mkdirSync(sub, { recursive: true });
     inside(sub, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(existsSync(linked), false);
       assert.equal(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
@@ -77,7 +96,7 @@ describe('cleanupAfterMerge', () => {
     // the detached-wait shape: the watcher never stood inside the PR's
     // worktree — cleanup must find the branch holder on its own
     inside(main, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(existsSync(linked), false);
       assert.equal(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
@@ -102,7 +121,7 @@ describe('cleanupAfterMerge', () => {
     // nothing, yet the agent works inside; the registry is the only
     // witness and the cleanup must defer to it
     inside(linked, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(existsSync(linked), true);
       assert.notEqual(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
@@ -113,7 +132,7 @@ describe('cleanupAfterMerge', () => {
     git(['switch', '-qc', 'work/x'], main);
     const sha = git(['rev-parse', 'HEAD'], main).trim();
     inside(main, root, () => {
-      cleanupAfterMerge('work/x', sha);
+      cleanupAfterMerge('work/x', sha, probe);
       assert.equal(git(['branch', '--show-current'], main).trim(), 'main');
       assert.equal(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
@@ -129,7 +148,7 @@ describe('cleanupAfterMerge', () => {
     git(['switch', '-q', 'main'], main);
     inside(main, root, () => {
       // the "merged head" predates the branch tip — extra work is kept
-      cleanupAfterMerge('work/x', baseSha);
+      cleanupAfterMerge('work/x', baseSha, probe);
       assert.notEqual(git(['branch', '--list', 'work/x'], main).trim(), '');
     });
   });
@@ -170,6 +189,53 @@ test('defer replies recognize both canonical arrow and legacy to markers', () =>
   assert.equal(isDeferComment('deferred -> bro-123'), true);
   assert.equal(isDeferComment('deferred to bro-123'), true);
   assert.equal(isDeferComment('please fix this'), false);
+});
+
+test('applyActPlan collects a plan into one facade batch instead of per-thread writes', () => {
+  const batches: ReviewThreadMutation[][] = [];
+  let directWrites = 0;
+  const rev = {
+    resolveRepo: () => 'o/r',
+    prLink: (_repo: string, pr: number) => `[#${pr}](https://example.test/pull/${pr})`,
+    applyThreadMutations: (mutations: readonly ReviewThreadMutation[]) => {
+      batches.push([...mutations]);
+      return mutations.map(() => ({ ok: true as const }));
+    },
+    resolveThread: () => {
+      directWrites += 1;
+    },
+    replyThread: () => {
+      directWrites += 1;
+    },
+  } as unknown as ReviewFacade;
+  const connector = { name: 'act-plan-batch-test', auth: () => null, reviews: () => rev };
+  registerConnector(connector);
+  const { root, main } = initRepo('bro-act-plan-batch-', m =>
+    writeFileSync(
+      join(m, 'bro.config.json'),
+      JSON.stringify({ connectors: { reviews: connector.name } })
+    )
+  );
+  try {
+    inside(main, root, () => {
+      applyActPlan({
+        pr: 7,
+        threads: [
+          { thread_id: 'THR_1', action: 'resolve', comment: 'fixed' },
+          { thread_id: 'THR_2', action: 'reply', comment: 'noted' },
+        ],
+      });
+    });
+  } finally {
+    unregisterConnector(connector.name);
+  }
+  assert.equal(directWrites, 0);
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0], [
+    { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+    { action: 'resolve', threadId: 'THR_1' },
+    { action: 'reply', threadId: 'THR_2', body: 'noted' },
+  ]);
 });
 
 /** Run fn with CommandError captured — returns the code it would exit

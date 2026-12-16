@@ -77,6 +77,41 @@ describe('evaluateExitGate', () => {
     assert.equal(evaluateExitGate(open({ isDraft: true })).ok, false);
   });
 
+  it('verdicts conflicts as rebase-needed because pull_request CI never runs', () => {
+    for (const state of [
+      open({ mergeable: 'CONFLICTING' }),
+      open({ mergeable: 'DIRTY' }),
+      open({ mergeState: 'DIRTY' }),
+    ]) {
+      const gate = evaluateExitGate(state);
+      assert.equal(gate.ok, false);
+      assert.equal(gate.rebase_needed, true);
+      assert.deepEqual(gate.blockers, [
+        'rebase needed — CI will never run while the PR has merge conflicts',
+      ]);
+    }
+    assert.equal(evaluateExitGate(open()).rebase_needed, false);
+  });
+
+  it('suppresses the behind-blocker when rebase-needed stands — rebase is the only cure', () => {
+    // mergeStateStatus is a single enum on GitHub so DIRTY+BEHIND can't
+    // co-report, but a state carrying both signals must not mislead the
+    // operator into a useless branch update
+    const gate = evaluateExitGate(open({ mergeable: 'CONFLICTING', mergeState: 'BEHIND' }));
+    assert.equal(gate.rebase_needed, true);
+    assert.deepEqual(gate.blockers, [
+      'rebase needed — CI will never run while the PR has merge conflicts',
+    ]);
+  });
+
+  it('a dirty host state is a verdict, not mergeability-computing pending', () => {
+    const gate = evaluateExitGate(open({ mergeable: 'UNKNOWN', mergeState: 'DIRTY' }));
+    assert.equal(gate.rebase_needed, true);
+    assert.deepEqual(gate.blockers, [
+      'rebase needed — CI will never run while the PR has merge conflicts',
+    ]);
+  });
+
   it('blocks on a standing CHANGES_REQUESTED review decision', () => {
     // bro-n1foa — #931: all threads resolved yet gh refused the merge;
     // the host veto is a third axis beside threads and checks

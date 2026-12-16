@@ -29,6 +29,8 @@ aliases:
 ## Design
 
 ## Verify
+<!-- markdownlint-disable -->
+
 
 
 <!-- bro:migrated-content -->
@@ -182,10 +184,23 @@ archivable(s) = gitClean(s.worktree)
   unpushed** (never delete what has no remote copy);
 - `prOpen` — review-host open PR for the worktree's branch, the
   same facade `bro cleanup` queries for merged state;
-- `sessionActive` — acpx `status` (`running` → active; `idle`/
-  `dead` → not) for acpx sessions; the archive LED
-  (`rowVerdict`/`eventsVerdict`) for bro-managed fleet sessions —
-  `working`/`blocked` are active, `idle` is not.
+- `sessionActive` — acpx-native sessions fuse the local record,
+  owner status, and turn-lock evidence: a closed record is inactive;
+  an open record is inactive only when acpx reports an idle owner AND
+  no live turn lock exists. An alive owner or live turn lock is active;
+  dead/unreachable/mismatched status is unverifiable and therefore
+  active. Bro-managed sessions use the archive LED
+  (`rowVerdict`/`eventsVerdict`) — `working`/`blocked` are active,
+  `idle` is not. When both acpx and bro journal evidence exist, the
+  newer timestamped evidence wins; a newer non-verdict journal row is
+  activity, never neutrality evidence.
+
+The hook ledger's `sid` is host-native; it has no separate ACP column.
+For bro-spawned sessions, `spawnedBy` joins the repo agent registry,
+whose acp driver records `acpSessionId` after `session/new`. Positive
+provenance becomes the acpx lookup identity while `<host>:<sid>` remains
+the archive/sidecar identity. Without that provenance, resolution still
+uses only exact acpSessionId/record-id/name matches; ambiguity refuses.
 
 Fail-closed, like every guard probe: a leg that can't verify (no
 upstream, review host unreachable, status error) yields **not
@@ -205,9 +220,11 @@ bro archive prune [--dry-run]  # delete ONLY sessions with a completed
                                # export + sidecar — no archive, no prune
 ```
 
-Sidecar `<session>.git.json` next to the export: worktree, branch,
-base/head SHAs, PR, verdict legs, archived-at — so a restored import
-can be re-dated and re-audited later.
+Sidecar `sidecars/<session>.git.json` inside the archive root, with the
+export document itself at that root: worktree, branch, base/head SHAs,
+PR, verdict legs, archived-at, and the verified acpx record id when the
+export is acpx-owned — so a restored import can be re-dated and
+re-audited later, and prune can rebind to the exact record.
 
 ### 4. Hooks — one probe, one guard, no new hot-path cost
 
@@ -221,7 +238,7 @@ qualifies, it only holds a finished session back). Declared in
 { "name": "archive-eligible",
   "when": { "on": ["stop"], "state": { "probes": [
     { "name": "archive-eligible", "args": { "minIdle": "7d" } } ] } },
-  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` reclaims it" }
+  "say": "idle ≥7d, worktree clean, nothing unpushed, no open PR — `bro archive run` exports it; `bro archive prune` reclaims it" }
 ```
 
 Zero cost where the repo doesn't declare it. No stop-gate:
@@ -245,16 +262,16 @@ prefix set (`_bro/`), not a handler list that can rot.
 
 ## Plan
 
-- [ ] verdict module (pure; git/review/acpx edges injected) + tests
+- [x] verdict module (pure; git/review/acpx edges injected) + tests
       per blocked leg and the fail-closed paths
-- [ ] `packages/acpx` facade: runtime reads, CLI export/import/prune
+- [x] `packages/acpx` facade: runtime reads, CLI export/import/prune
       wrappers (all `--format json`), sidecar writer
-- [ ] `bro archive status|run|prune` + `--dry-run` + exit codes
-- [ ] `archive-eligible` probe in `GUARD_PROBES` + config example +
+- [x] `bro archive status|run|prune` + `--dry-run` + exit codes
+- [x] `archive-eligible` probe in `GUARD_PROBES` + config example +
       `bro guard test` coverage
-- [ ] `_bro/*` prefix interception in acp-proxy + tests beside the
+- [x] `_bro/*` prefix interception in acp-proxy + tests beside the
       `_acpx/echo` ones
-- [ ] CHANGELOG + site docs (`bro archive` reference)
+- [x] CHANGELOG + site docs (`bro archive` reference)
 
 
 <!-- Migrated source: specs/sessions/bro-b3om.md; preserved verbatim. -->

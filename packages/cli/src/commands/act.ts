@@ -32,6 +32,8 @@ import {
   type PrTarget,
   type ReviewFacade,
   type ReviewThread,
+  type ReviewThreadMutation,
+  type ReviewThreadMutationOutcome,
   reviewHost,
   type TaskStore,
 } from '@broject/core';
@@ -293,6 +295,7 @@ function parseBatchRows(file: string): {
 } {
   let text: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the operator-selected batch document this command was told to read
     text = readFileSync(file, 'utf8');
   } catch (err) {
     // a missing batch file is a usage error, not a raw ENOENT stack
@@ -304,7 +307,7 @@ function parseBatchRows(file: string): {
   // trimEnd only: the leading tab of a blank-id row is STRUCTURAL —
   // trimming it away would turn the row into a bare "tabless" id and
   // silently resolve whatever the comment column named (codeant)
-  const lines = text!
+  const lines = text
     .split('\n')
     .map(l => l.trimEnd())
     .filter(l => l.trim().length > 0);
@@ -432,7 +435,7 @@ async function selectDeferThreads(
 }
 
 function deferDetail(thread: ReviewThread): string {
-  return `PRRT ${thread.id}: ${thread.comment?.body?.trim() || '(no comment body)'}`;
+  return `PRRT ${thread.id}: ${thread.comment?.body.trim() || '(no comment body)'}`;
 }
 
 function ensureDeferBead(store: TaskStore, first: ReviewThread, opts: DeferOptions): string {
@@ -495,8 +498,6 @@ export async function deferThreads(
   validateDeferRequest(ids, opts);
   const selected = await selectDeferThreads(rev, ids, opts.pr);
   const first = selected[0];
-  if (first === undefined)
-    throw new CommandError('error: at least one thread id is required', EXIT.usage);
   const bead = ensureDeferBead(store, first, opts);
   // Notes are useful to humans, but replay's durable join is the bead's
   // external_ref. Update existing beads too: --bead must not strand the
@@ -510,7 +511,7 @@ export async function deferThreads(
 function deferArgIds(argv: string[]): string[] {
   const ids: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    const arg = argv.at(i);
     if (arg === undefined) continue;
     if (VALUE_FLAGS.has(arg)) {
       i += 1;
@@ -648,16 +649,86 @@ const COMMANDS = new Map<string, (argv: string[]) => void | Promise<void>>([
   ['dismiss', cmdDismiss],
 ]);
 
-/** Defer a thread into a debt bead — the skill's mechanics as code:
- *  `bd create -l debt --external-ref <thread>`, reply with the bead id,
- *  then resolve. Fails loudly when bd can't create — never resolves a
- *  defer that didn't land. */
-function deferThread(
+interface PreparedVerdict {
+  threadId: string;
+  mutationIndexes: number[];
+  /** Local bookkeeping that is correct only after every host mutation
+   *  for the verdict succeeded. */
+  succeed: () => void;
+}
+
+/** The shared preparation context — grouping it keeps the verdict
+ *  builders below the argument-count ceiling without changing what they do. */
+interface VerdictPreparation {
+  rev: ReviewFacade;
+  plan: ActPlan;
+  mutations: ReviewThreadMutation[];
+  repoForDefers: () => string | null;
+}
+
+function pushMutation(mutations: ReviewThreadMutation[], mutation: ReviewThreadMutation): number {
+  mutations.push(mutation);
+  return mutations.length - 1;
+}
+
+function verdictComment(v: ActThreadVerdict, noun: string): string {
+  if (!v.comment) {
+    throw new Error(`${noun} verdict for ${v.thread_id} has no comment`);
+  }
+  return v.comment;
+}
+
+function prepareReplyVerdict(
+  v: ActThreadVerdict,
+  mutations: ReviewThreadMutation[],
+  pr?: number
+): PreparedVerdict {
+  const comment = verdictComment(v, 'reply');
+  return {
+    threadId: v.thread_id,
+    mutationIndexes: [
+      pushMutation(mutations, { action: 'reply', threadId: v.thread_id, body: comment }),
+    ],
+    succeed: () => {
+      console.error(`act: replied on ${v.thread_id}`);
+      disposition(v.thread_id, 'replied', pr);
+    },
+  };
+}
+
+function prepareResolveVerdict(
+  v: ActThreadVerdict,
+  mutations: ReviewThreadMutation[],
+  plan: ActPlan,
+  repoForDefers: () => string | null
+): PreparedVerdict {
+  const indexes: number[] = [];
+  if (v.comment) {
+    indexes.push(
+      pushMutation(mutations, { action: 'reply', threadId: v.thread_id, body: v.comment })
+    );
+  }
+  indexes.push(pushMutation(mutations, { action: 'resolve', threadId: v.thread_id }));
+  return {
+    threadId: v.thread_id,
+    mutationIndexes: indexes,
+    succeed: () => {
+      console.error(`act: resolved ${v.thread_id}`);
+      disposition(v.thread_id, v.comment ? 'rejected' : 'fixed', plan.pr);
+      ledgerRowFor(plan, v, repoForDefers());
+    },
+  };
+}
+
+/** Create the defer's debt bead and derive its reply — no host write yet.
+ *  Fails loudly when bd can't create: an unresolved defer that never
+ *  landed is exactly the skill's fallback rule. */
+function deferBead(
   rev: ReviewFacade,
   v: ActThreadVerdict,
   ownerRepo: string | null,
   pr?: number
-): string {
+): { bead: string; reply: string } {
   const desc =
     pr && ownerRepo
       ? `deferred from PR ${rev.prLink(ownerRepo, pr)} thread ${v.thread_id}`
@@ -673,29 +744,29 @@ function deferThread(
     description: desc,
     externalRef: v.thread_id,
   }).id;
-  const reply = `deferred to ${bead}${v.comment ? ` — ${v.comment}` : ''}`;
-  rev.replyThread(v.thread_id, reply);
-  rev.resolveThread(v.thread_id);
-  disposition(v.thread_id, 'deferred', pr);
-  return bead;
+  return { bead, reply: `deferred to ${bead}${v.comment ? ` — ${v.comment}` : ''}` };
 }
 
-function replyVerdict(rev: ReviewFacade, v: ActThreadVerdict, pr?: number): void {
-  if (!v.comment) {
-    throw new Error(`reply verdict for ${v.thread_id} has no comment`);
-  }
-  rev.replyThread(v.thread_id, v.comment);
-  console.error(`act: replied on ${v.thread_id}`);
-  disposition(v.thread_id, 'replied', pr);
-}
-
-function resolveVerdict(rev: ReviewFacade, v: ActThreadVerdict, pr?: number): void {
-  if (v.comment) {
-    rev.replyThread(v.thread_id, v.comment);
-  }
-  rev.resolveThread(v.thread_id);
-  console.error(`act: resolved ${v.thread_id}`);
-  disposition(v.thread_id, v.comment ? 'rejected' : 'fixed', pr);
+function prepareDeferVerdict(
+  prep: VerdictPreparation,
+  v: ActThreadVerdict,
+  ownerRepo: string | null
+): PreparedVerdict {
+  const { bead, reply } = deferBead(prep.rev, v, ownerRepo, prep.plan.pr);
+  return {
+    threadId: v.thread_id,
+    mutationIndexes: [
+      pushMutation(prep.mutations, { action: 'reply', threadId: v.thread_id, body: reply }),
+      pushMutation(prep.mutations, { action: 'resolve', threadId: v.thread_id }),
+    ],
+    succeed: () => {
+      console.error(`act: deferred ${v.thread_id} → ${bead}`);
+      disposition(v.thread_id, 'deferred', prep.plan.pr);
+      // A defer resolves the thread on the host, so it feeds the reopened
+      // thread guard just like a plain resolve.
+      ledgerRowFor(prep.plan, v, prep.repoForDefers());
+    },
+  };
 }
 
 /** One plan verdict → one ledger row. No row without BOTH the plan's
@@ -704,6 +775,127 @@ function resolveVerdict(rev: ReviewFacade, v: ActThreadVerdict, pr?: number): vo
 function ledgerRowFor(plan: ActPlan, v: ActThreadVerdict, ownerRepo: string | null): void {
   if (plan.pr !== undefined && ownerRepo !== null) {
     ledgerRecord(ownerRepo, plan.pr, v.thread_id);
+  }
+}
+
+function prepareVerdict(prep: VerdictPreparation, v: ActThreadVerdict): PreparedVerdict {
+  if (v.action === 'reply') {
+    return prepareReplyVerdict(v, prep.mutations, prep.plan.pr);
+  }
+  if (v.action === 'resolve') {
+    return prepareResolveVerdict(v, prep.mutations, prep.plan, prep.repoForDefers);
+  }
+  // parseActPlan rejects every other action before this dispatch — the
+  // remaining union member is defer.
+  return prepareDeferVerdict(prep, v, prep.repoForDefers());
+}
+
+function noteActFailure(failed: string[], threadId: string, err: unknown): void {
+  failed.push(threadId);
+  console.error(`act: ${threadId} failed — ${err instanceof Error ? err.message : String(err)}`);
+}
+
+function applyOneMutation(rev: ReviewFacade, mutation: ReviewThreadMutation): void {
+  if (mutation.action === 'reply') {
+    rev.replyThread(mutation.threadId, mutation.body);
+    return;
+  }
+  rev.resolveThread(mutation.threadId);
+}
+
+/** Per-thread fallback for hosts without a batch edge. A failed first
+ *  mutation skips that verdict's dependent writes (the pre-batch reply
+ *  → resolve ordering); other verdicts still run. */
+function applyMutationsIndividually(
+  rev: ReviewFacade,
+  prepared: PreparedVerdict[],
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  const ownerByIndex = new Map<number, number>();
+  prepared.forEach((p, owner) => {
+    for (const index of p.mutationIndexes) {
+      ownerByIndex.set(index, owner);
+    }
+  });
+  const failedOwners = new Set<number>();
+  return mutations.map((mutation, index) => {
+    const owner = ownerByIndex.get(index);
+    if (owner !== undefined && failedOwners.has(owner)) {
+      return { ok: false, error: 'not attempted after an earlier mutation for this thread failed' };
+    }
+    try {
+      applyOneMutation(rev, mutation);
+      return { ok: true };
+    } catch {
+      if (owner !== undefined) {
+        failedOwners.add(owner);
+      }
+      return { ok: false, error: 'host thread mutation failed' };
+    }
+  });
+}
+
+function batchMutationOutcomes(
+  rev: ReviewFacade,
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] | undefined {
+  if (rev.applyThreadMutations === undefined) {
+    return undefined;
+  }
+  try {
+    const outcomes = rev.applyThreadMutations(mutations);
+    if (outcomes.length === mutations.length) {
+      return outcomes;
+    }
+  } catch {
+    // a connector violating the outcome contract cannot attribute what
+    // it already wrote; fail the batch honestly rather than guessing
+  }
+  return mutations.map(() => ({ ok: false, error: 'host thread mutation batch failed' }));
+}
+
+function mutationOutcomes(
+  rev: ReviewFacade,
+  prepared: PreparedVerdict[],
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  if (mutations.length === 0) {
+    return [];
+  }
+  return (
+    batchMutationOutcomes(rev, mutations) ?? applyMutationsIndividually(rev, prepared, mutations)
+  );
+}
+
+function verdictMutationFailure(
+  p: PreparedVerdict,
+  outcomes: readonly ReviewThreadMutationOutcome[]
+): string | undefined {
+  for (const index of p.mutationIndexes) {
+    const outcome = outcomes.at(index);
+    if (outcome !== undefined && !outcome.ok) {
+      return outcome.error;
+    }
+  }
+  return undefined;
+}
+
+function settlePreparedVerdicts(
+  prepared: PreparedVerdict[],
+  outcomes: readonly ReviewThreadMutationOutcome[],
+  failed: string[]
+): void {
+  for (const p of prepared) {
+    const mutationFailure = verdictMutationFailure(p, outcomes);
+    if (mutationFailure !== undefined) {
+      noteActFailure(failed, p.threadId, new Error(mutationFailure));
+      continue;
+    }
+    try {
+      p.succeed();
+    } catch (err) {
+      noteActFailure(failed, p.threadId, err);
+    }
   }
 }
 
@@ -716,7 +908,7 @@ export function applyActPlan(plan: ActPlan): void {
   // verdict (thread stays unresolved, per the skill's fallback rule)
   // instead of blocking every other verdict in the plan
   const failed: string[] = [];
-  // lazy: only a defer verdict pays the repo-resolution call — and
+  // lazy: only a defer/resolve verdict pays the repo-resolution call —
   // outside a clone it can't pay at all; null falls back to the bare-#
   // bead description rather than failing a valid defer plan.
   // undefined = not yet attempted.
@@ -734,41 +926,17 @@ export function applyActPlan(plan: ActPlan): void {
       return null;
     }
   };
-  const actions = new Map<ActThreadVerdict['action'], (v: ActThreadVerdict) => void>([
-    ['reply', v => replyVerdict(rev, v, plan.pr)],
-    [
-      'defer',
-      v => {
-        console.error(
-          `act: deferred ${v.thread_id} → ${deferThread(rev, v, repoForDefers(), plan.pr)}`
-        );
-        // A defer resolves the thread on the host, so it feeds the reopened
-        // thread guard just like a plain resolve.
-        ledgerRowFor(plan, v, repoForDefers());
-      },
-    ],
-    [
-      'resolve',
-      v => {
-        resolveVerdict(rev, v, plan.pr);
-        ledgerRowFor(plan, v, repoForDefers());
-      },
-    ],
-  ]);
+  const mutations: ReviewThreadMutation[] = [];
+  const prepared: PreparedVerdict[] = [];
+  const prep = { rev, plan, mutations, repoForDefers };
   for (const v of plan.threads) {
     try {
-      const action = actions.get(v.action);
-      if (action === undefined) {
-        throw new Error(`unknown act action: ${v.action}`);
-      }
-      action(v);
+      prepared.push(prepareVerdict(prep, v));
     } catch (err) {
-      failed.push(v.thread_id);
-      console.error(
-        `act: ${v.thread_id} failed — ${err instanceof Error ? err.message : String(err)}`
-      );
+      noteActFailure(failed, v.thread_id, err);
     }
   }
+  settlePreparedVerdicts(prepared, mutationOutcomes(rev, prepared, mutations), failed);
   if (plan.threads.length > 0) {
     dropActState();
   }

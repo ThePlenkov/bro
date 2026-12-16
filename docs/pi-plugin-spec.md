@@ -13,7 +13,7 @@ The `bro_status` tool exposes the same board JSON as a model-callable read.
 
 ## Local TS loading
 
-`bro plugins install pi` materializes the generated bundle to ONE
+`bro clients install pi` materializes the generated bundle to ONE
 scope — `~/.pi/agent/extensions/bro.ts` (global) by default, or
 `<repo>/.pi/extensions/bro.ts` (local) when that scope already holds
 the copy or `--local` is passed. Pi loads project and global copies

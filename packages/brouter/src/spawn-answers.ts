@@ -56,27 +56,49 @@ function requiredProblem(answers: Partial<Record<string, JudgeAnswer>>): string 
   return undefined;
 }
 
-/** Strip untrusted optional answers. Missing/invalid applicable required
- * evidence is a protocol failure, independently of confidence policy. */
-export function decodeSpawnResult(value: unknown, questions: Questions): Decoded {
+interface SpawnEnvelope {
+  raw: Record<string, unknown>;
+  inner: Record<string, unknown>;
+  model: string;
+}
+
+function envelopeOf(value: unknown): SpawnEnvelope | undefined {
   const raw = record(value);
   const inner = record(raw?.['answers']);
   const model = raw?.['model'];
-  if (inner === undefined || typeof model !== 'string') return { problem: 'result envelope' };
+  if (raw === undefined) return undefined;
+  if (inner === undefined) return undefined;
+  if (typeof model !== 'string') return undefined;
+  return { raw, inner, model };
+}
+
+function decodeAnswers(inner: Record<string, unknown>, questions: Questions) {
   const entries = Object.entries(questions).flatMap(([id, question]) => {
     const answer = decodeAnswer(own(inner, id), question);
     return answer === undefined ? [] : ([[id, answer]] as const);
   });
-  const answers = Object.fromEntries(entries);
+  return { answers: Object.fromEntries(entries), count: entries.length };
+}
+
+function latencyOf(raw: Record<string, unknown>): number {
+  const latency = raw['latencyMs'];
+  return typeof latency === 'number' && Number.isFinite(latency) ? latency : 0;
+}
+
+/** Strip untrusted optional answers. Missing/invalid applicable required
+ * evidence is a protocol failure, independently of confidence policy. */
+export function decodeSpawnResult(value: unknown, questions: Questions): Decoded {
+  const envelope = envelopeOf(value);
+  if (envelope === undefined) return { problem: 'result envelope' };
+  const { answers, count } = decodeAnswers(envelope.inner, questions);
   const problem = requiredProblem(answers);
   if (problem !== undefined) return { problem };
-  const latency = raw?.['latencyMs'];
   return {
-    dropped: Object.keys(inner).length !== entries.length,
+    dropped: Object.keys(envelope.inner).length !== count,
     result: {
       answers,
-      model,
-      latencyMs: typeof latency === 'number' && Number.isFinite(latency) ? latency : 0,
+      model: envelope.model,
+      latencyMs: latencyOf(envelope.raw),
       lowConfidence: [],
     },
   };

@@ -35,7 +35,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { ndJsonStream } from '@agentclientprotocol/sdk';
+import { ndJsonStream } from '@agentclientprotocol/sdk/unstable';
 import type {
   AnyMessage,
   AvailableCommand,
@@ -43,7 +43,7 @@ import type {
   JsonRpcId,
   SessionUpdate,
   Stream,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { acpChildEnv } from './acp.ts';
 import { agentTurnPlane, type AgentTurnPlane } from './acp-events.ts';
 import { otelSpan, type OtelSpan } from './otel.ts';
@@ -116,7 +116,11 @@ export interface AcpProxySeam {
    *  bro-u2eps). Returned lines are advisory text the proxy buffers
    *  onto the next crossed prompt — the seam that already carries
    *  advisory text, never a fabricated wire message. */
-  toolCall?: (cwd: string, sessionId: string, call: AcpProxyToolCall) => Promise<string[] | undefined>;
+  toolCall?: (
+    cwd: string,
+    sessionId: string,
+    call: AcpProxyToolCall
+  ) => Promise<string[] | undefined>;
   /** Turn-end stop gate — evaluated when a session/prompt response
    *  lands, before it crosses upstream. `block` holds the response and
    *  sends exactly one gate re-prompt (the held response never crosses;
@@ -138,6 +142,19 @@ export interface AcpProxySeam {
     sessionId: string,
     call: AcpProxyPermissionCall
   ) => Promise<AcpProxyPermissionVerdict | undefined>;
+  /** The `_bro/` prefix owner — the pump's one deliberate interception
+   *  (spec bro-acpx §5). Extension methods cross both legs verbatim by
+   *  default, but the `_bro/` prefix is bro's own closed surface: the
+   *  pump answers it locally instead of forwarding. `cwd` is the
+   *  session/new-bound repo when the params name a stamped session —
+   *  never the proxy's own cwd. A leg that is absent answers
+   *  method-not-found; a throw answers an internal error — the client
+   *  never hangs on a local answer. */
+  broLocal?: (
+    method: string,
+    params: Record<string, unknown> | undefined,
+    session: { cwd?: string; sessionId?: string }
+  ) => Promise<unknown>;
 }
 
 /** One local turn on bro's side of the wire (spec bro-tegz2) — a
@@ -380,7 +397,16 @@ export const str = (v: unknown): string | undefined => (typeof v === 'string' ? 
 /** A thrown value's log text — a seam/hook can reject with ANYTHING
  *  (null, a bare string, a non-Error object); reading `e.message`
  *  inside the catch throws a second error on a nullish reject. */
-export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+export const errText = (e: unknown): string => {
+  try {
+    return e instanceof Error ? e.message : String(e);
+  } catch {
+    // Hostile rejections are wire input too: a null-prototype object or a
+    // throwing toString must degrade to a printable placeholder, never
+    // throw inside an error path that owns a response or a ledger slot.
+    return '[unprintable error]';
+  }
+};
 /** A broken stop probe must be visible, but a long-lived session must not
  * turn every prompt into a warning. This is deliberately process-local:
  * diagnostics are best effort and must never add a persistence failure path

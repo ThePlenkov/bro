@@ -258,6 +258,8 @@ e2e suite tags each test with its S-ID so coverage is auditable.
   (post-tool warn + marker) and vetoes the repeat at pre-tool;
   signature-scoped, 15min TTL, observe-passive; every hook host
   inherits it through the shared `bro hooks` path (bro-803dm).
+<!-- markdownlint-disable -->
+
 
 <!-- bro:migrated-content -->
 
@@ -310,6 +312,12 @@ and the drift must be visible, not silent.
   the session proceeds.
 - Version drift between the plugin cache and `bro --version` is
   advisory: reportable, never a gate — hooks fail open either way.
+
+<!-- SUPERSEDED: the normative Codex adapter contract moved to
+specs/agent-plugin/AGT-3-codex.spec.md. The text below is frozen migration
+history; the hooks path it names (integrations/codex/) still exists in the
+tree but is the stale pre-migration copy — the live surface is
+plugins/codex/bro/ per AGT-3. -->
 
 <!-- Migrated source: specs/agent-plugin/codex.md; preserved verbatim. -->
 

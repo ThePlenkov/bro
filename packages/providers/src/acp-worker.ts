@@ -27,7 +27,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Readable, Writable } from 'node:stream';
-import { client, ndJsonStream, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
+import {
+  client,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from '@agentclientprotocol/sdk/unstable';
 import type {
   ActiveSession,
   AgentApp,
@@ -40,7 +45,7 @@ import type {
   RequestPermissionResponse,
   SessionUpdate,
   StopReason,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { pumpTurn } from './acp.ts';
 import { agentEventRecord } from './acp-events.ts';
 import { otelHeader, otelSpan } from './otel.ts';

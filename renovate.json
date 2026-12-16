@@ -5,11 +5,40 @@
     {
       "matchPackageNames": ["fumadocs-core", "fumadocs-ui", "fumadocs-mdx"],
       "groupName": "fumadocs monorepo",
-      "description": "fumadocs-ui declares an exact peer on fumadocs-core — they must move in lockstep or npm ci rejects the tree"
+      "description": "fumadocs-ui declares an exact peer on fumadocs-core \u2014 they must move in lockstep or npm ci rejects the tree"
     },
     {
       "matchPackageNames": ["tailwindcss", "@tailwindcss/vite", "@tailwindcss/postcss"],
       "groupName": "tailwindcss monorepo"
+    },
+    {
+      "matchPackageNames": ["fast-uri"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "fast-uri is pinned at root only as a transitive security override (GHSA-w74x-v6f9-j3xg) for ajv, whose 8.x line caps fast-uri at ^3.0.1 \u2014 a v4 root pin conflicts with ajv's range and the lockfile update breaks (renovate/fast-uri-4.x dropped the package from the tree entirely, CI 'Cannot find module fast-uri'). Re-enable when ajv accepts fast-uri v4."
+    },
+    {
+      "matchPackageNames": ["typescript"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "TypeScript majors are deliberate migrations (pin doctrine, same class as the Node engines pin) \u2014 the TS7 native-port line changes the tsdown/rolldown emission and typescript-eslint compat surface and must go through verification, not a renovate drive-by (see #1757 closure analysis)."
+    },
+    {
+      "matchFileNames": ["site/package.json"],
+      "skipInstalls": false,
+      "description": "site/ is outside npm workspaces; regenerating its lockfile needs a full npm install because package-lock-only cannot fetch tailwind oxide wasm artifacts under the hosted runner’s non-root remote-fetch gate"
+    },
+    {
+      "matchPackageNames": ["solid-js"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "solid-js majors are deliberate migrations — v2 breaks JSX typing ('Show' cannot be used as a JSX component in cards.tsx, evidence run 48719773733 on #1778). Re-enable when someone owns the migration."
+    },
+    {
+      "matchPackageNames": ["@agentclientprotocol/sdk"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false,
+      "description": "ACP SDK majors are deliberate protocol migrations — v2 splits stable/unstable entrypoints and this integration uses unstable session/config surfaces; the v2 renovate PR wedged Typecheck + Test and failed acp-model exhaustiveness (see #1775 closure analysis). Re-enable when someone owns the migration."
     }
   ]
 }

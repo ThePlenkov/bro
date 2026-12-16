@@ -579,13 +579,12 @@ describe('committed dogfood scenario tree', () => {
     assert.ok(scenarios.length > 0, 'no scenarios committed');
     for (const s of scenarios) {
       const text = readFileSync(join(dogfoodDir, `${s}.md`), 'utf8');
-      if (s === 'core-workflow') {
-        // the workflow scenario is client-agnostic — no payload, no
-        // dialect; the invariant is that it STAYS that way
-        assert.ok(
-          !existsSync(join(dogfoodDir, `${s}.files`)),
-          'core-workflow must stay payload-free'
-        );
+      if (!existsSync(join(dogfoodDir, `${s}.files`))) {
+        // a payload-free scenario drives no client through the wire —
+        // core-workflow is client-agnostic, agt-* probe the hook
+        // protocol stdin/stdout directly; there is no proxied dialect
+        // to assert. The invariant is that they STAY payload-free: the
+        // payload dir and the dialect assertion arrive together.
         continue;
       }
       const dialect = s.startsWith('codex-') ? '/v1/responses' : '/v1/messages';

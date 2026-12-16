@@ -21,7 +21,7 @@ import type {
   ToolCallStatus,
   ToolKind,
   UsageUpdate,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 
 // -- Items -------------------------------------------------------------------------------------
 
@@ -64,7 +64,10 @@ export type ToolCallItemContent =
   | { readonly type: "diff"; readonly path: string; readonly oldText: string | null; readonly newText: string }
   /** A `terminal` content block: client terminals are not supported (design 5.1), so the
    *  renderer shows "terminal output unavailable" instead of embedding anything from it. */
-  | { readonly type: "terminal_unavailable" };
+  | { readonly type: "terminal_unavailable" }
+  /** A nested-session reference. The model records the reference explicitly; embedding or
+   *  expanding the referenced session is a renderer/client feature, not reducer behaviour. */
+  | { readonly type: "session_reference"; readonly sessionId: string };
 
 export interface ToolCallItem extends ItemBase {
   readonly kind: "tool_call";
@@ -375,6 +378,14 @@ export interface UnknownUpdateDebugInfo {
   readonly sessionUpdate: string;
 }
 
+/** Debug information for a recognised `sessionUpdate` variant the model deliberately does not
+ *  implement yet. Unlike an unknown string this is an explicit reducer decision, never a silent
+ *  default drop. */
+export interface IgnoredUpdateDebugInfo {
+  readonly kind: "ignored_session_update";
+  readonly sessionUpdate: string;
+}
+
 /** Debug information for a `current_mode_update` that names a mode the state does not list (or
  *  arrives when the session has no legacy mode state): recorded or ignored, never an error. */
 export interface UnknownModeDebugInfo {
@@ -396,4 +407,9 @@ export interface UnknownModelDebugInfo {
   readonly modelId: string;
 }
 
-export type ModelDebugInfo = UnknownUpdateDebugInfo | UnknownModeDebugInfo | InvalidModelsDebugInfo | UnknownModelDebugInfo;
+export type ModelDebugInfo =
+  | UnknownUpdateDebugInfo
+  | IgnoredUpdateDebugInfo
+  | UnknownModeDebugInfo
+  | InvalidModelsDebugInfo
+  | UnknownModelDebugInfo;

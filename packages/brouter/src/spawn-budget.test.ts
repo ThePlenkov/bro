@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, beforeEach, describe, test } from 'node:test';
-import { budgetFilter, budgetSnapshot, monthlyPeriod, overBudget } from './spawn-budget.ts';
+import { beforeEach, describe, test } from 'node:test';
+import {
+  type BudgetOk,
+  type BudgetUnknown,
+  budgetFilter,
+  budgetSnapshot,
+  monthlyPeriod,
+  overBudget,
+} from './spawn-budget.ts';
+import { scratchDir } from './test-fixtures.ts';
 
-const scratch = mkdtempSync(join(tmpdir(), 'brouter-budget-'));
-after(() => rmSync(scratch, { recursive: true, force: true }));
+const scratch = scratchDir('brouter-budget-');
 
 // 2026-12-16T00:00:00Z — mid-month, so daysLeft is a clean fraction
 const MID_MONTH = Date.UTC(2026, 11, 16, 0, 0, 0);
@@ -94,56 +100,60 @@ describe('the ledger source', () => {
     return path;
   }
 
+  function ledgerSnapshot(rows: unknown[]) {
+    return budgetSnapshot({ kind: 'ledger', path: ledgerFile(rows), capUsd: 10 }, MID_MONTH);
+  }
+
+  function expectLedgerOk(rows: unknown[]): BudgetOk {
+    const snap = ledgerSnapshot(rows);
+    if (snap.state !== 'ok') assert.fail(`expected an ok ledger, got ${snap.state}`);
+    return snap;
+  }
+
+  function expectLedgerUnknown(rows: unknown[]): BudgetUnknown {
+    const snap = ledgerSnapshot(rows);
+    if (snap.state !== 'unknown') assert.fail('expected an unknown ledger');
+    return snap;
+  }
+
   test('sums the period rows and reads the configured cap', () => {
-    const path = ledgerFile([
+    const snap = expectLedgerOk([
       { ts: '2026-12-02T10:00:00Z', bead: 'b1', provider: 'jev', costUsd: 3 },
       { ts: '2026-12-10T10:00:00Z', bead: 'b2', provider: 'kilo', costUsd: 1 },
       // previous month — outside the period
       { ts: '2026-11-30T10:00:00Z', bead: 'b3', provider: 'jev', costUsd: 99 },
     ]);
-    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
-    assert.equal(snap.state, 'ok');
-    if (snap.state !== 'ok') return;
     assert.equal(snap.spentUsd, 4);
     assert.equal(snap.remainingUsd, 6);
     assert.deepEqual(snap.byProvider, { jev: 3, kilo: 1 });
   });
 
   test('an unpriced row makes the spend unknown — it may represent lost spend', () => {
-    const path = ledgerFile([
+    const snap = expectLedgerUnknown([
       { ts: '2026-12-02T10:00:00Z', bead: 'b1', provider: 'jev', costUsd: 3 },
       // a spend row that parses without a usable cost understates the total
       { ts: '2026-12-11T10:00:00Z', bead: 'b4', provider: 'jev' },
     ]);
-    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
-    assert.equal(snap.state, 'unknown');
-    if (snap.state !== 'unknown') return;
     assert.match(snap.reason, /without a usable costUsd/);
   });
 
   test('an unpriced row outside the period does not shadow the current spend', () => {
-    const path = ledgerFile([
+    const snap = expectLedgerOk([
       { ts: '2026-12-02T10:00:00Z', bead: 'b1', provider: 'jev', costUsd: 3 },
       // last month's costless row says nothing about this period's spend
       { ts: '2026-11-20T10:00:00Z', bead: 'b0', provider: 'jev' },
     ]);
-    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
-    assert.equal(snap.state, 'ok');
-    if (snap.state !== 'ok') return;
     assert.equal(snap.spentUsd, 3);
   });
 
   test('a ledger at its row capacity reads as unknown — older rows are gone', () => {
-    const path = ledgerFile(
+    const snap = expectLedgerUnknown(
       Array.from({ length: 10_000 }, () => ({
         ts: '2026-12-10T10:00:00Z',
         provider: 'kilo',
         costUsd: 0.01,
       }))
     );
-    const snap = budgetSnapshot({ kind: 'ledger', path, capUsd: 10 }, MID_MONTH);
-    assert.equal(snap.state, 'unknown');
-    if (snap.state !== 'unknown') return;
     assert.match(snap.reason, /capacity/);
   });
 

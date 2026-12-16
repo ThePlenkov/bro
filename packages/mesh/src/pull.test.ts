@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { capabilityToken, issueIdToken, issueLabels, replicaDir, shippedIssues } from './pull.ts';
+import {
+  capabilityToken,
+  issueIdToken,
+  issueLabels,
+  replicaAgeMs,
+  replicaDir,
+  replicaSyncedAtMs,
+  shippedIssues,
+} from './pull.ts';
 
 describe('replica SQL token validators', () => {
   test('capabilities and issue ids are separate domain tokens', () => {
@@ -19,5 +30,22 @@ describe('replica SQL token validators', () => {
       /unsafe capability/
     );
     assert.match(issueLabels({ dir: '/tmp/replica', id: '../x' }).error ?? '', /unsafe issue id/);
+  });
+});
+
+describe('replica sync stamps', () => {
+  test('the manifest stamp is carried exactly and age derives from the same capture', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-replica-stamp-'));
+    try {
+      const manifest = join(dir, '.dolt', 'noms', 'manifest');
+      mkdirSync(join(dir, '.dolt', 'noms'), { recursive: true });
+      writeFileSync(manifest, 'synced');
+      const stamp = 1_700_000_000_000;
+      utimesSync(manifest, stamp / 1000, stamp / 1000);
+      assert.equal(replicaSyncedAtMs(dir), stamp);
+      assert.equal(replicaAgeMs(dir, stamp + 250), 250);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

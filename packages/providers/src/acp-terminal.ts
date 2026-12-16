@@ -21,7 +21,7 @@ import type {
   TerminalOutputResponse,
   WaitForTerminalExitRequest,
   WaitForTerminalExitResponse,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { groupMemberAlive, procStat } from '@broject/core';
 
 interface TerminalEntry {

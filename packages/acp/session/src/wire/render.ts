@@ -282,6 +282,7 @@ export type ToolContent =
   | { kind: 'text'; text: string }
   | { kind: 'diff'; path: string; old?: string; cur?: string }
   | { kind: 'terminal'; id: string }
+  | { kind: 'session'; sessionId: string }
   | { kind: 'unknown'; type: string };
 
 /** The wire-shape → ToolContent parse — one entry of a tool call's
@@ -296,10 +297,12 @@ export function toolContent(item: unknown): ToolContent {
     oldText?: unknown;
     newText?: unknown;
     terminalId?: unknown;
+    sessionId?: unknown;
   };
   if (it.type === 'content') return contentOf(it.content);
   if (it.type === 'diff') return diffOf(it);
   if (it.type === 'terminal') return { kind: 'terminal', id: safe(String(it.terminalId ?? '?')) };
+  if (it.type === 'session') return { kind: 'session', sessionId: safe(String(it.sessionId ?? '?')) };
   return unknownContent(it.type);
 }
 
@@ -393,6 +396,8 @@ export class AcpRenderer {
         return this.diffLines(c);
       case 'terminal':
         return [`│  ${this.dim(`terminal output is not archived (terminal ${c.id})`)}`];
+      case 'session':
+        return [`│  ${this.dim(clip(`[session ${c.sessionId}]`))}`];
       case 'unknown':
         return [`│  ${this.dim(`[${c.type}]`)}`];
     }

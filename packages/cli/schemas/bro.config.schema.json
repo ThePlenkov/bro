@@ -1146,6 +1146,10 @@
           "type": "number",
           "minimum": 1
         },
+        "parallel": {
+          "type": "number",
+          "minimum": 1
+        },
         "batchMinPriority": {
           "type": "number",
           "minimum": 0
@@ -2129,6 +2133,23 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "sessionStore": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "enum": [
+            "jsonl",
+            "ahp"
+          ]
+        },
+        "dir": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         }
       },
       "additionalProperties": false

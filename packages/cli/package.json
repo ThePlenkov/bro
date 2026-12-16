@@ -1,7 +1,7 @@
 {
   "name": "@broject/bro",
   "version": "0.3.4",
-  "description": "bro — agent's sidekick CLI: the rig that owns the PR-to-merge loop — fleet, convoy, review gates, mesh, debt sweep",
+  "description": "bro — the agent's bookkeeping sidekick: deterministic lifecycle receipts for agent workflows — PR review gate, review-debt ledger, session goals, lifecycle hooks; orchestration optional",
   "keywords": [
     "agent-rig",
     "orchestration",
@@ -79,6 +79,9 @@
         "inputs": [
           "default",
           "envGates",
+          {
+            "env": "BRO_E2E_SHARD"
+          },
           "pluginSurface",
           {
             "dependentTasksOutputFiles": "**/*"
@@ -88,7 +91,10 @@
     }
   },
   "dependencies": {
+    "@broject/acp-session": "^0.3.4",
+    "@broject/acpx": "^0.3.4",
     "@broject/act": "^0.3.4",
+    "@broject/ahp-session-store": "^0.3.4",
     "@broject/bro-pack": "^0.3.4",
     "@broject/brose": "^0.3.4",
     "@broject/brotocol": "^0.3.4",
@@ -118,6 +124,7 @@
     "@broject/rig": "^0.3.4",
     "@broject/router-routes": "^0.3.4",
     "@broject/router-store": "^0.3.4",
+    "@broject/session-store": "^0.3.4",
     "@broject/spec": "^0.3.4",
     "@broject/stack": "^0.3.4",
     "@modelcontextprotocol/sdk": "^1.31.0",
@@ -128,7 +135,6 @@
     "sverka": "^0.2.10"
   },
   "devDependencies": {
-    "@broject/acp-session": "^0.3.4",
     "@broject/herdr-kit": "^0.3.4",
     "ajv": "^8.20.0"
   },

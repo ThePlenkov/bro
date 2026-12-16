@@ -193,6 +193,20 @@ function cacheGitCommonDir(key: string, value: string): void {
   });
 }
 
+/** Cache-policy branches stay out of the probe state machine — the async
+ *  twin's cyclomatic budget belongs to git/fallback handling. */
+function cachedGitCommonDirWhen(
+  useCache: boolean,
+  key: string,
+  timeoutMs?: number
+): string | null | undefined {
+  return useCache ? cachedGitCommonDir(key, timeoutMs) : undefined;
+}
+
+function cacheGitCommonDirWhen(useCache: boolean, key: string, value: string): void {
+  if (useCache) cacheGitCommonDir(key, value);
+}
+
 /** Shared call scaffold for the common-dir twins — the resolved cache
  *  key, the shared deadline reader, and the negative-cache writer for
  *  a caller budget already spent (a timed-out probe reads as failure →
@@ -232,16 +246,20 @@ function commonDirCall(
  *  the same way `--path-format=absolute` does, but keeps a symlinked
  *  dir's alias, and callers hash the result (busSocketPath) —
  *  canonicalize so one repo yields one socket. */
-function cacheResolvedCommon(key: string, dir: string, common: string): string {
+function resolvedCommonDir(dir: string, common: string): string {
   const abs = resolve(dir, common);
   try {
-    const canonical = realpathSync(abs);
-    cacheGitCommonDir(key, canonical);
-    return canonical;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing the already resolve()d git-common path, same trust boundary as the sync twin and mainWorktreeRoot
+    return realpathSync(abs);
   } catch {
-    cacheGitCommonDir(key, abs);
     return abs;
   }
+}
+
+function cacheResolvedCommon(key: string, dir: string, common: string): string {
+  const resolved = resolvedCommonDir(dir, common);
+  cacheGitCommonDir(key, resolved);
+  return resolved;
 }
 
 /** The repo's common git dir, absolute — the one place per-repo runtime
@@ -292,10 +310,18 @@ export function gitCommonDir(dir: string, timeoutMs?: number): string | null {
  *  callers (hook probes, the act connector's watch reads) take this
  *  one. Same cache, same shared-deadline semantics; each probe also
  *  carries gitTryAsync's own bound, so an unbudgeted call still
- *  degrades instead of parking the sweep on a stalled mount. */
-export async function gitCommonDirAsync(dir: string, timeoutMs?: number): Promise<string | null> {
+ *  degrades instead of parking the sweep on a stalled mount. Pass
+ *  `{cache:false}` only where repository identity must follow a
+ *  retargeted worktree path exactly — the positive cache is path-keyed
+ *  by design and cannot prove that identity. */
+export async function gitCommonDirAsync(
+  dir: string,
+  timeoutMs?: number,
+  opts: { cache?: boolean } = {}
+): Promise<string | null> {
+  const useCache = opts.cache !== false;
   const call = commonDirCall(dir, timeoutMs);
-  const cached = cachedGitCommonDir(call.key, timeoutMs);
+  const cached = cachedGitCommonDirWhen(useCache, call.key, timeoutMs);
   if (cached !== undefined) return cached;
   const r = await gitTryAsync(
     ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -307,7 +333,7 @@ export async function gitCommonDirAsync(dir: string, timeoutMs?: number): Promis
       call.cacheTimeout();
       return null;
     }
-    cacheGitCommonDir(call.key, common);
+    cacheGitCommonDirWhen(useCache, call.key, common);
     return common;
   }
   if (call.cacheTimeout()) {
@@ -322,7 +348,9 @@ export async function gitCommonDirAsync(dir: string, timeoutMs?: number): Promis
     call.cacheTimeout();
     return null;
   }
-  return cacheResolvedCommon(call.key, dir, common);
+  const resolved = resolvedCommonDir(dir, common);
+  cacheGitCommonDirWhen(useCache, call.key, resolved);
+  return resolved;
 }
 
 /** The common dir bro's RUNTIME STATE resolves against — `gitCommonDir`

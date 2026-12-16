@@ -90,6 +90,15 @@ export interface LoopConfig {
    *  affinity key (spec/epic/area/path) and never reaches past
    *  batchMinPriority. */
   batch: number;
+  /** Max collision-free clumps in flight at once (spec bro-5z43f) —
+   *  the parallel fan-out width. > 1 lifts the gate-stack cap to at
+   *  least K (a larger explicit maxOpen still wins) and turns on the
+   *  disjointness proof: two beads sharing any affinity key never fly
+   *  together, and a keyless bead — unprovable file domains —
+   *  serializes the fleet until it leaves. 1 = legacy serial claims.
+   *  The fleet ceiling (maxOpenTotal) binds parallel passes exactly
+   *  as it binds serial ones. */
+  parallel: number;
   /** The lowest urgency allowed into a clump — a bead batches only
    *  when `priority >= batchMinPriority` (bd numbering: 3 = P3 nits,
    *  4 = P4 noise). Urgent work always claims solo. */
@@ -127,6 +136,7 @@ export const DEFAULT_LOOP_CONFIG: LoopConfig = {
   worktreeMb: 400,
   diskMinSlots: 2,
   batch: 1,
+  parallel: 1,
   batchMinPriority: 3,
   parkedKeep: 3,
   parkedTtlDays: 14,
