@@ -7479,10 +7479,8 @@ function readConfigFile(name, path) {
 		}
 		const errors = [];
 		const parsed = parse(text, errors, { allowTrailingComma: true });
-		if (errors.length > 0) {
-			const first = errors[0];
-			throw new Error(`${printParseErrorCode(first.error)}${first.offset !== void 0 ? ` (offset ${first.offset})` : ""}`);
-		}
+		const [first] = errors;
+		if (first !== void 0) throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
 		return parsed;
 	} catch (err) {
 		warnConfigLoadFailure(name, err);

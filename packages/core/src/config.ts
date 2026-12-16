@@ -2401,6 +2401,7 @@ function readConfigFile(name: string, path: string): unknown {
     if (name.endsWith('.ts')) {
       return loadTsConfig(name, path);
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- config discovery reads dynamic paths by design; path comes from the layer scan, never from request input
     const text = readFileSync(path, 'utf8');
     // Two raw-text scan traps, both closed here:
     // - comments: a JSONC comment merely mentioning `"__proto__":` would
@@ -2428,13 +2429,11 @@ function readConfigFile(name: string, path: string): unknown {
     }
     const errors: ParseError[] = [];
     const parsed = parse(text, errors, { allowTrailingComma: true });
-    if (errors.length > 0) {
-      const first = errors[0]!;
+    const [first] = errors;
+    if (first !== undefined) {
       // ParseError.error is a numeric ParseErrorCode enum — print it or
       // the message reads as a bare number (amazon-q + kilo on #1824)
-      throw new Error(
-        `${printParseErrorCode(first.error)}${first.offset !== undefined ? ` (offset ${first.offset})` : ''}`
-      );
+      throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
     }
     return parsed;
   } catch (err) {

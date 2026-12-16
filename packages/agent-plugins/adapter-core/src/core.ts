@@ -183,10 +183,12 @@ export function isBroFastPath(first: string | undefined): boolean {
  *  hosts whose command handlers bypass skills (pi, omp, opencode exec
  *  argv directly). Keeps the routing decision of the canonical
  *  `skills/bro/SKILL.md` §3–4; edit both together. */
+// eslint-disable-next-line xss/no-mixed-html -- returns a plain-text agent routing prompt, not HTML
 export function broRoutingPrompt(prompt: string): string {
   return [
     'You are the agent running under bro. The user invoked `/bro` with:',
     '',
+    // eslint-disable-next-line xss/no-mixed-html -- user text inside a plain-text agent prompt, not HTML
     prompt,
     '',
     'Do this now:',

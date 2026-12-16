@@ -793,6 +793,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
    *  matching bro skill, and proceeds under its policy. `bro_status`
    *  hands the model the same board JSON the widget renders. */
   api.registerCommand('bro', {
+    // eslint-disable-next-line xss/no-mixed-html -- CLI command help text, never rendered as HTML
     description:
       'bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|drill|…), anything else routes to the model',
     getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,

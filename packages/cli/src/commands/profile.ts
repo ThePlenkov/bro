@@ -36,10 +36,10 @@ export function mergeProfiles(
   base: ProfileFragments,
   layerFragments: ProfileFragments[]
 ): ProfileFragments {
-  const mergeField = (field: 'personality' | 'behavior'): string[] => {
-    const out = [...base[field]];
-    for (const layer of layerFragments) {
-      for (const rule of layer[field]) {
+  const mergeList = (baseList: string[], layers: string[][]): string[] => {
+    const out = [...baseList];
+    for (const layerList of layers) {
+      for (const rule of layerList) {
         const at = out.indexOf(rule);
         if (at !== -1) {
           out.splice(at, 1);
@@ -49,7 +49,10 @@ export function mergeProfiles(
     }
     return out;
   };
-  return { personality: mergeField('personality'), behavior: mergeField('behavior') };
+  return {
+    personality: mergeList(base.personality, layerFragments.map(l => l.personality)),
+    behavior: mergeList(base.behavior, layerFragments.map(l => l.behavior)),
+  };
 }
 
 /** Load every config layer's `profile` section — a malformed fragment
