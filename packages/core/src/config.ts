@@ -2429,10 +2429,13 @@ function readConfigFile(name: string, path: string): unknown {
     }
     const errors: ParseError[] = [];
     const parsed = parse(text, errors, { allowTrailingComma: true });
-    const [first] = errors;
-    if (first !== undefined) {
+    if (errors.length > 0) {
       // ParseError.error is a numeric ParseErrorCode enum — print it or
-      // the message reads as a bare number (amazon-q + kilo on #1824)
+      // the message reads as a bare number (amazon-q + kilo on #1824).
+      // offset is non-optional in the ParseError type and jsonc-parser
+      // always assigns it, so it prints unconditionally (kilo on #1824:
+      // verified against the parser source — every push carries offset)
+      const first = errors[0];
       throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
     }
     return parsed;
