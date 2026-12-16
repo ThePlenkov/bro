@@ -53,7 +53,8 @@ import {
   type SessionRow,
 } from '@broject/core';
 import type { SessionJournalRow, SessionStoreConfig } from '@broject/session-store';
-import { loadBroConfig, loadBroConfigAsync } from '../plugins.ts';
+import { loadBroConfig } from '../plugins.ts';
+import { loadBroConfigAsync } from '../plugins-async.ts';
 import { composeSessionStore, type SessionStoreComposition } from '../session-store.ts';
 import { flag, positionals } from './args.ts';
 

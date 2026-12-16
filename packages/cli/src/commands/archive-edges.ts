@@ -21,7 +21,7 @@ import {
   reviewHostAsync,
 } from '@broject/core';
 import type { SessionJournalRow } from '@broject/session-store';
-import { loadBroConfigAsync } from '../plugins.ts';
+import { loadBroConfigAsync } from '../plugins-async.ts';
 import type { ArchiveSession } from './archive.ts';
 
 /** The git/review edges behind the verdict legs — `undefined` means
