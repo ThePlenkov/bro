@@ -2139,6 +2139,133 @@ async function labelPrs(
   return new Map(applied.map(t => [t.pr, stamps.get(t.pr) ?? null]));
 }
 
+// --- gate-polling digest --------------------------------------------------
+
+/** One GraphQL probe covering every input the gate-pending verdict reads,
+ *  distilled to an opaque digest string (bro-s9oy8): equality against the
+ *  reference pinned at the last full fetch means "nothing gate-relevant
+ *  changed" and the waiter reuses the full state instead of paying 5-7
+ *  host calls per poll. `updatedAt` is the catch-all for comment/review/
+ *  thread activity; the CI rollup fields cover check-only transitions
+ *  (a completing check never bumps updatedAt). */
+function prDigestImpl(t: PrTarget): string {
+  const { owner, name } = parts(t.repo);
+  const res = ghJson<{
+    data?: {
+      repository?: {
+        pullRequest?: {
+          headRefOid?: string;
+          state?: string;
+          mergeable?: string;
+          mergeStateStatus?: string;
+          isDraft?: boolean;
+          reviewDecision?: string | null;
+          updatedAt?: string;
+          reviewRequests?: { nodes?: unknown[] };
+          reviewThreads?: {
+            totalCount?: number;
+            nodes?: { isResolved?: boolean }[];
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+          };
+          commits?: {
+            nodes?: {
+              commit?: {
+                statusCheckRollup?: {
+                  state?: string;
+                  contexts?: { nodes?: unknown[] };
+                } | null;
+              };
+            }[];
+          };
+        } | null;
+      };
+    };
+    errors?: unknown;
+  }>([
+    'api',
+    'graphql',
+    '-f',
+    `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid state mergeable mergeStateStatus isDraft reviewDecision updatedAt reviewRequests(first:50){nodes{id}} reviewThreads(first:100){totalCount nodes{isResolved} pageInfo{hasNextPage endCursor}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{status} ... on StatusContext{state}}}}}}}}}}`,
+    '-f',
+    `o=${owner}`,
+    '-f',
+    `r=${name}`,
+    '-F',
+    `pr=${t.pr}`,
+  ]);
+  if (res.errors) {
+    throw new Error(`GraphQL errors: ${JSON.stringify(res.errors)}`);
+  }
+  const pr = res.data?.repository?.pullRequest;
+  if (!pr) {
+    throw new Error(`pull request #${t.pr} not found`);
+  }
+  const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const contexts = rollup?.contexts?.nodes ?? [];
+  const pending = contexts.filter(c => {
+    const run = c as { status?: string; state?: string };
+    return run.status !== undefined ? run.status !== 'COMPLETED' : run.state === 'PENDING';
+  }).length;
+  // Thread pages beyond the first: a >100-thread PR must not silently
+  // truncate the unresolved count — a resolve past the boundary would
+  // leave the digest unchanged and the waiter serving stale state
+  // (amazon-q on #1822). Extra pages cost one call each and only ever
+  // happen on huge PRs; the cap bounds a pathological thread count.
+  const threadNodes = [...(pr.reviewThreads?.nodes ?? [])];
+  let pageInfo = pr.reviewThreads?.pageInfo;
+  const totalCount = pr.reviewThreads?.totalCount ?? threadNodes.length;
+  let pages = 1;
+  while (pageInfo?.hasNextPage === true && pageInfo.endCursor != null && pages < 10) {
+    const more = ghJson<{
+      data?: {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              nodes?: { isResolved?: boolean }[];
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            };
+          } | null;
+        };
+      };
+      errors?: unknown;
+    }>([
+      'api',
+      'graphql',
+      '-f',
+      `query=query($o:String!,$r:String!,$pr:Int!,$after:String!){repository(owner:$o,name:$r){pullRequest(number:$pr){reviewThreads(first:100,after:$after){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}`,
+      '-f',
+      `o=${owner}`,
+      '-f',
+      `r=${name}`,
+      '-F',
+      `pr=${t.pr}`,
+      '-f',
+      `after=${pageInfo.endCursor}`,
+    ]);
+    const page = more.data?.repository?.pullRequest?.reviewThreads;
+    threadNodes.push(...(page?.nodes ?? []));
+    pageInfo = page?.pageInfo;
+    pages += 1;
+  }
+  const unresolved = threadNodes.filter(n => n.isResolved === false).length;
+  // JSON.stringify key order is insertion-stable here — the digest is
+  // opaque by contract, equality is the only use.
+  return JSON.stringify({
+    sha: pr.headRefOid ?? '',
+    state: pr.state ?? '',
+    mergeable: pr.mergeable ?? '',
+    mss: pr.mergeStateStatus ?? '',
+    draft: pr.isDraft === true,
+    rd: pr.reviewDecision ?? null,
+    updatedAt: pr.updatedAt ?? '',
+    rr: pr.reviewRequests?.nodes?.length ?? 0,
+    unresolved,
+    threadCount: totalCount,
+    rollup: rollup?.state ?? null,
+    pending,
+  });
+}
+
 // --- mutations ----------------------------------------------------------------
 
 /** Auto-close keywords GitHub recognizes — a body already carrying one
@@ -2732,6 +2859,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
       return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null;
     },
     prMeta,
+    prDigest(t) {
+      return prDigestImpl(t);
+    },
     mergedPrInfo,
     mergedPrs,
     scanMergedPrs,
@@ -2746,6 +2876,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     reviewedShas,
 
     prMetaAsync,
+    prDigestAsync(t) {
+      return Promise.resolve().then(() => prDigestImpl(t));
+    },
     humanApproved,
     humanApprovedAsync,
     vetoReviews,

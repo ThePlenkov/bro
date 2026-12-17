@@ -34,6 +34,7 @@ import {
   staleStatus,
   waitForGate,
   watchVerdict,
+  digestGatedFetcher,
 } from '@broject/act';
 import {
   acquireFileLock,
@@ -159,7 +160,7 @@ export function gateStateFetcher(
   cache: ReturnType<typeof prStateCache>,
   ledger: ReturnType<typeof resolveLedger>
 ): () => Promise<{ state: PrActState; gate: ExitGate }> {
-  return async () => {
+  const makeFetch = (useCache: boolean) => async () => {
     const state = await fetchPrActState(rev, t, {
       ignoreChecks: act.ignoreChecks,
       selfCheck: act.selfCheck,
@@ -169,12 +170,37 @@ export function gateStateFetcher(
       docsMaxRounds: act.docsMaxRounds,
       requireApproval: act.requireApproval,
       approvers: act.approvers,
-      stateCache: cache,
+      // The pinning fetch must bypass the shared 30s state cache
+      // (codeant on #1822): the digest is probed NOW, and a cache hit
+      // can predate the state the digest describes — pinning the new
+      // digest to that stale entry would serve it forever, since every
+      // later probe matches. The safe direction is result ≥ digest:
+      // probe first, then a genuinely fresh fetch. Quiet polls stay at
+      // one probe each; the cache keeps serving non-loop consumers.
+      stateCache: useCache ? cache : null,
       resolveLedger: ledger,
       selfLogin: selfLoginMemo(),
     });
     return { state, gate: evaluateExitGate(state, { requireApproval: act.requireApproval }) };
   };
+  // Digest-gated polling (bro-s9oy8): a quiet poll costs ONE host probe
+  // instead of the full 5-7-call fetch; anything gate-relevant moving
+  // re-pins through exactly one full fetch. Hosts without the probe pass
+  // straight through — pre-digest behavior.
+  const probe =
+    rev.prDigestAsync !== undefined
+      ? () => rev.prDigestAsync?.(t) ?? Promise.resolve('')
+      : rev.prDigest !== undefined
+        ? () => Promise.resolve().then(() => rev.prDigest?.(t) ?? '')
+        : null;
+  if (probe === null) {
+    // No probe — nothing is ever pinned under a digest, the stale-pin
+    // hazard cannot occur, and the shared cache keeps deduplicating
+    // concurrent wait/merge processes exactly as before (kilo on #1822).
+    return makeFetch(true);
+  }
+  const gated = digestGatedFetcher(makeFetch(false), probe);
+  return async () => (await gated()).result;
 }
 
 /** The gh-token login, probed once per process — bro's own replies

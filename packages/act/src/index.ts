@@ -54,3 +54,4 @@ export type { ListedWatch, PendingWatch, RearmPlan } from './pending-watch.ts';
 export { checkHistory, checkHistoryPath, fileCheckHistory } from './check-history.ts';
 export type { CheckHistory, CheckObservation } from './check-history.ts';
 export { bareUrl } from './wait.ts';
+export { digestGatedFetcher, type DigestFetchResult, type DigestProbe } from './digest-fetch.ts';
