@@ -36,6 +36,7 @@ describe('help → stdout + 0', () => {
     ['serve', '--help'],
     ['rig', '--help'],
     ['queue', '--help'],
+    ['profile', '--help'],
     ['plan', '--help'],
     ['sinks', '--help'],
     ['debt', '--help'],
@@ -113,6 +114,7 @@ describe('usage errors → stderr + non-zero', () => {
     [['spec', 'bogus'], 2],
     [['work'], 2],
     [['stack'], 2],
+    [['profile', '--bogus'], 2],
   ] as const) {
     test(`bro ${args.join(' ')} → ${code}`, () => {
       const r = cli([...args]);

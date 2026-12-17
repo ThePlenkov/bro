@@ -33,6 +33,7 @@ import {
 } from './hook-cache.ts';
 import {
   absorbLayerRaw,
+  decodeConfigText,
   type BroConfig,
   buildLayerRecord,
   CONFIG_LAYER_FILES,
@@ -53,14 +54,17 @@ import {
 
 /** Async `readConfigFile` — the probe-path twin (bro-olc46): JSON reads
  *  ride fs/promises and .ts configs evaluate through dynamic import(),
- *  so no spawnSync/execFileSync ever runs on the async probe path. */
+ *  so no spawnSync/execFileSync ever runs on the async probe path. The
+ *  decode is the SHARED helper (bro-2dc review wave) — the async path
+ *  accepts exactly the JSONC the sync path accepts, `__proto__`
+ *  handling included. */
 async function readConfigFileAsync(name: string, path: string): Promise<unknown> {
   try {
     if (name.endsWith('.ts')) {
       return await loadTsConfigAsync(name, path);
     }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path joins the scan's own layer dir with a fixed CONFIG_LAYER_FILES name
-    return JSON.parse(await readFileAsync(path, 'utf8'));
+    return decodeConfigText(await readFileAsync(path, 'utf8'));
   } catch (err) {
     warnConfigLoadFailure(name, err);
     return undefined;

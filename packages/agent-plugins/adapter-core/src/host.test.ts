@@ -8,6 +8,7 @@ import {
   type BroHostBinding,
   type BroHostShape,
 } from './host.ts';
+import { isBroFastPath } from './core.ts';
 
 interface TestCtx extends BroContext {
   notes: string[];
@@ -105,6 +106,94 @@ test(
   'a host broCommand intercepts /bro argv before the CLI passthrough',
   assertBoardCommandIntercepted
 );
+
+interface SentMessage {
+  message: { customType?: string; content?: string; display?: boolean };
+  options: { deliverAs?: string; triggerTurn?: boolean };
+}
+
+function recordingApi(capture: CommandCapture & { sent: SentMessage[] }): BroHostApi<TestCtx> {
+  return {
+    ...api,
+    registerCommand(name, options) {
+      capture.commands.set(name, options.handler);
+    },
+    sendMessage(message, options) {
+      capture.sent.push({
+        message: message as SentMessage['message'],
+        options: (options ?? {}) as SentMessage['options'],
+      });
+    },
+  };
+}
+
+test('/bro with a non-family prompt routes to the model — never execs the CLI', async () => {
+  const capture: CommandCapture & { sent: SentMessage[] } = {
+    handlers: new Map(),
+    commands: new Map(),
+    intercepted: [],
+    sent: [],
+  };
+  createBroDriver(makeBinding(capture.handlers), recordingApi(capture));
+  const handler = capture.commands.get('bro');
+  assert.ok(handler);
+  const ctx = interactiveCtx();
+  await handler('why is CI red', ctx);
+  // no CLI exec — the proof is the observable channel, not `intercepted`:
+  // the binding's `run` is not injectable, but an exec always surfaces
+  // through sendMessage as a `bro-output` message (dispatchArgs sends it
+  // unconditionally). Exactly one message, typed `bro-prompt`, means the
+  // CLI never ran — a regression that execs and then routes emits the
+  // output message too and fails the count. (coderabbit on #1824: the
+  // old `intercepted` deepEqual was vacuous — makeBinding never records)
+  // the error path is covered too: a failed exec notifies instead of
+  // sending, and nothing notified (kody on #1824)
+  assert.deepEqual(ctx.notes, []);
+  assert.equal(capture.sent.length, 1);
+  assert.equal(capture.sent[0]!.message.customType, 'bro-prompt');
+  assert.equal(capture.sent[0]!.options.triggerTurn, true);
+  assert.match(capture.sent[0]!.message.content ?? '', /why is CI red/);
+  assert.match(capture.sent[0]!.message.content ?? '', /skill/);
+});
+
+test('fast-path decision — table families and curated verbs exec, prose routes', () => {
+  for (const family of [
+    'act',
+    'debt',
+    'work',
+    'loop',
+    'next',
+    'fleet',
+    'watch',
+    'drive',
+    'status',
+    'ship',
+    'profile',
+    'help',
+    '--help',
+    '-h',
+  ]) {
+    assert.equal(isBroFastPath(family), true, family);
+  }
+  // wtf/drill/learn/retrospect are host-native slash commands, but as
+  // `/bro <head>` prose they are intent-routed — the documented fast
+  // path is exactly the dispatch table (coderabbit on #1824)
+  for (const prose of [
+    'explain',
+    'why',
+    'how',
+    'stack',
+    'convoy',
+    'wtf',
+    'drill',
+    'learn',
+    'retrospect',
+    '',
+  ]) {
+    assert.equal(isBroFastPath(prose), false, prose);
+  }
+  assert.equal(isBroFastPath(undefined), false);
+});
 
 test('the shared /bro command completes arguments from the CLI contract', () => {
   const handlers: Handlers = new Map();

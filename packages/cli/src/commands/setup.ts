@@ -31,6 +31,7 @@ import {
   type BroConfig,
   CONFIG_SCHEMA_URL,
   checkSkillLock,
+  decodeConfigText,
   hasHelpFlag,
   initBeadsStealth,
   type LockedSkill,
@@ -41,6 +42,7 @@ import {
   type SkillDrift,
   withFileLock,
 } from '@broject/core';
+import { type Node as JsonNode, applyEdits, modify, parseTree } from 'jsonc-parser';
 import { materializeDevinSubagents } from '@broject/devin';
 import { loadBroConfig } from '../plugins.ts';
 import { FORMULA_FILES, SKILL_FILES } from '../skills-data.ts';
@@ -98,9 +100,13 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
+    // the local layer is hand-edited config — JSONC, like every loader
+    // reads it (bro-2dc review wave); strict JSON was a setup-only
+    // refusal of files every other surface accepts
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- setup reads the repo's own config path by design; never request input
+    parsed = decodeConfigText(readFileSync(path, 'utf8'));
   } catch (err) {
-    console.error(`error: ${basename(path)} is not valid JSON — ${(err as Error).message}`);
+    console.error(`error: ${basename(path)} is not valid JSONC — ${(err as Error).message}`);
     runtimeFailure();
   }
   // Valid JSON can still be an invalid config — a non-object or a mistyped
@@ -115,6 +121,123 @@ function readExistingConfig(path: string): Partial<BroConfig> | null {
     runtimeFailure();
   }
   return parsed as Partial<BroConfig>;
+}
+
+/** The JSONC-aware local-config write (bro-2dc review wave): edits land
+ *  per key on the raw text so the user's comments and formatting
+ *  survive. Only CHANGED keys get edits — an unchanged subtree is never
+ *  re-serialized, so comments inside it survive too (kody on #1824:
+ *  rewriting an unchanged nested value strips its comments). Applied
+ *  sequentially — one applyEdits per key — so two insertions never
+ *  compute against the same span (overlapping edits are a hard error
+ *  in applyEdits). */
+function writeChangedKeys(
+  path: string,
+  existing: Partial<BroConfig>,
+  out: Record<string, unknown>
+): boolean {
+  const before = existing as Record<string, unknown>;
+  const changedKeys = Object.entries(out).filter(([key, value]) => {
+    // eslint-disable-next-line security/detect-object-injection -- keys come from the config object setup itself just built, never external input
+    const prev = before[key];
+    if (key === 'connectors' && typeof value === 'object' && value !== null) {
+      return connectorsChanged(prev, value);
+    }
+    return differs(prev, value);
+  });
+  // Nothing changed — the write must not happen at all: even a no-edit
+  // rewrite would append a newline and report a phantom update
+  // (coderabbit on #1824)
+  if (changedKeys.length === 0) {
+    return false;
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- setup edits the repo's own config path by design; never request input
+  let text = readFileSync(path, 'utf8');
+  // Duplicate property names make the mutation inconsistent: the
+  // decoder keeps the LAST occurrence while jsonc-parser's editor
+  // rewrites the FIRST (verified against jsonc-parser 3.3.1) — setup
+  // would report success while the effective config never changes.
+  // Refuse before anything mutates (coderabbit on #1824).
+  const duplicates = duplicateKeysInText(text);
+  if (duplicates.length > 0) {
+    console.error(
+      `error: ${path} has duplicate propert${duplicates.length === 1 ? 'y' : 'ies'} ${duplicates.map(d => `"${d}"`).join(', ')} — remove the duplicates before setup edits the file`
+    );
+    runtimeFailure();
+  }
+  for (const [key, value] of changedKeys) {
+    text =
+      key === 'connectors' && typeof value === 'object' && value !== null
+        ? editConnectorEntries(text, before, value as Record<string, unknown>)
+        : applyModify(text, [key], value);
+  }
+  // Preserve the file's own final-newline state — appending one blindly
+  // is itself a phantom change on every run
+  const finalText = text.endsWith('\n') ? text : `${text}\n`;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-owned config path as the read above
+  writeFileSync(path, finalText, 'utf8');
+  return true;
+}
+
+/** Duplicate property names at any object level of a JSONC text —
+ *  walked on the parse tree, not regexed: a string VALUE containing
+ *  `"x":` is not a duplicate key. */
+function duplicateKeysInText(text: string): string[] {
+  // An iterative walk keeps the nesting shallow — the recursion shape
+  // was itself a CodeScene deep-nesting finding on #1824
+  const found = new Set<string>();
+  const stack = [parseTree(text)].filter((n): n is JsonNode => n !== undefined);
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.type === 'object') {
+      for (const dup of duplicatesInObject(node)) found.add(dup);
+    }
+    stack.push(...(node.children ?? []));
+  }
+  return [...found];
+}
+
+function duplicatesInObject(node: JsonNode): string[] {
+  const seen = new Set<string>();
+  const dups: string[] = [];
+  for (const prop of node.children ?? []) {
+    const keyNode = prop.children?.[0];
+    if (keyNode === undefined || typeof keyNode.value !== 'string') continue;
+    if (seen.has(keyNode.value)) dups.push(keyNode.value);
+    seen.add(keyNode.value);
+  }
+  return dups;
+}
+
+function differs(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) !== JSON.stringify(b);
+}
+
+function applyModify(text: string, path: string[], value: unknown): string {
+  const edits = modify(text, path, value, {
+    formattingOptions: { tabSize: 2, insertSpaces: true },
+  });
+  return edits.length > 0 ? applyEdits(text, edits) : text;
+}
+
+// Per-entry edits — replacing the whole connectors object would strip
+// comments inside UNCHANGED entries (coderabbit on #1824). Entries are
+// only ever merged in, never removed by setup, so a per-key walk covers
+// every change setup can introduce.
+function editConnectorEntries(
+  text: string,
+  before: Record<string, unknown>,
+  connectors: Record<string, unknown>
+): string {
+  const prevMap = (typeof before.connectors === 'object' && before.connectors !== null
+    ? before.connectors
+    : {}) as Record<string, unknown>;
+  let out = text;
+  for (const [name, entry] of Object.entries(connectors)) {
+    // eslint-disable-next-line security/detect-object-injection -- names iterate the connectors object setup is writing, never external input
+    if (!differs(prevMap[name], entry)) continue;
+    out = applyModify(out, ['connectors', name], entry);
+  }
+  return out;
 }
 
 /** The local layer is machine-local state — the same `.git/info/exclude`
@@ -228,6 +351,16 @@ function ensureLocalConfigExcluded(): void {
 }
 
 /** Exported for tests — writes/merges the gitignored local layer. */
+/** Connectors compare per key — an unchanged subtree is never
+ *  re-serialized, so comments inside it survive (kody on #1824).
+ *  Extracted flat: nesting this inside writeConfig's filter arrow was
+ *  the depth-2 block codescene flags as a bumpy road. */
+function connectorsChanged(prev: unknown, value: object): boolean {
+  const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<string, unknown>;
+  // eslint-disable-next-line security/detect-object-injection -- keys iterate the connectors object setup is writing, never external input
+  return Object.entries(value as Record<string, unknown>).some(([k, v]) => differs(prevMap[k], v));
+}
+
 export function writeConfig(opts: {
   beads: boolean;
   personality?: string;
@@ -285,7 +418,13 @@ export function writeConfig(opts: {
     if (existed && JSON.stringify(existing) === JSON.stringify(out)) {
       return 'bro.config.local.json already up to date';
     }
-    writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+    if (!existed) {
+      writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+    } else {
+      if (!writeChangedKeys(path, existing, out)) {
+        return 'bro.config.local.json already up to date';
+      }
+    }
     const stores = merged.stores ?? effective.stores;
     const hint = existed ? '' : ' — gitignored (machine-local overrides live here)';
     return `${existed ? 'updated' : 'wrote'} bro.config.local.json (stores: ${stores.join(', ')})${hint}`;

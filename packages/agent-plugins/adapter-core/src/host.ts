@@ -42,12 +42,14 @@ import {
   boardLines,
   broEnabled,
   type Command,
+  broRoutingPrompt,
   callHook,
   contextOf,
   createCommandResolver,
   HOOK_TIMEOUT_MS,
   type HookControl,
   hookEmitEnv,
+  isBroFastPath,
   REHYDRATION_TIMEOUT_MS,
   RESOLVE_RETRY_MS,
   RUN_TIMEOUT_MS,
@@ -785,12 +787,15 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     );
   };
 
-  /** The shared surfaces. `/bro` is a thin passthrough — `bro
-   *  act|next|fleet|drill` reachable without leaving the editor — and
-   *  `bro_status` hands the model the same board JSON the widget
-   *  renders. Both are the same on every host, so both live here. */
+  /** The shared surfaces. `/bro` is the profile-driven router (spec
+   *  bro-7yv): a fast-path family execs the CLI; anything else is a
+   *  PROMPT to the model — the model adopts the bro profile, finds the
+   *  matching bro skill, and proceeds under its policy. `bro_status`
+   *  hands the model the same board JSON the widget renders. */
   api.registerCommand('bro', {
-    description: 'bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)',
+    // eslint-disable-next-line xss/no-mixed-html -- CLI command help text, never rendered as HTML
+    description:
+      'bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|…), anything else routes to the model',
     getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
     async handler(args: string, ctx: Ctx) {
       const trimmed = args.trim();
@@ -808,6 +813,13 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
         }
       } catch {
         host.notify(ctx, `bro ${argv.join(' ')}: host command failed`, 'error');
+        return;
+      }
+      if (!isBroFastPath(argv[0])) {
+        api.sendMessage(
+          { customType: 'bro-prompt', content: broRoutingPrompt(trimmed), display: true },
+          { triggerTurn: true }
+        );
         return;
       }
       await dispatchArgs(argv, ctx);

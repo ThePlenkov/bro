@@ -35,6 +35,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   BRO_COMMANDS,
+  broRoutingPrompt,
   callHookDetailed,
   contextOf,
   createCommandResolver,
@@ -42,6 +43,7 @@ import {
   type HookControl,
   hookFailureText,
   hookEmitEnv,
+  isBroFastPath,
   REHYDRATION_TIMEOUT_MS,
   RUN_TIMEOUT_MS,
   runCommand,
@@ -1251,6 +1253,20 @@ export async function BroSetup(ctx: PluginContext): Promise<() => Promise<void>>
               return;
             }
             await ctx.session.prompt({ sessionID, text: broPluginHelp(slashName) });
+            return;
+          }
+          // `/bro <prose>` is a routing prompt, not a CLI verb (spec
+          // bro-7yv): the model adopts the bro profile, finds the matching
+          // bro skill, and proceeds under its policy. Fast-path families
+          // still exec. Shares the decision with the pi/omp host driver.
+          if (!isBroFastPath(args[0])) {
+            if (!sessionID || !ctx.session?.prompt) {
+              return;
+            }
+            // splitArgs drops line breaks, indentation and quote marks —
+            // the routing prompt must carry what the user actually typed
+            // (coderabbit on #1824: code examples lost their structure)
+            await ctx.session.prompt({ sessionID, text: broRoutingPrompt(prompt?.text ?? '') });
             return;
           }
           await run(sessionID, args, `bro ${args.join(' ')}`);

@@ -102,6 +102,48 @@ const BRO_COMMANDS = [
 		description: "bro goal — goal tracking, hooks remind every turn"
 	}
 ];
+/** The `/bro` fast path (spec bro-7yv): argv heads that exec the CLI
+*  directly — the curated verbs plus the dispatch-table families the
+*  canonical `skills/bro/SKILL.md` fast path names. Anything else is
+*  prose and routes to the model. */
+const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
+	"act",
+	"debt",
+	"work",
+	"loop",
+	"next",
+	"fleet",
+	"watch",
+	"drive",
+	"status",
+	"ship",
+	"profile",
+	"help",
+	"--help",
+	"-h"
+]);
+/** `/bro <head>` → exec the CLI (true) or hand the text to the model
+*  as a routing prompt (false). */
+function isBroFastPath(first) {
+	return first !== void 0 && BRO_FAST_PATH_FAMILIES.has(first);
+}
+/** The model-turn prompt for a non-family `/bro` — the transport for
+*  hosts whose command handlers bypass skills (pi, omp, opencode exec
+*  argv directly). Keeps the routing decision of the canonical
+*  `skills/bro/SKILL.md` §3–4; edit both together. */
+function broRoutingPrompt(prompt) {
+	return [
+		"You are the agent running under bro. The user invoked `/bro` with:",
+		"",
+		prompt,
+		"",
+		"Do this now:",
+		"1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work. If the CLI is missing or does not know the `profile` verb (an older install), fall back to this abridged profile: ambient state is context, not a block; probe the lesson store before re-investigating; run the gate before claiming done; fail loudly on project errors; concise, evidence-first; render PR references as links.",
+		"2. Find the bro skill that best matches this intent among the bro skills available to you (act, debt, work, drill, wtf, learn, convoy, next, goal, judge, …). Read its SKILL.md fully and proceed under its policy. Two close candidates — ask one clarifying question before proceeding. Exact family names (act|debt|work|loop|next|fleet|watch|drive|status|ship) map to the `bro <family>` CLI plus that family's skill.",
+		"3. An explanation request (`why`, `explain`, `how does`) routes for reading and advice — matching a skill picks its knowledge, it is NOT authorization to start a mutating workflow the prompt never asked for.",
+		"4. If no bro skill matches, answer directly in character under the profile."
+	].join("\n");
+}
 /**
 * `node` on PATH, not process.execPath — a host may ship as a compiled
 * binary whose execPath IS that binary, so running it with our own
@@ -1734,6 +1776,14 @@ async function BroSetup(ctx) {
 					await ctx.session.prompt({
 						sessionID,
 						text: broPluginHelp(slashName)
+					});
+					return;
+				}
+				if (!isBroFastPath(args[0])) {
+					if (!sessionID || !ctx.session?.prompt) return;
+					await ctx.session.prompt({
+						sessionID,
+						text: broRoutingPrompt(prompt?.text ?? "")
 					});
 					return;
 				}

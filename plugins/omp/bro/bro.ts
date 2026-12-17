@@ -112,6 +112,48 @@ const BRO_COMMANDS = [
 		description: "bro goal — goal tracking, hooks remind every turn"
 	}
 ];
+/** The `/bro` fast path (spec bro-7yv): argv heads that exec the CLI
+*  directly — the curated verbs plus the dispatch-table families the
+*  canonical `skills/bro/SKILL.md` fast path names. Anything else is
+*  prose and routes to the model. */
+const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
+	"act",
+	"debt",
+	"work",
+	"loop",
+	"next",
+	"fleet",
+	"watch",
+	"drive",
+	"status",
+	"ship",
+	"profile",
+	"help",
+	"--help",
+	"-h"
+]);
+/** `/bro <head>` → exec the CLI (true) or hand the text to the model
+*  as a routing prompt (false). */
+function isBroFastPath(first) {
+	return first !== void 0 && BRO_FAST_PATH_FAMILIES.has(first);
+}
+/** The model-turn prompt for a non-family `/bro` — the transport for
+*  hosts whose command handlers bypass skills (pi, omp, opencode exec
+*  argv directly). Keeps the routing decision of the canonical
+*  `skills/bro/SKILL.md` §3–4; edit both together. */
+function broRoutingPrompt(prompt) {
+	return [
+		"You are the agent running under bro. The user invoked `/bro` with:",
+		"",
+		prompt,
+		"",
+		"Do this now:",
+		"1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work. If the CLI is missing or does not know the `profile` verb (an older install), fall back to this abridged profile: ambient state is context, not a block; probe the lesson store before re-investigating; run the gate before claiming done; fail loudly on project errors; concise, evidence-first; render PR references as links.",
+		"2. Find the bro skill that best matches this intent among the bro skills available to you (act, debt, work, drill, wtf, learn, convoy, next, goal, judge, …). Read its SKILL.md fully and proceed under its policy. Two close candidates — ask one clarifying question before proceeding. Exact family names (act|debt|work|loop|next|fleet|watch|drive|status|ship) map to the `bro <family>` CLI plus that family's skill.",
+		"3. An explanation request (`why`, `explain`, `how does`) routes for reading and advice — matching a skill picks its knowledge, it is NOT authorization to start a mutating workflow the prompt never asked for.",
+		"4. If no bro skill matches, answer directly in character under the profile."
+	].join("\n");
+}
 /**
 * `node` on PATH, not process.execPath — a host may ship as a compiled
 * binary whose execPath IS that binary, so running it with our own
@@ -604,7 +646,7 @@ function createCommandResolver(opts = {}) {
 	};
 }
 // packages/agent-plugins/adapter-core/src/completion-contract.ts
-const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: <target> <+1|-1|emoji>\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_<plane>_<read> tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"list\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session <id>] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as <provider>/<model> [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall <client>\",\"spellings\":[\"clients\"]}}}";
+const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: <target> <+1|-1|emoji>\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_<plane>_<read> tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"profile\":{\"summary\":\"Composable bro profile — core ⊕ config layers: personality + behavior [--json]\",\"spellings\":[\"profile\",\"self profile\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"list\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session <id>] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as <provider>/<model> [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall <client>\",\"spellings\":[\"clients\"]}}}";
 // packages/agent-plugins/adapter-core/src/completions.ts
 /**
 * `/bro` argument completion derived from the machine CLI contract.
@@ -1220,12 +1262,13 @@ function createBroDriver(host, api) {
 			display: true
 		}, { triggerTurn: false });
 	};
-	/** The shared surfaces. `/bro` is a thin passthrough — `bro
-	*  act|next|fleet|drill` reachable without leaving the editor — and
-	*  `bro_status` hands the model the same board JSON the widget
-	*  renders. Both are the same on every host, so both live here. */
+	/** The shared surfaces. `/bro` is the profile-driven router (spec
+	*  bro-7yv): a fast-path family execs the CLI; anything else is a
+	*  PROMPT to the model — the model adopts the bro profile, finds the
+	*  matching bro skill, and proceeds under its policy. `bro_status`
+	*  hands the model the same board JSON the widget renders. */
 	api.registerCommand("bro", {
-		description: "bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)",
+		description: "bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|…), anything else routes to the model",
 		getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
 		async handler(args, ctx) {
 			const trimmed = args.trim();
@@ -1239,6 +1282,14 @@ function createBroDriver(host, api) {
 				if (await host.broCommand?.(argv, ctx, driver) === true) return;
 			} catch {
 				host.notify(ctx, `bro ${argv.join(" ")}: host command failed`, "error");
+				return;
+			}
+			if (!isBroFastPath(argv[0])) {
+				api.sendMessage({
+					customType: "bro-prompt",
+					content: broRoutingPrompt(trimmed),
+					display: true
+				}, { triggerTurn: true });
 				return;
 			}
 			await dispatchArgs(argv, ctx);
@@ -2703,6 +2754,835 @@ function checkBeads(dir) {
 	if (compat.broken) throw new Error(`bd unusable — ${compat.problems.join("; ")}`);
 	if (!compat.ok) throw new BdCompatError(`bd${compat.version ? ` ${compat.version}` : ""} drifted off the contract bro speaks — ` + compat.problems.join("; "));
 	if (compat.store !== "reachable") throw new Error(compat.store === "error" ? `bd store probe failed — ${compat.storeErr}` : `bd list failed — ${compat.storeErr || "no beads database found"} (run \`bd init\` if beads is not initialized here)`);
+}
+// node_modules/jsonc-parser/lib/esm/impl/scanner.js
+/**
+* Creates a JSON scanner on the given text.
+* If ignoreTrivia is set, whitespaces or comments are ignored.
+*/
+function createScanner(text, ignoreTrivia = false) {
+	const len = text.length;
+	let pos = 0, value = "", tokenOffset = 0, token = 16, lineNumber = 0, lineStartOffset = 0, tokenLineStartOffset = 0, prevTokenLineStartOffset = 0, scanError = 0;
+	function scanHexDigits(count, exact) {
+		let digits = 0;
+		let value = 0;
+		while (digits < count || !exact) {
+			let ch = text.charCodeAt(pos);
+			if (ch >= 48 && ch <= 57) value = value * 16 + ch - 48;
+			else if (ch >= 65 && ch <= 70) value = value * 16 + ch - 65 + 10;
+			else if (ch >= 97 && ch <= 102) value = value * 16 + ch - 97 + 10;
+			else break;
+			pos++;
+			digits++;
+		}
+		if (digits < count) value = -1;
+		return value;
+	}
+	function setPosition(newPosition) {
+		pos = newPosition;
+		value = "";
+		tokenOffset = 0;
+		token = 16;
+		scanError = 0;
+	}
+	function scanNumber() {
+		let start = pos;
+		if (text.charCodeAt(pos) === 48) pos++;
+		else {
+			pos++;
+			while (pos < text.length && isDigit(text.charCodeAt(pos))) pos++;
+		}
+		if (pos < text.length && text.charCodeAt(pos) === 46) {
+			pos++;
+			if (pos < text.length && isDigit(text.charCodeAt(pos))) {
+				pos++;
+				while (pos < text.length && isDigit(text.charCodeAt(pos))) pos++;
+			} else {
+				scanError = 3;
+				return text.substring(start, pos);
+			}
+		}
+		let end = pos;
+		if (pos < text.length && (text.charCodeAt(pos) === 69 || text.charCodeAt(pos) === 101)) {
+			pos++;
+			if (pos < text.length && text.charCodeAt(pos) === 43 || text.charCodeAt(pos) === 45) pos++;
+			if (pos < text.length && isDigit(text.charCodeAt(pos))) {
+				pos++;
+				while (pos < text.length && isDigit(text.charCodeAt(pos))) pos++;
+				end = pos;
+			} else scanError = 3;
+		}
+		return text.substring(start, end);
+	}
+	function scanString() {
+		let result = "", start = pos;
+		while (true) {
+			if (pos >= len) {
+				result += text.substring(start, pos);
+				scanError = 2;
+				break;
+			}
+			const ch = text.charCodeAt(pos);
+			if (ch === 34) {
+				result += text.substring(start, pos);
+				pos++;
+				break;
+			}
+			if (ch === 92) {
+				result += text.substring(start, pos);
+				pos++;
+				if (pos >= len) {
+					scanError = 2;
+					break;
+				}
+				switch (text.charCodeAt(pos++)) {
+					case 34:
+						result += "\"";
+						break;
+					case 92:
+						result += "\\";
+						break;
+					case 47:
+						result += "/";
+						break;
+					case 98:
+						result += "\b";
+						break;
+					case 102:
+						result += "\f";
+						break;
+					case 110:
+						result += "\n";
+						break;
+					case 114:
+						result += "\r";
+						break;
+					case 116:
+						result += "	";
+						break;
+					case 117:
+						const ch3 = scanHexDigits(4, true);
+						if (ch3 >= 0) result += String.fromCharCode(ch3);
+						else scanError = 4;
+						break;
+					default: scanError = 5;
+				}
+				start = pos;
+				continue;
+			}
+			if (ch >= 0 && ch <= 31) {
+				if (isLineBreak(ch)) {
+					result += text.substring(start, pos);
+					scanError = 2;
+					break;
+				} else scanError = 6;
+			}
+			pos++;
+		}
+		return result;
+	}
+	function scanNext() {
+		value = "";
+		scanError = 0;
+		tokenOffset = pos;
+		lineStartOffset = lineNumber;
+		prevTokenLineStartOffset = tokenLineStartOffset;
+		if (pos >= len) {
+			tokenOffset = len;
+			return token = 17;
+		}
+		let code = text.charCodeAt(pos);
+		if (isWhiteSpace(code)) {
+			do {
+				pos++;
+				value += String.fromCharCode(code);
+				code = text.charCodeAt(pos);
+			} while (isWhiteSpace(code));
+			return token = 15;
+		}
+		if (isLineBreak(code)) {
+			pos++;
+			value += String.fromCharCode(code);
+			if (code === 13 && text.charCodeAt(pos) === 10) {
+				pos++;
+				value += "\n";
+			}
+			lineNumber++;
+			tokenLineStartOffset = pos;
+			return token = 14;
+		}
+		switch (code) {
+			case 123:
+				pos++;
+				return token = 1;
+			case 125:
+				pos++;
+				return token = 2;
+			case 91:
+				pos++;
+				return token = 3;
+			case 93:
+				pos++;
+				return token = 4;
+			case 58:
+				pos++;
+				return token = 6;
+			case 44:
+				pos++;
+				return token = 5;
+			case 34:
+				pos++;
+				value = scanString();
+				return token = 10;
+			case 47:
+				const start = pos - 1;
+				if (text.charCodeAt(pos + 1) === 47) {
+					pos += 2;
+					while (pos < len) {
+						if (isLineBreak(text.charCodeAt(pos))) break;
+						pos++;
+					}
+					value = text.substring(start, pos);
+					return token = 12;
+				}
+				if (text.charCodeAt(pos + 1) === 42) {
+					pos += 2;
+					const safeLength = len - 1;
+					let commentClosed = false;
+					while (pos < safeLength) {
+						const ch = text.charCodeAt(pos);
+						if (ch === 42 && text.charCodeAt(pos + 1) === 47) {
+							pos += 2;
+							commentClosed = true;
+							break;
+						}
+						pos++;
+						if (isLineBreak(ch)) {
+							if (ch === 13 && text.charCodeAt(pos) === 10) pos++;
+							lineNumber++;
+							tokenLineStartOffset = pos;
+						}
+					}
+					if (!commentClosed) {
+						pos++;
+						scanError = 1;
+					}
+					value = text.substring(start, pos);
+					return token = 13;
+				}
+				value += String.fromCharCode(code);
+				pos++;
+				return token = 16;
+			case 45:
+				value += String.fromCharCode(code);
+				pos++;
+				if (pos === len || !isDigit(text.charCodeAt(pos))) return token = 16;
+			case 48:
+			case 49:
+			case 50:
+			case 51:
+			case 52:
+			case 53:
+			case 54:
+			case 55:
+			case 56:
+			case 57:
+				value += scanNumber();
+				return token = 11;
+			default:
+				while (pos < len && isUnknownContentCharacter(code)) {
+					pos++;
+					code = text.charCodeAt(pos);
+				}
+				if (tokenOffset !== pos) {
+					value = text.substring(tokenOffset, pos);
+					switch (value) {
+						case "true": return token = 8;
+						case "false": return token = 9;
+						case "null": return token = 7;
+					}
+					return token = 16;
+				}
+				value += String.fromCharCode(code);
+				pos++;
+				return token = 16;
+		}
+	}
+	function isUnknownContentCharacter(code) {
+		if (isWhiteSpace(code) || isLineBreak(code)) return false;
+		switch (code) {
+			case 125:
+			case 93:
+			case 123:
+			case 91:
+			case 34:
+			case 58:
+			case 44:
+			case 47: return false;
+		}
+		return true;
+	}
+	function scanNextNonTrivia() {
+		let result;
+		do
+			result = scanNext();
+		while (result >= 12 && result <= 15);
+		return result;
+	}
+	return {
+		setPosition,
+		getPosition: () => pos,
+		scan: ignoreTrivia ? scanNextNonTrivia : scanNext,
+		getToken: () => token,
+		getTokenValue: () => value,
+		getTokenOffset: () => tokenOffset,
+		getTokenLength: () => pos - tokenOffset,
+		getTokenStartLine: () => lineStartOffset,
+		getTokenStartCharacter: () => tokenOffset - prevTokenLineStartOffset,
+		getTokenError: () => scanError
+	};
+}
+function isWhiteSpace(ch) {
+	return ch === 32 || ch === 9;
+}
+function isLineBreak(ch) {
+	return ch === 10 || ch === 13;
+}
+function isDigit(ch) {
+	return ch >= 48 && ch <= 57;
+}
+var CharacterCodes;
+(function(CharacterCodes) {
+	CharacterCodes[CharacterCodes["lineFeed"] = 10] = "lineFeed";
+	CharacterCodes[CharacterCodes["carriageReturn"] = 13] = "carriageReturn";
+	CharacterCodes[CharacterCodes["space"] = 32] = "space";
+	CharacterCodes[CharacterCodes["_0"] = 48] = "_0";
+	CharacterCodes[CharacterCodes["_1"] = 49] = "_1";
+	CharacterCodes[CharacterCodes["_2"] = 50] = "_2";
+	CharacterCodes[CharacterCodes["_3"] = 51] = "_3";
+	CharacterCodes[CharacterCodes["_4"] = 52] = "_4";
+	CharacterCodes[CharacterCodes["_5"] = 53] = "_5";
+	CharacterCodes[CharacterCodes["_6"] = 54] = "_6";
+	CharacterCodes[CharacterCodes["_7"] = 55] = "_7";
+	CharacterCodes[CharacterCodes["_8"] = 56] = "_8";
+	CharacterCodes[CharacterCodes["_9"] = 57] = "_9";
+	CharacterCodes[CharacterCodes["a"] = 97] = "a";
+	CharacterCodes[CharacterCodes["b"] = 98] = "b";
+	CharacterCodes[CharacterCodes["c"] = 99] = "c";
+	CharacterCodes[CharacterCodes["d"] = 100] = "d";
+	CharacterCodes[CharacterCodes["e"] = 101] = "e";
+	CharacterCodes[CharacterCodes["f"] = 102] = "f";
+	CharacterCodes[CharacterCodes["g"] = 103] = "g";
+	CharacterCodes[CharacterCodes["h"] = 104] = "h";
+	CharacterCodes[CharacterCodes["i"] = 105] = "i";
+	CharacterCodes[CharacterCodes["j"] = 106] = "j";
+	CharacterCodes[CharacterCodes["k"] = 107] = "k";
+	CharacterCodes[CharacterCodes["l"] = 108] = "l";
+	CharacterCodes[CharacterCodes["m"] = 109] = "m";
+	CharacterCodes[CharacterCodes["n"] = 110] = "n";
+	CharacterCodes[CharacterCodes["o"] = 111] = "o";
+	CharacterCodes[CharacterCodes["p"] = 112] = "p";
+	CharacterCodes[CharacterCodes["q"] = 113] = "q";
+	CharacterCodes[CharacterCodes["r"] = 114] = "r";
+	CharacterCodes[CharacterCodes["s"] = 115] = "s";
+	CharacterCodes[CharacterCodes["t"] = 116] = "t";
+	CharacterCodes[CharacterCodes["u"] = 117] = "u";
+	CharacterCodes[CharacterCodes["v"] = 118] = "v";
+	CharacterCodes[CharacterCodes["w"] = 119] = "w";
+	CharacterCodes[CharacterCodes["x"] = 120] = "x";
+	CharacterCodes[CharacterCodes["y"] = 121] = "y";
+	CharacterCodes[CharacterCodes["z"] = 122] = "z";
+	CharacterCodes[CharacterCodes["A"] = 65] = "A";
+	CharacterCodes[CharacterCodes["B"] = 66] = "B";
+	CharacterCodes[CharacterCodes["C"] = 67] = "C";
+	CharacterCodes[CharacterCodes["D"] = 68] = "D";
+	CharacterCodes[CharacterCodes["E"] = 69] = "E";
+	CharacterCodes[CharacterCodes["F"] = 70] = "F";
+	CharacterCodes[CharacterCodes["G"] = 71] = "G";
+	CharacterCodes[CharacterCodes["H"] = 72] = "H";
+	CharacterCodes[CharacterCodes["I"] = 73] = "I";
+	CharacterCodes[CharacterCodes["J"] = 74] = "J";
+	CharacterCodes[CharacterCodes["K"] = 75] = "K";
+	CharacterCodes[CharacterCodes["L"] = 76] = "L";
+	CharacterCodes[CharacterCodes["M"] = 77] = "M";
+	CharacterCodes[CharacterCodes["N"] = 78] = "N";
+	CharacterCodes[CharacterCodes["O"] = 79] = "O";
+	CharacterCodes[CharacterCodes["P"] = 80] = "P";
+	CharacterCodes[CharacterCodes["Q"] = 81] = "Q";
+	CharacterCodes[CharacterCodes["R"] = 82] = "R";
+	CharacterCodes[CharacterCodes["S"] = 83] = "S";
+	CharacterCodes[CharacterCodes["T"] = 84] = "T";
+	CharacterCodes[CharacterCodes["U"] = 85] = "U";
+	CharacterCodes[CharacterCodes["V"] = 86] = "V";
+	CharacterCodes[CharacterCodes["W"] = 87] = "W";
+	CharacterCodes[CharacterCodes["X"] = 88] = "X";
+	CharacterCodes[CharacterCodes["Y"] = 89] = "Y";
+	CharacterCodes[CharacterCodes["Z"] = 90] = "Z";
+	CharacterCodes[CharacterCodes["asterisk"] = 42] = "asterisk";
+	CharacterCodes[CharacterCodes["backslash"] = 92] = "backslash";
+	CharacterCodes[CharacterCodes["closeBrace"] = 125] = "closeBrace";
+	CharacterCodes[CharacterCodes["closeBracket"] = 93] = "closeBracket";
+	CharacterCodes[CharacterCodes["colon"] = 58] = "colon";
+	CharacterCodes[CharacterCodes["comma"] = 44] = "comma";
+	CharacterCodes[CharacterCodes["dot"] = 46] = "dot";
+	CharacterCodes[CharacterCodes["doubleQuote"] = 34] = "doubleQuote";
+	CharacterCodes[CharacterCodes["minus"] = 45] = "minus";
+	CharacterCodes[CharacterCodes["openBrace"] = 123] = "openBrace";
+	CharacterCodes[CharacterCodes["openBracket"] = 91] = "openBracket";
+	CharacterCodes[CharacterCodes["plus"] = 43] = "plus";
+	CharacterCodes[CharacterCodes["slash"] = 47] = "slash";
+	CharacterCodes[CharacterCodes["formFeed"] = 12] = "formFeed";
+	CharacterCodes[CharacterCodes["tab"] = 9] = "tab";
+})(CharacterCodes || (CharacterCodes = {}));
+new Array(20).fill(0).map((_, index) => {
+	return " ".repeat(index);
+});
+const maxCachedValues = 200;
+new Array(maxCachedValues).fill(0).map((_, index) => {
+	return "\n" + " ".repeat(index);
+}), new Array(maxCachedValues).fill(0).map((_, index) => {
+	return "\r" + " ".repeat(index);
+}), new Array(maxCachedValues).fill(0).map((_, index) => {
+	return "\r\n" + " ".repeat(index);
+}), new Array(maxCachedValues).fill(0).map((_, index) => {
+	return "\n" + "	".repeat(index);
+}), new Array(maxCachedValues).fill(0).map((_, index) => {
+	return "\r" + "	".repeat(index);
+}), new Array(maxCachedValues).fill(0).map((_, index) => {
+	return "\r\n" + "	".repeat(index);
+});
+// node_modules/jsonc-parser/lib/esm/impl/parser.js
+var ParseOptions;
+(function(ParseOptions) {
+	ParseOptions.DEFAULT = { allowTrailingComma: false };
+})(ParseOptions || (ParseOptions = {}));
+/**
+* Parses the given text and returns the object the JSON content represents. On invalid input, the parser tries to be as fault tolerant as possible, but still return a result.
+* Therefore always check the errors list to find out if the input was valid.
+*/
+function parse$1(text, errors = [], options = ParseOptions.DEFAULT) {
+	let currentProperty = null;
+	let currentParent = [];
+	const previousParents = [];
+	function onValue(value) {
+		if (Array.isArray(currentParent)) currentParent.push(value);
+		else if (currentProperty !== null) currentParent[currentProperty] = value;
+	}
+	visit(text, {
+		onObjectBegin: () => {
+			const object = {};
+			onValue(object);
+			previousParents.push(currentParent);
+			currentParent = object;
+			currentProperty = null;
+		},
+		onObjectProperty: (name) => {
+			currentProperty = name;
+		},
+		onObjectEnd: () => {
+			currentParent = previousParents.pop();
+		},
+		onArrayBegin: () => {
+			const array = [];
+			onValue(array);
+			previousParents.push(currentParent);
+			currentParent = array;
+			currentProperty = null;
+		},
+		onArrayEnd: () => {
+			currentParent = previousParents.pop();
+		},
+		onLiteralValue: onValue,
+		onError: (error, offset, length) => {
+			errors.push({
+				error,
+				offset,
+				length
+			});
+		}
+	}, options);
+	return currentParent[0];
+}
+/**
+* Parses the given text and returns a tree representation the JSON content. On invalid input, the parser tries to be as fault tolerant as possible, but still return a result.
+*/
+function parseTree$1(text, errors = [], options = ParseOptions.DEFAULT) {
+	let currentParent = {
+		type: "array",
+		offset: -1,
+		length: -1,
+		children: [],
+		parent: void 0
+	};
+	function ensurePropertyComplete(endOffset) {
+		if (currentParent.type === "property") {
+			currentParent.length = endOffset - currentParent.offset;
+			currentParent = currentParent.parent;
+		}
+	}
+	function onValue(valueNode) {
+		currentParent.children.push(valueNode);
+		return valueNode;
+	}
+	visit(text, {
+		onObjectBegin: (offset) => {
+			currentParent = onValue({
+				type: "object",
+				offset,
+				length: -1,
+				parent: currentParent,
+				children: []
+			});
+		},
+		onObjectProperty: (name, offset, length) => {
+			currentParent = onValue({
+				type: "property",
+				offset,
+				length: -1,
+				parent: currentParent,
+				children: []
+			});
+			currentParent.children.push({
+				type: "string",
+				value: name,
+				offset,
+				length,
+				parent: currentParent
+			});
+		},
+		onObjectEnd: (offset, length) => {
+			ensurePropertyComplete(offset + length);
+			currentParent.length = offset + length - currentParent.offset;
+			currentParent = currentParent.parent;
+			ensurePropertyComplete(offset + length);
+		},
+		onArrayBegin: (offset, length) => {
+			currentParent = onValue({
+				type: "array",
+				offset,
+				length: -1,
+				parent: currentParent,
+				children: []
+			});
+		},
+		onArrayEnd: (offset, length) => {
+			currentParent.length = offset + length - currentParent.offset;
+			currentParent = currentParent.parent;
+			ensurePropertyComplete(offset + length);
+		},
+		onLiteralValue: (value, offset, length) => {
+			onValue({
+				type: getNodeType(value),
+				offset,
+				length,
+				parent: currentParent,
+				value
+			});
+			ensurePropertyComplete(offset + length);
+		},
+		onSeparator: (sep, offset, length) => {
+			if (currentParent.type === "property") {
+				if (sep === ":") currentParent.colonOffset = offset;
+				else if (sep === ",") ensurePropertyComplete(offset);
+			}
+		},
+		onError: (error, offset, length) => {
+			errors.push({
+				error,
+				offset,
+				length
+			});
+		}
+	}, options);
+	const result = currentParent.children[0];
+	if (result) delete result.parent;
+	return result;
+}
+/**
+* Parses the given text and invokes the visitor functions for each object, array and literal reached.
+*/
+function visit(text, visitor, options = ParseOptions.DEFAULT) {
+	const _scanner = createScanner(text, false);
+	const _jsonPath = [];
+	let suppressedCallbacks = 0;
+	function toNoArgVisit(visitFunction) {
+		return visitFunction ? () => suppressedCallbacks === 0 && visitFunction(_scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter()) : () => true;
+	}
+	function toOneArgVisit(visitFunction) {
+		return visitFunction ? (arg) => suppressedCallbacks === 0 && visitFunction(arg, _scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter()) : () => true;
+	}
+	function toOneArgVisitWithPath(visitFunction) {
+		return visitFunction ? (arg) => suppressedCallbacks === 0 && visitFunction(arg, _scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter(), () => _jsonPath.slice()) : () => true;
+	}
+	function toBeginVisit(visitFunction) {
+		return visitFunction ? () => {
+			if (suppressedCallbacks > 0) suppressedCallbacks++;
+			else if (visitFunction(_scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter(), () => _jsonPath.slice()) === false) suppressedCallbacks = 1;
+		} : () => true;
+	}
+	function toEndVisit(visitFunction) {
+		return visitFunction ? () => {
+			if (suppressedCallbacks > 0) suppressedCallbacks--;
+			if (suppressedCallbacks === 0) visitFunction(_scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter());
+		} : () => true;
+	}
+	const onObjectBegin = toBeginVisit(visitor.onObjectBegin), onObjectProperty = toOneArgVisitWithPath(visitor.onObjectProperty), onObjectEnd = toEndVisit(visitor.onObjectEnd), onArrayBegin = toBeginVisit(visitor.onArrayBegin), onArrayEnd = toEndVisit(visitor.onArrayEnd), onLiteralValue = toOneArgVisitWithPath(visitor.onLiteralValue), onSeparator = toOneArgVisit(visitor.onSeparator), onComment = toNoArgVisit(visitor.onComment), onError = toOneArgVisit(visitor.onError);
+	const disallowComments = options && options.disallowComments;
+	const allowTrailingComma = options && options.allowTrailingComma;
+	function scanNext() {
+		while (true) {
+			const token = _scanner.scan();
+			switch (_scanner.getTokenError()) {
+				case 4:
+					handleError(14);
+					break;
+				case 5:
+					handleError(15);
+					break;
+				case 3:
+					handleError(13);
+					break;
+				case 1:
+					if (!disallowComments) handleError(11);
+					break;
+				case 2:
+					handleError(12);
+					break;
+				case 6: handleError(16);
+			}
+			switch (token) {
+				case 12:
+				case 13:
+					if (disallowComments) handleError(10);
+					else onComment();
+					break;
+				case 16:
+					handleError(1);
+					break;
+				case 15:
+				case 14: break;
+				default: return token;
+			}
+		}
+	}
+	function handleError(error, skipUntilAfter = [], skipUntil = []) {
+		onError(error);
+		if (skipUntilAfter.length + skipUntil.length > 0) {
+			let token = _scanner.getToken();
+			while (token !== 17) {
+				if (skipUntilAfter.indexOf(token) !== -1) {
+					scanNext();
+					break;
+				} else if (skipUntil.indexOf(token) !== -1) break;
+				token = scanNext();
+			}
+		}
+	}
+	function parseString(isValue) {
+		const value = _scanner.getTokenValue();
+		if (isValue) onLiteralValue(value);
+		else {
+			onObjectProperty(value);
+			_jsonPath.push(value);
+		}
+		scanNext();
+		return true;
+	}
+	function parseLiteral() {
+		switch (_scanner.getToken()) {
+			case 11:
+				const tokenValue = _scanner.getTokenValue();
+				let value = Number(tokenValue);
+				if (isNaN(value)) {
+					handleError(2);
+					value = 0;
+				}
+				onLiteralValue(value);
+				break;
+			case 7:
+				onLiteralValue(null);
+				break;
+			case 8:
+				onLiteralValue(true);
+				break;
+			case 9:
+				onLiteralValue(false);
+				break;
+			default: return false;
+		}
+		scanNext();
+		return true;
+	}
+	function parseProperty() {
+		if (_scanner.getToken() !== 10) {
+			handleError(3, [], [2, 5]);
+			return false;
+		}
+		parseString(false);
+		if (_scanner.getToken() === 6) {
+			onSeparator(":");
+			scanNext();
+			if (!parseValue()) handleError(4, [], [2, 5]);
+		} else handleError(5, [], [2, 5]);
+		_jsonPath.pop();
+		return true;
+	}
+	function parseObject() {
+		onObjectBegin();
+		scanNext();
+		let needsComma = false;
+		while (_scanner.getToken() !== 2 && _scanner.getToken() !== 17) {
+			if (_scanner.getToken() === 5) {
+				if (!needsComma) handleError(4, [], []);
+				onSeparator(",");
+				scanNext();
+				if (_scanner.getToken() === 2 && allowTrailingComma) break;
+			} else if (needsComma) handleError(6, [], []);
+			if (!parseProperty()) handleError(4, [], [2, 5]);
+			needsComma = true;
+		}
+		onObjectEnd();
+		if (_scanner.getToken() !== 2) handleError(7, [2], []);
+		else scanNext();
+		return true;
+	}
+	function parseArray() {
+		onArrayBegin();
+		scanNext();
+		let isFirstElement = true;
+		let needsComma = false;
+		while (_scanner.getToken() !== 4 && _scanner.getToken() !== 17) {
+			if (_scanner.getToken() === 5) {
+				if (!needsComma) handleError(4, [], []);
+				onSeparator(",");
+				scanNext();
+				if (_scanner.getToken() === 4 && allowTrailingComma) break;
+			} else if (needsComma) handleError(6, [], []);
+			if (isFirstElement) {
+				_jsonPath.push(0);
+				isFirstElement = false;
+			} else _jsonPath[_jsonPath.length - 1]++;
+			if (!parseValue()) handleError(4, [], [4, 5]);
+			needsComma = true;
+		}
+		onArrayEnd();
+		if (!isFirstElement) _jsonPath.pop();
+		if (_scanner.getToken() !== 4) handleError(8, [4], []);
+		else scanNext();
+		return true;
+	}
+	function parseValue() {
+		switch (_scanner.getToken()) {
+			case 3: return parseArray();
+			case 1: return parseObject();
+			case 10: return parseString(true);
+			default: return parseLiteral();
+		}
+	}
+	scanNext();
+	if (_scanner.getToken() === 17) {
+		if (options.allowEmptyContent) return true;
+		handleError(4, [], []);
+		return false;
+	}
+	if (!parseValue()) {
+		handleError(4, [], []);
+		return false;
+	}
+	if (_scanner.getToken() !== 17) handleError(9, [], []);
+	return true;
+}
+function getNodeType(value) {
+	switch (typeof value) {
+		case "boolean": return "boolean";
+		case "number": return "number";
+		case "string": return "string";
+		case "object":
+			if (!value) return "null";
+			else if (Array.isArray(value)) return "array";
+			return "object";
+		default: return "null";
+	}
+}
+// node_modules/jsonc-parser/lib/esm/main.js
+var ScanError;
+(function(ScanError) {
+	ScanError[ScanError["None"] = 0] = "None";
+	ScanError[ScanError["UnexpectedEndOfComment"] = 1] = "UnexpectedEndOfComment";
+	ScanError[ScanError["UnexpectedEndOfString"] = 2] = "UnexpectedEndOfString";
+	ScanError[ScanError["UnexpectedEndOfNumber"] = 3] = "UnexpectedEndOfNumber";
+	ScanError[ScanError["InvalidUnicode"] = 4] = "InvalidUnicode";
+	ScanError[ScanError["InvalidEscapeCharacter"] = 5] = "InvalidEscapeCharacter";
+	ScanError[ScanError["InvalidCharacter"] = 6] = "InvalidCharacter";
+})(ScanError || (ScanError = {}));
+var SyntaxKind;
+(function(SyntaxKind) {
+	SyntaxKind[SyntaxKind["OpenBraceToken"] = 1] = "OpenBraceToken";
+	SyntaxKind[SyntaxKind["CloseBraceToken"] = 2] = "CloseBraceToken";
+	SyntaxKind[SyntaxKind["OpenBracketToken"] = 3] = "OpenBracketToken";
+	SyntaxKind[SyntaxKind["CloseBracketToken"] = 4] = "CloseBracketToken";
+	SyntaxKind[SyntaxKind["CommaToken"] = 5] = "CommaToken";
+	SyntaxKind[SyntaxKind["ColonToken"] = 6] = "ColonToken";
+	SyntaxKind[SyntaxKind["NullKeyword"] = 7] = "NullKeyword";
+	SyntaxKind[SyntaxKind["TrueKeyword"] = 8] = "TrueKeyword";
+	SyntaxKind[SyntaxKind["FalseKeyword"] = 9] = "FalseKeyword";
+	SyntaxKind[SyntaxKind["StringLiteral"] = 10] = "StringLiteral";
+	SyntaxKind[SyntaxKind["NumericLiteral"] = 11] = "NumericLiteral";
+	SyntaxKind[SyntaxKind["LineCommentTrivia"] = 12] = "LineCommentTrivia";
+	SyntaxKind[SyntaxKind["BlockCommentTrivia"] = 13] = "BlockCommentTrivia";
+	SyntaxKind[SyntaxKind["LineBreakTrivia"] = 14] = "LineBreakTrivia";
+	SyntaxKind[SyntaxKind["Trivia"] = 15] = "Trivia";
+	SyntaxKind[SyntaxKind["Unknown"] = 16] = "Unknown";
+	SyntaxKind[SyntaxKind["EOF"] = 17] = "EOF";
+})(SyntaxKind || (SyntaxKind = {}));
+/**
+* Parses the given text and returns the object the JSON content represents. On invalid input, the parser tries to be as fault tolerant as possible, but still return a result.
+* Therefore, always check the errors list to find out if the input was valid.
+*/
+const parse = parse$1;
+/**
+* Parses the given text and returns a tree representation the JSON content. On invalid input, the parser tries to be as fault tolerant as possible, but still return a result.
+*/
+const parseTree = parseTree$1;
+var ParseErrorCode;
+(function(ParseErrorCode) {
+	ParseErrorCode[ParseErrorCode["InvalidSymbol"] = 1] = "InvalidSymbol";
+	ParseErrorCode[ParseErrorCode["InvalidNumberFormat"] = 2] = "InvalidNumberFormat";
+	ParseErrorCode[ParseErrorCode["PropertyNameExpected"] = 3] = "PropertyNameExpected";
+	ParseErrorCode[ParseErrorCode["ValueExpected"] = 4] = "ValueExpected";
+	ParseErrorCode[ParseErrorCode["ColonExpected"] = 5] = "ColonExpected";
+	ParseErrorCode[ParseErrorCode["CommaExpected"] = 6] = "CommaExpected";
+	ParseErrorCode[ParseErrorCode["CloseBraceExpected"] = 7] = "CloseBraceExpected";
+	ParseErrorCode[ParseErrorCode["CloseBracketExpected"] = 8] = "CloseBracketExpected";
+	ParseErrorCode[ParseErrorCode["EndOfFileExpected"] = 9] = "EndOfFileExpected";
+	ParseErrorCode[ParseErrorCode["InvalidCommentToken"] = 10] = "InvalidCommentToken";
+	ParseErrorCode[ParseErrorCode["UnexpectedEndOfComment"] = 11] = "UnexpectedEndOfComment";
+	ParseErrorCode[ParseErrorCode["UnexpectedEndOfString"] = 12] = "UnexpectedEndOfString";
+	ParseErrorCode[ParseErrorCode["UnexpectedEndOfNumber"] = 13] = "UnexpectedEndOfNumber";
+	ParseErrorCode[ParseErrorCode["InvalidUnicode"] = 14] = "InvalidUnicode";
+	ParseErrorCode[ParseErrorCode["InvalidEscapeCharacter"] = 15] = "InvalidEscapeCharacter";
+	ParseErrorCode[ParseErrorCode["InvalidCharacter"] = 16] = "InvalidCharacter";
+})(ParseErrorCode || (ParseErrorCode = {}));
+function printParseErrorCode(code) {
+	switch (code) {
+		case 1: return "InvalidSymbol";
+		case 2: return "InvalidNumberFormat";
+		case 3: return "PropertyNameExpected";
+		case 4: return "ValueExpected";
+		case 5: return "ColonExpected";
+		case 6: return "CommaExpected";
+		case 7: return "CloseBraceExpected";
+		case 8: return "CloseBracketExpected";
+		case 9: return "EndOfFileExpected";
+		case 10: return "InvalidCommentToken";
+		case 11: return "UnexpectedEndOfComment";
+		case 12: return "UnexpectedEndOfString";
+		case 13: return "UnexpectedEndOfNumber";
+		case 14: return "InvalidUnicode";
+		case 15: return "InvalidEscapeCharacter";
+		case 16: return "InvalidCharacter";
+	}
+	return "<unknown ParseErrorCode>";
 }
 // packages/core/src/brouter.ts
 const str$3 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : void 0;
@@ -6660,12 +7540,56 @@ function warnConfigLoadFailure(name, err) {
 	else if (/Transform failed|Expected identifier/.test(msg)) hint = " (this dir resolves as CommonJS — use `module.exports` or add `\"type\": \"module\"` to package.json)";
 	console.error(`warning: ${name} failed to load — skipping${hint}`);
 }
+/** The JSONC decode both config loaders share: hand-edited user config
+*  is JSONC (CONTRIBUTING) — comments and trailing commas parse,
+*  collected errors throw with a readable code. The `__proto__` key
+*  keeps its JSON.parse semantics (own property → refused downstream);
+*  the reserved-key scan runs on comment-stripped, escape-decoded text
+*  so a comment merely mentioning the key cannot route the file to the
+*  strict path (codeant on #1824). One helper so the sync and async
+*  loaders cannot drift. */
+/** Structural reserved-key detection: walked on the parse tree so a
+*  string VALUE containing `"__proto__":` is not a key (coderabbit on
+*  #1824 — the raw-text regex matched inside strings and routed valid
+*  JSONC files to the strict path, skipping the whole layer). The key
+*  node's value is escape-decoded by the parser, so the `\u005f` form
+*  is caught here without a separate decoding pass. */
+function hasProtoKey(text) {
+	const walk = (node) => {
+		if (node === void 0) return false;
+		if (node.type === "object") for (const prop of node.children ?? []) {
+			const keyNode = prop.children?.[0];
+			if (keyNode !== void 0 && keyNode.value === "__proto__") return true;
+		}
+		return (node.children ?? []).some((child) => walk(child));
+	};
+	return walk(parseTree(text));
+}
+function decodeConfigText(text) {
+	if (hasProtoKey(text)) try {
+		return JSON.parse(text);
+	} catch {
+		throw new Error("__proto__ is a reserved key — it is refused everywhere in bro.config");
+	}
+	const errors = [];
+	const parsed = parse(text, errors, { allowTrailingComma: true });
+	if (errors.length > 0) {
+		const first = errors[0];
+		throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
+	}
+	return parsed;
+}
 /** Reads one config file; undefined = failed (caller falls back to
-*  jsonl-only — a broken file must not silently enable beads). */
+*  jsonl-only — a broken file must not silently enable beads). Hand-edited
+*  user config is JSONC, not JSON (CONTRIBUTING: parse with jsonc-parser,
+*  throw on collected errors) — strict JSON is a subset, so this widens
+*  nothing and un-breaks commented configs. The `__proto__` key keeps
+*  its JSON.parse semantics (own property → refused downstream); see
+*  the guard inside. */
 function readConfigFile(name, path) {
 	try {
 		if (name.endsWith(".ts")) return loadTsConfig(name, path);
-		return JSON.parse(readFileSync(path, "utf8"));
+		return decodeConfigText(readFileSync(path, "utf8"));
 	} catch (err) {
 		warnConfigLoadFailure(name, err);
 		return;

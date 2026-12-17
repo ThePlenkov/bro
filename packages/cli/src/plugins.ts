@@ -28,7 +28,6 @@ import {
   hasHelpFlag,
   isMode,
   loadConfig,
-  loadConfigAsync,
   meshSection,
   printUsage,
   querySection,
@@ -45,6 +44,8 @@ import { DRILL_PLAN_VERSION, type DrillPlan, drillSection, parseDrillPlan } from
 import { guardSection } from '@broject/guard';
 import { judgeSection } from '@broject/judge';
 import { learnSection } from '@broject/learn';
+import { profilePlugin } from './commands/profile-plugin.ts';
+import { sessionsPlugin } from './commands/sessions-plugin.ts';
 import { loopSection } from '@broject/loop';
 import { otelSection } from '@broject/otel';
 import {
@@ -54,7 +55,6 @@ import {
   type QueryPlan,
 } from '@broject/query';
 import { parsePlanDoc, RETRO_PLAN_VERSION, type RetroPlan } from '@broject/retro';
-import { sessionStoreSection } from '@broject/session-store';
 import { runAcpCommand } from './commands/acp.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
@@ -117,7 +117,6 @@ import { runRigCommand } from './commands/rig.ts';
 import { rigSection } from './commands/rig-config.ts';
 import { runRouterCommand } from './commands/router.ts';
 import { runServeCommand } from './commands/serve.ts';
-import { runSessionsCommand } from './commands/sessions.ts';
 import { runSetupCommand } from './commands/setup.ts';
 import { runShipCommand } from './commands/ship.ts';
 import { shipSection } from './commands/ship-config.ts';
@@ -594,51 +593,7 @@ export const PLUGINS: BroPlugin[] = [
     },
   }),
   archivePlugin,
-  definePlugin({
-    name: 'sessions',
-    group: 'fleet',
-    summary:
-      'Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]',
-    run: argv => runSessionsCommand(argv),
-    configKey: 'sessionStore',
-    configSchema: sessionStoreSection,
-    contract: {
-      flags: {
-        '--json': '{sessions, warnings} — epoch-ms times, full sids',
-        '--project': 'only sessions of the current project — the default is machine-wide',
-        '--all': 'every session on the machine — the default',
-        '--host <h>': 'only sessions of this host (claude, codex, devin, …)',
-        '--live': 'only sessions whose derived state is live',
-      },
-      json: 'schemas/cli/sessions.schema.json',
-      exits: {
-        0: 'sessions printed',
-        1: 'ledger unavailable',
-        2: 'usage',
-      },
-      subs: {
-        resume: {
-          flags: {
-            '<id>': 'session key, sid (exact or unique prefix), or agentId',
-            '--print': 'render the resume argv without spawning it',
-            '--last': 'the most recently seen session',
-            '--pick': 'interactive picker — needs a TTY',
-          },
-          // no `json` ref: resume takes --print|--last|--pick only — it
-          // has no --json flag, so there is no schema to pin (the
-          // exclusion is documented in specs/bro-6ptci.3.md)
-          exits: {
-            // an unsupported host is reported, never guessed — the
-            // launchResume resumeArgv===null arm returns normally, so
-            // it is an exit-0 outcome like --print or a cancelled pick
-            0: 'argv printed (--print), picker cancelled, host has no resume command, or the host resume ran',
-            1: 'no sessions in the ledger, spawn failed, or the resume exited nonzero',
-            2: 'usage — missing/ambiguous target, --pick without a TTY',
-          },
-        },
-      },
-    },
-  }),
+  sessionsPlugin,
   definePlugin({
     name: 'mode',
     group: 'fleet',
@@ -978,6 +933,7 @@ export const PLUGINS: BroPlugin[] = [
     configKey: 'learn',
     configSchema: learnSection,
   }),
+  profilePlugin,
   definePlugin({
     name: 'goal',
     group: 'work',
@@ -1503,14 +1459,6 @@ export function pluginConfigSections(): Record<string, ConfigSection<unknown>> {
  *  checkout enclosing the state dir must not re-root). */
 export function loadBroConfig(cwd: string = process.cwd(), only?: readonly ConfigLayerName[]) {
   return loadConfig(cwd, pluginConfigSections(), only);
-}
-
-/** Async loadBroConfig — the probe-path twin (bro-olc46). Archive and
- *  guard probes resolve per-worktree connector pins inside parallel
- *  async sweeps, where the sync twin's spawnSync/execFileSync layer scan
- *  would freeze unrelated probes on a cold cache. Same merged answer. */
-export function loadBroConfigAsync(cwd: string = process.cwd(), only?: readonly ConfigLayerName[]) {
-  return loadConfigAsync(cwd, pluginConfigSections(), only);
 }
 
 /** configDiagnostics over the full registry — core sections merged with

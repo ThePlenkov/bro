@@ -25,6 +25,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { type Node as JsonNode, parse, type ParseError, parseTree, printParseErrorCode } from 'jsonc-parser';
 import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from './git.ts';
 import {
@@ -2388,14 +2389,75 @@ export function warnConfigLoadFailure(name: string, err: unknown): void {
   console.error(`warning: ${name} failed to load — skipping${hint}`);
 }
 
+/** The JSONC decode both config loaders share: hand-edited user config
+ *  is JSONC (CONTRIBUTING) — comments and trailing commas parse,
+ *  collected errors throw with a readable code. The `__proto__` key
+ *  keeps its JSON.parse semantics (own property → refused downstream);
+ *  the reserved-key scan runs on comment-stripped, escape-decoded text
+ *  so a comment merely mentioning the key cannot route the file to the
+ *  strict path (codeant on #1824). One helper so the sync and async
+ *  loaders cannot drift. */
+/** Structural reserved-key detection: walked on the parse tree so a
+ *  string VALUE containing `"__proto__":` is not a key (coderabbit on
+ *  #1824 — the raw-text regex matched inside strings and routed valid
+ *  JSONC files to the strict path, skipping the whole layer). The key
+ *  node's value is escape-decoded by the parser, so the `\u005f` form
+ *  is caught here without a separate decoding pass. */
+function hasProtoKey(text: string): boolean {
+  const walk = (node: JsonNode | undefined): boolean => {
+    if (node === undefined) return false;
+    if (node.type === 'object') {
+      for (const prop of node.children ?? []) {
+        const keyNode = prop.children?.[0];
+        if (keyNode !== undefined && keyNode.value === '__proto__') return true;
+      }
+    }
+    return (node.children ?? []).some(child => walk(child));
+  };
+  return walk(parseTree(text));
+}
+
+export function decodeConfigText(text: string): unknown {
+  if (hasProtoKey(text)) {
+    // JSON.parse makes '__proto__' an own property, which the config
+    // layer refuses downstream with a warning; jsonc-parser builds by
+    // assignment, where the key would set the prototype instead. Plain
+    // JSON keeps that exact path; a JSONC file carrying the reserved
+    // key is refused outright.
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error('__proto__ is a reserved key — it is refused everywhere in bro.config');
+    }
+  }
+  const errors: ParseError[] = [];
+  const parsed = parse(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0) {
+    // ParseError.error is a numeric ParseErrorCode enum — print it or
+    // the message reads as a bare number (amazon-q + kilo on #1824).
+    // offset is non-optional in the ParseError type and jsonc-parser
+    // always assigns it, so it prints unconditionally (kilo on #1824:
+    // verified against the parser source — every push carries offset)
+    const first = errors[0];
+    throw new Error(`${printParseErrorCode(first.error)} (offset ${first.offset})`);
+  }
+  return parsed;
+}
+
 /** Reads one config file; undefined = failed (caller falls back to
- *  jsonl-only — a broken file must not silently enable beads). */
+ *  jsonl-only — a broken file must not silently enable beads). Hand-edited
+ *  user config is JSONC, not JSON (CONTRIBUTING: parse with jsonc-parser,
+ *  throw on collected errors) — strict JSON is a subset, so this widens
+ *  nothing and un-breaks commented configs. The `__proto__` key keeps
+ *  its JSON.parse semantics (own property → refused downstream); see
+ *  the guard inside. */
 function readConfigFile(name: string, path: string): unknown {
   try {
     if (name.endsWith('.ts')) {
       return loadTsConfig(name, path);
     }
-    return JSON.parse(readFileSync(path, 'utf8'));
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- config discovery reads dynamic paths by design; path comes from the layer scan, never from request input
+    return decodeConfigText(readFileSync(path, 'utf8'));
   } catch (err) {
     warnConfigLoadFailure(name, err);
     return undefined;

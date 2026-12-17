@@ -33,7 +33,10 @@ const at = process.argv.indexOf('hooks')
 const event = at >= 0 ? (process.argv[at + 1] ?? '') : process.argv.slice(2).join(' ')
 let payload = {}
 try { payload = JSON.parse(readFileSync(0, 'utf8')) } catch {}
-if (process.env.BRO_STUB_LOG && at >= 0 && process.argv[at + 1]) {
+// every invocation lands in the log — hooks AND ordinary command execs.
+// Filtering to hooks-only made non-hooks execs invisible to the tests
+// (coderabbit on #1824: an exec-and-discard regression passed unseen)
+if (process.env.BRO_STUB_LOG && event !== '') {
   appendFileSync(process.env.BRO_STUB_LOG, JSON.stringify({ event, payload, cwd: process.cwd() }) + '\\n')
 }
 const map = process.env.BRO_STUB_MAP ? JSON.parse(process.env.BRO_STUB_MAP) : {}
@@ -523,13 +526,32 @@ describe('transforms', () => {
     assert.match(prompts[0]?.text ?? '', /^bro status/);
   });
 
-  test('/bro keeps a quoted multiword argument in one argv entry', async () => {
-    // exact argv-join key — only matches when "a b c" arrives unsplit
-    respond({ 'learn capture a b c': 'note kept' });
+  test('/bro with prose routes to the model — the CLI is never execed', async () => {
     const { commands, prompts } = await makeSetup();
-    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'learn capture "a b c"' } });
+    const baseline = calls().length;
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'why is CI red' } });
+    assert.equal(prompts.length, 1);
+    const text = prompts[0]?.text ?? '';
+    assert.match(text, /why is CI red/);
+    assert.match(text, /skill/);
+    // the stub-call log is the proof the CLI never ran: an exec whose
+    // output never reaches the prompt would still spawn the stub
+    // (coderabbit on #1824 — the prefix check alone could not see that)
+    assert.equal(calls().length, baseline, 'prose prompt must not spawn the CLI');
+  });
+
+  test('/bro keeps a quoted multiword argument in one argv entry', async () => {
+    // exact argv-join key — only matches when "a b c" arrives unsplit.
+    // The verb is arbitrary — this exercises argv joining on the exec
+    // passthrough, not verb semantics. A fast-path verb is required:
+    // non-fast-path heads (`learn`, `drill`, …) route to the model by
+    // design since the routing-contract round (spec bro-7yv §2 —
+    // fast path is the compact dispatch table only).
+    respond({ 'ship a b c': 'note kept' });
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'ship "a b c"' } });
     assert.match(prompts[0]?.text ?? '', /note kept/);
-    assert.match(prompts[0]?.text ?? '', /^bro learn capture a b c/);
+    assert.match(prompts[0]?.text ?? '', /^bro ship a b c/);
   });
 
   test('bare /bro shows the plugin-scoped help instead of running status', async () => {
@@ -576,10 +598,7 @@ describe('transforms', () => {
     // name — the native-owned goal lands on bro:goal, the rest are bare
     for (const c of BRO_COMMANDS) {
       const slash = c.name === 'goal' ? 'bro:goal' : c.name;
-      assert.ok(
-        text.includes(`/${slash}`),
-        `help must list /${slash} — got:\n${text}`
-      );
+      assert.ok(text.includes(`/${slash}`), `help must list /${slash} — got:\n${text}`);
     }
   });
 

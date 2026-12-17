@@ -1675,6 +1675,38 @@
         "pattern": "\\S"
       }
     },
+    "profile": {
+      "type": "object",
+      "properties": {
+        "personality": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "behavior": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "providers": {
       "type": "object",
       "patternProperties": {
