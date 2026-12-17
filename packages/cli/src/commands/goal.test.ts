@@ -246,6 +246,35 @@ describe('runGoalCommand', () => {
     });
   });
 
+  // bro-r70pl — `bro goal set "…"` must not swallow the verb into the
+  // condition: users reach for `set` naturally, and treating it as
+  // condition text silently corrupts the recorded goal forever.
+  describe('set verb', () => {
+    test('goal set <condition> strips the verb from the condition', () => {
+      inRepo(() => {
+        capture(() => runGoalCommand(['--session', 's1', 'set', 'ship', 'the', 'thing']));
+        assert.equal(readGoal(process.cwd(), 's1')?.condition, 'ship the thing');
+      });
+    });
+
+    test('bare `set` with no condition falls to the status path', () => {
+      inRepo(() => {
+        assert.match(
+          capture(() => runGoalCommand(['--session', 's1', 'set'])),
+          /no goal set/
+        );
+        assert.equal(readGoal(process.cwd(), 's1'), null);
+      });
+    });
+
+    test('verbatim mode never strips -- goal -- set x keeps literal text', () => {
+      inRepo(() => {
+        capture(() => runGoalCommand(['--session', 's1', '--', 'set', 'x']));
+        assert.equal(readGoal(process.cwd(), 's1')?.condition, 'set x');
+      });
+    });
+  });
+
   // bro-5fg2h — everything after `--` is verbatim condition text: no
   // flag parsing, no truncation, no verb dispatch (spec specs/bro-5fg2h.md)
   describe('-- separator', () => {

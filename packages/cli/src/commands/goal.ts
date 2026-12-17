@@ -531,7 +531,12 @@ export function runGoalCommand(argv: string[]): void {
     withGoalLock(dir, target, () => pauseResumeGoal(dir, target, verb, verbGoal(), asJson));
     return;
   }
-  const condition = positional.join(' ');
+  // `set` is the natural verb users reach for (`bro goal set "…"`,
+  // `bro work goal set …`) — there is no set subcommand, but treating
+  // the word as condition text silently corrupts the goal: the record
+  // then reads "set <condition>" forever. Strip it as a no-op verb.
+  const positionals = !verbatim && verb === 'set' ? positional.slice(1) : positional;
+  const condition = positionals.join(' ');
   // no usable condition text (no positional, `goal -- ""`, whitespace
   // only) is the status path — writing an empty record would report
   // "goal set" for a condition readGoal then rejects
