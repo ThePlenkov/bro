@@ -108,6 +108,101 @@ type LandOpts = {
   labels?: string[];
 };
 
+type LandedHead = { ref: string; sha: string };
+
+type LandRequest = {
+  rev: ReviewFacade;
+  t: PrTarget;
+  opts: LandOpts;
+  head: LandedHead;
+};
+
+/** Enqueue through the configured external queue. A queue-reported merge
+ *  completes the same handoff as a direct merge; an accepted-but-parked
+ *  enqueue defers local cleanup by returning undefined. */
+function landThroughExternalQueue(
+  request: LandRequest,
+  queue: MergeQueueFacade
+): LandedHead | undefined {
+  const { rev, t, opts, head } = request;
+  // the checkout holding the head — a checkout-bound queue (gt merge)
+  // operates on that stack, not the repo root the command runs in.
+  // `bro drive` merges from the main worktree while the PR's branch
+  // lives in its own; cwd is the fallback (act wait --merge's shape).
+  const checkout =
+    parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out).find(
+      w => w.branch === head.ref
+    )?.path ?? process.cwd();
+  const r = queue.enqueue(t, {
+    dir: checkout,
+    headRef: head.ref,
+    expectedHeadSha: head.sha,
+  });
+  if (r === 'merged') {
+    sweepMergedPrLabels(rev, t, opts.labels);
+    console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
+    emitLifecycle(process.cwd(), {
+      kind: 'merge',
+      pr: t.pr,
+      to: 'merged',
+      detail: { via: 'act', sha: head.sha, queue: true },
+    });
+    dropActState(t);
+    return head;
+  }
+  console.log(
+    `act: ${rev.prLink(t.repo, t.pr)} enqueued — an external merge queue owns it; ` +
+      'local cleanup deferred'
+  );
+  emitLifecycle(process.cwd(), {
+    kind: 'merge',
+    pr: t.pr,
+    to: 'enqueued',
+    detail: { via: 'act', sha: head.sha },
+  });
+  dropActState(t);
+  return undefined;
+}
+
+/** The direct host mutation, pinned to the exact head the gate evaluated. */
+function landDirectly(request: LandRequest): LandedHead | undefined {
+  const { rev, t, opts, head } = request;
+  // expectedHeadSha pins the merge to the sha the gate evaluated —
+  // a head that moved since fetch fails closed instead of landing
+  // a commit the gate never saw
+  const after = rev.mergePr(t, {
+    method: opts.method,
+    expectedHeadSha: head.sha,
+    deleteBranch: true,
+    admin: opts.admin,
+    route: opts.route,
+  });
+  if (after === 'MERGED') {
+    sweepMergedPrLabels(rev, t, opts.labels);
+    console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
+    emitLifecycle(process.cwd(), {
+      kind: 'merge',
+      pr: t.pr,
+      to: 'merged',
+      detail: { via: 'act', sha: head.sha, method: opts.method },
+    });
+    dropActState(t);
+    return head;
+  }
+  console.log(
+    `act: ${rev.prLink(t.repo, t.pr)} accepted but state=${after} — a merge queue still owns it; ` +
+      'local cleanup deferred'
+  );
+  emitLifecycle(process.cwd(), {
+    kind: 'merge',
+    pr: t.pr,
+    to: 'enqueued',
+    detail: { via: 'act', sha: head.sha, method: opts.method, state: after },
+  });
+  dropActState(t);
+  return undefined;
+}
+
 /** mergePr + the landed-head handoff — a merge queue accepts a PR
  *  without landing it, so only a MERGED state returns the head.
  *  An external queue (connectors.mergeQueue) owns the merge when
@@ -118,83 +213,15 @@ export function landPr(
   rev: ReviewFacade,
   t: PrTarget,
   opts: LandOpts,
-  head: { ref: string; sha: string },
+  head: LandedHead,
   queue?: MergeQueueFacade | null
-): { ref: string; sha: string } | undefined {
+): LandedHead | undefined {
+  const request = { rev, t, opts, head };
   try {
     if (queue) {
-      // the checkout holding the head — a checkout-bound queue (gt merge)
-      // operates on that stack, not the repo root the command runs in.
-      // `bro drive` merges from the main worktree while the PR's branch
-      // lives in its own; cwd is the fallback (act wait --merge's shape).
-      const checkout =
-        parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out).find(
-          w => w.branch === head.ref
-        )?.path ?? process.cwd();
-      const r = queue.enqueue(t, {
-        dir: checkout,
-        headRef: head.ref,
-        expectedHeadSha: head.sha,
-      });
-      if (r === 'merged') {
-        sweepMergedPrLabels(rev, t, opts.labels);
-        console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
-        emitLifecycle(process.cwd(), {
-          kind: 'merge',
-          pr: t.pr,
-          to: 'merged',
-          detail: { via: 'act', sha: head.sha, queue: true },
-        });
-        dropActState(t);
-        return head;
-      }
-      console.log(
-        `act: ${rev.prLink(t.repo, t.pr)} enqueued — an external merge queue owns it; ` +
-          'local cleanup deferred'
-      );
-      emitLifecycle(process.cwd(), {
-        kind: 'merge',
-        pr: t.pr,
-        to: 'enqueued',
-        detail: { via: 'act', sha: head.sha },
-      });
-      dropActState(t);
-      return undefined;
+      return landThroughExternalQueue(request, queue);
     }
-    // expectedHeadSha pins the merge to the sha the gate evaluated —
-    // a head that moved since fetch fails closed instead of landing
-    // a commit the gate never saw
-    const after = rev.mergePr(t, {
-      method: opts.method,
-      expectedHeadSha: head.sha,
-      deleteBranch: true,
-      admin: opts.admin,
-      route: opts.route,
-    });
-    if (after === 'MERGED') {
-      sweepMergedPrLabels(rev, t, opts.labels);
-      console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
-      emitLifecycle(process.cwd(), {
-        kind: 'merge',
-        pr: t.pr,
-        to: 'merged',
-        detail: { via: 'act', sha: head.sha, method: opts.method },
-      });
-      dropActState(t);
-      return head;
-    }
-    console.log(
-      `act: ${rev.prLink(t.repo, t.pr)} accepted but state=${after} — a merge queue still owns it; ` +
-        'local cleanup deferred'
-    );
-    emitLifecycle(process.cwd(), {
-      kind: 'merge',
-      pr: t.pr,
-      to: 'enqueued',
-      detail: { via: 'act', sha: head.sha, method: opts.method, state: after },
-    });
-    dropActState(t);
-    return undefined;
+    return landDirectly(request);
   } catch (err) {
     throw new CommandError(
       `error: merge failed — ${err instanceof Error ? err.message : String(err)}`,

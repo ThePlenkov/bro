@@ -82,7 +82,71 @@ function scanRuns(suite: AnnotationScanSuite | null): Array<AnnotationScanRun | 
 }
 
 function validScanRun(run: AnnotationScanRun | null): run is AnnotationScanRun & { name: string } {
-  return run !== null && typeof run.name === 'string' && run.name !== '';
+  if (run === null) return false;
+  if (typeof run.name !== 'string') return false;
+  return run.name !== '';
+}
+
+interface AnnotationScanTotals {
+  scanComplete: boolean;
+  byName: Map<string, number>;
+  byRun: Map<string, number>;
+}
+
+function scanRunSelected(name: string, names: ReadonlySet<string> | undefined): boolean {
+  if (names === undefined) return true;
+  return names.has(name);
+}
+
+function scanRunNodeId(id: string | null | undefined): string | undefined {
+  if (typeof id !== 'string') return undefined;
+  if (id === '') return undefined;
+  return id;
+}
+
+function addScanRunEvidence(
+  totals: AnnotationScanTotals,
+  run: AnnotationScanRun & { name: string },
+  failures: number
+): void {
+  const nodeId = scanRunNodeId(run.id);
+  if (nodeId !== undefined) {
+    totals.byRun.set(nodeId, failures);
+  }
+  totals.byName.set(run.name, (totals.byName.get(run.name) ?? 0) + failures);
+}
+
+function accumulateScanRun(
+  totals: AnnotationScanTotals,
+  run: AnnotationScanRun | null,
+  names: ReadonlySet<string> | undefined
+): void {
+  if (!validScanRun(run)) {
+    totals.scanComplete = false;
+    return;
+  }
+  if (!scanRunSelected(run.name, names)) return;
+  const failures = scanRunFailures(run);
+  if (failures === undefined) {
+    totals.scanComplete = false;
+    return;
+  }
+  addScanRunEvidence(totals, run, failures);
+}
+
+function accumulateScanSuite(
+  totals: AnnotationScanTotals,
+  suite: AnnotationScanSuite | null,
+  names: ReadonlySet<string> | undefined
+): void {
+  if (scanRuns(suite) === undefined) {
+    totals.scanComplete = false;
+  }
+  const runRows = suite?.checkRuns?.nodes;
+  if (!Array.isArray(runRows)) return;
+  for (const run of runRows) {
+    accumulateScanRun(totals, run, names);
+  }
 }
 
 export interface AnnotationScanEvidence {
@@ -107,41 +171,18 @@ export function parseAnnotationScanEvidence(
   names?: ReadonlySet<string>
 ): AnnotationScanEvidence {
   const suiteRows = raw.data?.repository?.object?.checkSuites?.nodes;
-  let scanComplete = annotationScanSuites(raw) !== undefined;
-  const byName = new Map<string, number>();
-  const byRun = new Map<string, number>();
+  const totals: AnnotationScanTotals = {
+    scanComplete: annotationScanSuites(raw) !== undefined,
+    byName: new Map<string, number>(),
+    byRun: new Map<string, number>(),
+  };
   if (!Array.isArray(suiteRows)) {
-    return { complete: null, runs: byRun };
+    return { complete: null, runs: totals.byRun };
   }
   for (const suite of suiteRows) {
-    if (scanRuns(suite) === undefined) {
-      scanComplete = false;
-    }
-    const runRows = suite?.checkRuns?.nodes;
-    if (!Array.isArray(runRows)) {
-      continue;
-    }
-    for (const run of runRows) {
-      if (!validScanRun(run)) {
-        scanComplete = false;
-        continue;
-      }
-      const name = run.name;
-      if (names !== undefined && !names.has(name)) {
-        continue;
-      }
-      const failures = scanRunFailures(run);
-      if (failures === undefined) {
-        scanComplete = false;
-        continue;
-      }
-      if (typeof run.id === 'string' && run.id !== '') {
-        byRun.set(run.id, failures);
-      }
-      byName.set(name, (byName.get(name) ?? 0) + failures);
-    }
+    accumulateScanSuite(totals, suite, names);
   }
-  return { complete: scanComplete ? byName : null, runs: byRun };
+  return { complete: totals.scanComplete ? totals.byName : null, runs: totals.byRun };
 }
 
 export function annotationScanArgs(input: AnnotationScanInput): string[] {

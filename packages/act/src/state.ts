@@ -15,6 +15,7 @@ import type {
   CheckInfo,
   IgnoreCheckEntry,
   IgnoreCheckRule,
+  PrMeta,
   PrTarget,
   ReviewFacade,
   ReviewThread,
@@ -294,6 +295,61 @@ const orSync = <T, A extends unknown[]>(
 ): Promise<T> =>
   asyncFn === undefined ? Promise.resolve().then(() => syncFn(...args)) : asyncFn(...args);
 
+/** Advisory probes degrade to unknown on transient host failures, but
+ *  wrapper quota is deterministic backpressure and must stay terminal. */
+function ignoreProbeFailure(err: unknown): undefined {
+  if (isDevinGhQuotaError(err)) {
+    throw err;
+  }
+  return undefined;
+}
+
+/** Review-history evidence: use the complete page inlined in metadata
+ *  when the host supplied one; otherwise pay the dedicated reviews read.
+ *  A failure is never an empty history — the probe itself propagates. */
+async function reviewedShaEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  meta: PrMeta
+): Promise<string[]> {
+  const inline = meta.reviewedShas ?? undefined;
+  if (inline !== undefined) return inline;
+  return orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target);
+}
+
+/** Ruleset-required contexts. The already-fetched metadata base ref is
+ *  threaded through so ruleset resolution does not pay a duplicate PR
+ *  metadata host call. */
+function rulesetRequiredContexts(
+  rev: ReviewFacade,
+  target: PrTarget,
+  baseRef: string
+): Promise<string[]> {
+  return orSync(
+    rev.requiredStatusChecksAsync?.bind(rev),
+    (t: PrTarget, knownBaseRef?: string) => rev.requiredStatusChecks?.(t, knownBaseRef) ?? [],
+    target,
+    baseRef
+  );
+}
+
+/** Veto detail is lazy and advisory: only a standing CHANGES_REQUESTED
+ *  pays the enumeration. Transient failure degrades to undefined while
+ *  wrapper quota remains terminal. */
+async function vetoReviewEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  reviewDecision: string | undefined
+): Promise<VetoReview[] | undefined> {
+  if (reviewDecision !== 'CHANGES_REQUESTED') return undefined;
+  if (rev.vetoReviews === undefined) return undefined;
+  try {
+    return await rev.vetoReviews(target);
+  } catch (err) {
+    return ignoreProbeFailure(err);
+  }
+}
+
 export interface FetchPrActStateOpts {
   ignoreChecks?: IgnoreCheckEntry[];
   /** The check that IS the gate (act.selfCheck) — a name substring. The
@@ -465,17 +521,10 @@ async function fetchState(
   // as [] makes fixRounds fall to zero and can silently omit the
   // merge-cycle's classify action. Hosts that inline the complete review
   // page in metadata (GitHub) avoid the extra probe entirely.
-  const shas =
-    meta.reviewedShas ??
-    (await orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target));
+  const shas = await reviewedShaEvidence(rev, target, meta);
   // The caller already paid for PR metadata; pass its base ref through so
   // ruleset evaluation does not pay a duplicate metadata host call.
-  const rulesetRequired = await orSync(
-    rev.requiredStatusChecksAsync?.bind(rev),
-    (t: PrTarget, baseRef?: string) => rev.requiredStatusChecks?.(t, baseRef) ?? [],
-    target,
-    meta.baseRef
-  );
+  const rulesetRequired = await rulesetRequiredContexts(rev, target, meta.baseRef);
   const rules = ignoreRules(opts?.ignoreChecks ?? []);
   const alerts: string[] = [];
   const history = opts?.checkHistory ?? null;
@@ -565,12 +614,7 @@ async function fetchState(
           rev.humanApproved?.(t, o),
         target,
         { approvers }
-      ).catch((err): undefined => {
-        if (isDevinGhQuotaError(err)) {
-          throw err;
-        }
-        return undefined;
-      })
+      ).catch(ignoreProbeFailure)
     : undefined;
   // the #561 contract answered a bare boolean — the union type keeps
   // those connectors compiling; normalize it away here
@@ -608,17 +652,7 @@ async function fetchState(
   // probe Promise-returning but a non-async impl can throw BEFORE its
   // promise exists — a sync throw would escape the whole fetch (the
   // orSync .then rule, applied to a probe with no sync twin)
-  let vetoReviews: VetoReview[] | undefined;
-  if (reviewDecision === 'CHANGES_REQUESTED' && rev.vetoReviews !== undefined) {
-    try {
-      vetoReviews = await rev.vetoReviews(target);
-    } catch (err) {
-      if (isDevinGhQuotaError(err)) {
-        throw err;
-      }
-      vetoReviews = undefined;
-    }
-  }
+  const vetoReviews = await vetoReviewEvidence(rev, target, reviewDecision);
   // the allowlist the verdict was probed under — cached entries must
   // not serve a caller trusting a different set (usable() compares)
   const humanApprovalApprovers = requireApproval ? [...approvers] : undefined;

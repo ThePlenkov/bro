@@ -134,6 +134,17 @@ type PagedNodes<T> = {
   nodes?: Array<T | null> | null;
 } | null;
 
+function incompleteFirstPage<T>(page: PagedNodes<T> | undefined): boolean {
+  if (page === undefined) return true;
+  if (page === null) return true;
+  return page.pageInfo?.hasNextPage !== false;
+}
+
+function nonemptyString(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  return value !== '';
+}
+
 function pagedStringValues<T>(
   page: PagedNodes<T> | undefined,
   select: (node: T) => string | null | undefined
@@ -144,10 +155,10 @@ function pagedStringValues<T>(
   // masquerade as an empty list (review rounds would undercount; labels
   // would falsely read as absent). A legitimately empty nodes array is
   // complete empty evidence.
-  if (page === undefined || page === null || page.pageInfo?.hasNextPage !== false) {
+  if (incompleteFirstPage(page)) {
     return undefined;
   }
-  const nodes = page.nodes;
+  const nodes = page?.nodes;
   if (!Array.isArray(nodes)) {
     return undefined;
   }
@@ -157,7 +168,7 @@ function pagedStringValues<T>(
       return undefined;
     }
     const value = select(node);
-    if (typeof value !== 'string' || value === '') {
+    if (!nonemptyString(value)) {
       return undefined;
     }
     values.push(value);
@@ -535,18 +546,33 @@ function reviewedShasArgs(t: PrTarget): string[] {
   return ['api', '--paginate', '--slurp', `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100`];
 }
 
+function reviewedShaPages(raw: unknown): unknown[][] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  if (raw.length === 0) return undefined;
+  for (const page of raw) {
+    if (!Array.isArray(page)) return undefined;
+  }
+  return raw as unknown[][];
+}
+
+function reviewedCommitId(review: unknown): string | undefined {
+  if (typeof review !== 'object') return undefined;
+  if (review === null) return undefined;
+  const commit = (review as { commit_id?: unknown }).commit_id;
+  if (!nonemptyString(commit)) return undefined;
+  return commit;
+}
+
 function parseReviewedShasPages(raw: unknown, t: PrTarget): string[] {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.some(page => !Array.isArray(page))) {
+  const pages = reviewedShaPages(raw);
+  if (pages === undefined) {
     throw new Error(`pull request #${t.pr}: reviewed-sha history unreadable`);
   }
   const shas = new Set<string>();
-  for (const page of raw) {
+  for (const page of pages) {
     for (const review of page) {
-      const commit =
-        typeof review === 'object' && review !== null
-          ? (review as { commit_id?: unknown }).commit_id
-          : undefined;
-      if (typeof commit !== 'string' || commit === '') {
+      const commit = reviewedCommitId(review);
+      if (commit === undefined) {
         throw new Error(`pull request #${t.pr}: reviewed-sha history incomplete`);
       }
       shas.add(commit);

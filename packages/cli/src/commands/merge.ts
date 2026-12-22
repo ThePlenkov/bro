@@ -212,6 +212,58 @@ export function decisionReviewFacade(rev: ReviewFacade): ReviewFacade {
   return decisionRev;
 }
 
+type GateFetch = ReturnType<typeof gateStateFetcher>;
+type GateFetchResult = Awaited<ReturnType<GateFetch>>;
+type GateFetcherArgs = Parameters<typeof gateStateFetcher>;
+
+/** Collapse one review-thread finding to the identity the cycle guard
+ *  tracks across heads: same reviewer, same file, same normalized text. */
+function findingClassKey(comment: { author: string; path: string | null; body: string }): string {
+  return [
+    comment.author,
+    comment.path,
+    comment.body.replace(/\s+/g, ' ').trim().toLowerCase(),
+  ].join('\0');
+}
+
+/** One shared observation map for polling and decision fetches — the two
+ *  evidence paths are different reads of the same review conversation. */
+function repeatedFindingTracker(repeatedFindingClass: { value: boolean }) {
+  const findingsByClass = new Map<string, Set<string>>();
+  return (result: GateFetchResult): GateFetchResult => {
+    for (const thread of result.state.threads) {
+      const comment = thread.comment;
+      if (comment === null) continue;
+      const key = findingClassKey(comment);
+      const heads = findingsByClass.get(key) ?? new Set<string>();
+      heads.add(result.state.headSha);
+      findingsByClass.set(key, heads);
+      if (heads.size > 1) repeatedFindingClass.value = true;
+    }
+    return result;
+  };
+}
+
+/** Quiet-poll and merge-decision fetchers. The decision path deliberately
+ *  strips digest pinning and shared-cache reuse while sharing finding-class
+ *  tracking with the polling path. */
+function cycleFetchers(
+  rev: ReviewFacade,
+  t: ResolvedTarget,
+  act: GateFetcherArgs[2],
+  cache: GateFetcherArgs[3],
+  ledger: GateFetcherArgs[4],
+  repeatedFindingClass: { value: boolean }
+): Pick<MergeCtx, 'fetcher' | 'decisionFetcher'> {
+  const baseFetcher = gateStateFetcher(rev, t, act, cache, ledger);
+  const baseDecisionFetcher = gateStateFetcher(decisionReviewFacade(rev), t, act, null, ledger);
+  const trackFindings = repeatedFindingTracker(repeatedFindingClass);
+  return {
+    fetcher: async () => trackFindings(await baseFetcher()),
+    decisionFetcher: async () => trackFindings(await baseDecisionFetcher()),
+  };
+}
+
 /** Flags, auth, hosts — everything before the first poll. */
 function setupCycle(argv: string[]): MergeCtx {
   const cfg = loadBroConfig();
@@ -232,32 +284,15 @@ function setupCycle(argv: string[]): MergeCtx {
   // --json only the verdict line belongs on stdout
   if (json) console.log = console.error;
   const ledger = resolveLedger(process.cwd());
-  const baseFetcher = gateStateFetcher(rev, t, cfg.act, cache, ledger);
-  // The merge decision must not reuse either digest pinning layer: clone
-  // the facade without its digest probes and give the resulting fetcher
-  // no shared state cache. Quiet polling keeps the digest architecture;
-  // this second closure exists only for the fresh merge-decision read.
-  const baseDecisionFetcher = gateStateFetcher(decisionReviewFacade(rev), t, cfg.act, null, ledger);
-  const findingsByClass = new Map<string, Set<string>>();
   const repeatedFindingClass = { value: false };
-  const trackFindings = (result: Awaited<ReturnType<typeof baseFetcher>>) => {
-    for (const thread of result.state.threads) {
-      const comment = thread.comment;
-      if (comment === null) continue;
-      const key = [
-        comment.author,
-        comment.path,
-        comment.body.replace(/\s+/g, ' ').trim().toLowerCase(),
-      ].join('\0');
-      const heads = findingsByClass.get(key) ?? new Set<string>();
-      heads.add(result.state.headSha);
-      findingsByClass.set(key, heads);
-      if (heads.size > 1) repeatedFindingClass.value = true;
-    }
-    return result;
-  };
-  const fetcher = async () => trackFindings(await baseFetcher());
-  const decisionFetcher = async () => trackFindings(await baseDecisionFetcher());
+  const { fetcher, decisionFetcher } = cycleFetchers(
+    rev,
+    t,
+    cfg.act,
+    cache,
+    ledger,
+    repeatedFindingClass
+  );
   return {
     rev,
     host: facadeName('reviews', { dir: process.cwd() }, { prefer: cfg.connectors }),
@@ -389,6 +424,15 @@ async function fetchBounded(
   }
 }
 
+/** The fresh evidence is a merge decision only when it describes the same
+ *  open head through a still-green gate. Early returns keep terminal-state
+ *  rejection independent from head-drift rejection. */
+function usableFreshDecision(fresh: GateFetchResult, res: GateWaitResult): boolean {
+  if (fresh.state.headSha !== res.state.headSha) return false;
+  if (!fresh.gate.ok) return false;
+  return fresh.state.state === 'OPEN';
+}
+
 /** One genuinely fresh decision read. Null means the head moved or the
  *  fresh gate is no longer green; otherwise the returned snapshot carries
  *  the fresh state, so mergeRoute/labels and the pinned merge all consume
@@ -406,7 +450,7 @@ export async function freshGateDecision(
   // design, and the head SHA does not move when the PR lands externally.
   // Re-entering the gate lets the normal path handle already-merged and
   // closed terminal states instead of attempting a doomed mutation.
-  if (fresh.state.headSha !== res.state.headSha || !fresh.gate.ok || fresh.state.state !== 'OPEN') {
+  if (!usableFreshDecision(fresh, res)) {
     return null;
   }
   return { ...res, state: fresh.state, gate: fresh.gate };
@@ -490,6 +534,15 @@ export function directMergeFailureMode(error: unknown): 'quota' | 'refusal' {
   return isDevinGhQuotaError(error) || isDevinGhQuotaText(text) ? 'quota' : 'refusal';
 }
 
+/** A successful direct merge mutation is authoritative completion
+ *  evidence: the pre-mutation snapshot still carries the gate evidence,
+ *  but its PR state must not continue to report OPEN. Zero host calls —
+ *  the successful mutation already proved the terminal transition.
+ *  Exported for focused regression tests. */
+export function mergedDecisionState(state: PrActState): PrActState {
+  return { ...state, state: 'MERGED' };
+}
+
 function tryDirectLand(ctx: MergeCtx, res: GateWaitResult): DirectLandOutcome {
   try {
     const after = ctx.rev.mergePr(ctx.t, {
@@ -549,7 +602,7 @@ async function landPhase(ctx: MergeCtx, res: GateWaitResult): Promise<PrActState
   // bypass it
   if (ctx.queue) return pinnedLand(ctx, decision);
   const direct = tryDirectLand(ctx, decision);
-  if (direct === 'landed') return decision.state;
+  if (direct === 'landed') return mergedDecisionState(decision.state);
   if (direct === 'queued') {
     ctx.armedNote ??= 'merge queued';
     return settlePhase(ctx, decision);

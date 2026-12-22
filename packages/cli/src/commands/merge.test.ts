@@ -2,8 +2,34 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ExitGate, GateWaitResult, PrActState } from '@broject/act';
 import type { ReviewFacade } from '@broject/core';
-import { decisionReviewFacade, directMergeFailureMode, freshGateDecision } from './merge.ts';
+import {
+  decisionReviewFacade,
+  directMergeFailureMode,
+  freshGateDecision,
+  mergedDecisionState,
+} from './merge.ts';
 import { hasOpenClassifyBeadForPr, mergeCycleActions } from './merge-cycle.ts';
+
+function greenExitGate(): ExitGate {
+  return {
+    ok: true,
+    blockers: [],
+    open_threads: 0,
+    ci_pending: 0,
+    ci_failing: 0,
+    reviewers_pending: 0,
+    reviewers_failing: 0,
+    sast_pending: 0,
+    sast_unknown: 0,
+    is_draft: false,
+    fix_rounds: 0,
+    max_rounds: 0,
+    docs_only: false,
+    rebase_needed: false,
+    reopened_threads: 0,
+    alerts: [],
+  };
+}
 
 test('clean merge cycles do not file a classify-findings chore', () => {
   assert.deepEqual(mergeCycleActions('[#42](https://example.test/pull/42)', 0, 0), []);
@@ -69,24 +95,7 @@ test('the merge-decision facade strips digest probes without mutating polling', 
 });
 
 test('the fresh gate decision replaces stale landing metadata on an unchanged green head', async () => {
-  const gate: ExitGate = {
-    ok: true,
-    blockers: [],
-    open_threads: 0,
-    ci_pending: 0,
-    ci_failing: 0,
-    reviewers_pending: 0,
-    reviewers_failing: 0,
-    sast_pending: 0,
-    sast_unknown: 0,
-    is_draft: false,
-    fix_rounds: 0,
-    max_rounds: 0,
-    docs_only: false,
-    rebase_needed: false,
-    reopened_threads: 0,
-    alerts: [],
-  };
+  const gate = greenExitGate();
   const staleState = {
     headSha: 'a'.repeat(40),
     state: 'OPEN',
@@ -117,6 +126,21 @@ test('the fresh gate decision replaces stale landing metadata on an unchanged gr
   assert.deepEqual(decision?.state.labels, ['fresh']);
   assert.deepEqual(decision?.state.mergeRoute, { base: 'main', stacked: true, queued: true });
   assert.equal(decision?.polls, 3, 'wait bookkeeping is preserved while evidence is refreshed');
+});
+
+test('a successful direct merge marks the decision snapshot merged without new evidence', () => {
+  const state = {
+    headSha: 'a'.repeat(40),
+    state: 'OPEN',
+    labels: ['fresh'],
+    mergeRoute: { base: 'main', stacked: true, queued: true },
+  } as PrActState;
+  const landed = mergedDecisionState(state);
+  assert.equal(landed.state, 'MERGED');
+  assert.equal(state.state, 'OPEN', 'the pre-mutation evidence object is not mutated');
+  assert.equal(landed.headSha, state.headSha);
+  assert.deepEqual(landed.labels, ['fresh']);
+  assert.deepEqual(landed.mergeRoute, { base: 'main', stacked: true, queued: true });
 });
 
 test('the fresh gate decision re-enters on head drift or a freshly red gate', async () => {

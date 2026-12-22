@@ -26,6 +26,40 @@ function assertZeroAnnotationEvidence(log: string, got: Map<string, number | nul
   assert.match(lines, /check-runs\/11\/annotations/);
 }
 
+const PARTIAL_ANNOTATION_SCAN_ENV: Record<string, string> = { FAKE_GH_ANN_SCAN_PARTIAL: '1' };
+
+function assertAnnotationFallbackEvidence(
+  log: string,
+  got: Map<string, number | null>,
+  restReads: number[],
+  reusedReads: number[]
+): void {
+  assert.deepEqual(Object.fromEntries(got), { build: 2 });
+  const lines = readFileSync(log, 'utf8');
+  assert.match(lines, /checkSuites/);
+  assert.match(lines, /commits\/abc123\/check-runs/);
+  for (const id of restReads) {
+    assert.ok(lines.includes(`check-runs/${id}/annotations`));
+  }
+  for (const id of reusedReads) {
+    assert.equal(lines.includes(`check-runs/${id}/annotations`), false);
+  }
+}
+
+function assertPartialAnnotationEvidence(log: string): void {
+  const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
+  assertAnnotationFallbackEvidence(log, got, [3], [1]);
+}
+
+async function assertPartialAnnotationEvidenceAsync(log: string): Promise<void> {
+  const got = await githubReview().checkAnnotationsAsync!(
+    'acme/widgets',
+    'abc123',
+    new Set(['build'])
+  );
+  assertAnnotationFallbackEvidence(log, got, [3], [1]);
+}
+
 /** Scripted gh on PATH — records argv to $FAKE_GH_LOG, answers by $1 $2.
  *  The merge-async family is env-driven: FAKE_GH_PULL (the PR read that
  *  carries `.stack`), FAKE_GH_QUEUE (a non-null GraphQL mergeQueue),
@@ -751,23 +785,12 @@ describe('githubReview', { skip: WIN32 }, () => {
   test('checkAnnotations falls back to the REST scan when the GraphQL scan is incomplete', () => {
     withFakeGh({ FAKE_GH_ANN_SCAN_INCOMPLETE: '1' }, log => {
       const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
-      assert.deepEqual(Object.fromEntries(got), { build: 2 });
-      const lines = readFileSync(log, 'utf8');
-      assert.match(lines, /checkSuites/);
-      assert.match(lines, /commits\/abc123\/check-runs/);
-      assert.match(lines, /check-runs\/1\/annotations/);
+      assertAnnotationFallbackEvidence(log, got, [1], []);
     });
   });
 
   test('checkAnnotations reuses complete per-run GraphQL evidence inside a partial REST fallback', () => {
-    withFakeGh({ FAKE_GH_ANN_SCAN_PARTIAL: '1' }, log => {
-      const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
-      assert.deepEqual(Object.fromEntries(got), { build: 2 });
-      const lines = readFileSync(log, 'utf8');
-      assert.match(lines, /commits\/abc123\/check-runs/);
-      assert.doesNotMatch(lines, /check-runs\/1\/annotations/);
-      assert.match(lines, /check-runs\/3\/annotations/);
-    });
+    withFakeGh(PARTIAL_ANNOTATION_SCAN_ENV, assertPartialAnnotationEvidence);
   });
 
   test('partial annotation evidence correlates by stable node id, never by check name', () => {
@@ -779,31 +802,14 @@ describe('githubReview', { skip: WIN32 }, () => {
     };
     withFakeGh({ FAKE_GH_ANN_SCAN_PARTIAL: '1', FAKE_GH_RUNS: JSON.stringify(runs) }, log => {
       const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
-      assert.deepEqual(Object.fromEntries(got), { build: 2 });
-      const lines = readFileSync(log, 'utf8');
       // CR_1's GraphQL evidence belongs to a different run id even though
       // the check name matches; both REST runs must pay their own reads.
-      assert.match(lines, /check-runs\/1\/annotations/);
-      assert.match(lines, /check-runs\/3\/annotations/);
+      assertAnnotationFallbackEvidence(log, got, [1, 3], []);
     });
   });
 
   test('checkAnnotationsAsync reuses complete per-run GraphQL evidence inside a partial REST fallback', async () => {
-    await withFakeGhAsync(
-      async log => {
-        const got = await githubReview().checkAnnotationsAsync!(
-          'acme/widgets',
-          'abc123',
-          new Set(['build'])
-        );
-        assert.deepEqual(Object.fromEntries(got), { build: 2 });
-        const lines = readFileSync(log, 'utf8');
-        assert.match(lines, /commits\/abc123\/check-runs/);
-        assert.doesNotMatch(lines, /check-runs\/1\/annotations/);
-        assert.match(lines, /check-runs\/3\/annotations/);
-      },
-      { FAKE_GH_ANN_SCAN_PARTIAL: '1' }
-    );
+    await withFakeGhAsync(assertPartialAnnotationEvidenceAsync, PARTIAL_ANNOTATION_SCAN_ENV);
   });
 
   test('checkAnnotations stops on the gh wrapper quota instead of cascading into REST', () => {
