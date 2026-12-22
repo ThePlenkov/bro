@@ -345,12 +345,15 @@ function validWorkflowRun(value: unknown): boolean {
   return validWorkflow(value.workflow);
 }
 
+function validCheckSuiteApp(app: unknown): boolean {
+  if (app === null) return true;
+  return recordValue(app) && validDatabaseId(app);
+}
+
 function validCheckSuite(value: unknown): boolean {
   if (!recordValue(value)) return false;
   if (!Object.hasOwn(value, 'app') || !Object.hasOwn(value, 'workflowRun')) return false;
-  const app = value.app;
-  if (app !== null && (!recordValue(app) || !validDatabaseId(app))) return false;
-  return validWorkflowRun(value.workflowRun);
+  return validCheckSuiteApp(value.app) && validWorkflowRun(value.workflowRun);
 }
 
 function inlineCheckRunNode(value: unknown): value is GraphqlCheckRunNode {
@@ -537,14 +540,7 @@ function oidOf(value: { oid?: string | null } | null | undefined): string | unde
   return value?.oid ?? undefined;
 }
 
-function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
-  const pr = raw.data?.repository?.pullRequest;
-  if (!pr) {
-    throw new Error(`pull request #${prNumber} not found`);
-  }
-  const checkEvidence = includeCurrentGithubPrFields()
-    ? inlineCheckEvidence(rollupFromHeadCommit(pr.commits))
-    : undefined;
+function projectLifecycleMeta(pr: PrMetaNode) {
   return {
     state: upperOrUnknown(pr.state),
     isDraft: pr.isDraft,
@@ -554,17 +550,48 @@ function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
     baseRef: pr.baseRefName,
     mergeable: upperOrUnknown(pr.mergeable),
     mergeState: upperOrUnknown(pr.mergeStateStatus),
+  };
+}
+
+function projectReviewerMeta(raw: PrMetaResponse, pr: PrMetaNode) {
+  return {
     viewerLogin: loginOf(raw.data?.viewer),
     reviewedShas: pagedStringValues(pr.reviews, node => oidOf(node.commit)),
     labels: pagedStringValues(pr.labels, node => node.name),
     mergeRoute: mergeRouteOf(pr),
+  };
+}
+
+function projectInlineMeta(pr: PrMetaNode) {
+  const checkEvidence = includeCurrentGithubPrFields()
+    ? inlineCheckEvidence(rollupFromHeadCommit(pr.commits))
+    : undefined;
+  return {
     threads: inlineReviewThreads(pr.reviewThreads),
     files: inlineFiles(pr.files),
     checks: checkEvidence?.checks,
     requiredChecks: checkEvidence?.requiredChecks,
+  };
+}
+
+function projectOutcomeMeta(pr: PrMetaNode) {
+  return {
     reviewDecision: optionalValue(pr.reviewDecision),
     mergedBy: loginOf(pr.mergedBy),
     mergeSha: oidOf(pr.mergeCommit),
+  };
+}
+
+function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
+  const pr = raw.data?.repository?.pullRequest;
+  if (!pr) {
+    throw new Error(`pull request #${prNumber} not found`);
+  }
+  return {
+    ...projectLifecycleMeta(pr),
+    ...projectReviewerMeta(raw, pr),
+    ...projectInlineMeta(pr),
+    ...projectOutcomeMeta(pr),
   };
 }
 
@@ -2418,6 +2445,51 @@ async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] 
   }
 }
 
+async function scanRowsForChunk(
+  owner: string,
+  name: string,
+  chunk: PrTarget[]
+): Promise<Array<ScanNode | null> | undefined> {
+  try {
+    return parseAliasedPrs<ScanNode>(
+      await ghAsync([
+        'api',
+        'graphql',
+        '-f',
+        `query=${aliasedPrQuery(chunk, 's', SCAN_PR_FIELDS)}`,
+        '-f',
+        `o=${owner}`,
+        '-f',
+        `r=${name}`,
+      ]),
+      chunk,
+      's'
+    );
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    console.error(
+      `warning: bulk scan chunk (${chunk.length} PR(s)) failed — ` +
+        `${err instanceof Error ? err.message : err}`
+    );
+    return undefined;
+  }
+}
+
+async function collectScanChunk(
+  chunk: PrTarget[],
+  rows: Array<ScanNode | null>,
+  out: Map<number, MergedPrScan>
+): Promise<void> {
+  for (const [i, t] of chunk.entries()) {
+    const scan = await scanPrNode(t, rows.at(i) ?? null); // NOSONAR — serial within a chunk; chunks overlap
+    if (scan !== null) {
+      out.set(t.pr, scan);
+    }
+  }
+}
+
 /** Aliased-GraphQL probe: one `gh api graphql` call per ~15 PRs covers
  *  meta + threads + labels + updatedAt; chunks overlap under a small
  *  concurrency cap. Misses stay out of the map — the caller's serial
@@ -2434,38 +2506,9 @@ async function scanMergedPrs(
   const { owner, name } = parts(first.repo);
   let done = 0;
   await pooled(chunks(targets, 15), opts?.concurrency ?? 4, async chunk => {
-    let rows: Array<ScanNode | null>;
-    try {
-      rows = parseAliasedPrs<ScanNode>(
-        await ghAsync([
-          'api',
-          'graphql',
-          '-f',
-          `query=${aliasedPrQuery(chunk, 's', SCAN_PR_FIELDS)}`,
-          '-f',
-          `o=${owner}`,
-          '-f',
-          `r=${name}`,
-        ]),
-        chunk,
-        's'
-      );
-    } catch (err) {
-      if (isDevinGhQuotaError(err)) {
-        throw err;
-      }
-      console.error(
-        `warning: bulk scan chunk (${chunk.length} PR(s)) failed — ` +
-          `${err instanceof Error ? err.message : err}`
-      );
-      return;
-    }
-    for (const [i, t] of chunk.entries()) {
-      const scan = await scanPrNode(t, rows.at(i) ?? null); // NOSONAR — serial within a chunk; chunks overlap
-      if (scan !== null) {
-        out.set(t.pr, scan);
-      }
-    }
+    const rows = await scanRowsForChunk(owner, name, chunk);
+    if (rows === undefined) return;
+    await collectScanChunk(chunk, rows, out);
     done += chunk.length;
     opts?.onProgress?.(done, targets.length);
   });
@@ -2514,6 +2557,38 @@ async function updatedAtFor(targets: PrTarget[]): Promise<Map<number, string>> {
   return out;
 }
 
+function labelEditArgs(op: PrLabelOp): string[] {
+  const args = ['pr', 'edit', String(op.t.pr), '--repo', op.t.repo];
+  if (op.add.length > 0) {
+    args.push('--add-label', op.add.join(','));
+  }
+  if (op.remove.length > 0) {
+    args.push('--remove-label', op.remove.join(','));
+  }
+  return args;
+}
+
+function noLabelWrite(op: PrLabelOp): boolean {
+  return op.add.length === 0 && op.remove.length === 0;
+}
+
+async function writeLabelOp(op: PrLabelOp): Promise<boolean> {
+  try {
+    await ghAsync(labelEditArgs(op));
+    return true;
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    // A failed write leaves the PR unlabeled — next collect rescans it.
+    console.error(
+      `warning: label write on ${prLink(op.t.repo, op.t.pr)} failed — ` +
+        `${err instanceof Error ? err.message : err}`
+    );
+    return false;
+  }
+}
+
 /** `gh pr edit` per PR overlapped under the pool — one call does the
  *  add + the removals; then a single chunked re-query hands the caller
  *  post-write updatedAt cursors without a serial `pr view` per PR. */
@@ -2523,29 +2598,8 @@ async function labelPrs(
 ): Promise<Map<number, string | null>> {
   const applied: PrTarget[] = [];
   await pooled(ops, opts?.concurrency ?? 4, async op => {
-    if (op.add.length === 0 && op.remove.length === 0) {
+    if (noLabelWrite(op) || (await writeLabelOp(op))) {
       applied.push(op.t);
-      return;
-    }
-    const args = ['pr', 'edit', String(op.t.pr), '--repo', op.t.repo];
-    if (op.add.length > 0) {
-      args.push('--add-label', op.add.join(','));
-    }
-    if (op.remove.length > 0) {
-      args.push('--remove-label', op.remove.join(','));
-    }
-    try {
-      await ghAsync(args);
-      applied.push(op.t);
-    } catch (err) {
-      if (isDevinGhQuotaError(err)) {
-        throw err;
-      }
-      // A failed write leaves the PR unlabeled — next collect rescans it.
-      console.error(
-        `warning: label write on ${prLink(op.t.repo, op.t.pr)} failed — ` +
-          `${err instanceof Error ? err.message : err}`
-      );
     }
   });
   const stamps = await updatedAtFor(applied);

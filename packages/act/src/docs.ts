@@ -12,51 +12,88 @@ import type { PrTarget, ReviewFacade } from '@broject/core';
 // hits a root-level README.md, not only slashed paths. This matcher keeps
 // operator/host text out of RegExp construction entirely; memoization
 // bounds every wildcard backtracking state to one (pattern, path) pair.
-function globMatches(glob: string, target: string): boolean {
-  const memo = new Map<string, boolean>();
-  const match = (patternAt: number, targetAt: number): boolean => {
-    const key = JSON.stringify([patternAt, targetAt]);
-    const cached = memo.get(key);
+type GlobPosition = readonly [patternAt: number, targetAt: number];
+
+interface GlobInput {
+  glob: string;
+  target: string;
+}
+
+class GlobMatcher {
+  private readonly memo = new Map<string, boolean>();
+  private readonly glob: string;
+  private readonly target: string;
+
+  constructor(input: GlobInput) {
+    this.glob = input.glob;
+    this.target = input.target;
+  }
+
+  matches(): boolean {
+    return this.match([0, 0]);
+  }
+
+  private match(position: GlobPosition): boolean {
+    const key = JSON.stringify(position);
+    const cached = this.memo.get(key);
     if (cached !== undefined) return cached;
-    const finish = (matched: boolean): boolean => {
-      memo.set(key, matched);
-      return matched;
-    };
-    if (patternAt === glob.length) return finish(targetAt === target.length);
-    if (glob.startsWith('**/', patternAt)) {
-      // Zero directories, or any prefix that ends at a path boundary.
-      if (match(patternAt + 3, targetAt)) return finish(true);
-      for (let end = targetAt + 1; end <= target.length; end += 1) {
-        if (target.charAt(end - 1) === '/' && match(patternAt + 3, end)) return finish(true);
-      }
-      return finish(false);
+    const matched = this.matchUncached(position);
+    this.memo.set(key, matched);
+    return matched;
+  }
+
+  private matchUncached(position: GlobPosition): boolean {
+    const [patternAt, targetAt] = position;
+    if (patternAt === this.glob.length) return targetAt === this.target.length;
+    if (this.glob.startsWith('**/', patternAt)) return this.matchGlobstarSlash(position);
+    if (this.glob.startsWith('**', patternAt)) return this.matchGlobstar(position);
+    if (this.glob.charAt(patternAt) === '*') return this.matchSingleStar(position);
+    if (this.glob.charAt(patternAt) === '?') return this.matchQuestion(position);
+    return this.matchLiteral(position);
+  }
+
+  private matchGlobstarSlash(position: GlobPosition): boolean {
+    const [patternAt, targetAt] = position;
+    // Zero directories, or any prefix that ends at a path boundary.
+    if (this.match([patternAt + 3, targetAt])) return true;
+    for (let end = targetAt + 1; end <= this.target.length; end += 1) {
+      if (this.target.charAt(end - 1) === '/' && this.match([patternAt + 3, end])) return true;
     }
-    if (glob.startsWith('**', patternAt)) {
-      for (let end = targetAt; end <= target.length; end += 1) {
-        if (match(patternAt + 2, end)) return finish(true);
-      }
-      return finish(false);
+    return false;
+  }
+
+  private matchGlobstar(position: GlobPosition): boolean {
+    const [patternAt, targetAt] = position;
+    for (let end = targetAt; end <= this.target.length; end += 1) {
+      if (this.match([patternAt + 2, end])) return true;
     }
-    if (glob.charAt(patternAt) === '*') {
-      let end = targetAt;
-      for (;;) {
-        if (match(patternAt + 1, end)) return finish(true);
-        if (end >= target.length || target.charAt(end) === '/') return finish(false);
-        end += 1;
-      }
+    return false;
+  }
+
+  private matchSingleStar(position: GlobPosition): boolean {
+    const [patternAt, targetAt] = position;
+    for (let end = targetAt; ; end += 1) {
+      if (this.match([patternAt + 1, end])) return true;
+      if (end >= this.target.length || this.target.charAt(end) === '/') return false;
     }
-    if (glob.charAt(patternAt) === '?') {
-      return finish(
-        targetAt < target.length &&
-          target.charAt(targetAt) !== '/' &&
-          match(patternAt + 1, targetAt + 1)
-      );
-    }
-    return finish(
-      glob.charAt(patternAt) === target.charAt(targetAt) && match(patternAt + 1, targetAt + 1)
+  }
+
+  private matchQuestion(position: GlobPosition): boolean {
+    const [patternAt, targetAt] = position;
+    return (
+      targetAt < this.target.length &&
+      this.target.charAt(targetAt) !== '/' &&
+      this.match([patternAt + 1, targetAt + 1])
     );
-  };
-  return match(0, 0);
+  }
+
+  private matchLiteral(position: GlobPosition): boolean {
+    const [patternAt, targetAt] = position;
+    return (
+      this.glob.charAt(patternAt) === this.target.charAt(targetAt) &&
+      this.match([patternAt + 1, targetAt + 1])
+    );
+  }
 }
 
 export function isDocsPath(path: string, pattern: string): boolean {
@@ -64,7 +101,7 @@ export function isDocsPath(path: string, pattern: string): boolean {
   // itself may glob ('docs*/' hits docs-v2/)
   const glob = pattern.endsWith('/') ? `**/${pattern}**` : pattern;
   const target = glob.includes('/') ? path : path.slice(path.lastIndexOf('/') + 1);
-  return globMatches(glob, target);
+  return new GlobMatcher({ glob, target }).matches();
 }
 
 /** True only when every changed path is docs — an empty file list or

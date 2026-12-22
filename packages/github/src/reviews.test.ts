@@ -334,40 +334,152 @@ function inlineCheckRun(overrides: Record<string, unknown>): Record<string, unkn
   };
 }
 
+function assertBatchedPrMetaQuery(log: string): void {
+  const lines = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 1);
+  assertBalancedGraphqlBraces(prMetaQueryFromLog(log));
+  const line = lines[0] ?? '';
+  assert.match(line, /viewer\{login\}/);
+  assert.match(line, /reviews\(first:100\)/);
+  assert.match(line, /labels\(first:100\)/);
+  assert.match(line, /reviewThreads\(first:100\)/);
+  assert.match(line, /files\(first:100\)/);
+  assert.match(line, /commits\(last:1\)\{nodes\{commit\{statusCheckRollup/);
+}
+
+function projectionCommentFields(body: string): Record<string, unknown> {
+  return {
+    path: 'a.ts',
+    line: 3,
+    body,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+}
+
+function projectionComment(body: string): Record<string, unknown> {
+  return {
+    author: { login: 'reviewer-bot', __typename: 'Bot' },
+    ...projectionCommentFields(body),
+  };
+}
+
+function projectionCheckSuite(
+  workflow: string,
+  app: unknown = { databaseId: 15368 }
+): Record<string, unknown> {
+  return {
+    app,
+    workflowRun: { event: 'pull_request', workflow: { name: workflow } },
+  };
+}
+
+function inlineProjectionRows(): unknown[] {
+  return [
+    inlineCheckRun({
+      name: '',
+      startedAt: '2026-01-02T00:06:00Z',
+      checkSuite: projectionCheckSuite('Empty'),
+    }),
+    inlineCheckRun({
+      name: 'lint',
+      status: 'IN_PROGRESS',
+      conclusion: null,
+      startedAt: '2026-01-02T00:05:00Z',
+      checkSuite: projectionCheckSuite('Lint'),
+    }),
+    inlineCheckRun({
+      conclusion: 'NEUTRAL',
+      startedAt: '2026-01-02T00:04:00Z',
+      checkSuite: projectionCheckSuite('Other', null),
+    }),
+    inlineCheckRun({
+      startedAt: '2026-01-02T00:03:00Z',
+      isRequired: true,
+    }),
+    inlineCheckRun({
+      conclusion: 'FAILURE',
+      startedAt: '2026-01-02T00:02:00Z',
+      isRequired: true,
+    }),
+    {
+      __typename: 'StatusContext',
+      context: 'netlify/widgets/deploy-preview',
+      state: 'SUCCESS',
+      isRequired: false,
+    },
+    {
+      __typename: 'StatusContext',
+      context: 'expected-check',
+      state: 'EXPECTED',
+      isRequired: true,
+    },
+  ];
+}
+
+function inlineProjectionThread(): Record<string, unknown> {
+  return {
+    id: 'THR_1',
+    isResolved: false,
+    isOutdated: true,
+    comments: { nodes: [projectionComment('fix this'), projectionComment('second')] },
+  };
+}
+
+function projectedComment(body: string): Record<string, unknown> {
+  return {
+    author: 'reviewer-bot',
+    bot: true,
+    ...projectionCommentFields(body),
+  };
+}
+
+const EXPECTED_INLINE_THREAD = {
+  id: 'THR_1',
+  resolved: false,
+  outdated: true,
+  comment: projectedComment('fix this'),
+  comments: [projectedComment('fix this'), projectedComment('second')],
+};
+
+const EXPECTED_INLINE_CHECKS = [
+  { name: 'lint', state: 'IN_PROGRESS', bucket: 'pending', app: '15368' },
+  { name: 'build', state: 'NEUTRAL', bucket: 'skipping' },
+  { name: 'build', state: 'SUCCESS', bucket: 'pass', app: '15368' },
+  { name: 'netlify/widgets/deploy-preview', state: 'SUCCESS', bucket: 'pass' },
+  { name: 'expected-check', state: 'EXPECTED', bucket: 'pending' },
+];
+
+const EXPECTED_INLINE_REQUIRED_CHECKS = [
+  { name: 'build', state: 'SUCCESS', bucket: 'pass', app: '15368' },
+  { name: 'expected-check', state: 'EXPECTED', bucket: 'pending' },
+];
+
+type ProjectedPrMeta = ReturnType<ReturnType<typeof githubReview>['prMeta']>;
+
+function assertInlineProjection(meta: ProjectedPrMeta, log: string): void {
+  assert.deepEqual(meta.threads, [EXPECTED_INLINE_THREAD]);
+  assert.deepEqual(meta.files, ['docs/guide.md', 'README.md']);
+  assert.deepEqual(meta.checks, EXPECTED_INLINE_CHECKS);
+  assert.deepEqual(meta.requiredChecks, EXPECTED_INLINE_REQUIRED_CHECKS);
+  const line = readFileSync(log, 'utf8');
+  assert.match(line, /startedAt isRequired\(pullRequestNumber:\$pr\)/);
+  assert.match(line, /workflowRun\{event workflow\{name\}\}/);
+}
+
 describe('githubReview', { skip: WIN32 }, () => {
   test('prMeta batches viewer, labels, merge route, review heads, and gate evidence fields', () => {
     const first = 'a'.repeat(40);
     const second = 'b'.repeat(40);
-    const payload = JSON.stringify({
-      data: {
-        viewer: { login: 'devin' },
-        repository: {
-          pullRequest: {
-            headRefOid: first,
-            headRefName: 'feat/x',
-            baseRefName: 'main',
-            mergeable: 'MERGEABLE',
-            mergeStateStatus: 'CLEAN',
-            state: 'OPEN',
-            url: 'https://github.com/acme/widgets/pull/42',
-            isDraft: false,
-            isMergeQueueEnabled: true,
-            stack: null,
-            reviews: {
-              pageInfo: { hasNextPage: false },
-              nodes: [
-                { commit: { oid: first } },
-                { commit: { oid: first } },
-                { commit: { oid: second } },
-              ],
-            },
-            labels: {
-              pageInfo: { hasNextPage: false },
-              nodes: [{ name: 'bug' }, { name: 'bro:managed' }],
-            },
-          },
-        },
-      },
+    const payload = prMetaFixture({
+      headRefOid: first,
+      isMergeQueueEnabled: true,
+      stack: null,
+      reviews: closedPage([
+        { commit: { oid: first } },
+        { commit: { oid: first } },
+        { commit: { oid: second } },
+      ]),
+      labels: closedPage([{ name: 'bug' }, { name: 'bro:managed' }]),
     });
     withFakeGh({ FAKE_GH_PR_META: payload }, log => {
       const meta = githubReview().prMeta(target);
@@ -375,15 +487,7 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.deepEqual(meta.reviewedShas, [first, second]);
       assert.deepEqual(meta.labels, ['bug', 'bro:managed']);
       assert.deepEqual(meta.mergeRoute, { base: 'main', stacked: false, queued: true });
-      const lines = readFileSync(log, 'utf8').trim().split('\n');
-      assert.equal(lines.length, 1);
-      assertBalancedGraphqlBraces(prMetaQueryFromLog(log));
-      assert.match(lines[0] ?? '', /viewer\{login\}/);
-      assert.match(lines[0] ?? '', /reviews\(first:100\)/);
-      assert.match(lines[0] ?? '', /labels\(first:100\)/);
-      assert.match(lines[0] ?? '', /reviewThreads\(first:100\)/);
-      assert.match(lines[0] ?? '', /files\(first:100\)/);
-      assert.match(lines[0] ?? '', /commits\(last:1\)\{nodes\{commit\{statusCheckRollup/);
+      assertBatchedPrMetaQuery(log);
     });
   });
 
@@ -432,123 +536,17 @@ describe('githubReview', { skip: WIN32 }, () => {
   });
 
   test('prMeta projects complete inline threads, files, checks, and required checks', () => {
-    const comment = {
-      author: { login: 'reviewer-bot', __typename: 'Bot' },
-      path: 'a.ts',
-      line: 3,
-      body: 'fix this',
-      createdAt: '2026-01-01T00:00:00Z',
-    };
-    const checkSuite = (workflow: string, app: unknown = { databaseId: 15368 }) => ({
-      app,
-      workflowRun: { event: 'pull_request', workflow: { name: workflow } },
-    });
-    const rows = [
-      inlineCheckRun({
-        name: '',
-        startedAt: '2026-01-02T00:06:00Z',
-        checkSuite: checkSuite('Empty'),
-      }),
-      inlineCheckRun({
-        name: 'lint',
-        status: 'IN_PROGRESS',
-        conclusion: null,
-        startedAt: '2026-01-02T00:05:00Z',
-        checkSuite: checkSuite('Lint'),
-      }),
-      inlineCheckRun({
-        conclusion: 'NEUTRAL',
-        startedAt: '2026-01-02T00:04:00Z',
-        checkSuite: checkSuite('Other', null),
-      }),
-      inlineCheckRun({
-        startedAt: '2026-01-02T00:03:00Z',
-        isRequired: true,
-      }),
-      inlineCheckRun({
-        conclusion: 'FAILURE',
-        startedAt: '2026-01-02T00:02:00Z',
-        isRequired: true,
-      }),
-      {
-        __typename: 'StatusContext',
-        context: 'netlify/widgets/deploy-preview',
-        state: 'SUCCESS',
-        isRequired: false,
-      },
-      {
-        __typename: 'StatusContext',
-        context: 'expected-check',
-        state: 'EXPECTED',
-        isRequired: true,
-      },
-    ];
     const payload = prMetaFixture({
-      reviewThreads: closedPage([
-        {
-          id: 'THR_1',
-          isResolved: false,
-          isOutdated: true,
-          comments: { nodes: [comment, { ...comment, body: 'second' }] },
-        },
-      ]),
+      reviewThreads: closedPage([inlineProjectionThread()]),
       files: closedPage([
         { path: 'docs/guide.md', changeType: 'MODIFIED' },
         { path: 'README.md', changeType: 'ADDED' },
       ]),
-      ...headCommit({ contexts: closedPage(rows) }),
+      ...headCommit({ contexts: closedPage(inlineProjectionRows()) }),
     });
 
     withFakeGh({ FAKE_GH_PR_META: payload }, log => {
-      const meta = githubReview().prMeta(target);
-      assert.deepEqual(meta.threads, [
-        {
-          id: 'THR_1',
-          resolved: false,
-          outdated: true,
-          comment: {
-            author: 'reviewer-bot',
-            bot: true,
-            path: 'a.ts',
-            line: 3,
-            body: 'fix this',
-            createdAt: '2026-01-01T00:00:00Z',
-          },
-          comments: [
-            {
-              author: 'reviewer-bot',
-              bot: true,
-              path: 'a.ts',
-              line: 3,
-              body: 'fix this',
-              createdAt: '2026-01-01T00:00:00Z',
-            },
-            {
-              author: 'reviewer-bot',
-              bot: true,
-              path: 'a.ts',
-              line: 3,
-              body: 'second',
-              createdAt: '2026-01-01T00:00:00Z',
-            },
-          ],
-        },
-      ]);
-      assert.deepEqual(meta.files, ['docs/guide.md', 'README.md']);
-      assert.deepEqual(meta.checks, [
-        { name: 'lint', state: 'IN_PROGRESS', bucket: 'pending', app: '15368' },
-        { name: 'build', state: 'NEUTRAL', bucket: 'skipping' },
-        { name: 'build', state: 'SUCCESS', bucket: 'pass', app: '15368' },
-        { name: 'netlify/widgets/deploy-preview', state: 'SUCCESS', bucket: 'pass' },
-        { name: 'expected-check', state: 'EXPECTED', bucket: 'pending' },
-      ]);
-      assert.deepEqual(meta.requiredChecks, [
-        { name: 'build', state: 'SUCCESS', bucket: 'pass', app: '15368' },
-        { name: 'expected-check', state: 'EXPECTED', bucket: 'pending' },
-      ]);
-      const line = readFileSync(log, 'utf8');
-      assert.match(line, /startedAt isRequired\(pullRequestNumber:\$pr\)/);
-      assert.match(line, /workflowRun\{event workflow\{name\}\}/);
+      assertInlineProjection(githubReview().prMeta(target), log);
     });
   });
 
