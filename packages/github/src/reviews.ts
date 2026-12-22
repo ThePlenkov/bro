@@ -64,8 +64,8 @@ function includeCurrentGithubPrFields(): boolean {
   return ghHost() === 'github.com';
 }
 
-function inlineGateEvidenceFields(): string {
-  if (!includeCurrentGithubPrFields()) return '';
+function inlineGateEvidenceFields(enabled = true): string {
+  if (!enabled || !includeCurrentGithubPrFields()) return '';
   // The rollup field shapes come from a live-validated github.com probe.
   // Like upstream `gh pr checks`, this query reads them through the head
   // commit rather than the PR convenience field; first-page incompleteness
@@ -79,7 +79,7 @@ function inlineGateEvidenceFields(): string {
   );
 }
 
-function prMetaQuery(): string {
+function prMetaQuery(includeInlineEvidence = true): string {
   const mergeRouteFields = includeCurrentGithubPrFields()
     ? ' isMergeQueueEnabled stack{number}'
     : '';
@@ -87,7 +87,7 @@ function prMetaQuery(): string {
   // suffix: a brace directly after `${inlineGateEvidenceFields()` is the
   // template substitution terminator, not GraphQL output.
   const closeDocument = '}}}';
-  return `query($o:String!,$r:String!,$pr:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}${mergeRouteFields} reviews(first:100){pageInfo{hasNextPage} nodes{commit{oid}}} labels(first:100){pageInfo{hasNextPage} nodes{name}}${inlineGateEvidenceFields()}${closeDocument}`;
+  return `query($o:String!,$r:String!,$pr:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}${mergeRouteFields} reviews(first:100){pageInfo{hasNextPage} nodes{commit{oid}}} labels(first:100){pageInfo{hasNextPage} nodes{name}}${inlineGateEvidenceFields(includeInlineEvidence)}${closeDocument}`;
 }
 
 function mergeRouteOf(pr: {
@@ -195,13 +195,13 @@ type PrMetaResponse = {
   errors?: unknown;
 };
 
-function prMetaArgs(t: PrTarget): string[] {
+function prMetaArgs(t: PrTarget, includeInlineEvidence = true): string[] {
   const { owner, name } = parts(t.repo);
   return [
     'api',
     'graphql',
     '-f',
-    `query=${prMetaQuery()}`,
+    `query=${prMetaQuery(includeInlineEvidence)}`,
     '-f',
     `o=${owner}`,
     '-f',
@@ -592,8 +592,48 @@ function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
   };
 }
 
+function usablePrMetaResponse(raw: PrMetaResponse): boolean {
+  return raw.data?.repository?.pullRequest != null;
+}
+
+function graphqlResponseErrored(raw: PrMetaResponse): boolean {
+  return Array.isArray(raw.errors) ? raw.errors.length > 0 : raw.errors !== undefined;
+}
+
+function metadataPermissionFailure(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('resource not accessible') ||
+    lower.includes('insufficient permission') ||
+    lower.includes('permission') ||
+    lower.includes('forbidden') ||
+    lower.includes('unauthorized')
+  );
+}
+
+function erroredWithoutPr(raw: PrMetaResponse): boolean {
+  return !usablePrMetaResponse(raw) && graphqlResponseErrored(raw);
+}
+
+/** The batched metadata query optimizes the common permission set, but its
+ *  optional gate fields must not make lifecycle metadata unavailable to a
+ *  token that can read the PR itself. A partial pullRequest payload is
+ *  already usable (missing optional evidence falls back per-field); only a
+ *  failed or PR-less errored document retries with the essential query. */
+function prMetaResponse(t: PrTarget): PrMetaResponse {
+  try {
+    const full = ghJson<PrMetaResponse>(prMetaArgs(t));
+    if (!erroredWithoutPr(full)) return full;
+    if (!metadataPermissionFailure(JSON.stringify(full.errors))) return full;
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) throw err;
+    if (!(err instanceof Error) || !metadataPermissionFailure(err.message)) throw err;
+  }
+  return ghJson<PrMetaResponse>(prMetaArgs(t, false));
+}
+
 function prMeta(t: PrTarget): PrMeta {
-  return projectPrMeta(ghJson<PrMetaResponse>(prMetaArgs(t)), t.pr);
+  return projectPrMeta(prMetaResponse(t), t.pr);
 }
 
 function checks(t: PrTarget, requiredOnly = false): CheckInfo[] {
@@ -896,8 +936,12 @@ function validBranchRule(rule: unknown): rule is RulesetRule {
 
 function branchRules(raw: unknown): RulesetRule[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  if (!raw.every(validBranchRule)) return undefined;
-  return raw;
+  // `--slurp` preserves one array per REST page; a single-page fixture or
+  // GHES response can also be the bare rule array. Flattening that shape is
+  // not truncation: the CLI owns cursor traversal before JSON reaches us.
+  const rows = raw.flatMap(page => (Array.isArray(page) ? page : [page]));
+  if (!rows.every(validBranchRule)) return undefined;
+  return rows;
 }
 
 function snapshotFromBranchRules(rules: readonly RulesetRule[]): RequiredCheckSnapshot {
@@ -940,7 +984,12 @@ async function branchRuleSnapshotAsync(
 ): Promise<RequiredCheckSnapshot | undefined> {
   let raw: unknown;
   try {
-    raw = await ghJsonAsync<unknown>(['api', branchRulesPath(repo, baseRef)]);
+    raw = await ghJsonAsync<unknown>([
+      'api',
+      '--paginate',
+      '--slurp',
+      `${branchRulesPath(repo, baseRef)}?per_page=100`,
+    ]);
   } catch (err) {
     if (isDevinGhQuotaError(err)) {
       throw err;
@@ -995,7 +1044,9 @@ function applicableRulesets(
  *  observe different PR bases (bro-3ski8). */
 function requiredCheckSnapshot(t: PrTarget, knownBaseRef?: string): RequiredCheckSnapshot {
   const { baseRef } = knownBaseRef === undefined ? prMeta(t) : { baseRef: knownBaseRef };
-  const branch = branchRuleSnapshot(t.repo, baseRef, path => ghJson<unknown>(['api', path]));
+  const branch = branchRuleSnapshot(t.repo, baseRef, path =>
+    ghJson<unknown>(['api', '--paginate', '--slurp', `${path}?per_page=100`])
+  );
   if (branch !== undefined) return branch;
   const { rulesets } = applicableRulesets(t, baseRef);
   return { contexts: requiredContexts(rulesets, baseRef), specs: requiredSpecs(rulesets, baseRef) };
@@ -2007,8 +2058,25 @@ async function vetoReviews(t: PrTarget): Promise<VetoReview[]> {
   });
 }
 
+/** The batched metadata query optimizes the common permission set, but its
+ *  optional gate fields must not make lifecycle metadata unavailable to a
+ *  token that can read the PR itself. A partial pullRequest payload is
+ *  already usable (missing optional evidence falls back per-field); only a
+ *  failed or PR-less errored document retries with the essential query. */
+async function prMetaResponseAsync(t: PrTarget): Promise<PrMetaResponse> {
+  try {
+    const full = await ghJsonAsync<PrMetaResponse>(prMetaArgs(t));
+    if (!erroredWithoutPr(full)) return full;
+    if (!metadataPermissionFailure(JSON.stringify(full.errors))) return full;
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) throw err;
+    if (!(err instanceof Error) || !metadataPermissionFailure(err.message)) throw err;
+  }
+  return ghJsonAsync<PrMetaResponse>(prMetaArgs(t, false));
+}
+
 async function prMetaAsync(t: PrTarget): Promise<PrMeta> {
-  return projectPrMeta(await ghJsonAsync<PrMetaResponse>(prMetaArgs(t)), t.pr);
+  return projectPrMeta(await prMetaResponseAsync(t), t.pr);
 }
 
 async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo[]> {

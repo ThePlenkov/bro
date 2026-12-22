@@ -150,6 +150,11 @@ export async function cmdWait(argv: string[]): Promise<void> {
   await settleWait({ argv, rev, t, res }, timeout);
 }
 
+export interface GateStateFetcher {
+  (): Promise<{ state: PrActState; gate: ExitGate }>;
+  invalidateDigest?: () => void;
+}
+
 /** The fetch+gate closure every poll loop builds on — one place owning
  *  which act knobs feed fetchPrActState and how the exit gate
  *  evaluates, so a composing verb never re-types the closure. */
@@ -159,7 +164,7 @@ export function gateStateFetcher(
   act: ReturnType<typeof loadBroConfig>['act'],
   cache: ReturnType<typeof prStateCache>,
   ledger: ReturnType<typeof resolveLedger>
-): () => Promise<{ state: PrActState; gate: ExitGate }> {
+): GateStateFetcher {
   const makeFetch = (useCache: boolean) => async () => {
     const state = await fetchPrActState(rev, t, {
       ignoreChecks: act.ignoreChecks,
@@ -199,7 +204,9 @@ export function gateStateFetcher(
     return makeFetch(true);
   }
   const gated = digestGatedFetcher(makeFetch(false), probe);
-  return async () => (await gated()).result;
+  const fetcher: GateStateFetcher = async () => (await gated()).result;
+  fetcher.invalidateDigest = () => gated.invalidate();
+  return fetcher;
 }
 
 /** The poll loop's knobs — cadence, wake subscription, the session

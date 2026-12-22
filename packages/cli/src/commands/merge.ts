@@ -261,8 +261,12 @@ function cycleFetchers(
   const baseFetcher = gateStateFetcher(rev, t, act, cache, ledger);
   const baseDecisionFetcher = gateStateFetcher(decisionReviewFacade(rev), t, act, null, ledger);
   const trackFindings = repeatedFindingTracker(repeatedFindingClass);
+  const fetcher: GateFetch = async () => trackFindings(await baseFetcher());
+  if (baseFetcher.invalidateDigest !== undefined) {
+    fetcher.invalidateDigest = () => baseFetcher.invalidateDigest?.();
+  }
   return {
-    fetcher: async () => trackFindings(await baseFetcher()),
+    fetcher,
     decisionFetcher: async () => trackFindings(await baseDecisionFetcher()),
   };
 }
@@ -460,10 +464,18 @@ export async function freshGateDecision(
 }
 
 /** The merge decision probe bypasses both digest pinning and the shared
- *  pollers' cache; invalidating the shared entry keeps other pollers from
- *  serving the pre-decision snapshot as fresh evidence afterward. */
+ *  pollers' cache; invalidating the shared entry and the polling digest pin
+ *  keeps other pollers from serving the pre-decision snapshot as fresh
+ *  evidence afterward. */
 function gateDecision(ctx: MergeCtx, res: GateWaitResult): Promise<GateWaitResult | null> {
-  return freshGateDecision(ctx.decisionFetcher, res, () => ctx.cache?.invalidate(ctx.t));
+  return freshGateDecision(ctx.decisionFetcher, res, () => {
+    ctx.cache?.invalidate(ctx.t);
+    // Scanner annotations are gate evidence outside the digest inputs: a
+    // fresh decision can expose a new finding while the digest is unchanged.
+    // Drop the polling pin too, or re-entering the gate would re-serve the
+    // pinned green state forever instead of reporting the finding.
+    ctx.fetcher.invalidateDigest?.();
+  });
 }
 
 /** Disarm the host's auto-merge — post-arm threads reopen the gate, so

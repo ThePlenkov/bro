@@ -102,7 +102,11 @@ case "$1 $2" in
   "pr merge") case "$*" in *--auto*) ;; *) if [ -n "$FAKE_GH_PR_MERGE_ERR" ]; then echo "$FAKE_GH_PR_MERGE_ERR" >&2; exit 1; fi ;; esac
       echo 'Merging pull request' ;;
   "api graphql") case "$@" in
-      *viewer*mergeCommit*labels*) if [ -n "$FAKE_GH_PR_META" ]; then echo "$FAKE_GH_PR_META";
+      *viewer*mergeCommit*labels*) case "$@" in
+          *statusCheckRollup*) if [ "$FAKE_GH_PR_META_FULL_FORBIDDEN" = "1" ]; then
+            echo 'gh: Resource not accessible by integration' >&2; exit 1; fi ;;
+        esac
+        if [ -n "$FAKE_GH_PR_META" ]; then echo "$FAKE_GH_PR_META";
           else echo '{"data":{"viewer":{"login":"devin"},"repository":{"pullRequest":{"headRefOid":"abc123","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","state":"OPEN","url":"https://github.com/acme/widgets/pull/42","isDraft":false,"isMergeQueueEnabled":false,"stack":null,"reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},"labels":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}' ; fi ;;
       *isMergeQueueEnabled*stack{number}*) if [ -n "$FAKE_GH_MERGE_PROBE_ERR" ]; then echo 'gh: GraphQL schema does not support merge probe fields' >&2; exit 1; fi
           node -e 'const pull=JSON.parse(process.env.FAKE_GH_PULL||"{}");const pr={baseRefName:(pull.base&&pull.base.ref)||"main",isMergeQueueEnabled:process.env.FAKE_GH_QUEUE==="1",stack:pull.stack?{number:pull.stack.number||1}:null};process.stdout.write(JSON.stringify({data:{repository:{pullRequest:pr}}}))' ;;
@@ -188,6 +192,7 @@ case "$1 $2" in
       endpoint=""
       for a in "$@"; do case "$a" in repos/*) endpoint="$a" ;; esac; done
       case "$endpoint" in
+      *rules/branches/*) echo "$FAKE_GH_BRANCH_RULES" ;;
       *rulesets\\?includes_parents=true*) echo "$FAKE_GH_RULESETS_LIST" ;;
       *pulls\\?*) printf '9\twork/x\n11\tloop/y\n13\twork/nb\\302\\240\n' ;;
       *pulls/42/reviews\\?*) if [ -n "$FAKE_GH_REVIEWS_REST" ]; then echo "$FAKE_GH_REVIEWS_REST"; else echo '[[]]'; fi ;;
@@ -518,6 +523,19 @@ const EXPECTED_INLINE_REQUIRED_CHECKS = [
 
 type ProjectedPrMeta = ReturnType<ReturnType<typeof githubReview>['prMeta']>;
 
+function assertPrMetaPermissionFallback(meta: ProjectedPrMeta, log: string): void {
+  assert.equal(meta.state, 'OPEN');
+  assert.equal(meta.headSha, 'abc123');
+  assert.equal(meta.checks, undefined);
+  const queries = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(line => line.startsWith('api graphql'));
+  assert.equal(queries.length, 2);
+  assert.match(queries[0] ?? '', /statusCheckRollup/);
+  assert.doesNotMatch(queries[1] ?? '', /statusCheckRollup/);
+}
+
 function assertInlineProjection(meta: ProjectedPrMeta, log: string): void {
   assert.deepEqual(meta.threads, [EXPECTED_INLINE_THREAD]);
   assert.deepEqual(meta.files, ['docs/guide.md', 'README.md']);
@@ -550,6 +568,12 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.deepEqual(meta.labels, ['bug', 'bro:managed']);
       assert.deepEqual(meta.mergeRoute, { base: 'main', stacked: false, queued: true });
       assertBatchedPrMetaQuery(log);
+    });
+  });
+
+  test('prMeta falls back to essential metadata when optional CI fields are not accessible', () => {
+    withFakeGh({ FAKE_GH_PR_META_FULL_FORBIDDEN: '1' }, log => {
+      assertPrMetaPermissionFallback(githubReview().prMeta(target), log);
     });
   });
 
@@ -1069,6 +1093,26 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.match(lines, /repos\/acme\/widgets\/rules\/branches\/main/);
       assert.doesNotMatch(lines, /rulesets\?includes_parents=true/);
     });
+  });
+
+  test('requiredStatusChecks reads every slurped branch-rules page', () => {
+    const page = (context: string) => [
+      {
+        type: 'required_status_checks',
+        parameters: { required_status_checks: [{ context }] },
+      },
+    ];
+    withFakeGh(
+      { FAKE_GH_BRANCH_RULES: JSON.stringify([page('page-one'), page('page-two')]) },
+      log => {
+        assert.deepEqual(githubReview().requiredStatusChecks?.(target), ['page-one', 'page-two']);
+        const lines = readFileSync(log, 'utf8');
+        assert.match(
+          lines,
+          /api --paginate --slurp repos\/acme\/widgets\/rules\/branches\/main\?per_page=100/
+        );
+      }
+    );
   });
 
   test('requiredStatusChecks falls back when a branch required-check rule is malformed', () => {
@@ -2250,6 +2294,16 @@ async function withFakeGhAsync(
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('prMetaAsync falls back to essential metadata when optional CI fields are not accessible', async () => {
+  await withFakeGhAsync(
+    async log => {
+      const meta = await githubReview().prMetaAsync!(target);
+      assertPrMetaPermissionFallback(meta, log);
+    },
+    { FAKE_GH_PR_META_FULL_FORBIDDEN: '1' }
+  );
+});
 
 // --- act.requireApproval: current-head / latest-per-reviewer verdict ------
 // (bro-3vy93 round 2 — principal audit): the approval that counts names the
