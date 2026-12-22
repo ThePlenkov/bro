@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { facade, registerConnector, type ApprovalVerdict } from '@broject/core';
+import {
+  facade,
+  registerConnector,
+  type ApprovalVerdict,
+  type ReviewThreadMutationOutcome,
+} from '@broject/core';
 import { githubConnector, githubReview } from './index.ts';
 import { headApprovalVerdict, mergeAsync, standingVetoes, type PrReviewNode } from './reviews.ts';
 import { splitRepo } from './repo.ts';
@@ -241,6 +246,50 @@ function withFakeGh(env: Record<string, string>, fn: (log: string) => void): voi
   } finally {
     restore();
   }
+}
+
+function withQuotaCounter(
+  lane: 'BATCH' | 'DIRECT',
+  quotaAfter: string,
+  extraEnv: Record<string, string>,
+  fn: (log: string) => void
+): void {
+  const dir = mkdtempSync(join(tmpdir(), `bro-${lane.toLowerCase()}-quota-`));
+  try {
+    withFakeGh(
+      {
+        ...extraEnv,
+        [`FAKE_GH_${lane}_QUOTA_AFTER`]: quotaAfter,
+        [`FAKE_GH_${lane}_COUNT_FILE`]: join(dir, 'count'),
+      },
+      fn
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function assertMutationOks(
+  outcomes: readonly ReviewThreadMutationOutcome[] | undefined,
+  expected: readonly boolean[]
+): void {
+  assert.deepEqual(
+    outcomes?.map(o => o.ok),
+    expected
+  );
+}
+
+function assertQuotaOutcome(outcome: ReviewThreadMutationOutcome | undefined): void {
+  assert.equal(outcome?.ok, false);
+  if (outcome !== undefined && outcome.ok === false) {
+    assert.match(outcome.error, /gh was blocked by Devin/);
+  }
+}
+
+function graphqlInvocationCount(log: string): number {
+  return readFileSync(log, 'utf8')
+    .split('\n')
+    .filter(l => l.startsWith('api graphql')).length;
 }
 
 const target = { repo: 'acme/widgets', pr: 42 };
@@ -1499,85 +1548,49 @@ describe('githubReview', { skip: WIN32 }, () => {
   });
 
   test('applyThreadMutations preserves completed chunk outcomes when quota stops a later chunk', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bro-batch-quota-'));
-    const countFile = join(dir, 'count');
-    withFakeGh(
-      {
-        FAKE_GH_BATCH_OUT: JSON.stringify({ data: resolvedThreadData(25) }),
-        FAKE_GH_BATCH_QUOTA_AFTER: '1',
-        FAKE_GH_BATCH_COUNT_FILE: countFile,
-      },
+    withQuotaCounter(
+      'BATCH',
+      '1',
+      { FAKE_GH_BATCH_OUT: JSON.stringify({ data: resolvedThreadData(25) }) },
       log => {
         const outcomes = githubReview().applyThreadMutations?.(resolveMutations(26));
         assert.equal(outcomes?.length, 26);
         const errors = outcomes?.map(o => (o.ok ? 'ok' : o.error)) ?? [];
         assert.deepEqual(errors.slice(0, 25), Array(25).fill('ok'));
         assert.match(errors[25] ?? '', /gh was blocked by Devin, not by GitHub/);
-        const lines = readFileSync(log, 'utf8');
-        assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 2);
+        assert.equal(graphqlInvocationCount(log), 2);
       }
     );
-    rmSync(dir, { recursive: true, force: true });
   });
 
   test('applyThreadMutations does not start the resolve phase after quota stops replies', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bro-reply-quota-'));
-    const countFile = join(dir, 'count');
-    withFakeGh(
-      {
-        FAKE_GH_BATCH_QUOTA_AFTER: '0',
-        FAKE_GH_BATCH_COUNT_FILE: countFile,
-      },
-      log => {
-        const outcomes = githubReview().applyThreadMutations?.([
-          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
-          { action: 'resolve', threadId: 'THR_1' },
-        ]);
-        assert.equal(outcomes?.length, 2);
-        assert.deepEqual(
-          outcomes?.map(o => o.ok),
-          [false, false]
-        );
-        for (const outcome of outcomes ?? []) {
-          assert.equal(outcome.ok, false);
-          assert.match(outcome.ok === false ? outcome.error : '', /gh was blocked by Devin/);
-        }
-        const lines = readFileSync(log, 'utf8');
-        assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
+    withQuotaCounter('BATCH', '0', {}, log => {
+      const outcomes = githubReview().applyThreadMutations?.([
+        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+        { action: 'resolve', threadId: 'THR_1' },
+      ]);
+      assert.equal(outcomes?.length, 2);
+      assertMutationOks(outcomes, [false, false]);
+      for (const outcome of outcomes ?? []) {
+        assertQuotaOutcome(outcome);
       }
-    );
-    rmSync(dir, { recursive: true, force: true });
+      assert.equal(graphqlInvocationCount(log), 1);
+    });
   });
 
   test('applyThreadMutations preserves direct writes that landed before fallback quota', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bro-direct-quota-'));
-    const countFile = join(dir, 'count');
-    withFakeGh(
-      {
-        FAKE_GH_BATCH_TRANSPORT_ERR: '1',
-        FAKE_GH_DIRECT_QUOTA_AFTER: '1',
-        FAKE_GH_DIRECT_COUNT_FILE: countFile,
-      },
-      log => {
-        const outcomes = githubReview().applyThreadMutations?.([
-          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
-          { action: 'reply', threadId: 'THR_2', body: 'fixed' },
-          { action: 'reply', threadId: 'THR_3', body: 'fixed' },
-        ]);
-        assert.deepEqual(
-          outcomes?.map(o => o.ok),
-          [true, false, false]
-        );
-        assert.equal(outcomes?.[0]?.ok, true);
-        for (const outcome of outcomes?.slice(1) ?? []) {
-          assert.equal(outcome.ok, false);
-          assert.match(outcome.ok === false ? outcome.error : '', /gh was blocked by Devin/);
-        }
-        const lines = readFileSync(log, 'utf8');
-        assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 3);
+    withQuotaCounter('DIRECT', '1', { FAKE_GH_BATCH_TRANSPORT_ERR: '1' }, log => {
+      const outcomes = githubReview().applyThreadMutations?.([
+        { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+        { action: 'reply', threadId: 'THR_2', body: 'fixed' },
+        { action: 'reply', threadId: 'THR_3', body: 'fixed' },
+      ]);
+      assertMutationOks(outcomes, [true, false, false]);
+      for (const outcome of outcomes?.slice(1) ?? []) {
+        assertQuotaOutcome(outcome);
       }
-    );
-    rmSync(dir, { recursive: true, force: true });
+      assert.equal(graphqlInvocationCount(log), 3);
+    });
   });
 
   test('mergedPrInfo returns the mergedAt the API reports', () => {

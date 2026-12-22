@@ -870,24 +870,28 @@ function listedRulesets(raw: unknown): Ruleset[] {
     .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
 }
 
+function validRequiredStatusCheck(check: unknown): boolean {
+  if (typeof check !== 'object' || check === null) return false;
+  const declaration = check as { context?: unknown; integration_id?: unknown };
+  const integration = declaration.integration_id;
+  return (
+    typeof declaration.context === 'string' &&
+    declaration.context !== '' &&
+    (integration == null || typeof integration === 'string' || typeof integration === 'number')
+  );
+}
+
+function validRequiredStatusParameters(parameters: unknown): boolean {
+  if (typeof parameters !== 'object' || parameters === null) return false;
+  const checks = (parameters as { required_status_checks?: unknown }).required_status_checks;
+  return Array.isArray(checks) && checks.every(validRequiredStatusCheck);
+}
+
 function validBranchRule(rule: unknown): rule is RulesetRule {
   if (typeof rule !== 'object' || rule === null) return false;
   const candidate = rule as RulesetRule;
   if (candidate.type !== 'required_status_checks') return true;
-  const parameters = (rule as { parameters?: unknown }).parameters;
-  if (typeof parameters !== 'object' || parameters === null) return false;
-  const checks = (parameters as { required_status_checks?: unknown }).required_status_checks;
-  if (!Array.isArray(checks)) return false;
-  return checks.every(check => {
-    if (typeof check !== 'object' || check === null) return false;
-    const declaration = check as { context?: unknown; integration_id?: unknown };
-    const integration = declaration.integration_id;
-    return (
-      typeof declaration.context === 'string' &&
-      declaration.context !== '' &&
-      (integration == null || typeof integration === 'string' || typeof integration === 'number')
-    );
-  });
+  return validRequiredStatusParameters((rule as { parameters?: unknown }).parameters);
 }
 
 function branchRules(raw: unknown): RulesetRule[] | undefined {
