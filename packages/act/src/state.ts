@@ -7,6 +7,7 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_IGNORE_CONSECUTIVE_FAILURES,
   DEFAULT_IGNORE_THREAD_WINDOW_DAYS,
+  isDevinGhQuotaError,
 } from '@broject/core';
 import type {
   ApprovalProbeOpts,
@@ -137,7 +138,7 @@ async function sastCounts(
   rev: ReviewFacade,
   target: PrTarget,
   checks: CheckInfo[],
-  requiredNames: Set<string>,
+  loadRequiredNames: () => Promise<Set<string>>,
   headSha: string
 ): Promise<{ pending: number; unknown: number }> {
   const out = { pending: 0, unknown: 0 };
@@ -156,13 +157,25 @@ async function sastCounts(
       rev.checkAnnotationsAsync === undefined
         ? rev.checkAnnotations(target.repo, headSha, wanted)
         : await rev.checkAnnotationsAsync(target.repo, headSha, wanted);
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     // a transient check-runs failure must not sink the whole gate
     // state — every gated SAST check reads as "unknown" (required
     // ones count below)
     annotations = new Map(sastChecks.map(c => [c.name, null]));
   }
-  countFindings(sastChecks, annotations, requiredNames, out);
+  // Required-check membership is only needed when an annotation read is
+  // unknown. Fetching it eagerly costs one host call on every green gate.
+  let requiredNames: Set<string> | undefined;
+  for (const check of sastChecks) {
+    if (annotations.get(check.name) === null) {
+      requiredNames ??= await loadRequiredNames();
+      break;
+    }
+  }
+  countFindings(sastChecks, annotations, requiredNames ?? new Set(), out);
   return out;
 }
 
@@ -443,21 +456,26 @@ async function fetchState(
       target,
       requiredOnly
     );
-  const requiredStatusChecks =
-    rev.requiredStatusChecksAsync === undefined
-      ? Promise.resolve().then(() => rev.requiredStatusChecks?.(target) ?? [])
-      : Promise.resolve().then(() => rev.requiredStatusChecksAsync?.(target) ?? []);
-  const [meta, threads, checksAll, required, shas, rulesetRequired] = await Promise.all([
+  const [meta, threads, checksAll] = await Promise.all([
     orSync(rev.prMetaAsync?.bind(rev), (t: PrTarget) => rev.prMeta(t), target),
     rev.reviewThreads(target),
     checksP(false),
-    checksP(true),
-    // A failed reviews endpoint is not an empty review history.  Treating it
-    // as [] makes fixRounds fall to zero and can silently omit the
-    // merge-cycle's classify action.
-    orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target),
-    requiredStatusChecks,
   ]);
+  // A failed reviews endpoint is not an empty review history. Treating it
+  // as [] makes fixRounds fall to zero and can silently omit the
+  // merge-cycle's classify action. Hosts that inline the complete review
+  // page in metadata (GitHub) avoid the extra probe entirely.
+  const shas =
+    meta.reviewedShas ??
+    (await orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target));
+  // The caller already paid for PR metadata; pass its base ref through so
+  // ruleset evaluation does not pay a duplicate metadata host call.
+  const rulesetRequired = await orSync(
+    rev.requiredStatusChecksAsync?.bind(rev),
+    (t: PrTarget, baseRef?: string) => rev.requiredStatusChecks?.(t, baseRef) ?? [],
+    target,
+    meta.baseRef
+  );
   const rules = ignoreRules(opts?.ignoreChecks ?? []);
   const alerts: string[] = [];
   const history = opts?.checkHistory ?? null;
@@ -501,9 +519,10 @@ async function fetchState(
     .filter(name => !reportedNames.has(normalizeCheckName(name)));
 
   // "CI green" means every check — an optional check that fails is still
-  // a red job on the PR. Required names are only kept to decide whether a
-  // SAST annotation fetch failure counts as unknown below.
-  const requiredNames = new Set(required.map(c => c.name));
+  // a red job on the PR. Required names are read lazily below: they only
+  // decide whether a SAST annotation fetch failure counts as unknown.
+  const loadRequiredNames = async (): Promise<Set<string>> =>
+    new Set((await checksP(true)).map(c => c.name));
   // Pending and failing split here: pending is worth
   // waiting out (act wait), failing is a settled verdict to act on.
   const ciChecks = gatedCiChecks(checks);
@@ -524,7 +543,7 @@ async function fetchState(
 
   // A SAST scan can report "success" while still carrying failure-level
   // annotations — inspect every non-skipped SAST check, not just pending.
-  const sast = await sastCounts(rev, target, checks, requiredNames, meta.headSha);
+  const sast = await sastCounts(rev, target, checks, loadRequiredNames, meta.headSha);
   const sastPending = sast.pending;
   const sastUnknown = sast.unknown;
 
@@ -546,7 +565,12 @@ async function fetchState(
           rev.humanApproved?.(t, o),
         target,
         { approvers }
-      ).catch((): undefined => undefined)
+      ).catch((err): undefined => {
+        if (isDevinGhQuotaError(err)) {
+          throw err;
+        }
+        return undefined;
+      })
     : undefined;
   // the #561 contract answered a bare boolean — the union type keeps
   // those connectors compiling; normalize it away here
@@ -588,7 +612,10 @@ async function fetchState(
   if (reviewDecision === 'CHANGES_REQUESTED' && rev.vetoReviews !== undefined) {
     try {
       vetoReviews = await rev.vetoReviews(target);
-    } catch {
+    } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       vetoReviews = undefined;
     }
   }
@@ -618,7 +645,7 @@ async function fetchState(
     target.repo,
     target.pr,
     threads,
-    opts?.selfLogin
+    opts?.selfLogin ?? meta.viewerLogin
   );
 
   // A docs-only PR churns reviewer threads on every push — the tighter
@@ -641,6 +668,7 @@ async function fetchState(
     isDraft: meta.isDraft,
     mergeable: meta.mergeable,
     mergeState: meta.mergeState,
+    mergeRoute: meta.mergeRoute,
     openThreads: threads.filter(t => !t.resolved).length,
     threads,
     reopenedThreads,
@@ -658,6 +686,7 @@ async function fetchState(
     reviewDecision,
     vetoReviews,
     mergedBy: meta.mergedBy,
+    labels: meta.labels,
     mergeSha: meta.mergeSha,
     humanApproval,
     humanApprovalReason,

@@ -94,6 +94,24 @@ test('transient fetch errors retry; persistent ones throw', async () => {
   );
 });
 
+test('the gh wrapper quota fails immediately instead of consuming retry budget', async () => {
+  let calls = 0;
+  const quota =
+    'Error: this Devin session made 10 gh calls in the current minute, its limit. ' +
+    'gh was blocked by Devin, not by GitHub. Retry in 12s.';
+  await assert.rejects(
+    waitForGate(
+      async () => {
+        calls += 1;
+        throw new Error(quota);
+      },
+      { intervalMs: 0, maxFetchErrors: 3 }
+    ),
+    /gh was blocked by Devin, not by GitHub/
+  );
+  assert.equal(calls, 1);
+});
+
 test('waitForGate times out on never-settling pending', async () => {
   const res = await waitForGate(fetcher([open({ reviewersPending: 1 })]), {
     intervalMs: 0,

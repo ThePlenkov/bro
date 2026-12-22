@@ -30,6 +30,7 @@ import {
   gitCommonDir,
   gitTry,
   type MergeQueueFacade,
+  type MergeRoute,
   mergeQueueHost,
   PR_MANAGED_LABEL,
   PR_REVIEW_LABEL,
@@ -78,10 +79,10 @@ export function dropActState(t?: PrTarget): void {
 /** Remove bro's transient PR ownership/provenance markers once the PR has
  * landed. Debt labels deliberately stay: debt:clean/collected are the
  * processed marker used by the post-merge debt collector. */
-export function sweepMergedPrLabels(rev: ReviewFacade, t: PrTarget): void {
+export function sweepMergedPrLabels(rev: ReviewFacade, t: PrTarget, knownLabels?: string[]): void {
   const transient = new Set([PR_MANAGED_LABEL, PR_REVIEW_LABEL, 'bro:bead']);
   try {
-    for (const label of rev.labels(t)) {
+    for (const label of knownLabels ?? rev.labels(t)) {
       if (!transient.has(label)) continue;
       try {
         rev.removeLabel(t, label);
@@ -100,6 +101,13 @@ export function sweepMergedPrLabels(rev: ReviewFacade, t: PrTarget): void {
   }
 }
 
+type LandOpts = {
+  method: 'squash' | 'merge' | 'rebase';
+  admin: boolean;
+  route?: MergeRoute;
+  labels?: string[];
+};
+
 /** mergePr + the landed-head handoff — a merge queue accepts a PR
  *  without landing it, so only a MERGED state returns the head.
  *  An external queue (connectors.mergeQueue) owns the merge when
@@ -109,7 +117,7 @@ export function sweepMergedPrLabels(rev: ReviewFacade, t: PrTarget): void {
 export function landPr(
   rev: ReviewFacade,
   t: PrTarget,
-  opts: { method: 'squash' | 'merge' | 'rebase'; admin: boolean },
+  opts: LandOpts,
   head: { ref: string; sha: string },
   queue?: MergeQueueFacade | null
 ): { ref: string; sha: string } | undefined {
@@ -129,7 +137,7 @@ export function landPr(
         expectedHeadSha: head.sha,
       });
       if (r === 'merged') {
-        sweepMergedPrLabels(rev, t);
+        sweepMergedPrLabels(rev, t, opts.labels);
         console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
         emitLifecycle(process.cwd(), {
           kind: 'merge',
@@ -161,9 +169,10 @@ export function landPr(
       expectedHeadSha: head.sha,
       deleteBranch: true,
       admin: opts.admin,
+      route: opts.route,
     });
     if (after === 'MERGED') {
-      sweepMergedPrLabels(rev, t);
+      sweepMergedPrLabels(rev, t, opts.labels);
       console.log(`act: merged ${rev.prLink(t.repo, t.pr)}`);
       emitLifecycle(process.cwd(), {
         kind: 'merge',
@@ -187,7 +196,10 @@ export function landPr(
     dropActState(t);
     return undefined;
   } catch (err) {
-    throw new CommandError(`error: merge failed — ${err instanceof Error ? err.message : String(err)}`, { kind: 'runtime' });
+    throw new CommandError(
+      `error: merge failed — ${err instanceof Error ? err.message : String(err)}`,
+      { kind: 'runtime' }
+    );
   }
 }
 
@@ -196,9 +208,9 @@ export function landPr(
  *  rather than blocks. A failed labels read skips the warning:
  *  unknown is not absence, and a best-effort stamp that never landed
  *  must not make bro's own PR cry wolf on every merge. */
-export function warnHumanOwned(rev: ReviewFacade, t: PrTarget): void {
+export function warnHumanOwned(rev: ReviewFacade, t: PrTarget, knownLabels?: string[]): void {
   try {
-    if (prOwnership(rev.labels(t)) === 'human') {
+    if (prOwnership(knownLabels ?? rev.labels(t)) === 'human') {
       console.error(
         `warning: ${rev.prLink(t.repo, t.pr)} carries no bro-managed/bro-review label — ` +
           'human-owned; landing anyway'
@@ -303,12 +315,12 @@ export async function cmdMerge(argv: string[]): Promise<string | undefined> {
       return;
     }
 
-    warnHumanOwned(rev, t);
+    warnHumanOwned(rev, t, state.labels);
 
     mergedHead = landPr(
       rev,
       t,
-      { method, admin: argv.includes('--admin') },
+      { method, admin: argv.includes('--admin'), route: state.mergeRoute, labels: state.labels },
       {
         ref: state.headRef,
         sha: state.headSha,
@@ -363,10 +375,10 @@ function refuseBlockedMerge(rev: ReviewFacade, t: PrTarget, gate: ExitGate): voi
   for (const b of gate.blockers) {
     console.error(`  blocker: ${b}`);
   }
-  throw new CommandError(
-    `exit_gate=BLOCKED — refusing to merge ${rev.prLink(t.repo, t.pr)}`,
-    { kind: 'runtime', details: { blockers: gate.blockers } }
-  );
+  throw new CommandError(`exit_gate=BLOCKED — refusing to merge ${rev.prLink(t.repo, t.pr)}`, {
+    kind: 'runtime',
+    details: { blockers: gate.blockers },
+  });
 }
 
 /** The landed tail — the routed task's verdict flows back to the router
@@ -703,7 +715,7 @@ export function cleanupAfterMerge(
   // before matching against `worktree list` paths
   const root = gitTry(['rev-parse', '--show-toplevel']).out.trim() || cwd;
   const all = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
-  const main = all[0];
+  const main = all.at(0);
   const here = all.find(w => w.path === root);
   const gitDir = gitDirOf(cwd);
 
@@ -723,6 +735,7 @@ export function cleanupAfterMerge(
         w.branch === headRef &&
         w.path !== main.path &&
         w.prunable === undefined &&
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- w.path comes from git worktree list and this probe checks existence only; no content crosses the seam
         existsSync(w.path)
     );
     if (holder !== undefined && !removeMergedWorktree(holder.path, holder, main, probe)) {

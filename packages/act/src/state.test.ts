@@ -669,3 +669,85 @@ describe('fetchPrActState — the veto-review probe (bro-n1foa)', () => {
     assert.equal(s.vetoReviews, undefined);
   });
 });
+
+describe('fetchPrActState — metadata batching reuse', () => {
+  test('complete metadata supplies review rounds, labels, route, and the ruleset base', async () => {
+    let reviewedProbeCalls = 0;
+    let requiredBase: string | undefined;
+    const batchedMeta: PrMeta = {
+      ...meta,
+      reviewedShas: [SHA],
+      labels: ['bro:managed'],
+      mergeRoute: { base: 'main', stacked: false, queued: false },
+    };
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => batchedMeta,
+      reviewedShas: () => {
+        reviewedProbeCalls += 1;
+        throw new Error('dedicated review probe must not run');
+      },
+      requiredStatusChecks: (_t: PrTarget, baseRef?: string) => {
+        requiredBase = baseRef;
+        return [];
+      },
+    } as unknown as ReviewFacade;
+
+    const state = await fetchPrActState(rev, target);
+
+    assert.equal(reviewedProbeCalls, 0);
+    assert.equal(requiredBase, 'main');
+    assert.equal(state.fixRounds, 0);
+    assert.deepEqual(state.labels, ['bro:managed']);
+    assert.deepEqual(state.mergeRoute, { base: 'main', stacked: false, queued: false });
+  });
+
+  test('unknown metadata review evidence falls back to the dedicated probe', async () => {
+    let reviewedProbeCalls = 0;
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => ({ ...meta, reviewedShas: undefined }),
+      reviewedShas: () => {
+        reviewedProbeCalls += 1;
+        return [SHA];
+      },
+    } as unknown as ReviewFacade;
+
+    await fetchPrActState(rev, target);
+
+    assert.equal(reviewedProbeCalls, 1);
+  });
+});
+
+describe('fetchPrActState — lazy required-check membership', () => {
+  function sastRev(annotationCount: number | null): {
+    rev: ReviewFacade;
+    requiredProbeCalls: () => number;
+  } {
+    const all = [check('CodeQL', 'pass')];
+    let requiredCalls = 0;
+    const rev = {
+      ...fakeRev(all, []),
+      checks: (_t: PrTarget, requiredOnly = false) => {
+        if (requiredOnly) requiredCalls += 1;
+        return all;
+      },
+      checkAnnotations: () => new Map([['CodeQL', annotationCount]]),
+    } as unknown as ReviewFacade;
+    return { rev, requiredProbeCalls: () => requiredCalls };
+  }
+
+  test('complete annotation evidence never pays gh pr checks --required', async () => {
+    const { rev, requiredProbeCalls } = sastRev(0);
+    const state = await fetchPrActState(rev, target);
+    assert.equal(state.sastUnknown, 0);
+    assert.equal(requiredProbeCalls(), 0);
+  });
+
+  test('unknown annotation evidence pays the required membership probe once', async () => {
+    const { rev, requiredProbeCalls } = sastRev(null);
+    const state = await fetchPrActState(rev, target);
+    assert.equal(state.sastUnknown, 1);
+    assert.equal(requiredProbeCalls(), 1);
+  });
+});

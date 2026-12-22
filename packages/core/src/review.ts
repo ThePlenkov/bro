@@ -13,6 +13,16 @@ export interface PrTarget {
   pr: number;
 }
 
+/** Merge routing evidence already observed while reading PR metadata. */
+export interface MergeRoute {
+  /** Base branch used for queue probing when the verdict is unknown. */
+  base?: string;
+  /** Whether the PR belongs to a host-managed stack. */
+  stacked?: boolean;
+  /** Whether the base branch requires the host merge queue. */
+  queued?: boolean;
+}
+
 /** Normalized PR head state — vendor enums collapsed to uppercase. */
 export interface PrMeta {
   state: string; // OPEN | MERGED | CLOSED
@@ -25,6 +35,19 @@ export interface PrMeta {
   baseRef: string;
   mergeable: string; // MERGEABLE | CONFLICTING | UNKNOWN
   mergeState: string;
+  /** Authenticated viewer login when the host can include it in the
+   *  metadata probe. Absent means callers must use their actor probe. */
+  viewerLogin?: string;
+  /** Head SHAs covered by submitted reviews when the metadata probe can
+   *  include the complete first page. Absent means callers must use the
+   *  dedicated review-history probe. */
+  reviewedShas?: string[];
+  /** PR labels when the metadata probe can include the complete first
+   *  page. Absent means callers must use the dedicated label probe. */
+  labels?: string[];
+  /** Merge-route evidence included in the metadata probe when the host
+   *  exposes it there; absent callers must use the facade's probe. */
+  mergeRoute?: MergeRoute;
   /** Host-side review verdict — 'APPROVED' | 'CHANGES_REQUESTED' |
    *  'REVIEW_REQUIRED' (raw host spelling). undefined when the facade
    *  can't say — an approval gate treats absent as "not approved",
@@ -223,8 +246,7 @@ export interface ScanOpts {
  *  can fold into one host call. `reply` carries the body it posts;
  *  `resolve` only flips the thread's resolution state. */
 export type ReviewThreadMutation =
-  | { action: 'reply'; threadId: string; body: string }
-  | { action: 'resolve'; threadId: string };
+  { action: 'reply'; threadId: string; body: string } | { action: 'resolve'; threadId: string };
 
 /** One outcome per input mutation, at the same array index. Implementations
  *  must preserve per-mutation attribution: a failed batch member never
@@ -286,6 +308,9 @@ export interface MergeOpts {
   expectedHeadSha: string;
   deleteBranch?: boolean;
   admin?: boolean;
+  /** Routing evidence from the just-evaluated gate snapshot. Supplying
+   *  it avoids paying a second host probe for the same merge decision. */
+  route?: MergeRoute;
   /** What a host policy refusal may do. 'arm' preserves the interactive
    *  `bro merge` fallback to host auto-merge; 'never' makes the refusal
    *  final for automation whose own gate must re-evaluate before any
@@ -453,9 +478,11 @@ export interface ReviewFacade {
   checks(t: PrTarget, requiredOnly?: boolean): CheckInfo[];
   checksAsync?(t: PrTarget, requiredOnly?: boolean): Promise<CheckInfo[]>;
   /** Status-check contexts required by repository rulesets, including
-   * contexts whose check-run never appeared on the head. */
-  requiredStatusChecks?(t: PrTarget): string[];
-  requiredStatusChecksAsync?(t: PrTarget): Promise<string[]>;
+   * contexts whose check-run never appeared on the head. Callers that
+   * already read PR metadata may pass its base ref so the host facade
+   * does not pay a duplicate metadata call. */
+  requiredStatusChecks?(t: PrTarget, baseRef?: string): string[];
+  requiredStatusChecksAsync?(t: PrTarget, baseRef?: string): Promise<string[]>;
   /** The ruleset's required status checks WITH the integration each
    *  context is pinned to (bro-3ski8) — the scoping key tree-identical
    *  evidence inheritance matches PR-head rows on. Optional: a host

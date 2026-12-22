@@ -27,6 +27,8 @@ import {
   facadeName,
   ghTry,
   hasHelpFlag,
+  isDevinGhQuotaError,
+  isDevinGhQuotaText,
   mergeQueueHost,
   osc8Link,
   printUsage,
@@ -92,6 +94,9 @@ interface MergeCtx {
   json: boolean;
   method: NonNullable<ReturnType<typeof mergeMethod>>;
   fetcher: ReturnType<typeof gateStateFetcher>;
+  /** Decision-only full fetcher: no digest pinning and no shared state
+   *  cache. gateDecision uses this for the final merge re-probe. */
+  decisionFetcher: ReturnType<typeof gateStateFetcher>;
   opts: NonNullable<Parameters<typeof waitForGate>[1]>;
   started: number;
   cache: ReturnType<typeof prStateCache>;
@@ -143,20 +148,39 @@ function markReady(ctx: MergeCtx): void {
   }
 }
 
-/** Enable the host's auto-merge for the chosen strategy. Returns false
- *  when the host refuses (auto-merge disabled, unsupported host) — the
- *  caller falls back to the pinned direct merge. */
-function enableAutoMerge(ctx: MergeCtx): boolean {
+type AutoMergeArm = 'armed' | 'refused' | 'unavailable';
+
+/** A wrapper-quota refusal is infrastructure backpressure, not a host
+ *  verdict. The wrapper's own text carries the retry hint; surface it
+ *  verbatim and make the run terminal so no fallback mutation spends
+ *  more blocked calls. */
+function stopForGhQuota(attempt: string, err: string): void {
+  console.error(
+    `merge: ${attempt} blocked by the gh wrapper quota — ${err.trim()} — ` +
+      'no fallback mutation attempted'
+  );
+  process.exitCode = 1;
+}
+
+/** Enable the host's auto-merge for the chosen strategy. 'refused'
+ *  means the host itself declined and the pinned fallback is correct;
+ *  'unavailable' means the local gh wrapper never let the mutation
+ *  reach the host, so falling back would only burn the same budget. */
+function enableAutoMerge(ctx: MergeCtx): AutoMergeArm {
   const { t, method } = ctx;
-  if (ctx.host !== 'github') return false;
+  if (ctx.host !== 'github') return 'refused';
   const r = ghTry(['pr', 'merge', String(t.pr), `--${method}`, '--auto', '-R', t.repo]);
-  if (r.code === 0) return true;
+  if (r.code === 0) return 'armed';
   const err = r.err || r.out;
+  if (directMergeFailureMode(err) === 'quota') {
+    stopForGhQuota('auto-merge', err);
+    return 'unavailable';
+  }
   // auto-merge actually landing the PR reads as success for the cycle —
   // "already merged" / terminal-state refusals still fall through to the
   // pinned merge, which resolves the already-landed case itself.
   console.error(`merge: auto-merge refused (${err}) — falling back to a pinned merge`);
-  return false;
+  return 'refused';
 }
 
 /** One numeric flag as a positive number — bad input is a usage error,
@@ -178,6 +202,16 @@ function parseTiming(argv: string[]): { interval: number; timeout: number } {
   };
 }
 
+/** The merge-decision facade has no digest probe: deleting the methods
+ *  forces gateStateFetcher onto its full-fetch path even when the polling
+ *  facade supports digest-gated quiet polls. Exported for regression tests. */
+export function decisionReviewFacade(rev: ReviewFacade): ReviewFacade {
+  const decisionRev = { ...rev };
+  delete decisionRev.prDigest;
+  delete decisionRev.prDigestAsync;
+  return decisionRev;
+}
+
 /** Flags, auth, hosts — everything before the first poll. */
 function setupCycle(argv: string[]): MergeCtx {
   const cfg = loadBroConfig();
@@ -197,11 +231,16 @@ function setupCycle(argv: string[]): MergeCtx {
   // every status print (own + shared act helpers) is chatter — under
   // --json only the verdict line belongs on stdout
   if (json) console.log = console.error;
-  const baseFetcher = gateStateFetcher(rev, t, cfg.act, cache, resolveLedger(process.cwd()));
+  const ledger = resolveLedger(process.cwd());
+  const baseFetcher = gateStateFetcher(rev, t, cfg.act, cache, ledger);
+  // The merge decision must not reuse either digest pinning layer: clone
+  // the facade without its digest probes and give the resulting fetcher
+  // no shared state cache. Quiet polling keeps the digest architecture;
+  // this second closure exists only for the fresh merge-decision read.
+  const baseDecisionFetcher = gateStateFetcher(decisionReviewFacade(rev), t, cfg.act, null, ledger);
   const findingsByClass = new Map<string, Set<string>>();
   const repeatedFindingClass = { value: false };
-  const fetcher = async () => {
-    const result = await baseFetcher();
+  const trackFindings = (result: Awaited<ReturnType<typeof baseFetcher>>) => {
     for (const thread of result.state.threads) {
       const comment = thread.comment;
       if (comment === null) continue;
@@ -217,6 +256,8 @@ function setupCycle(argv: string[]): MergeCtx {
     }
     return result;
   };
+  const fetcher = async () => trackFindings(await baseFetcher());
+  const decisionFetcher = async () => trackFindings(await baseDecisionFetcher());
   return {
     rev,
     host: facadeName('reviews', { dir: process.cwd() }, { prefer: cfg.connectors }),
@@ -226,6 +267,7 @@ function setupCycle(argv: string[]): MergeCtx {
     json,
     method,
     fetcher,
+    decisionFetcher,
     opts: waitOpts(rev, t, argv, parseTiming(argv), cache, 'merge wait') ?? {},
     started: Date.now(),
     cache,
@@ -337,22 +379,44 @@ async function fetchBounded(
   try {
     return await ctx.fetcher();
   } catch (err) {
-    if (n + 1 >= attempts) throw err;
+    // Wrapper quota is deterministic infrastructure backpressure, not a
+    // transient host hiccup: every immediate retry is blocked before gh
+    // reaches GitHub and only burns the same budget. Surface the retry hint.
+    if (isDevinGhQuotaError(err) || n + 1 >= attempts) throw err;
     ctx.opts.onError?.(err, n + 1);
     await new Promise(r => setTimeout(r, 5_000));
     return fetchBounded(ctx, attempts, n + 1);
   }
 }
 
-/** The gate's green snapshot may be stale — a moved head or a dropped
- *  verdict re-enters the gate rather than merging unchecked commits. This
- *  uncached re-probe is also the last Devin Review check before --auto:
- *  reviewer findings arrive as threads, so an empty thread set is not
- *  sufficient evidence that the current head is ready. */
-async function gateDrifted(ctx: MergeCtx, res: GateWaitResult): Promise<boolean> {
-  ctx.cache?.invalidate(ctx.t);
-  const fresh = await ctx.fetcher();
-  return fresh.state.headSha !== res.state.headSha || !fresh.gate.ok;
+/** One genuinely fresh decision read. Null means the head moved or the
+ *  fresh gate is no longer green; otherwise the returned snapshot carries
+ *  the fresh state, so mergeRoute/labels and the pinned merge all consume
+ *  the same evidence that validated the decision. Exported for focused
+ *  regression tests. */
+export async function freshGateDecision(
+  fetcher: ReturnType<typeof gateStateFetcher>,
+  res: GateWaitResult,
+  invalidate: () => void
+): Promise<GateWaitResult | null> {
+  invalidate();
+  const fresh = await fetcher();
+  // A terminal PR is never a merge decision, even with an unchanged head
+  // and an ok gate: evaluateExitGate reports MERGED/CLOSED as green by
+  // design, and the head SHA does not move when the PR lands externally.
+  // Re-entering the gate lets the normal path handle already-merged and
+  // closed terminal states instead of attempting a doomed mutation.
+  if (fresh.state.headSha !== res.state.headSha || !fresh.gate.ok || fresh.state.state !== 'OPEN') {
+    return null;
+  }
+  return { ...res, state: fresh.state, gate: fresh.gate };
+}
+
+/** The merge decision probe bypasses both digest pinning and the shared
+ *  pollers' cache; invalidating the shared entry keeps other pollers from
+ *  serving the pre-decision snapshot as fresh evidence afterward. */
+function gateDecision(ctx: MergeCtx, res: GateWaitResult): Promise<GateWaitResult | null> {
+  return freshGateDecision(ctx.decisionFetcher, res, () => ctx.cache?.invalidate(ctx.t));
 }
 
 /** Disarm the host's auto-merge — post-arm threads reopen the gate, so
@@ -361,7 +425,11 @@ function disarmAutoMerge(ctx: MergeCtx): void {
   if (ctx.host !== 'github') return;
   const r = ghTry(['pr', 'merge', String(ctx.t.pr), '--disable-auto', '-R', ctx.t.repo]);
   if (r.code !== 0) {
-    console.error(`merge: --disable-auto refused (${r.err || r.out})`);
+    const err = r.err || r.out;
+    if (directMergeFailureMode(err) === 'quota') {
+      throw new Error(err);
+    }
+    console.error(`merge: --disable-auto refused (${err})`);
   }
   ctx.armedNote = undefined;
 }
@@ -385,7 +453,12 @@ function pinnedLand(ctx: MergeCtx, res: GateWaitResult): Promise<PrActState | un
   const head = landPr(
     ctx.rev,
     ctx.t,
-    { method: ctx.method, admin: ctx.argv.includes('--admin') },
+    {
+      method: ctx.method,
+      admin: ctx.argv.includes('--admin'),
+      route: res.state.mergeRoute,
+      labels: res.state.labels,
+    },
     { ref: res.state.headRef, sha: res.state.headSha },
     ctx.queue
   );
@@ -406,13 +479,25 @@ function pinnedLand(ctx: MergeCtx, res: GateWaitResult): Promise<PrActState | un
  *  sha pin lands exactly the head the gate saw, leaving no window for
  *  post-arm threads (bro-gqn54). 'refused' hands off to the armed
  *  fallback; a non-MERGED answer means a merge queue owns the landing. */
-function tryDirectLand(ctx: MergeCtx, res: GateWaitResult): 'landed' | 'queued' | 'refused' {
+type DirectLandOutcome = 'landed' | 'queued' | 'refused' | 'unavailable';
+
+/** Classify a failed direct mutation before choosing a fallback. Host
+ *  refusals (base policy, head mismatch, permissions) may legitimately
+ *  cascade; wrapper quota never reached the host, so every fallback would
+ *  hit the same infrastructure wall. Exported for focused regression tests. */
+export function directMergeFailureMode(error: unknown): 'quota' | 'refusal' {
+  const text = error instanceof Error ? error.message : String(error);
+  return isDevinGhQuotaError(error) || isDevinGhQuotaText(text) ? 'quota' : 'refusal';
+}
+
+function tryDirectLand(ctx: MergeCtx, res: GateWaitResult): DirectLandOutcome {
   try {
     const after = ctx.rev.mergePr(ctx.t, {
       method: ctx.method,
       expectedHeadSha: res.state.headSha,
       deleteBranch: true,
       admin: ctx.argv.includes('--admin'),
+      route: res.state.mergeRoute,
     });
     if (after === 'MERGED') {
       note(ctx, `merge: ${termPr(ctx, ctx.t.repo, ctx.t.pr)} merged (${ctx.method})`);
@@ -438,6 +523,10 @@ function tryDirectLand(ctx: MergeCtx, res: GateWaitResult): 'landed' | 'queued' 
     });
     return 'queued';
   } catch (err) {
+    if (directMergeFailureMode(err) === 'quota') {
+      stopForGhQuota('direct merge', err instanceof Error ? err.message : String(err));
+      return 'unavailable';
+    }
     console.error(
       `merge: direct merge refused — ${err instanceof Error ? err.message : String(err)}; ` +
         'trying auto-merge'
@@ -449,23 +538,27 @@ function tryDirectLand(ctx: MergeCtx, res: GateWaitResult): 'landed' | 'queued' 
 /** Gate green: land the verified head directly, or fall back to armed
  *  auto-merge / the external queue. Returns the landed state or exits. */
 async function landPhase(ctx: MergeCtx, res: GateWaitResult): Promise<PrActState | undefined> {
-  warnHumanOwned(ctx.rev, ctx.t);
-  if (await gateDrifted(ctx, res)) {
+  const decision = await gateDecision(ctx, res);
+  if (decision === null) {
     note(ctx, 'merge: gate state moved since green — re-entering the gate');
     const again = await gatePhase(ctx);
     return again === undefined ? undefined : landPhase(ctx, again);
   }
+  warnHumanOwned(ctx.rev, ctx.t, decision.state.labels);
   // a configured merge queue owns landing — direct or armed, gh can't
   // bypass it
-  if (ctx.queue) return pinnedLand(ctx, res);
-  const direct = tryDirectLand(ctx, res);
-  if (direct === 'landed') return res.state;
+  if (ctx.queue) return pinnedLand(ctx, decision);
+  const direct = tryDirectLand(ctx, decision);
+  if (direct === 'landed') return decision.state;
   if (direct === 'queued') {
     ctx.armedNote ??= 'merge queued';
-    return settlePhase(ctx, res);
+    return settlePhase(ctx, decision);
   }
-  if (enableAutoMerge(ctx)) return armedSettle(ctx, res);
-  return pinnedLand(ctx, res);
+  if (direct === 'unavailable') return undefined;
+  const auto = enableAutoMerge(ctx);
+  if (auto === 'armed') return armedSettle(ctx, decision);
+  if (auto === 'unavailable') return undefined;
+  return pinnedLand(ctx, decision);
 }
 
 /** The act exit-gate poll, verbatim. A green gate (or a terminal
@@ -581,6 +674,7 @@ async function landCycle(ctx: MergeCtx): Promise<void> {
       await finishCycle(ctx, res, landed);
       return;
     }
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- landPhase's nested settle/disarm path can set this after the reset above
     if (!ctx.reenterGate) return;
   }
 }
@@ -594,7 +688,8 @@ async function alreadyLanded(
   if (first.state.state !== 'MERGED') return false;
   ctx.observer?.onGate?.({ state: first.state, gate: first.gate });
   ctx.observer?.onLanded?.(first.state);
-  sweepMergedPrLabels(ctx.rev, ctx.t);
+  // discharge owns the one post-merge sweep, using the labels already in
+  // evidence; a second sweep here would repeat the same host work.
   note(ctx, `merge: ${termPr(ctx, ctx.t.repo, ctx.t.pr)} already MERGED`);
   emitVerdict(
     gateVerdict(ctx, { ...first, polls: 0, timedOut: false }),
@@ -609,7 +704,7 @@ async function alreadyLanded(
 /** --bead close + outcome record — one shape for the early and the
  *  full-cycle success paths. */
 async function discharge(ctx: MergeCtx, state: PrActState): Promise<void> {
-  sweepMergedPrLabels(ctx.rev, ctx.t);
+  sweepMergedPrLabels(ctx.rev, ctx.t, state.labels);
   const bead = flag(ctx.argv, '--bead');
   if (bead !== undefined) {
     closeLandedBead(ctx.rev, ctx.t, bead);

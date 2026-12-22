@@ -107,6 +107,25 @@ describe('gh failure reporting', () => {
     });
   });
 
+  test('a spawn failure names the spawn error — stdio is absent before the child exists', () => {
+    // Node's SpawnSyncReturns types promise string stdout/stderr, but an
+    // ENOENT spawn returns both as undefined. This regression guard keeps
+    // the reporting path pointed at proc.error instead of throwing in trim().
+    const dir = mkdtempSync(join(tmpdir(), 'bro-missing-gh-'));
+    const prevPath = process.env.PATH;
+    process.env.PATH = dir;
+    try {
+      const r = ghTry(['pr', 'view', '7']);
+      assert.equal(r.code, 1);
+      assert.equal(r.out, '');
+      assert.match(r.err, /ENOENT/);
+      assert.throws(() => gh(['pr', 'view', '7']), /ENOENT/);
+    } finally {
+      process.env.PATH = prevPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('a silent SUCCESS stays silent', () => {
     withFakeGh('exit 0', () => {
       assert.equal(ghTry(['api', 'repos/acme/widgets/pulls']).err, '');

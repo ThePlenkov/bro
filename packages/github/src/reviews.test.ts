@@ -6,10 +6,25 @@ import { join } from 'node:path';
 import { facade, registerConnector, type ApprovalVerdict } from '@broject/core';
 import { githubConnector, githubReview } from './index.ts';
 import { headApprovalVerdict, mergeAsync, standingVetoes, type PrReviewNode } from './reviews.ts';
+import { splitRepo } from './repo.ts';
 
 const WIN32 = process.platform === 'win32';
 
 const SCAN_NODE = `{"title":"did the thing","url":"https://github.com/acme/widgets/pull/7","mergedAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-03T00:00:00Z","mergeCommit":{"oid":"abc123"},"labels":{"nodes":[{"name":"bug"}]},"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"THR_1","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer-bot","__typename":"Bot"},"path":"a.ts","line":3,"body":"fix this","createdAt":"2026-01-01"}]}}]}}`;
+
+const ZERO_ANNOTATION_RUNS = {
+  check_runs: [
+    { id: 10, name: 'clean', output: { annotations_count: 0 } },
+    { id: 11, name: 'dirty', output: { annotations_count: 1 } },
+  ],
+};
+
+function assertZeroAnnotationEvidence(log: string, got: Map<string, number | null>): void {
+  assert.deepEqual(Object.fromEntries(got), { clean: 0, dirty: 0 });
+  const lines = readFileSync(log, 'utf8');
+  assert.doesNotMatch(lines, /check-runs\/10\/annotations/);
+  assert.match(lines, /check-runs\/11\/annotations/);
+}
 
 /** Scripted gh on PATH — records argv to $FAKE_GH_LOG, answers by $1 $2.
  *  The merge-async family is env-driven: FAKE_GH_PULL (the PR read that
@@ -48,6 +63,13 @@ case "$1 $2" in
   "pr merge") case "$*" in *--auto*) ;; *) if [ -n "$FAKE_GH_PR_MERGE_ERR" ]; then echo "$FAKE_GH_PR_MERGE_ERR" >&2; exit 1; fi ;; esac
       echo 'Merging pull request' ;;
   "api graphql") case "$@" in
+      *viewer*mergeCommit*labels*) if [ -n "$FAKE_GH_PR_META" ]; then echo "$FAKE_GH_PR_META";
+          else echo '{"data":{"viewer":{"login":"devin"},"repository":{"pullRequest":{"headRefOid":"abc123","headRefName":"feat/x","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","state":"OPEN","url":"https://github.com/acme/widgets/pull/42","isDraft":false,"isMergeQueueEnabled":false,"stack":null,"reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},"labels":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}' ; fi ;;
+      *isMergeQueueEnabled*stack{number}*) if [ -n "$FAKE_GH_MERGE_PROBE_ERR" ]; then echo 'gh: GraphQL schema does not support merge probe fields' >&2; exit 1; fi
+          node -e 'const pull=JSON.parse(process.env.FAKE_GH_PULL||"{}");const pr={baseRefName:(pull.base&&pull.base.ref)||"main",isMergeQueueEnabled:process.env.FAKE_GH_QUEUE==="1",stack:pull.stack?{number:pull.stack.number||1}:null};process.stdout.write(JSON.stringify({data:{repository:{pullRequest:pr}}}))' ;;
+      *checkSuites*) if [ -n "$FAKE_GH_ANN_SCAN_ERR" ]; then echo "$FAKE_GH_ANN_SCAN_ERR" >&2; exit 1; fi
+          if [ "$FAKE_GH_ANN_SCAN_PARTIAL" = "1" ]; then echo '{"data":{"repository":{"object":{"checkSuites":{"pageInfo":{"hasNextPage":true},"nodes":[{"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"CR_1","name":"build","annotations":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"}]}}]}}]}}}}}' ;
+          elif [ "$FAKE_GH_ANN_SCAN_INCOMPLETE" = "1" ]; then echo '{"data":{"repository":{"object":{"checkSuites":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}}' ; else echo '{"data":{"repository":{"object":{"checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[{"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"CR_1","name":"build","annotations":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"},{"annotationLevel":"WARNING"}]}},{"id":"CR_2","name":"kilo","annotations":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"}]}},{"id":"CR_3","name":"build","annotations":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"}]}},{"id":"CR_4","name":"lint","annotations":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}]}}]}}}}}' ; fi ;;
       *"mergeQueue(branch:"*) if [ "$FAKE_GH_QUEUE" = "1" ]; then echo '{"data":{"repository":{"mergeQueue":{"id":7}}}}';
           else echo '{"data":{"repository":{"mergeQueue":null}}}'; fi ;;
       *"s0: pullRequest"*) echo '{"data":{"repository":{"s0":${SCAN_NODE},"s1":${SCAN_NODE}}}}' ;;
@@ -66,7 +88,7 @@ case "$1 $2" in
         esac ;;
       *"dismissPullRequestReview"*) if [ -n "$FAKE_GH_DISMISS_ERR" ]; then echo "$FAKE_GH_DISMISS_ERR" >&2; exit 1; fi
           echo '{"data":{"dismissPullRequestReview":{"pullRequestReview":{"id":"PRR_dismissed","state":"DISMISSED"}}}}' ;;
-      *"m0:"*) if [ -n "$FAKE_GH_BATCH_TRANSPORT_ERR" ]; then echo 'transport offline' >&2; exit 1; fi
+      *"m0:"*) if [ -n "$FAKE_GH_BATCH_TRANSPORT_ERR" ]; then echo "\${FAKE_GH_BATCH_TRANSPORT_TEXT:-transport offline}" >&2; exit 1; fi
           case "$@" in
             *addPullRequestReviewThreadReply*) if [ -n "$FAKE_GH_REPLY_BATCH_OUT" ]; then echo "$FAKE_GH_REPLY_BATCH_OUT"; exit 0; fi ;;
             *resolveReviewThread*) if [ -n "$FAKE_GH_RESOLVE_BATCH_OUT" ]; then echo "$FAKE_GH_RESOLVE_BATCH_OUT"; exit 0; fi ;;
@@ -84,7 +106,7 @@ case "$1 $2" in
   "api repos/"* ) case "$2" in
       *pulls\\?*) echo '[{"number":9,"head":"work/x"},{"number":11,"head":"loop/y"}]' ;;
       *check-runs\\?*) if [ -n "$FAKE_GH_RUNS" ]; then echo "$FAKE_GH_RUNS";
-          else echo '{"check_runs":[{"id":1,"name":"build"},{"id":2,"name":"kilo"},{"id":3,"name":"build"},{"id":4,"name":"lint"}]}'; fi ;;
+          else echo '{"check_runs":[{"id":1,"node_id":"CR_1","name":"build"},{"id":2,"node_id":"CR_2","name":"kilo"},{"id":3,"node_id":"CR_3","name":"build"},{"id":4,"node_id":"CR_4","name":"lint"}]}'; fi ;;
       *git/commits/*) if [ -n "$FAKE_GH_COMMIT" ]; then echo "$FAKE_GH_COMMIT"; else echo '{"tree":{"sha":"tree123"}}'; fi ;;
       *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
@@ -111,8 +133,9 @@ case "$1 $2" in
       case "$endpoint" in
       *rulesets\\?includes_parents=true*) echo "$FAKE_GH_RULESETS_LIST" ;;
       *pulls\\?*) printf '9\twork/x\n11\tloop/y\n13\twork/nb\\302\\240\n' ;;
+      *pulls/42/reviews\\?*) if [ -n "$FAKE_GH_REVIEWS_REST" ]; then echo "$FAKE_GH_REVIEWS_REST"; else echo '[[]]'; fi ;;
       *check-runs/1/annotations*) echo '[[{"annotation_level":"failure"},{"annotation_level":"warning"}]]' ;;
-      *check-runs/2/annotations*) if [ "$FAKE_GH_ANN_FAIL" = "1" ]; then echo 'rate limit' >&2; exit 1; fi
+      *check-runs/2/annotations*) if [ "$FAKE_GH_ANN_FAIL" = "1" ]; then echo "\${FAKE_GH_ANN_ERR:-rate limit}" >&2; exit 1; fi
           echo '[[{"annotation_level":"failure"}]]' ;;
       *check-runs/3/annotations*) echo '[[{"annotation_level":"failure"}]]' ;;
       *check-runs/4/annotations*) echo '{"message":"Not Found"}' ;;
@@ -171,6 +194,19 @@ function withFakeGh(env: Record<string, string>, fn: (log: string) => void): voi
 const target = { repo: 'acme/widgets', pr: 42 };
 
 describe('github connector', () => {
+  test('splitRepo rejects whitespace inside owner or name', () => {
+    assert.deepEqual(splitRepo('acme/widgets'), { owner: 'acme', name: 'widgets' });
+    for (const repo of [
+      'ac me/widgets',
+      'acme/wid gets',
+      'acme/',
+      '/widgets',
+      'acme/widgets/extra',
+    ]) {
+      assert.throws(() => splitRepo(repo), /invalid GitHub repository identity/);
+    }
+  });
+
   test('matchRemote claims github hosts only', () => {
     assert.equal(githubConnector.matchRemote?.('git@github.com:acme/widgets.git'), true);
     assert.equal(githubConnector.matchRemote?.('https://github.com/acme/widgets.git'), true);
@@ -197,6 +233,121 @@ describe('github connector', () => {
 });
 
 describe('githubReview', { skip: WIN32 }, () => {
+  test('prMeta batches viewer, labels, merge route, and distinct review heads', () => {
+    const first = 'a'.repeat(40);
+    const second = 'b'.repeat(40);
+    const payload = JSON.stringify({
+      data: {
+        viewer: { login: 'devin' },
+        repository: {
+          pullRequest: {
+            headRefOid: first,
+            headRefName: 'feat/x',
+            baseRefName: 'main',
+            mergeable: 'MERGEABLE',
+            mergeStateStatus: 'CLEAN',
+            state: 'OPEN',
+            url: 'https://github.com/acme/widgets/pull/42',
+            isDraft: false,
+            isMergeQueueEnabled: true,
+            stack: null,
+            reviews: {
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                { commit: { oid: first } },
+                { commit: { oid: first } },
+                { commit: { oid: second } },
+              ],
+            },
+            labels: {
+              pageInfo: { hasNextPage: false },
+              nodes: [{ name: 'bug' }, { name: 'bro:managed' }],
+            },
+          },
+        },
+      },
+    });
+    withFakeGh({ FAKE_GH_PR_META: payload }, log => {
+      const meta = githubReview().prMeta(target);
+      assert.equal(meta.viewerLogin, 'devin');
+      assert.deepEqual(meta.reviewedShas, [first, second]);
+      assert.deepEqual(meta.labels, ['bug', 'bro:managed']);
+      assert.deepEqual(meta.mergeRoute, { base: 'main', stacked: false, queued: true });
+      const lines = readFileSync(log, 'utf8').trim().split('\n');
+      assert.equal(lines.length, 1);
+      assert.match(lines[0] ?? '', /viewer\{login\}/);
+      assert.match(lines[0] ?? '', /reviews\(first:100\)/);
+      assert.match(lines[0] ?? '', /labels\(first:100\)/);
+    });
+  });
+
+  test('prMeta pagination evidence is fail-closed while legitimate empties stay empty', () => {
+    const sha = 'a'.repeat(40);
+    const fixture = (reviews: unknown, labels: unknown) =>
+      JSON.stringify({
+        data: {
+          viewer: { login: 'devin' },
+          repository: {
+            pullRequest: {
+              headRefOid: sha,
+              headRefName: 'feat/x',
+              baseRefName: 'main',
+              mergeable: 'MERGEABLE',
+              mergeStateStatus: 'CLEAN',
+              state: 'OPEN',
+              url: 'https://github.com/acme/widgets/pull/42',
+              isDraft: false,
+              reviews,
+              labels,
+            },
+          },
+        },
+      });
+    const validReviews = { pageInfo: { hasNextPage: false }, nodes: [{ commit: { oid: sha } }] };
+    const validLabels = { pageInfo: { hasNextPage: false }, nodes: [{ name: 'bug' }] };
+    const cases = [
+      [{ pageInfo: { hasNextPage: true }, nodes: [] }, validLabels, undefined, ['bug']],
+      [{ pageInfo: { hasNextPage: false }, nodes: [null] }, validLabels, undefined, ['bug']],
+      [validReviews, { pageInfo: { hasNextPage: false }, nodes: [{ name: '' }] }, [sha], undefined],
+      [
+        { pageInfo: { hasNextPage: false }, nodes: [] },
+        { pageInfo: { hasNextPage: false }, nodes: [] },
+        [],
+        [],
+      ],
+    ] as const;
+    for (const [reviews, labels, expectedReviews, expectedLabels] of cases) {
+      withFakeGh({ FAKE_GH_PR_META: fixture(reviews, labels) }, () => {
+        const meta = githubReview().prMeta(target);
+        assert.deepEqual(meta.reviewedShas, expectedReviews);
+        assert.deepEqual(meta.labels, expectedLabels);
+      });
+    }
+  });
+
+  test('reviewedShas uses one paginated REST probe and malformed evidence throws', () => {
+    const first = 'a'.repeat(40);
+    const second = 'b'.repeat(40);
+    const pages = JSON.stringify([
+      [{ commit_id: first }, { commit_id: first }],
+      [{ commit_id: second }],
+    ]);
+    withFakeGh({ FAKE_GH_REVIEWS_REST: pages }, log => {
+      assert.deepEqual(githubReview().reviewedShas(target), [first, second]);
+      const lines = readFileSync(log, 'utf8').trim().split('\n');
+      assert.equal(lines.length, 1);
+      assert.match(lines[0] ?? '', /api --paginate --slurp .*pulls\/42\/reviews\?per_page=100/);
+    });
+    for (const raw of ['[]', '[[{"state":"APPROVED"}]]', '[{}]']) {
+      withFakeGh({ FAKE_GH_REVIEWS_REST: raw }, () => {
+        assert.throws(
+          () => githubReview().reviewedShas(target),
+          /reviewed-sha history (incomplete|unreadable)/
+        );
+      });
+    }
+  });
+
   test('checks parses the JSON gh pr checks emits', () => {
     withFakeGh({}, log => {
       const got = githubReview().checks(target);
@@ -332,7 +483,7 @@ describe('githubReview', { skip: WIN32 }, () => {
   });
 
   test('checkAnnotations accumulates failure counts across re-run attempts', () => {
-    withFakeGh({}, () => {
+    withFakeGh({ FAKE_GH_ANN_SCAN_INCOMPLETE: '1' }, () => {
       const got = githubReview().checkAnnotations('acme/widgets', 'abc123');
       // build ran twice (ids 1+3) — 1 failure each; kilo once — 1 failure;
       // lint's endpoint answered a non-array error body, which counts as
@@ -342,7 +493,7 @@ describe('githubReview', { skip: WIN32 }, () => {
   });
 
   test('checkAnnotations marks only the failed run unknown — other counts survive', () => {
-    withFakeGh({ FAKE_GH_ANN_FAIL: '1' }, () => {
+    withFakeGh({ FAKE_GH_ANN_FAIL: '1', FAKE_GH_ANN_SCAN_INCOMPLETE: '1' }, () => {
       const got = githubReview().checkAnnotations('acme/widgets', 'abc123');
       assert.equal(got.get('build'), 2);
       assert.equal(got.get('kilo'), null);
@@ -570,20 +721,19 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
-  test('checkAnnotations fetches only the check names the caller reads', () => {
+  test('checkAnnotations batches annotation levels in one GraphQL scan', () => {
     withFakeGh({}, log => {
       const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
       assert.deepEqual(Object.fromEntries(got), { build: 2 });
       const lines = readFileSync(log, 'utf8');
-      // build's two run ids were fetched; kilo/lint's never left the gate
-      assert.match(lines, /check-runs\/1\/annotations/);
-      assert.match(lines, /check-runs\/3\/annotations/);
-      assert.doesNotMatch(lines, /check-runs\/2\/annotations/);
-      assert.doesNotMatch(lines, /check-runs\/4\/annotations/);
+      assert.match(lines, /checkSuites/);
+      assert.doesNotMatch(lines, /check-runs\/1\/annotations/);
+      assert.doesNotMatch(lines, /check-runs\/3\/annotations/);
+      assert.doesNotMatch(lines, /commits\/abc123\/check-runs/);
     });
   });
 
-  test('checkAnnotationsAsync fetches only the check names the caller reads', async () => {
+  test('checkAnnotationsAsync batches annotation levels in one GraphQL scan', async () => {
     await withFakeGhAsync(async log => {
       const got = await githubReview().checkAnnotationsAsync!(
         'acme/widgets',
@@ -592,10 +742,137 @@ describe('githubReview', { skip: WIN32 }, () => {
       );
       assert.deepEqual(Object.fromEntries(got), { kilo: 1 });
       const lines = readFileSync(log, 'utf8');
-      assert.match(lines, /check-runs\/2\/annotations/);
-      assert.doesNotMatch(lines, /check-runs\/1\/annotations/);
-      assert.doesNotMatch(lines, /check-runs\/3\/annotations/);
+      assert.match(lines, /checkSuites/);
+      assert.doesNotMatch(lines, /check-runs\/2\/annotations/);
+      assert.doesNotMatch(lines, /commits\/abc123\/check-runs/);
     });
+  });
+
+  test('checkAnnotations falls back to the REST scan when the GraphQL scan is incomplete', () => {
+    withFakeGh({ FAKE_GH_ANN_SCAN_INCOMPLETE: '1' }, log => {
+      const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
+      assert.deepEqual(Object.fromEntries(got), { build: 2 });
+      const lines = readFileSync(log, 'utf8');
+      assert.match(lines, /checkSuites/);
+      assert.match(lines, /commits\/abc123\/check-runs/);
+      assert.match(lines, /check-runs\/1\/annotations/);
+    });
+  });
+
+  test('checkAnnotations reuses complete per-run GraphQL evidence inside a partial REST fallback', () => {
+    withFakeGh({ FAKE_GH_ANN_SCAN_PARTIAL: '1' }, log => {
+      const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
+      assert.deepEqual(Object.fromEntries(got), { build: 2 });
+      const lines = readFileSync(log, 'utf8');
+      assert.match(lines, /commits\/abc123\/check-runs/);
+      assert.doesNotMatch(lines, /check-runs\/1\/annotations/);
+      assert.match(lines, /check-runs\/3\/annotations/);
+    });
+  });
+
+  test('partial annotation evidence correlates by stable node id, never by check name', () => {
+    const runs = {
+      check_runs: [
+        { id: 1, node_id: 'CR_DIFFERENT', name: 'build' },
+        { id: 3, node_id: 'CR_3', name: 'build' },
+      ],
+    };
+    withFakeGh({ FAKE_GH_ANN_SCAN_PARTIAL: '1', FAKE_GH_RUNS: JSON.stringify(runs) }, log => {
+      const got = githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build']));
+      assert.deepEqual(Object.fromEntries(got), { build: 2 });
+      const lines = readFileSync(log, 'utf8');
+      // CR_1's GraphQL evidence belongs to a different run id even though
+      // the check name matches; both REST runs must pay their own reads.
+      assert.match(lines, /check-runs\/1\/annotations/);
+      assert.match(lines, /check-runs\/3\/annotations/);
+    });
+  });
+
+  test('checkAnnotationsAsync reuses complete per-run GraphQL evidence inside a partial REST fallback', async () => {
+    await withFakeGhAsync(
+      async log => {
+        const got = await githubReview().checkAnnotationsAsync!(
+          'acme/widgets',
+          'abc123',
+          new Set(['build'])
+        );
+        assert.deepEqual(Object.fromEntries(got), { build: 2 });
+        const lines = readFileSync(log, 'utf8');
+        assert.match(lines, /commits\/abc123\/check-runs/);
+        assert.doesNotMatch(lines, /check-runs\/1\/annotations/);
+        assert.match(lines, /check-runs\/3\/annotations/);
+      },
+      { FAKE_GH_ANN_SCAN_PARTIAL: '1' }
+    );
+  });
+
+  test('checkAnnotations stops on the gh wrapper quota instead of cascading into REST', () => {
+    const quota =
+      'Error: this Devin session has used all 50 of its gh calls for the current hour. ' +
+      'gh was blocked by Devin, not by GitHub, to protect the shared GitHub API quota. retry in 60s.';
+    withFakeGh({ FAKE_GH_ANN_SCAN_ERR: quota }, log => {
+      assert.throws(
+        () => githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['build'])),
+        /gh was blocked by Devin, not by GitHub/
+      );
+      assert.doesNotMatch(readFileSync(log, 'utf8'), /commits\/abc123\/check-runs/);
+    });
+  });
+
+  test('checkAnnotationsAsync stops on the gh wrapper quota instead of cascading into REST', async () => {
+    const quota =
+      'Error: this Devin session made 10 gh calls in the current minute, its limit. ' +
+      'gh was blocked by Devin, not by GitHub. Retry in 12s.';
+    await withFakeGhAsync(
+      async log => {
+        await assert.rejects(
+          githubReview().checkAnnotationsAsync!('acme/widgets', 'abc123', new Set(['build'])),
+          /gh was blocked by Devin, not by GitHub/
+        );
+        assert.doesNotMatch(readFileSync(log, 'utf8'), /commits\/abc123\/check-runs/);
+      },
+      { FAKE_GH_ANN_SCAN_ERR: quota }
+    );
+  });
+
+  test('checkAnnotations propagates the wrapper quota from a REST annotation read', () => {
+    const quota =
+      'Error: this Devin session has used all 50 of its gh calls for the current hour. ' +
+      'gh was blocked by Devin, not by GitHub. retry in 60s.';
+    withFakeGh(
+      {
+        FAKE_GH_ANN_SCAN_INCOMPLETE: '1',
+        FAKE_GH_ANN_FAIL: '1',
+        FAKE_GH_ANN_ERR: quota,
+      },
+      () => {
+        assert.throws(
+          () => githubReview().checkAnnotations('acme/widgets', 'abc123', new Set(['kilo'])),
+          /gh was blocked by Devin, not by GitHub/
+        );
+      }
+    );
+  });
+
+  test('checkAnnotations treats a zero annotation count as complete evidence', () => {
+    const env = {
+      FAKE_GH_RUNS: JSON.stringify(ZERO_ANNOTATION_RUNS),
+      FAKE_GH_ANN_SCAN_INCOMPLETE: '1',
+    };
+    withFakeGh(env, log => {
+      assertZeroAnnotationEvidence(log, githubReview().checkAnnotations('acme/widgets', 'abc123'));
+    });
+  });
+
+  test('checkAnnotationsAsync treats a zero annotation count as complete evidence', async () => {
+    const env = {
+      FAKE_GH_RUNS: JSON.stringify(ZERO_ANNOTATION_RUNS),
+      FAKE_GH_ANN_SCAN_INCOMPLETE: '1',
+    };
+    await withFakeGhAsync(async log => {
+      const got = await githubReview().checkAnnotationsAsync!('acme/widgets', 'abc123');
+      assertZeroAnnotationEvidence(log, got);
+    }, env);
   });
 
   // bro-2l7r9: an unbounded Promise.all spawned one gh child per check-run —
@@ -622,6 +899,7 @@ describe('githubReview', { skip: WIN32 }, () => {
       },
       {
         FAKE_GH_RUNS: JSON.stringify(runs),
+        FAKE_GH_ANN_SCAN_INCOMPLETE: '1',
         FAKE_GH_MARK: '1',
         FAKE_GH_ANN_SLEEP: '0.2',
       }
@@ -656,6 +934,7 @@ describe('githubReview', { skip: WIN32 }, () => {
       },
       {
         FAKE_GH_RUNS: JSON.stringify(runs),
+        FAKE_GH_ANN_SCAN_INCOMPLETE: '1',
         FAKE_GH_MARK: '1',
         FAKE_GH_ANN_SLEEP: '0.2',
       }
@@ -1075,13 +1354,14 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
-  test('the queue is asked about the PR base, not the stack target', () => {
+  test('the legacy fallback asks for the queue on the PR base, not the stack target', () => {
     // STACK_PULL is position 2 of 4: it merges INTO stack/s/1-a while the
     // stack targets main. The queue that governs this merge is the one on
-    // the branch it lands on, so the query names stack/s/1-a. Asking about
-    // main instead would push the PR at a queue that does not govern its
-    // own base -- and miss one that does, if stack/s/1-a ever requires it.
-    withFakeGh({ FAKE_GH_PULL: STACK_PULL }, log => {
+    // the branch it lands on, so the fallback query names stack/s/1-a.
+    // Asking about main instead would push the PR at a queue that does not
+    // govern its own base -- and miss one that does, if stack/s/1-a ever
+    // requires it.
+    withFakeGh({ FAKE_GH_PULL: STACK_PULL, FAKE_GH_MERGE_PROBE_ERR: '1' }, log => {
       githubReview().mergePr(target, {
         method: 'squash',
         expectedHeadSha: 'abc123',
@@ -1203,6 +1483,24 @@ describe('githubReview', { skip: WIN32 }, () => {
     );
   });
 
+  test('mergeAsync preserves the gh wrapper quota retry hint instead of inventing an unobservable merge', () => {
+    const quota =
+      'Error: this Devin session has used all 50 of its gh calls for the current hour. ' +
+      'gh was blocked by Devin, not by GitHub, to protect the shared GitHub API quota. retry in 60s.';
+    withFakeGh({ FAKE_GH_ASYNC_ERR: quota }, () => {
+      assert.throws(
+        () =>
+          mergeAsync(
+            target,
+            { method: 'squash', expectedHeadSha: 'abc123' },
+            { base: 'main' },
+            { sleep: () => {} }
+          ),
+        /gh was blocked by Devin, not by GitHub.*retry in 60s/
+      );
+    });
+  });
+
   test('mergeAsync never reports an unsettled merge as landed', () => {
     const opts = { method: 'squash' as const, expectedHeadSha: 'abc123' };
     // pending with no uuid — nothing to poll
@@ -1245,8 +1543,8 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
-  test('an unreadable PR read falls back to the sync merge, not a blind async one', () => {
-    withFakeGh({ FAKE_GH_PULL_ERR: '1' }, log => {
+  test('an unreadable merge probe falls back to the sync merge, not a blind async one', () => {
+    withFakeGh({ FAKE_GH_PULL_ERR: '1', FAKE_GH_MERGE_PROBE_ERR: '1' }, log => {
       assert.equal(
         githubReview().mergePr(target, { method: 'squash', expectedHeadSha: 'abc123' }),
         'MERGED'
@@ -1279,11 +1577,32 @@ describe('githubReview', { skip: WIN32 }, () => {
     withFakeGh({ FAKE_GH_PULL: '{"base":{"ref":"main"}}' }, log => {
       githubReview().mergePr(target, { method: 'squash', expectedHeadSha: 'abc123' });
       const calls = readFileSync(log, 'utf8');
-      // detection costs exactly one GraphQL probe, then the sync path
-      // keeps the caller's requested strategy
-      assert.equal(calls.split('\n').filter(l => l.includes('mergeQueue(branch:')).length, 1);
+      // current GitHub answers stack membership, base, and the base-scoped
+      // queue verdict in one pull-request GraphQL probe; the older branch
+      // probe is only the GHES fallback
+      assert.equal(calls.split('\n').filter(l => l.includes('isMergeQueueEnabled')).length, 1);
+      assert.equal(calls.split('\n').filter(l => l.includes('mergeQueue(branch:')).length, 0);
       assert.match(calls, /pr merge 42 --squash/);
       assert.doesNotMatch(calls, /merge-async/);
+    });
+  });
+
+  test('merge routing evidence from the gate snapshot replaces a second probe', () => {
+    withFakeGh({}, log => {
+      githubReview().mergePr(target, {
+        method: 'squash',
+        expectedHeadSha: 'abc123',
+        route: { base: 'main', stacked: false, queued: false },
+      });
+      const calls = readFileSync(log, 'utf8');
+      assert.equal(
+        calls
+          .split('\n')
+          .filter(l => l.includes('isMergeQueueEnabled') || l.includes('mergeQueue(branch:'))
+          .length,
+        0
+      );
+      assert.match(calls, /pr merge 42 --squash/);
     });
   });
 
@@ -1293,7 +1612,8 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.equal(
         readFileSync(log, 'utf8')
           .split('\n')
-          .filter(l => l.includes('mergeQueue(branch:')).length,
+          .filter(l => l.includes('isMergeQueueEnabled') || l.includes('mergeQueue(branch:'))
+          .length,
         1
       );
     });
@@ -1319,7 +1639,13 @@ describe('githubReview', { skip: WIN32 }, () => {
         assert.doesNotMatch(call ?? '', /merge_method/);
         // GitHub just gave the queue verdict — the proactive probe ran
         // once up front, and the refusal doesn't pay a second one
-        assert.equal(calls.split('\n').filter(l => l.includes('mergeQueue(branch:')).length, 1);
+        assert.equal(
+          calls
+            .split('\n')
+            .filter(l => l.includes('isMergeQueueEnabled') || l.includes('mergeQueue(branch:'))
+            .length,
+          1
+        );
       }
     );
   });

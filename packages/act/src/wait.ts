@@ -3,6 +3,7 @@
  * instead of a bespoke watcher prompt. `bro act wait` settles when nothing
  * is pending: gate OK, threads/failures to act on, or timeout.
  */
+import { isDevinGhQuotaError } from '@broject/core';
 import type { ExitGate, PrActState } from './types.ts';
 import { rebaseNeeded } from './exit-gate.ts';
 import { watchBegin, watchEnd, type PendingWatch } from './pending-watch.ts';
@@ -137,6 +138,13 @@ export async function waitForGate(
         result = await fetch();
         fetchErrors = 0;
       } catch (err) {
+        // Devin's wrapper never reached GitHub when its budget refuses
+        // gh. Sleeping and polling again is deterministically another
+        // blocked call, unlike the transient host errors maxFetchErrors
+        // exists to absorb — propagate the real retry hint immediately.
+        if (isDevinGhQuotaError(err)) {
+          throw err;
+        }
         fetchErrors += 1;
         opts.onError?.(err, fetchErrors);
         if (fetchErrors >= maxErrors || Date.now() >= deadline) {

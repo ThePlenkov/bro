@@ -12,6 +12,8 @@ import {
   ghJsonAsync,
   ghTry,
   ghTryAsync,
+  isDevinGhQuotaError,
+  isDevinGhQuotaText,
   pooled,
   prLink,
   resolveRepo,
@@ -20,6 +22,9 @@ import {
   withMeta,
 } from '@broject/core';
 import { githubRefIdentity } from '@broject/core';
+import { checkAnnotations } from './annotations.ts';
+import { checkAnnotationsAsync } from './annotations-async.ts';
+import { splitRepo as parts } from './repo.ts';
 import type {
   ApprovalProbeOpts,
   ApprovalVerdict,
@@ -27,6 +32,7 @@ import type {
   CreatePrInput,
   CreatedPr,
   MergeOpts,
+  MergeRoute,
   MergedPr,
   MergedPrInfo,
   MergedPrQuery,
@@ -48,67 +54,162 @@ import type {
   VetoReview,
 } from '@broject/core';
 
-// graphql/REST paths need owner+repo separately — split the facade's
-// 'owner/name' string once at the boundary.
-const parts = (repo: string): { owner: string; name: string } => {
-  if (!/^[^\s/]+\/[^\s/]+$/.test(repo)) {
-    throw new Error(`invalid GitHub repository name: ${repo}`);
-  }
-  const [owner, name] = repo.split('/');
-  return { owner, name };
-};
-
 // --- PR state -----------------------------------------------------------------
 
-function prMeta(t: PrTarget): PrMeta {
+/** Current github.com exposes merge routing on the PR object. GHES
+ *  schemas may not, so the essential metadata query keeps those fields
+ *  only on github.com; other hosts keep the older probe fallback. */
+function includeMergeRouteFields(): boolean {
+  return ghHost() === 'github.com';
+}
+
+function prMetaQuery(): string {
+  const mergeRouteFields = includeMergeRouteFields() ? ' isMergeQueueEnabled stack{number}' : '';
+  return `query($o:String!,$r:String!,$pr:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}${mergeRouteFields} reviews(first:100){pageInfo{hasNextPage} nodes{commit{oid}}} labels(first:100){pageInfo{hasNextPage} nodes{name}}}}}`;
+}
+
+function mergeRouteOf(pr: {
+  baseRefName: string;
+  isMergeQueueEnabled?: boolean | null;
+  stack?: { number?: number | null } | null;
+}): MergeRoute | undefined {
+  if (!includeMergeRouteFields()) return undefined;
+  return {
+    base: pr.baseRefName === '' ? undefined : pr.baseRefName,
+    stacked: pr.stack !== undefined && pr.stack !== null,
+    queued: typeof pr.isMergeQueueEnabled === 'boolean' ? pr.isMergeQueueEnabled : undefined,
+  };
+}
+
+type PrMetaNode = {
+  headRefOid: string;
+  headRefName: string;
+  baseRefName: string;
+  mergeable: string;
+  mergeStateStatus: string;
+  state: string;
+  url: string;
+  isDraft: boolean;
+  reviewDecision?: string | null;
+  mergedBy?: { login?: string | null } | null;
+  mergeCommit?: { oid?: string | null } | null;
+  isMergeQueueEnabled?: boolean | null;
+  stack?: { number?: number | null } | null;
+  reviews?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<{ commit?: { oid?: string | null } | null } | null> | null;
+  } | null;
+  labels?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<{ name?: string | null } | null> | null;
+  } | null;
+};
+
+type PrMetaResponse = {
+  data?: {
+    viewer?: { login?: string | null } | null;
+    repository?: { pullRequest?: PrMetaNode };
+  };
+  errors?: unknown;
+};
+
+function prMetaArgs(t: PrTarget): string[] {
   const { owner, name } = parts(t.repo);
-  const pr = ghJson<{
-    data?: {
-      repository?: {
-        pullRequest?: {
-          headRefOid: string;
-          headRefName: string;
-          baseRefName: string;
-          mergeable: string;
-          mergeStateStatus: string;
-          state: string;
-          url: string;
-          isDraft: boolean;
-          reviewDecision?: string | null;
-          mergedBy?: { login?: string | null } | null;
-          mergeCommit?: { oid?: string | null } | null;
-        };
-      };
-    };
-    errors?: unknown;
-  }>([
+  return [
     'api',
     'graphql',
     '-f',
-    `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}}}}`,
+    `query=${prMetaQuery()}`,
     '-f',
     `o=${owner}`,
     '-f',
     `r=${name}`,
     '-F',
     `pr=${t.pr}`,
-  ]).data?.repository?.pullRequest;
+  ];
+}
+
+type PagedNodes<T> = {
+  pageInfo?: { hasNextPage?: boolean | null } | null;
+  nodes?: Array<T | null> | null;
+} | null;
+
+function pagedStringValues<T>(
+  page: PagedNodes<T> | undefined,
+  select: (node: T) => string | null | undefined
+): string[] | undefined {
+  // Only an explicitly closed first page is complete metadata evidence. A
+  // missing connection, missing pageInfo, truncated page, absent nodes
+  // array, null node, or unbound value is malformed evidence and must not
+  // masquerade as an empty list (review rounds would undercount; labels
+  // would falsely read as absent). A legitimately empty nodes array is
+  // complete empty evidence.
+  if (page === undefined || page === null || page.pageInfo?.hasNextPage !== false) {
+    return undefined;
+  }
+  const nodes = page.nodes;
+  if (!Array.isArray(nodes)) {
+    return undefined;
+  }
+  const values: string[] = [];
+  for (const node of nodes) {
+    if (node === null) {
+      return undefined;
+    }
+    const value = select(node);
+    if (typeof value !== 'string' || value === '') {
+      return undefined;
+    }
+    values.push(value);
+  }
+  // reviewedShas consumes this as round evidence: one head reviewed ten
+  // times is still one round. Dedupe here so the metadata projection has
+  // the same shape as the REST probe; duplicate labels are harmless.
+  return [...new Set(values)];
+}
+
+function upperOrUnknown(value: string | undefined): string {
+  return (value || 'UNKNOWN').toUpperCase();
+}
+
+function optionalValue<T>(value: T | null): T | undefined {
+  return value ?? undefined;
+}
+
+function loginOf(value: { login?: string | null } | null | undefined): string | undefined {
+  return value?.login ?? undefined;
+}
+
+function oidOf(value: { oid?: string | null } | null | undefined): string | undefined {
+  return value?.oid ?? undefined;
+}
+
+function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
+  const pr = raw.data?.repository?.pullRequest;
   if (!pr) {
-    throw new Error(`pull request #${t.pr} not found`);
+    throw new Error(`pull request #${prNumber} not found`);
   }
   return {
-    state: (pr.state || 'UNKNOWN').toUpperCase(),
+    state: upperOrUnknown(pr.state),
     isDraft: pr.isDraft,
     url: pr.url,
     headSha: pr.headRefOid,
     headRef: pr.headRefName,
     baseRef: pr.baseRefName,
-    mergeable: (pr.mergeable || 'UNKNOWN').toUpperCase(),
-    mergeState: (pr.mergeStateStatus || 'UNKNOWN').toUpperCase(),
-    reviewDecision: pr.reviewDecision ?? undefined,
-    mergedBy: pr.mergedBy?.login ?? undefined,
-    mergeSha: pr.mergeCommit?.oid ?? undefined,
+    mergeable: upperOrUnknown(pr.mergeable),
+    mergeState: upperOrUnknown(pr.mergeStateStatus),
+    viewerLogin: loginOf(raw.data?.viewer),
+    reviewedShas: pagedStringValues(pr.reviews, node => oidOf(node.commit)),
+    labels: pagedStringValues(pr.labels, node => node.name),
+    reviewDecision: optionalValue(pr.reviewDecision),
+    mergedBy: loginOf(pr.mergedBy),
+    mergeSha: oidOf(pr.mergeCommit),
+    mergeRoute: mergeRouteOf(pr),
   };
+}
+
+function prMeta(t: PrTarget): PrMeta {
+  return projectPrMeta(ghJson<PrMetaResponse>(prMetaArgs(t)), t.pr);
 }
 
 function checks(t: PrTarget, requiredOnly = false): CheckInfo[] {
@@ -393,8 +494,11 @@ function detailedRulesets(
 }
 
 /** The PR base's applicable live rulesets, detail documents only. */
-function applicableRulesets(t: PrTarget): { rulesets: Ruleset[]; baseRef: string } {
-  const { baseRef } = prMeta(t);
+function applicableRulesets(
+  t: PrTarget,
+  knownBaseRef?: string
+): { rulesets: Ruleset[]; baseRef: string } {
+  const { baseRef } = knownBaseRef === undefined ? prMeta(t) : { baseRef: knownBaseRef };
   const raw = ghJson<unknown>([
     'api',
     '--paginate',
@@ -409,81 +513,50 @@ function applicableRulesets(t: PrTarget): { rulesets: Ruleset[]; baseRef: string
  *  contexts and their app pins derive from the same snapshot, so one
  *  evidence poll pays one ruleset fetch and the two answers can never
  *  observe different PR bases (bro-3ski8). */
-function requiredCheckSnapshot(t: PrTarget): RequiredCheckSnapshot {
-  const { rulesets, baseRef } = applicableRulesets(t);
+function requiredCheckSnapshot(t: PrTarget, knownBaseRef?: string): RequiredCheckSnapshot {
+  const { rulesets, baseRef } = applicableRulesets(t, knownBaseRef);
   return { contexts: requiredContexts(rulesets, baseRef), specs: requiredSpecs(rulesets, baseRef) };
 }
 
-function requiredStatusChecks(t: PrTarget): string[] {
-  return requiredCheckSnapshot(t).contexts;
+function requiredStatusChecks(t: PrTarget, knownBaseRef?: string): string[] {
+  return requiredCheckSnapshot(t, knownBaseRef).contexts;
 }
 
 function requiredStatusCheckSpecs(t: PrTarget): RequiredCheckSpec[] {
   return requiredCheckSnapshot(t).specs;
 }
 
-function checkAnnotations(
-  repo: string,
-  headSha: string,
-  names?: ReadonlySet<string>
-): Map<string, number | null> {
-  const out = new Map<string, number | null>();
-  for (let page = 1; ; page += 1) {
-    const res = ghJson<{ check_runs?: Array<{ id: number; name: string }> }>([
-      'api',
-      `repos/${repo}/commits/${headSha}/check-runs?per_page=100&page=${page}`,
-    ]);
-    for (const run of res.check_runs ?? []) {
-      // A re-run check reports one run per attempt — every attempt's
-      // annotations count, not just the latest id's. A failed fetch
-      // marks the name null (unknown), never a partial count. Runs
-      // outside `names` cost one gh call each and are never read —
-      // skip them outright (bro-2l7r9: an unfiltered scan fans a
-      // whole check-suite out into per-run gh spawns).
-      if (out.get(run.name) === null || (names !== undefined && !names.has(run.name))) {
-        continue;
-      }
-      try {
-        // --paginate emits one JSON array per page — --slurp folds them
-        // into a single array-of-arrays that JSON.parse can handle.
-        const pages = ghJson<Array<Array<{ annotation_level?: string }>>>([
-          'api',
-          '--paginate',
-          '--slurp',
-          `repos/${repo}/check-runs/${run.id}/annotations?per_page=100`,
-        ]);
-        const failures = pages.flat().filter(a => a.annotation_level === 'failure').length;
-        out.set(run.name, (out.get(run.name) ?? 0) + failures);
-      } catch {
-        out.set(run.name, null);
-      }
-    }
-    if ((res.check_runs?.length ?? 0) < 100) {
-      break;
-    }
-  }
-  return out;
+/** Submitted reviews — each carries the head SHA it reviewed; distinct
+ *  SHAs ≈ pushes that entered the review loop. `gh --paginate` owns the
+ *  REST cursor traversal inside one CLI invocation; `--slurp` keeps every
+ *  page distinguishable so malformed output cannot masquerade as a short
+ *  final page. */
+function reviewedShasArgs(t: PrTarget): string[] {
+  return ['api', '--paginate', '--slurp', `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100`];
 }
 
-/** Submitted reviews — each carries the head SHA it reviewed; distinct
- *  SHAs ≈ pushes that entered the review loop. */
-function reviewedShas(t: PrTarget): string[] {
+function parseReviewedShasPages(raw: unknown, t: PrTarget): string[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.some(page => !Array.isArray(page))) {
+    throw new Error(`pull request #${t.pr}: reviewed-sha history unreadable`);
+  }
   const shas = new Set<string>();
-  for (let page = 1; ; page += 1) {
-    const reviews = ghJson<Array<{ commit_id?: string }> | undefined>([
-      'api',
-      `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100&page=${page}`,
-    ]);
-    for (const r of reviews ?? []) {
-      if (r.commit_id) {
-        shas.add(r.commit_id);
+  for (const page of raw) {
+    for (const review of page) {
+      const commit =
+        typeof review === 'object' && review !== null
+          ? (review as { commit_id?: unknown }).commit_id
+          : undefined;
+      if (typeof commit !== 'string' || commit === '') {
+        throw new Error(`pull request #${t.pr}: reviewed-sha history incomplete`);
       }
-    }
-    if ((reviews?.length ?? 0) < 100) {
-      break;
+      shas.add(commit);
     }
   }
   return [...shas];
+}
+
+function reviewedShas(t: PrTarget): string[] {
+  return parseReviewedShasPages(ghJson<unknown>(reviewedShasArgs(t)), t);
 }
 
 // --- review threads -----------------------------------------------------------
@@ -773,6 +846,9 @@ function explicitMergedPrs(
         out.push(row);
       }
     } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       failures.push(err);
       console.error(
         `warning: PR ${prLink(repo, number)} fetch failed — ${err instanceof Error ? err.message : err}`
@@ -1447,56 +1523,7 @@ async function vetoReviews(t: PrTarget): Promise<VetoReview[]> {
 }
 
 async function prMetaAsync(t: PrTarget): Promise<PrMeta> {
-  const { owner, name } = parts(t.repo);
-  const pr = (
-    await ghJsonAsync<{
-      data?: {
-        repository?: {
-          pullRequest?: {
-            headRefOid: string;
-            headRefName: string;
-            baseRefName: string;
-            mergeable: string;
-            mergeStateStatus: string;
-            state: string;
-            url: string;
-            isDraft: boolean;
-            reviewDecision?: string | null;
-            mergedBy?: { login?: string | null } | null;
-            mergeCommit?: { oid?: string | null } | null;
-          };
-        };
-      };
-      errors?: unknown;
-    }>([
-      'api',
-      'graphql',
-      '-f',
-      `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}}}}`,
-      '-f',
-      `o=${owner}`,
-      '-f',
-      `r=${name}`,
-      '-F',
-      `pr=${t.pr}`,
-    ])
-  ).data?.repository?.pullRequest;
-  if (!pr) {
-    throw new Error(`pull request #${t.pr} not found`);
-  }
-  return {
-    state: (pr.state || 'UNKNOWN').toUpperCase(),
-    isDraft: pr.isDraft,
-    url: pr.url,
-    headSha: pr.headRefOid,
-    headRef: pr.headRefName,
-    baseRef: pr.baseRefName,
-    mergeable: (pr.mergeable || 'UNKNOWN').toUpperCase(),
-    mergeState: (pr.mergeStateStatus || 'UNKNOWN').toUpperCase(),
-    reviewDecision: pr.reviewDecision ?? undefined,
-    mergedBy: pr.mergedBy?.login ?? undefined,
-    mergeSha: pr.mergeCommit?.oid ?? undefined,
-  };
+  return projectPrMeta(await ghJsonAsync<PrMetaResponse>(prMetaArgs(t)), t.pr);
 }
 
 async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo[]> {
@@ -1517,8 +1544,8 @@ async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo
   return [];
 }
 
-async function requiredStatusChecksAsync(t: PrTarget): Promise<string[]> {
-  const { baseRef } = await prMetaAsync(t);
+async function requiredStatusChecksAsync(t: PrTarget, knownBaseRef?: string): Promise<string[]> {
+  const { baseRef } = knownBaseRef === undefined ? await prMetaAsync(t) : { baseRef: knownBaseRef };
   const raw = await ghJsonAsync<unknown>([
     'api',
     '--paginate',
@@ -1535,75 +1562,8 @@ async function requiredStatusChecksAsync(t: PrTarget): Promise<string[]> {
   return requiredContexts(rulesets, baseRef);
 }
 
-async function checkAnnotationsAsync(
-  repo: string,
-  headSha: string,
-  names?: ReadonlySet<string>
-): Promise<Map<string, number | null>> {
-  const out = new Map<string, number | null>();
-  for (let page = 1; ; page += 1) {
-    const res = await ghJsonAsync<{ check_runs?: Array<{ id: number; name: string }> }>([
-      'api',
-      `repos/${repo}/commits/${headSha}/check-runs?per_page=100&page=${page}`,
-    ]);
-    // a page's annotation fetches are independent — overlap them, but
-    // bounded: each fetch is a ~50MB gh child and a CI suite runs tens
-    // of check-runs, so an unbounded Promise.all spikes the whole
-    // service cgroup (bro-2l7r9's OOM). This pool caps one call —
-    // the process-wide child budget in gh.ts is what keeps overlapping
-    // gate probes from multiplying pools. Runs outside `names` are never
-    // read — skip them outright. Each run reports to its own slot
-    // first so a name shared by concurrent runs can't let a success
-    // overwrite a sibling's failure.
-    const runs = (res.check_runs ?? []).filter(run => names === undefined || names.has(run.name));
-    const results: Array<{ name: string; count: number | null }> = [];
-    await pooled(runs, 4, async run => {
-      try {
-        const pages = await ghJsonAsync<Array<Array<{ annotation_level?: string }>>>([
-          'api',
-          '--paginate',
-          '--slurp',
-          `repos/${repo}/check-runs/${run.id}/annotations?per_page=100`,
-        ]);
-        results.push({
-          name: run.name,
-          count: pages.flat().filter(a => a.annotation_level === 'failure').length,
-        });
-      } catch {
-        results.push({ name: run.name, count: null });
-      }
-    });
-    for (const r of results) {
-      const prev = out.get(r.name);
-      if (prev === null) {
-        continue;
-      }
-      out.set(r.name, r.count === null ? null : (prev ?? 0) + r.count);
-    }
-    if ((res.check_runs?.length ?? 0) < 100) {
-      break;
-    }
-  }
-  return out;
-}
-
 async function reviewedShasAsync(t: PrTarget): Promise<string[]> {
-  const shas = new Set<string>();
-  for (let page = 1; ; page += 1) {
-    const reviews = await ghJsonAsync<Array<{ commit_id?: string }> | undefined>([
-      'api',
-      `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100&page=${page}`,
-    ]);
-    for (const r of reviews ?? []) {
-      if (r.commit_id) {
-        shas.add(r.commit_id);
-      }
-    }
-    if ((reviews?.length ?? 0) < 100) {
-      break;
-    }
-  }
-  return [...shas];
+  return parseReviewedShasPages(await ghJsonAsync<unknown>(reviewedShasArgs(t)), t);
 }
 
 async function prFilesAsync(t: PrTarget): Promise<string[]> {
@@ -1672,6 +1632,9 @@ function readPrStack(t: PrTarget): {
 } {
   const res = ghTry(['api', `repos/${t.repo}/pulls/${t.pr}`]);
   if (res.code !== 0) {
+    if (isDevinGhQuotaText(res.err)) {
+      throw new Error(res.err);
+    }
     return {};
   }
   try {
@@ -1732,8 +1695,80 @@ function queueRequired(repo: string, base: string): boolean {
       `b=${base}`,
     ]);
     return res.data?.repository?.mergeQueue != null;
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     return false;
+  }
+}
+
+interface MergeProbe extends StackProbe {
+  /** Base-scoped queue verdict when the probe could read one. */
+  queued?: boolean;
+}
+
+/** Probe the merge route in one GraphQL read on current GitHub: stack
+ *  membership, PR base, and the base-ref merge-queue verdict all live on
+ *  the pull request object. Older GHES schemas may not carry these fields,
+ *  so any failure falls back to the older REST+branch-queue pair rather
+ *  than blocking a merge the direct path can still attempt. */
+type MergeProbeResponse = {
+  data?: {
+    repository?: {
+      pullRequest?: {
+        baseRefName?: string;
+        isMergeQueueEnabled?: boolean;
+        stack?: { number?: number } | null;
+      } | null;
+    };
+  };
+};
+
+function projectMergeProbe(res: MergeProbeResponse): MergeProbe {
+  const pr = res.data?.repository?.pullRequest;
+  if (!pr) {
+    throw new Error('merge probe returned no pull request');
+  }
+  return {
+    stacked: pr.stack !== undefined && pr.stack !== null,
+    base: pr.baseRefName === '' ? undefined : pr.baseRefName,
+    queued: typeof pr.isMergeQueueEnabled === 'boolean' ? pr.isMergeQueueEnabled : undefined,
+  };
+}
+
+function mergeProbeArgs(t: PrTarget): string[] {
+  const { owner, name } = parts(t.repo);
+  return [
+    'api',
+    'graphql',
+    '-f',
+    'query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){baseRefName isMergeQueueEnabled stack{number}}}}',
+    '-f',
+    `o=${owner}`,
+    '-f',
+    `r=${name}`,
+    '-F',
+    `pr=${t.pr}`,
+  ];
+}
+
+function mergeProbeFallback(t: PrTarget): MergeProbe {
+  const probe = stackProbe(t);
+  return {
+    ...probe,
+    queued: probe.base !== undefined && queueRequired(t.repo, probe.base),
+  };
+}
+
+function mergeProbe(t: PrTarget): MergeProbe {
+  try {
+    return projectMergeProbe(ghJson<MergeProbeResponse>(mergeProbeArgs(t)));
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    return mergeProbeFallback(t);
   }
 }
 
@@ -1751,6 +1786,10 @@ interface AsyncMergeResult {
  *  Unparseable input reads as "no status", which the caller treats as
  *  unobservable rather than as a verdict. */
 function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
+  const infrastructure = res.err || res.out;
+  if (isDevinGhQuotaText(infrastructure)) {
+    throw new Error(infrastructure);
+  }
   for (const text of [res.out, res.err]) {
     const start = text.indexOf('{');
     if (start < 0) {
@@ -2009,7 +2048,10 @@ async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] 
   }
   try {
     return await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     return null;
   }
 }
@@ -2047,6 +2089,9 @@ async function scanMergedPrs(
         's'
       );
     } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       console.error(
         `warning: bulk scan chunk (${chunk.length} PR(s)) failed — ` +
           `${err instanceof Error ? err.message : err}`
@@ -2091,7 +2136,10 @@ async function updatedAtFor(targets: PrTarget[]): Promise<Map<number, string>> {
         chunk,
         'u'
       );
-    } catch {
+    } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       return;
     }
     for (const [i, t] of chunk.entries()) {
@@ -2128,6 +2176,9 @@ async function labelPrs(
       await ghAsync(args);
       applied.push(op.t);
     } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       // A failed write leaves the PR unlabeled — next collect rescans it.
       console.error(
         `warning: label write on ${prLink(op.t.repo, op.t.pr)} failed — ` +
@@ -2415,7 +2466,13 @@ function fallbackThreadMutations(
     try {
       applyThreadMutationDirect(mutation);
       return { ok: true };
-    } catch {
+    } catch (err) {
+      // Wrapper quota is deterministic local backpressure: the mutation never
+      // reached GitHub, and retrying the same operation one-by-one would only
+      // cascade more blocked mutations. Preserve the wrapper's retry hint.
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       // Host errors can quote the mutation input; the outcome attributes
       // the failure without replaying untrusted content into a later error.
       return { ok: false, error: 'host thread mutation failed' };
@@ -2471,7 +2528,10 @@ function executeThreadMutationBatch(
       threadMutationBatchArgs(mutations)
     );
     return parseThreadMutationBatch(res, mutations.length);
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     // The batch never reached a GraphQL verdict (spawn, auth, network, or
     // unparseable transport answer): nothing here proves any mutation
     // landed, so the caller may safely retry operation-by-operation.
@@ -2733,6 +2793,9 @@ function createPr(dir: string, input: CreatePrInput): CreatedPr {
     const created = createdFromOutput(gh(createArgs(input), dir));
     return created ?? createdOrThrow(dir, input);
   } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     const raced = exactlyOne(listOpenPrs(dir, input), input);
     if (raced === null) throw err;
     return { pr: raced.number, url: raced.url };
@@ -2972,8 +3035,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
       // The probe decides first — a clean path, no doomed attempt — and
       // the reactive net covers what the probe could not see (an API
       // version without the field answers no question either way).
-      const probe = stackProbe(t);
-      const queued = probe.base !== undefined && queueRequired(t.repo, probe.base);
+      const probe = opts.route ?? mergeProbe(t);
+      const queued =
+        probe.queued ?? (probe.base !== undefined && queueRequired(t.repo, probe.base));
       if (probe.stacked || queued) {
         mergeAsync(t, opts, { base: probe.base, stacked: probe.stacked, queued });
         return postMergeState(t);
@@ -3014,7 +3078,7 @@ function mergeSyncRefusal(
   t: PrTarget,
   opts: MergeOpts,
   args: string[],
-  probe: StackProbe,
+  probe: MergeRoute,
   err: unknown
 ): string {
   const msg = err instanceof Error ? err.message : String(err);

@@ -6,7 +6,7 @@
  * branches became named helpers (settleMergedWait, settleUnlandedWait)
  * behind a shared WaitSettleCtx.
  */
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import {
   appendFileSync,
   closeSync,
@@ -179,7 +179,6 @@ export function gateStateFetcher(
       // one probe each; the cache keeps serving non-loop consumers.
       stateCache: useCache ? cache : null,
       resolveLedger: ledger,
-      selfLogin: selfLoginMemo(),
     });
     return { state, gate: evaluateExitGate(state, { requireApproval: act.requireApproval }) };
   };
@@ -201,32 +200,6 @@ export function gateStateFetcher(
   }
   const gated = digestGatedFetcher(makeFetch(false), probe);
   return async () => (await gated()).result;
-}
-
-/** The gh-token login, probed once per process — bro's own replies
- *  carry it, and the reopen detector must not read them as human
- *  objections (bro-c593y). Fail-open undefined: an unauthenticated gh
- *  degrades the suppression, never the gate. */
-let selfLoginCache: string | null | undefined;
-function selfLoginMemo(): string | undefined {
-  if (selfLoginCache !== undefined) {
-    return selfLoginCache ?? undefined;
-  }
-  try {
-    const login = execFileSync(
-      'gh', // NOSONAR — PATH lookup is the contract
-      ['api', 'user', '--jq', '.login'],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 10000,
-      }
-    ).trim();
-    selfLoginCache = login !== '' ? login : null;
-  } catch {
-    selfLoginCache = null;
-  }
-  return selfLoginCache ?? undefined;
 }
 
 /** The poll loop's knobs — cadence, wake subscription, the session
@@ -349,7 +322,7 @@ async function settleMergedWait(ctx: WaitSettleCtx): Promise<void> {
   // reconciliation the spec wants (bro-0ykhg.4); own merges already
   // reported inside cmdMerge and dedupe on the same event id
   if (res.state.state === 'MERGED') {
-    sweepMergedPrLabels(rev, t);
+    sweepMergedPrLabels(rev, t, res.state.labels);
     await reportActOutcome(argv, t, res.state, 'merged');
   }
 }
@@ -431,14 +404,18 @@ function waitLogFd(dir: string, pr: number): number | undefined {
     return undefined;
   }
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is bro's own wait-log path derived from the git common dir
     mkdirSync(dirname(p), { recursive: true });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned wait-log path; the size probe caps the local log
     if (statSync(p).size > WAIT_LOG_CAP) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned wait-log path; the trim rewrites only its tail bytes
       writeFileSync(p, readFileSync(p, 'utf8').slice(-WAIT_LOG_CAP / 2));
     }
   } catch {
     // no log yet or unreadable — the append below creates/keeps it
   }
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned wait-log path opened append-only for the detached child
     return openSync(p, 'a');
   } catch {
     return undefined;
@@ -530,6 +507,7 @@ function spawnWaitChild(
 ): ChildProcess | undefined {
   try {
     if (fd !== undefined) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- fd is the append descriptor opened above for bro's own wait log
       appendFileSync(fd, `\n--- bro ${opts.args.join(' ')} — ${new Date().toISOString()}\n`);
     }
     return spawn(process.execPath, [entry, ...opts.args], {
@@ -675,14 +653,19 @@ export async function respawnWatcher(dir: string, plan: RearmPlan): Promise<numb
   // replayed only when the recorded workdir still exists. Replaying it
   // from the rearm cwd (or a marker old enough to lack workdir) could
   // tear down the wrong checkout.
-  const workdirOk = plan.workdir !== undefined && existsSync(plan.workdir);
+  const workdir =
+    plan.workdir !== undefined &&
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- plan.workdir is bro-recorded local watch state and this probe checks existence only
+    existsSync(plan.workdir)
+      ? plan.workdir
+      : undefined;
   const args = ['act', 'wait', String(plan.pr), '--timeout', String(plan.timeoutMin)];
   if (plan.merge) {
     args.push('--merge');
     // --cleanup only has meaning behind --merge — a wait armed with
     // cleanup alone exits on the post-wait dispatch, so a merge:false
     // marker's cleanup bit (user error at arm time) isn't replayed
-    if (plan.cleanup && workdirOk) {
+    if (plan.cleanup && workdir !== undefined) {
       args.push('--cleanup');
     }
   }
@@ -692,7 +675,7 @@ export async function respawnWatcher(dir: string, plan: RearmPlan): Promise<numb
   if (plan.bead !== undefined) {
     args.push('--bead', plan.bead);
   }
-  const cwd = workdirOk ? plan.workdir! : dir;
+  const cwd = workdir ?? dir;
   const r = await spawnDetachedWait({ dir, pr: plan.pr, args, cwd });
   return r !== undefined && r.state !== 'pending' ? r.pid : undefined;
 }
