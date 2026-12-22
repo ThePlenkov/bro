@@ -2493,11 +2493,18 @@ async function collectScanChunk(
   rows: Array<ScanNode | null>,
   out: Map<number, MergedPrScan>
 ): Promise<void> {
-  for (const [i, t] of chunk.entries()) {
-    const scan = await scanPrNode(t, rows.at(i) ?? null).catch(scanPrNodeFailure); // NOSONAR — serial within a chunk; chunks overlap
-    if (scan !== null) {
-      out.set(t.pr, scan);
+  try {
+    for (const [i, t] of chunk.entries()) {
+      const scan = await scanPrNode(t, rows.at(i) ?? null).catch(scanPrNodeFailure); // NOSONAR — serial within a chunk; chunks overlap
+      if (scan !== null) {
+        out.set(t.pr, scan);
+      }
     }
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    console.error('warning: bulk scan chunk processing failed — serial probes will retry');
   }
 }
 
