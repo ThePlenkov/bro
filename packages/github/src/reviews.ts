@@ -2268,17 +2268,24 @@ function parseAsyncMergeText(text: string): AsyncMergeResult | undefined {
   }
 }
 
-function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
-  for (const infrastructure of [res.err, res.out]) {
-    if (isDevinGhQuotaText(infrastructure)) {
-      throw new Error(infrastructure);
-    }
+function throwOnQuotaInfrastructure(text: string): void {
+  if (isDevinGhQuotaText(text)) {
+    throw new Error(text);
   }
-  for (const text of [res.out, res.err]) {
+}
+
+function firstAsyncMergeBody(texts: readonly string[]): AsyncMergeResult | undefined {
+  for (const text of texts) {
     const parsed = parseAsyncMergeText(text);
     if (parsed !== undefined) return parsed;
   }
-  return {};
+  return undefined;
+}
+
+function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
+  throwOnQuotaInfrastructure(res.err);
+  throwOnQuotaInfrastructure(res.out);
+  return firstAsyncMergeBody([res.out, res.err]) ?? {};
 }
 
 export interface AsyncMergePoll {
