@@ -329,7 +329,7 @@ function labelEvidence(
   if (typeof rev.labels !== 'function') return Promise.resolve(undefined);
   return Promise.resolve()
     .then(() => rev.labels(target))
-    .catch(() => undefined);
+    .catch(ignoreProbeFailure);
 }
 
 /** Ruleset-required contexts. The already-fetched metadata base ref is

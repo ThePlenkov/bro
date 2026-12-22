@@ -283,6 +283,14 @@ describe('fetchPrActState — metadata fallback evidence', () => {
     const state = await fetchPrActState(rev, target, {});
     assert.equal(state.labels, undefined);
   });
+
+  test('wrapper quota from the labels probe remains terminal', async () => {
+    const rev = fakeRev([], []);
+    rev.labels = () => {
+      throw new Error('gh was blocked by Devin, not by GitHub. Retry in 12s.');
+    };
+    await assert.rejects(fetchPrActState(rev, target, {}), /gh was blocked by Devin/);
+  });
 });
 
 describe('fetchPrActState — ruleset-required contexts', () => {
