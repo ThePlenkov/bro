@@ -600,15 +600,18 @@ function graphqlResponseErrored(raw: PrMetaResponse): boolean {
   return Array.isArray(raw.errors) ? raw.errors.length > 0 : raw.errors !== undefined;
 }
 
+const METADATA_PERMISSION_MARKERS = [
+  'resource not accessible',
+  'not been granted',
+  'insufficient permission',
+  'permission',
+  'forbidden',
+  'unauthorized',
+] as const;
+
 function metadataPermissionFailure(text: string): boolean {
   const lower = text.toLowerCase();
-  return (
-    lower.includes('resource not accessible') ||
-    lower.includes('insufficient permission') ||
-    lower.includes('permission') ||
-    lower.includes('forbidden') ||
-    lower.includes('unauthorized')
-  );
+  return METADATA_PERMISSION_MARKERS.some(marker => lower.includes(marker));
 }
 
 function erroredWithoutPr(raw: PrMetaResponse): boolean {
@@ -620,14 +623,20 @@ function erroredWithoutPr(raw: PrMetaResponse): boolean {
  *  token that can read the PR itself. A partial pullRequest payload is
  *  already usable (missing optional evidence falls back per-field); only a
  *  failed or PR-less errored document retries with the essential query. */
+function responseNeedsEssentialRetry(raw: PrMetaResponse): boolean {
+  return erroredWithoutPr(raw) && metadataPermissionFailure(JSON.stringify(raw.errors));
+}
+
+function errorNeedsEssentialRetry(err: unknown): boolean {
+  return err instanceof Error && metadataPermissionFailure(err.message);
+}
+
 function prMetaResponse(t: PrTarget): PrMetaResponse {
   try {
     const full = ghJson<PrMetaResponse>(prMetaArgs(t));
-    if (!erroredWithoutPr(full)) return full;
-    if (!metadataPermissionFailure(JSON.stringify(full.errors))) return full;
+    if (!responseNeedsEssentialRetry(full)) return full;
   } catch (err) {
-    if (isDevinGhQuotaError(err)) throw err;
-    if (!(err instanceof Error) || !metadataPermissionFailure(err.message)) throw err;
+    if (isDevinGhQuotaError(err) || !errorNeedsEssentialRetry(err)) throw err;
   }
   return ghJson<PrMetaResponse>(prMetaArgs(t, false));
 }
@@ -2058,19 +2067,12 @@ async function vetoReviews(t: PrTarget): Promise<VetoReview[]> {
   });
 }
 
-/** The batched metadata query optimizes the common permission set, but its
- *  optional gate fields must not make lifecycle metadata unavailable to a
- *  token that can read the PR itself. A partial pullRequest payload is
- *  already usable (missing optional evidence falls back per-field); only a
- *  failed or PR-less errored document retries with the essential query. */
 async function prMetaResponseAsync(t: PrTarget): Promise<PrMetaResponse> {
   try {
     const full = await ghJsonAsync<PrMetaResponse>(prMetaArgs(t));
-    if (!erroredWithoutPr(full)) return full;
-    if (!metadataPermissionFailure(JSON.stringify(full.errors))) return full;
+    if (!responseNeedsEssentialRetry(full)) return full;
   } catch (err) {
-    if (isDevinGhQuotaError(err)) throw err;
-    if (!(err instanceof Error) || !metadataPermissionFailure(err.message)) throw err;
+    if (isDevinGhQuotaError(err) || !errorNeedsEssentialRetry(err)) throw err;
   }
   return ghJsonAsync<PrMetaResponse>(prMetaArgs(t, false));
 }
