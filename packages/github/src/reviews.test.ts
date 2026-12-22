@@ -1440,14 +1440,17 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
-  test('applyThreadMutations chunks aliases instead of crossing the batch bound', () => {
-    const data = Object.fromEntries(
-      Array.from({ length: 25 }, (_, i) => [`m${i}`, { thread: { isResolved: true } }])
+  const resolveMutations = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ action: 'resolve' as const, threadId: `THR_${i}` }));
+  const resolvedThreadData = (count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`m${i}`, { thread: { isResolved: true } }])
     );
+
+  test('applyThreadMutations chunks aliases instead of crossing the batch bound', () => {
+    const data = resolvedThreadData(25);
     withFakeGh({ FAKE_GH_BATCH_OUT: JSON.stringify({ data }) }, log => {
-      const outcomes = githubReview().applyThreadMutations?.(
-        Array.from({ length: 26 }, (_, i) => ({ action: 'resolve' as const, threadId: `THR_${i}` }))
-      );
+      const outcomes = githubReview().applyThreadMutations?.(resolveMutations(26));
       assert.equal(outcomes?.length, 26);
       assert.equal(
         outcomes?.every(o => o.ok),
@@ -1459,34 +1462,20 @@ describe('githubReview', { skip: WIN32 }, () => {
   });
 
   test('applyThreadMutations preserves completed chunk outcomes when quota stops a later chunk', () => {
-    const data = Object.fromEntries(
-      Array.from({ length: 25 }, (_, i) => [`m${i}`, { thread: { isResolved: true } }])
-    );
     const dir = mkdtempSync(join(tmpdir(), 'bro-batch-quota-'));
     const countFile = join(dir, 'count');
     withFakeGh(
       {
-        FAKE_GH_BATCH_OUT: JSON.stringify({ data }),
+        FAKE_GH_BATCH_OUT: JSON.stringify({ data: resolvedThreadData(25) }),
         FAKE_GH_BATCH_QUOTA_AFTER: '1',
         FAKE_GH_BATCH_COUNT_FILE: countFile,
       },
       log => {
-        const outcomes = githubReview().applyThreadMutations?.(
-          Array.from({ length: 26 }, (_, i) => ({
-            action: 'resolve' as const,
-            threadId: `THR_${i}`,
-          }))
-        );
+        const outcomes = githubReview().applyThreadMutations?.(resolveMutations(26));
         assert.equal(outcomes?.length, 26);
-        assert.deepEqual(
-          outcomes?.slice(0, 25).map(o => o.ok),
-          Array(25).fill(true)
-        );
-        assert.equal(outcomes?.[25]?.ok, false);
-        assert.match(
-          outcomes?.[25]?.ok === false ? outcomes[25].error : '',
-          /gh was blocked by Devin, not by GitHub/
-        );
+        const errors = outcomes?.map(o => (o.ok ? 'ok' : o.error)) ?? [];
+        assert.deepEqual(errors.slice(0, 25), Array(25).fill('ok'));
+        assert.match(errors[25] ?? '', /gh was blocked by Devin, not by GitHub/);
         const lines = readFileSync(log, 'utf8');
         assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 2);
       }

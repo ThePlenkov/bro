@@ -2248,6 +2248,26 @@ interface AsyncMergeResult {
  *  uuid worth resuming — a re-run must not double-request the merge.
  *  Unparseable input reads as "no status", which the caller treats as
  *  unobservable rather than as a verdict. */
+function parseAsyncMergeText(text: string): AsyncMergeResult | undefined {
+  const start = text.indexOf('{');
+  if (start < 0) return undefined;
+  try {
+    const body = JSON.parse(text.slice(start)) as {
+      status: AsyncMergeResult['status'];
+      message?: string;
+      details?: { uuid?: string; message?: string };
+    };
+    return {
+      status: body.status,
+      uuid: body.details?.uuid,
+      message: body.details?.message ?? body.message,
+    };
+  } catch {
+    // not the merge body (gh's error prefix, a partial line)
+    return undefined;
+  }
+}
+
 function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
   for (const infrastructure of [res.err, res.out]) {
     if (isDevinGhQuotaText(infrastructure)) {
@@ -2255,25 +2275,8 @@ function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
     }
   }
   for (const text of [res.out, res.err]) {
-    const start = text.indexOf('{');
-    if (start < 0) {
-      continue;
-    }
-    try {
-      const body = JSON.parse(text.slice(start)) as {
-        status: AsyncMergeResult['status'];
-        message?: string;
-        details?: { uuid?: string; message?: string };
-      };
-      return {
-        status: body.status,
-        uuid: body.details?.uuid,
-        message: body.details?.message ?? body.message,
-      };
-    } catch {
-      // not the merge body (gh's error prefix, a partial line) — try the
-      // other stream before giving up
-    }
+    const parsed = parseAsyncMergeText(text);
+    if (parsed !== undefined) return parsed;
   }
   return {};
 }
