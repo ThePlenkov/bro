@@ -511,7 +511,7 @@ function pinnedLand(ctx: MergeCtx, res: GateWaitResult): Promise<PrActState | un
   );
   if (head !== undefined) {
     ctx.mergedEventEmitted = true; // landPr emitted 'merged' itself
-    return Promise.resolve(res.state);
+    return Promise.resolve(mergedDecisionState(res.state));
   }
   if (process.exitCode === 1) {
     emitVerdict(gateVerdict(ctx, res), 'merge-failed', res.state, ctx.argv);
@@ -598,7 +598,13 @@ async function landPhase(ctx: MergeCtx, res: GateWaitResult): Promise<PrActState
   if (decision === null) {
     note(ctx, 'merge: gate state moved since green — re-entering the gate');
     const again = await gatePhase(ctx);
-    return again === undefined ? undefined : landPhase(ctx, again);
+    if (again === undefined) return undefined;
+    // An external actor may have landed the PR while the decision fetch
+    // was rejecting the terminal snapshot. gatePhase passes MERGED through
+    // as terminal success; sending it back into gateDecision would reject
+    // it forever as not-OPEN.
+    if (again.state.state === 'MERGED') return again.state;
+    return landPhase(ctx, again);
   }
   warnHumanOwned(ctx.rev, ctx.t, decision.state.labels);
   // a configured merge queue owns landing — direct or armed, gh can't

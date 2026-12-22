@@ -360,7 +360,7 @@ function inlineCheckRunNode(value: unknown): value is GraphqlCheckRunNode {
   if (!recordValue(value)) return false;
   return (
     value.__typename === 'CheckRun' &&
-    typeof value.name === 'string' &&
+    nonemptyString(value.name) &&
     typeof value.status === 'string' &&
     nullableStringField(value, 'conclusion') &&
     nullableStringField(value, 'startedAt') &&
@@ -373,7 +373,7 @@ function inlineStatusContextNode(value: unknown): value is GraphqlStatusContextN
   if (!recordValue(value)) return false;
   return (
     value.__typename === 'StatusContext' &&
-    typeof value.context === 'string' &&
+    nonemptyString(value.context) &&
     typeof value.state === 'string' &&
     typeof value.isRequired === 'boolean'
   );
@@ -516,11 +516,8 @@ function inlineCheckEvidence(
     rows.push(row);
   }
   const deduped = dedupeRollupRows(rows);
-  const checks = deduped.map(row => row.info).filter(c => c.name !== '');
-  const requiredChecks = deduped
-    .filter(row => row.required)
-    .map(row => row.info)
-    .filter(c => c.name !== '');
+  const checks = deduped.map(row => row.info);
+  const requiredChecks = deduped.filter(row => row.required).map(row => row.info);
   return { checks, requiredChecks };
 }
 
@@ -702,19 +699,21 @@ function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
   }
 }
 
+type RulesetRule = {
+  type?: string;
+  parameters?: {
+    required_status_checks?: Array<{
+      context?: string;
+      integration_id?: number | string | null;
+    }>;
+  };
+};
+
 type Ruleset = {
   id?: number;
   enforcement?: string;
   conditions?: { ref_name?: { include?: string[]; exclude?: string[] } };
-  rules?: Array<{
-    type?: string;
-    parameters?: {
-      required_status_checks?: Array<{
-        context?: string;
-        integration_id?: number | string | null;
-      }>;
-    };
-  }>;
+  rules?: RulesetRule[];
 };
 
 /** Match the limited glob syntax used by ruleset ref conditions without
@@ -788,28 +787,36 @@ const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
   return anyRefMatches(condition.include, baseRef) && !anyRefMatches(condition.exclude, baseRef);
 };
 
+/** Every required-check declaration in already-applicable rules, in
+ *  declaration order. */
+const requiredRuleDeclarations = (
+  rules: readonly RulesetRule[]
+): Array<{ context?: string; integration_id?: number | string | null }> =>
+  rules
+    .filter(rule => rule.type === 'required_status_checks')
+    .flatMap(rule => rule.parameters?.required_status_checks ?? []);
+
 /** Every required-check declaration of the applicable live rulesets,
  *  in declaration order. */
 const requiredDeclarations = (
   rulesets: Ruleset[],
   baseRef: string
 ): Array<{ context?: string; integration_id?: number | string | null }> =>
-  rulesets
-    .filter(r => r.enforcement !== 'disabled')
-    .filter(r => appliesToRef(r, baseRef))
-    .flatMap(r =>
-      (r.rules ?? [])
-        .filter(rule => rule.type === 'required_status_checks')
-        .flatMap(rule => rule.parameters?.required_status_checks ?? [])
-    );
+  requiredRuleDeclarations(
+    rulesets
+      .filter(r => r.enforcement !== 'disabled')
+      .filter(r => appliesToRef(r, baseRef))
+      .flatMap(r => r.rules ?? [])
+  );
 
-const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
-  ...new Set(
-    requiredDeclarations(rulesets, baseRef).flatMap(check =>
-      check.context === undefined ? [] : [check.context]
-    )
-  ),
+const contextsFromDeclarations = (
+  declarations: readonly { context?: string; integration_id?: number | string | null }[]
+): string[] => [
+  ...new Set(declarations.flatMap(check => (check.context === undefined ? [] : [check.context]))),
 ];
+
+const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] =>
+  contextsFromDeclarations(requiredDeclarations(rulesets, baseRef));
 
 /** The required checks with their integration pins (bro-3ski8) —
  *  deduped by context, pinned over unpinned. A pin is strictly more
@@ -838,9 +845,11 @@ const specUpgrades = (
   return existing.app === undefined;
 };
 
-const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] => {
+const specsFromDeclarations = (
+  declarations: readonly { context?: string; integration_id?: number | string | null }[]
+): RequiredCheckSpec[] => {
   const byName = new Map<string, RequiredCheckSpec>();
-  for (const check of requiredDeclarations(rulesets, baseRef)) {
+  for (const check of declarations) {
     if (check.context === undefined) continue;
     const pin = pinOf(check);
     if (!specUpgrades(byName.get(check.context), pin)) continue;
@@ -851,11 +860,71 @@ const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[
   return [...byName.values()];
 };
 
+const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] =>
+  specsFromDeclarations(requiredDeclarations(rulesets, baseRef));
+
 function listedRulesets(raw: unknown): Ruleset[] {
   const pages = Array.isArray(raw) ? raw : [];
   return pages
     .flatMap(page => (Array.isArray(page) ? page : [page]))
     .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+}
+
+function branchRules(raw: unknown): RulesetRule[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  if (raw.some(rule => typeof rule !== 'object' || rule === null)) return undefined;
+  return raw as RulesetRule[];
+}
+
+function snapshotFromBranchRules(rules: readonly RulesetRule[]): RequiredCheckSnapshot {
+  const declarations = requiredRuleDeclarations(rules);
+  return {
+    contexts: contextsFromDeclarations(declarations),
+    specs: specsFromDeclarations(declarations),
+  };
+}
+
+function branchRulesPath(repo: string, baseRef: string): string {
+  return `repos/${repo}/rules/branches/${encodeURIComponent(baseRef)}`;
+}
+
+/** The branch-rules endpoint answers the already-effective rules for the
+ *  exact base branch in one call, including `~DEFAULT_BRANCH` rulesets.
+ *  Older/unsupported hosts fall back to the ruleset list+detail reads;
+ *  wrapper quota is deterministic backpressure and never falls back. */
+function branchRuleSnapshot(
+  repo: string,
+  baseRef: string,
+  read: (path: string) => unknown
+): RequiredCheckSnapshot | undefined {
+  let raw: unknown;
+  try {
+    raw = read(branchRulesPath(repo, baseRef));
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    return undefined;
+  }
+  const rules = branchRules(raw);
+  return rules === undefined ? undefined : snapshotFromBranchRules(rules);
+}
+
+async function branchRuleSnapshotAsync(
+  repo: string,
+  baseRef: string
+): Promise<RequiredCheckSnapshot | undefined> {
+  let raw: unknown;
+  try {
+    raw = await ghJsonAsync<unknown>(['api', branchRulesPath(repo, baseRef)]);
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    return undefined;
+  }
+  const rules = branchRules(raw);
+  return rules === undefined ? undefined : snapshotFromBranchRules(rules);
 }
 
 const rulesetId = (ruleset: Ruleset): number => {
@@ -901,7 +970,10 @@ function applicableRulesets(
  *  evidence poll pays one ruleset fetch and the two answers can never
  *  observe different PR bases (bro-3ski8). */
 function requiredCheckSnapshot(t: PrTarget, knownBaseRef?: string): RequiredCheckSnapshot {
-  const { rulesets, baseRef } = applicableRulesets(t, knownBaseRef);
+  const { baseRef } = knownBaseRef === undefined ? prMeta(t) : { baseRef: knownBaseRef };
+  const branch = branchRuleSnapshot(t.repo, baseRef, path => ghJson<unknown>(['api', path]));
+  if (branch !== undefined) return branch;
+  const { rulesets } = applicableRulesets(t, baseRef);
   return { contexts: requiredContexts(rulesets, baseRef), specs: requiredSpecs(rulesets, baseRef) };
 }
 
@@ -1935,6 +2007,8 @@ async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo
 
 async function requiredStatusChecksAsync(t: PrTarget, knownBaseRef?: string): Promise<string[]> {
   const { baseRef } = knownBaseRef === undefined ? await prMetaAsync(t) : { baseRef: knownBaseRef };
+  const branch = await branchRuleSnapshotAsync(t.repo, baseRef);
+  if (branch !== undefined) return branch.contexts;
   const raw = await ghJsonAsync<unknown>([
     'api',
     '--paginate',
@@ -2175,9 +2249,10 @@ interface AsyncMergeResult {
  *  Unparseable input reads as "no status", which the caller treats as
  *  unobservable rather than as a verdict. */
 function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
-  const infrastructure = res.err || res.out;
-  if (isDevinGhQuotaText(infrastructure)) {
-    throw new Error(infrastructure);
+  for (const infrastructure of [res.err, res.out]) {
+    if (isDevinGhQuotaText(infrastructure)) {
+      throw new Error(infrastructure);
+    }
   }
   for (const text of [res.out, res.err]) {
     const start = text.indexOf('{');
@@ -2986,7 +3061,23 @@ function executeThreadMutationPhase(
   for (let start = 0; start < items.length; start += THREAD_MUTATION_BATCH_SIZE) {
     const chunkItems = items.slice(start, start + THREAD_MUTATION_BATCH_SIZE);
     const chunk = chunkItems.map(item => item.mutation);
-    const chunkOutcomes = executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk);
+    let chunkOutcomes: ReviewThreadMutationOutcome[];
+    try {
+      chunkOutcomes = executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk);
+    } catch (err) {
+      if (!isDevinGhQuotaError(err)) {
+        throw err;
+      }
+      // Wrapper quota is local pre-send backpressure: this chunk and every
+      // later chunk were not attempted, while earlier chunk outcomes stay
+      // visible so the act caller can settle their bookkeeping before
+      // reporting the failure.
+      const error = err instanceof Error ? err.message : 'gh quota blocked the thread mutation';
+      for (const item of chunkItems) {
+        outcomes.set(item.index, { ok: false, error });
+      }
+      return outcomes;
+    }
     const outcomeIterator = chunkOutcomes.values();
     chunkItems.forEach(item => {
       // Both producers above contract one outcome per input mutation, so the

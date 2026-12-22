@@ -9,6 +9,7 @@ import {
   commitCheckRunsPath,
   parseAnnotationScanEvidence,
   recordAnnotationRunCount,
+  restRunRelevant,
   runAnnotationsPath,
   type AnnotationCheckRun,
   type AnnotationRunCount,
@@ -72,11 +73,12 @@ async function annotationRunCountAsync(input: AnnotationRunInput): Promise<numbe
 async function restRunCountsAsync(
   input: AnnotationScanInput,
   runs: AnnotationCheckRun[],
+  out: Map<string, number | null>,
   evidence?: ReadonlyMap<string, number>
 ): Promise<AnnotationRunCount[]> {
   // A page's annotation fetches are independent — overlap them, but bounded:
   // each fetch is a ~50MB gh child and a CI suite runs tens of check-runs.
-  const relevant = runs.filter(run => input.names === undefined || input.names.has(run.name));
+  const relevant = runs.filter(run => restRunRelevant(out, run, input.names));
   const results: AnnotationRunCount[] = [];
   await pooled(relevant, 4, async run => {
     const count =
@@ -94,7 +96,7 @@ async function checkAnnotationsRestAsync(
   const out = new Map<string, number | null>();
   for (let page = 1; ; page += 1) {
     const runs = await annotationCheckRunsAsync(input, page);
-    const results = await restRunCountsAsync(input, runs, evidence);
+    const results = await restRunCountsAsync(input, runs, out, evidence);
     for (const result of results) {
       recordAnnotationRunCount(out, result);
     }

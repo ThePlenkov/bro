@@ -125,6 +125,13 @@ case "$1 $2" in
       *"dismissPullRequestReview"*) if [ -n "$FAKE_GH_DISMISS_ERR" ]; then echo "$FAKE_GH_DISMISS_ERR" >&2; exit 1; fi
           echo '{"data":{"dismissPullRequestReview":{"pullRequestReview":{"id":"PRR_dismissed","state":"DISMISSED"}}}}' ;;
       *"m0:"*) if [ -n "$FAKE_GH_BATCH_TRANSPORT_ERR" ]; then echo "\${FAKE_GH_BATCH_TRANSPORT_TEXT:-transport offline}" >&2; exit 1; fi
+          if [ -n "$FAKE_GH_BATCH_QUOTA_AFTER" ]; then
+            count=0; if [ -f "$FAKE_GH_BATCH_COUNT_FILE" ]; then count=$(cat "$FAKE_GH_BATCH_COUNT_FILE"); fi
+            count=$((count + 1)); echo "$count" > "$FAKE_GH_BATCH_COUNT_FILE"
+            if [ "$count" -gt "$FAKE_GH_BATCH_QUOTA_AFTER" ]; then
+              echo 'gh was blocked by Devin, not by GitHub. retry in 12s' >&2; exit 1
+            fi
+          fi
           case "$@" in
             *addPullRequestReviewThreadReply*) if [ -n "$FAKE_GH_REPLY_BATCH_OUT" ]; then echo "$FAKE_GH_REPLY_BATCH_OUT"; exit 0; fi ;;
             *resolveReviewThread*) if [ -n "$FAKE_GH_RESOLVE_BATCH_OUT" ]; then echo "$FAKE_GH_RESOLVE_BATCH_OUT"; exit 0; fi ;;
@@ -147,6 +154,7 @@ case "$1 $2" in
       *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
           echo "$FAKE_GH_ASYNC_POLL" ;;
+      *rules/branches/*) echo "$FAKE_GH_BRANCH_RULES" ;;
       *rulesets/101) echo "$FAKE_GH_RULESET_101" ;;
       *rulesets/102) echo "$FAKE_GH_RULESET_102" ;;
       */pulls/*) if [ -z "$3" ]; then
@@ -378,11 +386,6 @@ function projectionCheckSuite(
 function inlineProjectionRows(): unknown[] {
   return [
     inlineCheckRun({
-      name: '',
-      startedAt: '2026-01-02T00:06:00Z',
-      checkSuite: projectionCheckSuite('Empty'),
-    }),
-    inlineCheckRun({
       name: 'lint',
       status: 'IN_PROGRESS',
       conclusion: null,
@@ -582,6 +585,7 @@ describe('githubReview', { skip: WIN32 }, () => {
       [{ files: closedPage([null]) }, ['files']],
       [{ ...headCommit({ contexts: { pageInfo: { hasNextPage: true }, nodes: [] } }) }, ['checks']],
       [{ ...headCommit({ contexts: closedPage([{ __typename: 'CheckRun' }]) }) }, ['checks']],
+      [{ ...headCommit({ contexts: closedPage([inlineCheckRun({ name: '' })]) }) }, ['checks']],
       [{ commits: { nodes: [{ commit: {} }] } }, ['checks']],
     ];
 
@@ -984,6 +988,29 @@ describe('githubReview', { skip: WIN32 }, () => {
       const lines = readFileSync(log, 'utf8');
       const listFetches = lines.match(/rulesets\?includes_parents=true/g) ?? [];
       assert.equal(listFetches.length, 1, 'one ruleset-list fetch per snapshot');
+    });
+  });
+
+  test('requiredStatusChecks prefers effective branch rules, including default-branch rulesets', () => {
+    const branchRules = JSON.stringify([
+      {
+        type: 'required_status_checks',
+        parameters: {
+          required_status_checks: [
+            { context: 'main', integration_id: 15368 },
+            { context: 'SonarCloud Code Analysis', integration_id: 12526 },
+          ],
+        },
+      },
+    ]);
+    withFakeGh({ FAKE_GH_BRANCH_RULES: branchRules }, log => {
+      assert.deepEqual(githubReview().requiredStatusChecks?.(target), [
+        'main',
+        'SonarCloud Code Analysis',
+      ]);
+      const lines = readFileSync(log, 'utf8');
+      assert.match(lines, /repos\/acme\/widgets\/rules\/branches\/main/);
+      assert.doesNotMatch(lines, /rulesets\?includes_parents=true/);
     });
   });
 
@@ -1429,6 +1456,42 @@ describe('githubReview', { skip: WIN32 }, () => {
       const lines = readFileSync(log, 'utf8');
       assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 2);
     });
+  });
+
+  test('applyThreadMutations preserves completed chunk outcomes when quota stops a later chunk', () => {
+    const data = Object.fromEntries(
+      Array.from({ length: 25 }, (_, i) => [`m${i}`, { thread: { isResolved: true } }])
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'bro-batch-quota-'));
+    const countFile = join(dir, 'count');
+    withFakeGh(
+      {
+        FAKE_GH_BATCH_OUT: JSON.stringify({ data }),
+        FAKE_GH_BATCH_QUOTA_AFTER: '1',
+        FAKE_GH_BATCH_COUNT_FILE: countFile,
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.(
+          Array.from({ length: 26 }, (_, i) => ({
+            action: 'resolve' as const,
+            threadId: `THR_${i}`,
+          }))
+        );
+        assert.equal(outcomes?.length, 26);
+        assert.deepEqual(
+          outcomes?.slice(0, 25).map(o => o.ok),
+          Array(25).fill(true)
+        );
+        assert.equal(outcomes?.[25]?.ok, false);
+        assert.match(
+          outcomes?.[25]?.ok === false ? outcomes[25].error : '',
+          /gh was blocked by Devin, not by GitHub/
+        );
+        const lines = readFileSync(log, 'utf8');
+        assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 2);
+      }
+    );
+    rmSync(dir, { recursive: true, force: true });
   });
 
   test('mergedPrInfo returns the mergedAt the API reports', () => {

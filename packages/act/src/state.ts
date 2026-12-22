@@ -317,6 +317,19 @@ async function reviewedShaEvidence(
   return orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target);
 }
 
+/** Label evidence: metadata inlines the complete page in the common case;
+ *  a truncated/missing page must pay the dedicated probe rather than drop
+ *  label-based merge routing and post-merge cleanup. */
+function labelEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  meta: PrMeta
+): Promise<string[] | undefined> {
+  if (meta.labels !== undefined) return Promise.resolve(meta.labels);
+  if (typeof rev.labels !== 'function') return Promise.resolve(undefined);
+  return Promise.resolve().then(() => rev.labels(target));
+}
+
 /** Ruleset-required contexts. The already-fetched metadata base ref is
  *  threaded through so ruleset resolution does not pay a duplicate PR
  *  metadata host call. */
@@ -527,10 +540,15 @@ async function fetchState(
   // as [] makes fixRounds fall to zero and can silently omit the
   // merge-cycle's classify action. Hosts that inline the complete review
   // page in metadata (GitHub) avoid the extra probe entirely.
-  const shas = await reviewedShaEvidence(rev, target, meta);
-  // The caller already paid for PR metadata; pass its base ref through so
-  // ruleset evaluation does not pay a duplicate metadata host call.
-  const rulesetRequired = await rulesetRequiredContexts(rev, target, meta.baseRef);
+  // Metadata decides which probes are necessary; the independent fallback
+  // probes then overlap instead of adding serial host latency.
+  const [shas, labels, rulesetRequired] = await Promise.all([
+    reviewedShaEvidence(rev, target, meta),
+    labelEvidence(rev, target, meta),
+    // The caller already paid for PR metadata; pass its base ref through so
+    // ruleset evaluation does not pay a duplicate metadata host call.
+    rulesetRequiredContexts(rev, target, meta.baseRef),
+  ]);
   const rules = ignoreRules(opts?.ignoreChecks ?? []);
   const alerts: string[] = [];
   const history = opts?.checkHistory ?? null;
@@ -730,7 +748,7 @@ async function fetchState(
     reviewDecision,
     vetoReviews,
     mergedBy: meta.mergedBy,
-    labels: meta.labels,
+    labels,
     mergeSha: meta.mergeSha,
     humanApproval,
     humanApprovalReason,

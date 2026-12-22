@@ -40,6 +40,7 @@ function fakeRev(checks: CheckInfo[], threads: ReviewThread[]): ReviewFacade {
     checks: () => checks,
     checkAnnotations: () => new Map(),
     reviewedShas: () => [SHA],
+    labels: () => [],
   } as unknown as ReviewFacade;
 }
 
@@ -258,6 +259,20 @@ describe('fetchPrActState — conditional ignoreChecks', () => {
       ]);
     const s = await fetchPrActState(rev, target, {});
     assert.equal(s.sastPending, 3);
+  });
+});
+
+describe('fetchPrActState — metadata fallback evidence', () => {
+  test('labels fall back to the dedicated probe when metadata omits them', async () => {
+    const rev = fakeRev([], []);
+    let calls = 0;
+    rev.labels = () => {
+      calls += 1;
+      return ['bug'];
+    };
+    const state = await fetchPrActState(rev, target, {});
+    assert.deepEqual(state.labels, ['bug']);
+    assert.equal(calls, 1);
   });
 });
 
