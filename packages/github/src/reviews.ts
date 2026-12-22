@@ -870,10 +870,30 @@ function listedRulesets(raw: unknown): Ruleset[] {
     .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
 }
 
+function validBranchRule(rule: unknown): rule is RulesetRule {
+  if (typeof rule !== 'object' || rule === null) return false;
+  const candidate = rule as RulesetRule;
+  if (candidate.type !== 'required_status_checks') return true;
+  const parameters = (rule as { parameters?: unknown }).parameters;
+  if (typeof parameters !== 'object' || parameters === null) return false;
+  const checks = (parameters as { required_status_checks?: unknown }).required_status_checks;
+  if (!Array.isArray(checks)) return false;
+  return checks.every(check => {
+    if (typeof check !== 'object' || check === null) return false;
+    const declaration = check as { context?: unknown; integration_id?: unknown };
+    const integration = declaration.integration_id;
+    return (
+      typeof declaration.context === 'string' &&
+      declaration.context !== '' &&
+      (integration == null || typeof integration === 'string' || typeof integration === 'number')
+    );
+  });
+}
+
 function branchRules(raw: unknown): RulesetRule[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  if (raw.some(rule => typeof rule !== 'object' || rule === null)) return undefined;
-  return raw as RulesetRule[];
+  if (!raw.every(validBranchRule)) return undefined;
+  return raw;
 }
 
 function snapshotFromBranchRules(rules: readonly RulesetRule[]): RequiredCheckSnapshot {
@@ -2981,23 +3001,33 @@ function applyThreadMutationDirect(mutation: ReviewThreadMutation): void {
 function fallbackThreadMutations(
   mutations: readonly ReviewThreadMutation[]
 ): ReviewThreadMutationOutcome[] {
-  return mutations.map(mutation => {
+  const outcomes: ReviewThreadMutationOutcome[] = [];
+  let quotaError: string | undefined;
+  for (const mutation of mutations) {
+    if (quotaError !== undefined) {
+      outcomes.push({ ok: false, error: quotaError });
+      continue;
+    }
     try {
       applyThreadMutationDirect(mutation);
-      return { ok: true };
+      outcomes.push({ ok: true });
     } catch (err) {
-      // Wrapper quota is deterministic local backpressure: the mutation never
-      // reached GitHub, and retrying the same operation one-by-one would only
-      // cascade more blocked mutations. The gh boundary already preserved
-      // only the canonical marker and any numeric retry hint.
-      if (isDevinGhQuotaError(err)) {
-        throw err;
+      // Wrapper quota is deterministic local backpressure: this mutation never
+      // reached GitHub, and later direct mutations must not cascade more
+      // blocked calls. Earlier successful outcomes stay visible so a retry
+      // does not duplicate writes that already landed.
+      const error = err instanceof Error ? err.message : 'host thread mutation failed';
+      if (isDevinGhQuotaText(error)) {
+        quotaError = error;
+        outcomes.push({ ok: false, error: quotaError });
+        continue;
       }
       // Host errors can quote the mutation input; the outcome attributes
       // the failure without replaying untrusted content into a later error.
-      return { ok: false, error: 'host thread mutation failed' };
+      outcomes.push({ ok: false, error: 'host thread mutation failed' });
     }
-  });
+  }
+  return outcomes;
 }
 
 function mutationErrorHitsAlias(errors: unknown, alias: string): boolean {
@@ -3102,6 +3132,13 @@ function executeThreadMutationPhase(
         }
       );
     });
+    const quotaOutcome = chunkOutcomes.find(
+      outcome => outcome.ok === false && isDevinGhQuotaText(outcome.error)
+    );
+    if (quotaOutcome !== undefined && quotaOutcome.ok === false) {
+      quotaStop.error = quotaOutcome.error;
+      return outcomes;
+    }
   }
   return outcomes;
 }

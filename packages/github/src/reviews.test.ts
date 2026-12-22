@@ -138,6 +138,14 @@ case "$1 $2" in
           esac
           if [ -n "$FAKE_GH_BATCH_OUT" ]; then echo "$FAKE_GH_BATCH_OUT";
           else echo '{"data":{"m0":{"thread":{"isResolved":true}}}}'; fi ;;
+      *addPullRequestReviewThreadReply*|*resolveReviewThread*) if [ -n "$FAKE_GH_DIRECT_QUOTA_AFTER" ]; then
+            count=0; if [ -f "$FAKE_GH_DIRECT_COUNT_FILE" ]; then count=$(cat "$FAKE_GH_DIRECT_COUNT_FILE"); fi
+            count=$((count + 1)); echo "$count" > "$FAKE_GH_DIRECT_COUNT_FILE"
+            if [ "$count" -gt "$FAKE_GH_DIRECT_QUOTA_AFTER" ]; then
+              echo 'gh was blocked by Devin, not by GitHub. retry in 12s' >&2; exit 1
+            fi
+          fi
+          echo '{}' ;;
       *"headRefOid headRefName baseRefName"*) echo "$FAKE_GH_PR_META" ;;
       *) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"THR_1","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"author":{"login":"reviewer-bot","__typename":"Bot"},"path":"a.ts","line":3,"body":"fix this","createdAt":"2026-01-01"}]}}]}}}}}' ;;
     esac ;;
@@ -1014,6 +1022,35 @@ describe('githubReview', { skip: WIN32 }, () => {
     });
   });
 
+  test('requiredStatusChecks falls back when a branch required-check rule is malformed', () => {
+    const detail = JSON.stringify({
+      enforcement: 'active',
+      conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } },
+      rules: [
+        {
+          type: 'required_status_checks',
+          parameters: { required_status_checks: [{ context: 'build-test' }] },
+        },
+      ],
+    });
+    withFakeGh(
+      {
+        FAKE_GH_BRANCH_RULES: JSON.stringify([
+          { type: 'required_status_checks', parameters: { required_status_checks: [{}] } },
+        ]),
+        FAKE_GH_RULESETS_LIST: JSON.stringify([[{ id: 101, enforcement: 'active', name: 'main' }]]),
+        FAKE_GH_RULESET_101: detail,
+      },
+      log => {
+        assert.deepEqual(githubReview().requiredStatusChecks?.(target), ['build-test']);
+        const lines = readFileSync(log, 'utf8');
+        assert.match(lines, /repos\/acme\/widgets\/rules\/branches\/main/);
+        assert.match(lines, /rulesets\?includes_parents=true/);
+        assert.match(lines, /repos\/acme\/widgets\/rulesets\/101/);
+      }
+    );
+  });
+
   test('requiredStatusChecks resolves detail documents, never summary-only list rows', () => {
     const detail = (include: string[], contexts: string[]) =>
       JSON.stringify({
@@ -1507,6 +1544,37 @@ describe('githubReview', { skip: WIN32 }, () => {
         }
         const lines = readFileSync(log, 'utf8');
         assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
+      }
+    );
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('applyThreadMutations preserves direct writes that landed before fallback quota', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-direct-quota-'));
+    const countFile = join(dir, 'count');
+    withFakeGh(
+      {
+        FAKE_GH_BATCH_TRANSPORT_ERR: '1',
+        FAKE_GH_DIRECT_QUOTA_AFTER: '1',
+        FAKE_GH_DIRECT_COUNT_FILE: countFile,
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.([
+          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+          { action: 'reply', threadId: 'THR_2', body: 'fixed' },
+          { action: 'reply', threadId: 'THR_3', body: 'fixed' },
+        ]);
+        assert.deepEqual(
+          outcomes?.map(o => o.ok),
+          [true, false, false]
+        );
+        assert.equal(outcomes?.[0]?.ok, true);
+        for (const outcome of outcomes?.slice(1) ?? []) {
+          assert.equal(outcome.ok, false);
+          assert.match(outcome.ok === false ? outcome.error : '', /gh was blocked by Devin/);
+        }
+        const lines = readFileSync(log, 'utf8');
+        assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 3);
       }
     );
     rmSync(dir, { recursive: true, force: true });
