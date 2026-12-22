@@ -29,6 +29,7 @@ import {
   emitLifecycle,
   ensureAuth,
   hasHelpFlag,
+  isDevinGhQuotaError,
   type PrTarget,
   type ReviewFacade,
   type ReviewThread,
@@ -826,7 +827,10 @@ function applyMutationsIndividually(
     try {
       applyOneMutation(rev, mutation);
       return { ok: true };
-    } catch {
+    } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       if (owner !== undefined) {
         failedOwners.add(owner);
       }
@@ -847,7 +851,10 @@ function batchMutationOutcomes(
     if (outcomes.length === mutations.length) {
       return outcomes;
     }
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     // a connector violating the outcome contract cannot attribute what
     // it already wrote; fail the batch honestly rather than guessing
   }

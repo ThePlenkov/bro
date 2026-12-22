@@ -3,6 +3,7 @@
  * instead of a bespoke watcher prompt. `bro act wait` settles when nothing
  * is pending: gate OK, threads/failures to act on, or timeout.
  */
+import { isDevinGhQuotaError } from '@broject/core';
 import type { ExitGate, PrActState } from './types.ts';
 import { rebaseNeeded } from './exit-gate.ts';
 import { watchBegin, watchEnd, type PendingWatch } from './pending-watch.ts';
@@ -91,6 +92,23 @@ export function gatePending(state: PrActState): boolean {
 
 const sleep = (ms: number): Promise<void> => new Promise<void>(r => setTimeout(r, ms));
 
+/** Devin wrapper quota is deterministic backpressure, not a transient
+ *  host error: propagate before the retry budget or callback consume it. */
+function throwIfGhQuota(err: unknown): void {
+  if (isDevinGhQuotaError(err)) {
+    throw err;
+  }
+}
+
+/** A fetch failure is terminal once the transient-error budget is spent,
+ *  or once the wait itself has run out of time. Quota classification stays
+ *  outside this predicate so wrapper backpressure always fails before
+ *  either budget is consumed. */
+function terminalFetchError(consecutive: number, maxErrors: number, deadline: number): boolean {
+  if (consecutive >= maxErrors) return true;
+  return Date.now() >= deadline;
+}
+
 export async function waitForGate(
   fetch: () => Promise<{ state: PrActState; gate: ExitGate }>,
   opts: WaitOptions = {}
@@ -137,9 +155,14 @@ export async function waitForGate(
         result = await fetch();
         fetchErrors = 0;
       } catch (err) {
+        // Devin's wrapper never reached GitHub when its budget refuses
+        // gh. Sleeping and polling again is deterministically another
+        // blocked call, unlike the transient host errors maxFetchErrors
+        // exists to absorb — propagate the real retry hint immediately.
+        throwIfGhQuota(err);
         fetchErrors += 1;
         opts.onError?.(err, fetchErrors);
-        if (fetchErrors >= maxErrors || Date.now() >= deadline) {
+        if (terminalFetchError(fetchErrors, maxErrors, deadline)) {
           throw err;
         }
         await nap(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
@@ -156,12 +179,10 @@ export async function waitForGate(
       // clock, not inherit the previous head's green age
       const greenNow = !gatePending(state) && gate.ok && state.state === 'OPEN';
       greenSince = greenNow ? (greenSince ?? Date.now()) : null;
-      // BEHIND settles the wait, but it isn't a verdict — when it's the
-      // ONLY blocker (gate.blockers is just the behind entry) and the
-      // branch still merges cleanly, an update pushes a new head and the
-      // gate recomputes. The endpoint answers 202 before the head moves:
-      // a poll still showing the sha we just updated means "landing",
-      // keep waiting rather than settling or re-updating.
+      // BEHIND settles the wait, but it isn't a verdict — the endpoint
+      // answers 202 before the head moves, so a poll still showing the sha
+      // we just updated means "landing". Keep waiting rather than settling
+      // or re-updating; a new settled blocker falls through immediately.
       if (
         !gatePending(state) &&
         state.state === 'OPEN' &&
@@ -169,19 +190,12 @@ export async function waitForGate(
         opts.updateBranch &&
         Date.now() < deadline
       ) {
-        // The update we requested is still landing — keep polling only
-        // while BEHIND remains the sole blocker on a mergeable PR; a new
-        // settled blocker (fresh thread, failed check) must fall through
-        // and settle immediately, not wait out the deadline.
-        if (
-          state.headSha === updatedSha &&
-          state.mergeable === 'MERGEABLE' &&
-          gate.blockers.length === 1
-        ) {
-          await nap(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
-          continue;
-        }
-        if (state.mergeable === 'MERGEABLE' && gate.blockers.length === 1) {
+        const soleMergeableBehind = state.mergeable === 'MERGEABLE' && gate.blockers.length === 1;
+        if (soleMergeableBehind) {
+          if (state.headSha === updatedSha) {
+            await nap(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+            continue;
+          }
           if (await opts.updateBranch(state)) {
             updatedSha = state.headSha;
             await nap(Math.min(5_000, Math.max(0, deadline - Date.now())));

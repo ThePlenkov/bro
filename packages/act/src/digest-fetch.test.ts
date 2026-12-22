@@ -95,6 +95,25 @@ test('an empty digest never pins — a broken probe cannot freeze the waiter on 
   assert.equal(fullCalls, 2, 'every poll pays the full fetch — never a false unchanged verdict');
 });
 
+test('invalidate drops the pin even when the digest itself never moved', async () => {
+  let fullCalls = 0;
+  const fetcher = digestGatedFetcher(
+    async () => {
+      fullCalls += 1;
+      return { n: fullCalls };
+    },
+    async () => 'same-digest'
+  );
+  await fetcher();
+  const cached = await fetcher();
+  assert.equal(cached.source, 'cached');
+  fetcher.invalidate();
+  const fresh = await fetcher();
+  assert.equal(fresh.source, 'full');
+  assert.equal(fresh.result.n, 2);
+  assert.equal(fullCalls, 2);
+});
+
 test('a throwing probe propagates — the poll fails loud, never silently caches', async () => {
   let fullCalls = 0;
   const fetcher = digestGatedFetcher(

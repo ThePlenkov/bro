@@ -25,21 +25,34 @@ export interface DigestFetchResult<T> {
   source: 'full' | 'cached';
 }
 
+export interface DigestGatedFetcher<T> {
+  (): Promise<DigestFetchResult<T>>;
+  /** Drop the pinned digest/result pair. Needed when evidence outside the
+   *  digest (for example scanner annotations) proves the pinned result
+   *  stale even though the digest itself did not move. */
+  invalidate(): void;
+}
+
 export function digestGatedFetcher<T>(
   fullFetch: () => Promise<T>,
   probe: DigestProbe | null
-): () => Promise<DigestFetchResult<T>> {
+): DigestGatedFetcher<T> {
   if (probe === null) {
-    return async () => ({ result: await fullFetch(), source: 'full' });
+    const passthrough: DigestGatedFetcher<T> = async () => ({
+      result: await fullFetch(),
+      source: 'full' as const,
+    });
+    passthrough.invalidate = () => undefined;
+    return passthrough;
   }
   // One nullable slot instead of parallel reference/last vars — the
   // pairing can never tear, and the quiet-path check stays a single
   // comparison (codescene complex-conditional finding on #1822).
   let pinned: { digest: string; result: T } | null = null;
-  return async () => {
+  const fetcher: DigestGatedFetcher<T> = async () => {
     const digest = await probe();
     if (pinned?.digest === digest) {
-      return { result: pinned.result, source: 'cached' };
+      return { result: pinned.result, source: 'cached' as const };
     }
     const result = await fullFetch();
     // A probe that errors or returns garbage must never pin: an empty
@@ -49,6 +62,10 @@ export function digestGatedFetcher<T>(
     if (digest !== '') {
       pinned = { digest, result };
     }
-    return { result, source: 'full' };
+    return { result, source: 'full' as const };
   };
+  fetcher.invalidate = () => {
+    pinned = null;
+  };
+  return fetcher;
 }

@@ -7,6 +7,7 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_IGNORE_CONSECUTIVE_FAILURES,
   DEFAULT_IGNORE_THREAD_WINDOW_DAYS,
+  isDevinGhQuotaError,
 } from '@broject/core';
 import type {
   ApprovalProbeOpts,
@@ -14,6 +15,7 @@ import type {
   CheckInfo,
   IgnoreCheckEntry,
   IgnoreCheckRule,
+  PrMeta,
   PrTarget,
   ReviewFacade,
   ReviewThread,
@@ -137,7 +139,7 @@ async function sastCounts(
   rev: ReviewFacade,
   target: PrTarget,
   checks: CheckInfo[],
-  requiredNames: Set<string>,
+  loadRequiredNames: () => Promise<Set<string>>,
   headSha: string
 ): Promise<{ pending: number; unknown: number }> {
   const out = { pending: 0, unknown: 0 };
@@ -156,13 +158,25 @@ async function sastCounts(
       rev.checkAnnotationsAsync === undefined
         ? rev.checkAnnotations(target.repo, headSha, wanted)
         : await rev.checkAnnotationsAsync(target.repo, headSha, wanted);
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     // a transient check-runs failure must not sink the whole gate
     // state — every gated SAST check reads as "unknown" (required
     // ones count below)
     annotations = new Map(sastChecks.map(c => [c.name, null]));
   }
-  countFindings(sastChecks, annotations, requiredNames, out);
+  // Required-check membership is only needed when an annotation read is
+  // unknown. Fetching it eagerly costs one host call on every green gate.
+  let requiredNames: Set<string> | undefined;
+  for (const check of sastChecks) {
+    if (annotations.get(check.name) === null) {
+      requiredNames ??= await loadRequiredNames();
+      break;
+    }
+  }
+  countFindings(sastChecks, annotations, requiredNames ?? new Set(), out);
   return out;
 }
 
@@ -280,6 +294,77 @@ const orSync = <T, A extends unknown[]>(
   ...args: A
 ): Promise<T> =>
   asyncFn === undefined ? Promise.resolve().then(() => syncFn(...args)) : asyncFn(...args);
+
+/** Advisory probes degrade to unknown on transient host failures, but
+ *  wrapper quota is deterministic backpressure and must stay terminal. */
+function ignoreProbeFailure(err: unknown): undefined {
+  if (isDevinGhQuotaError(err)) {
+    throw err;
+  }
+  return undefined;
+}
+
+/** Review-history evidence: use the complete page inlined in metadata
+ *  when the host supplied one; otherwise pay the dedicated reviews read.
+ *  A failure is never an empty history — the probe itself propagates. */
+async function reviewedShaEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  meta: PrMeta
+): Promise<string[]> {
+  const inline = meta.reviewedShas ?? undefined;
+  if (inline !== undefined) return inline;
+  return orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target);
+}
+
+/** Label evidence: metadata inlines the complete page in the common case;
+ *  a truncated/missing page must pay the dedicated probe rather than drop
+ *  label-based merge routing and post-merge cleanup. */
+function labelEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  meta: PrMeta
+): Promise<string[] | undefined> {
+  if (meta.labels !== undefined) return Promise.resolve(meta.labels);
+  if (typeof rev.labels !== 'function') return Promise.resolve(undefined);
+  return Promise.resolve()
+    .then(() => rev.labels(target))
+    .catch(ignoreProbeFailure);
+}
+
+/** Ruleset-required contexts. The already-fetched metadata base ref is
+ *  threaded through so ruleset resolution does not pay a duplicate PR
+ *  metadata host call. */
+function rulesetRequiredContexts(
+  rev: ReviewFacade,
+  target: PrTarget,
+  baseRef: string
+): Promise<string[]> {
+  return orSync(
+    rev.requiredStatusChecksAsync?.bind(rev),
+    (t: PrTarget, knownBaseRef?: string) => rev.requiredStatusChecks?.(t, knownBaseRef) ?? [],
+    target,
+    baseRef
+  );
+}
+
+/** Veto detail is lazy and advisory: only a standing CHANGES_REQUESTED
+ *  pays the enumeration. Transient failure degrades to undefined while
+ *  wrapper quota remains terminal. */
+async function vetoReviewEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  reviewDecision: string | undefined
+): Promise<VetoReview[] | undefined> {
+  if (reviewDecision !== 'CHANGES_REQUESTED') return undefined;
+  if (rev.vetoReviews === undefined) return undefined;
+  try {
+    return await rev.vetoReviews(target);
+  } catch (err) {
+    ignoreProbeFailure(err);
+    return undefined;
+  }
+}
 
 export interface FetchPrActStateOpts {
   ignoreChecks?: IgnoreCheckEntry[];
@@ -434,8 +519,9 @@ async function fetchState(
   target: PrTarget,
   opts: FetchPrActStateOpts | undefined
 ): Promise<PrActState> {
-  // The reads are independent — overlap them. Inside a hook sweep each
-  // sync variant would serialize AND block the probe-timeout timers.
+  // Metadata decides which dedicated probes are still needed, so it
+  // reads first; the surviving fallbacks overlap below. Inside a hook
+  // sweep each sync variant would serialize AND block probe-timeout timers.
   const checksP = (requiredOnly: boolean): Promise<CheckInfo[]> =>
     orSync(
       rev.checksAsync?.bind(rev),
@@ -443,20 +529,27 @@ async function fetchState(
       target,
       requiredOnly
     );
-  const requiredStatusChecks =
-    rev.requiredStatusChecksAsync === undefined
-      ? Promise.resolve().then(() => rev.requiredStatusChecks?.(target) ?? [])
-      : Promise.resolve().then(() => rev.requiredStatusChecksAsync?.(target) ?? []);
-  const [meta, threads, checksAll, required, shas, rulesetRequired] = await Promise.all([
-    orSync(rev.prMetaAsync?.bind(rev), (t: PrTarget) => rev.prMeta(t), target),
-    rev.reviewThreads(target),
-    checksP(false),
-    checksP(true),
-    // A failed reviews endpoint is not an empty review history.  Treating it
-    // as [] makes fixRounds fall to zero and can silently omit the
-    // merge-cycle's classify action.
-    orSync(rev.reviewedShasAsync?.bind(rev), (t: PrTarget) => rev.reviewedShas(t), target),
-    requiredStatusChecks,
+  const meta = await orSync(rev.prMetaAsync?.bind(rev), (t: PrTarget) => rev.prMeta(t), target);
+  // Complete evidence inlined in metadata is already paid for; partial
+  // or absent evidence falls back to the facade's dedicated probes. The
+  // two fallback probes still overlap — the metadata read must finish
+  // first because it is what tells us whether they are needed at all.
+  const [threads, checksAll] = await Promise.all([
+    meta.threads === undefined ? rev.reviewThreads(target) : Promise.resolve(meta.threads),
+    meta.checks === undefined ? checksP(false) : Promise.resolve(meta.checks),
+  ]);
+  // A failed reviews endpoint is not an empty review history. Treating it
+  // as [] makes fixRounds fall to zero and can silently omit the
+  // merge-cycle's classify action. Hosts that inline the complete review
+  // page in metadata (GitHub) avoid the extra probe entirely.
+  // Metadata decides which probes are necessary; the independent fallback
+  // probes then overlap instead of adding serial host latency.
+  const [shas, labels, rulesetRequired] = await Promise.all([
+    reviewedShaEvidence(rev, target, meta),
+    labelEvidence(rev, target, meta),
+    // The caller already paid for PR metadata; pass its base ref through so
+    // ruleset evaluation does not pay a duplicate metadata host call.
+    rulesetRequiredContexts(rev, target, meta.baseRef),
   ]);
   const rules = ignoreRules(opts?.ignoreChecks ?? []);
   const alerts: string[] = [];
@@ -501,9 +594,12 @@ async function fetchState(
     .filter(name => !reportedNames.has(normalizeCheckName(name)));
 
   // "CI green" means every check — an optional check that fails is still
-  // a red job on the PR. Required names are only kept to decide whether a
-  // SAST annotation fetch failure counts as unknown below.
-  const requiredNames = new Set(required.map(c => c.name));
+  // a red job on the PR. Required names are read lazily below: they only
+  // decide whether a SAST annotation fetch failure counts as unknown.
+  const loadRequiredNames = async (): Promise<Set<string>> => {
+    const rows = meta.requiredChecks ?? (await checksP(true));
+    return new Set(rows.map(c => c.name));
+  };
   // Pending and failing split here: pending is worth
   // waiting out (act wait), failing is a settled verdict to act on.
   const ciChecks = gatedCiChecks(checks);
@@ -524,7 +620,7 @@ async function fetchState(
 
   // A SAST scan can report "success" while still carrying failure-level
   // annotations — inspect every non-skipped SAST check, not just pending.
-  const sast = await sastCounts(rev, target, checks, requiredNames, meta.headSha);
+  const sast = await sastCounts(rev, target, checks, loadRequiredNames, meta.headSha);
   const sastPending = sast.pending;
   const sastUnknown = sast.unknown;
 
@@ -546,7 +642,7 @@ async function fetchState(
           rev.humanApproved?.(t, o),
         target,
         { approvers }
-      ).catch((): undefined => undefined)
+      ).catch(ignoreProbeFailure)
     : undefined;
   // the #561 contract answered a bare boolean — the union type keeps
   // those connectors compiling; normalize it away here
@@ -584,14 +680,7 @@ async function fetchState(
   // probe Promise-returning but a non-async impl can throw BEFORE its
   // promise exists — a sync throw would escape the whole fetch (the
   // orSync .then rule, applied to a probe with no sync twin)
-  let vetoReviews: VetoReview[] | undefined;
-  if (reviewDecision === 'CHANGES_REQUESTED' && rev.vetoReviews !== undefined) {
-    try {
-      vetoReviews = await rev.vetoReviews(target);
-    } catch {
-      vetoReviews = undefined;
-    }
-  }
+  const vetoReviews = await vetoReviewEvidence(rev, target, reviewDecision);
   // the allowlist the verdict was probed under — cached entries must
   // not serve a caller trusting a different set (usable() compares)
   const humanApprovalApprovers = requireApproval ? [...approvers] : undefined;
@@ -618,14 +707,16 @@ async function fetchState(
     target.repo,
     target.pr,
     threads,
-    opts?.selfLogin
+    opts?.selfLogin ?? meta.viewerLogin
   );
 
   // A docs-only PR churns reviewer threads on every push — the tighter
   // docsMaxRounds cap moves the tail to debt sooner. The file list is
   // only probed while threads are open: that's the cap's sole consumer,
   // and it keeps a per-poll host call off a quiet PR.
-  const isDocsOnly = threads.some(t => !t.resolved) && (await docsOnlyPr(rev, target, opts));
+  const isDocsOnly =
+    threads.some(t => !t.resolved) &&
+    (await docsOnlyPr(rev, target, { docsPaths: opts?.docsPaths, files: meta.files }));
   const maxRounds = effectiveMaxRounds(
     opts?.maxRounds ?? 0,
     isDocsOnly,
@@ -641,6 +732,7 @@ async function fetchState(
     isDraft: meta.isDraft,
     mergeable: meta.mergeable,
     mergeState: meta.mergeState,
+    mergeRoute: meta.mergeRoute,
     openThreads: threads.filter(t => !t.resolved).length,
     threads,
     reopenedThreads,
@@ -658,6 +750,7 @@ async function fetchState(
     reviewDecision,
     vetoReviews,
     mergedBy: meta.mergedBy,
+    labels,
     mergeSha: meta.mergeSha,
     humanApproval,
     humanApprovalReason,
