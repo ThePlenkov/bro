@@ -3,7 +3,19 @@ import { describe, test } from 'node:test';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gh, ghTry, issueLink, osc8Link, prLink, prLinkTerm, prRefs, supportsOsc8 } from './gh.ts';
+import {
+  gh,
+  ghAsync,
+  ghTry,
+  ghTryAsync,
+  isDevinGhQuotaError,
+  issueLink,
+  osc8Link,
+  prLink,
+  prLinkTerm,
+  prRefs,
+  supportsOsc8,
+} from './gh.ts';
 
 describe('prLink', () => {
   test('renders a clickable markdown link', () => {
@@ -82,7 +94,7 @@ describe('issueLink', () => {
 
 /** A `gh` on PATH that runs the given shell body — the helpers shell out,
  *  so the contract under test is what they make of a child's exit. */
-function withFakeGh(body: string, fn: (log: string) => void): void {
+function armFakeGh(body: string): { log: string; restore: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'bro-fake-gh-'));
   const script = join(dir, 'gh');
   const log = join(dir, 'gh.log');
@@ -91,11 +103,30 @@ function withFakeGh(body: string, fn: (log: string) => void): void {
   writeFileSync(log, '');
   const prevPath = process.env.PATH;
   process.env.PATH = `${dir}:${prevPath}`;
+  return {
+    log,
+    restore: () => {
+      process.env.PATH = prevPath;
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function withFakeGh(body: string, fn: (log: string) => void): void {
+  const fake = armFakeGh(body);
   try {
-    fn(log);
+    fn(fake.log);
   } finally {
-    process.env.PATH = prevPath;
-    rmSync(dir, { recursive: true, force: true });
+    fake.restore();
+  }
+}
+
+async function withFakeGhAsync(body: string, fn: (log: string) => Promise<void>): Promise<void> {
+  const fake = armFakeGh(body);
+  try {
+    await fn(fake.log);
+  } finally {
+    fake.restore();
   }
 }
 
@@ -159,6 +190,62 @@ describe('gh failure reporting', () => {
     // open-PR REST page) crosses that cap easily.
     withFakeGh(`node -e 'process.stdout.write("x".repeat(2 * 1024 * 1024))'`, () => {
       assert.equal(gh(['api', 'repos/acme/widgets/pulls']).length, 2 * 1024 * 1024);
+    });
+  });
+
+  test('a wrapper quota refusal is canonicalized — hostile context never reaches the error', () => {
+    const body =
+      "echo 'evil-prefix gh was blocked by Devin, not by GitHub, retry in 60s evil-suffix' >&2\n" +
+      'exit 1';
+    withFakeGh(body, () => {
+      let thrown: unknown;
+      try {
+        gh(['pr', 'view', '7']);
+      } catch (err) {
+        thrown = err;
+      }
+      assert.ok(thrown instanceof Error);
+      assert.equal(isDevinGhQuotaError(thrown), true);
+      assert.match(thrown.message, /gh was blocked by Devin, not by GitHub\. Retry in 60s\./);
+      assert.doesNotMatch(thrown.message, /evil-prefix|evil-suffix/);
+    });
+  });
+
+  test('ghTry canonicalizes a quota marker on either stream into both diagnostics', () => {
+    withFakeGh("echo 'stdout-evil gh was blocked by Devin, not by GitHub more'\nexit 1", () => {
+      const res = ghTry(['pr', 'view', '7']);
+      assert.equal(res.code, 1);
+      assert.equal(res.err, 'gh was blocked by Devin, not by GitHub.');
+      assert.equal(res.out, res.err);
+      assert.doesNotMatch(res.err + res.out, /stdout-evil|more/);
+    });
+  });
+
+  test('non-numeric retry text is not preserved in the canonical quota message', () => {
+    withFakeGh("echo 'gh was blocked by Devin, not by GitHub. retry in never' >&2\nexit 1", () => {
+      assert.equal(ghTry(['pr', 'view', '7']).err, 'gh was blocked by Devin, not by GitHub.');
+    });
+  });
+
+  test('the async twins apply the same quota canonicalization', async () => {
+    const body =
+      "echo 'async-evil gh was blocked by Devin, not by GitHub. retry in 12s trailing' >&2\n" +
+      'exit 1';
+    await withFakeGhAsync(body, async () => {
+      let thrown: unknown;
+      try {
+        await ghAsync(['pr', 'view', '7']);
+      } catch (err) {
+        thrown = err;
+      }
+      assert.ok(thrown instanceof Error);
+      assert.equal(isDevinGhQuotaError(thrown), true);
+      assert.match(thrown.message, /gh was blocked by Devin, not by GitHub\. Retry in 12s\./);
+      assert.doesNotMatch(thrown.message, /async-evil|trailing/);
+
+      const res = await ghTryAsync(['pr', 'view', '7']);
+      assert.equal(res.err, 'gh was blocked by Devin, not by GitHub. Retry in 12s.');
+      assert.equal(res.out, res.err);
     });
   });
 });

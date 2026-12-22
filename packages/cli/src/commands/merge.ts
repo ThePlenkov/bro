@@ -151,9 +151,9 @@ function markReady(ctx: MergeCtx): void {
 type AutoMergeArm = 'armed' | 'refused' | 'unavailable';
 
 /** A wrapper-quota refusal is infrastructure backpressure, not a host
- *  verdict. The wrapper's own text carries the retry hint; surface it
- *  verbatim and make the run terminal so no fallback mutation spends
- *  more blocked calls. */
+ *  verdict. The gh boundary has already reduced it to the canonical
+ *  marker plus any numeric retry hint; surface that safe form and make
+ *  the run terminal so no fallback mutation spends more blocked calls. */
 function stopForGhQuota(attempt: string, err: string): void {
   console.error(
     `merge: ${attempt} blocked by the gh wrapper quota — ${err.trim()} — ` +
@@ -202,14 +202,17 @@ function parseTiming(argv: string[]): { interval: number; timeout: number } {
   };
 }
 
-/** The merge-decision facade has no digest probe: deleting the methods
- *  forces gateStateFetcher onto its full-fetch path even when the polling
- *  facade supports digest-gated quiet polls. Exported for regression tests. */
+/** The merge-decision facade has no digest probe: the override hides
+ *  those methods without copying the implementation object, so even a
+ *  custom connector whose methods live on its prototype is forced onto
+ *  gateStateFetcher's full-fetch path. Exported for regression tests. */
 export function decisionReviewFacade(rev: ReviewFacade): ReviewFacade {
-  const decisionRev = { ...rev };
-  delete decisionRev.prDigest;
-  delete decisionRev.prDigestAsync;
-  return decisionRev;
+  return new Proxy(rev, {
+    get(target, prop, receiver) {
+      if (prop === 'prDigest' || prop === 'prDigestAsync') return undefined;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
 }
 
 type GateFetch = ReturnType<typeof gateStateFetcher>;

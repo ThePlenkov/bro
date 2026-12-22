@@ -20,10 +20,34 @@ const GH_MAX_BUFFER = 64 * 1024 * 1024;
  *  budget refuses a command before gh even runs. That is infrastructure
  *  backpressure, not a GitHub verdict: mutation fallbacks must not treat
  *  it as a host refusal and burn more of the blocked budget. */
+const DEVIN_GH_QUOTA_MARKER_TEXT = 'gh was blocked by Devin, not by GitHub';
 const DEVIN_GH_QUOTA_MARKER = /gh was blocked by Devin, not by GitHub/i;
+// The wrapper's numeric backoff hint is the only payload-safe fragment.
+// The digit run is bounded by the input read exactly once — no nested
+// quantifier, so hostile output cannot turn this scan super-linear.
+const DEVIN_GH_RETRY_HINT = /\bretry in ([0-9]+)s\b/i;
 
 export function isDevinGhQuotaText(text: string): boolean {
   return DEVIN_GH_QUOTA_MARKER.test(text);
+}
+
+/** The quota refusal in its canonical, host-text-free form. A blocked
+ *  command's stderr/stdout is untrusted process output: echoing the text
+ *  around the marker can replay operator input or terminal control into
+ *  later errors. Keep the stable classifier sentence and, when present,
+ *  only the numeric retry hint. */
+function canonicalDevinGhQuota(text: string): string | undefined {
+  if (!isDevinGhQuotaText(text)) return undefined;
+  const retry = DEVIN_GH_RETRY_HINT.exec(text)?.[1];
+  return `${DEVIN_GH_QUOTA_MARKER_TEXT}.${retry === undefined ? '' : ` Retry in ${retry}s.`}`;
+}
+
+/** The canonical quota refusal when either stdio stream carries the
+ *  wrapper marker. A failure is attributed to quota when the marker is
+ *  present even if the other stream is hostile noise — the canonical
+ *  replacement is precisely how that noise stays out of diagnostics. */
+function devinGhQuotaFailure(stdout: string, stderr: string): string | undefined {
+  return canonicalDevinGhQuota(stderr) ?? canonicalDevinGhQuota(stdout);
 }
 
 export function isDevinGhQuotaError(error: unknown): boolean {
@@ -44,10 +68,14 @@ function stdioText(output: string | undefined): string {
  *  exit code. Never empty on a failure: an undiagnosable failure is its
  *  own bug. */
 function ghFailure(proc: SpawnSyncReturns<string>): string {
-  const err = stdioText(proc.stderr).trim();
+  const stdout = stdioText(proc.stdout);
+  const stderr = stdioText(proc.stderr);
+  const quota = devinGhQuotaFailure(stdout, stderr);
+  if (quota !== undefined) return quota;
+  const err = stderr.trim();
   if (err !== '') return err;
   if (proc.error !== undefined) return proc.error.message;
-  const out = stdioText(proc.stdout).trim();
+  const out = stdout.trim();
   if (out !== '') return out.length > 200 ? `${out.slice(0, 200)}…` : out;
   if (proc.signal !== null) return `signal ${proc.signal}`;
   return `exit ${proc.status ?? 'unknown'}`;
@@ -112,7 +140,8 @@ export function ghAsync(args: string[], cwd?: string, opts?: GhOpts): Promise<st
       if (code === 0) {
         return out;
       }
-      throw new Error(`gh ${args[0]} failed: ${err}`);
+      const quota = devinGhQuotaFailure(out, err);
+      throw new Error(`gh ${args[0]} failed: ${quota ?? err}`);
     });
   });
 }
@@ -139,12 +168,21 @@ export function ghTry(args: string[], cwd?: string): { code: number; out: string
     encoding: 'utf8',
     maxBuffer: GH_MAX_BUFFER,
   });
-  const err = stdioText(proc.stderr).trim();
+  const stdout = stdioText(proc.stdout);
+  const stderr = stdioText(proc.stderr).trim();
+  const code = proc.status ?? 1;
+  const quota = code === 0 ? undefined : devinGhQuotaFailure(stdout, stderr);
+  if (quota !== undefined) {
+    // A blocked command produced no trustworthy payload. Replace both
+    // streams: callers differ in whether they diagnose from err or out,
+    // and either path must fail safe into the same canonical text.
+    return { code, out: quota, err: quota };
+  }
   return {
-    code: proc.status ?? 1,
-    out: stdioText(proc.stdout),
+    code,
+    out: stdout,
     // a silent success stays silent; a silent FAILURE says why
-    err: err !== '' || proc.status === 0 ? err : ghFailure(proc),
+    err: stderr !== '' || proc.status === 0 ? stderr : ghFailure(proc),
   };
 }
 
@@ -174,8 +212,13 @@ export function ghTryAsync(
     }, timeoutMs);
     return done.then(r => {
       clearTimeout(timer);
+      const code = r.code ?? 1;
+      const quota = code === 0 ? undefined : devinGhQuotaFailure(r.out, r.err);
+      if (quota !== undefined) {
+        return { code, out: quota, err: quota };
+      }
       const err = timedOut ? `gh timed out after ${timeoutMs}ms` : r.err;
-      return { code: r.code ?? 1, out: r.out, err };
+      return { code, out: r.out, err };
     });
   });
 }

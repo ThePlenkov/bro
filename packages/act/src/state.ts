@@ -346,7 +346,8 @@ async function vetoReviewEvidence(
   try {
     return await rev.vetoReviews(target);
   } catch (err) {
-    return ignoreProbeFailure(err);
+    ignoreProbeFailure(err);
+    return undefined;
   }
 }
 
@@ -503,8 +504,9 @@ async function fetchState(
   target: PrTarget,
   opts: FetchPrActStateOpts | undefined
 ): Promise<PrActState> {
-  // The reads are independent — overlap them. Inside a hook sweep each
-  // sync variant would serialize AND block the probe-timeout timers.
+  // Metadata decides which dedicated probes are still needed, so it
+  // reads first; the surviving fallbacks overlap below. Inside a hook
+  // sweep each sync variant would serialize AND block probe-timeout timers.
   const checksP = (requiredOnly: boolean): Promise<CheckInfo[]> =>
     orSync(
       rev.checksAsync?.bind(rev),
@@ -512,10 +514,14 @@ async function fetchState(
       target,
       requiredOnly
     );
-  const [meta, threads, checksAll] = await Promise.all([
-    orSync(rev.prMetaAsync?.bind(rev), (t: PrTarget) => rev.prMeta(t), target),
-    rev.reviewThreads(target),
-    checksP(false),
+  const meta = await orSync(rev.prMetaAsync?.bind(rev), (t: PrTarget) => rev.prMeta(t), target);
+  // Complete evidence inlined in metadata is already paid for; partial
+  // or absent evidence falls back to the facade's dedicated probes. The
+  // two fallback probes still overlap — the metadata read must finish
+  // first because it is what tells us whether they are needed at all.
+  const [threads, checksAll] = await Promise.all([
+    meta.threads === undefined ? rev.reviewThreads(target) : Promise.resolve(meta.threads),
+    meta.checks === undefined ? checksP(false) : Promise.resolve(meta.checks),
   ]);
   // A failed reviews endpoint is not an empty review history. Treating it
   // as [] makes fixRounds fall to zero and can silently omit the
@@ -570,8 +576,10 @@ async function fetchState(
   // "CI green" means every check — an optional check that fails is still
   // a red job on the PR. Required names are read lazily below: they only
   // decide whether a SAST annotation fetch failure counts as unknown.
-  const loadRequiredNames = async (): Promise<Set<string>> =>
-    new Set((await checksP(true)).map(c => c.name));
+  const loadRequiredNames = async (): Promise<Set<string>> => {
+    const rows = meta.requiredChecks ?? (await checksP(true));
+    return new Set(rows.map(c => c.name));
+  };
   // Pending and failing split here: pending is worth
   // waiting out (act wait), failing is a settled verdict to act on.
   const ciChecks = gatedCiChecks(checks);
@@ -686,7 +694,9 @@ async function fetchState(
   // docsMaxRounds cap moves the tail to debt sooner. The file list is
   // only probed while threads are open: that's the cap's sole consumer,
   // and it keeps a per-poll host call off a quiet PR.
-  const isDocsOnly = threads.some(t => !t.resolved) && (await docsOnlyPr(rev, target, opts));
+  const isDocsOnly =
+    threads.some(t => !t.resolved) &&
+    (await docsOnlyPr(rev, target, { docsPaths: opts?.docsPaths, files: meta.files }));
   const maxRounds = effectiveMaxRounds(
     opts?.maxRounds ?? 0,
     isDocsOnly,

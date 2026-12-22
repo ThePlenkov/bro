@@ -48,6 +48,23 @@ export interface PrMeta {
   /** Merge-route evidence included in the metadata probe when the host
    *  exposes it there; absent callers must use the facade's probe. */
   mergeRoute?: MergeRoute;
+  /** Complete first-page review-thread evidence included in the metadata
+   *  probe. Absent means callers must use the dedicated thread probe;
+   *  an empty array is complete empty evidence, not a sentinel. */
+  threads?: ReviewThread[];
+  /** Complete changed-path evidence included in the metadata probe.
+   *  Absent means callers must use the dedicated file probe — in
+   *  particular when a rename needs the old path the GraphQL file row
+   *  cannot carry. */
+  files?: string[];
+  /** Complete PR check-rollup evidence included in the metadata probe,
+   *  normalized to the same rows `checks(target, false)` returns.
+   *  Absent means callers must use the dedicated check probe. */
+  checks?: CheckInfo[];
+  /** The required subset of the same complete check-rollup evidence,
+   *  normalized to the rows `checks(target, true)` returns. Absent means
+   *  callers must use the dedicated required-check probe. */
+  requiredChecks?: CheckInfo[];
   /** Host-side review verdict — 'APPROVED' | 'CHANGES_REQUESTED' |
    *  'REVIEW_REQUIRED' (raw host spelling). undefined when the facade
    *  can't say — an approval gate treats absent as "not approved",

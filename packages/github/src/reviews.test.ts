@@ -266,8 +266,76 @@ describe('github connector', () => {
   });
 });
 
+function prMetaFixture(pullRequest: Record<string, unknown>): string {
+  const sha = 'a'.repeat(40);
+  return JSON.stringify({
+    data: {
+      viewer: { login: 'devin' },
+      repository: {
+        pullRequest: {
+          headRefOid: sha,
+          headRefName: 'feat/x',
+          baseRefName: 'main',
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'CLEAN',
+          state: 'OPEN',
+          url: 'https://github.com/acme/widgets/pull/42',
+          isDraft: false,
+          reviews: { pageInfo: { hasNextPage: false }, nodes: [] },
+          labels: { pageInfo: { hasNextPage: false }, nodes: [] },
+          ...pullRequest,
+        },
+      },
+    },
+  });
+}
+
+const closedPage = (nodes: unknown[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+
+function prMetaQueryFromLog(log: string): string {
+  const line = readFileSync(log, 'utf8').trim().split('\n')[0] ?? '';
+  const start = line.indexOf('-f query=');
+  const end = line.indexOf(' -f o=', start);
+  assert.notEqual(start, -1, 'the prMeta invocation carries an inline GraphQL query');
+  assert.notEqual(end, -1, 'the query argument ends before the owner variable');
+  return line.slice(start + '-f query='.length, end);
+}
+
+function assertBalancedGraphqlBraces(query: string): void {
+  // The generated document has no string literals containing braces, so a
+  // depth scan is an exact structural check here. It catches interpolation
+  // suffix mistakes that fragment regexes cannot see.
+  let depth = 0;
+  for (const char of query) {
+    if (char === '{') depth += 1;
+    if (char === '}') depth -= 1;
+    assert.ok(depth >= 0, `GraphQL closes a selection before opening it: ${query}`);
+  }
+  assert.equal(depth, 0, `GraphQL selection braces are unbalanced: ${query}`);
+}
+
+const headCommit = (rollup: unknown) => ({
+  commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
+});
+
+function inlineCheckRun(overrides: Record<string, unknown>): Record<string, unknown> {
+  return {
+    __typename: 'CheckRun',
+    name: 'build',
+    status: 'COMPLETED',
+    conclusion: 'SUCCESS',
+    startedAt: '2026-01-02T00:00:00Z',
+    isRequired: false,
+    checkSuite: {
+      app: { databaseId: 15368 },
+      workflowRun: { event: 'pull_request', workflow: { name: 'CI' } },
+    },
+    ...overrides,
+  };
+}
+
 describe('githubReview', { skip: WIN32 }, () => {
-  test('prMeta batches viewer, labels, merge route, and distinct review heads', () => {
+  test('prMeta batches viewer, labels, merge route, review heads, and gate evidence fields', () => {
     const first = 'a'.repeat(40);
     const second = 'b'.repeat(40);
     const payload = JSON.stringify({
@@ -309,9 +377,13 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.deepEqual(meta.mergeRoute, { base: 'main', stacked: false, queued: true });
       const lines = readFileSync(log, 'utf8').trim().split('\n');
       assert.equal(lines.length, 1);
+      assertBalancedGraphqlBraces(prMetaQueryFromLog(log));
       assert.match(lines[0] ?? '', /viewer\{login\}/);
       assert.match(lines[0] ?? '', /reviews\(first:100\)/);
       assert.match(lines[0] ?? '', /labels\(first:100\)/);
+      assert.match(lines[0] ?? '', /reviewThreads\(first:100\)/);
+      assert.match(lines[0] ?? '', /files\(first:100\)/);
+      assert.match(lines[0] ?? '', /commits\(last:1\)\{nodes\{commit\{statusCheckRollup/);
     });
   });
 
@@ -357,6 +429,200 @@ describe('githubReview', { skip: WIN32 }, () => {
         assert.deepEqual(meta.labels, expectedLabels);
       });
     }
+  });
+
+  test('prMeta projects complete inline threads, files, checks, and required checks', () => {
+    const comment = {
+      author: { login: 'reviewer-bot', __typename: 'Bot' },
+      path: 'a.ts',
+      line: 3,
+      body: 'fix this',
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    const checkSuite = (workflow: string, app: unknown = { databaseId: 15368 }) => ({
+      app,
+      workflowRun: { event: 'pull_request', workflow: { name: workflow } },
+    });
+    const rows = [
+      inlineCheckRun({
+        name: '',
+        startedAt: '2026-01-02T00:06:00Z',
+        checkSuite: checkSuite('Empty'),
+      }),
+      inlineCheckRun({
+        name: 'lint',
+        status: 'IN_PROGRESS',
+        conclusion: null,
+        startedAt: '2026-01-02T00:05:00Z',
+        checkSuite: checkSuite('Lint'),
+      }),
+      inlineCheckRun({
+        conclusion: 'NEUTRAL',
+        startedAt: '2026-01-02T00:04:00Z',
+        checkSuite: checkSuite('Other', null),
+      }),
+      inlineCheckRun({
+        startedAt: '2026-01-02T00:03:00Z',
+        isRequired: true,
+      }),
+      inlineCheckRun({
+        conclusion: 'FAILURE',
+        startedAt: '2026-01-02T00:02:00Z',
+        isRequired: true,
+      }),
+      {
+        __typename: 'StatusContext',
+        context: 'netlify/widgets/deploy-preview',
+        state: 'SUCCESS',
+        isRequired: false,
+      },
+      {
+        __typename: 'StatusContext',
+        context: 'expected-check',
+        state: 'EXPECTED',
+        isRequired: true,
+      },
+    ];
+    const payload = prMetaFixture({
+      reviewThreads: closedPage([
+        {
+          id: 'THR_1',
+          isResolved: false,
+          isOutdated: true,
+          comments: { nodes: [comment, { ...comment, body: 'second' }] },
+        },
+      ]),
+      files: closedPage([
+        { path: 'docs/guide.md', changeType: 'MODIFIED' },
+        { path: 'README.md', changeType: 'ADDED' },
+      ]),
+      ...headCommit({ contexts: closedPage(rows) }),
+    });
+
+    withFakeGh({ FAKE_GH_PR_META: payload }, log => {
+      const meta = githubReview().prMeta(target);
+      assert.deepEqual(meta.threads, [
+        {
+          id: 'THR_1',
+          resolved: false,
+          outdated: true,
+          comment: {
+            author: 'reviewer-bot',
+            bot: true,
+            path: 'a.ts',
+            line: 3,
+            body: 'fix this',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+          comments: [
+            {
+              author: 'reviewer-bot',
+              bot: true,
+              path: 'a.ts',
+              line: 3,
+              body: 'fix this',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              author: 'reviewer-bot',
+              bot: true,
+              path: 'a.ts',
+              line: 3,
+              body: 'second',
+              createdAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+      ]);
+      assert.deepEqual(meta.files, ['docs/guide.md', 'README.md']);
+      assert.deepEqual(meta.checks, [
+        { name: 'lint', state: 'IN_PROGRESS', bucket: 'pending', app: '15368' },
+        { name: 'build', state: 'NEUTRAL', bucket: 'skipping' },
+        { name: 'build', state: 'SUCCESS', bucket: 'pass', app: '15368' },
+        { name: 'netlify/widgets/deploy-preview', state: 'SUCCESS', bucket: 'pass' },
+        { name: 'expected-check', state: 'EXPECTED', bucket: 'pending' },
+      ]);
+      assert.deepEqual(meta.requiredChecks, [
+        { name: 'build', state: 'SUCCESS', bucket: 'pass', app: '15368' },
+        { name: 'expected-check', state: 'EXPECTED', bucket: 'pending' },
+      ]);
+      const line = readFileSync(log, 'utf8');
+      assert.match(line, /startedAt isRequired\(pullRequestNumber:\$pr\)/);
+      assert.match(line, /workflowRun\{event workflow\{name\}\}/);
+    });
+  });
+
+  test('prMeta inline evidence is fail-closed on incomplete or malformed first pages', () => {
+    const validThread = {
+      id: 'THR_1',
+      isResolved: false,
+      isOutdated: false,
+      comments: { nodes: [] },
+    };
+    const validFile = { path: 'docs/guide.md', changeType: 'MODIFIED' };
+    const validCheck = inlineCheckRun({});
+    const base = (): Record<string, unknown> => ({
+      reviewThreads: closedPage([]),
+      files: closedPage([validFile]),
+      ...headCommit({ contexts: closedPage([validCheck]) }),
+    });
+    const metaFor = (patch: Record<string, unknown>) => {
+      let meta: ReturnType<ReturnType<typeof githubReview>['prMeta']> | undefined;
+      withFakeGh({ FAKE_GH_PR_META: prMetaFixture({ ...base(), ...patch }) }, () => {
+        meta = githubReview().prMeta(target);
+      });
+      if (meta === undefined) throw new Error('fixture did not run');
+      return meta;
+    };
+
+    const cases: Array<[Record<string, unknown>, Array<'threads' | 'files' | 'checks'>]> = [
+      [{ reviewThreads: { pageInfo: { hasNextPage: true }, nodes: [validThread] } }, ['threads']],
+      [{ reviewThreads: closedPage([{ ...validThread, comments: {} }]) }, ['threads']],
+      [{ files: { pageInfo: { hasNextPage: true }, nodes: [validFile] } }, ['files']],
+      [{ files: closedPage([null]) }, ['files']],
+      [{ ...headCommit({ contexts: { pageInfo: { hasNextPage: true }, nodes: [] } }) }, ['checks']],
+      [{ ...headCommit({ contexts: closedPage([{ __typename: 'CheckRun' }]) }) }, ['checks']],
+      [{ commits: { nodes: [{ commit: {} }] } }, ['checks']],
+    ];
+
+    for (const [patch, absent] of cases) {
+      const meta = metaFor(patch);
+      assert.equal(meta.threads !== undefined, !absent.includes('threads'));
+      assert.equal(meta.files !== undefined, !absent.includes('files'));
+      assert.equal(meta.checks !== undefined, !absent.includes('checks'));
+      assert.equal(meta.requiredChecks !== undefined, !absent.includes('checks'));
+    }
+  });
+
+  test('a null rollup is complete empty check evidence while a missing one falls back', () => {
+    for (const [value, expected] of [
+      [null, []],
+      [undefined, undefined],
+    ] as const) {
+      const pullRequest: Record<string, unknown> = {
+        reviewThreads: closedPage([]),
+        files: closedPage([]),
+      };
+      if (value !== undefined) {
+        Object.assign(pullRequest, headCommit(value));
+      } else {
+        pullRequest.commits = { nodes: [{ commit: {} }] };
+      }
+      withFakeGh({ FAKE_GH_PR_META: prMetaFixture(pullRequest) }, () => {
+        const meta = githubReview().prMeta(target);
+        assert.deepEqual(meta.checks, expected);
+        assert.deepEqual(meta.requiredChecks, expected);
+      });
+    }
+  });
+
+  test('a renamed inline file leaves file evidence absent so REST can supply both paths', () => {
+    const payload = prMetaFixture({
+      files: closedPage([{ path: 'docs/new-name.md', changeType: 'RENAMED' }]),
+    });
+    withFakeGh({ FAKE_GH_PR_META: payload }, () => {
+      assert.equal(githubReview().prMeta(target).files, undefined);
+    });
   });
 
   test('reviewedShas uses one paginated REST probe and malformed evidence throws', () => {
@@ -1502,7 +1768,7 @@ describe('githubReview', { skip: WIN32 }, () => {
             { base: 'main' },
             { sleep: () => {} }
           ),
-        /gh was blocked by Devin, not by GitHub.*retry in 60s/
+        /gh was blocked by Devin, not by GitHub\. Retry in 60s\./
       );
     });
   });

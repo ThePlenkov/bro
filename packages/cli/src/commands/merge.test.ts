@@ -94,6 +94,32 @@ test('the merge-decision facade strips digest probes without mutating polling', 
   assert.equal(typeof polling.prDigestAsync, 'function');
 });
 
+test('the merge-decision facade hides prototype-hosted digest probes', () => {
+  class PrototypeConnector {
+    prDigest(): string {
+      return 'prototype-digest';
+    }
+
+    prDigestAsync(): Promise<string> {
+      return Promise.resolve('prototype-async-digest');
+    }
+
+    ordinaryProbe(): string {
+      return 'still-visible';
+    }
+  }
+  const polling = new PrototypeConnector() as unknown as ReviewFacade;
+  const decision = decisionReviewFacade(polling);
+  assert.equal(decision.prDigest, undefined);
+  assert.equal(decision.prDigestAsync, undefined);
+  assert.equal(typeof polling.prDigest, 'function');
+  assert.equal(typeof polling.prDigestAsync, 'function');
+  assert.equal(
+    (decision as unknown as { ordinaryProbe(): string }).ordinaryProbe(),
+    'still-visible'
+  );
+});
+
 test('the fresh gate decision replaces stale landing metadata on an unchanged green head', async () => {
   const gate = greenExitGate();
   const staleState = {

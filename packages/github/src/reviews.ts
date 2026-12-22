@@ -56,16 +56,38 @@ import type {
 
 // --- PR state -----------------------------------------------------------------
 
-/** Current github.com exposes merge routing on the PR object. GHES
- *  schemas may not, so the essential metadata query keeps those fields
- *  only on github.com; other hosts keep the older probe fallback. */
-function includeMergeRouteFields(): boolean {
+/** Current github.com exposes merge routing and the gate evidence this
+ *  metadata probe batches on the PR object. GHES schemas may not, so the
+ *  essential metadata query keeps those fields only on github.com; other
+ *  hosts keep the older probe fallbacks. */
+function includeCurrentGithubPrFields(): boolean {
   return ghHost() === 'github.com';
 }
 
+function inlineGateEvidenceFields(): string {
+  if (!includeCurrentGithubPrFields()) return '';
+  // The rollup field shapes come from a live-validated github.com probe.
+  // Like upstream `gh pr checks`, this query reads them through the head
+  // commit rather than the PR convenience field; first-page incompleteness
+  // still falls back to `gh pr checks`, which owns pagination semantics.
+  return (
+    ' reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated comments(first:100){nodes{author{login __typename} path line body createdAt}}}}' +
+    ' files(first:100){pageInfo{hasNextPage} nodes{path changeType}}' +
+    ' commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename' +
+    ' ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$pr) checkSuite{app{databaseId} workflowRun{event workflow{name}}}}' +
+    ' ... on StatusContext{context state isRequired(pullRequestNumber:$pr)}}}}}}}'
+  );
+}
+
 function prMetaQuery(): string {
-  const mergeRouteFields = includeMergeRouteFields() ? ' isMergeQueueEnabled stack{number}' : '';
-  return `query($o:String!,$r:String!,$pr:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}${mergeRouteFields} reviews(first:100){pageInfo{hasNextPage} nodes{commit{oid}}} labels(first:100){pageInfo{hasNextPage} nodes{name}}}}}`;
+  const mergeRouteFields = includeCurrentGithubPrFields()
+    ? ' isMergeQueueEnabled stack{number}'
+    : '';
+  // Keep the three document-level closers out of the evidence interpolation
+  // suffix: a brace directly after `${inlineGateEvidenceFields()` is the
+  // template substitution terminator, not GraphQL output.
+  const closeDocument = '}}}';
+  return `query($o:String!,$r:String!,$pr:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}${mergeRouteFields} reviews(first:100){pageInfo{hasNextPage} nodes{commit{oid}}} labels(first:100){pageInfo{hasNextPage} nodes{name}}${inlineGateEvidenceFields()}${closeDocument}`;
 }
 
 function mergeRouteOf(pr: {
@@ -73,12 +95,52 @@ function mergeRouteOf(pr: {
   isMergeQueueEnabled?: boolean | null;
   stack?: { number?: number | null } | null;
 }): MergeRoute | undefined {
-  if (!includeMergeRouteFields()) return undefined;
+  if (!includeCurrentGithubPrFields()) return undefined;
   return {
     base: pr.baseRefName === '' ? undefined : pr.baseRefName,
     stacked: pr.stack !== undefined && pr.stack !== null,
     queued: typeof pr.isMergeQueueEnabled === 'boolean' ? pr.isMergeQueueEnabled : undefined,
   };
+}
+
+interface GraphqlCommentNode {
+  author?: { login?: string; __typename?: string } | null;
+  path?: string;
+  line?: number | null;
+  body?: string;
+  createdAt?: string;
+}
+
+interface GraphqlThreadNode {
+  id: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  comments: {
+    nodes: GraphqlCommentNode[];
+  };
+}
+
+interface GraphqlCheckRunNode {
+  __typename: 'CheckRun';
+  name: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string | null;
+  isRequired: boolean;
+  checkSuite: {
+    app: { databaseId?: number | string | null } | null;
+    workflowRun: {
+      event: string | null;
+      workflow: { name: string | null } | null;
+    } | null;
+  };
+}
+
+interface GraphqlStatusContextNode {
+  __typename: 'StatusContext';
+  context: string;
+  state: string;
+  isRequired: boolean;
 }
 
 type PrMetaNode = {
@@ -102,6 +164,26 @@ type PrMetaNode = {
   labels?: {
     pageInfo?: { hasNextPage?: boolean | null } | null;
     nodes?: Array<{ name?: string | null } | null> | null;
+  } | null;
+  reviewThreads?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<unknown> | null;
+  } | null;
+  files?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<unknown> | null;
+  } | null;
+  commits?: {
+    nodes?: Array<{
+      commit?: {
+        statusCheckRollup?: {
+          contexts?: {
+            pageInfo?: { hasNextPage?: boolean | null } | null;
+            nodes?: Array<unknown> | null;
+          } | null;
+        } | null;
+      } | null;
+    } | null> | null;
   } | null;
 };
 
@@ -134,10 +216,22 @@ type PagedNodes<T> = {
   nodes?: Array<T | null> | null;
 } | null;
 
-function incompleteFirstPage<T>(page: PagedNodes<T> | undefined): boolean {
-  if (page === undefined) return true;
-  if (page === null) return true;
-  return page.pageInfo?.hasNextPage !== false;
+function recordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Nodes of an explicitly closed first page — undefined for every
+ *  incomplete or malformed shape. A missing connection, missing pageInfo,
+ *  a truncated page, an absent nodes array, or a null node must never
+ *  masquerade as complete empty evidence. */
+function firstPageNodeValues(page: unknown): unknown[] | undefined {
+  if (!recordValue(page)) return undefined;
+  const pageInfo = page.pageInfo;
+  if (!recordValue(pageInfo) || pageInfo.hasNextPage !== false) return undefined;
+  const nodes = page.nodes;
+  if (!Array.isArray(nodes)) return undefined;
+  if (nodes.some(node => node === null)) return undefined;
+  return nodes;
 }
 
 function nonemptyString(value: unknown): value is string {
@@ -149,25 +243,13 @@ function pagedStringValues<T>(
   page: PagedNodes<T> | undefined,
   select: (node: T) => string | null | undefined
 ): string[] | undefined {
-  // Only an explicitly closed first page is complete metadata evidence. A
-  // missing connection, missing pageInfo, truncated page, absent nodes
-  // array, null node, or unbound value is malformed evidence and must not
-  // masquerade as an empty list (review rounds would undercount; labels
-  // would falsely read as absent). A legitimately empty nodes array is
-  // complete empty evidence.
-  if (incompleteFirstPage(page)) {
-    return undefined;
-  }
-  const nodes = page?.nodes;
-  if (!Array.isArray(nodes)) {
+  const nodes = firstPageNodeValues(page);
+  if (nodes === undefined) {
     return undefined;
   }
   const values: string[] = [];
   for (const node of nodes) {
-    if (node === null) {
-      return undefined;
-    }
-    const value = select(node);
+    const value = select(node as T);
     if (!nonemptyString(value)) {
       return undefined;
     }
@@ -177,6 +259,266 @@ function pagedStringValues<T>(
   // times is still one round. Dedupe here so the metadata projection has
   // the same shape as the REST probe; duplicate labels are harmless.
   return [...new Set(values)];
+}
+
+function inlineThreadNode(value: unknown): value is GraphqlThreadNode {
+  if (!recordValue(value)) return false;
+  if (!nonemptyString(value.id)) return false;
+  if (typeof value.isResolved !== 'boolean' || typeof value.isOutdated !== 'boolean') {
+    return false;
+  }
+  const comments = value.comments;
+  if (!recordValue(comments) || !Array.isArray(comments.nodes)) return false;
+  return comments.nodes.every(recordValue);
+}
+
+/** Thread evidence inlined in prMeta — only a complete well-formed first
+ *  page. Conversion deliberately delegates to the paginated probe's own
+ *  mapper so inline and fallback threads cannot diverge semantically. */
+function inlineReviewThreads(page: unknown): ReviewThread[] | undefined {
+  const nodes = firstPageNodeValues(page);
+  if (nodes === undefined) return undefined;
+  const valid: GraphqlThreadNode[] = [];
+  for (const node of nodes) {
+    if (!inlineThreadNode(node)) return undefined;
+    valid.push(node);
+  }
+  return toReviewThreads(valid);
+}
+
+/** Changed paths inlined in prMeta. GraphQL file rows expose only the
+ *  current path: unlike REST they carry no previous_filename, so a
+ *  RENAMED row makes this evidence incomplete even when the page is
+ *  otherwise well-formed. Returning undefined sends the caller to the
+ *  REST probe, which reports both the old and the new path. */
+function inlineFiles(page: unknown): string[] | undefined {
+  const nodes = firstPageNodeValues(page);
+  if (nodes === undefined) return undefined;
+  const files: string[] = [];
+  for (const node of nodes) {
+    if (!recordValue(node)) return undefined;
+    if (!nonemptyString(node.path) || typeof node.changeType !== 'string') return undefined;
+    if (node.changeType === 'RENAMED') return undefined;
+    files.push(node.path);
+  }
+  return files;
+}
+
+type NullableStringField = 'conclusion' | 'startedAt' | 'event' | 'name';
+
+function nullableStringField(obj: Record<string, unknown>, key: NullableStringField): boolean {
+  if (!Object.hasOwn(obj, key)) return false;
+  let value: unknown;
+  switch (key) {
+    case 'conclusion':
+      value = obj.conclusion;
+      break;
+    case 'startedAt':
+      value = obj.startedAt;
+      break;
+    case 'event':
+      value = obj.event;
+      break;
+    case 'name':
+      value = obj.name;
+      break;
+  }
+  return value === null || typeof value === 'string';
+}
+
+function validDatabaseId(app: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(app, 'databaseId')) return false;
+  const id = app.databaseId;
+  return id === null || typeof id === 'number' || typeof id === 'string';
+}
+
+function validWorkflow(value: unknown): boolean {
+  if (value === null) return true;
+  return recordValue(value) && nullableStringField(value, 'name');
+}
+
+function validWorkflowRun(value: unknown): boolean {
+  if (value === null) return true;
+  if (!recordValue(value)) return false;
+  if (!nullableStringField(value, 'event')) return false;
+  if (!Object.hasOwn(value, 'workflow')) return false;
+  return validWorkflow(value.workflow);
+}
+
+function validCheckSuite(value: unknown): boolean {
+  if (!recordValue(value)) return false;
+  if (!Object.hasOwn(value, 'app') || !Object.hasOwn(value, 'workflowRun')) return false;
+  const app = value.app;
+  if (app !== null && (!recordValue(app) || !validDatabaseId(app))) return false;
+  return validWorkflowRun(value.workflowRun);
+}
+
+function inlineCheckRunNode(value: unknown): value is GraphqlCheckRunNode {
+  if (!recordValue(value)) return false;
+  return (
+    value.__typename === 'CheckRun' &&
+    typeof value.name === 'string' &&
+    typeof value.status === 'string' &&
+    nullableStringField(value, 'conclusion') &&
+    nullableStringField(value, 'startedAt') &&
+    typeof value.isRequired === 'boolean' &&
+    validCheckSuite(value.checkSuite)
+  );
+}
+
+function inlineStatusContextNode(value: unknown): value is GraphqlStatusContextNode {
+  if (!recordValue(value)) return false;
+  return (
+    value.__typename === 'StatusContext' &&
+    typeof value.context === 'string' &&
+    typeof value.state === 'string' &&
+    typeof value.isRequired === 'boolean'
+  );
+}
+
+/** The rollup bucket mapping `gh pr checks` applies. Unlike bro's older
+ *  commit-evidence mapper, NEUTRAL is skipping and every queued/expected/
+ *  in-progress shape is pending; keep this small mapping aligned with
+ *  upstream gh rather than reusing the post-merge evidence mapping. */
+const GH_PR_ROLLUP_BUCKET = new Map<string, string>([
+  ['SUCCESS', 'pass'],
+  ['SKIPPED', 'skipping'],
+  ['NEUTRAL', 'skipping'],
+  ['ERROR', 'fail'],
+  ['FAILURE', 'fail'],
+  ['TIMED_OUT', 'fail'],
+  ['ACTION_REQUIRED', 'fail'],
+  ['CANCELLED', 'cancel'],
+]);
+
+function ghRollupBucket(verdict: string): string {
+  return GH_PR_ROLLUP_BUCKET.get(verdict) ?? 'pending';
+}
+
+interface InlineRollupRow {
+  key: string;
+  startedMs: number;
+  required: boolean;
+  info: CheckInfo;
+}
+
+function startedMs(value: string | null): number {
+  if (value === null) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function checkRunRollupRow(node: GraphqlCheckRunNode): InlineRollupRow {
+  const status = node.status.toUpperCase();
+  const verdict = (status === 'COMPLETED' ? (node.conclusion ?? '') : status).toUpperCase();
+  const info: CheckInfo = {
+    name: node.name,
+    state: verdict,
+    bucket: ghRollupBucket(verdict),
+  };
+  const databaseId = node.checkSuite.app?.databaseId;
+  if (databaseId !== null && databaseId !== undefined) {
+    info.app = String(databaseId);
+  }
+  const workflowRun = node.checkSuite.workflowRun;
+  return {
+    // gh dedupes a check run by name + workflow identity + event. Encode
+    // the tuple as JSON so slashes inside any component cannot collide.
+    key: JSON.stringify([
+      'check-run',
+      node.name,
+      workflowRun?.workflow?.name ?? '',
+      workflowRun?.event ?? '',
+    ]),
+    startedMs: startedMs(node.startedAt),
+    required: node.isRequired,
+    info,
+  };
+}
+
+function statusContextRollupRow(node: GraphqlStatusContextNode): InlineRollupRow {
+  const state = node.state.toUpperCase();
+  return {
+    key: JSON.stringify(['status-context', node.context]),
+    // StatusContext has no startedAt in the gh rollup shape; the host's
+    // first-page order is the tie-breaker, preserved by Array.sort's
+    // stability at this zero timestamp.
+    startedMs: 0,
+    required: node.isRequired,
+    info: {
+      name: node.context,
+      state,
+      bucket: ghRollupBucket(state),
+    },
+  };
+}
+
+function inlineRollupRow(value: unknown): InlineRollupRow | undefined {
+  if (inlineCheckRunNode(value)) return checkRunRollupRow(value);
+  if (inlineStatusContextNode(value)) return statusContextRollupRow(value);
+  return undefined;
+}
+
+/** Upstream gh sorts newest first and keeps one row per status context or
+ *  per check-run name/workflow/event identity. Do the same inside the
+ *  complete first page; when the page itself is incomplete the caller
+ *  never gets here and `gh pr checks` retains its exact pagination. */
+function dedupeRollupRows(rows: InlineRollupRow[]): InlineRollupRow[] {
+  const sorted = [...rows].sort((a, b) => b.startedMs - a.startedMs);
+  const seen = new Set<string>();
+  const out: InlineRollupRow[] = [];
+  for (const row of sorted) {
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    out.push(row);
+  }
+  return out;
+}
+
+/** The single head commit's rollup, or undefined when the commit wrapper
+ *  itself is malformed. `last:1` has no paginated-evidence contract of its
+ *  own; anything other than one well-formed node is not safe to interpret
+ *  as check evidence. A present null rollup is preserved as null because
+ *  that is the host's complete no-rollup answer. */
+function rollupFromHeadCommit(commits: unknown): unknown {
+  if (!recordValue(commits) || !Array.isArray(commits.nodes)) return undefined;
+  if (commits.nodes.length !== 1) return undefined;
+  const node = commits.nodes[0];
+  if (!recordValue(node)) return undefined;
+  const commit = node.commit;
+  if (!recordValue(commit) || !Object.hasOwn(commit, 'statusCheckRollup')) return undefined;
+  return commit.statusCheckRollup;
+}
+
+/** Check and required-check evidence from one complete rollup page.
+ *  A null statusCheckRollup is complete empty evidence: the existing
+ *  digest probe explicitly reads that host answer as no contexts and
+ *  zero pending checks. A missing field is malformed metadata, and a
+ *  present rollup with a missing/malformed/truncated contexts connection
+ *  stays absent too, so `gh pr checks` answers instead. */
+function inlineCheckEvidence(
+  rollup: unknown
+): { checks: CheckInfo[]; requiredChecks: CheckInfo[] } | undefined {
+  if (rollup === null) {
+    return { checks: [], requiredChecks: [] };
+  }
+  if (rollup === undefined) return undefined;
+  if (!recordValue(rollup)) return undefined;
+  const nodes = firstPageNodeValues(rollup.contexts);
+  if (nodes === undefined) return undefined;
+  const rows: InlineRollupRow[] = [];
+  for (const node of nodes) {
+    const row = inlineRollupRow(node);
+    if (row === undefined) return undefined;
+    rows.push(row);
+  }
+  const deduped = dedupeRollupRows(rows);
+  const checks = deduped.map(row => row.info).filter(c => c.name !== '');
+  const requiredChecks = deduped
+    .filter(row => row.required)
+    .map(row => row.info)
+    .filter(c => c.name !== '');
+  return { checks, requiredChecks };
 }
 
 function upperOrUnknown(value: string | undefined): string {
@@ -200,6 +542,9 @@ function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
   if (!pr) {
     throw new Error(`pull request #${prNumber} not found`);
   }
+  const checkEvidence = includeCurrentGithubPrFields()
+    ? inlineCheckEvidence(rollupFromHeadCommit(pr.commits))
+    : undefined;
   return {
     state: upperOrUnknown(pr.state),
     isDraft: pr.isDraft,
@@ -212,10 +557,14 @@ function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
     viewerLogin: loginOf(raw.data?.viewer),
     reviewedShas: pagedStringValues(pr.reviews, node => oidOf(node.commit)),
     labels: pagedStringValues(pr.labels, node => node.name),
+    mergeRoute: mergeRouteOf(pr),
+    threads: inlineReviewThreads(pr.reviewThreads),
+    files: inlineFiles(pr.files),
+    checks: checkEvidence?.checks,
+    requiredChecks: checkEvidence?.requiredChecks,
     reviewDecision: optionalValue(pr.reviewDecision),
     mergedBy: loginOf(pr.mergedBy),
     mergeSha: oidOf(pr.mergeCommit),
-    mergeRoute: mergeRouteOf(pr),
   };
 }
 
@@ -588,20 +937,7 @@ function reviewedShas(t: PrTarget): string[] {
 // --- review threads -----------------------------------------------------------
 
 interface ThreadPage {
-  nodes: Array<{
-    id: string;
-    isResolved: boolean;
-    isOutdated: boolean;
-    comments: {
-      nodes: Array<{
-        author?: { login?: string; __typename?: string };
-        path?: string;
-        line?: number | null;
-        body?: string;
-        createdAt?: string;
-      }>;
-    };
-  }>;
+  nodes: GraphqlThreadNode[];
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
 }
 
@@ -2495,7 +2831,8 @@ function fallbackThreadMutations(
     } catch (err) {
       // Wrapper quota is deterministic local backpressure: the mutation never
       // reached GitHub, and retrying the same operation one-by-one would only
-      // cascade more blocked mutations. Preserve the wrapper's retry hint.
+      // cascade more blocked mutations. The gh boundary already preserved
+      // only the canonical marker and any numeric retry hint.
       if (isDevinGhQuotaError(err)) {
         throw err;
       }
