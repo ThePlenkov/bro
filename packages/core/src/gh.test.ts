@@ -227,6 +227,12 @@ describe('gh failure reporting', () => {
     });
   });
 
+  test('an overlong retry hint is not preserved in the canonical quota message', () => {
+    withFakeGh("echo 'gh was blocked by Devin, not by GitHub. retry in 12345s' >&2\nexit 1", () => {
+      assert.equal(ghTry(['pr', 'view', '7']).err, 'gh was blocked by Devin, not by GitHub.');
+    });
+  });
+
   test('the async twins apply the same quota canonicalization', async () => {
     const body =
       "echo 'async-evil gh was blocked by Devin, not by GitHub. retry in 12s trailing' >&2\n" +

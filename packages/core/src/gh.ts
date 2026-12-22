@@ -23,9 +23,9 @@ const GH_MAX_BUFFER = 64 * 1024 * 1024;
 const DEVIN_GH_QUOTA_MARKER_TEXT = 'gh was blocked by Devin, not by GitHub';
 const DEVIN_GH_QUOTA_MARKER = /gh was blocked by Devin, not by GitHub/i;
 // The wrapper's numeric backoff hint is the only payload-safe fragment.
-// The digit run is bounded by the input read exactly once — no nested
-// quantifier, so hostile output cannot turn this scan super-linear.
-const DEVIN_GH_RETRY_HINT = /\bretry in ([0-9]+)s\b/i;
+// Keep the digit run explicitly bounded even though the subprocess input
+// itself is bounded; that is the repository regex policy for hostile text.
+const DEVIN_GH_RETRY_HINT = /\bretry in ([0-9]{1,4})s\b/i;
 
 export function isDevinGhQuotaText(text: string): boolean {
   return DEVIN_GH_QUOTA_MARKER.test(text);
