@@ -3065,7 +3065,8 @@ interface IndexedThreadMutation {
 }
 
 function executeThreadMutationPhase(
-  items: readonly IndexedThreadMutation[]
+  items: readonly IndexedThreadMutation[],
+  quotaStop: { error?: string }
 ): Map<number, ReviewThreadMutationOutcome> {
   const outcomes = new Map<number, ReviewThreadMutationOutcome>();
   for (let start = 0; start < items.length; start += THREAD_MUTATION_BATCH_SIZE) {
@@ -3083,6 +3084,7 @@ function executeThreadMutationPhase(
       // visible so the act caller can settle their bookkeeping before
       // reporting the failure.
       const error = err instanceof Error ? err.message : 'gh quota blocked the thread mutation';
+      quotaStop.error = error;
       for (const item of chunkItems) {
         outcomes.set(item.index, { ok: false, error });
       }
@@ -3116,7 +3118,8 @@ function applyThreadMutationsBatched(
   const indexed = mutations.map((mutation, index) => ({ mutation, index }));
   const replies = indexed.filter(item => item.mutation.action === 'reply');
   const resolves = indexed.filter(item => item.mutation.action === 'resolve');
-  const replyOutcomes = executeThreadMutationPhase(replies);
+  const quotaStop: { error?: string } = {};
+  const replyOutcomes = executeThreadMutationPhase(replies, quotaStop);
   const failedReplies = new Set<string>();
   for (const item of replies) {
     if (replyOutcomes.get(item.index)?.ok !== true) {
@@ -3124,15 +3127,23 @@ function applyThreadMutationsBatched(
     }
   }
   const eligibleResolves = resolves.filter(item => !failedReplies.has(item.mutation.threadId));
-  const resolveOutcomes = executeThreadMutationPhase(eligibleResolves);
+  const resolveOutcomes =
+    quotaStop.error === undefined
+      ? executeThreadMutationPhase(eligibleResolves, quotaStop)
+      : new Map<number, ReviewThreadMutationOutcome>();
   return indexed.map(item => {
     if (item.mutation.action === 'reply') {
       return (
         replyOutcomes.get(item.index) ?? {
           ok: false,
-          error: 'host returned no outcome for the thread mutation',
+          error: quotaStop.error ?? 'host returned no outcome for the thread mutation',
         }
       );
+    }
+    const resolveOutcome = resolveOutcomes.get(item.index);
+    if (resolveOutcome !== undefined) return resolveOutcome;
+    if (quotaStop.error !== undefined) {
+      return { ok: false, error: quotaStop.error };
     }
     if (failedReplies.has(item.mutation.threadId)) {
       return {
@@ -3140,12 +3151,10 @@ function applyThreadMutationsBatched(
         error: 'reply mutation failed; resolve skipped to keep the thread evidence visible',
       };
     }
-    return (
-      resolveOutcomes.get(item.index) ?? {
-        ok: false,
-        error: 'host returned no outcome for the thread mutation',
-      }
-    );
+    return {
+      ok: false,
+      error: 'host returned no outcome for the thread mutation',
+    };
   });
 }
 

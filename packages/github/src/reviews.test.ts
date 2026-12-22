@@ -1483,6 +1483,35 @@ describe('githubReview', { skip: WIN32 }, () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test('applyThreadMutations does not start the resolve phase after quota stops replies', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bro-reply-quota-'));
+    const countFile = join(dir, 'count');
+    withFakeGh(
+      {
+        FAKE_GH_BATCH_QUOTA_AFTER: '0',
+        FAKE_GH_BATCH_COUNT_FILE: countFile,
+      },
+      log => {
+        const outcomes = githubReview().applyThreadMutations?.([
+          { action: 'reply', threadId: 'THR_1', body: 'fixed' },
+          { action: 'resolve', threadId: 'THR_1' },
+        ]);
+        assert.equal(outcomes?.length, 2);
+        assert.deepEqual(
+          outcomes?.map(o => o.ok),
+          [false, false]
+        );
+        for (const outcome of outcomes ?? []) {
+          assert.equal(outcome.ok, false);
+          assert.match(outcome.ok === false ? outcome.error : '', /gh was blocked by Devin/);
+        }
+        const lines = readFileSync(log, 'utf8');
+        assert.equal(lines.split('\n').filter(l => l.startsWith('api graphql')).length, 1);
+      }
+    );
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test('mergedPrInfo returns the mergedAt the API reports', () => {
     withFakeGh({}, () => {
       const info = githubReview().mergedPrInfo(target);
