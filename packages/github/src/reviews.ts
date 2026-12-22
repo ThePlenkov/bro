@@ -2445,6 +2445,17 @@ async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] 
   }
 }
 
+/** One malformed or failed scan row is a miss, not a chunk failure: the
+ *  harvest caller serially probes misses. Wrapper quota still propagates
+ *  because a serial fallback deterministically hits the same blocked gh. */
+function scanPrNodeFailure(err: unknown): null {
+  if (isDevinGhQuotaError(err)) {
+    throw err;
+  }
+  console.error('warning: merged PR scan evidence failed — serial probe will retry');
+  return null;
+}
+
 async function scanRowsForChunk(
   owner: string,
   name: string,
@@ -2483,7 +2494,7 @@ async function collectScanChunk(
   out: Map<number, MergedPrScan>
 ): Promise<void> {
   for (const [i, t] of chunk.entries()) {
-    const scan = await scanPrNode(t, rows.at(i) ?? null); // NOSONAR — serial within a chunk; chunks overlap
+    const scan = await scanPrNode(t, rows.at(i) ?? null).catch(scanPrNodeFailure); // NOSONAR — serial within a chunk; chunks overlap
     if (scan !== null) {
       out.set(t.pr, scan);
     }

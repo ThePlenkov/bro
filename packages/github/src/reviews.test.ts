@@ -106,7 +106,9 @@ case "$1 $2" in
           elif [ "$FAKE_GH_ANN_SCAN_INCOMPLETE" = "1" ]; then echo '{"data":{"repository":{"object":{"checkSuites":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}}' ; else echo '{"data":{"repository":{"object":{"checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[{"checkRuns":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"CR_1","name":"build","annotations":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"},{"annotationLevel":"WARNING"}]}},{"id":"CR_2","name":"kilo","annotations":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"}]}},{"id":"CR_3","name":"build","annotations":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"annotationLevel":"FAILURE"}]}},{"id":"CR_4","name":"lint","annotations":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}]}}]}}}}}' ; fi ;;
       *"mergeQueue(branch:"*) if [ "$FAKE_GH_QUEUE" = "1" ]; then echo '{"data":{"repository":{"mergeQueue":{"id":7}}}}';
           else echo '{"data":{"repository":{"mergeQueue":null}}}'; fi ;;
-      *"s0: pullRequest"*) echo '{"data":{"repository":{"s0":${SCAN_NODE},"s1":${SCAN_NODE}}}}' ;;
+      *"s0: pullRequest"*) if [ -n "$FAKE_GH_SCAN_NODE" ]; then
+          node -e 'const n=JSON.parse(process.env.FAKE_GH_SCAN_NODE);process.stdout.write(JSON.stringify({data:{repository:{s0:n,s1:n}}}))';
+        else echo '{"data":{"repository":{"s0":${SCAN_NODE},"s1":${SCAN_NODE}}}}'; fi ;;
       *"u0: pullRequest"*) echo '{"data":{"repository":{"u0":{"updatedAt":"2026-02-02T00:00:00Z"},"u1":{"updatedAt":"2026-02-02T00:00:00Z"}}}}' ;;
       *"reviews(first:100"*) case "$@" in
           *'after: "'*) echo "\${FAKE_GH_REVIEWS_P2:-{\\}}";;
@@ -1255,6 +1257,28 @@ describe('githubReview', { skip: WIN32 }, () => {
       assert.match(readFileSync(log, 'utf8'), /s0: pullRequest\(number: 7\)/);
       assert.match(readFileSync(log, 'utf8'), /s1: pullRequest\(number: 8\)/);
     });
+  });
+
+  test('scanMergedPrs treats one malformed scan row as a miss, not a chunk failure', async () => {
+    const malformed = {
+      title: 'bad row',
+      url: 'https://github.com/acme/widgets/pull/7',
+      mergedAt: '2026-01-02T00:00:00Z',
+      updatedAt: '2026-01-03T00:00:00Z',
+      mergeCommit: { oid: 'abc123' },
+      labels: { nodes: [] },
+      reviewThreads: {
+        pageInfo: { hasNextPage: false },
+        nodes: [{ id: 'THR_BAD', isResolved: false, isOutdated: false }],
+      },
+    };
+    await withFakeGhAsync(
+      async () => {
+        const scans = await githubReview().scanMergedPrs!([{ repo: 'acme/widgets', pr: 7 }]);
+        assert.equal(scans.size, 0);
+      },
+      { FAKE_GH_SCAN_NODE: JSON.stringify(malformed) }
+    );
   });
 
   test('scanMergedPrs reports progress per chunk', async () => {
