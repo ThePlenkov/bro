@@ -327,7 +327,9 @@ function labelEvidence(
 ): Promise<string[] | undefined> {
   if (meta.labels !== undefined) return Promise.resolve(meta.labels);
   if (typeof rev.labels !== 'function') return Promise.resolve(undefined);
-  return Promise.resolve().then(() => rev.labels(target));
+  return Promise.resolve()
+    .then(() => rev.labels(target))
+    .catch(() => undefined);
 }
 
 /** Ruleset-required contexts. The already-fetched metadata base ref is

@@ -274,6 +274,15 @@ describe('fetchPrActState — metadata fallback evidence', () => {
     assert.deepEqual(state.labels, ['bug']);
     assert.equal(calls, 1);
   });
+
+  test('a failing labels probe degrades to unknown instead of failing the gate fetch', async () => {
+    const rev = fakeRev([], []);
+    rev.labels = () => {
+      throw new Error('labels endpoint down');
+    };
+    const state = await fetchPrActState(rev, target, {});
+    assert.equal(state.labels, undefined);
+  });
 });
 
 describe('fetchPrActState — ruleset-required contexts', () => {
