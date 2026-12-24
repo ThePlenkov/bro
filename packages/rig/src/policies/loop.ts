@@ -115,7 +115,11 @@ import {
   loopSlug,
   MB,
   memberAction,
+  domainClear,
+  inflightDomains,
   orphanVerdict,
+  parallelAdmit,
+  parallelCap,
   planItem,
   projectBeads,
   type ReconcileBead,
@@ -601,6 +605,11 @@ export interface LoopQueue {
    *  leaves the stack; an open PR on the branch consumes it earlier
    *  via the fleet listing. */
   ceilingRes: Map<string, string>;
+  /** Parallel-mode collision hold — the last claimClump found ready
+   *  beads but every one failed the disjointness proof against the
+   *  in-flight fleet. A collision-held queue is NOT drained: the
+   *  beads claim as soon as their domain leaves the air (bro-5z43f). */
+  parallelHeld?: boolean;
 }
 
 /** The widest listing cap a TaskStore backend can silently impose —
@@ -2873,9 +2882,38 @@ function claimableByLadder(ctx: LoopCtx, b: ReadyBead, allowGate: boolean): bool
  *  candidate chain exactly as claimUpTo's claim loop did. */
 
 function claimClump(ctx: LoopCtx, seen: Set<string>, budget: number): ReadyBead[] | undefined {
-  const { candidates, foreign } = ctx.deps.claimCandidates(seen, ctx.scope);
+  const read = ctx.deps.claimCandidates(seen, ctx.scope);
+  const foreign = read.foreign;
+  let candidates = read.candidates;
+  ctx.q.parallelHeld = undefined;
+  // parallel mode — the disjointness proof (bro-5z43f): a candidate
+  // sharing ANY affinity key with an in-flight clump never co-schedules;
+  // a keyless bead proves nothing, so it claims only onto an empty
+  // fleet and serializes it while it flies. A queue whose beads all
+  // fail the proof is collision-HELD, not drained — they claim as soon
+  // as their domain leaves the air.
+  let inflight: ReturnType<typeof inflightDomains> | undefined;
+  if (ctx.cfg.parallel > 1 && candidates.length > 0) {
+    const inf = inflightDomains(ctx.q.stack.map(m => m.beads));
+    inflight = inf;
+    const cap = parallelCap(ctx.cfg.maxOpen, ctx.cfg.parallel);
+    const admitted = candidates.filter(b => parallelAdmit(b, inf, cap));
+    if (admitted.length === 0) {
+      ctx.q.parallelHeld = true;
+    }
+    candidates = admitted;
+  }
   const lead = pickLead(ctx, candidates);
   if (!lead) {
+    // A parallel admission with no picked lead is inconclusive, not
+    // drained: every admitted candidate may have failed the dep gate
+    // or raced away, while a still-disjoint bead behind them remains
+    // claimable on the next probe. Only an empty admitted set is the
+    // collision hold claimClump marked above; both shapes must keep
+    // tryClaim from writing the terminal drain verdict.
+    if (ctx.cfg.parallel > 1 && candidates.length > 0) {
+      ctx.q.parallelHeld = true;
+    }
     if (foreign > 0) {
       ctx.deps.say(`loop: ${foreign} foreign-scope bead(s) remain — not claimable in this project`);
     }
@@ -2900,6 +2938,11 @@ function claimClump(ctx: LoopCtx, seen: Set<string>, budget: number): ReadyBead[
     lead,
     candidates.filter(b => b.id !== lead.id),
     { size: Math.min(ctx.cfg.batch, budget), minPriority: ctx.cfg.batchMinPriority }
+  ).filter(
+    // a member rides the lead's slot — no cap to spend — but its own
+    // secondary keys still widen the clump's footprint, and the
+    // widened footprint must not collide either (bro-5z43f)
+    m => inflight === undefined || domainClear(m, inflight)
   );
   if (want.length === 0) {
     return [lead];
@@ -3522,16 +3565,14 @@ function reserveCeilingSlot(
   activeBranches: ReadonlySet<string>
 ): string | null {
   const now = ctx.deps.now();
-  const remote = reserveRemoteCeiling(
-    {
-      root: ctx.root,
-      max: ctx.cfg.maxOpenTotal,
-      open: Number.isInteger(open) ? open : 0,
-      now: Number.isInteger(now) ? now : Date.now(),
-      pid: Number.isInteger(process.pid) ? process.pid : 0,
-      activeBranches,
-    }
-  );
+  const remote = reserveRemoteCeiling({
+    root: ctx.root,
+    max: ctx.cfg.maxOpenTotal,
+    open: Number.isInteger(open) ? open : 0,
+    now: Number.isInteger(now) ? now : Date.now(),
+    pid: Number.isInteger(process.pid) ? process.pid : 0,
+    activeBranches,
+  });
   if (remote === 'remote-held') return null;
   if (remote !== null) return remote;
   try {
@@ -3648,7 +3689,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
   // must not silence the ceiling-hold line: at/over the fleet ceiling
   // the hold belongs to the ceiling, and this log is the only place an
   // operator learns that pushes are held for it (#791)
-  const stackFull = ctx.q.stack.length >= ctx.cfg.maxOpen;
+  const stackFull = ctx.q.stack.length >= parallelCap(ctx.cfg.maxOpen, ctx.cfg.parallel);
   // Hard ceiling on TOTAL open fleet PRs — plus every admitted-but-
   // PR-less claim a sibling loop holds a reservation for. The
   // reservation is what makes the bound atomic: without it two loops
@@ -3691,7 +3732,12 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
         // stack admits nothing this pass, so it reserves nothing —
         // the listing above still served the hold line
         if (!stackFull && resDir !== null) {
-          ceilingRes = reserveCeilingSlot(ctx, resDir, open, new Set(fleet.map(row => row.headRef)));
+          ceilingRes = reserveCeilingSlot(
+            ctx,
+            resDir,
+            open,
+            new Set(fleet.map(row => row.headRef))
+          );
           if (ceilingRes === null) {
             if (!ctx.claimsHeld) {
               ctx.claimsHeld = { open: -1, max: ctx.cfg.maxOpenTotal };
@@ -3769,6 +3815,10 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
   }
   if (clump === undefined) {
     releaseCeilingFile(ceilingRes, ctx.deps.say);
+    if (ctx.q.parallelHeld === true) {
+      ctx.q.parallelHeld = undefined;
+      return false;
+    }
     ctx.q.drained = true;
     return false;
   }
@@ -3917,10 +3967,19 @@ function holdForInfra(ctx: LoopCtx, what: string, err: unknown): false {
   return false;
 }
 
-function pushLine(ctx: LoopCtx, pr: number | undefined, ids: string[], gate: number): string {
+export function pushLine(
+  ctx: LoopCtx,
+  pr: number | undefined,
+  ids: string[],
+  gate: number
+): string {
+  // the denominator is the gate capacity the scheduler actually
+  // enforces — parallel mode lifts maxOpen through parallelCap, so a
+  // raw maxOpen would under-report the fleet width on every push line
+  const cap = parallelCap(ctx.cfg.maxOpen, ctx.cfg.parallel);
   return pr === undefined
-    ? `loop: ${ids.join(', ')} pushed — worker pending (gate ${gate}/${ctx.cfg.maxOpen})`
-    : `loop: ${ids.join(', ')} → PR ${prRef(ctx, pr)} (gate ${gate}/${ctx.cfg.maxOpen})`;
+    ? `loop: ${ids.join(', ')} pushed — worker pending (gate ${gate}/${cap})`
+    : `loop: ${ids.join(', ')} → PR ${prRef(ctx, pr)} (gate ${gate}/${cap})`;
 }
 
 /** The round-robin: each tick services the gate stack oldest-first,

@@ -24,7 +24,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, resolve } from 'node:path';
-import type { AgentApp, SessionUpdate } from '@agentclientprotocol/sdk';
+import type { AgentApp, SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import type { ProviderEntry, ServeLaneLimits } from '@broject/core';
 import {
   admitProviderSlotAsync,
@@ -2461,10 +2461,7 @@ async function admitProviderOnlyLaneIfNeeded(args: {
   claimKey: string;
   refusal: string | undefined;
 }): Promise<LaneAdmissionResult> {
-  if (
-    args.refusal !== undefined ||
-    args.providerCap === undefined
-  ) {
+  if (args.refusal !== undefined || args.providerCap === undefined) {
     return { admissions: [] };
   }
   const admission = await admitProviderOnlyLane(args.providerCap, args.claimKey);

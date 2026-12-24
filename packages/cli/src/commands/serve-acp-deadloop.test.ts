@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+// stable client intentionally — independent transport peer interop coverage.
 import type { ClientConnection, ClientContext, InitializeRequest } from '@agentclientprotocol/sdk';
 import { client, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import { createHttpStream } from '@agentclientprotocol/sdk/experimental/http-client';

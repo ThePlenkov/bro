@@ -140,6 +140,65 @@ export const BRO_COMMANDS: ReadonlyArray<{
   },
 ];
 
+/** The `/bro` fast path (spec bro-7yv): argv heads that exec the CLI
+ *  directly — the curated verbs plus the dispatch-table families the
+ *  canonical `skills/bro/SKILL.md` fast path names. Anything else is
+ *  prose and routes to the model. */
+// The fast path is EXACTLY the dispatch table of skills/bro/SKILL.md §2
+// — BRO_COMMANDS must NOT be spread in: those entries exist to register
+// host-native slash commands (/wtf, /drill, …) that dispatch straight
+// to their verb, but as `/bro <head>` prose they are intent-routed per
+// the documented contract (coderabbit on #1824: `/bro wtf` bypassing
+// intent routing skips profile adoption and skill selection).
+const BRO_FAST_PATH_FAMILIES: ReadonlySet<string> = new Set([
+  'act',
+  'debt',
+  'work',
+  'loop',
+  'next',
+  'fleet',
+  'watch',
+  'drive',
+  'status',
+  'ship',
+  // `bro profile` is a deterministic CLI passthrough — the routing
+  // prompt itself instructs the model to exec it, so routing it to the
+  // model would only degrade it (amazon-q + kilo on #1824)
+  'profile',
+  // `bro help <topic>` and the help flags are deterministic CLI
+  // passthroughs — before the router they reached the CLI directly,
+  // and routing them to the model would only degrade them
+  'help',
+  '--help',
+  '-h',
+]);
+
+/** `/bro <head>` → exec the CLI (true) or hand the text to the model
+ *  as a routing prompt (false). */
+export function isBroFastPath(first: string | undefined): boolean {
+  return first !== undefined && BRO_FAST_PATH_FAMILIES.has(first);
+}
+
+/** The model-turn prompt for a non-family `/bro` — the transport for
+ *  hosts whose command handlers bypass skills (pi, omp, opencode exec
+ *  argv directly). Keeps the routing decision of the canonical
+ *  `skills/bro/SKILL.md` §3–4; edit both together. */
+export function broRoutingPrompt(prompt: string): string {
+  // eslint-disable-next-line xss/no-mixed-html -- returns a plain-text agent routing prompt, not HTML
+  return [
+    'You are the agent running under bro. The user invoked `/bro` with:',
+    '',
+    // eslint-disable-next-line xss/no-mixed-html -- user text inside a plain-text agent prompt, not HTML
+    prompt,
+    '',
+    'Do this now:',
+    '1. If the bro CLI is available, run `bro profile` and adopt its personality and behavior rules for this work. If the CLI is missing or does not know the `profile` verb (an older install), fall back to this abridged profile: ambient state is context, not a block; probe the lesson store before re-investigating; run the gate before claiming done; fail loudly on project errors; concise, evidence-first; render PR references as links.',
+    "2. Find the bro skill that best matches this intent among the bro skills available to you (act, debt, work, drill, wtf, learn, convoy, next, goal, judge, …). Read its SKILL.md fully and proceed under its policy. Two close candidates — ask one clarifying question before proceeding. Exact family names (act|debt|work|loop|next|fleet|watch|drive|status|ship) map to the `bro <family>` CLI plus that family's skill.",
+    '3. An explanation request (`why`, `explain`, `how does`) routes for reading and advice — matching a skill picks its knowledge, it is NOT authorization to start a mutating workflow the prompt never asked for.',
+    '4. If no bro skill matches, answer directly in character under the profile.',
+  ].join('\n');
+}
+
 /**
  * `node` on PATH, not process.execPath — a host may ship as a compiled
  * binary whose execPath IS that binary, so running it with our own

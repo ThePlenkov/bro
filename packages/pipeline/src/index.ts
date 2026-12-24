@@ -232,9 +232,11 @@ export type {
   EvidenceCheckRow,
   EvidenceCheckStatus,
   EvidenceDeps,
+  EvidenceInheritance,
   EvidenceObservation,
   EvidenceReport,
   EvidenceVerdict,
+  TreeIdenticalProof,
 } from './stages/evidence.ts';
 export {
   EVIDENCE_VERDICTS,

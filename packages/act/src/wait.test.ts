@@ -19,9 +19,27 @@ test('gatePending: only pending signals keep waiting', () => {
   assert.equal(gatePending(open({ ciPending: 1 })), true);
   assert.equal(gatePending(open({ reviewersPending: 1 })), true);
   assert.equal(gatePending(open({ mergeable: 'UNKNOWN' })), true);
+  assert.equal(gatePending(open({ mergeable: 'UNKNOWN', mergeState: 'DIRTY' })), false);
   assert.equal(gatePending(open()), false);
   assert.equal(gatePending(open({ openThreads: 3 })), false);
   assert.equal(gatePending(open({ state: 'MERGED', ciPending: 1 })), false);
+});
+
+test('a conflicted PR short-circuits pending CI to the rebase verdict', async () => {
+  assert.equal(gatePending(open({ ciPending: 2, mergeState: 'DIRTY' })), false);
+  assert.equal(gatePending(open({ reviewersPending: 1, mergeable: 'CONFLICTING' })), false);
+
+  const res = await waitForGate(fetcher([open({ ciPending: 2, mergeState: 'DIRTY' })]), {
+    intervalMs: 0,
+    timeoutMs: 60_000,
+  });
+  assert.equal(res.timedOut, false);
+  assert.equal(res.polls, 1);
+  assert.equal(res.gate.rebase_needed, true);
+  assert.ok(
+    res.gate.blockers.some(blocker => blocker.includes('rebase needed')),
+    `expected the rebase verdict, got ${res.gate.blockers.join('; ')}`
+  );
 });
 
 test('waitForGate settles when the gate is green', async () => {
@@ -74,6 +92,24 @@ test('transient fetch errors retry; persistent ones throw', async () => {
       { intervalMs: 0, maxFetchErrors: 2 }
     )
   );
+});
+
+test('the gh wrapper quota fails immediately instead of consuming retry budget', async () => {
+  let calls = 0;
+  const quota =
+    'Error: this Devin session made 10 gh calls in the current minute, its limit. ' +
+    'gh was blocked by Devin, not by GitHub. Retry in 12s.';
+  await assert.rejects(
+    waitForGate(
+      async () => {
+        calls += 1;
+        throw new Error(quota);
+      },
+      { intervalMs: 0, maxFetchErrors: 3 }
+    ),
+    /gh was blocked by Devin, not by GitHub/
+  );
+  assert.equal(calls, 1);
 });
 
 test('waitForGate times out on never-settling pending', async () => {

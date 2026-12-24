@@ -6,7 +6,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SessionConfigOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk';
+import type {
+  SessionConfigOption,
+  SessionUpdate,
+  StopReason,
+} from '@agentclientprotocol/sdk/unstable';
 import { otelJournal } from '@broject/providers';
 import { fakeAcpAgent } from '@broject/providers/testkit';
 import { conductorProxy } from './serve-conductor.ts';

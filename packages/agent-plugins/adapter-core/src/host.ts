@@ -42,18 +42,21 @@ import {
   boardLines,
   broEnabled,
   type Command,
+  broRoutingPrompt,
   callHook,
   contextOf,
   createCommandResolver,
   HOOK_TIMEOUT_MS,
   type HookControl,
   hookEmitEnv,
+  isBroFastPath,
   REHYDRATION_TIMEOUT_MS,
   RESOLVE_RETRY_MS,
   RUN_TIMEOUT_MS,
   statusCrumb,
   statusJson,
 } from './core.ts';
+import { broArgumentCompletions, type BroCompletion } from './completions.ts';
 
 export { RESOLVE_RETRY_MS, RUN_TIMEOUT_MS };
 
@@ -113,7 +116,7 @@ export interface BroHostShape<Ctx extends BroContext> {
   /** Tell the user something. */
   notify(ctx: Ctx, text: string, level: 'info' | 'warning' | 'error'): void;
   /** Optional argument completion for /bro. */
-  argumentCompletions?(prefix: string): Array<{ label: string; value: string }> | null;
+  argumentCompletions?(prefix: string): BroCompletion[] | null;
   /** Slash commands the host already owns natively — a bro family
    *  alias never shadows them; collisions register as `bro:<name>`
    *  instead (AGT-1 §command family). */
@@ -168,6 +171,7 @@ function promptText(event: unknown): string {
 export function sharedBinding<Ctx extends BroContext>(
   host: BroHostShape<Ctx>
 ): BroHostBinding<Ctx> {
+  const argumentCompletions = host.argumentCompletions?.bind(host);
   return {
     events: { ...LINEAGE_EVENTS, stop: host.stop },
     on: host.on,
@@ -177,7 +181,7 @@ export function sharedBinding<Ctx extends BroContext>(
     paint: host.paint,
     clear: clearBoardWidgets,
     notify: host.notify,
-    argumentCompletions: undefined,
+    argumentCompletions,
     refuseStop: host.refuseStop,
     stopAlreadyRefused: host.stopAlreadyRefused,
     stopAborted: host.stopAborted,
@@ -236,7 +240,7 @@ export interface BroHostBinding<Ctx = unknown> {
   /** Tell the user something. */
   notify(ctx: Ctx, text: string, level: 'info' | 'warning' | 'error'): void;
   /** Optional argument completion for /bro. */
-  argumentCompletions?(prefix: string): Array<{ label: string; value: string }> | null;
+  argumentCompletions?(prefix: string): BroCompletion[] | null;
   /** Optional host-specific `/bro <args>` interception. Return true when
    *  the host handled the argv; false falls through to the CLI passthrough. */
   broCommand?(argv: string[], ctx: Ctx, driver: BroDriver): Promise<boolean> | boolean;
@@ -280,10 +284,7 @@ export interface BroHostApi<Ctx = unknown> {
       handler: (args: string, ctx: Ctx) => Promise<void> | void;
       getArgumentCompletions?: (
         argumentPrefix: string
-      ) =>
-        | Array<{ label: string; value: string }>
-        | null
-        | Promise<Array<{ label: string; value: string }> | null>;
+      ) => BroCompletion[] | null | Promise<BroCompletion[] | null>;
     }
   ): void;
   registerTool(tool: {
@@ -402,6 +403,7 @@ function trackHydration(
  * tools without a second channel.
  */
 export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<Ctx>): BroDriver {
+  const hostArgumentCompletions = host.argumentCompletions?.bind(host);
   let board: BoardStatus | null = null;
   /** The cwd `board` was probed in — the snapshot is repo state, so a
    *  consumer in another repository must never inherit it. Null-board
@@ -785,13 +787,16 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     );
   };
 
-  /** The shared surfaces. `/bro` is a thin passthrough — `bro
-   *  act|next|fleet|drill` reachable without leaving the editor — and
-   *  `bro_status` hands the model the same board JSON the widget
-   *  renders. Both are the same on every host, so both live here. */
+  /** The shared surfaces. `/bro` is the profile-driven router (spec
+   *  bro-7yv): a fast-path family execs the CLI; anything else is a
+   *  PROMPT to the model — the model adopts the bro profile, finds the
+   *  matching bro skill, and proceeds under its policy. `bro_status`
+   *  hands the model the same board JSON the widget renders. */
   api.registerCommand('bro', {
-    description: 'bro — board refresh, or run `bro <args>` (act|next|fleet|drill|…)',
-    getArgumentCompletions: host.argumentCompletions,
+    // eslint-disable-next-line xss/no-mixed-html -- CLI command help text, never rendered as HTML
+    description:
+      'bro — board refresh, `bro <family>` runs the CLI (act|next|fleet|…), anything else routes to the model',
+    getArgumentCompletions: hostArgumentCompletions ?? broArgumentCompletions,
     async handler(args: string, ctx: Ctx) {
       const trimmed = args.trim();
       if (trimmed === '') {
@@ -810,6 +815,13 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
         host.notify(ctx, `bro ${argv.join(' ')}: host command failed`, 'error');
         return;
       }
+      if (!isBroFastPath(argv[0])) {
+        api.sendMessage(
+          { customType: 'bro-prompt', content: broRoutingPrompt(trimmed), display: true },
+          { triggerTurn: true }
+        );
+        return;
+      }
       await dispatchArgs(argv, ctx);
     },
   });
@@ -822,7 +834,7 @@ export function createBroDriver<Ctx>(host: BroHostBinding<Ctx>, api: BroHostApi<
     const name = natives.has(c.name) ? `bro:${c.name}` : c.name;
     api.registerCommand(name, {
       description: c.description,
-      getArgumentCompletions: host.argumentCompletions,
+      getArgumentCompletions: hostArgumentCompletions,
       async handler(args: string, ctx: Ctx) {
         const argv = [c.verb, ...splitArgs(args)];
         await dispatchArgs(argv, ctx);

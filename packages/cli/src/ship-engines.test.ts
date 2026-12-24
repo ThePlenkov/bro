@@ -806,12 +806,31 @@ describe('fanoutRepair — the production legacy-slice repair seam (bro-l42lx.12
 describe('bound-e2e push seam (bro-vzatz)', () => {
   test('pushes HEAD with hooks — never a bypass flag', async () => {
     const ran: [string[], string][] = [];
-    await worktreePush((args, cwd) => {
-      ran.push([args, cwd]);
-      return '';
-    })(call, '/wt');
+    await worktreePush(
+      (args, cwd) => {
+        ran.push([args, cwd]);
+        return '';
+      },
+      () => undefined
+    )(call, '/wt');
     assert.deepEqual(ran, [[['push', '--set-upstream', 'origin', 'HEAD'], '/wt']]);
     assert.ok(!ran[0]?.[0].includes('--no-verify'));
+  });
+
+  test('a refusing identity guard throws before any push (bro-16l)', () => {
+    const ran: [string[], string][] = [];
+    assert.throws(
+      () =>
+        worktreePush(
+          (args, cwd) => {
+            ran.push([args, cwd]);
+            return '';
+          },
+          () => 'push refused by the identity guard: github.com would decline these commits'
+        )(call, '/wt'),
+      /push refused by the identity guard/
+    );
+    assert.deepEqual(ran, []);
   });
 });
 

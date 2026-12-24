@@ -10,7 +10,7 @@ import type {
   TerminalId,
   TerminalOutputRequest,
   WaitForTerminalExitRequest,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import { AcpTerminals } from './acp-terminal.ts';
 
 const create = (

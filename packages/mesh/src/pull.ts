@@ -181,20 +181,29 @@ export function shippedIssues(query: CapabilityQuery): { shipped?: boolean; erro
   }
 }
 
-/** ms since the replica last materialized — `.dolt/noms/manifest`'s
- *  mtime is the sync stamp (dolt rewrites it on clone/pull); missing
- *  pieces fall back to `.dolt`, then the replica root. undefined when
- *  nothing stats — the caller treats that as "no replica". */
-export function replicaAgeMs(dir: string, now: number = Date.now()): number | undefined {
+/** the replica's materialization stamp — `.dolt/noms/manifest`'s mtime
+ *  is the sync stamp (dolt rewrites it on clone/pull); missing pieces
+ *  fall back to `.dolt`, then the replica root. undefined when nothing
+ *  stats — the caller treats that as "no replica". The stamp travels
+ *  separately from its age so comparisons never reconstruct it from a
+ *  later clock reading. */
+export function replicaSyncedAtMs(dir: string): number | undefined {
   for (const p of [join(dir, '.dolt', 'noms', 'manifest'), join(dir, '.dolt'), dir]) {
     try {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is a fixed stamp inside replicaDir's validated replica path
-      return Math.max(0, now - statSync(p).mtimeMs);
+      return statSync(p).mtimeMs;
     } catch {
       // absent — try the shallower stamp
     }
   }
   return undefined;
+}
+
+/** ms since the replica last materialized — the age view of
+ *  replicaSyncedAtMs, captured against the caller's clock. */
+export function replicaAgeMs(dir: string, now: number = Date.now()): number | undefined {
+  const synced = replicaSyncedAtMs(dir);
+  return synced === undefined ? undefined : Math.max(0, now - synced);
 }
 
 /** Constant SQL for the same reason: the join narrows the scan to labels

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -18,7 +20,17 @@ import {
   unregisterConnector,
   type Connector,
 } from './connectors.ts';
-import { isJsonData, probesHold, readCacheFile, statProbe, writeCacheFile } from './hook-cache.ts';
+import {
+  isJsonData,
+  probesHold,
+  probesHoldAsync,
+  readCacheFile,
+  readCacheFileAsync,
+  statProbe,
+  statProbeAsync,
+  writeCacheFile,
+  writeCacheFileAsync,
+} from './hook-cache.ts';
 import type { Guard } from './guards.ts';
 
 // ambient repo/agent/store pins must not reach fixture git children or
@@ -108,6 +120,57 @@ describe('hook-cache primitives', () => {
     assert.equal(readCacheFile(f), undefined);
     writeCacheFile(f, { v: 1, x: 'y' }, 'r-');
     assert.deepEqual(readCacheFile(f), { v: 1, x: 'y' });
+  });
+
+  test('async cache twins tolerate garbage, round-trip, and fingerprint like sync', async () => {
+    const dir = tmpDir('bro-hc-');
+    const f = join(dir, 'async-r.json');
+    assert.equal((await statProbeAsync(f)).exists, false);
+    writeFileSync(f, '{not json');
+    assert.equal(await readCacheFileAsync(f), undefined);
+    await writeCacheFileAsync(f, { v: 1, x: 'async' }, 'async-r-');
+    assert.deepEqual(await readCacheFileAsync(f), { v: 1, x: 'async' });
+    const probe = await statProbeAsync(f);
+    assert.equal(probe.exists, true);
+    assert.equal(await probesHoldAsync([probe]), true);
+    const blocker = join(dir, 'blocker');
+    writeFileSync(blocker, 'not a dir');
+    await assert.doesNotReject(writeCacheFileAsync(join(blocker, 'x.json'), { v: 1 }, 'x-'));
+  });
+
+  // symlink targets and cache writes ride one fixture — the assertions
+  // both twins must satisfy against a planted tmp symlink
+  const plantedTmpAssertions = (f: string, victim: string, link: string): void => {
+    // the write NEVER follows the plant — victim content is byte-identical
+    assert.equal(readFileSync(victim, 'utf8'), 'untouched');
+    // and never unlinks it either — the symlink itself still stands
+    assert.ok(lstatSync(link).isSymbolicLink());
+    // the cache write still lands (a retry name stepped aside)
+    assert.deepEqual(readCacheFile(f), { v: 1 });
+  };
+
+  test('a symlink planted at the tmp path is never followed (sync twin)', () => {
+    const dir = tmpDir('bro-hc-');
+    const f = join(dir, 'sl.json');
+    const victim = join(dir, 'victim');
+    writeFileSync(victim, 'untouched');
+    // the attacker-writable-cache-dir shape: the predictable tmp name is
+    // a symlink to a victim BEFORE the write starts — the race's end state
+    const link = `${f}.${process.pid}.tmp`;
+    symlinkSync(victim, link);
+    writeCacheFile(f, { v: 1 }, 'sl-');
+    plantedTmpAssertions(f, victim, link);
+  });
+
+  test('a symlink planted at the tmp path is never followed (async twin)', async () => {
+    const dir = tmpDir('bro-hc-');
+    const f = join(dir, 'sl-async.json');
+    const victim = join(dir, 'victim-async');
+    writeFileSync(victim, 'untouched');
+    const link = `${f}.${process.pid}.tmp`;
+    symlinkSync(victim, link);
+    await writeCacheFileAsync(f, { v: 1 }, 'sl-async-');
+    plantedTmpAssertions(f, victim, link);
   });
 });
 

@@ -21,6 +21,10 @@ export function openArgs(
       : ['--workspace', parentWorkspace]),
     '--path',
     resolve(repoRoot),
+    // the workspace must be trusted BEFORE the agent starts — a trust
+    // dialog races the prompt delivery and eats it (bro-8zs dogfood,
+    // carried over from main's inline argv in the #1825 merge)
+    '--trust-repository',
     '--no-focus',
     '--label',
     `🤖 ${basename(repoRoot)}`,

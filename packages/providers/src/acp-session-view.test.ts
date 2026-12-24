@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable';
 import { runAcpSessionView } from './acp-session-view.ts';
 import type { AcpSessionViewSpec } from './acp-session-view.ts';
 import { fakeAcpAgent } from './testkit.ts';
@@ -183,7 +183,7 @@ describe('runAcpSessionView — the readonly session/load attach (bro-nwl5g)', (
 
   test('an initialize timeout attaches false instead of hanging', async () => {
     // a peer that never answers initialize — the initMs bound trips
-    const { agent } = await import('@agentclientprotocol/sdk');
+    const { agent } = await import('@agentclientprotocol/sdk/unstable');
     const silent = agent({ name: 'silent' });
     const { spec } = viewSpec({ peer: silent, initMs: 50, loadMs: 50 });
     const r = await runAcpSessionView(spec);

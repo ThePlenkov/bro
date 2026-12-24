@@ -7,20 +7,20 @@ const clients: { name: string; cmd: string; file?: boolean }[] = [
     cmd: 'codex plugin marketplace add ThePlenkov/bro\n# then install bro from the marketplace',
   },
   { name: 'Cursor', cmd: '/add-plugin https://github.com/ThePlenkov/bro\n# then install bro' },
-  { name: 'Other client', cmd: 'bro plugins install <client>' },
+  { name: 'Other client', cmd: 'bro clients install <client>' },
   {
     name: 'OpenCode',
     cmd: '// opencode.json\n{\n  "plugin": ["@broject/bro"]\n}',
     file: true,
   },
-  { name: 'Kilo · pi', cmd: 'bro plugins install kilo\nbro plugins install pi' },
+  { name: 'Kilo · pi', cmd: 'bro clients install kilo\nbro clients install pi' },
   { name: 'just the CLI', cmd: 'npx -y @broject/bro --help' },
 ];
 
 export function Install() {
   const [active, setActive] = useState(0);
   const [copied, setCopied] = useState(false);
-  const { cmd, file } = clients[active];
+  const { cmd, file } = clients.at(active) ?? clients[0];
 
   const copy = async () => {
     try {

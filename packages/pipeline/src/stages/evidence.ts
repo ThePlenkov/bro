@@ -35,6 +35,23 @@ export interface EvidenceCheck {
   name: string;
   bucket: string;
   state?: string;
+  /** The reporting app's identity as the host names it — absent when
+   *  the host cannot attribute the report. The scoping key an
+   *  app-pinned required check matches on before inheriting. */
+  app?: string;
+}
+
+/** The PR-head evidence a tree-identical landed commit may inherit.
+ *  Tree equality is the whole authorization: equal git trees mean the
+ *  two commits carry byte-identical content, so a check result on the
+ *  PR head is evidence about the exact landed content. */
+export interface EvidenceInheritance {
+  /** the PR head sha the host's ruleset evaluated */
+  headSha: string;
+  headTree?: string;
+  landedTree?: string;
+  /** checks reported on the PR head — read only after the trees match */
+  checks?: EvidenceCheck[];
 }
 
 /** What the probe read about the landed commit. `checks: undefined`
@@ -48,13 +65,33 @@ export interface EvidenceObservation {
   /** required check names for the branch — empty: every check the
    *  commit reports is treated as required */
   required: string[];
+  /** Required-check name → the app/integration the host's ruleset pins
+   *  that context to. Absent pins mean the ruleset accepts a report
+   *  from any source — name-only matching, the host's own semantics.
+   *  A pinned check never inherits a row another app (or no
+   *  attributable app) reported: name-only matching could cross-inherit
+   *  a same-named foreign run as proof of content the pinned check
+   *  never evaluated (bro-3ski8). */
+  requiredApps?: Readonly<Record<string, string>>;
   checks?: EvidenceCheck[];
+  /** optional PR-head evidence for checks the landed commit never got */
+  inherit?: EvidenceInheritance;
   /** why `checks` is undefined — carried into the report verbatim */
   error?: string;
 }
 
 /** A check row's status in the proof bundle. */
 export type EvidenceCheckStatus = 'pass' | 'fail' | 'pending' | 'missing' | 'unknown';
+
+/** Content-addressed inheritance provenance — the check ran on
+ *  `prHeadSha`, and `treeSha` is the byte-identical tree both that head
+ *  and `landedSha` carry. */
+export interface TreeIdenticalProof {
+  kind: 'tree-identical-inherit';
+  prHeadSha: string;
+  landedSha: string;
+  treeSha: string;
+}
 
 export interface EvidenceCheckRow {
   name: string;
@@ -63,6 +100,8 @@ export interface EvidenceCheckRow {
   bucket?: string;
   /** the host's raw state — absent when the host gave none */
   state?: string;
+  /** absent on direct commit evidence; set only on inherited rows */
+  proof?: TreeIdenticalProof;
 }
 
 export interface EvidenceReport {
@@ -120,6 +159,63 @@ function rowFor(name: string, checks: EvidenceCheck[]): EvidenceCheckRow {
   );
 }
 
+/** The one tree both commits carry — undefined unless the probe
+ *  positively read the same non-empty tree sha twice. */
+function sharedTree(inherit: EvidenceInheritance): string | undefined {
+  const tree = inherit.landedTree;
+  if (tree === undefined) return undefined;
+  if (tree === '') return undefined;
+  if (tree !== inherit.headTree) return undefined;
+  return tree;
+}
+
+/** The head rows that may stand in for a missing required row — exact
+ *  pass/fail buckets under the required name only. An app-pinned
+ *  required check scopes the match to rows the pinned app itself
+ *  reported: a same-named row from any other app, or one the host
+ *  cannot attribute, is never the pinned check's proof. */
+function inheritableRows(
+  checks: EvidenceCheck[],
+  name: string,
+  pin: string | undefined
+): EvidenceCheck[] {
+  return checks.filter(c => {
+    if (c.name !== name) return false;
+    if (c.bucket !== 'pass' && c.bucket !== 'fail') return false;
+    return pin === undefined || c.app === pin;
+  });
+}
+
+/** Inherit one missing row from the PR head only when both commit
+ *  objects name the same tree. Only settled rows are content proof: a
+ *  pass can prove green, and a genuine failure can prove red, while
+ *  pending, cancelled, skipped and unknown rows stay missing and keep
+ *  the wait-then-unverifiable semantics. A present landed row — even
+ *  pending, unknown or red — is the direct evidence and is never
+ *  overridden. */
+function inheritedRow(row: EvidenceCheckRow, obs: EvidenceObservation, landedSha: string) {
+  const inherit = obs.inherit;
+  if (row.status !== 'missing' || inherit === undefined) return row;
+  const tree = sharedTree(inherit);
+  if (tree === undefined) return row;
+  if (inherit.checks === undefined) return row;
+  // Aggregate only settled duplicate head rows: cancellation noise must
+  // not mask a genuine exact-bucket failure, and pending/skipped runs
+  // carry no content proof either way.
+  const settled = inheritableRows(inherit.checks, row.name, obs.requiredApps?.[row.name]);
+  if (settled.length === 0) return row;
+  const head = rowFor(row.name, settled);
+  return {
+    ...head,
+    proof: {
+      kind: 'tree-identical-inherit' as const,
+      prHeadSha: inherit.headSha,
+      landedSha,
+      treeSha: tree,
+    },
+  };
+}
+
 const reasonFor = (r: EvidenceCheckRow): string =>
   r.status === 'missing' ? `${r.name}: never reported` : `${r.name}: ${r.bucket ?? r.status}`;
 
@@ -155,9 +251,10 @@ export function evaluateEvidence(
     return { ...base(obs), verdict: 'unverifiable', rows: [], reasons: [why] };
   }
   const checks = obs.checks;
+  const landedSha = obs.sha;
   const names =
     obs.required.length > 0 ? [...new Set(obs.required)] : [...new Set(checks.map(c => c.name))];
-  const rows = names.map(n => rowFor(n, checks));
+  const rows = names.map(n => inheritedRow(rowFor(n, checks), obs, landedSha));
   const verdict = verdictFor(rows, opts.final === true);
   const reasons = rows.filter(r => r.status !== 'pass').map(reasonFor);
   if (rows.length === 0) reasons.push(`no checks reported on ${obs.sha}`);

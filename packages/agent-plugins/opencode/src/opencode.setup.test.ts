@@ -33,7 +33,10 @@ const at = process.argv.indexOf('hooks')
 const event = at >= 0 ? (process.argv[at + 1] ?? '') : process.argv.slice(2).join(' ')
 let payload = {}
 try { payload = JSON.parse(readFileSync(0, 'utf8')) } catch {}
-if (process.env.BRO_STUB_LOG && at >= 0 && process.argv[at + 1]) {
+// every invocation lands in the log — hooks AND ordinary command execs.
+// Filtering to hooks-only made non-hooks execs invisible to the tests
+// (coderabbit on #1824: an exec-and-discard regression passed unseen)
+if (process.env.BRO_STUB_LOG && event !== '') {
   appendFileSync(process.env.BRO_STUB_LOG, JSON.stringify({ event, payload, cwd: process.cwd() }) + '\\n')
 }
 const map = process.env.BRO_STUB_MAP ? JSON.parse(process.env.BRO_STUB_MAP) : {}
@@ -87,9 +90,12 @@ type AnyCb = (event: any) => any;
 /** A structural plugin ctx: hook domains record callbacks, transforms record
  *  the editors' edits, `event.subscribe` serves a test-driven queue, and
  *  storage is a Map — the shape opencode hands `setup`, nothing more. */
+type PromptImpl = (input: { sessionID: string; text: string }) => Promise<void>;
+
 async function makeSetup(
   options?: Record<string, unknown>,
-  storageGet?: (key: string) => Promise<unknown>
+  storageGet?: (key: string) => Promise<unknown>,
+  promptImpl?: PromptImpl
 ) {
   const logs: Logged[] = [];
   const prompts: { sessionID: string; text: string }[] = [];
@@ -125,9 +131,11 @@ async function makeSetup(
     },
     session: {
       hook: registerHook(sessionHooks, 'session'),
-      prompt: async (input: { sessionID: string; text: string }) => {
-        prompts.push({ sessionID: input.sessionID, text: input.text });
-      },
+      prompt:
+        promptImpl ??
+        (async (input: { sessionID: string; text: string }) => {
+          prompts.push({ sessionID: input.sessionID, text: input.text });
+        }),
     },
     tool: {
       hook: registerHook(toolHooks, 'tool'),
@@ -518,13 +526,32 @@ describe('transforms', () => {
     assert.match(prompts[0]?.text ?? '', /^bro status/);
   });
 
-  test('/bro keeps a quoted multiword argument in one argv entry', async () => {
-    // exact argv-join key — only matches when "a b c" arrives unsplit
-    respond({ 'learn capture a b c': 'note kept' });
+  test('/bro with prose routes to the model — the CLI is never execed', async () => {
     const { commands, prompts } = await makeSetup();
-    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'learn capture "a b c"' } });
+    const baseline = calls().length;
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'why is CI red' } });
+    assert.equal(prompts.length, 1);
+    const text = prompts[0]?.text ?? '';
+    assert.match(text, /why is CI red/);
+    assert.match(text, /skill/);
+    // the stub-call log is the proof the CLI never ran: an exec whose
+    // output never reaches the prompt would still spawn the stub
+    // (coderabbit on #1824 — the prefix check alone could not see that)
+    assert.equal(calls().length, baseline, 'prose prompt must not spawn the CLI');
+  });
+
+  test('/bro keeps a quoted multiword argument in one argv entry', async () => {
+    // exact argv-join key — only matches when "a b c" arrives unsplit.
+    // The verb is arbitrary — this exercises argv joining on the exec
+    // passthrough, not verb semantics. A fast-path verb is required:
+    // non-fast-path heads (`learn`, `drill`, …) route to the model by
+    // design since the routing-contract round (spec bro-7yv §2 —
+    // fast path is the compact dispatch table only).
+    respond({ 'ship a b c': 'note kept' });
+    const { commands, prompts } = await makeSetup();
+    await commands[0]!.execute({ sessionID: 'ses_1', prompt: { text: 'ship "a b c"' } });
     assert.match(prompts[0]?.text ?? '', /note kept/);
-    assert.match(prompts[0]?.text ?? '', /^bro learn capture a b c/);
+    assert.match(prompts[0]?.text ?? '', /^bro ship a b c/);
   });
 
   test('bare /bro shows the plugin-scoped help instead of running status', async () => {
@@ -571,10 +598,7 @@ describe('transforms', () => {
     // name — the native-owned goal lands on bro:goal, the rest are bare
     for (const c of BRO_COMMANDS) {
       const slash = c.name === 'goal' ? 'bro:goal' : c.name;
-      assert.ok(
-        text.includes(`/${slash}`),
-        `help must list /${slash} — got:\n${text}`
-      );
+      assert.ok(text.includes(`/${slash}`), `help must list /${slash} — got:\n${text}`);
     }
   });
 
@@ -599,6 +623,55 @@ describe('event stream', () => {
     emit('session.execution.succeeded', { sessionID: 'ses_1' });
     await waitFor(() => prompts.length === 1);
     assert.deepEqual(prompts, [{ sessionID: 'ses_1', text: 'dirty worktree' }]);
+  });
+
+  test('a failed re-prompt releases the one-shot for exactly one retry', async () => {
+    respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty worktree' }) });
+    let attempts = 0;
+    const delivered: string[] = [];
+    const prompt: PromptImpl = async input => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error('host rejected the turn');
+      }
+      delivered.push(input.sessionID);
+    };
+    const { emit, teardown } = await makeSetup(undefined, undefined, prompt);
+
+    emit('session.execution.started', { sessionID: 'ses_retry' });
+    emit('session.execution.succeeded', { sessionID: 'ses_retry' });
+    await waitFor(() => attempts === 1);
+    // let the catch release+persist the gate before the next stop lands
+    await new Promise(r => setTimeout(r, 20));
+
+    emit('session.execution.succeeded', { sessionID: 'ses_retry' });
+    await waitFor(() => attempts === 2);
+    assert.deepEqual(delivered, ['ses_retry']);
+
+    emit('session.execution.succeeded', { sessionID: 'ses_retry' });
+    await waitFor(() => calls().filter(c => c.event === 'stop').length >= 3);
+    assert.equal(attempts, 2);
+    await teardown();
+  });
+
+  test('a successful re-prompt consumes the one-shot — no retry loop', async () => {
+    respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty worktree' }) });
+    let attempts = 0;
+    const { emit, teardown } = await makeSetup(undefined, undefined, async () => {
+      attempts += 1;
+    });
+
+    emit('session.execution.started', { sessionID: 'ses_once' });
+    for (let i = 1; i <= 3; i++) {
+      emit('session.execution.succeeded', { sessionID: 'ses_once' });
+      await waitFor(() => calls().filter(c => c.event === 'stop').length >= i);
+    }
+    await waitFor(() => attempts === 1);
+    // the two stop events after the successful delivery saw the consumed
+    // one-shot and stopped at the already-gated log line
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(attempts, 1);
+    await teardown();
   });
 
   test('v2 failed/interrupted executions never gate', async () => {
@@ -712,6 +785,60 @@ describe('event stream', () => {
       await waitFor(() => l.some(line => /probe returned null for event=stop/.test(line)));
     });
     assert.equal(silent.filter(l => l.includes('[bro] warn:')).length, 0);
+  });
+
+  test('a host with no prompt API warns instead of consuming the gate silently', async () => {
+    respond({ stop: JSON.stringify({ decision: 'block', reason: 'dirty' }) });
+    const events: unknown[] = [];
+    let teardown: (() => Promise<void>) | undefined;
+    const lines = await captureBroErr(async l => {
+      teardown = await plugin.setup({
+        location: { directory: dir },
+        options: { command: { cmd: process.execPath, args: [stub] } },
+        session: {},
+        event: {
+          subscribe: () => ({
+            [Symbol.asyncIterator]() {
+              return {
+                next: () =>
+                  new Promise(r => {
+                    const check = (): void => {
+                      if (events.length > 0) r({ value: events.shift(), done: false });
+                      else setTimeout(check, 5).unref();
+                    };
+                    check();
+                  }),
+                return: () => Promise.resolve({ value: undefined, done: true }),
+              };
+            },
+          }),
+        },
+      });
+      events.push(
+        { type: 'session.execution.started', properties: { sessionID: 'no_prompt' } },
+        { type: 'session.execution.succeeded', properties: { sessionID: 'no_prompt' } }
+      );
+      await waitFor(() => l.some(line => /no session prompt API/.test(line)));
+    });
+    assert.equal(lines.filter(line => /no session prompt API/.test(line)).length, 1);
+    await teardown?.();
+  });
+
+  test('an event stream that ends without teardown warns that the stop gate is inactive', async () => {
+    let teardown: (() => Promise<void>) | undefined;
+    const lines = await captureBroErr(async l => {
+      teardown = await plugin.setup({
+        event: {
+          subscribe: () =>
+            (async function* () {
+              // an immediately ending host stream — abnormal outside teardown
+            })(),
+        },
+      });
+      await waitFor(() => l.some(line => /bro event stream ended — stop gate inactive/.test(line)));
+    });
+    assert.ok(lines.some(line => line.includes('[bro] warn:')));
+    await teardown?.();
   });
 
   test('teardown disposes registrations and stops the stream', async () => {

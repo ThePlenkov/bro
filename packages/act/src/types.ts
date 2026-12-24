@@ -2,7 +2,7 @@
  * act domain types — the open-PR review loop. Ported from the act skill's
  * pr-state.ts, same semantics minus the shell plumbing.
  */
-import type { CheckInfo, ReviewThread, VetoReview } from '@broject/core';
+import type { CheckInfo, MergeRoute, ReviewThread, VetoReview } from '@broject/core';
 import type { ReopenedThread } from './reopened.ts';
 
 export type { CheckInfo as PrCheck };
@@ -16,6 +16,9 @@ export interface PrActState {
   isDraft: boolean;
   mergeable: string;
   mergeState: string;
+  /** Merge-route evidence observed in the same metadata snapshot when
+   *  the facade can provide it. */
+  mergeRoute?: MergeRoute;
   openThreads: number;
   threads: ReviewThread[];
   /** Threads that were resolved in the previous observation and are open
@@ -70,6 +73,9 @@ export interface PrActState {
    *  isn't merged): the landed verdict then names the landing without
    *  naming an actor — never a guess. */
   mergedBy?: string;
+  /** Labels batched into the metadata probe when complete. Absent means
+   *  callers must use the host's dedicated label probe. */
+  labels?: string[];
   /** The merge commit sha the host recorded (the squash/merge/queue
    *  commit on the base branch). undefined while open or when the host
    *  cannot say — landed evidence may never invent it. */
@@ -115,6 +121,10 @@ export interface ExitGate {
   fix_rounds: number;
   max_rounds: number;
   docs_only: boolean;
+  /** The PR is conflicted: no pull_request CI will fire until the head
+   *  is rebased/updated. Surfaced as a first-class verdict row because
+   *  otherwise the gate reads as ordinary pending forever. */
+  rebase_needed: boolean;
   /** Advisory-check alerts — see PrActState.alerts. Surfaced for
    *  visibility; never part of `blockers`. */
   alerts: string[];

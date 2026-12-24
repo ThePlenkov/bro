@@ -275,8 +275,9 @@ function fakeCheckout(base: string): { checkout: string; entry: string } {
 
 const GIT_ID = ['-c', 'user.email=t@t', '-c', 'user.name=t'];
 
-/** Empty commit; an ISO date pins author+committer time so the test
- *  controls the commit↔dist ordering instead of racing wall clock. */
+/** Empty commit; an ISO date pins author+committer time. The reflog file's
+ *  mtime still comes from the host clock — pair this with pinFileTime when
+ *  the test asserts ref-move↔build ordering. */
 function commitAt(checkout: string, isoDate?: string): void {
   const env =
     isoDate === undefined
@@ -286,6 +287,16 @@ function commitAt(checkout: string, isoDate?: string): void {
     env,
   });
 }
+
+/** Pin a fixture file's atime+mtime. Ordering-sensitive probes must read
+ *  timestamps the test constructed, not whatever fraction of a millisecond
+ *  the wall clock happened to record around a child-process exit. */
+function pinFileTime(path: string, isoDate: string): void {
+  const at = new Date(isoDate);
+  utimesSync(path, at, at);
+}
+
+const headReflogPath = (checkout: string): string => join(checkout, '.git', 'logs', 'HEAD');
 
 /** A resolved plugin entry in Devin's plugin lockfile under the test's
  *  XDG_DATA_HOME — the plugin half of the duplicate wiring. `name`
@@ -1052,8 +1063,9 @@ describe('bro doctor', () => {
       const { checkout, entry } = fakeCheckout(dir);
       commitAt(checkout, '2000-01-01T00:00:00Z');
       // dist rebuilt after the ref moved — the backdated commit's %ct is
-      // old, but the reflog move already happened before the build
-      utimesSync(entry, new Date(), new Date());
+      // old, and the pinned reflog move already happened before the build
+      pinFileTime(headReflogPath(checkout), '2000-01-01T00:00:00Z');
+      pinFileTime(entry, '2000-01-02T00:00:00Z');
       symlinkSync(entry, join(dir, 'bin', 'bro'));
       const c = byName(runDoctorChecks(dir), 'bro-dist');
       assert.equal(c.status, 'ok');
@@ -1063,9 +1075,11 @@ describe('bro doctor', () => {
   test('bro-dist: a backdated commit still warns — ref-move time is the signal, not %ct', () =>
     withEnv({ bins: ['gh'] }, dir => {
       const { checkout, entry } = fakeCheckout(dir);
-      // commit dated 2000 but created now — after the dist write. Commit
-      // time says "covered"; the ref actually moved after the build
+      // commit dated 2000 but the ref move is pinned after the dist write.
+      // Commit time says "covered"; the ref actually moved after the build
       commitAt(checkout, '2000-01-01T00:00:00Z');
+      pinFileTime(entry, '2000-01-02T00:00:00Z');
+      pinFileTime(headReflogPath(checkout), '2000-01-03T00:00:00Z');
       symlinkSync(entry, join(dir, 'bin', 'bro'));
       const c = byName(runDoctorChecks(dir), 'bro-dist');
       assert.equal(c.status, 'warn');
@@ -1089,8 +1103,17 @@ describe('bro doctor', () => {
       execFileSync('git', ['clone', '-q', bare, other]);
       commitAt(other, '2001-01-01T00:00:00Z');
       execFileSync('git', ['-C', other, 'push', '-q', 'origin', `HEAD:${branch}`]);
-      utimesSync(entry, new Date(), new Date()); // dist built before the fetch
       execFileSync('git', ['-C', checkout, 'fetch', '-q', 'origin']);
+      // Pin the ordering the prose describes: HEAD moved first, the dist
+      // build covered it, then the fetch moved the upstream ref. Reflog
+      // mtimes otherwise inherit whatever wall-clock fraction the child
+      // processes happened to cross.
+      pinFileTime(headReflogPath(checkout), '2000-01-01T00:00:00Z');
+      pinFileTime(entry, '2001-06-01T00:00:00Z');
+      pinFileTime(
+        join(checkout, '.git', 'logs', 'refs', 'remotes', 'origin', branch),
+        '2001-07-01T00:00:00Z'
+      );
       symlinkSync(entry, join(dir, 'bin', 'bro'));
       const c = byName(runDoctorChecks(dir), 'bro-dist');
       assert.equal(c.status, 'warn');

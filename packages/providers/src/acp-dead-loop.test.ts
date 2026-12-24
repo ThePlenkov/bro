@@ -3,7 +3,7 @@
  *  session, a quota, or an operator's account. */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { AgentApp } from '@agentclientprotocol/sdk';
+import type { AgentApp } from '@agentclientprotocol/sdk/unstable';
 import { JudgeUnavailable } from '@broject/core';
 import type { ProviderEntry } from '@broject/core';
 import { acpOpen, acpPooledTurn, acpSessionRetain } from './acp.ts';

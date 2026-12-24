@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import type { AuthMethod, SessionConfigOption } from '@agentclientprotocol/sdk';
-import { agent, RequestError } from '@agentclientprotocol/sdk';
+import type { AuthMethod, SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
+import { agent, RequestError } from '@agentclientprotocol/sdk/unstable';
 import type { JudgeQuestion, ProviderEntry } from '@broject/core';
 import { JudgeUnavailable } from '@broject/core';
 import {
@@ -552,6 +552,7 @@ describe('spawn path — a real child process on stdio', () => {
     // lives under the package dir so the SDK resolves from node_modules
     const dir = mkdtempSync(join(process.cwd(), '.acp-fake-'));
     const script = join(dir, 'agent.mjs');
+    // stable agent intentionally — independent child-process transport peer interop coverage.
     writeFileSync(
       script,
       `import { agent, ndJsonStream } from '@agentclientprotocol/sdk'
@@ -623,6 +624,7 @@ await agent({ name: 'fake' })
     const dir = mkdtempSync(join(process.cwd(), '.acp-fake-'));
     const script = join(dir, 'agent.mjs');
     const envOut = join(dir, 'env.out');
+    // stable agent intentionally — independent child-process transport peer interop coverage.
     writeFileSync(
       script,
       `import { agent, ndJsonStream } from '@agentclientprotocol/sdk'

@@ -1,5 +1,6 @@
 // Mechanical enforcement of the model's purity contract (design D2): no runtime imports beyond
-// this package's own files — the ACP SDK is referenced through `import type` only, and no
+// this package's own files — the ACP SDK's complete v1 unstable schema is referenced through
+// `import type` only (fork/usage/MCP-over-ACP type coherence), and no
 // framework (@opentui/*, solid-js), Node builtin, or @broject/* import may appear.
 
 import assert from 'node:assert/strict';
@@ -31,7 +32,8 @@ test('import graph: model imports only its own files, sdk is type-only', () => {
       if (spec === undefined) continue;
       const typeOnly = m[1] !== undefined || /^export\s+type\b/.test(m[0]);
       if (spec.startsWith('.')) continue;
-      if (typeOnly && spec === '@agentclientprotocol/sdk') continue;
+      // deliberate entrypoint policy: type-only coherence uses the complete unstable v1 schema
+      if (typeOnly && spec === '@agentclientprotocol/sdk/unstable') continue;
       if (!typeOnly && FORBIDDEN.some(re => re.test(spec))) {
         offenders.push(`${file}: forbidden import '${spec}'`);
       } else {

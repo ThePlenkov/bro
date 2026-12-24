@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, type Stats, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import { parseShardSpec, selectShard } from './test-selection.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -22,6 +23,7 @@ function walk(dir: string, pattern: string): string[] {
   const results: string[] = [];
   let entries: string[];
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the production caller anchors dir at the package's fixed src tree; recursive calls only reuse readdir-discovered children
     entries = readdirSync(dir);
   } catch {
     return results;
@@ -29,8 +31,9 @@ function walk(dir: string, pattern: string): string[] {
   const wantE2e = pattern.includes('.e2e');
   for (const entry of entries) {
     const full = join(dir, entry);
-    let stat;
+    let stat: Stats;
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- full is the anchored walk root plus a name returned by readdir
       stat = statSync(full);
     } catch {
       continue;
@@ -42,6 +45,22 @@ function walk(dir: string, pattern: string): string[] {
     if (shouldInclude(entry, wantE2e)) results.push(full);
   }
   return results;
+}
+
+function tryResolve(specifier: string): string | undefined {
+  try {
+    return require.resolve(specifier);
+  } catch {
+    return undefined;
+  }
+}
+
+function spawnStatus(command: string, args: string[], cwd: string): number {
+  try {
+    return spawnSync(command, args, { stdio: 'inherit', cwd }).status ?? 1;
+  } catch {
+    return 1;
+  }
 }
 
 /** Newest mtime anywhere under src — the staleness clock for dist. */
@@ -74,60 +93,48 @@ if (pattern.includes('.e2e')) {
     !existsSync(distEntry) ||
     newestSourceMtime(join(pkgDir, '..', 'src')) > statSync(distEntry).mtimeMs;
   if (needsBuild) {
-    let build: ReturnType<typeof spawnSync>;
-    try {
-      build = spawnSync(process.execPath, [require.resolve('nx'), 'run', '@broject/bro:build'], {
-        stdio: 'inherit',
-        cwd: repoRoot,
-      });
-    } catch {
-      build = {
-        status: 1,
-        pid: 0,
-        output: [],
-        stdout: null,
-        stderr: null,
-        signal: null,
-      } as ReturnType<typeof spawnSync>;
-    }
-    if (build.status !== 0) {
+    const nxEntry = tryResolve('nx');
+    const nxStatus =
+      nxEntry === undefined
+        ? 1
+        : spawnStatus(process.execPath, [nxEntry, 'run', '@broject/bro:build'], repoRoot);
+    if (nxStatus !== 0) {
       // Fallback: try building from package dir if nx not available in expected form.
       // No positional entry — tsdown.config.ts owns the entry list (index,
       // plugin, config-schema, hooks); passing src/index.ts here would override
       // it and emit a single-entry dist missing dist/hooks.js (bro-36sx7.7).
-      let build2: ReturnType<typeof spawnSync>;
-      try {
-        const tsdownEntry = join(
-          dirname(require.resolve('tsdown/package.json')),
-          'dist',
-          'run.mjs'
+      const tsdownPackage = tryResolve('tsdown/package.json');
+      const tsdownStatus =
+        tsdownPackage === undefined
+          ? 1
+          : spawnStatus(
+              process.execPath,
+              [join(dirname(tsdownPackage), 'dist', 'run.mjs')],
+              join(pkgDir, '..')
+            );
+      if (tsdownStatus !== 0) {
+        console.error(
+          'cli build failed in nx and tsdown fallback; tests will fail if dist is missing'
         );
-        build2 = spawnSync(process.execPath, [tsdownEntry], {
-          stdio: 'inherit',
-          cwd: join(pkgDir, '..'),
-        });
-      } catch {
-        build2 = {
-          status: 1,
-          pid: 0,
-          output: [],
-          stdout: null,
-          stderr: null,
-          signal: null,
-        } as ReturnType<typeof spawnSync>;
-      }
-      if (build2.status !== 0 && build.status !== null) {
-        // continue anyway; tests will fail clearly if dist missing
       }
     }
   }
 }
 
-const files = walk('src', pattern).sort((a, b) => a.localeCompare(b));
+const allFiles = walk('src', pattern).sort((a, b) => a.localeCompare(b));
 
-if (files.length === 0 && pattern.includes('.e2e')) {
+if (allFiles.length === 0 && pattern.includes('.e2e')) {
   console.error('No E2E test files found');
   process.exit(1);
+}
+
+const shard = parseShardSpec(process.env);
+const files = selectShard(allFiles, shard);
+
+if (shard !== undefined) {
+  console.log(`shard ${shard.index}/${shard.total}: ${files.length} files`);
+  for (const file of files) console.log(file);
+  if (files.length === 0) process.exit(0);
 }
 
 const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...files], {

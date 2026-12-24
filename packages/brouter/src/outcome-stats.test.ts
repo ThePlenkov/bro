@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { after, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 import type { DecideResult, JudgeAnswer, JudgeFacade } from '@broject/core';
 import {
   parseFormulaText,
@@ -27,23 +26,16 @@ import {
 import { decisionContextId } from './context.ts';
 import { routerOutcomeStats } from './outcome-stats.ts';
 import { decideRoute } from './route-decide.ts';
+import { scratchDir as makeScratchDir } from './test-fixtures.ts';
 
 /** The router's ledger is XDG state — isolate it for the whole file. */
-const scratch = mkdtempSync(join(tmpdir(), 'brouter-outcome-stats-'));
+const scratch = makeScratchDir('brouter-outcome-stats-');
 process.env['XDG_STATE_HOME'] = join(scratch, 'state');
-after(() => rmSync(scratch, { recursive: true, force: true }));
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
 
 /** A scratch working dir — no .git, so contextId falls to the table
  *  namespace exactly like a standalone caller's. */
 function scratchDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'brouter-stats-dir-'));
-  dirs.push(dir);
-  return dir;
+  return makeScratchDir('brouter-stats-dir-');
 }
 
 /** The score formula — two declared questions so the bucket's key set

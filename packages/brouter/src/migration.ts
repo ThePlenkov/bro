@@ -11,7 +11,7 @@
  * Every seam is injected — the module itself is zero-IO beyond what the
  * injections carry, so the whole act is testable without spawning a thing.
  */
-import type { StopReason } from '@agentclientprotocol/sdk';
+import type { StopReason } from '@agentclientprotocol/sdk/unstable';
 import type { HealthSnapshot } from '@broject/core';
 import { healthStatus } from '@broject/core';
 import { healthKey } from '@broject/core';

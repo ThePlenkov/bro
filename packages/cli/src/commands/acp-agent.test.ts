@@ -21,6 +21,7 @@ process.env.BRO_TELEMETRY = '0';
 const STATE_DIR = mkdtempSync(join(tmpdir(), 'bro-acp-state-'));
 process.env.BRO_STATE_DIR = STATE_DIR;
 
+// stable client intentionally — independent transport peer interop coverage.
 import { client, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type {
   AnyMessage,
@@ -311,10 +312,7 @@ describe('bro acp — runSlash', () => {
       new AbortController().signal,
       t => texts.push(t)
     );
-    assert.ok(
-      texts.join('').includes('killed by SIGKILL'),
-      texts.join()
-    );
+    assert.ok(texts.join('').includes('killed by SIGKILL'), texts.join());
   });
 
   test('a child that ignores SIGTERM is SIGKILLed after the grace window', async () => {
@@ -349,10 +347,7 @@ describe('bro acp — runSlash', () => {
       elapsed < 30_000,
       `a SIGTERM-ignoring child held the turn ${elapsed}ms — no escalation`
     );
-    assert.ok(
-      texts.join('').includes('killed by SIGKILL'),
-      texts.join()
-    );
+    assert.ok(texts.join('').includes('killed by SIGKILL'), texts.join());
   });
 
   test('cancel kills the whole process group — a shell descendant dies too', async () => {

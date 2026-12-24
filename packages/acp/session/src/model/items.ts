@@ -622,7 +622,7 @@ export class SessionModel {
    *  not the model: the stream viewer wants the token stream. */
   private chunk(kind: 'message' | 'thought', text: string): void {
     if (text === '') return;
-    const tail = this.items[this.items.length - 1];
+    const tail = this.items.at(-1);
     if (tail !== undefined && tail.kind === kind && !this.sealed) {
       tail.text += text;
       this.ops.push({ op: 'text', id: tail.id, text: tail.text });
@@ -694,8 +694,8 @@ export class SessionModel {
   /** The card's head — title (one line; a heredoc wire title keeps
    *  its first non-empty line, never a ⏎ mash), kind, arg. */
   private toolHead(t: ToolUpdateShape, item: ToolItem): void {
-    for (const k of ['title', 'name'] as const) {
-      const v = t[k];
+    // later keys win — the wire's `name` overwrites `title` when both land
+    for (const v of [t.title, t.name]) {
       if (typeof v === 'string' && v !== '') {
         item.title = clip(firstLine(safeBlock(v)), 80);
       }
@@ -832,6 +832,9 @@ export function dumpContent(content: ToolContent[]): string[] {
         break;
       case 'terminal':
         lines.push(`terminal output is not archived (terminal ${c.id})`);
+        break;
+      case 'session':
+        lines.push(`[session ${c.sessionId}]`);
         break;
       case 'unknown':
         lines.push(`[${c.type}]`);

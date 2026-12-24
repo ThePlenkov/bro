@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://broject.dev/schemas/cli/archive-status.schema.json",
+  "title": "bro archive status --json",
+  "description": "Per-session archive verdict rows emitted by bro archive status --json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sessions"],
+  "properties": {
+    "sessions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ArchiveStatusRow" }
+    }
+  },
+  "$defs": {
+    "ArchiveStatusRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "host", "branch", "cwd", "archivable", "blockedBy", "legs"],
+      "properties": {
+        "key": { "type": "string" },
+        "host": { "type": "string" },
+        "branch": { "type": ["string", "null"] },
+        "cwd": { "type": ["string", "null"] },
+        "archivable": { "type": "boolean" },
+        "blockedBy": {
+          "type": "array",
+          "items": { "enum": ["dirty", "unpushed", "pr", "active"] }
+        },
+        "legs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gitClean", "unpushed", "prOpen", "sessionActive"],
+          "properties": {
+            "gitClean": { "type": "boolean" },
+            "unpushed": { "type": "boolean" },
+            "prOpen": { "type": "boolean" },
+            "sessionActive": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

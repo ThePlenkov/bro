@@ -40,6 +40,7 @@ function fakeRev(checks: CheckInfo[], threads: ReviewThread[]): ReviewFacade {
     checks: () => checks,
     checkAnnotations: () => new Map(),
     reviewedShas: () => [SHA],
+    labels: () => [],
   } as unknown as ReviewFacade;
 }
 
@@ -258,6 +259,37 @@ describe('fetchPrActState — conditional ignoreChecks', () => {
       ]);
     const s = await fetchPrActState(rev, target, {});
     assert.equal(s.sastPending, 3);
+  });
+});
+
+describe('fetchPrActState — metadata fallback evidence', () => {
+  test('labels fall back to the dedicated probe when metadata omits them', async () => {
+    const rev = fakeRev([], []);
+    let calls = 0;
+    rev.labels = () => {
+      calls += 1;
+      return ['bug'];
+    };
+    const state = await fetchPrActState(rev, target, {});
+    assert.deepEqual(state.labels, ['bug']);
+    assert.equal(calls, 1);
+  });
+
+  test('a failing labels probe degrades to unknown instead of failing the gate fetch', async () => {
+    const rev = fakeRev([], []);
+    rev.labels = () => {
+      throw new Error('labels endpoint down');
+    };
+    const state = await fetchPrActState(rev, target, {});
+    assert.equal(state.labels, undefined);
+  });
+
+  test('wrapper quota from the labels probe remains terminal', async () => {
+    const rev = fakeRev([], []);
+    rev.labels = () => {
+      throw new Error('gh was blocked by Devin, not by GitHub. Retry in 12s.');
+    };
+    await assert.rejects(fetchPrActState(rev, target, {}), /gh was blocked by Devin/);
   });
 });
 
@@ -667,5 +699,180 @@ describe('fetchPrActState — the veto-review probe (bro-n1foa)', () => {
     const s = await fetchPrActState(rev, target, {});
     assert.equal(s.reviewDecision, 'CHANGES_REQUESTED');
     assert.equal(s.vetoReviews, undefined);
+  });
+});
+
+describe('fetchPrActState — metadata batching reuse', () => {
+  test('complete metadata supplies review rounds, labels, route, and the ruleset base', async () => {
+    let reviewedProbeCalls = 0;
+    let requiredBase: string | undefined;
+    const batchedMeta: PrMeta = {
+      ...meta,
+      reviewedShas: [SHA],
+      labels: ['bro:managed'],
+      mergeRoute: { base: 'main', stacked: false, queued: false },
+    };
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => batchedMeta,
+      reviewedShas: () => {
+        reviewedProbeCalls += 1;
+        throw new Error('dedicated review probe must not run');
+      },
+      requiredStatusChecks: (_t: PrTarget, baseRef?: string) => {
+        requiredBase = baseRef;
+        return [];
+      },
+    } as unknown as ReviewFacade;
+
+    const state = await fetchPrActState(rev, target);
+
+    assert.equal(reviewedProbeCalls, 0);
+    assert.equal(requiredBase, 'main');
+    assert.equal(state.fixRounds, 0);
+    assert.deepEqual(state.labels, ['bro:managed']);
+    assert.deepEqual(state.mergeRoute, { base: 'main', stacked: false, queued: false });
+  });
+
+  test('unknown metadata review evidence falls back to the dedicated probe', async () => {
+    let reviewedProbeCalls = 0;
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => ({ ...meta, reviewedShas: undefined }),
+      reviewedShas: () => {
+        reviewedProbeCalls += 1;
+        return [SHA];
+      },
+    } as unknown as ReviewFacade;
+
+    await fetchPrActState(rev, target);
+
+    assert.equal(reviewedProbeCalls, 1);
+  });
+
+  test('complete inline threads/checks/required checks/files avoid the dedicated probes', async () => {
+    const open = { ...thread('reviewer-bot', fresh), resolved: false };
+    const sast = check('CodeQL', 'pass');
+    const calls = { threads: 0, checks: 0, files: 0 };
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => ({
+        ...meta,
+        threads: [open],
+        checks: [sast],
+        requiredChecks: [sast],
+        files: ['docs/guide.md'],
+      }),
+      reviewThreads: async () => {
+        calls.threads += 1;
+        throw new Error('dedicated thread probe must not run');
+      },
+      checks: () => {
+        calls.checks += 1;
+        throw new Error('dedicated check probe must not run');
+      },
+      prFiles: () => {
+        calls.files += 1;
+        throw new Error('dedicated file probe must not run');
+      },
+      checkAnnotations: () => new Map([['CodeQL', null]]),
+    } as unknown as ReviewFacade;
+
+    const state = await fetchPrActState(rev, target);
+
+    assert.deepEqual(calls, { threads: 0, checks: 0, files: 0 });
+    assert.equal(state.openThreads, 1);
+    assert.equal(state.sastUnknown, 1, 'the inline required row satisfies lazy membership');
+    assert.equal(state.docsOnly, true);
+  });
+
+  test('absent inline evidence falls back to the dedicated thread/check/file probes', async () => {
+    const open = { ...thread('reviewer-bot', fresh), resolved: false };
+    const sast = check('CodeQL', 'pass');
+    const calls = { threads: 0, checks: 0, requiredChecks: 0, files: 0 };
+    const rev = {
+      ...fakeRev([], []),
+      reviewThreads: async () => {
+        calls.threads += 1;
+        return [open];
+      },
+      checks: (_t: PrTarget, requiredOnly = false) => {
+        if (requiredOnly) calls.requiredChecks += 1;
+        else calls.checks += 1;
+        return [sast];
+      },
+      prFiles: () => {
+        calls.files += 1;
+        return ['src/code.ts'];
+      },
+      checkAnnotations: () => new Map([['CodeQL', null]]),
+    } as unknown as ReviewFacade;
+
+    const state = await fetchPrActState(rev, target);
+
+    assert.deepEqual(calls, { threads: 1, checks: 1, requiredChecks: 1, files: 1 });
+    assert.equal(state.sastUnknown, 1);
+    assert.equal(state.docsOnly, false);
+  });
+
+  test('file evidence absent because of a rename falls back to the REST old+new paths', async () => {
+    const open = { ...thread('reviewer-bot', fresh), resolved: false };
+    const passing = check('build', 'pass');
+    let fileProbeCalls = 0;
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => ({
+        ...meta,
+        threads: [open],
+        checks: [passing],
+        requiredChecks: [passing],
+        // The GitHub projection leaves files undefined for RENAMED rows:
+        // GraphQL has no previous_filename, so only the REST probe carries
+        // the rename's old path as well as its new one.
+        files: undefined,
+      }),
+      prFiles: () => {
+        fileProbeCalls += 1;
+        return ['src/old-name.ts', 'docs/new-name.md'];
+      },
+    } as unknown as ReviewFacade;
+
+    const state = await fetchPrActState(rev, target);
+
+    assert.equal(fileProbeCalls, 1);
+    assert.equal(state.docsOnly, false, 'the old code path is part of the rename evidence');
+  });
+});
+
+describe('fetchPrActState — lazy required-check membership', () => {
+  function sastRev(annotationCount: number | null): {
+    rev: ReviewFacade;
+    requiredProbeCalls: () => number;
+  } {
+    const all = [check('CodeQL', 'pass')];
+    let requiredCalls = 0;
+    const rev = {
+      ...fakeRev(all, []),
+      checks: (_t: PrTarget, requiredOnly = false) => {
+        if (requiredOnly) requiredCalls += 1;
+        return all;
+      },
+      checkAnnotations: () => new Map([['CodeQL', annotationCount]]),
+    } as unknown as ReviewFacade;
+    return { rev, requiredProbeCalls: () => requiredCalls };
+  }
+
+  test('complete annotation evidence never pays gh pr checks --required', async () => {
+    const { rev, requiredProbeCalls } = sastRev(0);
+    const state = await fetchPrActState(rev, target);
+    assert.equal(state.sastUnknown, 0);
+    assert.equal(requiredProbeCalls(), 0);
+  });
+
+  test('unknown annotation evidence pays the required membership probe once', async () => {
+    const { rev, requiredProbeCalls } = sastRev(null);
+    const state = await fetchPrActState(rev, target);
+    assert.equal(state.sastUnknown, 1);
+    assert.equal(requiredProbeCalls(), 1);
   });
 });

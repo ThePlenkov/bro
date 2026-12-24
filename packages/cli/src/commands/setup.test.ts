@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, test } from 'node:test';
-import { CONFIG_SCHEMA_URL } from '@broject/core';
+import { CONFIG_SCHEMA_URL, decodeConfigText } from '@broject/core';
 import { installFiles, readPackTree, resolvePackDir, writeConfig } from './setup.ts';
 import { git, initRepo, inside, tmpDir } from './testrepo.ts';
 
@@ -345,6 +345,98 @@ describe('writeConfig', () => {
       const parsed = JSON.parse(written) as Record<string, unknown>;
       assert.equal(parsed.$schema, CONFIG_SCHEMA_URL);
       assert.equal(Object.keys(parsed)[0], '$schema');
+    });
+  });
+
+  test('a hand-edited JSONC local config survives setup — comments kept (bro-2dc)', () => {
+    const dir = tmp('bro-setup-');
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      ['{', '  // machine quirks live here', '  "stores": ["jsonl"],', '}'].join('\n')
+    );
+    inDir(dir, () => {
+      writeConfig({ beads: false });
+      const written = readFileSync(join(dir, 'bro.config.local.json'), 'utf8');
+      // the user's comment survives the read-modify-write
+      assert.match(written, /machine quirks live here/);
+      const parsed = decodeConfigText(written) as Record<string, unknown>;
+      assert.deepEqual(parsed.stores, ['jsonl']);
+    });
+  });
+
+  test('a comment inside an unchanged nested key survives the setup write (bro-2dc)', () => {
+    const dir = tmp('bro-setup-');
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      [
+        '{',
+        '  "connectors": {',
+        '    // pinned by hand — do not reformat',
+        '    "reviews": "gitlab"',
+        '  }',
+        '}',
+      ].join('\n')
+    );
+    inDir(dir, () => {
+      writeConfig({ beads: false });
+      const written = readFileSync(join(dir, 'bro.config.local.json'), 'utf8');
+      assert.match(written, /pinned by hand/);
+      const parsed = decodeConfigText(written) as Record<string, unknown>;
+      assert.equal(parsed.$schema, CONFIG_SCHEMA_URL);
+      assert.deepEqual(parsed.connectors, { reviews: 'gitlab' });
+    });
+  });
+
+  test('a sibling connector change keeps comments in the unchanged entries (coderabbit #1824)', () => {
+    const dir = tmp('bro-setup-');
+    writeFileSync(
+      join(dir, 'bro.config.local.json'),
+      [
+        '{',
+        '  "connectors": {',
+        '    // pinned by hand — do not reformat',
+        '    "reviews": "gitlab"',
+        '  }',
+        '}',
+      ].join('\n')
+    );
+    inDir(dir, () => {
+      writeConfig({ beads: false, connectors: { docs: 'github' } });
+      const written = readFileSync(join(dir, 'bro.config.local.json'), 'utf8');
+      // the per-entry edit adds docs without replacing the connectors
+      // object — the comment next to reviews survives
+      assert.match(written, /pinned by hand/);
+      const parsed = decodeConfigText(written) as Record<string, unknown>;
+      assert.deepEqual(parsed.connectors, { reviews: 'gitlab', docs: 'github' });
+    });
+  });
+
+  test('duplicate property names refuse the mutation before anything writes (coderabbit #1824)', () => {
+    const dir = tmp('bro-setup-');
+    const path = join(dir, 'bro.config.local.json');
+    const original = '{"stores":["jsonl"],"stores":["jsonl"]}';
+    writeFileSync(path, original);
+    inDir(dir, () => {
+      const before = readFileSync(path, 'utf8');
+      try {
+        writeConfig({ beads: true });
+      } catch {
+        // runtimeFailure may throw or exit-ish depending on the harness
+      }
+      // whatever the failure channel, the file must be byte-identical
+      assert.equal(readFileSync(path, 'utf8'), before);
+    });
+  });
+
+  test('a no-change setup run neither rewrites the file nor reports updated (coderabbit #1824)', () => {
+    const dir = tmp('bro-setup-');
+    inDir(dir, () => {
+      writeConfig({ beads: false, stores: ['jsonl'] });
+      const path = join(dir, 'bro.config.local.json');
+      const afterFirst = readFileSync(path, 'utf8');
+      const result = writeConfig({ beads: false, stores: ['jsonl'] });
+      assert.match(result, /already up to date/);
+      assert.equal(readFileSync(path, 'utf8'), afterFirst);
     });
   });
 

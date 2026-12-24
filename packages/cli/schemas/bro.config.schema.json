@@ -1146,6 +1146,10 @@
           "type": "number",
           "minimum": 1
         },
+        "parallel": {
+          "type": "number",
+          "minimum": 1
+        },
         "batchMinPriority": {
           "type": "number",
           "minimum": 0
@@ -1671,6 +1675,38 @@
         "pattern": "\\S"
       }
     },
+    "profile": {
+      "type": "object",
+      "properties": {
+        "personality": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "behavior": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "providers": {
       "type": "object",
       "patternProperties": {
@@ -2097,6 +2133,23 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "sessionStore": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "enum": [
+            "jsonl",
+            "ahp"
+          ]
+        },
+        "dir": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         }
       },
       "additionalProperties": false

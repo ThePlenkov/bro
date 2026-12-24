@@ -28,6 +28,7 @@
       "summary": "agent plane — workers, serve, the board",
       "members": [
         "fleet",
+        "archive",
         "sessions",
         "mode",
         "claim",
@@ -67,6 +68,7 @@
         "retrospect",
         "wtf",
         "learn",
+        "profile",
         "skills",
         "judge",
         "dogfood",
@@ -615,6 +617,59 @@
       },
       "external": false
     },
+    "archive": {
+      "name": "archive",
+      "group": "fleet",
+      "summary": "Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive",
+      "spellings": [
+        "archive",
+        "fleet archive"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "configKey": "sessionStore",
+      "plan": false,
+      "contract": {
+        "subs": {
+          "status": {
+            "flags": {
+              "[session]": "one session key/sid prefix — default: every session",
+              "--json": "{sessions} — verdict + legs per session"
+            },
+            "json": "schemas/cli/archive-status.schema.json",
+            "exits": {
+              "0": "every row archivable (or no sessions)",
+              "1": "anything blocked — the CI-able verdict",
+              "2": "usage"
+            }
+          },
+          "run": {
+            "flags": {
+              "--dry-run": "print the export plan without writing",
+              "--session <s>": "export one session only",
+              "--dir <d>": "archive output dir — default <git-common>/bro/archive"
+            },
+            "exits": {
+              "0": "archivable sessions exported (+ sidecar), skipped blocked/unprojectable rows, or nothing to do",
+              "1": "an export failed",
+              "2": "usage"
+            }
+          },
+          "prune": {
+            "flags": {
+              "--dry-run": "print the prune plan without deleting",
+              "--dir <d>": "archive dir — default <git-common>/bro/archive"
+            },
+            "exits": {
+              "0": "completed-archive sessions pruned or kept",
+              "1": "a prune failed",
+              "2": "usage"
+            }
+          }
+        }
+      },
+      "external": false
+    },
     "sessions": {
       "name": "sessions",
       "group": "fleet",
@@ -625,6 +680,7 @@
       ],
       "aliases": [],
       "hidden": false,
+      "configKey": "sessionStore",
       "plan": false,
       "contract": {
         "flags": {
@@ -1138,6 +1194,20 @@
       "hidden": false,
       "skill": "learn",
       "configKey": "learn",
+      "plan": false,
+      "external": false
+    },
+    "profile": {
+      "name": "profile",
+      "group": "self",
+      "summary": "Composable bro profile — core ⊕ config layers: personality + behavior [--json]",
+      "spellings": [
+        "profile",
+        "self profile"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "configKey": "profile",
       "plan": false,
       "external": false
     },

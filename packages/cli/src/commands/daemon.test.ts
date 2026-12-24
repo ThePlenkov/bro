@@ -30,6 +30,7 @@ import {
   readDaemonRecord,
   readDriveMarker,
   readLoopMarker,
+  runDaemonCommand,
   supervisorDown,
   supervisorUp,
   uninstallDrive,
@@ -1053,5 +1054,35 @@ describe('supervisorUp loop plane', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('daemon argv strictness (audit P0a)', () => {
+  // the `--rig` deprecation signpost was silently ignored while the
+  // default drive daemon started — migration-critical flags must error
+  // loudly, never steer the supervisor into the wrong kind
+  test('an unknown flag errors loudly instead of being ignored', async () => {
+    await assert.rejects(runDaemonCommand(['up', '--rig']), /unknown option --rig/);
+  });
+
+  test('a bool flag given an inline value is refused', async () => {
+    await assert.rejects(runDaemonCommand(['up', '--loop=true']), /--loop takes no value/);
+  });
+
+  test('a value flag missing its value is refused', async () => {
+    await assert.rejects(runDaemonCommand(['status', '--every']), /--every requires a value/);
+  });
+
+  test('valid invocations are unaffected — status with known flags parses', async () => {
+    await runDaemonCommand(['status']);
+    await runDaemonCommand(['status', '--every', '120']);
+    await runDaemonCommand(['status', '--loop', '--every=120']);
+  });
+
+  test('an unknown verb-shaped positional still falls through to usage', async () => {
+    // unknown FLAGS error; a bare positional is the verb, whose unknown
+    // values keep the existing usage() path — argv[0] never becomes
+    // an unknown-option error
+    await assert.rejects(runDaemonCommand(['up', 'extra', '--bogus']), /unknown option --bogus/);
   });
 });

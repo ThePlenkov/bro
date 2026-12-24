@@ -44,6 +44,14 @@ export async function bundleAdapter(
           '@broject/adapter-core/core': join(ADAPTER_CORE, 'core.ts'),
           '@broject/adapter-core': join(ADAPTER_CORE, 'index.ts'),
           '@broject/core': BRO_CORE,
+          // jsonc-parser's `main` is the UMD build — inlined, its
+          // `require('./impl/format')` calls resolve beside the shipped
+          // bundle and the standalone plugin fails to load at all
+          // (coderabbit on #1824, verified: Cannot find module
+          // './impl/format'). The ESM build's static imports fold in
+          // correctly; there is no exports map, so the alias is the
+          // only way to reach it.
+          'jsonc-parser': join(ROOT, 'node_modules/jsonc-parser/lib/esm/main.js'),
         },
       },
     });

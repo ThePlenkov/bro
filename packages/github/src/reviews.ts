@@ -12,6 +12,8 @@ import {
   ghJsonAsync,
   ghTry,
   ghTryAsync,
+  isDevinGhQuotaError,
+  isDevinGhQuotaText,
   pooled,
   prLink,
   resolveRepo,
@@ -20,6 +22,9 @@ import {
   withMeta,
 } from '@broject/core';
 import { githubRefIdentity } from '@broject/core';
+import { checkAnnotations } from './annotations.ts';
+import { checkAnnotationsAsync } from './annotations-async.ts';
+import { splitRepo as parts } from './repo.ts';
 import type {
   ApprovalProbeOpts,
   ApprovalVerdict,
@@ -27,6 +32,7 @@ import type {
   CreatePrInput,
   CreatedPr,
   MergeOpts,
+  MergeRoute,
   MergedPr,
   MergedPrInfo,
   MergedPrQuery,
@@ -38,73 +44,605 @@ import type {
   ReviewFacade,
   ReactionKind,
   ReactionResult,
+  RequiredCheckSpec,
+  RequiredCheckSnapshot,
   ReviewThread,
+  ReviewThreadMutation,
+  ReviewThreadMutationOutcome,
   ScanOpts,
   StackMembership,
   VetoReview,
 } from '@broject/core';
 
-// graphql/REST paths need owner+repo separately — split the facade's
-// 'owner/name' string once at the boundary.
-const parts = (repo: string): { owner: string; name: string } => {
-  if (!/^[^\s/]+\/[^\s/]+$/.test(repo)) {
-    throw new Error(`invalid GitHub repository name: ${repo}`);
-  }
-  const [owner, name] = repo.split('/');
-  return { owner, name };
-};
-
 // --- PR state -----------------------------------------------------------------
 
-function prMeta(t: PrTarget): PrMeta {
+/** Current github.com exposes merge routing and the gate evidence this
+ *  metadata probe batches on the PR object. GHES schemas may not, so the
+ *  essential metadata query keeps those fields only on github.com; other
+ *  hosts keep the older probe fallbacks. */
+function includeCurrentGithubPrFields(): boolean {
+  return ghHost() === 'github.com';
+}
+
+function inlineGateEvidenceFields(enabled = true): string {
+  if (!enabled || !includeCurrentGithubPrFields()) return '';
+  // The rollup field shapes come from a live-validated github.com probe.
+  // Like upstream `gh pr checks`, this query reads them through the head
+  // commit rather than the PR convenience field; first-page incompleteness
+  // still falls back to `gh pr checks`, which owns pagination semantics.
+  return (
+    ' reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved isOutdated comments(first:100){nodes{author{login __typename} path line body createdAt}}}}' +
+    ' files(first:100){pageInfo{hasNextPage} nodes{path changeType}}' +
+    ' commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename' +
+    ' ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$pr) checkSuite{app{databaseId} workflowRun{event workflow{name}}}}' +
+    ' ... on StatusContext{context state isRequired(pullRequestNumber:$pr)}}}}}}}'
+  );
+}
+
+function prMetaQuery(includeInlineEvidence = true): string {
+  const mergeRouteFields = includeCurrentGithubPrFields()
+    ? ' isMergeQueueEnabled stack{number}'
+    : '';
+  // Keep the three document-level closers out of the evidence interpolation
+  // suffix: a brace directly after `${inlineGateEvidenceFields()` is the
+  // template substitution terminator, not GraphQL output.
+  const closeDocument = '}}}';
+  return `query($o:String!,$r:String!,$pr:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}${mergeRouteFields} reviews(first:100){pageInfo{hasNextPage} nodes{commit{oid}}} labels(first:100){pageInfo{hasNextPage} nodes{name}}${inlineGateEvidenceFields(includeInlineEvidence)}${closeDocument}`;
+}
+
+function mergeRouteOf(pr: {
+  baseRefName: string;
+  isMergeQueueEnabled?: boolean | null;
+  stack?: { number?: number | null } | null;
+}): MergeRoute | undefined {
+  if (!includeCurrentGithubPrFields()) return undefined;
+  return {
+    base: pr.baseRefName === '' ? undefined : pr.baseRefName,
+    stacked: pr.stack !== undefined && pr.stack !== null,
+    queued: typeof pr.isMergeQueueEnabled === 'boolean' ? pr.isMergeQueueEnabled : undefined,
+  };
+}
+
+interface GraphqlCommentNode {
+  author?: { login?: string; __typename?: string } | null;
+  path?: string;
+  line?: number | null;
+  body?: string;
+  createdAt?: string;
+}
+
+interface GraphqlThreadNode {
+  id: string;
+  isResolved: boolean;
+  isOutdated: boolean;
+  comments: {
+    nodes: GraphqlCommentNode[];
+  };
+}
+
+interface GraphqlCheckRunNode {
+  __typename: 'CheckRun';
+  name: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string | null;
+  isRequired: boolean;
+  checkSuite: {
+    app: { databaseId?: number | string | null } | null;
+    workflowRun: {
+      event: string | null;
+      workflow: { name: string | null } | null;
+    } | null;
+  };
+}
+
+interface GraphqlStatusContextNode {
+  __typename: 'StatusContext';
+  context: string;
+  state: string;
+  isRequired: boolean;
+}
+
+type PrMetaNode = {
+  headRefOid: string;
+  headRefName: string;
+  baseRefName: string;
+  mergeable: string;
+  mergeStateStatus: string;
+  state: string;
+  url: string;
+  isDraft: boolean;
+  reviewDecision?: string | null;
+  mergedBy?: { login?: string | null } | null;
+  mergeCommit?: { oid?: string | null } | null;
+  isMergeQueueEnabled?: boolean | null;
+  stack?: { number?: number | null } | null;
+  reviews?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<{ commit?: { oid?: string | null } | null } | null> | null;
+  } | null;
+  labels?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<{ name?: string | null } | null> | null;
+  } | null;
+  reviewThreads?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<unknown> | null;
+  } | null;
+  files?: {
+    pageInfo?: { hasNextPage?: boolean | null } | null;
+    nodes?: Array<unknown> | null;
+  } | null;
+  commits?: {
+    nodes?: Array<{
+      commit?: {
+        statusCheckRollup?: {
+          contexts?: {
+            pageInfo?: { hasNextPage?: boolean | null } | null;
+            nodes?: Array<unknown> | null;
+          } | null;
+        } | null;
+      } | null;
+    } | null> | null;
+  } | null;
+};
+
+type PrMetaResponse = {
+  data?: {
+    viewer?: { login?: string | null } | null;
+    repository?: { pullRequest?: PrMetaNode };
+  };
+  errors?: unknown;
+};
+
+function prMetaArgs(t: PrTarget, includeInlineEvidence = true): string[] {
   const { owner, name } = parts(t.repo);
-  const pr = ghJson<{
-    data?: {
-      repository?: {
-        pullRequest?: {
-          headRefOid: string;
-          headRefName: string;
-          baseRefName: string;
-          mergeable: string;
-          mergeStateStatus: string;
-          state: string;
-          url: string;
-          isDraft: boolean;
-          reviewDecision?: string | null;
-          mergedBy?: { login?: string | null } | null;
-          mergeCommit?: { oid?: string | null } | null;
-        };
-      };
-    };
-    errors?: unknown;
-  }>([
+  return [
     'api',
     'graphql',
     '-f',
-    `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}}}}`,
+    `query=${prMetaQuery(includeInlineEvidence)}`,
     '-f',
     `o=${owner}`,
     '-f',
     `r=${name}`,
     '-F',
     `pr=${t.pr}`,
-  ]).data?.repository?.pullRequest;
-  if (!pr) {
-    throw new Error(`pull request #${t.pr} not found`);
+  ];
+}
+
+type PagedNodes<T> = {
+  pageInfo?: { hasNextPage?: boolean | null } | null;
+  nodes?: Array<T | null> | null;
+} | null;
+
+function recordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/** Nodes of an explicitly closed first page — undefined for every
+ *  incomplete or malformed shape. A missing connection, missing pageInfo,
+ *  a truncated page, an absent nodes array, or a null node must never
+ *  masquerade as complete empty evidence. */
+function firstPageNodeValues(page: unknown): unknown[] | undefined {
+  if (!recordValue(page)) return undefined;
+  const pageInfo = page.pageInfo;
+  if (!recordValue(pageInfo) || pageInfo.hasNextPage !== false) return undefined;
+  const nodes = page.nodes;
+  if (!Array.isArray(nodes)) return undefined;
+  if (nodes.some(node => node === null)) return undefined;
+  return nodes;
+}
+
+function nonemptyString(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  return value !== '';
+}
+
+function pagedStringValues<T>(
+  page: PagedNodes<T> | undefined,
+  select: (node: T) => string | null | undefined
+): string[] | undefined {
+  const nodes = firstPageNodeValues(page);
+  if (nodes === undefined) {
+    return undefined;
   }
+  const values: string[] = [];
+  for (const node of nodes) {
+    const value = select(node as T);
+    if (!nonemptyString(value)) {
+      return undefined;
+    }
+    values.push(value);
+  }
+  // reviewedShas consumes this as round evidence: one head reviewed ten
+  // times is still one round. Dedupe here so the metadata projection has
+  // the same shape as the REST probe; duplicate labels are harmless.
+  return [...new Set(values)];
+}
+
+function inlineThreadNode(value: unknown): value is GraphqlThreadNode {
+  if (!recordValue(value)) return false;
+  if (!nonemptyString(value.id)) return false;
+  if (typeof value.isResolved !== 'boolean' || typeof value.isOutdated !== 'boolean') {
+    return false;
+  }
+  const comments = value.comments;
+  if (!recordValue(comments) || !Array.isArray(comments.nodes)) return false;
+  return comments.nodes.every(recordValue);
+}
+
+/** Thread evidence inlined in prMeta — only a complete well-formed first
+ *  page. Conversion deliberately delegates to the paginated probe's own
+ *  mapper so inline and fallback threads cannot diverge semantically. */
+function inlineReviewThreads(page: unknown): ReviewThread[] | undefined {
+  const nodes = firstPageNodeValues(page);
+  if (nodes === undefined) return undefined;
+  const valid: GraphqlThreadNode[] = [];
+  for (const node of nodes) {
+    if (!inlineThreadNode(node)) return undefined;
+    valid.push(node);
+  }
+  return toReviewThreads(valid);
+}
+
+/** Changed paths inlined in prMeta. GraphQL file rows expose only the
+ *  current path: unlike REST they carry no previous_filename, so a
+ *  RENAMED row makes this evidence incomplete even when the page is
+ *  otherwise well-formed. Returning undefined sends the caller to the
+ *  REST probe, which reports both the old and the new path. */
+function inlineFiles(page: unknown): string[] | undefined {
+  const nodes = firstPageNodeValues(page);
+  if (nodes === undefined) return undefined;
+  const files: string[] = [];
+  for (const node of nodes) {
+    if (!recordValue(node)) return undefined;
+    if (!nonemptyString(node.path) || typeof node.changeType !== 'string') return undefined;
+    if (node.changeType === 'RENAMED') return undefined;
+    files.push(node.path);
+  }
+  return files;
+}
+
+type NullableStringField = 'conclusion' | 'startedAt' | 'event' | 'name';
+
+function nullableStringField(obj: Record<string, unknown>, key: NullableStringField): boolean {
+  if (!Object.hasOwn(obj, key)) return false;
+  let value: unknown;
+  switch (key) {
+    case 'conclusion':
+      value = obj.conclusion;
+      break;
+    case 'startedAt':
+      value = obj.startedAt;
+      break;
+    case 'event':
+      value = obj.event;
+      break;
+    case 'name':
+      value = obj.name;
+      break;
+  }
+  return value === null || typeof value === 'string';
+}
+
+function validDatabaseId(app: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(app, 'databaseId')) return false;
+  const id = app.databaseId;
+  return id === null || typeof id === 'number' || typeof id === 'string';
+}
+
+function validWorkflow(value: unknown): boolean {
+  if (value === null) return true;
+  return recordValue(value) && nullableStringField(value, 'name');
+}
+
+function validWorkflowRun(value: unknown): boolean {
+  if (value === null) return true;
+  if (!recordValue(value)) return false;
+  if (!nullableStringField(value, 'event')) return false;
+  if (!Object.hasOwn(value, 'workflow')) return false;
+  return validWorkflow(value.workflow);
+}
+
+function validCheckSuiteApp(app: unknown): boolean {
+  if (app === null) return true;
+  return recordValue(app) && validDatabaseId(app);
+}
+
+function validCheckSuite(value: unknown): boolean {
+  if (!recordValue(value)) return false;
+  if (!Object.hasOwn(value, 'app') || !Object.hasOwn(value, 'workflowRun')) return false;
+  return validCheckSuiteApp(value.app) && validWorkflowRun(value.workflowRun);
+}
+
+function inlineCheckRunNode(value: unknown): value is GraphqlCheckRunNode {
+  if (!recordValue(value)) return false;
+  return (
+    value.__typename === 'CheckRun' &&
+    nonemptyString(value.name) &&
+    typeof value.status === 'string' &&
+    nullableStringField(value, 'conclusion') &&
+    nullableStringField(value, 'startedAt') &&
+    typeof value.isRequired === 'boolean' &&
+    validCheckSuite(value.checkSuite)
+  );
+}
+
+function inlineStatusContextNode(value: unknown): value is GraphqlStatusContextNode {
+  if (!recordValue(value)) return false;
+  return (
+    value.__typename === 'StatusContext' &&
+    nonemptyString(value.context) &&
+    typeof value.state === 'string' &&
+    typeof value.isRequired === 'boolean'
+  );
+}
+
+/** The rollup bucket mapping `gh pr checks` applies. Unlike bro's older
+ *  commit-evidence mapper, NEUTRAL is skipping and every queued/expected/
+ *  in-progress shape is pending; keep this small mapping aligned with
+ *  upstream gh rather than reusing the post-merge evidence mapping. */
+const GH_PR_ROLLUP_BUCKET = new Map<string, string>([
+  ['SUCCESS', 'pass'],
+  ['SKIPPED', 'skipping'],
+  ['NEUTRAL', 'skipping'],
+  ['ERROR', 'fail'],
+  ['FAILURE', 'fail'],
+  ['TIMED_OUT', 'fail'],
+  ['ACTION_REQUIRED', 'fail'],
+  ['CANCELLED', 'cancel'],
+]);
+
+function ghRollupBucket(verdict: string): string {
+  return GH_PR_ROLLUP_BUCKET.get(verdict) ?? 'pending';
+}
+
+interface InlineRollupRow {
+  key: string;
+  startedMs: number;
+  required: boolean;
+  info: CheckInfo;
+}
+
+function startedMs(value: string | null): number {
+  if (value === null) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function checkRunRollupRow(node: GraphqlCheckRunNode): InlineRollupRow {
+  const status = node.status.toUpperCase();
+  const verdict = (status === 'COMPLETED' ? (node.conclusion ?? '') : status).toUpperCase();
+  const info: CheckInfo = {
+    name: node.name,
+    state: verdict,
+    bucket: ghRollupBucket(verdict),
+  };
+  const databaseId = node.checkSuite.app?.databaseId;
+  if (databaseId !== null && databaseId !== undefined) {
+    info.app = String(databaseId);
+  }
+  const workflowRun = node.checkSuite.workflowRun;
   return {
-    state: (pr.state || 'UNKNOWN').toUpperCase(),
+    // gh dedupes a check run by name + workflow identity + event. Encode
+    // the tuple as JSON so slashes inside any component cannot collide.
+    key: JSON.stringify([
+      'check-run',
+      node.name,
+      workflowRun?.workflow?.name ?? '',
+      workflowRun?.event ?? '',
+    ]),
+    startedMs: startedMs(node.startedAt),
+    required: node.isRequired,
+    info,
+  };
+}
+
+function statusContextRollupRow(node: GraphqlStatusContextNode): InlineRollupRow {
+  const state = node.state.toUpperCase();
+  return {
+    key: JSON.stringify(['status-context', node.context]),
+    // StatusContext has no startedAt in the gh rollup shape; the host's
+    // first-page order is the tie-breaker, preserved by Array.sort's
+    // stability at this zero timestamp.
+    startedMs: 0,
+    required: node.isRequired,
+    info: {
+      name: node.context,
+      state,
+      bucket: ghRollupBucket(state),
+    },
+  };
+}
+
+function inlineRollupRow(value: unknown): InlineRollupRow | undefined {
+  if (inlineCheckRunNode(value)) return checkRunRollupRow(value);
+  if (inlineStatusContextNode(value)) return statusContextRollupRow(value);
+  return undefined;
+}
+
+/** Upstream gh sorts newest first and keeps one row per status context or
+ *  per check-run name/workflow/event identity. Do the same inside the
+ *  complete first page; when the page itself is incomplete the caller
+ *  never gets here and `gh pr checks` retains its exact pagination. */
+function dedupeRollupRows(rows: InlineRollupRow[]): InlineRollupRow[] {
+  const sorted = [...rows].sort((a, b) => b.startedMs - a.startedMs);
+  const seen = new Set<string>();
+  const out: InlineRollupRow[] = [];
+  for (const row of sorted) {
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    out.push(row);
+  }
+  return out;
+}
+
+/** The single head commit's rollup, or undefined when the commit wrapper
+ *  itself is malformed. `last:1` has no paginated-evidence contract of its
+ *  own; anything other than one well-formed node is not safe to interpret
+ *  as check evidence. A present null rollup is preserved as null because
+ *  that is the host's complete no-rollup answer. */
+function rollupFromHeadCommit(commits: unknown): unknown {
+  if (!recordValue(commits) || !Array.isArray(commits.nodes)) return undefined;
+  if (commits.nodes.length !== 1) return undefined;
+  const node = commits.nodes[0];
+  if (!recordValue(node)) return undefined;
+  const commit = node.commit;
+  if (!recordValue(commit) || !Object.hasOwn(commit, 'statusCheckRollup')) return undefined;
+  return commit.statusCheckRollup;
+}
+
+/** Check and required-check evidence from one complete rollup page.
+ *  A null statusCheckRollup is complete empty evidence: the existing
+ *  digest probe explicitly reads that host answer as no contexts and
+ *  zero pending checks. A missing field is malformed metadata, and a
+ *  present rollup with a missing/malformed/truncated contexts connection
+ *  stays absent too, so `gh pr checks` answers instead. */
+function inlineCheckEvidence(
+  rollup: unknown
+): { checks: CheckInfo[]; requiredChecks: CheckInfo[] } | undefined {
+  if (rollup === null) {
+    return { checks: [], requiredChecks: [] };
+  }
+  if (rollup === undefined) return undefined;
+  if (!recordValue(rollup)) return undefined;
+  const nodes = firstPageNodeValues(rollup.contexts);
+  if (nodes === undefined) return undefined;
+  const rows: InlineRollupRow[] = [];
+  for (const node of nodes) {
+    const row = inlineRollupRow(node);
+    if (row === undefined) return undefined;
+    rows.push(row);
+  }
+  const deduped = dedupeRollupRows(rows);
+  const checks = deduped.map(row => row.info);
+  const requiredChecks = deduped.filter(row => row.required).map(row => row.info);
+  return { checks, requiredChecks };
+}
+
+function upperOrUnknown(value: string | undefined): string {
+  return (value || 'UNKNOWN').toUpperCase();
+}
+
+function optionalValue<T>(value: T | null): T | undefined {
+  return value ?? undefined;
+}
+
+function loginOf(value: { login?: string | null } | null | undefined): string | undefined {
+  return value?.login ?? undefined;
+}
+
+function oidOf(value: { oid?: string | null } | null | undefined): string | undefined {
+  return value?.oid ?? undefined;
+}
+
+function projectLifecycleMeta(pr: PrMetaNode) {
+  return {
+    state: upperOrUnknown(pr.state),
     isDraft: pr.isDraft,
     url: pr.url,
     headSha: pr.headRefOid,
     headRef: pr.headRefName,
     baseRef: pr.baseRefName,
-    mergeable: (pr.mergeable || 'UNKNOWN').toUpperCase(),
-    mergeState: (pr.mergeStateStatus || 'UNKNOWN').toUpperCase(),
-    reviewDecision: pr.reviewDecision ?? undefined,
-    mergedBy: pr.mergedBy?.login ?? undefined,
-    mergeSha: pr.mergeCommit?.oid ?? undefined,
+    mergeable: upperOrUnknown(pr.mergeable),
+    mergeState: upperOrUnknown(pr.mergeStateStatus),
   };
+}
+
+function projectReviewerMeta(raw: PrMetaResponse, pr: PrMetaNode) {
+  return {
+    viewerLogin: loginOf(raw.data?.viewer),
+    reviewedShas: pagedStringValues(pr.reviews, node => oidOf(node.commit)),
+    labels: pagedStringValues(pr.labels, node => node.name),
+    mergeRoute: mergeRouteOf(pr),
+  };
+}
+
+function projectInlineMeta(pr: PrMetaNode) {
+  const checkEvidence = includeCurrentGithubPrFields()
+    ? inlineCheckEvidence(rollupFromHeadCommit(pr.commits))
+    : undefined;
+  return {
+    threads: inlineReviewThreads(pr.reviewThreads),
+    files: inlineFiles(pr.files),
+    checks: checkEvidence?.checks,
+    requiredChecks: checkEvidence?.requiredChecks,
+  };
+}
+
+function projectOutcomeMeta(pr: PrMetaNode) {
+  return {
+    reviewDecision: optionalValue(pr.reviewDecision),
+    mergedBy: loginOf(pr.mergedBy),
+    mergeSha: oidOf(pr.mergeCommit),
+  };
+}
+
+function projectPrMeta(raw: PrMetaResponse, prNumber: number): PrMeta {
+  const pr = raw.data?.repository?.pullRequest;
+  if (!pr) {
+    throw new Error(`pull request #${prNumber} not found`);
+  }
+  return {
+    ...projectLifecycleMeta(pr),
+    ...projectReviewerMeta(raw, pr),
+    ...projectInlineMeta(pr),
+    ...projectOutcomeMeta(pr),
+  };
+}
+
+function usablePrMetaResponse(raw: PrMetaResponse): boolean {
+  return raw.data?.repository?.pullRequest != null;
+}
+
+function graphqlResponseErrored(raw: PrMetaResponse): boolean {
+  return Array.isArray(raw.errors) ? raw.errors.length > 0 : raw.errors !== undefined;
+}
+
+const METADATA_PERMISSION_MARKERS = [
+  'resource not accessible',
+  'not been granted',
+  'insufficient permission',
+  'permission',
+  'forbidden',
+  'unauthorized',
+] as const;
+
+function metadataPermissionFailure(text: string): boolean {
+  const lower = text.toLowerCase();
+  return METADATA_PERMISSION_MARKERS.some(marker => lower.includes(marker));
+}
+
+function erroredWithoutPr(raw: PrMetaResponse): boolean {
+  return !usablePrMetaResponse(raw) && graphqlResponseErrored(raw);
+}
+
+/** The batched metadata query optimizes the common permission set, but its
+ *  optional gate fields must not make lifecycle metadata unavailable to a
+ *  token that can read the PR itself. A partial pullRequest payload is
+ *  already usable (missing optional evidence falls back per-field); only a
+ *  failed or PR-less errored document retries with the essential query. */
+function responseNeedsEssentialRetry(raw: PrMetaResponse): boolean {
+  return erroredWithoutPr(raw) && metadataPermissionFailure(JSON.stringify(raw.errors));
+}
+
+function errorNeedsEssentialRetry(err: unknown): boolean {
+  return err instanceof Error && metadataPermissionFailure(err.message);
+}
+
+function prMetaResponse(t: PrTarget): PrMetaResponse {
+  try {
+    const full = ghJson<PrMetaResponse>(prMetaArgs(t));
+    if (!responseNeedsEssentialRetry(full)) return full;
+  } catch (err) {
+    if (isDevinGhQuotaError(err) || !errorNeedsEssentialRetry(err)) throw err;
+  }
+  return ghJson<PrMetaResponse>(prMetaArgs(t, false));
+}
+
+function prMeta(t: PrTarget): PrMeta {
+  return projectPrMeta(prMetaResponse(t), t.pr);
 }
 
 function checks(t: PrTarget, requiredOnly = false): CheckInfo[] {
@@ -147,6 +685,7 @@ interface CommitCheckRun {
   name?: string;
   status?: string;
   conclusion?: string | null;
+  app?: { id?: number | string } | null;
 }
 
 interface CommitStatus {
@@ -157,11 +696,15 @@ interface CommitStatus {
 const runInfo = (r: CommitCheckRun): CheckInfo => {
   const done = r.status === 'completed';
   const conclusion = r.conclusion ?? '';
-  return {
+  const info: CheckInfo = {
     name: r.name ?? '',
     state: done ? conclusion.toUpperCase() : (r.status ?? 'queued').toUpperCase(),
     bucket: done ? (RUN_CONCLUSION_BUCKET.get(conclusion) ?? 'fail') : 'pending',
   };
+  // The reporting app's integration id — the scoping key tree-identical
+  // evidence inheritance matches against the ruleset's pin (bro-3ski8).
+  if (r.app?.id !== undefined) info.app = String(r.app.id);
+  return info;
 };
 
 const statusInfo = (st: CommitStatus): CheckInfo => ({
@@ -187,6 +730,14 @@ function commitChecks(repo: string, sha: string): CheckInfo[] {
   return [...runs.map(runInfo), ...statuses.map(statusInfo)].filter(c => c.name !== '');
 }
 
+/** The git tree sha a commit carries — the content address BRO-21
+ *  evidence compares before inheriting PR-scoped check results. */
+function commitTree(repo: string, sha: string): string | undefined {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error('commitTree: invalid commit sha');
+  const commit = ghJson<{ tree?: { sha?: string } }>(['api', `repos/${repo}/git/commits/${sha}`]);
+  return commit.tree?.sha;
+}
+
 /** Every page of a 100-per-page endpoint, read until a short page. */
 function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
   const out: T[] = [];
@@ -197,14 +748,21 @@ function ghPaged<R, T>(path: string, items: (res: R) => T[] | undefined): T[] {
   }
 }
 
+type RulesetRule = {
+  type?: string;
+  parameters?: {
+    required_status_checks?: Array<{
+      context?: string;
+      integration_id?: number | string | null;
+    }>;
+  };
+};
+
 type Ruleset = {
   id?: number;
   enforcement?: string;
   conditions?: { ref_name?: { include?: string[]; exclude?: string[] } };
-  rules?: Array<{
-    type?: string;
-    parameters?: { required_status_checks?: Array<{ context?: string }> };
-  }>;
+  rules?: RulesetRule[];
 };
 
 /** Match the limited glob syntax used by ruleset ref conditions without
@@ -278,28 +836,177 @@ const appliesToRef = (ruleset: Ruleset, baseRef: string): boolean => {
   return anyRefMatches(condition.include, baseRef) && !anyRefMatches(condition.exclude, baseRef);
 };
 
-const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] => [
-  ...new Set(
+/** Every required-check declaration in already-applicable rules, in
+ *  declaration order. */
+const requiredRuleDeclarations = (
+  rules: readonly RulesetRule[]
+): Array<{ context?: string; integration_id?: number | string | null }> =>
+  rules
+    .filter(rule => rule.type === 'required_status_checks')
+    .flatMap(rule => rule.parameters?.required_status_checks ?? []);
+
+/** Every required-check declaration of the applicable live rulesets,
+ *  in declaration order. */
+const requiredDeclarations = (
+  rulesets: Ruleset[],
+  baseRef: string
+): Array<{ context?: string; integration_id?: number | string | null }> =>
+  requiredRuleDeclarations(
     rulesets
       .filter(r => r.enforcement !== 'disabled')
       .filter(r => appliesToRef(r, baseRef))
-      .flatMap(r =>
-        (r.rules ?? [])
-          .filter(rule => rule.type === 'required_status_checks')
-          .flatMap(rule =>
-            (rule.parameters?.required_status_checks ?? []).flatMap(check =>
-              check.context === undefined ? [] : [check.context]
-            )
-          )
-      )
-  ),
+      .flatMap(r => r.rules ?? [])
+  );
+
+const contextsFromDeclarations = (
+  declarations: readonly { context?: string; integration_id?: number | string | null }[]
+): string[] => [
+  ...new Set(declarations.flatMap(check => (check.context === undefined ? [] : [check.context]))),
 ];
+
+const requiredContexts = (rulesets: Ruleset[], baseRef: string): string[] =>
+  contextsFromDeclarations(requiredDeclarations(rulesets, baseRef));
+
+/** The required checks with their integration pins (bro-3ski8) —
+ *  deduped by context, pinned over unpinned. A pin is strictly more
+ *  specific information, so merging duplicate declarations across
+ *  rulesets never loses it: an unpinned first declaration upgrades
+ *  when a later ruleset pins the same context. A context declared
+ *  without integration_id — or with the API's explicit null — accepts
+ *  a report from any source, so its spec carries no app. */
+/** The integration pin one declaration carries — undefined when the
+ *  API answers no id OR an explicit null: String(null) must never
+ *  become the literal pin 'null'. */
+const pinOf = (check: { integration_id?: number | string | null }): string | undefined => {
+  if (check.integration_id == null) return undefined;
+  return String(check.integration_id);
+};
+
+/** Whether the incoming declaration replaces the spec the merge holds:
+ *  a missing spec always yields; a pin is strictly more specific than
+ *  no pin, so an unpinned spec upgrades — a pinned one never does. */
+const specUpgrades = (
+  existing: RequiredCheckSpec | undefined,
+  pin: string | undefined
+): boolean => {
+  if (existing === undefined) return true;
+  if (pin === undefined) return false;
+  return existing.app === undefined;
+};
+
+const specsFromDeclarations = (
+  declarations: readonly { context?: string; integration_id?: number | string | null }[]
+): RequiredCheckSpec[] => {
+  const byName = new Map<string, RequiredCheckSpec>();
+  for (const check of declarations) {
+    if (check.context === undefined) continue;
+    const pin = pinOf(check);
+    if (!specUpgrades(byName.get(check.context), pin)) continue;
+    const spec: RequiredCheckSpec = { name: check.context };
+    if (pin !== undefined) spec.app = pin;
+    byName.set(check.context, spec);
+  }
+  return [...byName.values()];
+};
+
+const requiredSpecs = (rulesets: Ruleset[], baseRef: string): RequiredCheckSpec[] =>
+  specsFromDeclarations(requiredDeclarations(rulesets, baseRef));
 
 function listedRulesets(raw: unknown): Ruleset[] {
   const pages = Array.isArray(raw) ? raw : [];
   return pages
     .flatMap(page => (Array.isArray(page) ? page : [page]))
     .filter((item): item is Ruleset => typeof item === 'object' && item !== null);
+}
+
+function validRequiredStatusCheck(check: unknown): boolean {
+  if (typeof check !== 'object' || check === null) return false;
+  const declaration = check as { context?: unknown; integration_id?: unknown };
+  const integration = declaration.integration_id;
+  return (
+    typeof declaration.context === 'string' &&
+    declaration.context !== '' &&
+    (integration == null || typeof integration === 'string' || typeof integration === 'number')
+  );
+}
+
+function validRequiredStatusParameters(parameters: unknown): boolean {
+  if (typeof parameters !== 'object' || parameters === null) return false;
+  const checks = (parameters as { required_status_checks?: unknown }).required_status_checks;
+  return Array.isArray(checks) && checks.every(validRequiredStatusCheck);
+}
+
+function validBranchRule(rule: unknown): rule is RulesetRule {
+  if (typeof rule !== 'object' || rule === null) return false;
+  const candidate = rule as RulesetRule;
+  if (candidate.type !== 'required_status_checks') return true;
+  return validRequiredStatusParameters((rule as { parameters?: unknown }).parameters);
+}
+
+function branchRules(raw: unknown): RulesetRule[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  // `--slurp` preserves one array per REST page; a single-page fixture or
+  // GHES response can also be the bare rule array. Flattening that shape is
+  // not truncation: the CLI owns cursor traversal before JSON reaches us.
+  const rows = raw.flatMap(page => (Array.isArray(page) ? page : [page]));
+  if (!rows.every(validBranchRule)) return undefined;
+  return rows;
+}
+
+function snapshotFromBranchRules(rules: readonly RulesetRule[]): RequiredCheckSnapshot {
+  const declarations = requiredRuleDeclarations(rules);
+  return {
+    contexts: contextsFromDeclarations(declarations),
+    specs: specsFromDeclarations(declarations),
+  };
+}
+
+function branchRulesPath(repo: string, baseRef: string): string {
+  return `repos/${repo}/rules/branches/${encodeURIComponent(baseRef)}`;
+}
+
+/** The branch-rules endpoint answers the already-effective rules for the
+ *  exact base branch in one call, including `~DEFAULT_BRANCH` rulesets.
+ *  Older/unsupported hosts fall back to the ruleset list+detail reads;
+ *  wrapper quota is deterministic backpressure and never falls back. */
+function branchRuleSnapshot(
+  repo: string,
+  baseRef: string,
+  read: (path: string) => unknown
+): RequiredCheckSnapshot | undefined {
+  let raw: unknown;
+  try {
+    raw = read(branchRulesPath(repo, baseRef));
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    return undefined;
+  }
+  const rules = branchRules(raw);
+  return rules === undefined ? undefined : snapshotFromBranchRules(rules);
+}
+
+async function branchRuleSnapshotAsync(
+  repo: string,
+  baseRef: string
+): Promise<RequiredCheckSnapshot | undefined> {
+  let raw: unknown;
+  try {
+    raw = await ghJsonAsync<unknown>([
+      'api',
+      '--paginate',
+      '--slurp',
+      `${branchRulesPath(repo, baseRef)}?per_page=100`,
+    ]);
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    return undefined;
+  }
+  const rules = branchRules(raw);
+  return rules === undefined ? undefined : snapshotFromBranchRules(rules);
 }
 
 const rulesetId = (ruleset: Ruleset): number => {
@@ -324,8 +1031,12 @@ function detailedRulesets(
     .map(r => detail(`repos/${repo}/rulesets/${rulesetId(r)}`));
 }
 
-function requiredStatusChecks(t: PrTarget): string[] {
-  const { baseRef } = prMeta(t);
+/** The PR base's applicable live rulesets, detail documents only. */
+function applicableRulesets(
+  t: PrTarget,
+  knownBaseRef?: string
+): { rulesets: Ruleset[]; baseRef: string } {
+  const { baseRef } = knownBaseRef === undefined ? prMeta(t) : { baseRef: knownBaseRef };
   const raw = ghJson<unknown>([
     'api',
     '--paginate',
@@ -333,90 +1044,83 @@ function requiredStatusChecks(t: PrTarget): string[] {
     `repos/${t.repo}/rulesets?includes_parents=true&per_page=100`,
   ]);
   const rulesets = detailedRulesets(t.repo, raw, path => ghJson<Ruleset>(['api', path]));
-  return requiredContexts(rulesets, baseRef);
+  return { rulesets, baseRef };
 }
 
-function checkAnnotations(
-  repo: string,
-  headSha: string,
-  names?: ReadonlySet<string>
-): Map<string, number | null> {
-  const out = new Map<string, number | null>();
-  for (let page = 1; ; page += 1) {
-    const res = ghJson<{ check_runs?: Array<{ id: number; name: string }> }>([
-      'api',
-      `repos/${repo}/commits/${headSha}/check-runs?per_page=100&page=${page}`,
-    ]);
-    for (const run of res.check_runs ?? []) {
-      // A re-run check reports one run per attempt — every attempt's
-      // annotations count, not just the latest id's. A failed fetch
-      // marks the name null (unknown), never a partial count. Runs
-      // outside `names` cost one gh call each and are never read —
-      // skip them outright (bro-2l7r9: an unfiltered scan fans a
-      // whole check-suite out into per-run gh spawns).
-      if (out.get(run.name) === null || (names !== undefined && !names.has(run.name))) {
-        continue;
-      }
-      try {
-        // --paginate emits one JSON array per page — --slurp folds them
-        // into a single array-of-arrays that JSON.parse can handle.
-        const pages = ghJson<Array<Array<{ annotation_level?: string }>>>([
-          'api',
-          '--paginate',
-          '--slurp',
-          `repos/${repo}/check-runs/${run.id}/annotations?per_page=100`,
-        ]);
-        const failures = pages.flat().filter(a => a.annotation_level === 'failure').length;
-        out.set(run.name, (out.get(run.name) ?? 0) + failures);
-      } catch {
-        out.set(run.name, null);
-      }
-    }
-    if ((res.check_runs?.length ?? 0) < 100) {
-      break;
-    }
-  }
-  return out;
+/** Both ruleset reads from ONE applicable-rulesets resolution — the
+ *  contexts and their app pins derive from the same snapshot, so one
+ *  evidence poll pays one ruleset fetch and the two answers can never
+ *  observe different PR bases (bro-3ski8). */
+function requiredCheckSnapshot(t: PrTarget, knownBaseRef?: string): RequiredCheckSnapshot {
+  const { baseRef } = knownBaseRef === undefined ? prMeta(t) : { baseRef: knownBaseRef };
+  const branch = branchRuleSnapshot(t.repo, baseRef, path =>
+    ghJson<unknown>(['api', '--paginate', '--slurp', `${path}?per_page=100`])
+  );
+  if (branch !== undefined) return branch;
+  const { rulesets } = applicableRulesets(t, baseRef);
+  return { contexts: requiredContexts(rulesets, baseRef), specs: requiredSpecs(rulesets, baseRef) };
+}
+
+function requiredStatusChecks(t: PrTarget, knownBaseRef?: string): string[] {
+  return requiredCheckSnapshot(t, knownBaseRef).contexts;
+}
+
+function requiredStatusCheckSpecs(t: PrTarget): RequiredCheckSpec[] {
+  return requiredCheckSnapshot(t).specs;
 }
 
 /** Submitted reviews — each carries the head SHA it reviewed; distinct
- *  SHAs ≈ pushes that entered the review loop. */
-function reviewedShas(t: PrTarget): string[] {
+ *  SHAs ≈ pushes that entered the review loop. `gh --paginate` owns the
+ *  REST cursor traversal inside one CLI invocation; `--slurp` keeps every
+ *  page distinguishable so malformed output cannot masquerade as a short
+ *  final page. */
+function reviewedShasArgs(t: PrTarget): string[] {
+  return ['api', '--paginate', '--slurp', `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100`];
+}
+
+function reviewedShaPages(raw: unknown): unknown[][] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  if (raw.length === 0) return undefined;
+  for (const page of raw) {
+    if (!Array.isArray(page)) return undefined;
+  }
+  return raw as unknown[][];
+}
+
+function reviewedCommitId(review: unknown): string | undefined {
+  if (typeof review !== 'object') return undefined;
+  if (review === null) return undefined;
+  const commit = (review as { commit_id?: unknown }).commit_id;
+  if (!nonemptyString(commit)) return undefined;
+  return commit;
+}
+
+function parseReviewedShasPages(raw: unknown, t: PrTarget): string[] {
+  const pages = reviewedShaPages(raw);
+  if (pages === undefined) {
+    throw new Error(`pull request #${t.pr}: reviewed-sha history unreadable`);
+  }
   const shas = new Set<string>();
-  for (let page = 1; ; page += 1) {
-    const reviews = ghJson<Array<{ commit_id?: string }> | undefined>([
-      'api',
-      `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100&page=${page}`,
-    ]);
-    for (const r of reviews ?? []) {
-      if (r.commit_id) {
-        shas.add(r.commit_id);
+  for (const page of pages) {
+    for (const review of page) {
+      const commit = reviewedCommitId(review);
+      if (commit === undefined) {
+        throw new Error(`pull request #${t.pr}: reviewed-sha history incomplete`);
       }
-    }
-    if ((reviews?.length ?? 0) < 100) {
-      break;
+      shas.add(commit);
     }
   }
   return [...shas];
 }
 
+function reviewedShas(t: PrTarget): string[] {
+  return parseReviewedShasPages(ghJson<unknown>(reviewedShasArgs(t)), t);
+}
+
 // --- review threads -----------------------------------------------------------
 
 interface ThreadPage {
-  nodes: Array<{
-    id: string;
-    isResolved: boolean;
-    isOutdated: boolean;
-    comments: {
-      nodes: Array<{
-        author?: { login?: string; __typename?: string };
-        path?: string;
-        line?: number | null;
-        body?: string;
-        createdAt?: string;
-      }>;
-    };
-  }>;
+  nodes: GraphqlThreadNode[];
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
 }
 
@@ -687,6 +1391,9 @@ function explicitMergedPrs(
         out.push(row);
       }
     } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       failures.push(err);
       console.error(
         `warning: PR ${prLink(repo, number)} fetch failed — ${err instanceof Error ? err.message : err}`
@@ -1360,57 +2067,18 @@ async function vetoReviews(t: PrTarget): Promise<VetoReview[]> {
   });
 }
 
-async function prMetaAsync(t: PrTarget): Promise<PrMeta> {
-  const { owner, name } = parts(t.repo);
-  const pr = (
-    await ghJsonAsync<{
-      data?: {
-        repository?: {
-          pullRequest?: {
-            headRefOid: string;
-            headRefName: string;
-            baseRefName: string;
-            mergeable: string;
-            mergeStateStatus: string;
-            state: string;
-            url: string;
-            isDraft: boolean;
-            reviewDecision?: string | null;
-            mergedBy?: { login?: string | null } | null;
-            mergeCommit?: { oid?: string | null } | null;
-          };
-        };
-      };
-      errors?: unknown;
-    }>([
-      'api',
-      'graphql',
-      '-f',
-      `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid headRefName baseRefName mergeable mergeStateStatus state url isDraft reviewDecision mergedBy{login} mergeCommit{oid}}}}`,
-      '-f',
-      `o=${owner}`,
-      '-f',
-      `r=${name}`,
-      '-F',
-      `pr=${t.pr}`,
-    ])
-  ).data?.repository?.pullRequest;
-  if (!pr) {
-    throw new Error(`pull request #${t.pr} not found`);
+async function prMetaResponseAsync(t: PrTarget): Promise<PrMetaResponse> {
+  try {
+    const full = await ghJsonAsync<PrMetaResponse>(prMetaArgs(t));
+    if (!responseNeedsEssentialRetry(full)) return full;
+  } catch (err) {
+    if (isDevinGhQuotaError(err) || !errorNeedsEssentialRetry(err)) throw err;
   }
-  return {
-    state: (pr.state || 'UNKNOWN').toUpperCase(),
-    isDraft: pr.isDraft,
-    url: pr.url,
-    headSha: pr.headRefOid,
-    headRef: pr.headRefName,
-    baseRef: pr.baseRefName,
-    mergeable: (pr.mergeable || 'UNKNOWN').toUpperCase(),
-    mergeState: (pr.mergeStateStatus || 'UNKNOWN').toUpperCase(),
-    reviewDecision: pr.reviewDecision ?? undefined,
-    mergedBy: pr.mergedBy?.login ?? undefined,
-    mergeSha: pr.mergeCommit?.oid ?? undefined,
-  };
+  return ghJsonAsync<PrMetaResponse>(prMetaArgs(t, false));
+}
+
+async function prMetaAsync(t: PrTarget): Promise<PrMeta> {
+  return projectPrMeta(await prMetaResponseAsync(t), t.pr);
 }
 
 async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo[]> {
@@ -1431,8 +2099,10 @@ async function checksAsync(t: PrTarget, requiredOnly = false): Promise<CheckInfo
   return [];
 }
 
-async function requiredStatusChecksAsync(t: PrTarget): Promise<string[]> {
-  const { baseRef } = await prMetaAsync(t);
+async function requiredStatusChecksAsync(t: PrTarget, knownBaseRef?: string): Promise<string[]> {
+  const { baseRef } = knownBaseRef === undefined ? await prMetaAsync(t) : { baseRef: knownBaseRef };
+  const branch = await branchRuleSnapshotAsync(t.repo, baseRef);
+  if (branch !== undefined) return branch.contexts;
   const raw = await ghJsonAsync<unknown>([
     'api',
     '--paginate',
@@ -1449,75 +2119,8 @@ async function requiredStatusChecksAsync(t: PrTarget): Promise<string[]> {
   return requiredContexts(rulesets, baseRef);
 }
 
-async function checkAnnotationsAsync(
-  repo: string,
-  headSha: string,
-  names?: ReadonlySet<string>
-): Promise<Map<string, number | null>> {
-  const out = new Map<string, number | null>();
-  for (let page = 1; ; page += 1) {
-    const res = await ghJsonAsync<{ check_runs?: Array<{ id: number; name: string }> }>([
-      'api',
-      `repos/${repo}/commits/${headSha}/check-runs?per_page=100&page=${page}`,
-    ]);
-    // a page's annotation fetches are independent — overlap them, but
-    // bounded: each fetch is a ~50MB gh child and a CI suite runs tens
-    // of check-runs, so an unbounded Promise.all spikes the whole
-    // service cgroup (bro-2l7r9's OOM). This pool caps one call —
-    // the process-wide child budget in gh.ts is what keeps overlapping
-    // gate probes from multiplying pools. Runs outside `names` are never
-    // read — skip them outright. Each run reports to its own slot
-    // first so a name shared by concurrent runs can't let a success
-    // overwrite a sibling's failure.
-    const runs = (res.check_runs ?? []).filter(run => names === undefined || names.has(run.name));
-    const results: Array<{ name: string; count: number | null }> = [];
-    await pooled(runs, 4, async run => {
-      try {
-        const pages = await ghJsonAsync<Array<Array<{ annotation_level?: string }>>>([
-          'api',
-          '--paginate',
-          '--slurp',
-          `repos/${repo}/check-runs/${run.id}/annotations?per_page=100`,
-        ]);
-        results.push({
-          name: run.name,
-          count: pages.flat().filter(a => a.annotation_level === 'failure').length,
-        });
-      } catch {
-        results.push({ name: run.name, count: null });
-      }
-    });
-    for (const r of results) {
-      const prev = out.get(r.name);
-      if (prev === null) {
-        continue;
-      }
-      out.set(r.name, r.count === null ? null : (prev ?? 0) + r.count);
-    }
-    if ((res.check_runs?.length ?? 0) < 100) {
-      break;
-    }
-  }
-  return out;
-}
-
 async function reviewedShasAsync(t: PrTarget): Promise<string[]> {
-  const shas = new Set<string>();
-  for (let page = 1; ; page += 1) {
-    const reviews = await ghJsonAsync<Array<{ commit_id?: string }> | undefined>([
-      'api',
-      `repos/${t.repo}/pulls/${t.pr}/reviews?per_page=100&page=${page}`,
-    ]);
-    for (const r of reviews ?? []) {
-      if (r.commit_id) {
-        shas.add(r.commit_id);
-      }
-    }
-    if ((reviews?.length ?? 0) < 100) {
-      break;
-    }
-  }
-  return [...shas];
+  return parseReviewedShasPages(await ghJsonAsync<unknown>(reviewedShasArgs(t)), t);
 }
 
 async function prFilesAsync(t: PrTarget): Promise<string[]> {
@@ -1586,6 +2189,9 @@ function readPrStack(t: PrTarget): {
 } {
   const res = ghTry(['api', `repos/${t.repo}/pulls/${t.pr}`]);
   if (res.code !== 0) {
+    if (isDevinGhQuotaText(res.err)) {
+      throw new Error(res.err);
+    }
     return {};
   }
   try {
@@ -1646,8 +2252,80 @@ function queueRequired(repo: string, base: string): boolean {
       `b=${base}`,
     ]);
     return res.data?.repository?.mergeQueue != null;
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     return false;
+  }
+}
+
+interface MergeProbe extends StackProbe {
+  /** Base-scoped queue verdict when the probe could read one. */
+  queued?: boolean;
+}
+
+/** Probe the merge route in one GraphQL read on current GitHub: stack
+ *  membership, PR base, and the base-ref merge-queue verdict all live on
+ *  the pull request object. Older GHES schemas may not carry these fields,
+ *  so any failure falls back to the older REST+branch-queue pair rather
+ *  than blocking a merge the direct path can still attempt. */
+type MergeProbeResponse = {
+  data?: {
+    repository?: {
+      pullRequest?: {
+        baseRefName?: string;
+        isMergeQueueEnabled?: boolean;
+        stack?: { number?: number } | null;
+      } | null;
+    };
+  };
+};
+
+function projectMergeProbe(res: MergeProbeResponse): MergeProbe {
+  const pr = res.data?.repository?.pullRequest;
+  if (!pr) {
+    throw new Error('merge probe returned no pull request');
+  }
+  return {
+    stacked: pr.stack !== undefined && pr.stack !== null,
+    base: pr.baseRefName === '' ? undefined : pr.baseRefName,
+    queued: typeof pr.isMergeQueueEnabled === 'boolean' ? pr.isMergeQueueEnabled : undefined,
+  };
+}
+
+function mergeProbeArgs(t: PrTarget): string[] {
+  const { owner, name } = parts(t.repo);
+  return [
+    'api',
+    'graphql',
+    '-f',
+    'query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){baseRefName isMergeQueueEnabled stack{number}}}}',
+    '-f',
+    `o=${owner}`,
+    '-f',
+    `r=${name}`,
+    '-F',
+    `pr=${t.pr}`,
+  ];
+}
+
+function mergeProbeFallback(t: PrTarget): MergeProbe {
+  const probe = stackProbe(t);
+  return {
+    ...probe,
+    queued: probe.base !== undefined && queueRequired(t.repo, probe.base),
+  };
+}
+
+function mergeProbe(t: PrTarget): MergeProbe {
+  try {
+    return projectMergeProbe(ghJson<MergeProbeResponse>(mergeProbeArgs(t)));
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    return mergeProbeFallback(t);
   }
 }
 
@@ -1664,29 +2342,44 @@ interface AsyncMergeResult {
  *  uuid worth resuming — a re-run must not double-request the merge.
  *  Unparseable input reads as "no status", which the caller treats as
  *  unobservable rather than as a verdict. */
-function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
-  for (const text of [res.out, res.err]) {
-    const start = text.indexOf('{');
-    if (start < 0) {
-      continue;
-    }
-    try {
-      const body = JSON.parse(text.slice(start)) as {
-        status: AsyncMergeResult['status'];
-        message?: string;
-        details?: { uuid?: string; message?: string };
-      };
-      return {
-        status: body.status,
-        uuid: body.details?.uuid,
-        message: body.details?.message ?? body.message,
-      };
-    } catch {
-      // not the merge body (gh's error prefix, a partial line) — try the
-      // other stream before giving up
-    }
+function parseAsyncMergeText(text: string): AsyncMergeResult | undefined {
+  const start = text.indexOf('{');
+  if (start < 0) return undefined;
+  try {
+    const body = JSON.parse(text.slice(start)) as {
+      status: AsyncMergeResult['status'];
+      message?: string;
+      details?: { uuid?: string; message?: string };
+    };
+    return {
+      status: body.status,
+      uuid: body.details?.uuid,
+      message: body.details?.message ?? body.message,
+    };
+  } catch {
+    // not the merge body (gh's error prefix, a partial line)
+    return undefined;
   }
-  return {};
+}
+
+function throwOnQuotaInfrastructure(text: string): void {
+  if (isDevinGhQuotaText(text)) {
+    throw new Error(text);
+  }
+}
+
+function firstAsyncMergeBody(texts: readonly string[]): AsyncMergeResult | undefined {
+  for (const text of texts) {
+    const parsed = parseAsyncMergeText(text);
+    if (parsed !== undefined) return parsed;
+  }
+  return undefined;
+}
+
+function readAsyncMerge(res: { out: string; err: string }): AsyncMergeResult {
+  throwOnQuotaInfrastructure(res.err);
+  throwOnQuotaInfrastructure(res.out);
+  return firstAsyncMergeBody([res.out, res.err]) ?? {};
 }
 
 export interface AsyncMergePoll {
@@ -1923,8 +2616,74 @@ async function scanThreads(t: PrTarget, node: ScanNode): Promise<ReviewThread[] 
   }
   try {
     return await reviewThreads(t); // NOSONAR — rare per-PR fallback inside the chunk loop
-  } catch {
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     return null;
+  }
+}
+
+/** One malformed or failed scan row is a miss, not a chunk failure: the
+ *  harvest caller serially probes misses. Wrapper quota still propagates
+ *  because a serial fallback deterministically hits the same blocked gh. */
+function scanPrNodeFailure(err: unknown): null {
+  if (isDevinGhQuotaError(err)) {
+    throw err;
+  }
+  console.error('warning: merged PR scan evidence failed — serial probe will retry');
+  return null;
+}
+
+async function scanRowsForChunk(
+  owner: string,
+  name: string,
+  chunk: PrTarget[]
+): Promise<Array<ScanNode | null> | undefined> {
+  try {
+    return parseAliasedPrs<ScanNode>(
+      await ghAsync([
+        'api',
+        'graphql',
+        '-f',
+        `query=${aliasedPrQuery(chunk, 's', SCAN_PR_FIELDS)}`,
+        '-f',
+        `o=${owner}`,
+        '-f',
+        `r=${name}`,
+      ]),
+      chunk,
+      's'
+    );
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    console.error(
+      `warning: bulk scan chunk (${chunk.length} PR(s)) failed — ` +
+        `${err instanceof Error ? err.message : err}`
+    );
+    return undefined;
+  }
+}
+
+async function collectScanChunk(
+  chunk: PrTarget[],
+  rows: Array<ScanNode | null>,
+  out: Map<number, MergedPrScan>
+): Promise<void> {
+  try {
+    for (const [i, t] of chunk.entries()) {
+      const scan = await scanPrNode(t, rows.at(i) ?? null).catch(scanPrNodeFailure); // NOSONAR — serial within a chunk; chunks overlap
+      if (scan !== null) {
+        out.set(t.pr, scan);
+      }
+    }
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    console.error('warning: bulk scan chunk processing failed — serial probes will retry');
   }
 }
 
@@ -1944,35 +2703,9 @@ async function scanMergedPrs(
   const { owner, name } = parts(first.repo);
   let done = 0;
   await pooled(chunks(targets, 15), opts?.concurrency ?? 4, async chunk => {
-    let rows: Array<ScanNode | null>;
-    try {
-      rows = parseAliasedPrs<ScanNode>(
-        await ghAsync([
-          'api',
-          'graphql',
-          '-f',
-          `query=${aliasedPrQuery(chunk, 's', SCAN_PR_FIELDS)}`,
-          '-f',
-          `o=${owner}`,
-          '-f',
-          `r=${name}`,
-        ]),
-        chunk,
-        's'
-      );
-    } catch (err) {
-      console.error(
-        `warning: bulk scan chunk (${chunk.length} PR(s)) failed — ` +
-          `${err instanceof Error ? err.message : err}`
-      );
-      return;
-    }
-    for (const [i, t] of chunk.entries()) {
-      const scan = await scanPrNode(t, rows.at(i) ?? null); // NOSONAR — serial within a chunk; chunks overlap
-      if (scan !== null) {
-        out.set(t.pr, scan);
-      }
-    }
+    const rows = await scanRowsForChunk(owner, name, chunk);
+    if (rows === undefined) return;
+    await collectScanChunk(chunk, rows, out);
     done += chunk.length;
     opts?.onProgress?.(done, targets.length);
   });
@@ -2005,7 +2738,10 @@ async function updatedAtFor(targets: PrTarget[]): Promise<Map<number, string>> {
         chunk,
         'u'
       );
-    } catch {
+    } catch (err) {
+      if (isDevinGhQuotaError(err)) {
+        throw err;
+      }
       return;
     }
     for (const [i, t] of chunk.entries()) {
@@ -2018,6 +2754,38 @@ async function updatedAtFor(targets: PrTarget[]): Promise<Map<number, string>> {
   return out;
 }
 
+function labelEditArgs(op: PrLabelOp): string[] {
+  const args = ['pr', 'edit', String(op.t.pr), '--repo', op.t.repo];
+  if (op.add.length > 0) {
+    args.push('--add-label', op.add.join(','));
+  }
+  if (op.remove.length > 0) {
+    args.push('--remove-label', op.remove.join(','));
+  }
+  return args;
+}
+
+function noLabelWrite(op: PrLabelOp): boolean {
+  return op.add.length === 0 && op.remove.length === 0;
+}
+
+async function writeLabelOp(op: PrLabelOp): Promise<boolean> {
+  try {
+    await ghAsync(labelEditArgs(op));
+    return true;
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    // A failed write leaves the PR unlabeled — next collect rescans it.
+    console.error(
+      `warning: label write on ${prLink(op.t.repo, op.t.pr)} failed — ` +
+        `${err instanceof Error ? err.message : err}`
+    );
+    return false;
+  }
+}
+
 /** `gh pr edit` per PR overlapped under the pool — one call does the
  *  add + the removals; then a single chunked re-query hands the caller
  *  post-write updatedAt cursors without a serial `pr view` per PR. */
@@ -2027,30 +2795,139 @@ async function labelPrs(
 ): Promise<Map<number, string | null>> {
   const applied: PrTarget[] = [];
   await pooled(ops, opts?.concurrency ?? 4, async op => {
-    if (op.add.length === 0 && op.remove.length === 0) {
+    if (noLabelWrite(op) || (await writeLabelOp(op))) {
       applied.push(op.t);
-      return;
-    }
-    const args = ['pr', 'edit', String(op.t.pr), '--repo', op.t.repo];
-    if (op.add.length > 0) {
-      args.push('--add-label', op.add.join(','));
-    }
-    if (op.remove.length > 0) {
-      args.push('--remove-label', op.remove.join(','));
-    }
-    try {
-      await ghAsync(args);
-      applied.push(op.t);
-    } catch (err) {
-      // A failed write leaves the PR unlabeled — next collect rescans it.
-      console.error(
-        `warning: label write on ${prLink(op.t.repo, op.t.pr)} failed — ` +
-          `${err instanceof Error ? err.message : err}`
-      );
     }
   });
   const stamps = await updatedAtFor(applied);
   return new Map(applied.map(t => [t.pr, stamps.get(t.pr) ?? null]));
+}
+
+// --- gate-polling digest --------------------------------------------------
+
+/** One GraphQL probe covering every input the gate-pending verdict reads,
+ *  distilled to an opaque digest string (bro-s9oy8): equality against the
+ *  reference pinned at the last full fetch means "nothing gate-relevant
+ *  changed" and the waiter reuses the full state instead of paying 5-7
+ *  host calls per poll. `updatedAt` is the catch-all for comment/review/
+ *  thread activity; the CI rollup fields cover check-only transitions
+ *  (a completing check never bumps updatedAt). */
+function prDigestImpl(t: PrTarget): string {
+  const { owner, name } = parts(t.repo);
+  const res = ghJson<{
+    data?: {
+      repository?: {
+        pullRequest?: {
+          headRefOid?: string;
+          state?: string;
+          mergeable?: string;
+          mergeStateStatus?: string;
+          isDraft?: boolean;
+          reviewDecision?: string | null;
+          updatedAt?: string;
+          reviewRequests?: { nodes?: unknown[] };
+          reviewThreads?: {
+            totalCount?: number;
+            nodes?: { isResolved?: boolean }[];
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+          };
+          commits?: {
+            nodes?: {
+              commit?: {
+                statusCheckRollup?: {
+                  state?: string;
+                  contexts?: { nodes?: unknown[] };
+                } | null;
+              };
+            }[];
+          };
+        } | null;
+      };
+    };
+    errors?: unknown;
+  }>([
+    'api',
+    'graphql',
+    '-f',
+    `query=query($o:String!,$r:String!,$pr:Int!){repository(owner:$o,name:$r){pullRequest(number:$pr){headRefOid state mergeable mergeStateStatus isDraft reviewDecision updatedAt reviewRequests(first:50){nodes{id}} reviewThreads(first:100){totalCount nodes{isResolved} pageInfo{hasNextPage endCursor}} commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{status} ... on StatusContext{state}}}}}}}}}}`,
+    '-f',
+    `o=${owner}`,
+    '-f',
+    `r=${name}`,
+    '-F',
+    `pr=${t.pr}`,
+  ]);
+  if (res.errors) {
+    throw new Error(`GraphQL errors: ${JSON.stringify(res.errors)}`);
+  }
+  const pr = res.data?.repository?.pullRequest;
+  if (!pr) {
+    throw new Error(`pull request #${t.pr} not found`);
+  }
+  const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const contexts = rollup?.contexts?.nodes ?? [];
+  const pending = contexts.filter(c => {
+    const run = c as { status?: string; state?: string };
+    return run.status !== undefined ? run.status !== 'COMPLETED' : run.state === 'PENDING';
+  }).length;
+  // Thread pages beyond the first: a >100-thread PR must not silently
+  // truncate the unresolved count — a resolve past the boundary would
+  // leave the digest unchanged and the waiter serving stale state
+  // (amazon-q on #1822). Extra pages cost one call each and only ever
+  // happen on huge PRs; the cap bounds a pathological thread count.
+  const threadNodes = [...(pr.reviewThreads?.nodes ?? [])];
+  let pageInfo = pr.reviewThreads?.pageInfo;
+  const totalCount = pr.reviewThreads?.totalCount ?? threadNodes.length;
+  let pages = 1;
+  while (pageInfo?.hasNextPage === true && pageInfo.endCursor != null && pages < 10) {
+    const more = ghJson<{
+      data?: {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              nodes?: { isResolved?: boolean }[];
+              pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            };
+          } | null;
+        };
+      };
+      errors?: unknown;
+    }>([
+      'api',
+      'graphql',
+      '-f',
+      `query=query($o:String!,$r:String!,$pr:Int!,$after:String!){repository(owner:$o,name:$r){pullRequest(number:$pr){reviewThreads(first:100,after:$after){nodes{isResolved} pageInfo{hasNextPage endCursor}}}}}`,
+      '-f',
+      `o=${owner}`,
+      '-f',
+      `r=${name}`,
+      '-F',
+      `pr=${t.pr}`,
+      '-f',
+      `after=${pageInfo.endCursor}`,
+    ]);
+    const page = more.data?.repository?.pullRequest?.reviewThreads;
+    threadNodes.push(...(page?.nodes ?? []));
+    pageInfo = page?.pageInfo;
+    pages += 1;
+  }
+  const unresolved = threadNodes.filter(n => n.isResolved === false).length;
+  // JSON.stringify key order is insertion-stable here — the digest is
+  // opaque by contract, equality is the only use.
+  return JSON.stringify({
+    sha: pr.headRefOid ?? '',
+    state: pr.state ?? '',
+    mergeable: pr.mergeable ?? '',
+    mss: pr.mergeStateStatus ?? '',
+    draft: pr.isDraft === true,
+    rd: pr.reviewDecision ?? null,
+    updatedAt: pr.updatedAt ?? '',
+    rr: pr.reviewRequests?.nodes?.length ?? 0,
+    unresolved,
+    threadCount: totalCount,
+    rollup: rollup?.state ?? null,
+    pending,
+  });
 }
 
 // --- mutations ----------------------------------------------------------------
@@ -2136,6 +3013,260 @@ function graphql(query: string, vars: Record<string, string>): void {
   if (res.errors) {
     throw new Error(`GraphQL errors: ${JSON.stringify(res.errors)}`);
   }
+}
+
+/** GitHub accepts far more aliases than this, but small chunks keep one
+ *  malformed/host-rejected mutation batch from becoming a second rate-limit
+ *  problem of its own. */
+const THREAD_MUTATION_BATCH_SIZE = 25;
+
+function threadMutationField(mutation: ReviewThreadMutation, index: number): string {
+  if (mutation.action === 'reply') {
+    return (
+      `m${index}: addPullRequestReviewThreadReply` +
+      `(input:{pullRequestReviewThreadId:$t${index},body:$b${index}}){comment{id}}`
+    );
+  }
+  return `m${index}: resolveReviewThread(input:{threadId:$id${index}}){thread{isResolved}}`;
+}
+
+function threadMutationVariables(
+  mutation: ReviewThreadMutation,
+  index: number
+): [string, string][] {
+  if (mutation.action === 'reply') {
+    return [
+      [`t${index}`, mutation.threadId],
+      [`b${index}`, mutation.body],
+    ];
+  }
+  return [[`id${index}`, mutation.threadId]];
+}
+
+function threadMutationVariableTypes(mutation: ReviewThreadMutation, index: number): string[] {
+  return mutation.action === 'reply'
+    ? [`$t${index}:ID!`, `$b${index}:String!`]
+    : [`$id${index}:ID!`];
+}
+
+function threadMutationBatchArgs(mutations: readonly ReviewThreadMutation[]): string[] {
+  const types = mutations.flatMap((m, i) => threadMutationVariableTypes(m, i));
+  const fields = mutations.map((m, i) => threadMutationField(m, i));
+  const args = ['api', 'graphql', '-f', `query=mutation(${types.join(',')}){${fields.join(' ')}}`];
+  for (const [key, value] of mutations.flatMap((m, i) => threadMutationVariables(m, i))) {
+    args.push('-f', `${key}=${value}`);
+  }
+  return args;
+}
+
+function applyThreadMutationDirect(mutation: ReviewThreadMutation): void {
+  if (mutation.action === 'reply') {
+    graphql(
+      'mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b}){comment{id}}}',
+      { t: mutation.threadId, b: mutation.body }
+    );
+    return;
+  }
+  graphql('mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}', {
+    id: mutation.threadId,
+  });
+}
+
+function fallbackThreadMutations(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  const outcomes: ReviewThreadMutationOutcome[] = [];
+  let quotaError: string | undefined;
+  for (const mutation of mutations) {
+    if (quotaError !== undefined) {
+      outcomes.push({ ok: false, error: quotaError });
+      continue;
+    }
+    try {
+      applyThreadMutationDirect(mutation);
+      outcomes.push({ ok: true });
+    } catch (err) {
+      // Wrapper quota is deterministic local backpressure: this mutation never
+      // reached GitHub, and later direct mutations must not cascade more
+      // blocked calls. Earlier successful outcomes stay visible so a retry
+      // does not duplicate writes that already landed.
+      const error = err instanceof Error ? err.message : 'host thread mutation failed';
+      if (isDevinGhQuotaText(error)) {
+        quotaError = error;
+        outcomes.push({ ok: false, error: quotaError });
+        continue;
+      }
+      // Host errors can quote the mutation input; the outcome attributes
+      // the failure without replaying untrusted content into a later error.
+      outcomes.push({ ok: false, error: 'host thread mutation failed' });
+    }
+  }
+  return outcomes;
+}
+
+function mutationErrorHitsAlias(errors: unknown, alias: string): boolean {
+  if (!Array.isArray(errors)) {
+    return false;
+  }
+  return errors.some(err => {
+    if (typeof err !== 'object' || err === null) {
+      return false;
+    }
+    const path = (err as { path?: unknown }).path;
+    return Array.isArray(path) && path[0] === alias;
+  });
+}
+
+function missingAliasOutcome(errors: unknown, alias: string): ReviewThreadMutationOutcome {
+  return {
+    ok: false,
+    error: mutationErrorHitsAlias(errors, alias)
+      ? 'host reported the thread mutation failed'
+      : 'host returned no result for the thread mutation',
+  };
+}
+
+function parseThreadMutationBatch(
+  res: { data?: Record<string, unknown | null> | null; errors?: unknown },
+  count: number
+): ReviewThreadMutationOutcome[] | undefined {
+  const data = res.data;
+  if (data === undefined || data === null) {
+    return undefined;
+  }
+  const fields = new Map(Object.entries(data));
+  return Array.from({ length: count }, (_, index) => {
+    const alias = `m${index}`;
+    const outcome = fields.get(alias);
+    return outcome !== null && outcome !== undefined
+      ? ({ ok: true } as const)
+      : missingAliasOutcome(res.errors, alias);
+  });
+}
+
+function executeThreadMutationBatch(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] | undefined {
+  try {
+    const res = ghJson<{ data?: Record<string, unknown | null> | null; errors?: unknown }>(
+      threadMutationBatchArgs(mutations)
+    );
+    return parseThreadMutationBatch(res, mutations.length);
+  } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
+    // The batch never reached a GraphQL verdict (spawn, auth, network, or
+    // unparseable transport answer): nothing here proves any mutation
+    // landed, so the caller may safely retry operation-by-operation.
+    return undefined;
+  }
+}
+
+interface IndexedThreadMutation {
+  index: number;
+  mutation: ReviewThreadMutation;
+}
+
+function executeThreadMutationPhase(
+  items: readonly IndexedThreadMutation[],
+  quotaStop: { error?: string }
+): Map<number, ReviewThreadMutationOutcome> {
+  const outcomes = new Map<number, ReviewThreadMutationOutcome>();
+  for (let start = 0; start < items.length; start += THREAD_MUTATION_BATCH_SIZE) {
+    const chunkItems = items.slice(start, start + THREAD_MUTATION_BATCH_SIZE);
+    const chunk = chunkItems.map(item => item.mutation);
+    let chunkOutcomes: ReviewThreadMutationOutcome[];
+    try {
+      chunkOutcomes = executeThreadMutationBatch(chunk) ?? fallbackThreadMutations(chunk);
+    } catch (err) {
+      if (!isDevinGhQuotaError(err)) {
+        throw err;
+      }
+      // Wrapper quota is local pre-send backpressure: this chunk and every
+      // later chunk were not attempted, while earlier chunk outcomes stay
+      // visible so the act caller can settle their bookkeeping before
+      // reporting the failure.
+      const error = err instanceof Error ? err.message : 'gh quota blocked the thread mutation';
+      quotaStop.error = error;
+      for (const item of chunkItems) {
+        outcomes.set(item.index, { ok: false, error });
+      }
+      return outcomes;
+    }
+    const outcomeIterator = chunkOutcomes.values();
+    chunkItems.forEach(item => {
+      // Both producers above contract one outcome per input mutation, so the
+      // iterator walks the same length as chunkItems without positional indexing.
+      outcomes.set(
+        item.index,
+        outcomeIterator.next().value ?? {
+          ok: false,
+          error: 'host returned no outcome for the thread mutation',
+        }
+      );
+    });
+    const quotaOutcome = chunkOutcomes.find(
+      outcome => outcome.ok === false && isDevinGhQuotaText(outcome.error)
+    );
+    if (quotaOutcome !== undefined && quotaOutcome.ok === false) {
+      quotaStop.error = quotaOutcome.error;
+      return outcomes;
+    }
+  }
+  return outcomes;
+}
+
+/** Reply and resolve writes are separate phases even though GraphQL mutation
+ *  fields execute serially: field errors do not abort later fields, so one
+ *  batch cannot make a resolve conditional on its reply. A failed reply
+ *  therefore vetoes every resolve on that thread — closing it would hide
+ *  the evidence the reply was supposed to attach. Other threads resolve
+ *  normally. */
+function applyThreadMutationsBatched(
+  mutations: readonly ReviewThreadMutation[]
+): ReviewThreadMutationOutcome[] {
+  const indexed = mutations.map((mutation, index) => ({ mutation, index }));
+  const replies = indexed.filter(item => item.mutation.action === 'reply');
+  const resolves = indexed.filter(item => item.mutation.action === 'resolve');
+  const quotaStop: { error?: string } = {};
+  const replyOutcomes = executeThreadMutationPhase(replies, quotaStop);
+  const failedReplies = new Set<string>();
+  for (const item of replies) {
+    if (replyOutcomes.get(item.index)?.ok !== true) {
+      failedReplies.add(item.mutation.threadId);
+    }
+  }
+  const eligibleResolves = resolves.filter(item => !failedReplies.has(item.mutation.threadId));
+  const resolveOutcomes =
+    quotaStop.error === undefined
+      ? executeThreadMutationPhase(eligibleResolves, quotaStop)
+      : new Map<number, ReviewThreadMutationOutcome>();
+  return indexed.map(item => {
+    if (item.mutation.action === 'reply') {
+      return (
+        replyOutcomes.get(item.index) ?? {
+          ok: false,
+          error: quotaStop.error ?? 'host returned no outcome for the thread mutation',
+        }
+      );
+    }
+    const resolveOutcome = resolveOutcomes.get(item.index);
+    if (resolveOutcome !== undefined) return resolveOutcome;
+    if (quotaStop.error !== undefined) {
+      return { ok: false, error: quotaStop.error };
+    }
+    if (failedReplies.has(item.mutation.threadId)) {
+      return {
+        ok: false,
+        error: 'reply mutation failed; resolve skipped to keep the thread evidence visible',
+      };
+    }
+    return {
+      ok: false,
+      error: 'host returned no outcome for the thread mutation',
+    };
+  });
 }
 
 const REACTION_ALIASES = new Map<ReactionKind, string>([
@@ -2318,6 +3449,9 @@ function createPr(dir: string, input: CreatePrInput): CreatedPr {
     const created = createdFromOutput(gh(createArgs(input), dir));
     return created ?? createdOrThrow(dir, input);
   } catch (err) {
+    if (isDevinGhQuotaError(err)) {
+      throw err;
+    }
     const raced = exactlyOne(listOpenPrs(dir, input), input);
     if (raced === null) throw err;
     return { pr: raced.number, url: raced.url };
@@ -2370,6 +3504,24 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         ],
         dir
       ).map(p => p.number);
+    },
+    async prsForBranchAsync(branch, state) {
+      const rows = await ghJsonAsync<Array<{ number: number }>>(
+        [
+          'pr',
+          'list',
+          '--head',
+          branch,
+          '--state',
+          state === 'all' ? 'all' : 'open',
+          '--repo',
+          await resolveRepoAsync([], dir),
+          '--json',
+          'number',
+        ],
+        dir
+      );
+      return rows.map(p => p.number);
     },
     createPr(input) {
       return createPr(dir, input);
@@ -2426,17 +3578,26 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
       return m ? { repo: `${m[1]}/${m[2]}`, pr: Number(m[3]) } : null;
     },
     prMeta,
+    prDigest(t) {
+      return prDigestImpl(t);
+    },
     mergedPrInfo,
     mergedPrs,
     scanMergedPrs,
     labelPrs,
     checks,
     commitChecks,
+    commitTree,
     requiredStatusChecks,
+    requiredStatusCheckSpecs,
+    requiredCheckSnapshot,
     checkAnnotations,
     reviewedShas,
 
     prMetaAsync,
+    prDigestAsync(t) {
+      return Promise.resolve().then(() => prDigestImpl(t));
+    },
     humanApproved,
     humanApprovedAsync,
     vetoReviews,
@@ -2492,6 +3653,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
         { t: id, b: body }
       );
     },
+    applyThreadMutations(mutations) {
+      return applyThreadMutationsBatched(mutations);
+    },
     dismissReview(_t, reviewId, message) {
       // message is NON_NULL on DismissPullRequestReviewInput — the
       // contract's required param means a caller always sends one;
@@ -2527,8 +3691,9 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
       // The probe decides first — a clean path, no doomed attempt — and
       // the reactive net covers what the probe could not see (an API
       // version without the field answers no question either way).
-      const probe = stackProbe(t);
-      const queued = probe.base !== undefined && queueRequired(t.repo, probe.base);
+      const probe = opts.route ?? mergeProbe(t);
+      const queued =
+        probe.queued ?? (probe.base !== undefined && queueRequired(t.repo, probe.base));
       if (probe.stacked || queued) {
         mergeAsync(t, opts, { base: probe.base, stacked: probe.stacked, queued });
         return postMergeState(t);
@@ -2569,7 +3734,7 @@ function mergeSyncRefusal(
   t: PrTarget,
   opts: MergeOpts,
   args: string[],
-  probe: StackProbe,
+  probe: MergeRoute,
   err: unknown
 ): string {
   const msg = err instanceof Error ? err.message : String(err);

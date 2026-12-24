@@ -44,7 +44,7 @@ export { AcpTerminals } from './acp-terminal.ts';
 export type { TerminalFollow, TerminalFollower } from './acp-terminal.ts';
 export { AGENT_USAGE_THROTTLE_MS, agentTurnPlane, toolPayload } from './acp-events.ts';
 export type { AgentTurnPlane, AgentTurnPlaneOpts, Toolish } from './acp-events.ts';
-export type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk';
+export type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk/unstable';
 export {
   newSpanId,
   newTraceId,

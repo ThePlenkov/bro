@@ -5,13 +5,13 @@ title: Kilo — plugin bus, write-capable bro tool, notify-only stop, context tr
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/kilo/
+  - packages/agent-plugins/kilo/
 aliases:
   - kilo
 beads: []
 ---
-
-<!-- bro:migrated-content -->
 
 # AGT-9 — Kilo: plugin bus, write-capable bro tool, notify-only stop, context transform
 
@@ -30,7 +30,7 @@ tool-vs-command asymmetry, and the honest enforcement gap.
 
 `plugins/kilo/bro/bro.ts` from `packages/agent-plugins/kilo/src/kilo.ts`
 — `@kilocode/plugin` API, raw `.ts` load. Install:
-`bro plugins install kilo [--global|--local]` → kilo's scanned plugin
+`bro clients install kilo [--global|--local]` → kilo's scanned plugin
 dir: `~/.config/kilo/plugin/bro.ts` / `.kilo/plugin/bro.ts`. kilo.json's
 `plugin` array does **not** honor file paths (verified against kilo
 7.8.x — `file://` and plain-path entries both load nothing); npm-package

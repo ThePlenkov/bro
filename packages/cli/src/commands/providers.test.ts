@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { SessionConfigOption } from '@agentclientprotocol/sdk';
+import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable';
 import { fakeAcpAgent } from '@broject/providers/testkit';
 import { loadConfigLayers } from '@broject/core';
 import { PROVIDER_PRESETS, runProvidersCommand } from './providers.ts';
@@ -125,7 +125,9 @@ describe('bro providers models', () => {
 
 describe('provider preset registry', () => {
   test('contains only verified presets and preserves their spawn commands', () => {
-    const acpPresets = Object.entries(PROVIDER_PRESETS).filter(([, preset]) => preset.type === 'acp');
+    const acpPresets = Object.entries(PROVIDER_PRESETS).filter(
+      ([, preset]) => preset.type === 'acp'
+    );
     assert.deepEqual(
       acpPresets.map(([name]) => name),
       ['kilo', 'claude-code', 'claude-acp', 'codex', 'gemini-cli', 'goose', 'opencode', 'devin']
@@ -398,12 +400,15 @@ describe('bro providers add', () => {
         const shadow = JSON.stringify({
           providers: { kilo: { type: 'acp', command: 'shadowed' } },
         });
-        writeFileSync(join(process.cwd(), 'bro.config.json'), JSON.stringify({ providers: {} }) + '\n');
+        writeFileSync(
+          join(process.cwd(), 'bro.config.json'),
+          JSON.stringify({ providers: {} }) + '\n'
+        );
         writeFileSync(join(process.cwd(), 'bro.config.local.json'), shadow + '\n');
-        assert.deepEqual(loadConfigLayers(process.cwd()).layers.map(layer => layer.layer), [
-          'project',
-          'local',
-        ]);
+        assert.deepEqual(
+          loadConfigLayers(process.cwd()).layers.map(layer => layer.layer),
+          ['project', 'local']
+        );
         const r = await capture(() => runProvidersCommand(['add', 'kilo', '--global']));
         assert.equal(r.code, 0);
         assert.match(r.err.join('\n'), /bro\.config\.local\.json.*defines providers\.kilo/);

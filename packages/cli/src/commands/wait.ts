@@ -48,8 +48,11 @@ const DEFAULT_TIMEOUT_SEC = 45 * 60;
 const DEFAULT_EVERY_SEC = 30;
 const MAX_FETCH_ERRORS = 3;
 /** close→ship is the normal completion order (`bd ship` needs the
- *  bead closed first), so closed-without-provides is a transient for
- *  one poll — the verdict requires it to persist */
+ *  bead closed first), so on a live checkout closed-without-provides
+ *  is a transient for one poll — the verdict requires it to persist.
+ *  Replica planes use their post-close visibility stamp instead: the
+ *  wait never syncs them, so repeated reads of the same stamp are not
+ *  fresher evidence. */
 const CLOSED_UNSHIPPED_GRACE = 3;
 
 type VerdictKind = 'free' | 'actionable' | 'unresolved' | 'unreadable';
@@ -357,20 +360,29 @@ function rejected(w: Watch, read: DepRead, thread: ReturnType<typeof meshThread>
  *  honest verdict (the stamp is best-effort; absent or unparseable it
  *  falls back to the poll grace). */
 function shipCouldBeVisible(w: Watch, read: DepRead): boolean {
-  if (!w.plane.replica || read.replicaAgeMs === undefined) {
+  if (!w.plane.replica || read.replicaSyncedAtMs === undefined) {
     return true;
   }
   const stamp = read.request?.closed_at ?? read.request?.updated_at;
-  const closeMs = stamp === undefined || stamp === null ? Number.NaN : Date.parse(stamp);
+  const closeMs = stamp === undefined ? Number.NaN : Date.parse(stamp);
   if (Number.isNaN(closeMs)) {
     return true;
   }
-  return Date.now() - read.replicaAgeMs > closeMs;
+  // Compare the stamp captured when the replica was read — never
+  // Date.now() minus an age measured earlier in the poll. On a slow
+  // ship/thread read that reconstruction drifts forward and can make a
+  // pre-close replica look visible without any pull ever postdating the
+  // close.
+  return read.replicaSyncedAtMs > closeMs;
 }
 
-/** closed-without-provides — the dep's own release rule failed. Not a
- *  one-poll verdict: close→ship passes through this state normally,
- *  and a stale replica can hide a landed ship. */
+/** closed-without-provides — the dep's own release rule failed. On a
+ *  live checkout close→ship passes through this state normally, so the
+ *  verdict needs repeated sightings. The wait never refreshes a replica
+ *  plane: once its provably post-close stamp is visible, rereading that
+ *  same stamp is wall time, not additional proof, and hoping an outside
+ *  pull lands during a fixed poll count is timing luck rather than a
+ *  visibility condition. */
 function closedUnshipped(w: Watch, read: DepRead): boolean {
   if (!shipCouldBeVisible(w, read)) {
     console.error(
@@ -379,11 +391,10 @@ function closedUnshipped(w: Watch, read: DepRead): boolean {
     );
     return false;
   }
+  const grace = w.plane.replica ? 1 : CLOSED_UNSHIPPED_GRACE;
   w.closedUnshipped += 1;
-  if (w.closedUnshipped < CLOSED_UNSHIPPED_GRACE) {
-    console.error(
-      `wait ${w.arg}: closed — ship pending (${w.closedUnshipped}/${CLOSED_UNSHIPPED_GRACE})`
-    );
+  if (w.closedUnshipped < grace) {
+    console.error(`wait ${w.arg}: closed — ship pending (${w.closedUnshipped}/${grace})`);
     return false;
   }
   w.settled = {
@@ -410,6 +421,34 @@ function shipped(w: Watch, read: DepRead, thread?: ReturnType<typeof meshThread>
   return true;
 }
 
+/** A failed thread scan settles neither free nor reject, but it must not
+ *  erase the posting store's close→ship observation. When no provides row
+ *  is visible, retain that lifecycle signal so a closed request cannot
+ *  time out forever merely because the independent thread read was
+ *  transiently unavailable. A visible provides row instead contradicts
+ *  closed-unshipped — the scan must retry so a reject can outrank free
+ *  honestly. Returns true when the scan failure consumed this poll. */
+function scanFailedProgress(
+  w: Watch,
+  read: DepRead,
+  req: NonNullable<DepRead['request']>,
+  thread: ReturnType<typeof meshThread>
+): boolean {
+  if (thread.scanFailed !== true) {
+    return false;
+  }
+  if (req.status === 'closed' && read.shipped !== true) {
+    closedUnshipped(w, read);
+    return true;
+  }
+  w.closedUnshipped = 0;
+  console.error(
+    `wait ${w.arg}: stage=${thread.stage ?? 'none'} shipped=no` +
+      (thread.turn !== undefined ? ` — ${thread.turn}'s move` : '')
+  );
+  return true;
+}
+
 /** posting store read clean — thread verdicts outrank ship ones
  *  (reject beats free), the still-open case is just a progress line */
 function settleFromPlanes(
@@ -420,24 +459,13 @@ function settleFromPlanes(
   timeoutMs?: number
 ): void {
   const thread = threadOf(w, ctx, timeoutMs);
-  if (rejected(w, read, thread) || shipped(w, read, thread)) {
+  if (rejected(w, read, thread)) {
     return;
   }
-  if (thread.scanFailed === true) {
-    // A failed thread scan settles neither free nor reject, but it must not
-    // erase the posting store's close→ship observation. The peer read has
-    // already established that no provides row is visible; retain that
-    // lifecycle signal so a closed request cannot time out forever merely
-    // because the independent thread read was transiently unavailable.
-    if (req.status === 'closed') {
-      closedUnshipped(w, read);
-      return;
-    }
-    w.closedUnshipped = 0;
-    console.error(
-      `wait ${w.arg}: stage=${thread.stage ?? 'none'} shipped=no` +
-        (thread.turn !== undefined ? ` — ${thread.turn}'s move` : '')
-    );
+  if (shipped(w, read, thread)) {
+    return;
+  }
+  if (scanFailedProgress(w, read, req, thread)) {
     return;
   }
   if (req.status === 'closed') {

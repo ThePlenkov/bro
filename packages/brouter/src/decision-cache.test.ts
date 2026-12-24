@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 import type { BrouterRouter, DecideResult, JudgeAnswer, JudgeFacade } from '@broject/core';
 import type { RouteTable } from '@broject/router-routes';
 import {
@@ -28,23 +27,17 @@ import {
   normalizeTaskText,
 } from './decision-cache.ts';
 import { decideRoute } from './route-decide.ts';
+import { scratchDir as makeScratchDir } from './test-fixtures.ts';
 
 /** The router's ledger is XDG state — isolate it for the whole file. */
-const scratch = mkdtempSync(join(tmpdir(), 'brouter-cache-'));
+const scratch = makeScratchDir('brouter-cache-');
 process.env.XDG_STATE_HOME = join(scratch, 'state');
-after(() => rmSync(scratch, { recursive: true, force: true }));
-
-const dirs: string[] = [];
-after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
 
 /** A scratch project dir — `bro.config.json` names the judge lane the
  *  cache key hashes (a cli entry: resolution is all the hash needs,
  *  the seam judge answers instead). */
 function scratchDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'brouter-cache-dir-'));
-  dirs.push(dir);
+  const dir = makeScratchDir('brouter-cache-dir-');
   writeFileSync(
     join(dir, 'bro.config.json'),
     JSON.stringify({ providers: { j: { type: 'cli', command: 'true' } } })

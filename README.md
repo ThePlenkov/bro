@@ -5,7 +5,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D26.4-brightgreen)](https://nodejs.org)
 
-> Your agent's sidekick. Skills are instructions — **bro is the brain.**
+> Your agent's bookkeeping sidekick. Skills are instructions — **bro keeps the books.**
 >
 > **Landing:** [broject.dev](https://broject.dev) · **Docs:** [broject.dev/docs](https://broject.dev/docs/)
 
@@ -65,13 +65,18 @@ PR merged → bro debt collect → findings land in .agents/review-debt/
 
 ## What bro does now
 
-Not a plugin — a system. The CLI is the mechanics; per-client plugins
-are transport; hooks put state back in front of the agent at every
-lifecycle boundary; skills carry the policy; connectors swap the
-backends (review host, task store, agent plane, events); guards nudge
-and the judge decides. bro runs bro's own repo — a bead becomes a convoy
-becomes a PR, `act` gates the merge, `debt` sweeps the threads, `learn`
-keeps the lesson.
+A small control plane your agent can carry. The CLI is the
+mechanics; per-client plugins are transport; hooks put state back in
+front of the agent at every lifecycle boundary; skills carry the
+policy; connectors swap the backends (review host, task store, agent
+plane, events). What bro verifies is deterministic lifecycle
+bookkeeping: `act` reads the PR gate instead of trusting memory,
+`debt` keeps unresolved findings after the merge, `goal` survives
+compaction, `ship` records whether the landed commit's checks are
+green. bro is not a model gateway and does not make your agent
+smarter — it keeps the receipts the conversation loses. bro runs
+bro's own repo — a bead becomes a convoy becomes a PR, `act` gates
+the merge, `debt` sweeps the threads, `learn` keeps the lesson.
 
 - **Planning:** `next`, `spec`, `stack`, `query` — pick the work, write the contract, line up the chain, ask the providers.
 - **Orchestration:** `loop`, `convoy`, `fleet`, `notify`/`bus` — run the backlog, pour the molecules, watch the workers. Non-blocking by design: long waits (`bro act wait`, `bro watch --every`) run in a background shell, not a subagent — zero tokens while they poll, and your agent keeps working.
@@ -86,7 +91,7 @@ npx -y @broject/bro --help     # zero install
 npm i -g @broject/bro          # or keep bro around: bro debt status
 ```
 
-npm `latest` is **0.3.0** — the grouped `bro <group> <member>`
+npm `latest` is **0.3.4** — the grouped `bro <group> <member>`
 spellings dispatch (`bro review debt status`), and this page keeps the
 flat names (`bro debt status`) that remain available as aliases. Commands
 introduced in 0.3.0 are marked `0.3.0`.
@@ -104,14 +109,14 @@ per client:
 
 | Client        | Install                                                                                |
 | ------------- | -------------------------------------------------------------------------------------- |
-| Other clients | `bro plugins install <client>`                                                         |
+| Other clients | `bro clients install <client>`                                                         |
 | Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
 | Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
 | Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
-| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro plugins install opencode` |
-| Kilo          | `bro plugins install kilo`                                                             |
-| pi            | `bro plugins install pi`                                                               |
-| omp           | `omp plugin install ./integrations/omp`, or `bro plugins install omp`                  |
+| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode` |
+| Kilo          | `bro clients install kilo`                                                             |
+| pi            | `bro clients install pi`                                                               |
+| omp           | `omp plugin install ./integrations/omp`, or `bro clients install omp`                  |
 
 Every adapter ships the same skills and lifecycle hooks (session
 rehydration, review-gate stop, self-approve for `bro`/`bd`) wired through
@@ -130,8 +135,8 @@ supplies the durable state they lack (claims, specs, the judge, the
 debt ledger). See [specs/bro-omp-plugin.md](specs/bro-omp-plugin.md).
 
 OpenCode, Kilo, and pi are native plugins the CLI installs itself —
-`bro plugins install <client>` writes the adapter to the client's own
-plugin dir (`bro plugins list` prints the client × scope matrix).
+`bro clients install <client>` writes the adapter to the client's own
+plugin dir (`bro clients list` prints the client × scope matrix).
 OpenCode loads JS/TS modules instead of a hook manifest, and v2 loads a
 plugin as a _directory_: bro's adapter is the catalog plugin
 `packages/agent-plugins/opencode` — `index.ts` the server entrypoint,
@@ -139,7 +144,7 @@ plugin as a _directory_: bro's adapter is the catalog plugin
 opencode raises the TUI half only for a package that also has a server,
 so the three land together in `plugins/bro/`. Two consequences:
 
-- **Install by directory.** `bro plugins install opencode` materializes
+- **Install by directory.** `bro clients install opencode` materializes
   the three modules into `~/.config/opencode/plugins/bro/` (or
   `<repo>/.opencode/plugins/bro/`). The v1-era loose `bro.ts` /
   `bro-cli.ts` files are swept away by the same command — opencode
@@ -211,7 +216,8 @@ Full reference: [broject.dev/docs](https://broject.dev/docs).
 | `bro doctor [--json]`                            | Diagnose Node, git, auth, beads, hooks, providers, and configuration                                       |
 | `bro check [--evaluate] [--json]`                | Run the repo's Sverka workflow; `--evaluate` applies its policy gate                                       |
 | `bro run <plan.toml>` / `bro plan validate`      | Execute or check a validated plan                                                                          |
-| `bro plugins [list\|install\|uninstall]`         | Print the registry, or install client adapters (opencode, kilo, pi, omp)                                   |
+| `bro plugins`                                    | Print the live plugin registry                                                                             |
+| `bro clients list\|install\|uninstall`           | Inspect, install, or remove client adapters (opencode, kilo, pi, omp)                                      |
 | `bro task\|store …`                              | Document verbs; `--global` targets the user-level store                                                    |
 | `bro cleanup [--remote] [--dry-run]`             | Delete local branches whose PR merged and stale temp dirs                                                  |
 

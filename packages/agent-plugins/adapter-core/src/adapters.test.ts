@@ -197,3 +197,42 @@ test('the shipped adapters resolve no sibling module', async () => {
     assert.deepEqual(relative, [], `${rel} imports a sibling module: ${relative.join(', ')}`);
   }
 });
+
+test('the shipped omp bundle wires /bro completion to its embedded CLI contract', async () => {
+  interface CompletionItem {
+    label: string;
+    value: string;
+    description?: string;
+  }
+  interface CommandOptions {
+    getArgumentCompletions?: (argumentPrefix: string) => CompletionItem[] | null;
+  }
+  const mod = await loadAdapter('plugins/omp/bro/bro.ts');
+  const commands = new Map<string, CommandOptions>();
+  const pi = {
+    on: () => {},
+    registerCommand: (name: string, options: CommandOptions) => {
+      commands.set(name, options);
+    },
+    registerTool: () => {},
+    sendMessage: () => {},
+  };
+  mod.default(pi);
+
+  const complete = commands.get('bro')?.getArgumentCompletions;
+  assert.ok(complete !== undefined, '/bro has an argument completer');
+  assert.equal(complete(''), null, 'bare /bro still submits the board refresh');
+  assert.ok(
+    complete('review ')?.some(i => i.value === 'review act'),
+    'group-member completion comes from the embedded contract'
+  );
+  assert.ok(
+    complete('act st')?.some(i => i.value === 'act status'),
+    'verb-sub completion comes from the embedded contract'
+  );
+  assert.ok(
+    complete('review act st')?.some(i => i.value === 'review act status'),
+    'grouped verb-sub completion keeps the full spelling'
+  );
+  assert.equal(complete('act status '), null, 'position 3+ is never guessed');
+});

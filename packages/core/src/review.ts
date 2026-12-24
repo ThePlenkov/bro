@@ -13,6 +13,16 @@ export interface PrTarget {
   pr: number;
 }
 
+/** Merge routing evidence already observed while reading PR metadata. */
+export interface MergeRoute {
+  /** Base branch used for queue probing when the verdict is unknown. */
+  base?: string;
+  /** Whether the PR belongs to a host-managed stack. */
+  stacked?: boolean;
+  /** Whether the base branch requires the host merge queue. */
+  queued?: boolean;
+}
+
 /** Normalized PR head state — vendor enums collapsed to uppercase. */
 export interface PrMeta {
   state: string; // OPEN | MERGED | CLOSED
@@ -25,6 +35,36 @@ export interface PrMeta {
   baseRef: string;
   mergeable: string; // MERGEABLE | CONFLICTING | UNKNOWN
   mergeState: string;
+  /** Authenticated viewer login when the host can include it in the
+   *  metadata probe. Absent means callers must use their actor probe. */
+  viewerLogin?: string;
+  /** Head SHAs covered by submitted reviews when the metadata probe can
+   *  include the complete first page. Absent means callers must use the
+   *  dedicated review-history probe. */
+  reviewedShas?: string[];
+  /** PR labels when the metadata probe can include the complete first
+   *  page. Absent means callers must use the dedicated label probe. */
+  labels?: string[];
+  /** Merge-route evidence included in the metadata probe when the host
+   *  exposes it there; absent callers must use the facade's probe. */
+  mergeRoute?: MergeRoute;
+  /** Complete first-page review-thread evidence included in the metadata
+   *  probe. Absent means callers must use the dedicated thread probe;
+   *  an empty array is complete empty evidence, not a sentinel. */
+  threads?: ReviewThread[];
+  /** Complete changed-path evidence included in the metadata probe.
+   *  Absent means callers must use the dedicated file probe — in
+   *  particular when a rename needs the old path the GraphQL file row
+   *  cannot carry. */
+  files?: string[];
+  /** Complete PR check-rollup evidence included in the metadata probe,
+   *  normalized to the same rows `checks(target, false)` returns.
+   *  Absent means callers must use the dedicated check probe. */
+  checks?: CheckInfo[];
+  /** The required subset of the same complete check-rollup evidence,
+   *  normalized to the rows `checks(target, true)` returns. Absent means
+   *  callers must use the dedicated required-check probe. */
+  requiredChecks?: CheckInfo[];
   /** Host-side review verdict — 'APPROVED' | 'CHANGES_REQUESTED' |
    *  'REVIEW_REQUIRED' (raw host spelling). undefined when the facade
    *  can't say — an approval gate treats absent as "not approved",
@@ -46,6 +86,31 @@ export interface CheckInfo {
   state: string;
   /** Rollup bucket — pass | fail | pending | skipping | cancel. */
   bucket: string;
+  /** The reporting app's identity as the host names it (GitHub: the
+   *  check-run app's integration id as a string). Absent when the host
+   *  cannot attribute the report — a legacy commit status carries no
+   *  app identity. Tree-identical evidence inheritance scopes on it:
+   *  a ruleset-pinned required check never inherits a row another app
+   *  (or no attributable app) reported. */
+  app?: string;
+}
+
+/** One required status check as the host's ruleset declares it — the
+ *  context name plus the integration pinned to report it. `app` absent
+ *  means the ruleset accepts the context from any source. */
+export interface RequiredCheckSpec {
+  name: string;
+  app?: string;
+}
+
+/** One ruleset read: the required contexts AND their app pins derived
+ *  from the same applicable-rulesets snapshot (bro-3ski8). Reading both
+ *  from one fetch keeps the evidence poll's API cost flat and rules out
+ *  the two-fetch race where the contexts and the pins observe different
+ *  PR bases. */
+export interface RequiredCheckSnapshot {
+  contexts: string[];
+  specs: RequiredCheckSpec[];
 }
 
 export interface ReviewComment {
@@ -194,6 +259,17 @@ export interface ScanOpts {
   onProgress?: (done: number, total: number) => void;
 }
 
+/** One review-thread write — the host-neutral shape a batching connector
+ *  can fold into one host call. `reply` carries the body it posts;
+ *  `resolve` only flips the thread's resolution state. */
+export type ReviewThreadMutation =
+  { action: 'reply'; threadId: string; body: string } | { action: 'resolve'; threadId: string };
+
+/** One outcome per input mutation, at the same array index. Implementations
+ *  must preserve per-mutation attribution: a failed batch member never
+ *  erases the outcomes of its siblings. */
+export type ReviewThreadMutationOutcome = { ok: true } | { ok: false; error: string };
+
 /** One label write in `labelPrs` — add + remove on a single PR. */
 export interface PrLabelOp {
   t: PrTarget;
@@ -249,6 +325,9 @@ export interface MergeOpts {
   expectedHeadSha: string;
   deleteBranch?: boolean;
   admin?: boolean;
+  /** Routing evidence from the just-evaluated gate snapshot. Supplying
+   *  it avoids paying a second host probe for the same merge decision. */
+  route?: MergeRoute;
   /** What a host policy refusal may do. 'arm' preserves the interactive
    *  `bro merge` fallback to host auto-merge; 'never' makes the refusal
    *  final for automation whose own gate must re-evaluate before any
@@ -280,6 +359,23 @@ export interface MergeQueueFacade {
   enqueue(t: PrTarget, opts?: EnqueueOpts): 'enqueued' | 'merged';
 }
 
+/** First host PR for a branch through the genuinely async facade twin.
+ *  `undefined` means unverifiable — either the facade has no async edge
+ *  or the host read failed; `null` means the host verified no open PR. */
+export async function firstOpenPrForBranchAsync(
+  host: ReviewFacade | undefined,
+  branch: string
+): Promise<number | null | undefined> {
+  if (host?.prsForBranchAsync === undefined) return undefined;
+  // the call itself is inside an async arrow: a connector whose edge is
+  // not declared `async` can throw synchronously (before any promise
+  // exists), and that throw must degrade to the same unverifiable
+  // `undefined` as a rejection — never escape the probe as a hard error.
+  const prs = await (async () => host.prsForBranchAsync?.(branch))().catch(() => undefined);
+  if (prs === undefined) return undefined;
+  return prs.length === 0 ? null : prs[0];
+}
+
 export interface ReviewFacade {
   /** Identity rules for references parsed from free text. Hosts may have
    *  case-insensitive URLs (GitHub) or case-sensitive project paths. */
@@ -303,6 +399,11 @@ export interface ReviewFacade {
    *  the host's listing order — stack sync needs them to see a member's
    *  merge land. */
   prsForBranch(branch: string, state?: 'open' | 'all'): number[];
+  /** Async twin — probe paths must not serialize behind a sync host CLI.
+   *  Optional while connector migration completes; probe callers that
+   *  require non-blocking evidence must treat absence as unverifiable
+   *  rather than wrap the sync method in a promise. */
+  prsForBranchAsync?(branch: string, state?: 'open' | 'all'): Promise<number[]>;
   /** Every open PR on the repo — {pr, headRef} rows for one-call
    *  discovery (the watch gates tick wants the set, not N per-branch
    *  lookups), most recently updated first (act's no-target auto-resolve
@@ -325,6 +426,14 @@ export interface ReviewFacade {
    *  names none. */
   parsePrRef(text: string): PrTarget | null;
 
+  /** Gate-polling digest — one cheap host call returning an opaque string
+   *  that changes whenever any gate-relevant PR input changes (head sha,
+   *  state, mergeability, review verdict, CI rollup, thread/comment
+   *  activity). Optional: hosts without it leave digest-gated polling
+   *  on the full-fetch path. The string is opaque — equality is the only
+   *  contract, never structure. */
+  prDigest?(t: PrTarget): string;
+  prDigestAsync?(t: PrTarget): Promise<string>;
   prMeta(t: PrTarget): PrMeta;
   /** Async twins of the gate-path reads — sync spawnSync methods block
    *  the event loop AND every other probe's timeout timer when they run
@@ -386,14 +495,33 @@ export interface ReviewFacade {
   checks(t: PrTarget, requiredOnly?: boolean): CheckInfo[];
   checksAsync?(t: PrTarget, requiredOnly?: boolean): Promise<CheckInfo[]>;
   /** Status-check contexts required by repository rulesets, including
-   * contexts whose check-run never appeared on the head. */
-  requiredStatusChecks?(t: PrTarget): string[];
-  requiredStatusChecksAsync?(t: PrTarget): Promise<string[]>;
+   * contexts whose check-run never appeared on the head. Callers that
+   * already read PR metadata may pass its base ref so the host facade
+   * does not pay a duplicate metadata call. */
+  requiredStatusChecks?(t: PrTarget, baseRef?: string): string[];
+  requiredStatusChecksAsync?(t: PrTarget, baseRef?: string): Promise<string[]>;
+  /** The ruleset's required status checks WITH the integration each
+   *  context is pinned to (bro-3ski8) — the scoping key tree-identical
+   *  evidence inheritance matches PR-head rows on. Optional: a host
+   *  without it leaves inheritance matching name-only, the pre-scoping
+   *  semantics. */
+  requiredStatusCheckSpecs?(t: PrTarget): RequiredCheckSpec[];
+  /** Both ruleset reads from ONE applicable-rulesets resolution — the
+   *  host fetches the ruleset list and detail documents once and derives
+   *  contexts and specs from that single snapshot. Preferred over the
+   *  separate reads when present: half the API cost per evidence poll
+   *  and no cross-read race on the PR base. */
+  requiredCheckSnapshot?(t: PrTarget): RequiredCheckSnapshot;
   /** Every check reported on one commit — check-runs plus legacy
    *  commit statuses — as CheckInfo rows (BRO-21 post-merge evidence).
    *  Optional — a host without it leaves the evidence engine
    *  `unverifiable`, never green. Throws when the host cannot be read. */
   commitChecks?(repo: string, sha: string): CheckInfo[];
+  /** The git tree sha one commit carries — the content address behind
+   *  BRO-21 tree-identical evidence inheritance. Optional: a host that
+   *  cannot answer leaves inheritance dark and the evidence semantics
+   *  unchanged. Throws when the host cannot be read. */
+  commitTree?(repo: string, sha: string): string | undefined;
   /** Check name → failure-annotation count at a head sha. `null` means
    *  the run exists but its annotations could not be fetched — a caller
    *  that gates on findings must count it as unknown, not zero. An
@@ -423,6 +551,10 @@ export interface ReviewFacade {
   react?(target: PrTarget | string, reaction: ReactionKind, remove?: boolean): ReactionResult;
   resolveThread(id: string, unresolve?: boolean): void;
   replyThread(id: string, body: string): void;
+  /** Apply many thread writes with one outcome per input index. Optional
+   *  fast path — a connector may fold the writes into fewer host calls;
+   *  callers fall back to resolveThread/replyThread when absent. */
+  applyThreadMutations?(mutations: readonly ReviewThreadMutation[]): ReviewThreadMutationOutcome[];
   /** Dismiss a review — clears its standing verdict on the host so
    *  reviewDecision can move (the GitHub `dismissPullRequestReview`
    *  mutation; `reviewId` is the VetoReview.id the probe reported).

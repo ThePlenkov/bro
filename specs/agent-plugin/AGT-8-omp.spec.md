@@ -5,7 +5,9 @@ title: omp — extension surface, mode bridges, native stop block, /bro + bro_st
 status: draft
 area: agents
 parent: AGT-1
-owns: []
+owns:
+  - plugins/omp/
+  - packages/agent-plugins/omp/
 aliases:
   - omp
 beads: []
@@ -28,7 +30,7 @@ the one host where stop refusal is `'block'` — real enforcement.
 
 `plugins/omp/bro/` materialized by bundle-adapter from
 `packages/agent-plugins/omp/src/omp.ts` (+ `modes.ts`, `pre/`,
-`permission.ts`). Same raw-`.ts`-via-jiti loading as pi; `bro plugins
+`permission.ts`). Same raw-`.ts`-via-jiti loading as pi; `bro clients
 install omp` or `omp plugin install`. **Single-scope contract
 (bro-b7mae):** omp loads project and global copies of the same
 extension without dedupe — same rule as AGT-7: a bare install

@@ -52,6 +52,14 @@ export interface JournalSpawnInput {
   beadId?: string;
 }
 
+function definedFields(
+  fields: Array<readonly [keyof SpawnJournalPayload, unknown]>
+): Partial<SpawnJournalPayload> {
+  return Object.fromEntries(
+    fields.filter(([, value]) => value !== undefined)
+  ) as Partial<SpawnJournalPayload>;
+}
+
 function spawnPayload(input: JournalSpawnInput, taskHash: string): SpawnJournalPayload {
   const { decision: d } = input;
   return {
@@ -60,19 +68,21 @@ function spawnPayload(input: JournalSpawnInput, taskHash: string): SpawnJournalP
     taskHash,
     questions: ['isolate_worthwhile', 'capacity', 'profile', 'agent_kind', 'lane'],
     probabilities: d.probabilities,
-    ...(d.topAnswers === undefined ? {} : { topAnswers: d.topAnswers }),
-    ...(d.pending === undefined ? {} : { pending: d.pending }),
     filtersFired: d.filtersFired,
     status: d.status,
     ms: Math.round(d.ms),
     mode: input.mode,
-    ...(d.capacity === undefined ? {} : { capacity: d.capacity }),
-    ...(d.profile === undefined ? {} : { profile: d.profile }),
-    ...(d.kind === undefined ? {} : { agentKind: d.kind }),
-    ...(d.model === undefined ? {} : { model: d.model }),
-    ...(d.lane === undefined ? {} : { lane: d.lane }),
-    ...(d.modelId === undefined ? {} : { modelId: d.modelId }),
-    ...(d.reason === undefined ? {} : { reason: d.reason }),
+    ...definedFields([
+      ['topAnswers', d.topAnswers],
+      ['pending', d.pending],
+      ['capacity', d.capacity],
+      ['profile', d.profile],
+      ['agentKind', d.kind],
+      ['model', d.model],
+      ['lane', d.lane],
+      ['modelId', d.modelId],
+      ['reason', d.reason],
+    ]),
   };
 }
 

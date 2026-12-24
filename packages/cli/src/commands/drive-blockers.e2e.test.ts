@@ -150,17 +150,13 @@ describe('bro drive — ci/sast blockers on orphaned PRs (bro-atb2g)', () => {
     const f = fixture();
     await insideAsync(f.main, f.root, async () => {
       git(['branch', 'work/fx-a'], f.main);
-      // readQueues scripts the mid-flight race: the gate snapshot reads
-      // the red check twice (the all + required probes), the fixer's
-      // own re-probe reads the now-green one
+      // readQueues scripts the mid-flight race: required-check names are
+      // lazy, so this CI-only gate pays exactly one red check read. The
+      // fixer's own re-probe then reads the now-green one.
       writeHostState(f.hostState, {
         prs: ciFailing,
         readQueues: {
-          checks: [
-            [{ name: 'build-test', state: 'FAILURE', bucket: 'fail' }],
-            [{ name: 'build-test', state: 'FAILURE', bucket: 'fail' }],
-            [],
-          ],
+          checks: [[{ name: 'build-test', state: 'FAILURE', bucket: 'fail' }], []],
         },
       });
       assertNoSpawn(f, f.run(['--once', '--json']), 'ci-resolved');
