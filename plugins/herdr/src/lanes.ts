@@ -47,3 +47,36 @@ export function lanesRead(common: string): Record<string, Lane> {
 export function laneOf(lanes: Record<string, Lane>, path: string): Lane | undefined {
   return lanes[path];
 }
+
+/** worktree path → true for every fleet-status doc carrying
+ *  `agentOwned: true` (bro-2dc) — a live registry-backed bro agent
+ *  owns the tree, whatever its provider type. The label's 🤖 covers
+ *  these as well as the acp lane; the lane itself is untouched. */
+export function robotsRead(common: string): Record<string, true> {
+  const out: Record<string, true> = {};
+  let files: string[];
+  try {
+    files = readdirSync(join(common, 'bro', 'fleet-status')).filter(f => f.endsWith('.json'));
+  } catch {
+    return out;
+  }
+  for (const f of files) {
+    try {
+      const d = JSON.parse(readFileSync(join(common, 'bro', 'fleet-status', f), 'utf8')) as {
+        worktree?: unknown;
+        agentOwned?: unknown;
+      };
+      if (typeof d.worktree !== 'string' || d.agentOwned !== true) continue;
+      out[d.worktree] = true;
+      try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing the state doc's own recorded worktree path, not user input
+        out[realpathSync(d.worktree)] = true;
+      } catch {
+        // unresolved spelling — the doc's own key still lands
+      }
+    } catch {
+      // torn write — the next pass reads the landed doc
+    }
+  }
+  return out;
+}

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
+import { openArgs } from './herdr-open.ts';
 import { mainWorktreeRoot, patchAgentRegistry } from '@broject/core';
 import { assertMutableConfig } from '../config-policy.ts';
 import type { AgentConnectorEnv } from './core.ts';
@@ -143,22 +143,12 @@ interface HerdrOpenInput {
  *  the failure path stops only an agent that actually exists (a
  *  molStep-derived stop against a not-yet-started attempt can hit a
  *  live agent of an earlier broken run under the same name). */
+// The `worktree open` argv lives in herdr-open.ts (bro-2dc) — a leaf
+// module so tests can pin the argv without this connector graph.
 function openHerdrAgent(input: HerdrOpenInput): string | null {
   const { spec, main, parentWorkspace, kind } = input;
   const opened = herdrCall({
-    args: [
-      'worktree',
-      'open',
-      ...(parentWorkspace === undefined
-        ? ['--cwd', resolve(main)]
-        : ['--workspace', parentWorkspace]),
-      '--path',
-      resolve(spec.repoRoot),
-      // the workspace must be trusted BEFORE the agent starts — a trust
-      // dialog races the prompt delivery and eats it (bro-8zs dogfood)
-      '--trust-repository',
-      '--no-focus',
-    ],
+    args: openArgs(main, spec.repoRoot, parentWorkspace),
     cwd: spec.repoRoot,
   });
   const ws = workspaceId(opened);

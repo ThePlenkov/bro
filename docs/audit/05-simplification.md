@@ -99,16 +99,16 @@ There are at least three formula families, not the two visible in the checked-in
 
 ## 3. Overlap triage — what is redundant, what is merely layered
 
-| Overlap/collision | Verified evidence | Audit verdict |
-| --- | --- | --- |
-| `bro query <plan>` vs `bro run <plan>` vs grouped `bro plan query <plan>` | The query plugin's own summary advertises both `bro query <plan.toml>` and `kind = "query"` via `bro run` (`packages/cli/src/plugins.ts:1302-1319`); `run` is the generic kind dispatcher (`plugins.ts:1393-1398`). | Layered invocation, not harmful duplication. Keep `bro plan run` as generic executor and `bro plan query` as domain convenience; flat `bro query` remains compatibility. Do not create more per-kind aliases. |
-| `delegate --detach` vs `agents run` | `--detach` is explicitly “the same spawn 'bro agents run' resolves” (`packages/cli/src/commands/delegate.ts:146-150`) and calls `spawnStepAgent` with an adhoc step (`delegate.ts:208-243`). | Same mechanism, different use case. Keep `delegate --detach` as the agent-to-agent work activation surface; keep `agents run` as operator/backend supervision. Document the boundary rather than merging. |
-| `act merge` vs `merge` vs `ship` | `bro merge` is the idempotent full cycle (`packages/cli/src/commands/merge.ts:1-9`); ship composes that cycle with evidence (`packages/cli/src/commands/ship.ts:1-9`); `act merge` is the primitive in `act-land.ts`. | Not redundant. Confusing naming, but capabilities are layered. Keep all three; improve help text instead of collapsing. |
-| `convoy run` vs `loop` vs pipeline runner | Convoy schedules bd-owned molecules (`packages/convoy/src/types.ts:1-5`); loop is an autonomous backlog runner (`packages/cli/src/commands/loop.ts:1-13`); pipeline is write-ahead stage-DAG execution (`packages/pipeline/src/formula.ts:1-8`). | Real workflow overlap but distinct state ownership and semantics. Do not remove user-facing engines. Target internal sharing of recovery/admission/policy primitives only after a dedicated design. |
-| top-level `wait` vs `bro mesh wait` | Source deliberately keeps `wait` top-level because grouping it would steal `bro mesh wait` from the mesh host's thread subcommand (`packages/cli/src/plugins.ts:1368-1375`). | Clear naming collision. Near term: qualify as **dep-plane wait** vs **mesh-thread wait** everywhere. Target candidate: rename dep-plane command to `depwait` or equivalent, preserving `wait` as alias. |
-| `flow next` vs `fleet rig next` | Owner spec explicitly keeps both: `rig next` is the re-entry verdict and `flow next` remains backlog claiming (`specs/BRO-17-core.spec.md:41336-41337`). | Contextual but confusing. Grouped spelling reduces ambiguity. Do not rename now; if a future breaking rename is accepted, `rig verdict` describes the responsibility better. |
-| `fleet` detailed board vs `fleet status` compact board | `fleet` reads molecules×steps×agents×worktrees×PRs (`packages/cli/src/commands/fleet.ts:1-23`); `status` reads a compact cross-plane board for thin clients (`packages/cli/src/commands/status.ts:1-18`). | Overlapping data, different consumer/shape. Not a simplification target now. A future read-plane consolidation should be driven by client contracts, not command-count aesthetics. |
-| `cleanup`, `work prune`, `sweep` | cleanup deletes branches whose PR merged plus temp dirs (`packages/cli/src/commands/cleanup.ts:1-7`); work prune handles git worktree administration; sweep disposes closed bead lifecycle state (`packages/cli/src/commands/sweep.ts:1-15`). | Different destructive domains. Keep separate; make destructive scope explicit in help. |
+| Overlap/collision                                                         | Verified evidence                                                                                                                                                                                                                                | Audit verdict                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bro query <plan>` vs `bro run <plan>` vs grouped `bro plan query <plan>` | The query plugin's own summary advertises both `bro query <plan.toml>` and `kind = "query"` via `bro run` (`packages/cli/src/plugins.ts:1302-1319`); `run` is the generic kind dispatcher (`plugins.ts:1393-1398`).                              | Layered invocation, not harmful duplication. Keep `bro plan run` as generic executor and `bro plan query` as domain convenience; flat `bro query` remains compatibility. Do not create more per-kind aliases. |
+| `delegate --detach` vs `agents run`                                       | `--detach` is explicitly “the same spawn 'bro agents run' resolves” (`packages/cli/src/commands/delegate.ts:146-150`) and calls `spawnStepAgent` with an adhoc step (`delegate.ts:208-243`).                                                     | Same mechanism, different use case. Keep `delegate --detach` as the agent-to-agent work activation surface; keep `agents run` as operator/backend supervision. Document the boundary rather than merging.     |
+| `act merge` vs `merge` vs `ship`                                          | `bro merge` is the idempotent full cycle (`packages/cli/src/commands/merge.ts:1-9`); ship composes that cycle with evidence (`packages/cli/src/commands/ship.ts:1-9`); `act merge` is the primitive in `act-land.ts`.                            | Not redundant. Confusing naming, but capabilities are layered. Keep all three; improve help text instead of collapsing.                                                                                       |
+| `convoy run` vs `loop` vs pipeline runner                                 | Convoy schedules bd-owned molecules (`packages/convoy/src/types.ts:1-5`); loop is an autonomous backlog runner (`packages/cli/src/commands/loop.ts:1-13`); pipeline is write-ahead stage-DAG execution (`packages/pipeline/src/formula.ts:1-8`). | Real workflow overlap but distinct state ownership and semantics. Do not remove user-facing engines. Target internal sharing of recovery/admission/policy primitives only after a dedicated design.           |
+| top-level `wait` vs `bro mesh wait`                                       | Source deliberately keeps `wait` top-level because grouping it would steal `bro mesh wait` from the mesh host's thread subcommand (`packages/cli/src/plugins.ts:1368-1375`).                                                                     | Clear naming collision. Near term: qualify as **dep-plane wait** vs **mesh-thread wait** everywhere. Target candidate: rename dep-plane command to `depwait` or equivalent, preserving `wait` as alias.       |
+| `flow next` vs `fleet rig next`                                           | Owner spec explicitly keeps both: `rig next` is the re-entry verdict and `flow next` remains backlog claiming (`specs/BRO-17-core.spec.md:41336-41337`).                                                                                         | Contextual but confusing. Grouped spelling reduces ambiguity. Do not rename now; if a future breaking rename is accepted, `rig verdict` describes the responsibility better.                                  |
+| `fleet` detailed board vs `fleet status` compact board                    | `fleet` reads molecules×steps×agents×worktrees×PRs (`packages/cli/src/commands/fleet.ts:1-23`); `status` reads a compact cross-plane board for thin clients (`packages/cli/src/commands/status.ts:1-18`).                                        | Overlapping data, different consumer/shape. Not a simplification target now. A future read-plane consolidation should be driven by client contracts, not command-count aesthetics.                            |
+| `cleanup`, `work prune`, `sweep`                                          | cleanup deletes branches whose PR merged plus temp dirs (`packages/cli/src/commands/cleanup.ts:1-7`); work prune handles git worktree administration; sweep disposes closed bead lifecycle state (`packages/cli/src/commands/sweep.ts:1-15`).    | Different destructive domains. Keep separate; make destructive scope explicit in help.                                                                                                                        |
 
 ## 4. Proposed canonical CLI tree — Target proposal
 
@@ -164,70 +164,70 @@ Notes:
 
 Grouped compatibility mapping for current flat spellings. Ellipses mean “same arguments”.
 
-| Current spelling | Canonical spelling | Notes |
-| --- | --- | --- |
-| `bro act …` | `bro review act …` | no behavior change |
-| `bro merge …` | `bro review merge …` | full merge cycle; distinct from `review act merge` primitive |
-| `bro debt …` | `bro review debt …` | no behavior change |
-| `bro watch …` | `bro review watch …` | bounded observer |
-| `bro drive …` | `bro review drive …` | pass/install policy; cadence belongs to daemon |
-| `bro react …` | `bro review react …` | no behavior change |
-| `bro cleanup …` | `bro review cleanup …` | no behavior change |
-| `bro next …` | `bro flow next …` | backlog claim/scheduler |
-| `bro loop …` | `bro flow loop …` | autonomous backlog runner |
-| `bro convoy …` | `bro flow convoy …` | Beads molecule control plane |
-| `bro stack …` | `bro flow stack …` | no behavior change |
-| `bro ship …` | `bro pipeline ship …` | proof composition |
-| `bro pipeline …` | `bro pipeline …` | group host already canonical |
-| `bro work …` | `bro work …` | group host already canonical |
-| `bro drill …` | `bro work drill …` | no behavior change |
-| `bro queue …` | `bro work queue …` | no behavior change |
-| `bro goal …` | `bro work goal …` | no behavior change |
-| `bro sync …` | `bro work sync …` | artifact/task-store sync |
-| `bro sweep …` | `bro work sweep …` | bead lifecycle disposal |
-| `bro exec …` | `bro work exec …` | command completion reporting |
-| `bro fleet …` | `bro fleet …` | group host already canonical |
-| `bro status …` | `bro fleet status …` | flat remains high-frequency compatibility spelling |
-| `bro agents …` | `bro fleet agents …` | no behavior change |
-| `bro sessions …` | `bro fleet sessions …` | no behavior change |
-| `bro claim …` | `bro fleet claim …` | no behavior change |
-| `bro delegate …` | `bro fleet delegate …` | no behavior change |
-| `bro mode …` | `bro fleet mode …` | no behavior change |
-| `bro daemon …` | `bro fleet daemon …` | cadence owner |
-| `bro resume …` | `bro fleet resume …` | recovery runbook |
-| `bro pulse …` | `bro fleet pulse …` | session wake |
-| `bro serve …` | `bro fleet serve …` | current canonical grouping; possible future service consolidation |
-| `bro acp …` | `bro fleet acp …` | current canonical grouping |
-| `bro rig …` | `bro fleet rig …` | but fix `--rig` deprecation target first |
-| `bro provider …` | `bro fleet provider …` | keep now; rename/consolidate only as later target |
-| `bro providers …` | `bro fleet providers …` | proposed group correction from `self` |
-| `bro mcp …` | `bro fleet mcp …` | current canonical grouping |
-| `bro telemetry …` | `bro fleet perf …` | proposed rename; `telemetry` stays alias |
-| `bro trace …` | `bro fleet trace …` | no behavior change |
-| `bro otel …` | `bro fleet otel …` | no behavior change |
-| `bro notify …` | `bro comms notify …` | broadcast/low-level mailbox write |
-| `bro msg …` | `bro comms msg …` | targeted session message |
-| `bro bus …` | `bro comms bus …` | optional broker surface |
-| `bro sinks …` | `bro comms sinks …` | no behavior change |
-| `bro retrospect …` | `bro self retrospect …` | no behavior change |
-| `bro learn …` | `bro self learn …` | no behavior change |
-| `bro skills …` | `bro self skills …` | no behavior change |
-| `bro judge …` | `bro self judge …` | no behavior change |
-| `bro guard …` | `bro self guard …` | no behavior change |
-| `bro dogfood …` | `bro self dogfood …` | no behavior change |
-| `bro benchmark …` | `bro self benchmark …` | experimental measurement surface |
-| `bro query …` | `bro plan query …` | domain convenience surface |
-| `bro run …` | `bro plan run …` | generic plan executor |
-| `bro plan …` | `bro plan …` | group host already canonical |
-| `bro request …` | `bro mesh request …` | no behavior change |
-| `bro mesh …` | `bro mesh …` | group host already canonical |
-| `bro spec …` | `bro spec …` | group host already canonical |
-| `bro wtf …` | `bro self retrospect capture …` | alias already exists; keep as convenience |
-| `bro unwind …` | `bro work drill up …` | alias already exists; keep as convenience |
-| `bro plugins list\|install\|uninstall …` | `bro clients list\|install\|uninstall …` | duplicate surface deprecation |
-| `bro test …` | hidden dev command, unchanged spelling | hide from normal help; no capability removal |
-| `bro stamp …` | hidden internal command, unchanged spelling | hide from normal help; no capability removal |
-| `bro watchdog …` | hidden/dogfood command, unchanged spelling | hide or externalize; no capability removal |
+| Current spelling                         | Canonical spelling                          | Notes                                                             |
+| ---------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------- |
+| `bro act …`                              | `bro review act …`                          | no behavior change                                                |
+| `bro merge …`                            | `bro review merge …`                        | full merge cycle; distinct from `review act merge` primitive      |
+| `bro debt …`                             | `bro review debt …`                         | no behavior change                                                |
+| `bro watch …`                            | `bro review watch …`                        | bounded observer                                                  |
+| `bro drive …`                            | `bro review drive …`                        | pass/install policy; cadence belongs to daemon                    |
+| `bro react …`                            | `bro review react …`                        | no behavior change                                                |
+| `bro cleanup …`                          | `bro review cleanup …`                      | no behavior change                                                |
+| `bro next …`                             | `bro flow next …`                           | backlog claim/scheduler                                           |
+| `bro loop …`                             | `bro flow loop …`                           | autonomous backlog runner                                         |
+| `bro convoy …`                           | `bro flow convoy …`                         | Beads molecule control plane                                      |
+| `bro stack …`                            | `bro flow stack …`                          | no behavior change                                                |
+| `bro ship …`                             | `bro pipeline ship …`                       | proof composition                                                 |
+| `bro pipeline …`                         | `bro pipeline …`                            | group host already canonical                                      |
+| `bro work …`                             | `bro work …`                                | group host already canonical                                      |
+| `bro drill …`                            | `bro work drill …`                          | no behavior change                                                |
+| `bro queue …`                            | `bro work queue …`                          | no behavior change                                                |
+| `bro goal …`                             | `bro work goal …`                           | no behavior change                                                |
+| `bro sync …`                             | `bro work sync …`                           | artifact/task-store sync                                          |
+| `bro sweep …`                            | `bro work sweep …`                          | bead lifecycle disposal                                           |
+| `bro exec …`                             | `bro work exec …`                           | command completion reporting                                      |
+| `bro fleet …`                            | `bro fleet …`                               | group host already canonical                                      |
+| `bro status …`                           | `bro fleet status …`                        | flat remains high-frequency compatibility spelling                |
+| `bro agents …`                           | `bro fleet agents …`                        | no behavior change                                                |
+| `bro sessions …`                         | `bro fleet sessions …`                      | no behavior change                                                |
+| `bro claim …`                            | `bro fleet claim …`                         | no behavior change                                                |
+| `bro delegate …`                         | `bro fleet delegate …`                      | no behavior change                                                |
+| `bro mode …`                             | `bro fleet mode …`                          | no behavior change                                                |
+| `bro daemon …`                           | `bro fleet daemon …`                        | cadence owner                                                     |
+| `bro resume …`                           | `bro fleet resume …`                        | recovery runbook                                                  |
+| `bro pulse …`                            | `bro fleet pulse …`                         | session wake                                                      |
+| `bro serve …`                            | `bro fleet serve …`                         | current canonical grouping; possible future service consolidation |
+| `bro acp …`                              | `bro fleet acp …`                           | current canonical grouping                                        |
+| `bro rig …`                              | `bro fleet rig …`                           | but fix `--rig` deprecation target first                          |
+| `bro provider …`                         | `bro fleet provider …`                      | keep now; rename/consolidate only as later target                 |
+| `bro providers …`                        | `bro fleet providers …`                     | proposed group correction from `self`                             |
+| `bro mcp …`                              | `bro fleet mcp …`                           | current canonical grouping                                        |
+| `bro telemetry …`                        | `bro fleet perf …`                          | proposed rename; `telemetry` stays alias                          |
+| `bro trace …`                            | `bro fleet trace …`                         | no behavior change                                                |
+| `bro otel …`                             | `bro fleet otel …`                          | no behavior change                                                |
+| `bro notify …`                           | `bro comms notify …`                        | broadcast/low-level mailbox write                                 |
+| `bro msg …`                              | `bro comms msg …`                           | targeted session message                                          |
+| `bro bus …`                              | `bro comms bus …`                           | optional broker surface                                           |
+| `bro sinks …`                            | `bro comms sinks …`                         | no behavior change                                                |
+| `bro retrospect …`                       | `bro self retrospect …`                     | no behavior change                                                |
+| `bro learn …`                            | `bro self learn …`                          | no behavior change                                                |
+| `bro skills …`                           | `bro self skills …`                         | no behavior change                                                |
+| `bro judge …`                            | `bro self judge …`                          | no behavior change                                                |
+| `bro guard …`                            | `bro self guard …`                          | no behavior change                                                |
+| `bro dogfood …`                          | `bro self dogfood …`                        | no behavior change                                                |
+| `bro benchmark …`                        | `bro self benchmark …`                      | experimental measurement surface                                  |
+| `bro query …`                            | `bro plan query …`                          | domain convenience surface                                        |
+| `bro run …`                              | `bro plan run …`                            | generic plan executor                                             |
+| `bro plan …`                             | `bro plan …`                                | group host already canonical                                      |
+| `bro request …`                          | `bro mesh request …`                        | no behavior change                                                |
+| `bro mesh …`                             | `bro mesh …`                                | group host already canonical                                      |
+| `bro spec …`                             | `bro spec …`                                | group host already canonical                                      |
+| `bro wtf …`                              | `bro self retrospect capture …`             | alias already exists; keep as convenience                         |
+| `bro unwind …`                           | `bro work drill up …`                       | alias already exists; keep as convenience                         |
+| `bro plugins list\|install\|uninstall …` | `bro clients list\|install\|uninstall …`    | duplicate surface deprecation                                     |
+| `bro test …`                             | hidden dev command, unchanged spelling      | hide from normal help; no capability removal                      |
+| `bro stamp …`                            | hidden internal command, unchanged spelling | hide from normal help; no capability removal                      |
+| `bro watchdog …`                         | hidden/dogfood command, unchanged spelling  | hide or externalize; no capability removal                        |
 
 ## 6. Deprecation and migration plan — Target proposal
 
@@ -264,44 +264,44 @@ Do not mass-deprecate flat spellings. The plugin contract explicitly says `flatD
 
 Ratings are qualitative audit judgments from static evidence. “Cost” includes model/token cost, runtime cost, and maintenance/cognitive cost.
 
-| Abstraction | Reliability value | Cost | Integration value | Cognitive load | Audit verdict |
-| --- | --- | --- | --- | --- | --- |
-| `BroPlugin` registry | High: one typed registration contract | Low runtime, medium implementation | High: external plugins/config/docs/plans share one seam | Medium | Keep. Do not conflate with client adapters. |
-| Facades/connectors | High: honest capability absence and vendor isolation | Low runtime, medium type complexity | High: GitHub/GitLab/tasks/judge/events share contracts | Medium | Keep. This is one of the strongest architecture pieces. |
-| Skills | Low as enforcement; medium as behavioral guidance | High prompt/token surface at 51 skills | High for host adoption | High | Consolidate. Keep policy-heavy workflow skills; generate/reference simple command docs instead of one thin skill per command. |
-| Host hooks | High when host honors contract; degraded/fail-open otherwise | Low token cost, bounded runtime | Very high: companion seam across clients | Medium | Keep. Do not pretend hooks are sandbox enforcement. |
-| Beads formulas/molecules/convoy | Medium-high: durable bd DAG state, simple scheduler | Low implementation cost; bd dependency | High for Beads users | High jargon | Keep. Hide backend jargon in product docs; do not replace bd storage. |
-| Pipeline formulas/runner | High: write-ahead journal/recheck/fail-closed recovery | High implementation complexity | High for durable workflows | High | Keep as the strongest internal execution substrate. |
-| `bro loop` | Medium-high for autonomous backlog closure | Potentially high model/provider cost | High for hands-off work | Medium-high | Keep, but converge shared supervision/recovery machinery rather than growing bespoke loops. |
-| Daemon/pulse/rig re-entry | Potentially high if converged | Medium process-management cost | High for unattended reliability | Currently high | Finish convergence. Current partial overlap is a simplification liability. |
-| Act gate | High deterministic reliability | Network/API cost | Very high for PR workflow | Medium | Keep. Do not replace with judge. |
-| Judge/decision model | Unproven reliability benefit; shadow design is safe | High model cost if used broadly | Medium-high experimentally | High | Keep experimental/mode-gated. Formulas/static table remain baseline. |
-| Router/brouter | Unmeasured reliability/cost benefit | High implementation + model cost | Medium experimental | High | Do not expand into core onboarding. Measure first. |
-| Mesh federation | Unproven at this audit depth | High transport/protocol complexity | Potentially high cross-rig | High | Keep experimental/advanced; not core companion vocabulary. |
-| Mailbox (`notify`/`msg`) | Medium-high, simple local delivery | Low | High for peer agents | Medium | Keep. Clarify targeted vs broadcast boundary. |
-| Custom local bus | Medium | Medium custom broker maintenance | Medium because NATS/mailbox already exist | Medium-high | Do not remove yet; evaluate whether NATS or mailbox can serve new use cases before expanding it. |
-| Session archive/session-store | High retention value | Medium storage/projection complexity | Medium-high | Medium | Keep. Fail-closed prune is appropriate. |
-| brose/brotocol spec engine | Not assessed deeply here | High custom infrastructure | Medium | Medium-high internal | Do not expand casually. Consider established template/schema tools only when contracts are stable; no evidence for immediate rewrite. |
+| Abstraction                     | Reliability value                                            | Cost                                   | Integration value                                       | Cognitive load       | Audit verdict                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------ | -------------------------------------- | ------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `BroPlugin` registry            | High: one typed registration contract                        | Low runtime, medium implementation     | High: external plugins/config/docs/plans share one seam | Medium               | Keep. Do not conflate with client adapters.                                                                                           |
+| Facades/connectors              | High: honest capability absence and vendor isolation         | Low runtime, medium type complexity    | High: GitHub/GitLab/tasks/judge/events share contracts  | Medium               | Keep. This is one of the strongest architecture pieces.                                                                               |
+| Skills                          | Low as enforcement; medium as behavioral guidance            | High prompt/token surface at 51 skills | High for host adoption                                  | High                 | Consolidate. Keep policy-heavy workflow skills; generate/reference simple command docs instead of one thin skill per command.         |
+| Host hooks                      | High when host honors contract; degraded/fail-open otherwise | Low token cost, bounded runtime        | Very high: companion seam across clients                | Medium               | Keep. Do not pretend hooks are sandbox enforcement.                                                                                   |
+| Beads formulas/molecules/convoy | Medium-high: durable bd DAG state, simple scheduler          | Low implementation cost; bd dependency | High for Beads users                                    | High jargon          | Keep. Hide backend jargon in product docs; do not replace bd storage.                                                                 |
+| Pipeline formulas/runner        | High: write-ahead journal/recheck/fail-closed recovery       | High implementation complexity         | High for durable workflows                              | High                 | Keep as the strongest internal execution substrate.                                                                                   |
+| `bro loop`                      | Medium-high for autonomous backlog closure                   | Potentially high model/provider cost   | High for hands-off work                                 | Medium-high          | Keep, but converge shared supervision/recovery machinery rather than growing bespoke loops.                                           |
+| Daemon/pulse/rig re-entry       | Potentially high if converged                                | Medium process-management cost         | High for unattended reliability                         | Currently high       | Finish convergence. Current partial overlap is a simplification liability.                                                            |
+| Act gate                        | High deterministic reliability                               | Network/API cost                       | Very high for PR workflow                               | Medium               | Keep. Do not replace with judge.                                                                                                      |
+| Judge/decision model            | Unproven reliability benefit; shadow design is safe          | High model cost if used broadly        | Medium-high experimentally                              | High                 | Keep experimental/mode-gated. Formulas/static table remain baseline.                                                                  |
+| Router/brouter                  | Unmeasured reliability/cost benefit                          | High implementation + model cost       | Medium experimental                                     | High                 | Do not expand into core onboarding. Measure first.                                                                                    |
+| Mesh federation                 | Unproven at this audit depth                                 | High transport/protocol complexity     | Potentially high cross-rig                              | High                 | Keep experimental/advanced; not core companion vocabulary.                                                                            |
+| Mailbox (`notify`/`msg`)        | Medium-high, simple local delivery                           | Low                                    | High for peer agents                                    | Medium               | Keep. Clarify targeted vs broadcast boundary.                                                                                         |
+| Custom local bus                | Medium                                                       | Medium custom broker maintenance       | Medium because NATS/mailbox already exist               | Medium-high          | Do not remove yet; evaluate whether NATS or mailbox can serve new use cases before expanding it.                                      |
+| Session archive/session-store   | High retention value                                         | Medium storage/projection complexity   | Medium-high                                             | Medium               | Keep. Fail-closed prune is appropriate.                                                                                               |
+| brose/brotocol spec engine      | Not assessed deeply here                                     | High custom infrastructure             | Medium                                                  | Medium-high internal | Do not expand casually. Consider established template/schema tools only when contracts are stable; no evidence for immediate rewrite. |
 
 ## 8. Ranked simplification backlog
 
 Effort/risk/reversibility are implementation judgments, not measurements.
 
-| Rank | Proposal | Evidence strength | Benefit | Effort | Risk | Reversibility | Why |
-| ---: | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Fix broken `daemon up --rig` deprecation target or revert warning | Very high — direct source contradiction | High correctness/trust | Medium | Medium | High | Users currently receive advice for a flag that is not implemented and can silently start the wrong daemon. |
-| 2 | Make `bro clients` canonical; deprecate `plugins list/install/uninstall` | Very high — overlapping adapter-management affordances | High cognitive/API clarity | Low | Low | High | Duplicate user affordance, already acknowledged in `clients.ts` comments; `clients` also carries manifest rows/policy, so migration must preserve those additions. |
-| 3 | Hide `test`, `watchdog`, `stamp` from normal help | High — source calls them dev/advisory/operational mechanics | Medium-high onboarding clarity | Low | Low | High | Hidden commands remain dispatchable; no capability loss. |
-| 4 | Finish daemon/pulse/rig supervision convergence | High — overlap verified, owner spec exists | High reliability/cognitive | High | Medium | Medium | Process ownership migration is delicate but already partially implemented. |
-| 5 | Add `fleet perf`; alias old `telemetry` | High — registry proves alias to `hooks perf` | Medium naming clarity | Low-medium | Low | High | Small, reversible vocabulary correction. |
-| 6 | Qualify formula vocabulary everywhere | High — three formula families exist | Medium conceptual clarity | Low | Low | High | Documentation-first, no runtime change. |
-| 7 | Move `providers` from `self` to `fleet` or model plane | Medium-high — group mismatch visible in registry | Medium grouping coherence | Low | Low | High | Registry metadata/docs migration; old spelling can continue. |
-| 8 | Draw `msg` vs `notify --to` boundary | High — source explicitly says fallback is same as notify | Medium cognitive clarity | Low-medium | Low | High | Warning-only initially. |
-| 9 | Qualify/rename dep-plane `wait` versus mesh-thread wait | High — source names collision directly | Medium conceptual clarity | Low-medium | Low | High | Start with qualified documentation; rename only after usage data. |
-| 10 | Consolidate thin skills / generate simple command references | Medium — 51 skills verified; many self-describe as thin wrappers | Medium-high token/cognitive reduction | Medium | Medium | High | Needs host-compatibility testing; do not remove policy-heavy skills. |
-| 11 | Consolidate service surfaces (`serve`, `provider`, `mcp`, maybe bus) | Medium — names/registry overlap verified | Medium operational clarity | High | Medium | Medium | Process lifecycles/discovery differ; design before migration. |
-| 12 | Use pipeline-style durable recovery ideas inside loop/convoy where applicable | High architectural value, but implementation-specific | High reliability potential | Very high | High | Low-medium | Do as internal evolution, not CLI removal. Requires design and tests. |
-| 13 | Re-evaluate custom bus against NATS/mailbox before expansion | Medium | Medium maintenance reduction | High | Medium | Medium | Do not remove existing users; compare operationally first. |
+| Rank | Proposal                                                                      | Evidence strength                                                | Benefit                               | Effort     | Risk   | Reversibility | Why                                                                                                                                                                |
+| ---: | ----------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------- | ---------- | ------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+|    1 | Fix broken `daemon up --rig` deprecation target or revert warning             | Very high — direct source contradiction                          | High correctness/trust                | Medium     | Medium | High          | Users currently receive advice for a flag that is not implemented and can silently start the wrong daemon.                                                         |
+|    2 | Make `bro clients` canonical; deprecate `plugins list/install/uninstall`      | Very high — overlapping adapter-management affordances           | High cognitive/API clarity            | Low        | Low    | High          | Duplicate user affordance, already acknowledged in `clients.ts` comments; `clients` also carries manifest rows/policy, so migration must preserve those additions. |
+|    3 | Hide `test`, `watchdog`, `stamp` from normal help                             | High — source calls them dev/advisory/operational mechanics      | Medium-high onboarding clarity        | Low        | Low    | High          | Hidden commands remain dispatchable; no capability loss.                                                                                                           |
+|    4 | Finish daemon/pulse/rig supervision convergence                               | High — overlap verified, owner spec exists                       | High reliability/cognitive            | High       | Medium | Medium        | Process ownership migration is delicate but already partially implemented.                                                                                         |
+|    5 | Add `fleet perf`; alias old `telemetry`                                       | High — registry proves alias to `hooks perf`                     | Medium naming clarity                 | Low-medium | Low    | High          | Small, reversible vocabulary correction.                                                                                                                           |
+|    6 | Qualify formula vocabulary everywhere                                         | High — three formula families exist                              | Medium conceptual clarity             | Low        | Low    | High          | Documentation-first, no runtime change.                                                                                                                            |
+|    7 | Move `providers` from `self` to `fleet` or model plane                        | Medium-high — group mismatch visible in registry                 | Medium grouping coherence             | Low        | Low    | High          | Registry metadata/docs migration; old spelling can continue.                                                                                                       |
+|    8 | Draw `msg` vs `notify --to` boundary                                          | High — source explicitly says fallback is same as notify         | Medium cognitive clarity              | Low-medium | Low    | High          | Warning-only initially.                                                                                                                                            |
+|    9 | Qualify/rename dep-plane `wait` versus mesh-thread wait                       | High — source names collision directly                           | Medium conceptual clarity             | Low-medium | Low    | High          | Start with qualified documentation; rename only after usage data.                                                                                                  |
+|   10 | Consolidate thin skills / generate simple command references                  | Medium — 51 skills verified; many self-describe as thin wrappers | Medium-high token/cognitive reduction | Medium     | Medium | High          | Needs host-compatibility testing; do not remove policy-heavy skills.                                                                                               |
+|   11 | Consolidate service surfaces (`serve`, `provider`, `mcp`, maybe bus)          | Medium — names/registry overlap verified                         | Medium operational clarity            | High       | Medium | Medium        | Process lifecycles/discovery differ; design before migration.                                                                                                      |
+|   12 | Use pipeline-style durable recovery ideas inside loop/convoy where applicable | High architectural value, but implementation-specific            | High reliability potential            | Very high  | High   | Low-medium    | Do as internal evolution, not CLI removal. Requires design and tests.                                                                                              |
+|   13 | Re-evaluate custom bus against NATS/mailbox before expansion                  | Medium                                                           | Medium maintenance reduction          | High       | Medium | Medium        | Do not remove existing users; compare operationally first.                                                                                                         |
 
 ## 9. Reuse external specialized tools rather than rebuilding
 

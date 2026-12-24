@@ -302,7 +302,8 @@ export function toolContent(item: unknown): ToolContent {
   if (it.type === 'content') return contentOf(it.content);
   if (it.type === 'diff') return diffOf(it);
   if (it.type === 'terminal') return { kind: 'terminal', id: safe(String(it.terminalId ?? '?')) };
-  if (it.type === 'session') return { kind: 'session', sessionId: safe(String(it.sessionId ?? '?')) };
+  if (it.type === 'session')
+    return { kind: 'session', sessionId: safe(String(it.sessionId ?? '?')) };
   return unknownContent(it.type);
 }
 

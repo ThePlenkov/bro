@@ -184,10 +184,7 @@ describe('external hook connector output cap', () => {
   test('an endless connector is killed and truncated at the byte cap', async () => {
     const root = tmpDir('bro-hooks-cap-');
     const script = join(root, 'endless.js');
-    writeFileSync(
-      script,
-      'setInterval(() => process.stdout.write("x".repeat(65536)), 1)\n'
-    );
+    writeFileSync(script, 'setInterval(() => process.stdout.write("x".repeat(65536)), 1)\n');
     const result = await runExternalCommand({
       command: `node "${script}"`,
       input: '{}\n',

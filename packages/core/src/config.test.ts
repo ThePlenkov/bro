@@ -158,14 +158,21 @@ describe('loadConfig serve.providers', () => {
   });
   test('decodeConfigText: __proto__ inside a string value is not a key — the layer loads (coderabbit #1824)', () => {
     const parsed = decodeConfigText(
-      ['{', '  // a comment makes this JSONC', '  "note": "avoid \'__proto__\': keys",', '  "stores": ["jsonl"]', '}'].join('\n')
+      [
+        '{',
+        '  // a comment makes this JSONC',
+        '  "note": "avoid \'__proto__\': keys",',
+        '  "stores": ["jsonl"]',
+        '}',
+      ].join('\n')
     ) as Record<string, unknown>;
     assert.deepEqual(parsed.stores, ['jsonl']);
   });
 
   test('decodeConfigText: an escaped __proto__ key in a JSONC file is still refused (coderabbit #1824)', () => {
     assert.throws(
-      () => decodeConfigText(['{', '  // jsonc', '  "\\u005f\\u005fproto__": "x",', '}'].join('\n')),
+      () =>
+        decodeConfigText(['{', '  // jsonc', '  "\\u005f\\u005fproto__": "x",', '}'].join('\n')),
       /__proto__ is a reserved key/
     );
   });
@@ -1033,10 +1040,7 @@ describe('config layers (spec bro-9vmx)', () => {
       assert.equal(broken.length, 0);
       const projectLayer = layers.find(l => l.layer === 'project');
       assert.ok(projectLayer);
-      assert.equal(
-      (projectLayer.raw as Record<string, Record<string, unknown>>).sdd.mode,
-      'gate'
-    );
+      assert.equal((projectLayer.raw as Record<string, Record<string, unknown>>).sdd.mode, 'gate');
     } finally {
       undo();
     }

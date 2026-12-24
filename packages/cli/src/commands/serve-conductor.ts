@@ -2461,10 +2461,7 @@ async function admitProviderOnlyLaneIfNeeded(args: {
   claimKey: string;
   refusal: string | undefined;
 }): Promise<LaneAdmissionResult> {
-  if (
-    args.refusal !== undefined ||
-    args.providerCap === undefined
-  ) {
+  if (args.refusal !== undefined || args.providerCap === undefined) {
     return { admissions: [] };
   }
   const admission = await admitProviderOnlyLane(args.providerCap, args.claimKey);

@@ -29,11 +29,17 @@ describe('firstOpenPrForBranchAsync sync-throw degradation', () => {
 
   test('an empty verified listing is null, a populated one is the first pr', async () => {
     assert.equal(
-      await firstOpenPrForBranchAsync(facade(async () => []), 'b'),
+      await firstOpenPrForBranchAsync(
+        facade(async () => []),
+        'b'
+      ),
       null
     );
     assert.equal(
-      await firstOpenPrForBranchAsync(facade(async () => [42, 43]), 'b'),
+      await firstOpenPrForBranchAsync(
+        facade(async () => [42, 43]),
+        'b'
+      ),
       42
     );
   });

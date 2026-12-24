@@ -189,7 +189,9 @@ const AGENT_CAP_ADVERTISED = advertisedKeySet(AGENT_CAP_PROJECTION);
 function maskSessionCapabilities(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const source = value as Record<string, unknown>;
-  const kept = capabilityObject(Object.entries(source).filter(([key]) => SESSION_CAP_ADVERTISED.has(key)));
+  const kept = capabilityObject(
+    Object.entries(source).filter(([key]) => SESSION_CAP_ADVERTISED.has(key))
+  );
   return hasBackedCapability(kept) ? kept : undefined;
 }
 
@@ -198,7 +200,9 @@ function maskSessionCapabilities(value: unknown): Record<string, unknown> | unde
  *  are transport-independent, the session table is filtered separately, and
  *  loadSession/providers/quota/auth stay masked until the broker registers the
  *  methods they promise. */
-function maskAgentCapabilities(agentCapabilities: unknown): InitializeResponse['agentCapabilities'] {
+function maskAgentCapabilities(
+  agentCapabilities: unknown
+): InitializeResponse['agentCapabilities'] {
   if (typeof agentCapabilities !== 'object' || agentCapabilities === null) return undefined;
   const source = agentCapabilities as Record<string, unknown>;
   const masked = capabilityObject(

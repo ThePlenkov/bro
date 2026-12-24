@@ -300,8 +300,8 @@ describe('rendering — label + status token', () => {
   test('the label is the lane icon + worktree basename — state lives on the LED', () => {
     assert.equal(labelFor('/repo/trees/bro--bro-x1y2z', {}), '⚙️ bro--bro-x1y2z');
     assert.equal(labelFor('/repo/trees/work-1', {}), '⚙️ work-1');
-    // 🤖 stays on the acp lane — a headless robot owns the session
-    // pane (spec bro-l8wqu, operator decision)
+    // 🤖 marks a bro-owned agent session — the acp lane, and (bro-2dc)
+    // any live registry agent on a CLI provider
     assert.equal(labelFor('/repo/trees/bot-1', { acp: true }), '🤖 bot-1');
   });
 });
@@ -931,33 +931,76 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     assert.ok(!calls.some(c => c.includes('p-dead')));
   });
 
-  test('an acp session owner lands lane + events + the 🤖 label (spec bro-l8wqu)', macosParity, () => {
-    const root = mkdtempSync(join(tmpdir(), 'proj-acp-'));
-    // the registry read needs a real git common dir — agentsHome and
-    // agents.json both resolve through `git rev-parse --git-common-dir`
+  test(
+    'an acp session owner lands lane + events + the 🤖 label (spec bro-l8wqu)',
+    macosParity,
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'proj-acp-'));
+      // the registry read needs a real git common dir — agentsHome and
+      // agents.json both resolve through `git rev-parse --git-common-dir`
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      mkdirSync(join(root, '.git', 'bro', 'agents'), { recursive: true });
+      writeFileSync(
+        join(root, 'bro.config.json'),
+        JSON.stringify({ providers: { oc: { type: 'acp', command: 'opencode acp' } } })
+      );
+      writeFileSync(
+        join(root, '.git', 'bro', 'agents.json'),
+        JSON.stringify({
+          'mol-1': {
+            agentId: 'a1',
+            backend: 'acp',
+            worktree: root,
+            provider: 'oc',
+            acpSessionId: 'ses_1',
+            log: '/a1.log',
+            spawnedAt: new Date(NOW).toISOString(),
+          },
+        })
+      );
+      // a git root scopes the plugin ledger on the COMMON dir — the
+      // repo-less fleetPass helper's sha1(root) file is a second scope
+      // this repo never reads
+      const stateDir = stateDirOf();
+      const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
+      writeFileSync(
+        join(stateDir, `state-${scope}.json`),
+        JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
+      );
+      const { calls } = fleetPass(root, stateDir, {
+        scenario: {
+          worktrees: [{ path: root, open_workspace_id: 'w1' }],
+          workspaces: [{ workspace_id: 'w1', label: 'old' }],
+        },
+        state: {},
+      });
+      // the doc the session pane + the plugin's lane read consume
+      const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
+      assert.equal(st?.lane, 'acp');
+      assert.equal(st?.events, join(root, '.git', 'bro', 'agents', 'a1.events.jsonl'));
+      assert.equal(st?.acpSessionId, 'ses_1');
+      // and the workspace label keeps the robot marker on the acp lane
+      const rename = calls.find(c => c.slice(0, 2).join(' ') === 'workspace rename');
+      assert.deepEqual(rename?.slice(0, 4), ['workspace', 'rename', 'w1', `🤖 ${basename(root)}`]);
+    }
+  );
+
+  test('a CLI-provider bro agent wears the robot too (bro-2dc)', macosParity, () => {
+    const root = mkdtempSync(join(tmpdir(), 'proj-robot-'));
     execFileSync('git', ['init', '-q'], { cwd: root });
     mkdirSync(join(root, '.git', 'bro', 'agents'), { recursive: true });
-    writeFileSync(
-      join(root, 'bro.config.json'),
-      JSON.stringify({ providers: { oc: { type: 'acp', command: 'opencode acp' } } })
-    );
     writeFileSync(
       join(root, '.git', 'bro', 'agents.json'),
       JSON.stringify({
         'mol-1': {
           agentId: 'a1',
-          backend: 'acp',
+          backend: 'herdr',
           worktree: root,
-          provider: 'oc',
-          acpSessionId: 'ses_1',
-          log: '/a1.log',
+          provider: 'cursor',
           spawnedAt: new Date(NOW).toISOString(),
         },
       })
     );
-    // a git root scopes the plugin ledger on the COMMON dir — the
-    // repo-less fleetPass helper's sha1(root) file is a second scope
-    // this repo never reads
     const stateDir = stateDirOf();
     const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
     writeFileSync(
@@ -971,12 +1014,11 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       },
       state: {},
     });
-    // the doc the session pane + the plugin's lane read consume
     const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
-    assert.equal(st?.lane, 'acp');
-    assert.equal(st?.events, join(root, '.git', 'bro', 'agents', 'a1.events.jsonl'));
-    assert.equal(st?.acpSessionId, 'ses_1');
-    // and the workspace label keeps the robot marker on the acp lane
+    // the doc carries the ownership fact — the plugin's robotsRead reads it
+    assert.equal(st?.agentOwned, true);
+    // the lane stays untouched — a CLI provider is not the acp lane
+    assert.equal(st?.lane, undefined);
     const rename = calls.find(c => c.slice(0, 2).join(' ') === 'workspace rename');
     assert.deepEqual(rename?.slice(0, 4), ['workspace', 'rename', 'w1', `🤖 ${basename(root)}`]);
   });
@@ -1069,33 +1111,37 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     return { root, stateDir };
   };
 
-  test('an acp worker whose provider left the config keeps its lane (bro-iik6m)', macosParity, () => {
-    // no providers section in the config — the entry's acpSessionId is
-    // the only evidence the worker is an acp lane
-    const { root, stateDir } = projectorFixture('proj-acp-gone-', root => ({
-      entries: {
-        'mol-1': {
-          agentId: 'a1',
-          backend: 'acp',
-          worktree: root,
-          provider: 'oc-removed',
-          acpSessionId: 'ses_1',
-          log: '/a1.log',
-          spawnedAt: new Date(NOW).toISOString(),
+  test(
+    'an acp worker whose provider left the config keeps its lane (bro-iik6m)',
+    macosParity,
+    () => {
+      // no providers section in the config — the entry's acpSessionId is
+      // the only evidence the worker is an acp lane
+      const { root, stateDir } = projectorFixture('proj-acp-gone-', root => ({
+        entries: {
+          'mol-1': {
+            agentId: 'a1',
+            backend: 'acp',
+            worktree: root,
+            provider: 'oc-removed',
+            acpSessionId: 'ses_1',
+            log: '/a1.log',
+            spawnedAt: new Date(NOW).toISOString(),
+          },
         },
-      },
-      workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
-    }));
-    fleetPass(root, stateDir, {
-      scenario: {
-        worktrees: [{ path: root, open_workspace_id: 'w1' }],
-        workspaces: [{ workspace_id: 'w1', label: 'old' }],
-      },
-      state: {},
-    });
-    const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
-    assert.equal(st?.lane, 'acp');
-  });
+        workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
+      }));
+      fleetPass(root, stateDir, {
+        scenario: {
+          worktrees: [{ path: root, open_workspace_id: 'w1' }],
+          workspaces: [{ workspace_id: 'w1', label: 'old' }],
+        },
+        state: {},
+      });
+      const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
+      assert.equal(st?.lane, 'acp');
+    }
+  );
 
   test('a user-owned workspace is never touched', () => {
     const root = plainRoot();
@@ -1229,31 +1275,35 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     assert.equal(readFleetState(path), undefined);
   });
 
-  test('pruning one session keeps another session armed worktree and drops an orphan', macosParity, () => {
-    const root = mkdtempSync(join(tmpdir(), 'proj-fleet-shared-'));
-    execFileSync('git', ['init', '-q', root]);
-    const foreign = join(root, 'preview-tree');
-    const orphan = join(root, 'orphan-tree');
-    mkdirSync(foreign);
-    mkdirSync(orphan);
-    const hooks = join(root, '.git', 'bro', 'hooks');
-    mkdirSync(hooks, { recursive: true });
-    writeFileSync(join(hooks, 'preview.work'), `session preview\ncheckout:${foreign}\n`);
-    const dir = stateDirOf();
-    const statusBase = join(root, '.git');
-    const f = statusFixture(root, 'w-prod');
-    const scope = createHash('sha1').update(statusBase).digest('hex').slice(0, 12);
-    writeFileSync(join(dir, `state-${scope}.json`), JSON.stringify(f.state));
-    assert.equal(fleetPass(root, dir, f).r.files, 1);
-    const current = readFileSync(fleetStatusPath(statusBase, root), 'utf8');
-    writeFileSync(fleetStatusPath(statusBase, foreign), current);
-    writeFileSync(fleetStatusPath(statusBase, orphan), current);
+  test(
+    'pruning one session keeps another session armed worktree and drops an orphan',
+    macosParity,
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'proj-fleet-shared-'));
+      execFileSync('git', ['init', '-q', root]);
+      const foreign = join(root, 'preview-tree');
+      const orphan = join(root, 'orphan-tree');
+      mkdirSync(foreign);
+      mkdirSync(orphan);
+      const hooks = join(root, '.git', 'bro', 'hooks');
+      mkdirSync(hooks, { recursive: true });
+      writeFileSync(join(hooks, 'preview.work'), `session preview\ncheckout:${foreign}\n`);
+      const dir = stateDirOf();
+      const statusBase = join(root, '.git');
+      const f = statusFixture(root, 'w-prod');
+      const scope = createHash('sha1').update(statusBase).digest('hex').slice(0, 12);
+      writeFileSync(join(dir, `state-${scope}.json`), JSON.stringify(f.state));
+      assert.equal(fleetPass(root, dir, f).r.files, 1);
+      const current = readFileSync(fleetStatusPath(statusBase, root), 'utf8');
+      writeFileSync(fleetStatusPath(statusBase, foreign), current);
+      writeFileSync(fleetStatusPath(statusBase, orphan), current);
 
-    fleetPass(root, dir, f);
+      fleetPass(root, dir, f);
 
-    assert.ok(readFleetState(fleetStatusPath(statusBase, foreign)) !== undefined);
-    assert.equal(readFleetState(fleetStatusPath(statusBase, orphan)), undefined);
-  });
+      assert.ok(readFleetState(fleetStatusPath(statusBase, foreign)) !== undefined);
+      assert.equal(readFleetState(fleetStatusPath(statusBase, orphan)), undefined);
+    }
+  );
 
   test('the seq is monotonic per source — a clock regress cannot emit a stale one', () => {
     const root = armedRoot();

@@ -23,11 +23,7 @@
       "run_symbol": "runReactCommand",
       "skill": "act",
       "contract": {
-        "flags": [
-          "--remove",
-          "--json",
-          "--tsv"
-        ],
+        "flags": ["--remove", "--json", "--tsv"],
         "exits": {
           "0": "",
           "1": "",
@@ -38,9 +34,7 @@
         "symbol": "runReactCommand",
         "file": "packages/cli/src/commands/react.ts"
       },
-      "declared_subcommands": [
-        "<target> <reaction>"
-      ],
+      "declared_subcommands": ["<target> <reaction>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -57,11 +51,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--remove",
-            "--json",
-            "--tsv"
-          ],
+          "flags": ["--remove", "--json", "--tsv"],
           "exits": {
             "0": "",
             "1": "",
@@ -72,12 +62,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "../plugins.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["../plugins.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -106,12 +92,7 @@
           },
           "next": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--claim",
-              "--area <a>",
-              "--author <u>"
-            ],
+            "flags": ["--json", "--claim", "--area <a>", "--author <u>"],
             "json": "schemas/cli/debt-next.schema.json",
             "exits": {
               "0": "",
@@ -121,10 +102,7 @@
           },
           "stats": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--by <f>"
-            ],
+            "flags": ["--json", "--by <f>"],
             "json": "schemas/cli/debt-stats.schema.json",
             "exits": {
               "0": "",
@@ -133,12 +111,7 @@
           },
           "trend": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--by <f>",
-              "--bucket <g>",
-              "--since <date>"
-            ],
+            "flags": ["--json", "--by <f>", "--bucket <g>", "--since <date>"],
             "json": "schemas/cli/debt-trend.schema.json",
             "exits": {
               "0": "",
@@ -147,10 +120,7 @@
           },
           "import": {
             "source_line": null,
-            "flags": [
-              "--repo <o/r>",
-              "--dry-run"
-            ],
+            "flags": ["--repo <o/r>", "--dry-run"],
             "exits": {
               "0": "",
               "1": "",
@@ -203,12 +173,7 @@
             },
             "next": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--claim",
-                "--area <a>",
-                "--author <u>"
-              ],
+              "flags": ["--json", "--claim", "--area <a>", "--author <u>"],
               "json": "schemas/cli/debt-next.schema.json",
               "exits": {
                 "0": "",
@@ -218,10 +183,7 @@
             },
             "stats": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--by <f>"
-              ],
+              "flags": ["--json", "--by <f>"],
               "json": "schemas/cli/debt-stats.schema.json",
               "exits": {
                 "0": "",
@@ -230,12 +192,7 @@
             },
             "trend": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--by <f>",
-                "--bucket <g>",
-                "--since <date>"
-              ],
+              "flags": ["--json", "--by <f>", "--bucket <g>", "--since <date>"],
               "json": "schemas/cli/debt-trend.schema.json",
               "exits": {
                 "0": "",
@@ -244,10 +201,7 @@
             },
             "import": {
               "source_line": null,
-              "flags": [
-                "--repo <o/r>",
-                "--dry-run"
-              ],
+              "flags": ["--repo <o/r>", "--dry-run"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -260,10 +214,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/debt"
-        ],
+        "packages": ["@broject/core", "@broject/debt"],
         "internal": [
           "../plugins.ts",
           "./debt-args.ts",
@@ -295,10 +246,7 @@
         "subs": {
           "status": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--pr <n>"
-            ],
+            "flags": ["--json", "--pr <n>"],
             "exits": {
               "0": "",
               "1": "",
@@ -308,10 +256,7 @@
           },
           "annotations": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--pr <n>"
-            ],
+            "flags": ["--json", "--pr <n>"],
             "exits": {
               "0": "",
               "1": "",
@@ -321,11 +266,7 @@
           },
           "dismiss": {
             "source_line": null,
-            "flags": [
-              "--pr <n>",
-              "--dry-run",
-              "--message <t>"
-            ],
+            "flags": ["--pr <n>", "--dry-run", "--message <t>"],
             "exits": {
               "0": "",
               "1": "",
@@ -369,10 +310,7 @@
           "subs": {
             "status": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--pr <n>"
-              ],
+              "flags": ["--json", "--pr <n>"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -382,10 +320,7 @@
             },
             "annotations": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--pr <n>"
-              ],
+              "flags": ["--json", "--pr <n>"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -395,11 +330,7 @@
             },
             "dismiss": {
               "source_line": null,
-              "flags": [
-                "--pr <n>",
-                "--dry-run",
-                "--message <t>"
-              ],
+              "flags": ["--pr <n>", "--dry-run", "--message <t>"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -412,11 +343,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/act",
-          "@broject/core",
-          "@broject/judge"
-        ],
+        "packages": ["@broject/act", "@broject/core", "@broject/judge"],
         "internal": [
           "../plugins.ts",
           "./act-annotations.ts",
@@ -441,10 +368,7 @@
       "run_symbol": "runMergeCommand",
       "skill": "act",
       "contract": {
-        "flags": [
-          "--bead <id>",
-          "--no-retro"
-        ],
+        "flags": ["--bead <id>", "--no-retro"],
         "exits": {
           "0": "",
           "1": "",
@@ -455,9 +379,7 @@
         "symbol": "runMergeCommand",
         "file": "packages/cli/src/commands/merge.ts"
       },
-      "declared_subcommands": [
-        "[<pr>]"
-      ],
+      "declared_subcommands": ["[<pr>]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -474,10 +396,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--bead <id>",
-            "--no-retro"
-          ],
+          "flags": ["--bead <id>", "--no-retro"],
           "exits": {
             "0": "",
             "1": "",
@@ -488,11 +407,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/act",
-          "@broject/core",
-          "@broject/retro"
-        ],
+        "packages": ["@broject/act", "@broject/core", "@broject/retro"],
         "internal": [
           "../plugins.ts",
           "./act-land.ts",
@@ -501,9 +416,7 @@
           "./merge-cycle.ts",
           "./outcome-report.ts"
         ],
-        "external_process_hints": [
-          "gh"
-        ]
+        "external_process_hints": ["gh"]
       },
       "overlap_notes": "act merge is the primitive; ship composes merge plus evidence; drive may merge on green"
     },
@@ -519,10 +432,7 @@
       "configKey": "ship",
       "configSchema": "shipSection",
       "contract": {
-        "flags": [
-          "--dry-run",
-          "--json"
-        ],
+        "flags": ["--dry-run", "--json"],
         "exits": {
           "0": "",
           "1": "",
@@ -531,9 +441,7 @@
         "subs": {
           "status": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "exits": {
               "0": "",
               "1": "",
@@ -546,11 +454,7 @@
         "symbol": "runShipCommand",
         "file": "packages/cli/src/commands/ship.ts"
       },
-      "declared_subcommands": [
-        "<target>",
-        "abandon",
-        "status"
-      ],
+      "declared_subcommands": ["<target>", "abandon", "status"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -567,10 +471,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--dry-run",
-            "--json"
-          ],
+          "flags": ["--dry-run", "--json"],
           "exits": {
             "0": "",
             "1": "",
@@ -579,9 +480,7 @@
           "subs": {
             "status": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -594,10 +493,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/pipeline"
-        ],
+        "packages": ["@broject/core", "@broject/pipeline"],
         "internal": [
           "../plugins.ts",
           "./act-report.ts",
@@ -623,9 +519,7 @@
       "run_expr": "argv => runTestCommand(argv)",
       "run_symbol": "runTestCommand",
       "contract": {
-        "flags": [
-          "--e2e"
-        ],
+        "flags": ["--e2e"],
         "exits": {
           "0": "",
           "1": "",
@@ -636,9 +530,7 @@
         "symbol": "runTestCommand",
         "file": "packages/cli/src/commands/test.ts"
       },
-      "declared_subcommands": [
-        "[filters…]"
-      ],
+      "declared_subcommands": ["[filters…]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -655,9 +547,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--e2e"
-          ],
+          "flags": ["--e2e"],
           "exits": {
             "0": "",
             "1": "",
@@ -668,13 +558,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -693,10 +579,7 @@
         "subs": {
           "next": {
             "source_line": null,
-            "flags": [
-              "[mol]",
-              "--mol <id>"
-            ],
+            "flags": ["[mol]", "--mol <id>"],
             "json": "schemas/cli/convoy-next.schema.json",
             "exits": {
               "0": "",
@@ -710,16 +593,7 @@
         "symbol": "runConvoyCommand",
         "file": "packages/cli/src/commands/convoy.ts"
       },
-      "declared_subcommands": [
-        "claim",
-        "done",
-        "list",
-        "next",
-        "pour",
-        "run",
-        "status",
-        "wait"
-      ],
+      "declared_subcommands": ["claim", "done", "list", "next", "pour", "run", "status", "wait"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -739,10 +613,7 @@
           "subs": {
             "next": {
               "source_line": null,
-              "flags": [
-                "[mol]",
-                "--mol <id>"
-              ],
+              "flags": ["[mol]", "--mol <id>"],
               "json": "schemas/cli/convoy-next.schema.json",
               "exits": {
                 "0": "",
@@ -756,10 +627,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/convoy",
-          "@broject/core"
-        ],
+        "packages": ["@broject/convoy", "@broject/core"],
         "internal": [
           "../plugins.ts",
           "./args.ts",
@@ -783,12 +651,7 @@
       "planSchema": "(doc, source) => parseNextPlan(doc, source)",
       "runPlan": "plan => applyNextPlan(plan as NextPlan)",
       "contract": {
-        "flags": [
-          "--list",
-          "--json",
-          "--global",
-          "--label <a,b>"
-        ],
+        "flags": ["--list", "--json", "--global", "--label <a,b>"],
         "json": "schemas/cli/next.schema.json",
         "exits": {
           "0": "",
@@ -800,9 +663,7 @@
         "symbol": "runNextCommand",
         "file": "packages/cli/src/commands/next.ts"
       },
-      "declared_subcommands": [
-        "[<bead>]"
-      ],
+      "declared_subcommands": ["[<bead>]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -819,12 +680,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--list",
-            "--json",
-            "--global",
-            "--label <a,b>"
-          ],
+          "flags": ["--list", "--json", "--global", "--label <a,b>"],
           "json": "schemas/cli/next.schema.json",
           "exits": {
             "0": "",
@@ -836,10 +692,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/rig"
-        ],
+        "packages": ["@broject/core", "@broject/rig"],
         "internal": [
           "../config-policy.ts",
           "../doctypes/store.ts",
@@ -847,9 +700,7 @@
           "./args.ts",
           "./next-plan.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": "loop repeatedly applies next-like claim/pick logic; rigNext computes focus/verdict but does not write"
     },
@@ -869,11 +720,7 @@
         "symbol": "runLoopCommand",
         "file": "packages/cli/src/commands/loop.ts"
       },
-      "declared_subcommands": [
-        "<run>",
-        "install",
-        "uninstall"
-      ],
+      "declared_subcommands": ["<run>", "install", "uninstall"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -925,10 +772,7 @@
           "./watch-pulse.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "gh",
-          "git"
-        ]
+        "external_process_hints": ["gh", "git"]
       },
       "overlap_notes": "overlaps convoy run and pipeline fleet stages as alternative backlog executors"
     },
@@ -942,9 +786,7 @@
       "run_symbol": "runWatchdogCommand",
       "skill": "watchdog",
       "contract": {
-        "flags": [
-          "--json"
-        ],
+        "flags": ["--json"],
         "json": "schemas/cli/watchdog.schema.json",
         "exits": {
           "0": "",
@@ -955,9 +797,7 @@
         "symbol": "runWatchdogCommand",
         "file": "packages/cli/src/commands/watchdog.ts"
       },
-      "declared_subcommands": [
-        "[--json]"
-      ],
+      "declared_subcommands": ["[--json]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -974,9 +814,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json"
-          ],
+          "flags": ["--json"],
           "json": "schemas/cli/watchdog.schema.json",
           "exits": {
             "0": "",
@@ -987,17 +825,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./daemon.ts",
-          "./loop-state.ts"
-        ],
-        "external_process_hints": [
-          "gh",
-          "git"
-        ]
+        "packages": ["@broject/core"],
+        "internal": ["./daemon.ts", "./loop-state.ts"],
+        "external_process_hints": ["gh", "git"]
       },
       "overlap_notes": ""
     },
@@ -1032,11 +862,7 @@
           },
           "accept": {
             "source_line": null,
-            "flags": [
-              "--notes <text>",
-              "--by <id>",
-              "--run <id>"
-            ],
+            "flags": ["--notes <text>", "--by <id>", "--run <id>"],
             "exits": {
               "0": "",
               "1": "",
@@ -1045,12 +871,7 @@
           },
           "answer": {
             "source_line": null,
-            "flags": [
-              "--message <text>",
-              "--answers-file <path>",
-              "--by <id>",
-              "--run <id>"
-            ],
+            "flags": ["--message <text>", "--answers-file <path>", "--by <id>", "--run <id>"],
             "exits": {
               "0": "",
               "1": "",
@@ -1059,10 +880,7 @@
           },
           "delegate": {
             "source_line": null,
-            "flags": [
-              "--by <id>",
-              "--run <id>"
-            ],
+            "flags": ["--by <id>", "--run <id>"],
             "exits": {
               "0": "",
               "1": "",
@@ -1071,12 +889,7 @@
           },
           "wake": {
             "source_line": null,
-            "flags": [
-              "--engines <module>",
-              "--formula <file>",
-              "--formula-dir <dir>",
-              "--json"
-            ],
+            "flags": ["--engines <module>", "--formula <file>", "--formula-dir <dir>", "--json"],
             "exits": {
               "0": "",
               "1": "",
@@ -1089,13 +902,7 @@
         "symbol": "runPipelineCommand",
         "file": "packages/cli/src/commands/pipeline.ts"
       },
-      "declared_subcommands": [
-        "accept",
-        "answer",
-        "delegate",
-        "run",
-        "wake"
-      ],
+      "declared_subcommands": ["accept", "answer", "delegate", "run", "wake"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1134,11 +941,7 @@
             },
             "accept": {
               "source_line": null,
-              "flags": [
-                "--notes <text>",
-                "--by <id>",
-                "--run <id>"
-              ],
+              "flags": ["--notes <text>", "--by <id>", "--run <id>"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -1147,12 +950,7 @@
             },
             "answer": {
               "source_line": null,
-              "flags": [
-                "--message <text>",
-                "--answers-file <path>",
-                "--by <id>",
-                "--run <id>"
-              ],
+              "flags": ["--message <text>", "--answers-file <path>", "--by <id>", "--run <id>"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -1161,10 +959,7 @@
             },
             "delegate": {
               "source_line": null,
-              "flags": [
-                "--by <id>",
-                "--run <id>"
-              ],
+              "flags": ["--by <id>", "--run <id>"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -1173,12 +968,7 @@
             },
             "wake": {
               "source_line": null,
-              "flags": [
-                "--engines <module>",
-                "--formula <file>",
-                "--formula-dir <dir>",
-                "--json"
-              ],
+              "flags": ["--engines <module>", "--formula <file>", "--formula-dir <dir>", "--json"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -1191,11 +981,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/pipeline",
-          "@broject/rig"
-        ],
+        "packages": ["@broject/core", "@broject/pipeline", "@broject/rig"],
         "internal": [
           "../agent-connectors.ts",
           "../pipeline-engines.ts",
@@ -1222,11 +1008,7 @@
         "symbol": "runArchiveCommand",
         "file": "packages/cli/src/commands/archive.ts"
       },
-      "declared_subcommands": [
-        "prune",
-        "run",
-        "status"
-      ],
+      "declared_subcommands": ["prune", "run", "status"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1255,14 +1037,8 @@
           "@broject/core",
           "@broject/session-store"
         ],
-        "internal": [
-          "../plugins.ts",
-          "../session-store.ts",
-          "./args.ts"
-        ],
-        "external_process_hints": [
-          "git"
-        ]
+        "internal": ["../plugins.ts", "../session-store.ts", "./args.ts"],
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -1275,17 +1051,11 @@
       "run_expr": "runFleetCommand",
       "run_symbol": "runFleetCommand",
       "contract": {
-        "flags": [
-          "--json",
-          "--live",
-          "--every N"
-        ],
+        "flags": ["--json", "--live", "--every N"],
         "subs": {
           "": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "exits": {
               "0": "",
               "2": ""
@@ -1293,9 +1063,7 @@
           },
           "hosts": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "json": "schemas/cli/fleet-hosts.schema.json",
             "exits": {
               "0": "",
@@ -1305,9 +1073,7 @@
           },
           "leases": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "json": "schemas/cli/fleet-leases.schema.json",
             "exits": {
               "0": "",
@@ -1316,9 +1082,7 @@
           },
           "walls": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "json": "schemas/cli/fleet-walls.schema.json",
             "exits": {
               "0": "",
@@ -1336,14 +1100,7 @@
         "symbol": "runFleetCommand",
         "file": "packages/cli/src/commands/fleet.ts"
       },
-      "declared_subcommands": [
-        "",
-        "<board>",
-        "can-spawn",
-        "hosts",
-        "leases",
-        "walls"
-      ],
+      "declared_subcommands": ["", "<board>", "can-spawn", "hosts", "leases", "walls"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1360,17 +1117,11 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--live",
-            "--every N"
-          ],
+          "flags": ["--json", "--live", "--every N"],
           "subs": {
             "": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "exits": {
                 "0": "",
                 "2": ""
@@ -1378,9 +1129,7 @@
             },
             "hosts": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "json": "schemas/cli/fleet-hosts.schema.json",
               "exits": {
                 "0": "",
@@ -1390,9 +1139,7 @@
             },
             "leases": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "json": "schemas/cli/fleet-leases.schema.json",
               "exits": {
                 "0": "",
@@ -1401,9 +1148,7 @@
             },
             "walls": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "json": "schemas/cli/fleet-walls.schema.json",
               "exits": {
                 "0": "",
@@ -1421,10 +1166,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/convoy",
-          "@broject/core"
-        ],
+        "packages": ["@broject/convoy", "@broject/core"],
         "internal": [
           "../agent-connectors.ts",
           "../plugins.ts",
@@ -1433,9 +1175,7 @@
           "./fleet-hosts.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -1450,13 +1190,7 @@
       "configKey": "sessionStore",
       "configSchema": "sessionStoreSection",
       "contract": {
-        "flags": [
-          "--json",
-          "--project",
-          "--all",
-          "--host <h>",
-          "--live"
-        ],
+        "flags": ["--json", "--project", "--all", "--host <h>", "--live"],
         "json": "schemas/cli/sessions.schema.json",
         "exits": {
           "0": "",
@@ -1466,11 +1200,7 @@
         "subs": {
           "resume": {
             "source_line": null,
-            "flags": [
-              "--print",
-              "--last",
-              "--pick"
-            ],
+            "flags": ["--print", "--last", "--pick"],
             "exits": {
               "0": "",
               "1": "",
@@ -1483,10 +1213,7 @@
         "symbol": "runSessionsCommand",
         "file": "packages/cli/src/commands/sessions.ts"
       },
-      "declared_subcommands": [
-        "<list>",
-        "resume"
-      ],
+      "declared_subcommands": ["<list>", "resume"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1503,13 +1230,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--project",
-            "--all",
-            "--host <h>",
-            "--live"
-          ],
+          "flags": ["--json", "--project", "--all", "--host <h>", "--live"],
           "json": "schemas/cli/sessions.schema.json",
           "exits": {
             "0": "",
@@ -1519,11 +1240,7 @@
           "subs": {
             "resume": {
               "source_line": null,
-              "flags": [
-                "--print",
-                "--last",
-                "--pick"
-              ],
+              "flags": ["--print", "--last", "--pick"],
               "exits": {
                 "0": "",
                 "1": "",
@@ -1536,9 +1253,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../plugins.ts",
           "../session-planes/resume.ts",
@@ -1559,12 +1274,7 @@
       "run_symbol": "runModeCommand",
       "skill": "mode",
       "contract": {
-        "flags": [
-          "--json",
-          "--session <sid>",
-          "--host <h>",
-          "--mode <m>"
-        ],
+        "flags": ["--json", "--session <sid>", "--host <h>", "--mode <m>"],
         "subs": {
           "get": {
             "source_line": null
@@ -1590,13 +1300,7 @@
         "symbol": "runModeCommand",
         "file": "packages/cli/src/commands/mode.ts"
       },
-      "declared_subcommands": [
-        "<mode>|off",
-        "clear",
-        "get",
-        "list",
-        "render"
-      ],
+      "declared_subcommands": ["<mode>|off", "clear", "get", "list", "render"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1613,12 +1317,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--session <sid>",
-            "--host <h>",
-            "--mode <m>"
-          ],
+          "flags": ["--json", "--session <sid>", "--host <h>", "--mode <m>"],
           "subs": {
             "get": {
               "source_line": null
@@ -1644,9 +1343,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../hook-host.ts",
           "../plugins.ts",
@@ -1696,11 +1393,7 @@
         "symbol": "runClaimCommand",
         "file": "packages/cli/src/commands/claim.ts"
       },
-      "declared_subcommands": [
-        "<resource>",
-        "list",
-        "release"
-      ],
+      "declared_subcommands": ["<resource>", "list", "release"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1746,19 +1439,14 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/rig"
-        ],
+        "packages": ["@broject/core", "@broject/rig"],
         "internal": [
           "../hook-host.ts",
           "./args.ts",
           "./claim-conflicts.ts",
           "./command-failure.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -1796,9 +1484,7 @@
         "symbol": "runDelegateCommand",
         "file": "packages/cli/src/commands/delegate-cli.ts"
       },
-      "declared_subcommands": [
-        "[prompt…]"
-      ],
+      "declared_subcommands": ["[prompt…]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1839,9 +1525,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../agent-connectors.ts",
           "./args.ts",
@@ -1867,10 +1551,7 @@
         "subs": {
           "status": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--connector <name>"
-            ],
+            "flags": ["--json", "--connector <name>"],
             "json": "schemas/cli/agents-status.schema.json",
             "exits": {
               "0": "",
@@ -1884,14 +1565,7 @@
         "symbol": "runAgentsCommand",
         "file": "packages/cli/src/commands/agents.ts"
       },
-      "declared_subcommands": [
-        "down",
-        "log",
-        "prune",
-        "run",
-        "status",
-        "up"
-      ],
+      "declared_subcommands": ["down", "log", "prune", "run", "status", "up"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1911,10 +1585,7 @@
           "subs": {
             "status": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--connector <name>"
-              ],
+              "flags": ["--json", "--connector <name>"],
               "json": "schemas/cli/agents-status.schema.json",
               "exits": {
                 "0": "",
@@ -1958,10 +1629,7 @@
       "run_symbol": "runStatusCommand",
       "skill": "status",
       "contract": {
-        "flags": [
-          "--json",
-          "--deep"
-        ],
+        "flags": ["--json", "--deep"],
         "json": "schemas/cli/fleet-status.schema.json",
         "exits": {
           "0": ""
@@ -1971,9 +1639,7 @@
         "symbol": "runStatusCommand",
         "file": "packages/cli/src/commands/status.ts"
       },
-      "declared_subcommands": [
-        "[--deep]"
-      ],
+      "declared_subcommands": ["[--deep]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -1990,10 +1656,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--deep"
-          ],
+          "flags": ["--json", "--deep"],
           "json": "schemas/cli/fleet-status.schema.json",
           "exits": {
             "0": ""
@@ -2003,12 +1666,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/act",
-          "@broject/core",
-          "@broject/drill",
-          "@broject/loop"
-        ],
+        "packages": ["@broject/act", "@broject/core", "@broject/drill", "@broject/loop"],
         "internal": [
           "../plugins.ts",
           "../status-budget.ts",
@@ -2017,10 +1675,7 @@
           "./watch-heartbeat.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": ""
     },
@@ -2038,9 +1693,7 @@
         "symbol": "runNotifyCommand",
         "file": "packages/cli/src/commands/notify.ts"
       },
-      "declared_subcommands": [
-        "<text>"
-      ],
+      "declared_subcommands": ["<text>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2061,12 +1714,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -2081,11 +1730,7 @@
       "run_symbol": "runMsgCommand",
       "skill": "msg",
       "contract": {
-        "flags": [
-          "--kind <k>",
-          "--in-reply-to <r>",
-          "--key <k>"
-        ],
+        "flags": ["--kind <k>", "--in-reply-to <r>", "--key <k>"],
         "exits": {
           "0": "",
           "2": ""
@@ -2095,9 +1740,7 @@
         "symbol": "runMsgCommand",
         "file": "packages/cli/src/commands/msg.ts"
       },
-      "declared_subcommands": [
-        "<session|role> <text>"
-      ],
+      "declared_subcommands": ["<session|role> <text>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2114,11 +1757,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--kind <k>",
-            "--in-reply-to <r>",
-            "--key <k>"
-          ],
+          "flags": ["--kind <k>", "--in-reply-to <r>", "--key <k>"],
           "exits": {
             "0": "",
             "2": ""
@@ -2128,13 +1767,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./args.ts",
-          "./session-msg.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./args.ts", "./session-msg.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -2152,10 +1786,7 @@
         "symbol": "runSinksCommand",
         "file": "packages/cli/src/commands/sinks.ts"
       },
-      "declared_subcommands": [
-        "list",
-        "test"
-      ],
+      "declared_subcommands": ["list", "test"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2176,9 +1807,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [],
         "external_process_hints": []
       },
@@ -2196,10 +1825,7 @@
       "configKey": "watch",
       "configSchema": "watchSection",
       "contract": {
-        "flags": [
-          "--json",
-          "--once"
-        ],
+        "flags": ["--json", "--once"],
         "json": "schemas/cli/watch.schema.json",
         "exits": {
           "0": "",
@@ -2210,11 +1836,7 @@
         "symbol": "runWatchCommand",
         "file": "packages/cli/src/commands/watch.ts"
       },
-      "declared_subcommands": [
-        "<run>",
-        "install",
-        "uninstall"
-      ],
+      "declared_subcommands": ["<run>", "install", "uninstall"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2231,10 +1853,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--once"
-          ],
+          "flags": ["--json", "--once"],
           "json": "schemas/cli/watch.schema.json",
           "exits": {
             "0": "",
@@ -2271,10 +1890,7 @@
           "./watch-pulse.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": "drive/daemon/loop/rig pulses all use bounded supervisor/rearm patterns"
     },
@@ -2294,11 +1910,7 @@
         "symbol": "runDriveCommand",
         "file": "packages/cli/src/commands/drive.ts"
       },
-      "declared_subcommands": [
-        "<run>",
-        "install",
-        "uninstall"
-      ],
+      "declared_subcommands": ["<run>", "install", "uninstall"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2344,9 +1956,7 @@
           "./watch-pulse.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": "daemon owns long-running drive passes; watch is a broader orchestrator heartbeat"
     },
@@ -2364,12 +1974,7 @@
         "symbol": "runDaemonCommand",
         "file": "packages/cli/src/commands/daemon.ts"
       },
-      "declared_subcommands": [
-        "down",
-        "run",
-        "status",
-        "up"
-      ],
+      "declared_subcommands": ["down", "run", "status", "up"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2390,11 +1995,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/loop",
-          "@broject/mesh"
-        ],
+        "packages": ["@broject/core", "@broject/loop", "@broject/mesh"],
         "internal": [
           "../plugins.ts",
           "./args.ts",
@@ -2420,10 +2021,7 @@
       "run_symbol": "runResumeCommand",
       "skill": "resume",
       "contract": {
-        "flags": [
-          "--json",
-          "--dry-run"
-        ],
+        "flags": ["--json", "--dry-run"],
         "json": "schemas/cli/fleet-resume.schema.json",
         "exits": {
           "0": "",
@@ -2451,10 +2049,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--dry-run"
-          ],
+          "flags": ["--json", "--dry-run"],
           "json": "schemas/cli/fleet-resume.schema.json",
           "exits": {
             "0": "",
@@ -2465,10 +2060,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/act",
-          "@broject/core"
-        ],
+        "packages": ["@broject/act", "@broject/core"],
         "internal": [
           "../agent-connectors.ts",
           "../plugins.ts",
@@ -2481,9 +2073,7 @@
           "./watch-pulse.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -2503,11 +2093,7 @@
         "symbol": "runServeCommand",
         "file": "packages/cli/src/commands/serve.ts"
       },
-      "declared_subcommands": [
-        "<serve>",
-        "ensure",
-        "watchdog"
-      ],
+      "declared_subcommands": ["<serve>", "ensure", "watchdog"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2554,9 +2140,7 @@
           "./watch.ts",
           "./webui.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -2574,12 +2158,7 @@
         "symbol": "runProviderCommand",
         "file": "packages/cli/src/commands/provider.ts"
       },
-      "declared_subcommands": [
-        "env",
-        "serve",
-        "token",
-        "url"
-      ],
+      "declared_subcommands": ["env", "serve", "token", "url"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2600,9 +2179,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../plugins.ts",
           "./args.ts",
@@ -2628,10 +2205,7 @@
         "symbol": "runMcpCommand",
         "file": "packages/cli/src/commands/mcp.ts"
       },
-      "declared_subcommands": [
-        "--tools",
-        "<server>"
-      ],
+      "declared_subcommands": ["--tools", "<server>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2652,14 +2226,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/mcp"
-        ],
-        "internal": [
-          "../plugins.ts",
-          "../version.ts"
-        ],
+        "packages": ["@broject/core", "@broject/mcp"],
+        "internal": ["../plugins.ts", "../version.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -2678,10 +2246,7 @@
         "symbol": "runPulseCommand",
         "file": "packages/cli/src/commands/pulse.ts"
       },
-      "declared_subcommands": [
-        "-- <cmd>…",
-        "[S]"
-      ],
+      "declared_subcommands": ["-- <cmd>…", "[S]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2702,9 +2267,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "./args.ts",
           "./drive-config.ts",
@@ -2730,12 +2293,7 @@
         "symbol": "runBusCommand",
         "file": "packages/cli/src/commands/bus.ts"
       },
-      "declared_subcommands": [
-        "publish",
-        "serve",
-        "status",
-        "subscribe"
-      ],
+      "declared_subcommands": ["publish", "serve", "status", "subscribe"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2756,12 +2314,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -2781,9 +2335,7 @@
         "symbol": "runCheckCommand",
         "file": "packages/cli/src/commands/check.ts"
       },
-      "declared_subcommands": [
-        "[--json]"
-      ],
+      "declared_subcommands": ["[--json]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2804,15 +2356,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "../plugins.ts",
-          "./args.ts",
-          "./check-config.ts",
-          "./command-failure.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["../plugins.ts", "./args.ts", "./check-config.ts", "./command-failure.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -2830,9 +2375,7 @@
         "symbol": "runCleanupCommand",
         "file": "packages/cli/src/commands/cleanup.ts"
       },
-      "declared_subcommands": [
-        "[--remote]"
-      ],
+      "declared_subcommands": ["[--remote]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2853,9 +2396,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../plugins.ts",
           "./args.ts",
@@ -2863,9 +2404,7 @@
           "./tmp-sweep.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -2919,17 +2458,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/drill"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "packages": ["@broject/core", "@broject/drill"],
+        "internal": ["./args.ts"],
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": ""
     },
@@ -2942,17 +2473,13 @@
       "summary": "Alias for `drill up`",
       "run_expr": "runDrillCommand",
       "run_symbol": "runDrillCommand",
-      "argvPrefix": [
-        "up"
-      ],
+      "argvPrefix": ["up"],
       "contract": {},
       "implementation": {
         "symbol": "runDrillCommand",
         "file": "packages/cli/src/commands/drill.ts"
       },
-      "declared_subcommands": [
-        "up args…"
-      ],
+      "declared_subcommands": ["up args…"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -2965,9 +2492,7 @@
         "config_key": null,
         "skill": null,
         "plan_schema": null,
-        "argv_prefix": [
-          "up"
-        ]
+        "argv_prefix": ["up"]
       },
       "outputs": {
         "contract": null,
@@ -2975,17 +2500,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/drill"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "packages": ["@broject/core", "@broject/drill"],
+        "internal": ["./args.ts"],
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": "alias of drill up"
     },
@@ -3002,13 +2519,7 @@
         "symbol": "runQueueCommand",
         "file": "packages/cli/src/commands/queue.ts"
       },
-      "declared_subcommands": [
-        "<subject>",
-        "bump",
-        "drill",
-        "ls",
-        "rm"
-      ],
+      "declared_subcommands": ["<subject>", "bump", "drill", "ls", "rm"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3029,13 +2540,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/drill"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core", "@broject/drill"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -3056,13 +2562,7 @@
         "symbol": "runRetrospectCommand",
         "file": "packages/cli/src/commands/retrospect.ts"
       },
-      "declared_subcommands": [
-        "capture",
-        "list",
-        "record",
-        "schema",
-        "status"
-      ],
+      "declared_subcommands": ["capture", "list", "record", "schema", "status"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3083,13 +2583,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/retro"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core", "@broject/retro"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -3108,9 +2603,7 @@
         "symbol": "runRetrospectCommand",
         "file": "packages/cli/src/commands/retrospect.ts"
       },
-      "declared_subcommands": [
-        "<complaint…>"
-      ],
+      "declared_subcommands": ["<complaint…>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3131,13 +2624,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/retro"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core", "@broject/retro"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": "alias of retrospect capture"
@@ -3158,15 +2646,7 @@
         "symbol": "runLearnCommand",
         "file": "packages/cli/src/commands/learn.ts"
       },
-      "declared_subcommands": [
-        "add",
-        "capture",
-        "forget",
-        "list",
-        "probe",
-        "promote",
-        "show"
-      ],
+      "declared_subcommands": ["add", "capture", "forget", "list", "probe", "promote", "show"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3187,13 +2667,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/learn"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core", "@broject/learn"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -3214,13 +2689,7 @@
         "symbol": "runGoalCommand",
         "file": "packages/cli/src/commands/goal.ts"
       },
-      "declared_subcommands": [
-        "<condition>",
-        "clear",
-        "pause",
-        "resume",
-        "status"
-      ],
+      "declared_subcommands": ["<condition>", "clear", "pause", "resume", "status"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3241,16 +2710,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/judge"
-        ],
-        "internal": [
-          "./goal-config.ts"
-        ],
-        "external_process_hints": [
-          "git"
-        ]
+        "packages": ["@broject/core", "@broject/judge"],
+        "internal": ["./goal-config.ts"],
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -3269,10 +2731,7 @@
         "subs": {
           "sync": {
             "source_line": null,
-            "flags": [
-              "--root <dir>",
-              "--json"
-            ],
+            "flags": ["--root <dir>", "--json"],
             "json": "schemas/cli/skills-sync.schema.json",
             "exits": {
               "0": "",
@@ -3282,10 +2741,7 @@
           },
           "list": {
             "source_line": null,
-            "flags": [
-              "--root <dir>",
-              "--json"
-            ],
+            "flags": ["--root <dir>", "--json"],
             "json": "schemas/cli/skills-list.schema.json",
             "exits": {
               "0": "",
@@ -3298,10 +2754,7 @@
         "symbol": "runSkillsCommand",
         "file": "packages/cli/src/commands/skills.ts"
       },
-      "declared_subcommands": [
-        "list",
-        "sync"
-      ],
+      "declared_subcommands": ["list", "sync"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3321,10 +2774,7 @@
           "subs": {
             "sync": {
               "source_line": null,
-              "flags": [
-                "--root <dir>",
-                "--json"
-              ],
+              "flags": ["--root <dir>", "--json"],
               "json": "schemas/cli/skills-sync.schema.json",
               "exits": {
                 "0": "",
@@ -3334,10 +2784,7 @@
             },
             "list": {
               "source_line": null,
-              "flags": [
-                "--root <dir>",
-                "--json"
-              ],
+              "flags": ["--root <dir>", "--json"],
               "json": "schemas/cli/skills-list.schema.json",
               "exits": {
                 "0": "",
@@ -3350,9 +2797,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../plugins.ts",
           "./args.ts",
@@ -3381,9 +2826,7 @@
         "symbol": "runJudgeCommand",
         "file": "packages/cli/src/commands/judge.ts"
       },
-      "declared_subcommands": [
-        "decide"
-      ],
+      "declared_subcommands": ["decide"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3404,14 +2847,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/judge"
-        ],
-        "internal": [
-          "../plugins.ts",
-          "./args.ts"
-        ],
+        "packages": ["@broject/core", "@broject/judge"],
+        "internal": ["../plugins.ts", "./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -3430,9 +2867,7 @@
         "symbol": "runDogfoodCommand",
         "file": "packages/cli/src/commands/dogfood.ts"
       },
-      "declared_subcommands": [
-        "<runbook>"
-      ],
+      "declared_subcommands": ["<runbook>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3453,9 +2888,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../agent-connectors.ts",
           "../benchmark/report.ts",
@@ -3463,10 +2896,7 @@
           "./args.ts",
           "./watch-pulse.ts"
         ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": ""
     },
@@ -3484,9 +2914,7 @@
         "symbol": "runBenchmarkCommand",
         "file": "packages/cli/src/commands/dogfood.ts"
       },
-      "declared_subcommands": [
-        "<scenario>"
-      ],
+      "declared_subcommands": ["<scenario>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3507,9 +2935,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "../agent-connectors.ts",
           "../benchmark/report.ts",
@@ -3517,10 +2943,7 @@
           "./args.ts",
           "./watch-pulse.ts"
         ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": ""
     },
@@ -3539,10 +2962,7 @@
         "symbol": "runGuardCommand",
         "file": "packages/cli/src/commands/guard.ts"
       },
-      "declared_subcommands": [
-        "list",
-        "test"
-      ],
+      "declared_subcommands": ["list", "test"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3563,18 +2983,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/guard",
-          "@broject/judge",
-          "@broject/learn"
-        ],
-        "internal": [
-          "../guard-probes.ts",
-          "../plugins.ts",
-          "./args.ts",
-          "./hooks.ts"
-        ],
+        "packages": ["@broject/core", "@broject/guard", "@broject/judge", "@broject/learn"],
+        "internal": ["../guard-probes.ts", "../plugins.ts", "./args.ts", "./hooks.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -3594,9 +3004,7 @@
         "symbol": "runDocVerb",
         "file": "packages/core/src/docs.ts"
       },
-      "declared_subcommands": [
-        "<verb> <noun|ref>"
-      ],
+      "declared_subcommands": ["<verb> <noun|ref>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3639,12 +3047,7 @@
         "symbol": "runWorkCommand",
         "file": "packages/cli/src/commands/work.ts"
       },
-      "declared_subcommands": [
-        "enter",
-        "leave",
-        "list",
-        "prune"
-      ],
+      "declared_subcommands": ["enter", "leave", "list", "prune"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3683,9 +3086,7 @@
           "./work-litter-nx.ts",
           "./work-litter-owners.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -3703,13 +3104,7 @@
         "symbol": "runStackCommand",
         "file": "packages/cli/src/commands/stack.ts"
       },
-      "declared_subcommands": [
-        "list",
-        "merge",
-        "publish",
-        "push",
-        "sync"
-      ],
+      "declared_subcommands": ["list", "merge", "publish", "push", "sync"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3730,9 +3125,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "./stack-args.ts",
           "./stack-fork.ts",
@@ -3760,9 +3153,7 @@
         "symbol": "runStampCommand",
         "file": "packages/cli/src/commands/buildstamp.ts"
       },
-      "declared_subcommands": [
-        "<record|read>"
-      ],
+      "declared_subcommands": ["<record|read>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3783,16 +3174,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./args.ts",
-          "./githooks.ts"
-        ],
-        "external_process_hints": [
-          "git"
-        ]
+        "packages": ["@broject/core"],
+        "internal": ["./args.ts", "./githooks.ts"],
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -3845,16 +3229,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/spec"
-        ],
-        "internal": [
-          "../spec-drift.ts",
-          "../spec-engines.ts",
-          "../spec-migrate.ts",
-          "./args.ts"
-        ],
+        "packages": ["@broject/core", "@broject/spec"],
+        "internal": ["../spec-drift.ts", "../spec-engines.ts", "../spec-migrate.ts", "./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -3874,9 +3250,7 @@
         "symbol": "runHooksCommand",
         "file": "packages/cli/src/commands/hooks.ts"
       },
-      "declared_subcommands": [
-        "<event>"
-      ],
+      "declared_subcommands": ["<event>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3916,10 +3290,7 @@
           "./orchestrator-role.ts",
           "./session-cap.ts"
         ],
-        "external_process_hints": [
-          "git",
-          "npx"
-        ]
+        "external_process_hints": ["git", "npx"]
       },
       "overlap_notes": ""
     },
@@ -3937,9 +3308,7 @@
         "symbol": "runHooksCommand (argvPrefix perf)",
         "file": "packages/cli/src/commands/hooks.ts"
       },
-      "declared_subcommands": [
-        "[--session] [--json]"
-      ],
+      "declared_subcommands": ["[--session] [--json]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -3982,10 +3351,7 @@
         "symbol": "runTraceCommand",
         "file": "packages/cli/src/commands/trace.ts"
       },
-      "declared_subcommands": [
-        "<ref>",
-        "export"
-      ],
+      "declared_subcommands": ["<ref>", "export"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4006,14 +3372,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/learn"
-        ],
-        "internal": [
-          "../version.ts",
-          "./trace-config.ts"
-        ],
+        "packages": ["@broject/core", "@broject/learn"],
+        "internal": ["../version.ts", "./trace-config.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -4033,18 +3393,14 @@
         "subs": {
           "status": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "exits": {
               "0": ""
             }
           },
           "test": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "exits": {
               "0": "",
               "2": ""
@@ -4074,12 +3430,7 @@
         "symbol": "runOtelCommand",
         "file": "packages/cli/src/commands/otel.ts"
       },
-      "declared_subcommands": [
-        "off",
-        "on",
-        "status",
-        "test"
-      ],
+      "declared_subcommands": ["off", "on", "status", "test"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4099,18 +3450,14 @@
           "subs": {
             "status": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "exits": {
                 "0": ""
               }
             },
             "test": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "exits": {
                 "0": "",
                 "2": ""
@@ -4140,11 +3487,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/otel",
-          "@broject/providers"
-        ],
+        "packages": ["@broject/core", "@broject/otel", "@broject/providers"],
         "internal": [],
         "external_process_hints": []
       },
@@ -4163,9 +3506,7 @@
         "symbol": "runAcpWorkerCommand",
         "file": "packages/cli/src/commands/acp-worker.ts"
       },
-      "declared_subcommands": [
-        "<spawn unit>"
-      ],
+      "declared_subcommands": ["<spawn unit>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4186,12 +3527,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./args.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./args.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -4209,9 +3546,7 @@
         "symbol": "runHerdrCommand",
         "file": "packages/cli/src/commands/herdr.ts"
       },
-      "declared_subcommands": [
-        "status-view"
-      ],
+      "declared_subcommands": ["status-view"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4232,12 +3567,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/herdr-kit"
-        ],
-        "internal": [
-          "./herdr-session-view.ts"
-        ],
+        "packages": ["@broject/herdr-kit"],
+        "internal": ["./herdr-session-view.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -4252,10 +3583,7 @@
       "run_symbol": "runAcpCommand",
       "skill": "acp",
       "contract": {
-        "flags": [
-          "--provider <name>",
-          "--class <name>"
-        ],
+        "flags": ["--provider <name>", "--class <name>"],
         "exits": {
           "0": "",
           "1": "",
@@ -4276,10 +3604,7 @@
         "symbol": "runAcpCommand",
         "file": "packages/cli/src/commands/acp.ts"
       },
-      "declared_subcommands": [
-        "<agent>",
-        "proxy"
-      ],
+      "declared_subcommands": ["<agent>", "proxy"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4296,10 +3621,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--provider <name>",
-            "--class <name>"
-          ],
+          "flags": ["--provider <name>", "--class <name>"],
           "exits": {
             "0": "",
             "1": "",
@@ -4320,12 +3642,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./acp-agent.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./acp-agent.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -4344,12 +3662,7 @@
         "symbol": "runProvidersCommand",
         "file": "packages/cli/src/commands/providers.ts"
       },
-      "declared_subcommands": [
-        "add",
-        "models",
-        "route",
-        "test"
-      ],
+      "declared_subcommands": ["add", "models", "route", "test"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4370,10 +3683,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/providers"
-        ],
+        "packages": ["@broject/core", "@broject/providers"],
         "internal": [],
         "external_process_hints": []
       },
@@ -4392,12 +3702,7 @@
         "symbol": "runRouterCommand",
         "file": "packages/cli/src/commands/router.ts"
       },
-      "declared_subcommands": [
-        "client",
-        "clients",
-        "models",
-        "spawn-decide"
-      ],
+      "declared_subcommands": ["client", "clients", "models", "spawn-decide"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4424,12 +3729,7 @@
           "@broject/command",
           "@broject/core"
         ],
-        "internal": [
-          "../plugins.ts",
-          "./args.ts",
-          "./serve.ts",
-          "./spawn-decide-cmd.ts"
-        ],
+        "internal": ["../plugins.ts", "./args.ts", "./serve.ts", "./spawn-decide-cmd.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -4467,22 +3767,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/devin"
-        ],
-        "internal": [
-          "../plugins.ts",
-          "../skills-data.ts",
-          "./command-failure.ts",
-          "./githooks.ts"
-        ],
-        "external_process_hints": [
-          "bd",
-          "gh",
-          "git",
-          "npx"
-        ]
+        "packages": ["@broject/core", "@broject/devin"],
+        "internal": ["../plugins.ts", "../skills-data.ts", "./command-failure.ts", "./githooks.ts"],
+        "external_process_hints": ["bd", "gh", "git", "npx"]
       },
       "overlap_notes": ""
     },
@@ -4537,14 +3824,7 @@
           "./hook-spool.ts",
           "./sessions.ts"
         ],
-        "external_process_hints": [
-          "bd",
-          "gh",
-          "glab",
-          "git",
-          "node",
-          "npx"
-        ]
+        "external_process_hints": ["bd", "gh", "glab", "git", "node", "npx"]
       },
       "overlap_notes": ""
     },
@@ -4563,10 +3843,7 @@
         "subs": {
           "status": {
             "source_line": null,
-            "flags": [
-              "--repo <dir>",
-              "--json"
-            ],
+            "flags": ["--repo <dir>", "--json"],
             "json": "schemas/cli/rig-status.schema.json",
             "exits": {
               "0": "",
@@ -4576,9 +3853,7 @@
           },
           "next": {
             "source_line": null,
-            "flags": [
-              "--json"
-            ],
+            "flags": ["--json"],
             "json": "schemas/cli/rig-next.schema.json",
             "exits": {
               "0": "",
@@ -4592,14 +3867,7 @@
         "symbol": "runRigCommand",
         "file": "packages/cli/src/commands/rig.ts"
       },
-      "declared_subcommands": [
-        "install",
-        "next",
-        "status",
-        "sync",
-        "uninstall",
-        "watch"
-      ],
+      "declared_subcommands": ["install", "next", "status", "sync", "uninstall", "watch"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4619,10 +3887,7 @@
           "subs": {
             "status": {
               "source_line": null,
-              "flags": [
-                "--repo <dir>",
-                "--json"
-              ],
+              "flags": ["--repo <dir>", "--json"],
               "json": "schemas/cli/rig-status.schema.json",
               "exits": {
                 "0": "",
@@ -4632,9 +3897,7 @@
             },
             "next": {
               "source_line": null,
-              "flags": [
-                "--json"
-              ],
+              "flags": ["--json"],
               "json": "schemas/cli/rig-next.schema.json",
               "exits": {
                 "0": "",
@@ -4648,9 +3911,7 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
+        "packages": ["@broject/core"],
         "internal": [
           "./args.ts",
           "./drive-config.ts",
@@ -4661,9 +3922,7 @@
           "./watch-pulse.ts",
           "./work.ts"
         ],
-        "external_process_hints": [
-          "git"
-        ]
+        "external_process_hints": ["git"]
       },
       "overlap_notes": "CLI name covers checkout freshness plus `rig next`; library @broject/rig is the lifecycle verdict engine — related but not identical planes"
     },
@@ -4683,9 +3942,7 @@
         "symbol": "runSyncCommand",
         "file": "packages/cli/src/commands/sync.ts"
       },
-      "declared_subcommands": [
-        "[--pull]"
-      ],
+      "declared_subcommands": ["[--pull]"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4706,16 +3963,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "../plugins.ts"
-        ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "packages": ["@broject/core"],
+        "internal": ["../plugins.ts"],
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": "artifact refs overlap mesh/beads-remote as state replication planes, but semantics differ"
     },
@@ -4747,12 +3997,7 @@
         "symbol": "runSweepCommand",
         "file": "packages/cli/src/commands/sweep.ts"
       },
-      "declared_subcommands": [
-        "distill",
-        "open",
-        "run",
-        "status"
-      ],
+      "declared_subcommands": ["distill", "open", "run", "status"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4785,20 +4030,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/convoy",
-          "@broject/core",
-          "@broject/learn"
-        ],
-        "internal": [
-          "../plugins.ts",
-          "./args.ts",
-          "./work.ts"
-        ],
-        "external_process_hints": [
-          "bd",
-          "git"
-        ]
+        "packages": ["@broject/convoy", "@broject/core", "@broject/learn"],
+        "internal": ["../plugins.ts", "./args.ts", "./work.ts"],
+        "external_process_hints": ["bd", "git"]
       },
       "overlap_notes": ""
     },
@@ -4820,9 +4054,7 @@
         "symbol": "runQueryCommand",
         "file": "packages/cli/src/commands/query.ts"
       },
-      "declared_subcommands": [
-        "<plan.toml>"
-      ],
+      "declared_subcommands": ["<plan.toml>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -4843,12 +4075,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./plan.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./plan.ts"],
         "external_process_hints": []
       },
       "overlap_notes": "run can execute kind=query plans, so `bro query` and `bro run` overlap as invocation surfaces"
@@ -4868,10 +4096,7 @@
         "subs": {
           "inbox": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--no-pull"
-            ],
+            "flags": ["--json", "--no-pull"],
             "json": "schemas/cli/mesh-inbox.schema.json",
             "exits": {
               "0": "",
@@ -4880,10 +4105,7 @@
           },
           "wait": {
             "source_line": null,
-            "flags": [
-              "--json",
-              "--no-pull"
-            ],
+            "flags": ["--json", "--no-pull"],
             "json": "schemas/cli/mesh-wait.schema.json",
             "exits": {
               "0": "",
@@ -4930,10 +4152,7 @@
           "subs": {
             "inbox": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--no-pull"
-              ],
+              "flags": ["--json", "--no-pull"],
               "json": "schemas/cli/mesh-inbox.schema.json",
               "exits": {
                 "0": "",
@@ -4942,10 +4161,7 @@
             },
             "wait": {
               "source_line": null,
-              "flags": [
-                "--json",
-                "--no-pull"
-              ],
+              "flags": ["--json", "--no-pull"],
               "json": "schemas/cli/mesh-wait.schema.json",
               "exits": {
                 "0": "",
@@ -4959,14 +4175,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/mesh"
-        ],
+        "packages": ["@broject/core", "@broject/mesh"],
         "internal": [],
-        "external_process_hints": [
-          "bd"
-        ]
+        "external_process_hints": ["bd"]
       },
       "overlap_notes": "request/wait expose pieces of mesh as top-level convenience commands"
     },
@@ -4983,9 +4194,7 @@
         "symbol": "runRequestCommand",
         "file": "packages/cli/src/commands/request.ts"
       },
-      "declared_subcommands": [
-        "<repo-or-alias> <title>"
-      ],
+      "declared_subcommands": ["<repo-or-alias> <title>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5006,13 +4215,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/mesh"
-        ],
-        "internal": [
-          "./mesh.ts"
-        ],
+        "packages": ["@broject/core", "@broject/mesh"],
+        "internal": ["./mesh.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -5025,11 +4229,7 @@
       "run_expr": "runWaitCommand",
       "run_symbol": "runWaitCommand",
       "contract": {
-        "flags": [
-          "--json",
-          "--every <sec>",
-          "--timeout <sec>"
-        ],
+        "flags": ["--json", "--every <sec>", "--timeout <sec>"],
         "json": "schemas/cli/wait.schema.json",
         "exits": {
           "0": "",
@@ -5043,9 +4243,7 @@
         "symbol": "runWaitCommand",
         "file": "packages/cli/src/commands/wait.ts"
       },
-      "declared_subcommands": [
-        "external:<rig>:<id>…"
-      ],
+      "declared_subcommands": ["external:<rig>:<id>…"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5062,11 +4260,7 @@
       },
       "outputs": {
         "contract": {
-          "flags": [
-            "--json",
-            "--every <sec>",
-            "--timeout <sec>"
-          ],
+          "flags": ["--json", "--every <sec>", "--timeout <sec>"],
           "json": "schemas/cli/wait.schema.json",
           "exits": {
             "0": "",
@@ -5080,14 +4274,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/mesh"
-        ],
-        "internal": [
-          "./drive-config.ts",
-          "./mesh.ts"
-        ],
+        "packages": ["@broject/core", "@broject/mesh"],
+        "internal": ["./drive-config.ts", "./mesh.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -5105,9 +4293,7 @@
         "symbol": "runPlanFile",
         "file": "packages/cli/src/plugins.ts"
       },
-      "declared_subcommands": [
-        "<plan file>"
-      ],
+      "declared_subcommands": ["<plan file>"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5153,9 +4339,7 @@
         "symbol": "runExecCommand",
         "file": "packages/cli/src/commands/exec.ts"
       },
-      "declared_subcommands": [
-        "<cmd>…"
-      ],
+      "declared_subcommands": ["<cmd>…"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5181,13 +4365,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core",
-          "@broject/rig"
-        ],
-        "internal": [
-          "./githooks.ts"
-        ],
+        "packages": ["@broject/core", "@broject/rig"],
+        "internal": ["./githooks.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -5205,11 +4384,7 @@
         "symbol": "runPlanCommand",
         "file": "packages/cli/src/commands/plan.ts"
       },
-      "declared_subcommands": [
-        "describe",
-        "list",
-        "validate"
-      ],
+      "declared_subcommands": ["describe", "list", "validate"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5230,12 +4405,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./command-failure.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./command-failure.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -5252,11 +4423,7 @@
         "symbol": "runPluginsCommand",
         "file": "packages/cli/src/commands/plugins.ts"
       },
-      "declared_subcommands": [
-        "install",
-        "list",
-        "uninstall"
-      ],
+      "declared_subcommands": ["install", "list", "uninstall"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5277,17 +4444,9 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "../embedded.ts",
-          "./args.ts",
-          "./install-receipt.ts"
-        ],
-        "external_process_hints": [
-          "git"
-        ]
+        "packages": ["@broject/core"],
+        "internal": ["../embedded.ts", "./args.ts", "./install-receipt.ts"],
+        "external_process_hints": ["git"]
       },
       "overlap_notes": ""
     },
@@ -5304,11 +4463,7 @@
         "symbol": "runClientsCommand",
         "file": "packages/cli/src/commands/clients.ts"
       },
-      "declared_subcommands": [
-        "install",
-        "list",
-        "uninstall"
-      ],
+      "declared_subcommands": ["install", "list", "uninstall"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5329,14 +4484,8 @@
         "state_writes": "not exhaustively extracted per command; see architecture state-plane table"
       },
       "dependencies": {
-        "packages": [
-          "@broject/core"
-        ],
-        "internal": [
-          "./args.ts",
-          "./githooks.ts",
-          "./plugins.ts"
-        ],
+        "packages": ["@broject/core"],
+        "internal": ["./args.ts", "./githooks.ts", "./plugins.ts"],
         "external_process_hints": []
       },
       "overlap_notes": ""
@@ -5354,11 +4503,7 @@
         "symbol": "runContractCommand",
         "file": "packages/cli/src/commands/contract.ts"
       },
-      "declared_subcommands": [
-        "check",
-        "dump",
-        "gen"
-      ],
+      "declared_subcommands": ["check", "dump", "gen"],
       "epistemic_status": {
         "purpose": "owner-declared plugin summary; verified only where architecture audit cites implementation",
         "registration": "verified static source scan",
@@ -5413,11 +4558,7 @@
         "status": "beta"
       },
       "dependencies": [],
-      "devDependencies": [
-        "tsdown",
-        "tsx",
-        "typescript"
-      ],
+      "devDependencies": ["tsdown", "tsx", "typescript"],
       "src_index": "packages/acp/client/src/index.ts",
       "src_index_exports": [
         "export {",
@@ -5461,11 +4602,7 @@
         "status": "alpha"
       },
       "dependencies": [],
-      "devDependencies": [
-        "tsdown",
-        "tsx",
-        "typescript"
-      ],
+      "devDependencies": ["tsdown", "tsx", "typescript"],
       "src_index": "packages/acp/handoff/src/index.ts",
       "src_index_exports": [
         "export { transcode, tailWithin } from './transcode.ts';",
@@ -5508,9 +4645,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@agentclientprotocol/sdk"
-      ],
+      "dependencies": ["@agentclientprotocol/sdk"],
       "devDependencies": [],
       "src_index": "packages/acp/model/src/index.ts",
       "src_index_exports": [
@@ -5575,9 +4710,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/acp-model"
-      ],
+      "dependencies": ["@broject/acp-model"],
       "devDependencies": [],
       "src_index": "packages/acp/session/src/index.ts",
       "src_index_exports": [
@@ -5602,16 +4735,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@opentui/core",
-        "@opentui/solid",
-        "solid-js",
-        "web-tree-sitter"
-      ],
-      "devDependencies": [
-        "tsx",
-        "typescript"
-      ],
+      "dependencies": ["@opentui/core", "@opentui/solid", "solid-js", "web-tree-sitter"],
+      "devDependencies": ["tsx", "typescript"],
       "src_index": null,
       "src_index_exports": [],
       "exported_names": []
@@ -5632,13 +4757,8 @@
         }
       },
       "bro_metadata": null,
-      "dependencies": [
-        "@broject/acp-session",
-        "acpx"
-      ],
-      "devDependencies": [
-        "tsx"
-      ],
+      "dependencies": ["@broject/acp-session", "acpx"],
+      "devDependencies": ["tsx"],
       "src_index": "packages/acpx/src/index.ts",
       "src_index_exports": [
         "export interface AcpxCliOptions {",
@@ -5689,13 +4809,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "@broject/debt"
-      ],
-      "devDependencies": [
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/core", "@broject/debt"],
+      "devDependencies": ["smol-toml"],
       "src_index": "packages/act/src/index.ts",
       "src_index_exports": [
         "export type { ExitGate, PrActState, PrCheck } from './types.ts';",
@@ -5808,10 +4923,7 @@
       "exports": null,
       "bro_metadata": null,
       "dependencies": [],
-      "devDependencies": [
-        "@broject/bro",
-        "@copilotkit/aimock"
-      ],
+      "devDependencies": ["@broject/bro", "@copilotkit/aimock"],
       "src_index": null,
       "src_index_exports": [],
       "exported_names": []
@@ -5843,10 +4955,7 @@
       "dependencies": [],
       "devDependencies": [],
       "src_index": "packages/agent-plugins/adapter-core/src/index.ts",
-      "src_index_exports": [
-        "export * from './core.ts';",
-        "export * from './host.ts';"
-      ],
+      "src_index_exports": ["export * from './core.ts';", "export * from './host.ts';"],
       "exported_names": []
     },
     {
@@ -5865,12 +4974,8 @@
         }
       },
       "bro_metadata": null,
-      "dependencies": [
-        "@broject/adapter-core"
-      ],
-      "devDependencies": [
-        "@kilocode/plugin"
-      ],
+      "dependencies": ["@broject/adapter-core"],
+      "devDependencies": ["@kilocode/plugin"],
       "src_index": null,
       "src_index_exports": [],
       "exported_names": []
@@ -5891,10 +4996,7 @@
         }
       },
       "bro_metadata": null,
-      "dependencies": [
-        "@broject/adapter-core",
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/adapter-core", "@broject/core"],
       "devDependencies": [],
       "src_index": null,
       "src_index_exports": [],
@@ -5928,23 +5030,11 @@
         }
       },
       "bro_metadata": null,
-      "dependencies": [
-        "@broject/adapter-core"
-      ],
-      "devDependencies": [
-        "@opencode/plugin",
-        "@opentui/core",
-        "@opentui/solid",
-        "solid-js"
-      ],
+      "dependencies": ["@broject/adapter-core"],
+      "devDependencies": ["@opencode/plugin", "@opentui/core", "@opentui/solid", "solid-js"],
       "src_index": "packages/agent-plugins/opencode/src/index.ts",
-      "src_index_exports": [
-        "export { default, default as opencodePlugin } from './opencode.ts';"
-      ],
-      "exported_names": [
-        "default",
-        "opencodePlugin"
-      ]
+      "src_index_exports": ["export { default, default as opencodePlugin } from './opencode.ts';"],
+      "exported_names": ["default", "opencodePlugin"]
     },
     {
       "dir": "packages/agent-plugins/pi",
@@ -5962,12 +5052,8 @@
         }
       },
       "bro_metadata": null,
-      "dependencies": [
-        "@broject/adapter-core"
-      ],
-      "devDependencies": [
-        "@earendil-works/pi-coding-agent"
-      ],
+      "dependencies": ["@broject/adapter-core"],
+      "devDependencies": ["@earendil-works/pi-coding-agent"],
       "src_index": null,
       "src_index_exports": [],
       "exported_names": []
@@ -6043,15 +5129,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "markdown-it",
-        "zod"
-      ],
-      "devDependencies": [
-        "tsdown",
-        "tsx",
-        "typescript"
-      ],
+      "dependencies": ["markdown-it", "zod"],
+      "devDependencies": ["tsdown", "tsx", "typescript"],
       "src_index": "packages/brose/src/index.ts",
       "src_index_exports": [
         "export { create, createFile, type CreateOpts } from './create.ts';",
@@ -6113,14 +5192,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/brose"
-      ],
-      "devDependencies": [
-        "tsdown",
-        "tsx",
-        "typescript"
-      ],
+      "dependencies": ["@broject/brose"],
+      "devDependencies": ["tsdown", "tsx", "typescript"],
       "src_index": "packages/brotocol/src/index.ts",
       "src_index_exports": [
         "export { type CreateDocOpts, create } from './create.ts';",
@@ -6196,9 +5269,7 @@
         "@broject/router-store",
         "yaml"
       ],
-      "devDependencies": [
-        "@broject/acp-handoff"
-      ],
+      "devDependencies": ["@broject/acp-handoff"],
       "src_index": "packages/brouter/src/index.ts",
       "src_index_exports": [
         "export { agentPlugins } from './agent-plugins.ts';",
@@ -6409,10 +5480,7 @@
         "smol-toml",
         "sverka"
       ],
-      "devDependencies": [
-        "@broject/herdr-kit",
-        "ajv"
-      ],
+      "devDependencies": ["@broject/herdr-kit", "ajv"],
       "src_index": "packages/cli/src/index.ts",
       "src_index_exports": [],
       "exported_names": []
@@ -6438,11 +5506,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/brouter",
-        "@broject/command",
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/brouter", "@broject/command", "@broject/core"],
       "devDependencies": [],
       "src_index": "packages/client-adapters/src/index.ts",
       "src_index_exports": [
@@ -6555,10 +5619,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/core", "smol-toml"],
       "devDependencies": [],
       "src_index": "packages/convoy/src/index.ts",
       "src_index_exports": [
@@ -6633,9 +5694,7 @@
         "kind": "core",
         "status": "beta"
       },
-      "dependencies": [
-        "smol-toml"
-      ],
+      "dependencies": ["smol-toml"],
       "devDependencies": [],
       "src_index": "packages/core/src/index.ts",
       "src_index_exports": [
@@ -7677,12 +6736,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
-      "devDependencies": [
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/core"],
+      "devDependencies": ["smol-toml"],
       "src_index": "packages/debt/src/index.ts",
       "src_index_exports": [
         "export type {",
@@ -7853,10 +6908,7 @@
         "facade": "agents",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "@broject/providers"
-      ],
+      "dependencies": ["@broject/core", "@broject/providers"],
       "devDependencies": [],
       "src_index": "packages/devin/src/index.ts",
       "src_index_exports": [
@@ -7941,12 +6993,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
-      "devDependencies": [
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/core"],
+      "devDependencies": ["smol-toml"],
       "src_index": "packages/drill/src/index.ts",
       "src_index_exports": [
         "export { bd, bdJson, checkBeads, refKind, taskStore } from '@broject/core'",
@@ -8034,9 +7082,7 @@
         "facade": "reviews",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/core"],
       "devDependencies": [],
       "src_index": "packages/github/src/index.ts",
       "src_index_exports": [
@@ -8089,12 +7135,8 @@
         "facade": "reviews",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
-      "devDependencies": [
-        "@broject/github"
-      ],
+      "dependencies": ["@broject/core"],
+      "devDependencies": ["@broject/github"],
       "src_index": "packages/gitlab/src/index.ts",
       "src_index_exports": [
         "export { gitlabReview, gitlabQueries, gitlabStacks, gitlabTasks, gitlabTasksAsync };",
@@ -8128,10 +7170,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "@broject/learn"
-      ],
+      "dependencies": ["@broject/core", "@broject/learn"],
       "devDependencies": [],
       "src_index": "packages/guard/src/index.ts",
       "src_index_exports": [
@@ -8200,11 +7239,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/acp-session",
-        "@broject/core",
-        "@broject/providers"
-      ],
+      "dependencies": ["@broject/acp-session", "@broject/core", "@broject/providers"],
       "devDependencies": [],
       "src_index": "packages/herdr-kit/src/index.ts",
       "src_index_exports": [
@@ -8214,10 +7249,7 @@
         "export * from './lines/index.ts';",
         "export * from './views/index.ts';"
       ],
-      "exported_names": [
-        "LedState",
-        "PaneLed"
-      ]
+      "exported_names": ["LedState", "PaneLed"]
     },
     {
       "dir": "packages/jira",
@@ -8239,9 +7271,7 @@
         "facade": "tasks",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/core"],
       "devDependencies": [],
       "src_index": "packages/jira/src/index.ts",
       "src_index_exports": [
@@ -8281,10 +7311,7 @@
         "facade": "judge",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "@broject/providers"
-      ],
+      "dependencies": ["@broject/core", "@broject/providers"],
       "devDependencies": [],
       "src_index": "packages/judge/src/index.ts",
       "src_index_exports": [
@@ -8388,9 +7415,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/core"],
       "devDependencies": [],
       "src_index": "packages/learn/src/index.ts",
       "src_index_exports": [
@@ -8509,9 +7534,7 @@
         "facade": "tasks",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/core"],
       "devDependencies": [],
       "src_index": "packages/linear/src/index.ts",
       "src_index_exports": [
@@ -8551,9 +7574,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core"
-      ],
+      "dependencies": ["@broject/core"],
       "devDependencies": [],
       "src_index": "packages/loop/src/index.ts",
       "src_index_exports": [
@@ -8633,11 +7654,7 @@
         "facade": "tools",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "@modelcontextprotocol/sdk",
-        "ip-address"
-      ],
+      "dependencies": ["@broject/core", "@modelcontextprotocol/sdk", "ip-address"],
       "devDependencies": [],
       "src_index": "packages/mcp/src/index.ts",
       "src_index_exports": [
@@ -8674,11 +7691,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "nats",
-        "zod"
-      ],
+      "dependencies": ["@broject/core", "nats", "zod"],
       "devDependencies": [],
       "src_index": "packages/mesh/src/index.ts",
       "src_index_exports": [
@@ -8873,18 +7886,10 @@
         "facade": "telemetry",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "@broject/providers"
-      ],
+      "dependencies": ["@broject/core", "@broject/providers"],
       "devDependencies": [],
       "src_index": "packages/otel/src/index.ts",
-      "src_index_exports": [
-        "export {",
-        "export type {",
-        "export {",
-        "export type {"
-      ],
+      "src_index_exports": ["export {", "export type {", "export {", "export type {"],
       "exported_names": [
         "CollectFieldsOptions",
         "EmitHookOptions",
@@ -8938,10 +7943,7 @@
         "export const PACK_NAME = '@broject/bro-pack'",
         "export function packDir(): string {"
       ],
-      "exported_names": [
-        "PACK_NAME",
-        "packDir"
-      ]
+      "exported_names": ["PACK_NAME", "packDir"]
     },
     {
       "dir": "packages/pipeline",
@@ -8962,11 +7964,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/brose",
-        "@broject/core",
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/brose", "@broject/core", "smol-toml"],
       "devDependencies": [],
       "src_index": "packages/pipeline/src/index.ts",
       "src_index_exports": [
@@ -9511,14 +8509,8 @@
         "facade": "providers",
         "status": "beta"
       },
-      "dependencies": [
-        "@agentclientprotocol/sdk",
-        "@broject/core",
-        "zod"
-      ],
-      "devDependencies": [
-        "@broject/acp-session"
-      ],
+      "dependencies": ["@agentclientprotocol/sdk", "@broject/core", "zod"],
+      "devDependencies": ["@broject/acp-session"],
       "src_index": "packages/providers/src/index.ts",
       "src_index_exports": [
         "export {",
@@ -9682,10 +8674,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/core", "smol-toml"],
       "devDependencies": [],
       "src_index": "packages/query/src/index.ts",
       "src_index_exports": [
@@ -9729,10 +8718,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "smol-toml"
-      ],
+      "dependencies": ["@broject/core", "smol-toml"],
       "devDependencies": [],
       "src_index": "packages/retro/src/index.ts",
       "src_index_exports": [
@@ -9940,11 +8926,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "smol-toml",
-        "yaml"
-      ],
+      "dependencies": ["@broject/core", "smol-toml", "yaml"],
       "devDependencies": [],
       "src_index": "packages/router-routes/src/index.ts",
       "src_index_exports": [
@@ -10043,10 +9025,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/core",
-        "drizzle-orm"
-      ],
+      "dependencies": ["@broject/core", "drizzle-orm"],
       "devDependencies": [],
       "src_index": "packages/router-store/src/index.ts",
       "src_index_exports": [
@@ -10163,9 +9142,7 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@microsoft/agent-host-protocol"
-      ],
+      "dependencies": ["@microsoft/agent-host-protocol"],
       "devDependencies": [],
       "src_index": "packages/session-store/src/index.ts",
       "src_index_exports": [
@@ -10239,17 +9216,8 @@
         "kind": "capability",
         "status": "beta"
       },
-      "dependencies": [
-        "@broject/brose",
-        "@broject/brotocol",
-        "@broject/core",
-        "zod"
-      ],
-      "devDependencies": [
-        "tsdown",
-        "tsx",
-        "typescript"
-      ],
+      "dependencies": ["@broject/brose", "@broject/brotocol", "@broject/core", "zod"],
+      "devDependencies": ["tsdown", "tsx", "typescript"],
       "src_index": "packages/spec/src/index.ts",
       "src_index_exports": [
         "export { hasSpecDoc, specConnector } from './spec-connector.ts';",
@@ -10341,9 +9309,7 @@
       "dependencies": [],
       "devDependencies": [],
       "src_index": "packages/stack/src/index.ts",
-      "src_index_exports": [
-        "export {"
-      ],
+      "src_index_exports": ["export {"],
       "exported_names": [
         "StackBranch",
         "SyncMemberInput",
@@ -10705,22 +9671,8 @@
       "formula": "debt-pipeline",
       "version": 1,
       "type": "workflow",
-      "steps": [
-        "collect",
-        "triage",
-        "fix",
-        "pr-gate",
-        "merge",
-        "sync"
-      ],
-      "step_types": [
-        "agent",
-        "human",
-        "agent",
-        "agent",
-        "human",
-        "agent"
-      ],
+      "steps": ["collect", "triage", "fix", "pr-gate", "merge", "sync"],
+      "step_types": ["agent", "human", "agent", "agent", "human", "agent"],
       "execution": "beads formula/molecule instructions; not @broject/pipeline TOML"
     },
     {
@@ -10729,20 +9681,8 @@
       "formula": "ship-bead",
       "version": 1,
       "type": "workflow",
-      "steps": [
-        "work",
-        "pr-gate",
-        "merge",
-        "merge-human",
-        "cleanup"
-      ],
-      "step_types": [
-        "agent",
-        "agent",
-        "merge-step",
-        "human",
-        "agent"
-      ],
+      "steps": ["work", "pr-gate", "merge", "merge-human", "cleanup"],
+      "step_types": ["agent", "agent", "merge-step", "human", "agent"],
       "execution": "beads formula/molecule instructions; not @broject/pipeline TOML"
     },
     {
@@ -10751,24 +9691,8 @@
       "formula": null,
       "version": 1,
       "type": null,
-      "stages": [
-        "interview",
-        "spec",
-        "incept",
-        "triage",
-        "develop",
-        "evidence",
-        "capture"
-      ],
-      "engines": [
-        "interview",
-        "spec-author",
-        "incept",
-        "triage",
-        "fanout",
-        "evidence",
-        "learn"
-      ],
+      "stages": ["interview", "spec", "incept", "triage", "develop", "evidence", "capture"],
+      "engines": ["interview", "spec-author", "incept", "triage", "fanout", "evidence", "learn"],
       "execution": "@broject/pipeline write-ahead runner"
     }
   ],
@@ -10877,32 +9801,15 @@
     },
     "GateContribution": {
       "source": "packages/core/src/connectors.ts:121-133",
-      "fields": [
-        "aspect",
-        "block",
-        "armedHint",
-        "passive"
-      ]
+      "fields": ["aspect", "block", "armedHint", "passive"]
     },
     "PreToolVerdict": {
       "source": "packages/core/src/connectors.ts:135-148",
-      "fields": [
-        "block",
-        "input",
-        "warn"
-      ]
+      "fields": ["block", "input", "warn"]
     },
     "AgentConnector": {
       "source": "packages/core/src/agents.ts:770-790",
-      "methods": [
-        "spawn",
-        "list",
-        "status",
-        "stop",
-        "up?",
-        "down?",
-        "capabilities"
-      ]
+      "methods": ["spawn", "list", "status", "stop", "up?", "down?", "capabilities"]
     },
     "TaskStore": {
       "source": "packages/core/src/tasks.ts:418-482+",
@@ -10928,127 +9835,76 @@
     },
     "doc_verbs": {
       "source": "packages/core/src/docs.ts; cli/src/docs.ts:39-40",
-      "standard": [
-        "list",
-        "show",
-        "get",
-        "new",
-        "create",
-        "set",
-        "update",
-        "rm",
-        "remove"
-      ],
-      "builtin_doc_types": [
-        "task",
-        "store"
-      ]
+      "standard": ["list", "show", "get", "new", "create", "set", "update", "rm", "remove"],
+      "builtin_doc_types": ["task", "store"]
     }
   },
   "connectors": [
     {
       "name": "beads",
       "package": "core built-in",
-      "facades": [
-        "tasks",
-        "tasksAsync"
-      ],
-      "hooks": [
-        "sessionStart",
-        "parallelWork",
-        "stopGate"
-      ],
+      "facades": ["tasks", "tasksAsync"],
+      "hooks": ["sessionStart", "parallelWork", "stopGate"],
       "source": "packages/core/src/connectors.ts:451-520+"
     },
     {
       "name": "github",
       "package": "@broject/github",
-      "facades": [
-        "tasks",
-        "tasksAsync",
-        "reviews",
-        "queries",
-        "stacks"
-      ],
+      "facades": ["tasks", "tasksAsync", "reviews", "queries", "stacks"],
       "source": "packages/github/src/index.ts:45"
     },
     {
       "name": "gitlab",
       "package": "@broject/gitlab",
-      "facades": [
-        "tasks",
-        "tasksAsync",
-        "reviews",
-        "queries",
-        "stacks"
-      ],
+      "facades": ["tasks", "tasksAsync", "reviews", "queries", "stacks"],
       "source": "packages/gitlab/src/index.ts:15"
     },
     {
       "name": "linear",
       "package": "@broject/linear",
-      "facades": [
-        "tasks",
-        "tasksAsync",
-        "queries"
-      ],
+      "facades": ["tasks", "tasksAsync", "queries"],
       "source": "packages/linear/src/index.ts:22"
     },
     {
       "name": "jira/jira-dc",
       "package": "@broject/jira",
-      "facades": [
-        "tasks",
-        "tasksAsync"
-      ],
+      "facades": ["tasks", "tasksAsync"],
       "source": "packages/jira/src/index.ts:40,60"
     },
     {
       "name": "mergify/graphite",
       "package": "@broject/github",
-      "facades": [
-        "mergeQueue"
-      ],
+      "facades": ["mergeQueue"],
       "source": "packages/github/src/merge-queue.ts:168,181"
     },
     {
       "name": "brose/native/speckit/openspec/agent",
       "package": "spec connectors",
-      "facades": [
-        "specs"
-      ],
+      "facades": ["specs"],
       "source": "packages/spec/src/spec-connector.ts:293; cli/src/spec-connectors.ts:70,182,233,272"
     },
     {
       "name": "systemone/llm-judge",
       "package": "@broject/judge",
-      "facades": [
-        "judge"
-      ],
+      "facades": ["judge"],
       "source": "packages/judge/src/systemone.ts:37; llm-judge.ts:54"
     },
     {
       "name": "mailbox/bus",
       "package": "core events connectors",
-      "facades": [
-        "events"
-      ],
+      "facades": ["events"],
       "source": "packages/core/src/events-connectors.ts:223,230"
     },
     {
       "name": "atlassian",
       "package": "@broject/query",
-      "facades": [
-        "queries"
-      ],
+      "facades": ["queries"],
       "source": "packages/query/src/atlassian.ts:85"
     },
     {
       "name": "act/drill/work/debt/sdd/learn/guard/session-cap/claim-conflicts/notify/herdr/watch/loop/drive/rig",
       "package": "lifecycle connectors",
-      "facades": [
-        "hooks/guards only"
-      ],
+      "facades": ["hooks/guards only"],
       "source": "packages/cli/src/connectors.ts registration registry"
     }
   ],
@@ -11112,9 +9968,7 @@
   "site": {
     "package": "site/package.json",
     "framework": "TanStack Start/React/Vite static site on Cloudflare Workers (owner metadata)",
-    "content_files": [
-      "site/content/docs/*.md(x)"
-    ],
+    "content_files": ["site/content/docs/*.md(x)"],
     "routes": [
       "index",
       "backlog",

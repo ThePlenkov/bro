@@ -205,9 +205,7 @@ interface LedgerRow {
 }
 
 type LedgerLine =
-  | { kind: 'skip' }
-  | { kind: 'unpriced'; ts?: number }
-  | { kind: 'priced'; row: LedgerRow };
+  { kind: 'skip' } | { kind: 'unpriced'; ts?: number } | { kind: 'priced'; row: LedgerRow };
 
 function ledgerTimestamp(row: Record<string, unknown>): number | undefined {
   if (typeof row.ts !== 'string') return undefined;

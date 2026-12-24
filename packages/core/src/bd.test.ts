@@ -291,7 +291,6 @@ exit 0
   });
 });
 
-
 describe('bdTimeoutMs', () => {
   test('BRO_BD_TIMEOUT_MS overrides the default budget and invalid input fails loud', () => {
     const prev = process.env.BRO_BD_TIMEOUT_MS;

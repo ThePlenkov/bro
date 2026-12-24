@@ -359,9 +359,7 @@ export function canonicalTaskRel(type: string): string {
  *  merge critical section. `unavailable` is the fail-open verdict:
  *  a dead store coordinates nothing and must not gate the work. */
 export type SlotAcquire =
-  | { kind: 'acquired' }
-  | { kind: 'held'; holder: string }
-  | { kind: 'unavailable' };
+  { kind: 'acquired' } | { kind: 'held'; holder: string } | { kind: 'unavailable' };
 
 export interface TaskSlot {
   acquire(): SlotAcquire;

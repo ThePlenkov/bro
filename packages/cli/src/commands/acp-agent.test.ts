@@ -312,10 +312,7 @@ describe('bro acp — runSlash', () => {
       new AbortController().signal,
       t => texts.push(t)
     );
-    assert.ok(
-      texts.join('').includes('killed by SIGKILL'),
-      texts.join()
-    );
+    assert.ok(texts.join('').includes('killed by SIGKILL'), texts.join());
   });
 
   test('a child that ignores SIGTERM is SIGKILLed after the grace window', async () => {
@@ -350,10 +347,7 @@ describe('bro acp — runSlash', () => {
       elapsed < 30_000,
       `a SIGTERM-ignoring child held the turn ${elapsed}ms — no escalation`
     );
-    assert.ok(
-      texts.join('').includes('killed by SIGKILL'),
-      texts.join()
-    );
+    assert.ok(texts.join('').includes('killed by SIGKILL'), texts.join());
   });
 
   test('cancel kills the whole process group — a shell descendant dies too', async () => {

@@ -326,19 +326,19 @@ No audit question covers whether a newer bro can read older state and whether an
 
 ## 6. Roadmap calibration review
 
-| Item | Audit ranking | Critic assessment |
-| --- | --- | --- |
-| P0 daemon `--rig` | Medium effort/risk | Misaggregated. Warning/parser correction is low/low; implementing the rig leg is high/medium-high and belongs in C1. |
-| P0 duplicate/hidden cleanup | Low effort/risk | Mostly right for warnings/hidden flags. Slightly understated for `clients` because manifest rows/policy must be preserved; still low. |
-| D5 backend matrix | Low-Medium | Right direction, but must include actual published artifact shape, Node-version release policy, host versions, and degraded feature matrix. |
-| A1 narrow kernel | High effort/risk | Appropriately high. However success measurement should target bytes/loaded modules/required services/latency, not the misleading internal dependency count. |
-| A2 act/debt schema | Medium | Optimistic for a truly portable cross-host contract; split GitHub-first serialization from semantic portability. |
-| A3 Beads collapse | High effort/high risk | Directionally right only for state primitives. Mis-scoped for orchestration policy because Beads' charter rejects that ownership. |
-| A4 delegate fleet | High effort/high risk | Ranking is honest, but evidence basis is weaker than presented; connector presence is not conformance. |
-| R1 recursion containment | Medium | Depth budget is medium-low; ancestor-cycle detection is medium-high because current provenance is immediate-parent only. |
-| R3 host-hook conformance | Medium-High | Correct, perhaps the highest-value reliability item after deprecation correctness. |
-| R4 narrow install smoke | Medium | Correct, but should include the real npm tarball and clean-room runtime matrix, not just workspace packaging. |
-| P1 Harbor pilot | Medium/about five days | Five days is plausible for a harness skeleton, not for a pilot that measures act/debt lifecycle value. Add review-host fixture requirements before treating it as decision evidence. |
+| Item                        | Audit ranking          | Critic assessment                                                                                                                                                                    |
+| --------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P0 daemon `--rig`           | Medium effort/risk     | Misaggregated. Warning/parser correction is low/low; implementing the rig leg is high/medium-high and belongs in C1.                                                                 |
+| P0 duplicate/hidden cleanup | Low effort/risk        | Mostly right for warnings/hidden flags. Slightly understated for `clients` because manifest rows/policy must be preserved; still low.                                                |
+| D5 backend matrix           | Low-Medium             | Right direction, but must include actual published artifact shape, Node-version release policy, host versions, and degraded feature matrix.                                          |
+| A1 narrow kernel            | High effort/risk       | Appropriately high. However success measurement should target bytes/loaded modules/required services/latency, not the misleading internal dependency count.                          |
+| A2 act/debt schema          | Medium                 | Optimistic for a truly portable cross-host contract; split GitHub-first serialization from semantic portability.                                                                     |
+| A3 Beads collapse           | High effort/high risk  | Directionally right only for state primitives. Mis-scoped for orchestration policy because Beads' charter rejects that ownership.                                                    |
+| A4 delegate fleet           | High effort/high risk  | Ranking is honest, but evidence basis is weaker than presented; connector presence is not conformance.                                                                               |
+| R1 recursion containment    | Medium                 | Depth budget is medium-low; ancestor-cycle detection is medium-high because current provenance is immediate-parent only.                                                             |
+| R3 host-hook conformance    | Medium-High            | Correct, perhaps the highest-value reliability item after deprecation correctness.                                                                                                   |
+| R4 narrow install smoke     | Medium                 | Correct, but should include the real npm tarball and clean-room runtime matrix, not just workspace packaging.                                                                        |
+| P1 Harbor pilot             | Medium/about five days | Five days is plausible for a harness skeleton, not for a pilot that measures act/debt lifecycle value. Add review-host fixture requirements before treating it as decision evidence. |
 
 ---
 
@@ -361,52 +361,52 @@ These conclusions survived adversarial checking and should not be weakened:
 
 Status meanings: **accurate** = citation supported the claim; **corrected** = material citation/claim error fixed; **partial** = evidence supports a narrower claim than the prose implies.
 
-| # | Claim/citation cluster | Result |
-| ---: | --- | --- |
-| 1 | `plugins.ts:1440-1466` group metadata and derived membership | accurate |
-| 2 | `index.ts:36-58` grouped commands mounted beside root plugins | accurate |
-| 3 | `specs/BRO-4-cli.spec.md:95-107` flat spellings as aliases/no bulk retirement | accurate |
-| 4 | `commands/plugins.ts:1-20` dual registry/client-adapter surface | accurate |
-| 5 | `commands/plugins.ts:1512-1565` adapter list/install/uninstall dispatch | accurate |
-| 6 | `commands/clients.ts:278-330` adapter rows plus manifest rows/refusal | accurate; exposed “exact duplicate” overstatement |
-| 7 | `commands/clients.ts:354-424` overlapping mutation surface | accurate as overlap, corrected as “exact duplicate” |
-| 8 | `rig.ts:512-514` `rig watch` deprecation warning | accurate |
-| 9 | `rig.ts:572-576` `rig install` deprecation warning | accurate |
-| 10 | `daemon.ts:91-99` usage omits `--rig` | accurate |
-| 11 | `daemon.ts:960-979` parser branches on `--loop`, not strict unknown flags | accurate |
-| 12 | `daemon.ts:1043-1047` daemon run dispatches loop or drive | accurate |
-| 13 | `drive.ts:1150-1155` drive warning | accurate |
-| 14 | `loop.ts:1011-1016` loop warning | accurate |
-| 15 | `test.ts:1-8` internal/dev test convenience | accurate |
-| 16 | `buildstamp.ts:1-27` stamp as advisory build machinery | accurate |
-| 17 | `watchdog.ts:1-27` watchdog runbook/launch facts | accurate |
-| 18 | `plugins.ts:1113-1127` telemetry alias to `hooks perf` | accurate |
-| 19 | `plugins.ts:876-882`, `1214-1220` provider/providers distinct surfaces | accurate |
-| 20 | `notify.ts:1-28` targeted/broadcast mailbox behavior | accurate |
-| 21 | `msg.ts:1-19` targeted session delivery/fallback | accurate |
-| 22 | `plugins.ts:1302-1319`, `1393-1398` query convenience vs generic run | accurate |
-| 23 | `plugins.ts:1368-1375` top-level wait/mesh wait collision | accurate |
-| 24 | `pipeline/src/formula.ts:1-8`, `134-145` pipeline formula meaning | accurate |
-| 25 | `convoy/src/types.ts:1-5` Beads formula/molecule ownership framing | accurate |
-| 26 | `router-routes/src/formula.ts:1-24`, `73-96` routing formula meaning | accurate |
-| 27 | `loop.ts:285-328` as lifecycle citation | **corrected** — wrong range; correct contract evidence is `loop.ts:1-13` |
-| 28 | `convoy-run.ts:8-15`, `323-399` sequential queue behavior | accurate |
-| 29 | `delegate.ts:7-11`, `216`, `276` delegatedBy provenance | accurate |
-| 30 | `core/src/tasks.ts:394-459` explicit claim strength | accurate |
-| 31 | `core/src/connectors.ts:1-22`, `86-117` facade/connector capability contract | accurate |
-| 32 | `core/src/judge.ts:1-10` judge v1 shadow-only | accurate |
-| 33 | `brouter/src/route-decide.ts:1-24`, `115-134` route not lane/static fallback | accurate |
-| 34 | `brouter/src/decision-model.ts:1-17`, `68-100` typed judgment under enforce | accurate |
-| 35 | `ship.ts:1-9`, `715-728` “only proven exits 0” | **corrected** — implementation also exits 0 for explicit dry-run |
-| 36 | `pipeline/src/runner.ts:1376-1395`, `1456-1461` write-ahead/no blind refire | accurate |
-| 37 | `debt/src/collect.ts:91-121` unresolved debt vs host-resolved notes | accurate |
-| 38 | `debt/src/store.ts:28-33` machine-local/git-excluded debt ledger | accurate |
-| 39 | `archive.ts:1-13`, `60-75` fail-closed archive contract | partial — plausible and implemented around verdict surfaces, but audit relies heavily on declared header/usage |
-| 40 | `serve.ts:1-24` loopback/token/origin protections | partial — declared design plus code inspection, not an adversarial runtime test |
-| 41 | `hooks/run.sh:1-7`, `1185-1249`, `1272` no network fallback/fail-open | accurate |
-| 42 | `hooks.ts:3176-3243` hook-event dispatch coverage | accurate |
-| 43 | `benchmark/arena.ts:94-123` exit-status outcome and null metrics | accurate |
-| 44 | `commands/dogfood.ts:1076-1178` `--record` validation and refusal to fabricate paired results | accurate |
+|   # | Claim/citation cluster                                                                        | Result                                                                                                         |
+| --: | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+|   1 | `plugins.ts:1440-1466` group metadata and derived membership                                  | accurate                                                                                                       |
+|   2 | `index.ts:36-58` grouped commands mounted beside root plugins                                 | accurate                                                                                                       |
+|   3 | `specs/BRO-4-cli.spec.md:95-107` flat spellings as aliases/no bulk retirement                 | accurate                                                                                                       |
+|   4 | `commands/plugins.ts:1-20` dual registry/client-adapter surface                               | accurate                                                                                                       |
+|   5 | `commands/plugins.ts:1512-1565` adapter list/install/uninstall dispatch                       | accurate                                                                                                       |
+|   6 | `commands/clients.ts:278-330` adapter rows plus manifest rows/refusal                         | accurate; exposed “exact duplicate” overstatement                                                              |
+|   7 | `commands/clients.ts:354-424` overlapping mutation surface                                    | accurate as overlap, corrected as “exact duplicate”                                                            |
+|   8 | `rig.ts:512-514` `rig watch` deprecation warning                                              | accurate                                                                                                       |
+|   9 | `rig.ts:572-576` `rig install` deprecation warning                                            | accurate                                                                                                       |
+|  10 | `daemon.ts:91-99` usage omits `--rig`                                                         | accurate                                                                                                       |
+|  11 | `daemon.ts:960-979` parser branches on `--loop`, not strict unknown flags                     | accurate                                                                                                       |
+|  12 | `daemon.ts:1043-1047` daemon run dispatches loop or drive                                     | accurate                                                                                                       |
+|  13 | `drive.ts:1150-1155` drive warning                                                            | accurate                                                                                                       |
+|  14 | `loop.ts:1011-1016` loop warning                                                              | accurate                                                                                                       |
+|  15 | `test.ts:1-8` internal/dev test convenience                                                   | accurate                                                                                                       |
+|  16 | `buildstamp.ts:1-27` stamp as advisory build machinery                                        | accurate                                                                                                       |
+|  17 | `watchdog.ts:1-27` watchdog runbook/launch facts                                              | accurate                                                                                                       |
+|  18 | `plugins.ts:1113-1127` telemetry alias to `hooks perf`                                        | accurate                                                                                                       |
+|  19 | `plugins.ts:876-882`, `1214-1220` provider/providers distinct surfaces                        | accurate                                                                                                       |
+|  20 | `notify.ts:1-28` targeted/broadcast mailbox behavior                                          | accurate                                                                                                       |
+|  21 | `msg.ts:1-19` targeted session delivery/fallback                                              | accurate                                                                                                       |
+|  22 | `plugins.ts:1302-1319`, `1393-1398` query convenience vs generic run                          | accurate                                                                                                       |
+|  23 | `plugins.ts:1368-1375` top-level wait/mesh wait collision                                     | accurate                                                                                                       |
+|  24 | `pipeline/src/formula.ts:1-8`, `134-145` pipeline formula meaning                             | accurate                                                                                                       |
+|  25 | `convoy/src/types.ts:1-5` Beads formula/molecule ownership framing                            | accurate                                                                                                       |
+|  26 | `router-routes/src/formula.ts:1-24`, `73-96` routing formula meaning                          | accurate                                                                                                       |
+|  27 | `loop.ts:285-328` as lifecycle citation                                                       | **corrected** — wrong range; correct contract evidence is `loop.ts:1-13`                                       |
+|  28 | `convoy-run.ts:8-15`, `323-399` sequential queue behavior                                     | accurate                                                                                                       |
+|  29 | `delegate.ts:7-11`, `216`, `276` delegatedBy provenance                                       | accurate                                                                                                       |
+|  30 | `core/src/tasks.ts:394-459` explicit claim strength                                           | accurate                                                                                                       |
+|  31 | `core/src/connectors.ts:1-22`, `86-117` facade/connector capability contract                  | accurate                                                                                                       |
+|  32 | `core/src/judge.ts:1-10` judge v1 shadow-only                                                 | accurate                                                                                                       |
+|  33 | `brouter/src/route-decide.ts:1-24`, `115-134` route not lane/static fallback                  | accurate                                                                                                       |
+|  34 | `brouter/src/decision-model.ts:1-17`, `68-100` typed judgment under enforce                   | accurate                                                                                                       |
+|  35 | `ship.ts:1-9`, `715-728` “only proven exits 0”                                                | **corrected** — implementation also exits 0 for explicit dry-run                                               |
+|  36 | `pipeline/src/runner.ts:1376-1395`, `1456-1461` write-ahead/no blind refire                   | accurate                                                                                                       |
+|  37 | `debt/src/collect.ts:91-121` unresolved debt vs host-resolved notes                           | accurate                                                                                                       |
+|  38 | `debt/src/store.ts:28-33` machine-local/git-excluded debt ledger                              | accurate                                                                                                       |
+|  39 | `archive.ts:1-13`, `60-75` fail-closed archive contract                                       | partial — plausible and implemented around verdict surfaces, but audit relies heavily on declared header/usage |
+|  40 | `serve.ts:1-24` loopback/token/origin protections                                             | partial — declared design plus code inspection, not an adversarial runtime test                                |
+|  41 | `hooks/run.sh:1-7`, `1185-1249`, `1272` no network fallback/fail-open                         | accurate                                                                                                       |
+|  42 | `hooks.ts:3176-3243` hook-event dispatch coverage                                             | accurate                                                                                                       |
+|  43 | `benchmark/arena.ts:94-123` exit-status outcome and null metrics                              | accurate                                                                                                       |
+|  44 | `commands/dogfood.ts:1076-1178` `--record` validation and refusal to fabricate paired results | accurate                                                                                                       |
 
 Additional non-counted checks: package/registry counts, corpus size/oracle references, README requirements, npm metadata, GitHub check runs, Harbor docs, Beads charter, and gstack README/changelog.
 

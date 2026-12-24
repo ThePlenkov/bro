@@ -165,8 +165,7 @@ export function gitTryAsync(
 }
 
 type GitCommonDirCacheEntry =
-  | { value: string; expiresAt: number }
-  | { value: null; expiresAt: number; budgetMs: number };
+  { value: string; expiresAt: number } | { value: null; expiresAt: number; budgetMs: number };
 const GIT_COMMON_DIR_TIMEOUT_TTL_MS = 30_000;
 const GIT_COMMON_DIR_POSITIVE_TTL_MS = 60_000;
 const gitCommonDirCache = new Map<string, GitCommonDirCacheEntry>();

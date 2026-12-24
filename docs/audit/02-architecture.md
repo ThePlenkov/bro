@@ -144,22 +144,22 @@ Important boundary: `site/` is a static documentation/catalog frontend. It is pr
 
 ## 3. Durable state ownership — Verified As-Is
 
-| State plane | Owner of truth | Bro writes/reads | Durability and trust notes |
-| --- | --- | --- | --- |
-| `.beads` / Dolt database | **Beads (`bd`)**, behind `TaskStore` | Claims, task creation/close, molecule DAG state, provenance, formulas, merge-slot primitive | `bd` is invoked through a timeout-supervised wrapper; PATH lookup is the contract (`packages/core/src/bd.ts:1-19`, `123-169`). Shared across linked worktrees through git common-dir discovery (`commands/work.ts:25-29`). |
-| Git branches/worktrees | **git** | `bro work enter/leave/prune`, loop worktree lifecycle, stack edges | Filesystem isolation per worktree; state planes remain shared. Fresh branches have inherited upstream tracking cleared best-effort (`commands/work.ts:775-795`, `844-882`). |
-| `<git-common>/bro/hooks/<session>.*` | **bro hook machinery** | Arming markers, stop-gate one-shot markers, skill hint markers, perf/trace state | Arming is pure per-aspect file creation to avoid torn JSON (`hooks.ts:587-620`). Marker TTL is seven days (`hooks.ts:596`). |
-| `<git-common>/bro/hooks/goal/<session>.json` | **bro goal state** | Session-scoped goal lifecycle and verdict bookkeeping | Goal verdicts are advisory context only (`commands/goal.ts:13-27`, `223-359`). |
-| `<git-common>/bro/agents.json` and `<git-common>/bro/agents/` | **bro fleet registry**, backend connectors supply observations | Spawn rows, provenance, route/matrix/delegation fields, prompt/log/exit artifacts | Registry is shared across linked worktrees (`core/agents.ts:987-999`). Entries tolerate connector-private fields (`core/agents.ts:840-906`). |
-| `<git-common>/bro/pipeline/<run>.journal.jsonl` | **pipeline journal** | Write-ahead intents, verdicts, seeds, formula hash, customer identity, occupancy | Journal is the resume point; engines own side effects. Verdict-less intents go through recheck where required (`pipeline/src/runner.ts` header and `1376-1461`; `pipeline/src/journal.ts`). |
-| `<git-common>/bro/events.jsonl` | **bro lifecycle journal** | Append-only lifecycle transitions: claim, worktree, spawn, exit, gate, merge, close, etc. | Writers emit after transitions land; append order is sequence; file lock serializes; fail-open and self-capped (`core/src/lifecycle.ts:1-19`, `99-104`, `152-180`). |
-| `<git-common>/bro/act-state/`, `act-checks.jsonl`, `act-resolves.jsonl`, `watches/` | **bro act plane** | PR-state cache, check history, resolve ledger, watch markers | Watch markers prove live/detached waiters and feed stop-gate/session-start context (`packages/act/src/pending-watch.ts:1-10`, `90-104`). |
-| Task-store `slot('merge')` | **task backend**, usually bd | Merge critical-section coordination | Explicitly fail-open; unavailable slot never gates merge (`packages/act/src/merge-slot.ts:1-14`, `80-103`). It is coordination, not security enforcement. |
-| `<git-common>/bro/outcomes/outbox.jsonl` | **bro outcome reporter** | Router outcome intents and delivered markers | Intent is durable before delivery; deterministic event IDs make retries idempotent (`commands/outcome-report.ts:1-20`, `65-69`, `123-140`). |
-| `.agents/review-debt/` | **bro debt ledger**, machine-local | Harvest snapshots, ledger overlays, summaries | Machine-local by design; when inside a worktree it is appended to `.git/info/exclude` if not already ignored (`packages/debt/src/store.ts:1-4`, `28-33`, `45-115`). |
-| `<git-common>/bro/ship/<run>/` | **bro ship/pipeline evidence plane** | PR fast-path run records, proof bundles, full pipeline ship status | PR fast path writes evidence bundle only after landed-commit proof evaluation (`commands/ship.ts:1-14`, `320-330`). |
-| `<git-common>/bro/serve.json` | **local serve instance** | Discovery URL, pid, token | Token file mode 0600 is the same-UID local auth boundary (`commands/serve.ts:7-24`, `118-122`). |
-| Router decision store / brouter | **router-store/brouter experiment** | Spawn decisions, model matrix verdicts, outcome reports | Experimental routing/measurement plane. Formulas remain the working baseline; this is not proven control-plane truth. |
+| State plane                                                                         | Owner of truth                                                 | Bro writes/reads                                                                            | Durability and trust notes                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.beads` / Dolt database                                                            | **Beads (`bd`)**, behind `TaskStore`                           | Claims, task creation/close, molecule DAG state, provenance, formulas, merge-slot primitive | `bd` is invoked through a timeout-supervised wrapper; PATH lookup is the contract (`packages/core/src/bd.ts:1-19`, `123-169`). Shared across linked worktrees through git common-dir discovery (`commands/work.ts:25-29`). |
+| Git branches/worktrees                                                              | **git**                                                        | `bro work enter/leave/prune`, loop worktree lifecycle, stack edges                          | Filesystem isolation per worktree; state planes remain shared. Fresh branches have inherited upstream tracking cleared best-effort (`commands/work.ts:775-795`, `844-882`).                                                |
+| `<git-common>/bro/hooks/<session>.*`                                                | **bro hook machinery**                                         | Arming markers, stop-gate one-shot markers, skill hint markers, perf/trace state            | Arming is pure per-aspect file creation to avoid torn JSON (`hooks.ts:587-620`). Marker TTL is seven days (`hooks.ts:596`).                                                                                                |
+| `<git-common>/bro/hooks/goal/<session>.json`                                        | **bro goal state**                                             | Session-scoped goal lifecycle and verdict bookkeeping                                       | Goal verdicts are advisory context only (`commands/goal.ts:13-27`, `223-359`).                                                                                                                                             |
+| `<git-common>/bro/agents.json` and `<git-common>/bro/agents/`                       | **bro fleet registry**, backend connectors supply observations | Spawn rows, provenance, route/matrix/delegation fields, prompt/log/exit artifacts           | Registry is shared across linked worktrees (`core/agents.ts:987-999`). Entries tolerate connector-private fields (`core/agents.ts:840-906`).                                                                               |
+| `<git-common>/bro/pipeline/<run>.journal.jsonl`                                     | **pipeline journal**                                           | Write-ahead intents, verdicts, seeds, formula hash, customer identity, occupancy            | Journal is the resume point; engines own side effects. Verdict-less intents go through recheck where required (`pipeline/src/runner.ts` header and `1376-1461`; `pipeline/src/journal.ts`).                                |
+| `<git-common>/bro/events.jsonl`                                                     | **bro lifecycle journal**                                      | Append-only lifecycle transitions: claim, worktree, spawn, exit, gate, merge, close, etc.   | Writers emit after transitions land; append order is sequence; file lock serializes; fail-open and self-capped (`core/src/lifecycle.ts:1-19`, `99-104`, `152-180`).                                                        |
+| `<git-common>/bro/act-state/`, `act-checks.jsonl`, `act-resolves.jsonl`, `watches/` | **bro act plane**                                              | PR-state cache, check history, resolve ledger, watch markers                                | Watch markers prove live/detached waiters and feed stop-gate/session-start context (`packages/act/src/pending-watch.ts:1-10`, `90-104`).                                                                                   |
+| Task-store `slot('merge')`                                                          | **task backend**, usually bd                                   | Merge critical-section coordination                                                         | Explicitly fail-open; unavailable slot never gates merge (`packages/act/src/merge-slot.ts:1-14`, `80-103`). It is coordination, not security enforcement.                                                                  |
+| `<git-common>/bro/outcomes/outbox.jsonl`                                            | **bro outcome reporter**                                       | Router outcome intents and delivered markers                                                | Intent is durable before delivery; deterministic event IDs make retries idempotent (`commands/outcome-report.ts:1-20`, `65-69`, `123-140`).                                                                                |
+| `.agents/review-debt/`                                                              | **bro debt ledger**, machine-local                             | Harvest snapshots, ledger overlays, summaries                                               | Machine-local by design; when inside a worktree it is appended to `.git/info/exclude` if not already ignored (`packages/debt/src/store.ts:1-4`, `28-33`, `45-115`).                                                        |
+| `<git-common>/bro/ship/<run>/`                                                      | **bro ship/pipeline evidence plane**                           | PR fast-path run records, proof bundles, full pipeline ship status                          | PR fast path writes evidence bundle only after landed-commit proof evaluation (`commands/ship.ts:1-14`, `320-330`).                                                                                                        |
+| `<git-common>/bro/serve.json`                                                       | **local serve instance**                                       | Discovery URL, pid, token                                                                   | Token file mode 0600 is the same-UID local auth boundary (`commands/serve.ts:7-24`, `118-122`).                                                                                                                            |
+| Router decision store / brouter                                                     | **router-store/brouter experiment**                            | Spawn decisions, model matrix verdicts, outcome reports                                     | Experimental routing/measurement plane. Formulas remain the working baseline; this is not proven control-plane truth.                                                                                                      |
 
 ---
 
@@ -317,20 +317,20 @@ The ACP proxy implements the same seam in-process. A turn-end response is held w
 
 ### Advisory versus hard enforcement matrix
 
-| Mechanism | Verdict | Exact mechanism |
-| --- | --- | --- |
-| Session-start/post-compaction/prompt-submit lines | Advisory context | Connector hook lines become context; no decision block. |
-| Skill citation after mutation | Advisory | `armPostTool` returns text reminder once per session (`hooks.ts:2559-2566`). |
-| Goal reminder/judge verdict | Advisory | Source explicitly says never `decision:block` (`commands/goal.ts:25-27`, `223-227`). |
-| Stop guards | Advisory | Stop guards are additional context only, never decision block (`hooks.ts:2913-2915`). |
-| Passive gate state | Advisory | Unarmed aspects produce passive hints (`hooks.ts:2852-2855`). |
-| Armed stop gate | Hard within hook contract | Emits `decision:block`; ACP proxy discards held response and re-prompts once. |
-| PreTool connector/deadloop/waste verdict | Hard within hook contract | First block vetoes the tool call (`hooks.ts:2939-2967`). |
-| Permission policy | Hard within hook contract | Deny blocks; exact bro/bd self-tool commands auto-allow; otherwise ask (`hooks.ts:2352-2402`). |
-| Act merge | Hard inside bro | `cmdMerge` re-evaluates uncached and refuses blocked merge before host merge (`act-land.ts:275-287`, `299-316`). |
-| Pipeline gates/intents | Hard inside runner | Indeterminate gates park fail-closed; spawn-like unresolved intents never blind-refire. |
-| Spawn admission | Hard inside bro fleet | `SpawnError` kinds conflict/cap/input/config/refused/unavailable (`core/agents.ts:793-832`). |
-| Merge slot | Advisory/coordination | Explicitly fail-open; unavailable backend never gates merge (`act/src/merge-slot.ts:1-14`). |
+| Mechanism                                         | Verdict                   | Exact mechanism                                                                                                  |
+| ------------------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Session-start/post-compaction/prompt-submit lines | Advisory context          | Connector hook lines become context; no decision block.                                                          |
+| Skill citation after mutation                     | Advisory                  | `armPostTool` returns text reminder once per session (`hooks.ts:2559-2566`).                                     |
+| Goal reminder/judge verdict                       | Advisory                  | Source explicitly says never `decision:block` (`commands/goal.ts:25-27`, `223-227`).                             |
+| Stop guards                                       | Advisory                  | Stop guards are additional context only, never decision block (`hooks.ts:2913-2915`).                            |
+| Passive gate state                                | Advisory                  | Unarmed aspects produce passive hints (`hooks.ts:2852-2855`).                                                    |
+| Armed stop gate                                   | Hard within hook contract | Emits `decision:block`; ACP proxy discards held response and re-prompts once.                                    |
+| PreTool connector/deadloop/waste verdict          | Hard within hook contract | First block vetoes the tool call (`hooks.ts:2939-2967`).                                                         |
+| Permission policy                                 | Hard within hook contract | Deny blocks; exact bro/bd self-tool commands auto-allow; otherwise ask (`hooks.ts:2352-2402`).                   |
+| Act merge                                         | Hard inside bro           | `cmdMerge` re-evaluates uncached and refuses blocked merge before host merge (`act-land.ts:275-287`, `299-316`). |
+| Pipeline gates/intents                            | Hard inside runner        | Indeterminate gates park fail-closed; spawn-like unresolved intents never blind-refire.                          |
+| Spawn admission                                   | Hard inside bro fleet     | `SpawnError` kinds conflict/cap/input/config/refused/unavailable (`core/agents.ts:793-832`).                     |
+| Merge slot                                        | Advisory/coordination     | Explicitly fail-open; unavailable backend never gates merge (`act/src/merge-slot.ts:1-14`).                      |
 
 Security caveat: these are workflow controls inside bro-mediated paths. They are not a sandbox and cannot prevent a user/agent from bypassing bro and invoking `git`, `gh`, or provider CLIs directly.
 
@@ -397,19 +397,19 @@ Critical note: `admit: () => true` means ship intentionally authorizes spawn-lik
 
 ### Retry and cycle limits — Verified As-Is
 
-| Surface | Limit/recovery |
-| --- | --- |
-| Stop gate | One hard block per aspect per session; later demoted to hints. Goal reminders exempt because they are context only. |
-| ACP stop gate | Exactly one gate re-prompt; gate turn is never re-gated. |
-| Pipeline stage attempts | `maxAttempts` default 3 per stage entry. |
-| Pipeline wake cycles | `maxSteps` default 32 stage entries per wake; beyond parks as cycle exhaustion. |
-| Pipeline scoped fixes | `fixRounds` default 3. |
-| Convoy molecule attempts | CLI default 4; crashes/refusals burn attempts, wall waits do not. |
-| Convoy status probes | 10 consecutive status failures classify worker as lost. |
-| Convoy infra spawns | 3 consecutive spawn-level failures trip queue circuit breaker. |
-| Loop review fixes | `loop.fixRounds` default 3. |
-| Loop fast crash | death inside `crashExitMs` default 10s parks instead of reopening. |
-| Act green settle | green must hold `act.reviewSettleMinutes` before merge/settle. |
+| Surface                  | Limit/recovery                                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| Stop gate                | One hard block per aspect per session; later demoted to hints. Goal reminders exempt because they are context only. |
+| ACP stop gate            | Exactly one gate re-prompt; gate turn is never re-gated.                                                            |
+| Pipeline stage attempts  | `maxAttempts` default 3 per stage entry.                                                                            |
+| Pipeline wake cycles     | `maxSteps` default 32 stage entries per wake; beyond parks as cycle exhaustion.                                     |
+| Pipeline scoped fixes    | `fixRounds` default 3.                                                                                              |
+| Convoy molecule attempts | CLI default 4; crashes/refusals burn attempts, wall waits do not.                                                   |
+| Convoy status probes     | 10 consecutive status failures classify worker as lost.                                                             |
+| Convoy infra spawns      | 3 consecutive spawn-level failures trip queue circuit breaker.                                                      |
+| Loop review fixes        | `loop.fixRounds` default 3.                                                                                         |
+| Loop fast crash          | death inside `crashExitMs` default 10s parks instead of reopening.                                                  |
+| Act green settle         | green must hold `act.reviewSettleMinutes` before merge/settle.                                                      |
 
 ### Concurrency — Verified As-Is
 
@@ -585,17 +585,17 @@ sequenceDiagram
 
 ### Beads / Herdr / other systems — Verified As-Is with explicit boundary notes
 
-| Dependency | Ends where | Bro begins |
-| --- | --- | --- |
-| **bd / Beads** | Owns durable task rows, actor identity, claims, formulas, molecule DAG, dependency edges, close reasons, provenance, merge-slot primitive. Bro does not implement Dolt storage or bd claim atomicity. | Bro chooses/schedules (`next`), classifies molecule steps, orchestrates convoy/loop, writes work orders, derives lifecycle verdicts, projects debt/retro/spec records through the task facade. |
-| **git** | Owns branches, worktrees, merge mechanics, common-git-dir layout. | Bro creates sibling worktrees, clears dangerous inherited upstream config, uses common dir as shared state anchor, and builds lifecycle/policy around git state. |
-| **gh/glab/review host** | Owns PRs, checks, threads, reviewers, mergeability, approvals, host merge/queue APIs. | Bro normalizes through `ReviewFacade`, computes gate blockers, drives fix/defer/merge workflow, harvests merged-PR threads into debt. |
-| **agent providers/ACP/CLI backends** | Own model execution, provider account/quota/rate behavior, ACP protocol peer behavior, actual worker process/session. | Bro composes prompts, resolves lanes/providers/models, applies admission/walls/budgets, records registry provenance, supervises lifecycle, proxies hook policy for ACP. |
-| **Herdr** | Owns workspaces, panes, agent process startup and socket/control plane. | Bro can spawn through a herdr AgentConnector and can report task completion back into panes when env/config gates enable it. The external plugin manifest claims pull-only ignorance, which conflicts with the first-class connector. |
-| **External merge queue** | Once enqueue succeeds, owns actual landing timing/merge. | Bro evaluates gate, enqueues, records lifecycle, and defers cleanup. It must not treat enqueued as merged. |
-| **judge/provider routing stack** | Judge connector/provider answers decisions; router-store/brouter records experiments/outcomes. | Bro asks deterministic questions at defined seams, journals verdicts, enforces only when mode says enforce. Shadow/matrix routing is experimental. |
-| **NATS/GitHub/Wasteland/local transports** | Own message/issue/board transport and remote persistence. | `@broject/mesh` maps beads/envelopes/claims/results onto those transports and wires inter-rig dependencies. |
-| **OTLP collector** | Owns trace ingestion/storage. | Bro emits best-effort telemetry; collector absence must not alter control flow. |
+| Dependency                                 | Ends where                                                                                                                                                                                            | Bro begins                                                                                                                                                                                                                            |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **bd / Beads**                             | Owns durable task rows, actor identity, claims, formulas, molecule DAG, dependency edges, close reasons, provenance, merge-slot primitive. Bro does not implement Dolt storage or bd claim atomicity. | Bro chooses/schedules (`next`), classifies molecule steps, orchestrates convoy/loop, writes work orders, derives lifecycle verdicts, projects debt/retro/spec records through the task facade.                                        |
+| **git**                                    | Owns branches, worktrees, merge mechanics, common-git-dir layout.                                                                                                                                     | Bro creates sibling worktrees, clears dangerous inherited upstream config, uses common dir as shared state anchor, and builds lifecycle/policy around git state.                                                                      |
+| **gh/glab/review host**                    | Owns PRs, checks, threads, reviewers, mergeability, approvals, host merge/queue APIs.                                                                                                                 | Bro normalizes through `ReviewFacade`, computes gate blockers, drives fix/defer/merge workflow, harvests merged-PR threads into debt.                                                                                                 |
+| **agent providers/ACP/CLI backends**       | Own model execution, provider account/quota/rate behavior, ACP protocol peer behavior, actual worker process/session.                                                                                 | Bro composes prompts, resolves lanes/providers/models, applies admission/walls/budgets, records registry provenance, supervises lifecycle, proxies hook policy for ACP.                                                               |
+| **Herdr**                                  | Owns workspaces, panes, agent process startup and socket/control plane.                                                                                                                               | Bro can spawn through a herdr AgentConnector and can report task completion back into panes when env/config gates enable it. The external plugin manifest claims pull-only ignorance, which conflicts with the first-class connector. |
+| **External merge queue**                   | Once enqueue succeeds, owns actual landing timing/merge.                                                                                                                                              | Bro evaluates gate, enqueues, records lifecycle, and defers cleanup. It must not treat enqueued as merged.                                                                                                                            |
+| **judge/provider routing stack**           | Judge connector/provider answers decisions; router-store/brouter records experiments/outcomes.                                                                                                        | Bro asks deterministic questions at defined seams, journals verdicts, enforces only when mode says enforce. Shadow/matrix routing is experimental.                                                                                    |
+| **NATS/GitHub/Wasteland/local transports** | Own message/issue/board transport and remote persistence.                                                                                                                                             | `@broject/mesh` maps beads/envelopes/claims/results onto those transports and wires inter-rig dependencies.                                                                                                                           |
+| **OTLP collector**                         | Owns trace ingestion/storage.                                                                                                                                                                         | Bro emits best-effort telemetry; collector absence must not alter control flow.                                                                                                                                                       |
 
 ---
 
@@ -617,7 +617,7 @@ sequenceDiagram
 
 ### Verified tensions / not proven by owner intent
 
-- There *are* supervisory/control-plane runtimes: loop, convoy, daemon/watch/serve, pipeline. Whether they are “optional companion automation” or de facto central control depends on deployment, not just architecture.
+- There _are_ supervisory/control-plane runtimes: loop, convoy, daemon/watch/serve, pipeline. Whether they are “optional companion automation” or de facto central control depends on deployment, not just architecture.
 - No measurement in the audited code proves the inexpensive-model reliability/cost hypothesis.
 - The recursive delegation story has provenance but lacks a dedicated recursion bound/cycle guard.
 - README hook-resolution text claiming an npx fallback is stale relative to `hooks/run.sh`.
@@ -625,11 +625,11 @@ sequenceDiagram
 
 ### Epistemic classification of the major machinery
 
-| Category | Machinery |
-| --- | --- |
-| **Source-verified baseline machinery** | Plugin/CLI dispatch; host hooks; task claiming; sibling worktrees; convoy molecules; loop supervision; act gate/merge; review-debt harvest; retro beads; pipeline formulas and journals; fleet spawn admission. “Source-verified” here means the implementation and tests were read; this audit did not execute an end-to-end runtime workflow. |
-| **Experimental / mode-gated** | Fleet router, matrix, spawn-decider shadow/enforce routing; routed outcome measurements; mesh federation transports; some plane-catalog/serve surfaces. These may affect behavior only when configured/armed; they are not evidence that model-driven routing is the baseline. |
-| **Target proposal / unmeasured hypothesis** | “External process control improves reliability/cost on inexpensive models”; recursive peer delegation as a safe general coordination pattern; bro remaining purely a companion while operating autonomous loops. The code contains mechanisms relevant to these hypotheses, not measurements proving them. |
+| Category                                    | Machinery                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Source-verified baseline machinery**      | Plugin/CLI dispatch; host hooks; task claiming; sibling worktrees; convoy molecules; loop supervision; act gate/merge; review-debt harvest; retro beads; pipeline formulas and journals; fleet spawn admission. “Source-verified” here means the implementation and tests were read; this audit did not execute an end-to-end runtime workflow. |
+| **Experimental / mode-gated**               | Fleet router, matrix, spawn-decider shadow/enforce routing; routed outcome measurements; mesh federation transports; some plane-catalog/serve surfaces. These may affect behavior only when configured/armed; they are not evidence that model-driven routing is the baseline.                                                                  |
+| **Target proposal / unmeasured hypothesis** | “External process control improves reliability/cost on inexpensive models”; recursive peer delegation as a safe general coordination pattern; bro remaining purely a companion while operating autonomous loops. The code contains mechanisms relevant to these hypotheses, not measurements proving them.                                      |
 
 ---
 

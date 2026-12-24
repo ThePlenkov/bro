@@ -56,6 +56,11 @@ export interface FleetPaneState {
   /** The session-owning agent's native log — the pane's fallback
    *  stream when no ACP attach resolves. */
   log?: string;
+  /** The workspace is agent-owned — a live registry agent with no
+   *  session bind drives the tree (spec bro-2dc). The doc carries the
+   *  fact so the pane's robotsRead never re-derives it from the
+   *  registry. Display-only: the lane itself is untouched. */
+  agentOwned?: boolean;
   /** The workspace's lane kind (spec bro-l8wqu) — 'acp' when the
    *  session-owning agent's provider resolves `type === 'acp'`: the
    *  workspace composes exactly one pane (the session view) and its

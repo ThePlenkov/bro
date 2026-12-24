@@ -25,7 +25,13 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { type Node as JsonNode, parse, type ParseError, parseTree, printParseErrorCode } from 'jsonc-parser';
+import {
+  type Node as JsonNode,
+  parse,
+  type ParseError,
+  parseTree,
+  printParseErrorCode,
+} from 'jsonc-parser';
 import { type BrouterConfig, parseBrouter, SpawnFormulaConfigError } from './brouter.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDir } from './git.ts';
 import {

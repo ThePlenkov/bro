@@ -1,11 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import plugin, {
-  lruGet,
-  lruSet,
-  MAX_SESSION_CACHE_ENTRIES,
-  toolSucceeded,
-} from './opencode.ts';
+import plugin, { lruGet, lruSet, MAX_SESSION_CACHE_ENTRIES, toolSucceeded } from './opencode.ts';
 
 // Modern OpenCode server plugin only (https://opencode.ai/docs/build/plugins/server/).
 // Behavioral coverage lives in opencode.setup.test.ts (BroSetup).

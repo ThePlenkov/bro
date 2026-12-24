@@ -610,10 +610,7 @@ function completionCommandRow(command) {
 function completionContractJson() {
   const cli = readJson('contract/cli.json');
   const groups = Object.fromEntries(
-    Object.entries(cli.groups ?? {}).map(([name, group]) => [
-      name,
-      { summary: group?.summary },
-    ])
+    Object.entries(cli.groups ?? {}).map(([name, group]) => [name, { summary: group?.summary }])
   );
   const commands = Object.fromEntries(
     Object.entries(cli.commands ?? {})

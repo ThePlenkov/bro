@@ -50,8 +50,14 @@ export function mergeProfiles(
     return out;
   };
   return {
-    personality: mergeList(base.personality, layerFragments.map(l => l.personality)),
-    behavior: mergeList(base.behavior, layerFragments.map(l => l.behavior)),
+    personality: mergeList(
+      base.personality,
+      layerFragments.map(l => l.personality)
+    ),
+    behavior: mergeList(
+      base.behavior,
+      layerFragments.map(l => l.behavior)
+    ),
   };
 }
 

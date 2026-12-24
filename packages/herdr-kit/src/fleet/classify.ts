@@ -52,6 +52,10 @@ export interface TreeProjection {
    *  workspace's one human pane is the session view (🤖 label);
    *  absent/false is the interactive-fallback set (⚙️ label). */
   acp?: boolean;
+  /** A live registry-backed bro agent owns this worktree (bro-2dc) —
+   *  true whatever the provider type is; foreign host sessions never
+   *  set it. The label renders 🤖 for this as for the acp lane. */
+  agentOwned?: boolean;
   /** The session-owning agent's `.events.jsonl` archive — the pane's
    *  live cross-process stream (spec bro-l8wqu). */
   events?: string;
@@ -207,13 +211,15 @@ export function statusString(p: TreeProjection): string {
 }
 
 /** The managed workspace's label — `<lane-icon> <worktree-name>`.
- *  🤖 stays on the acp lane (a headless robot owns the session pane);
+ *  🤖 marks a bro-owned agent session: the acp lane (a headless robot
+ *  owns the session pane) or any live registry-backed bro agent on a
+ *  CLI provider (bro-2dc amends the bro-l8wqu operator decision).
  *  ⚙️ marks every other managed lane — interactive claim/marker/loop
- *  arms and non-acp workers alike (spec bro-l8wqu, operator decision).
- *  The LED carries the state, the name is the identity — the detail
- *  stays on the `status` token and in the status pane. */
+ *  arms with no live bro agent. The LED carries the state, the name is
+ *  the identity — the detail stays on the `status` token and in the
+ *  status pane. */
 export function labelFor(worktreePath: string, proj: TreeProjection): string {
-  return `${proj.acp === true ? '🤖' : '⚙️'} ${basename(worktreePath)}`;
+  return `${proj.acp === true || proj.agentOwned === true ? '🤖' : '⚙️'} ${basename(worktreePath)}`;
 }
 
 // --- the native LED (spec bro-awqde → bro-idsat) ---------------------------------
@@ -436,7 +442,14 @@ export function projectTree(i: TreeInput): {
     ...workerState(workerCands(i), i.stallMin),
     ...prFor(i.branch, slug, i.beads, i.act, i.now),
     armed: i.claim !== undefined || i.markerArmed,
-    ...definedFields({ agent: driverAgent(i.agents) }),
+    ...definedFields({
+      agent: driverAgent(i.agents),
+      // registry rows never carry `session` — foreign host sessions always
+      // do (bro-2dc): the robot marks bro's own agents, not the user's
+      agentOwned: i.agents.some(a => a.live && a.session === undefined)
+        ? (true as const)
+        : undefined,
+    }),
     ...sessionFields(sessionOwner(i.agents)),
   };
   const title = treeTitle(i, slug);

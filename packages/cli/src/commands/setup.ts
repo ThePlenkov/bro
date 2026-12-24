@@ -228,9 +228,9 @@ function editConnectorEntries(
   before: Record<string, unknown>,
   connectors: Record<string, unknown>
 ): string {
-  const prevMap = (typeof before.connectors === 'object' && before.connectors !== null
-    ? before.connectors
-    : {}) as Record<string, unknown>;
+  const prevMap = (
+    typeof before.connectors === 'object' && before.connectors !== null ? before.connectors : {}
+  ) as Record<string, unknown>;
   let out = text;
   for (const [name, entry] of Object.entries(connectors)) {
     // eslint-disable-next-line security/detect-object-injection -- names iterate the connectors object setup is writing, never external input
@@ -356,7 +356,10 @@ function ensureLocalConfigExcluded(): void {
  *  Extracted flat: nesting this inside writeConfig's filter arrow was
  *  the depth-2 block codescene flags as a bumpy road. */
 function connectorsChanged(prev: unknown, value: object): boolean {
-  const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<string, unknown>;
+  const prevMap = (typeof prev === 'object' && prev !== null ? prev : {}) as Record<
+    string,
+    unknown
+  >;
   // eslint-disable-next-line security/detect-object-injection -- keys iterate the connectors object setup is writing, never external input
   return Object.entries(value as Record<string, unknown>).some(([k, v]) => differs(prevMap[k], v));
 }

@@ -160,11 +160,17 @@ function armedSet(p: Planes): Map<string, ArmedTree> {
 
 /** The open-time label matches the daemon projector's contract —
  * `<lane-icon> <worktree-name>`: 🤖 on the acp lane (a headless robot
- * owns the session pane), ⚙️ on every other managed lane (spec
- * bro-l8wqu, operator decision) — so a fresh workspace never flashes
- * a bead title or raw slug the next pass would overwrite anyway. */
-function desiredLabel(tree: ArmedTree, lane: Lane | undefined): string {
-  return `${lane === 'acp' ? '🤖' : '⚙️'} ${basename(tree.path)}`;
+ * owns the session pane) and now also on agent-owned trees (bro-2dc
+ * amends the bro-l8wqu operator decision: any live registry-backed bro
+ * agent wears the robot, whatever its provider), ⚙️ on every other
+ * managed lane — so a fresh workspace never flashes a bead title or raw
+ * slug the next pass would overwrite anyway. */
+export function desiredLabel(
+  tree: { path: string },
+  lane: Lane | undefined,
+  robot: boolean
+): string {
+  return `${lane === 'acp' || robot ? '🤖' : '⚙️'} ${basename(tree.path)}`;
 }
 
 interface WsCtx {
@@ -277,7 +283,11 @@ function convergeWorkspaces(
     // where the session pane has something to show — an armed tree
     // with nothing recorded is an empty window, never opened
     if (!viewable.has(t.path)) continue;
-    const ws = ensureWorkspace(t, desiredLabel(t, laneOf(p.lanes, t.path)), ctx);
+    const ws = ensureWorkspace(
+      t,
+      desiredLabel(t, laneOf(p.lanes, t.path), p.robots[t.path] as boolean),
+      ctx
+    );
     if (ws !== undefined) wsForPath.set(t.path, ws);
   }
   return wsForPath;

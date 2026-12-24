@@ -54,7 +54,9 @@ function assertProfileObject(raw: unknown): asserts raw is Record<string, unknow
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new Error('bro.config: profile expects an object with personality/behavior fragments');
   }
-  const unknownKey = Object.keys(raw).find(key => !(PROFILE_KEYS as readonly string[]).includes(key));
+  const unknownKey = Object.keys(raw).find(
+    key => !(PROFILE_KEYS as readonly string[]).includes(key)
+  );
   if (unknownKey !== undefined) {
     throw new Error(
       `bro.config: profile has unknown key "${unknownKey}" — expected personality/behavior`
