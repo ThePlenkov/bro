@@ -1,0 +1,62 @@
+---
+
+name: groom
+description: "Use when the user invokes /groom or asks to reset the repo to a clean synced state — checkout the default branch, retire merged worktrees/branches; remote and bead-sweep legs opt-in. Thin wrapper over `bro groom` — mechanics live in the CLI (spec: specs/bro-zml.spec.md)."
+---
+
+# /groom (bro)
+
+**All mechanics live in the `bro` CLI.** This skill is policy only.
+
+`bro groom` is the repo analogue of a session `/clear`: one command
+returns the rig to a clean, synced state on the default branch and
+sweeps the local residue landed work left behind — merged worktrees,
+merged local branches, optionally merged remote branches and the bead
+outflow.
+
+## The contract
+
+- Every deletion is gated on a git merge proof
+  (`merge-base --is-ancestor` against `origin/<target>`). Unmerged
+  work is **never** deleted — not even by `--force`.
+- `--force` bypasses only bro's liveness/dirty pre-checks; git's own
+  protections are never bypassed (a dirty `git switch` still fails).
+- The checkout and pull act on the **main** checkout — running groom
+  from a linked worktree switches the main checkout and says so.
+- `pull --ff-only` only: a diverged upstream is a loud refusal (exit 1)
+  and a hand-fix — never an automatic rebase. No upstream = skipped
+  with a note.
+- A missing `origin/<target>` disables the clean legs (fail-closed):
+  without a proof ref, nothing is deleted.
+- The sweep leg is best-effort: a `bro sweep run` gate refusal (or an
+  absent store) is reported as `sweep skipped` and does not fail groom.
+
+## Commands
+
+| Command                                                           | What it does                                                          |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `bro groom [--remote] [--sweep] [--dry-run] [--force] [<branch>]` | guard → checkout → ff-pull → clean merged worktrees/branches → report |
+
+- `[<branch>]` — checkout target override (implies the checkout leg);
+  default resolves `origin/HEAD` via config `groom.checkout`.
+- `--remote` — also delete merged remote branches on `origin` only.
+- `--sweep` — chain `bro sweep run` (the bead outflow) after the git legs.
+- `--dry-run` — print the whole plan without acting.
+- `--force` — proceed despite dirty/live pre-checks; merge proofs stay absolute.
+
+## Config (bro.config.json, key `groom`)
+
+| Key        | Default     | Meaning                                                                          |
+| ---------- | ----------- | -------------------------------------------------------------------------------- |
+| `checkout` | `"default"` | `false` skips the switch/pull leg; `"default"` = `origin/HEAD`; or a branch name |
+| `clean`    | `"local"`   | `"all"` adds the remote-branch leg without the flag; `false` cleans nothing      |
+| `sweep`    | `false`     | `true` chains the bead outflow after the git legs                                |
+
+## Policy
+
+- Run groom after work lands — it is the end-of-work ritual, not a
+  scheduler job; for scheduled disposal wire `bro sweep run` instead.
+- Groom targets `origin` only. A second host (a review fork) is never
+  groomed by implication.
+- Kept residue is always reported — read the `kept:` lines before
+  re-running with `--force`.
