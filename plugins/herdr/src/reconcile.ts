@@ -285,7 +285,7 @@ function convergeWorkspaces(
     if (!viewable.has(t.path)) continue;
     const ws = ensureWorkspace(
       t,
-      desiredLabel(t, laneOf(p.lanes, t.path), p.robots[t.path] === true),
+      desiredLabel(t, laneOf(p.lanes, t.path), p.robots[t.path] as boolean),
       ctx
     );
     if (ws !== undefined) wsForPath.set(t.path, ws);

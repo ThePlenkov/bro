@@ -69,6 +69,7 @@ export function robotsRead(common: string): Record<string, true> {
       if (typeof d.worktree !== 'string' || d.agentOwned !== true) continue;
       out[d.worktree] = true;
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalizing the state doc's own recorded worktree path, not user input
         out[realpathSync(d.worktree)] = true;
       } catch {
         // unresolved spelling — the doc's own key still lands
