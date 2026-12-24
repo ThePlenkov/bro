@@ -2111,7 +2111,11 @@ function spawnEnvironment(env, mode) {
 *  exit-code policy stay with the caller; `done` resolves exactly once,
 *  on 'close' or 'error' (a spawn failure still surfaces via `error`
 *  with its message merged into `err`). */
-function spawnCollect(cmd, args, cwd, env, opts) {
+function spawnCollect(cmd, args, cwd, env, 
+/** `detached` puts the child at the head of its own process group so a
+*  caller can `process.kill(-proc.pid)` the whole supervised tree
+*  (bd's `timeout` supervisor + bd) instead of just the direct child. */
+opts) {
 	const proc = spawn(cmd, args, {
 		cwd,
 		detached: opts?.detached,
@@ -2523,7 +2527,10 @@ function bd(args, cwd) {
 /** Non-throwing bd — same contract as gitTry for paths where beads is
 *  optional (merge slot, hooks): a missing binary or absent database must
 *  degrade, not stall. */
-function bdTry(args, timeoutMs = bdTimeoutMs(), cwd) {
+function bdTry(args, timeoutMs = bdTimeoutMs(), 
+/** Run bd against another store dir — the global queue lives outside
+*  the project checkout, so callers pass it explicitly. */
+cwd) {
 	const s = supervised(args, timeoutMs);
 	const proc = spawnSync(s.cmd, s.argv, {
 		cwd,
@@ -7698,7 +7705,12 @@ function deepMerge(base, overlay) {
 /** Reads the raw layer objects loadConfig merges — exported so `bro
 *  doctor` reports effective layers and per-section provenance from the
 *  same load path instead of re-reading files. */
-function loadConfigLayers(cwd = process.cwd(), only) {
+function loadConfigLayers(cwd = process.cwd(), 
+/** Restrict the scan to these layers — the host gateway reads ONLY the
+*  global file so a state dir inside a checkout (or a dotfiles $HOME)
+*  can't smuggle repo-level serve.backend/providers into the shared
+*  listener's config. */
+only) {
 	const base = resolve(cwd);
 	const cacheDir = hookCacheDir(base);
 	let projectDirs = null;
@@ -7929,7 +7941,12 @@ function dropUnpinnedRoutingEntries(config) {
 		} else row.chain = chain;
 	}
 }
-function loadConfig(cwd = process.cwd(), sections = {}, only) {
+function loadConfig(cwd = process.cwd(), 
+/** Plugin-registered section schemas — key = configKey, applied over the
+*  merged raw. A throwing schema falls back to schema(undefined). */
+sections = {}, 
+/** Layer subset — forwarded to loadConfigLayers. */
+only) {
 	return configFromLayers(loadConfigLayers(cwd, only), sections);
 }
 /** Relative specs anchor at the config's own dir — an inherited config's
@@ -7966,7 +7983,6 @@ const EXIT = {
 	timeout: 4
 };
 EXIT.ok, EXIT.error, EXIT.usage, EXIT.actionable, EXIT.timeout;
-Number.isInteger;
 String.raw`\S`, String.raw`\S`;
 // packages/core/src/stacks.ts
 /**
