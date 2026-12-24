@@ -46,7 +46,27 @@ function repoEnv(args: string[]): NodeJS.ProcessEnv | undefined {
 const GIT_COMMAND_ARG = /^(--(upload-pack|receive-pack|exec|template)(=|$)|ext::)/;
 const GIT_COMMAND_FLAGS = new Set(['--upload-pack', '--receive-pack', '--exec', '--template']);
 
+/** `-c key=value` config overrides are a second command-runner surface:
+ *  exec-capable keys (`core.sshCommand`, `core.gitProxy`, `*.program`,
+ *  `credential.helper=!cmd`, `diff.external`, `core.pager`, …) make the
+ *  next git operation spawn argv data. Real call sites pin identity and
+ *  display config only (`user.name`, `status.showUntrackedFiles`), so a
+ *  key matching the exec surface is rejected, never forwarded. */
+const GIT_EXEC_CONFIG_KEY =
+  /(command|gitproxy|hookspath|fsmonitor|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell|^alias\.|textconv|\.cmd$|^web\.browser|^browser\.|^man\.viewer|^instaweb\.)/i;
+
+/** `-c`, `--config` and `--config-env` all consume the next arg as a
+ *  key=value(ish) pair whose key decides exec capability. */
+const GIT_CONFIG_FLAGS = new Set(['-c', '--config', '--config-env']);
+
 export function assertGitArgs(args: string[]): void {
+  // Lookahead without indexing, carried as iteration state. The runner
+  // check applies to EVERY token including consumed config values —
+  // whether a `-c` token is git's config flag or another option's own
+  // value (`--server-option -c`) is undecidable without full option
+  // parsing, so the key scan is additive caution and never skips the
+  // runner surface. Overcaution on data-shaped values is fail-closed.
+  let configValuePosition = false;
   for (const a of args) {
     // Git accepts both --upload-pack=<command> and
     // --upload-pack <command>. Reject the standalone spellings too:
@@ -54,6 +74,13 @@ export function assertGitArgs(args: string[]): void {
     // command even though it does not itself match GIT_COMMAND_ARG.
     if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) {
       throw new Error(`git arg rejected — command-runner flag: ${a}`);
+    }
+    // flat, no nested conditional blocks: capture-then-update keeps the
+    // value-position scan at loop depth 1 (codescene bumpy-road seam)
+    const wasValuePosition: boolean = configValuePosition;
+    configValuePosition = !wasValuePosition && GIT_CONFIG_FLAGS.has(a);
+    if (wasValuePosition && GIT_EXEC_CONFIG_KEY.test(a.split('=', 1)[0])) {
+      throw new Error(`git arg rejected — exec-capable config key: ${a.split('=', 1)[0]}`);
     }
   }
 }

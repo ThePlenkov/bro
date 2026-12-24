@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  assertGitArgs,
   gitCommonDir,
   gitCommonDirAsync,
   stateCommonDir,
@@ -49,6 +50,49 @@ describe('git command-runner arguments', () => {
       assert.equal(result.code, 128, args[0]);
       assert.match(result.err, /command-runner flag/);
     }
+  });
+
+  test('rejects exec-capable -c config keys, keeps benign overrides legal', () => {
+    for (const args of [
+      ['-c', 'core.sshCommand=echo injected', 'fetch'],
+      ['-c', 'core.gitProxy=echo injected', 'fetch'],
+      ['-c', 'core.hooksPath=/tmp/evil-hooks', 'fetch'],
+      ['-c', 'core.fsmonitor=echo-injected', 'status'],
+      ['-c', 'alias.review=!echo injected', 'review'],
+      ['-c', 'diff.text.x.textconv=echo injected', 'diff'],
+      ['-c', 'credential.helper=!echo injected', 'fetch'],
+      ['-c', 'gpg.program=echo injected', 'log'],
+      ['-c', 'diff.external=echo injected', 'diff'],
+      ['--config', 'core.pager=echo injected', 'log'],
+      ['--config-env', 'core.sshCommand=EVIL_ENV', 'fetch'],
+    ]) {
+      const result = gitTry(args);
+      assert.equal(result.code, 128, args[1]);
+      assert.match(result.err, /exec-capable config key/);
+    }
+    // the real call sites must stay legal — identity pinning and
+    // display config are not exec surface
+    for (const args of [
+      ['-c', 'user.name=bro-dogfood', 'commit'],
+      ['-c', 'user.email=dogfood@localhost', 'commit'],
+      ['-c', 'status.showUntrackedFiles=all', 'status'],
+    ]) {
+      assertGitArgs(args); // must not throw
+    }
+  });
+
+  test('a -c token in another option’s value position never shields runner flags', () => {
+    // coderabbit probe: git consumes `-c` as the --server-option value,
+    // so the pair scan must never skip the runner check on any token
+    const result = gitTry([
+      'ls-remote',
+      '--server-option',
+      '-c',
+      '--upload-pack=echo injected',
+      '/tmp/nonexistent-repo',
+    ]);
+    assert.equal(result.code, 128);
+    assert.match(result.err, /command-runner flag/);
   });
 });
 

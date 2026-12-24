@@ -99,7 +99,14 @@ function spawnTarget(file: string, args: string[]): { file: string; args: string
     return { file, args };
   }
   return {
-    file: process.env.ComSpec ?? 'cmd.exe',
+    // the `/d /s /c` flag grammar is cmd.exe's own, and the binary is
+    // the bare constant — never process.env.ComSpec, a raw environment
+    // path flowing into the shell binary (CodeQL
+    // js/shell-command-injection-from-environment). PATH resolution
+    // finds the system interpreter the same way the ComSpec fallback
+    // always did; a poisoned PATH is outside the process-env threat
+    // model (it already owns every other spawn).
+    file: 'cmd.exe',
     args: ['/d', '/s', '/c', cmdQuote(file), ...args.map(cmdQuote)],
   };
 }
