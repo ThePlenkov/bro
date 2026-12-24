@@ -147,6 +147,7 @@ function cleanLocalLeg(
     }
     if (rep.dryRun) {
       console.log(`groom: would remove worktree ${w.path}`);
+      rep.removedWorktrees.push(w.path);
       continue;
     }
     if (removeMergedWorktree(w.path, w, main)) {
@@ -168,6 +169,7 @@ function cleanLocalLeg(
     }
     if (rep.dryRun) {
       console.log(`groom: would retire branch ${name}`);
+      rep.retiredBranches.push(name);
       continue;
     }
     deleteMergedLocalBranch(name, sha);
@@ -204,6 +206,7 @@ function cleanRemoteLeg(target: string, tip: string | undefined, rep: GroomRepor
     }
     if (rep.dryRun) {
       console.log(`groom: would delete origin/${name}`);
+      rep.deletedRemote.push(name);
       continue;
     }
     if (gitTry(['push', 'origin', '--delete', name]).code === 0) {
