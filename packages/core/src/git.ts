@@ -53,23 +53,21 @@ const GIT_COMMAND_FLAGS = new Set(['--upload-pack', '--receive-pack', '--exec', 
  *  display config only (`user.name`, `status.showUntrackedFiles`), so a
  *  key matching the exec surface is rejected, never forwarded. */
 const GIT_EXEC_CONFIG_KEY =
-  /(command|gitproxy|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell)/i;
+  /(command|gitproxy|hookspath|fsmonitor|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell|^alias\.|textconv|\.cmd$|^web\.browser|^browser\.|^man\.viewer|^instaweb\.)/i;
+
+/** `-c`, `--config` and `--config-env` all consume the next arg as a
+ *  key=value(ish) pair whose key decides exec capability. */
+const GIT_CONFIG_FLAGS = new Set(['-c', '--config', '--config-env']);
 
 export function assertGitArgs(args: string[]): void {
-  // lookahead without indexing: `-c`/`--config` consume the NEXT arg as
-  // key=value, so the value position is carried as iteration state and
-  // the key scan runs on the value itself. `-ckey=value` is not a
-  // spelling git accepts — the pair form is the whole surface.
+  // Lookahead without indexing, carried as iteration state. The runner
+  // check applies to EVERY token including consumed config values —
+  // whether a `-c` token is git's config flag or another option's own
+  // value (`--server-option -c`) is undecidable without full option
+  // parsing, so the key scan is additive caution and never skips the
+  // runner surface. Overcaution on data-shaped values is fail-closed.
   let configValuePosition = false;
   for (const a of args) {
-    if (configValuePosition) {
-      configValuePosition = false;
-      const key = a.split('=', 1)[0];
-      if (GIT_EXEC_CONFIG_KEY.test(key)) {
-        throw new Error(`git arg rejected — exec-capable config key: ${key}`);
-      }
-      continue;
-    }
     // Git accepts both --upload-pack=<command> and
     // --upload-pack <command>. Reject the standalone spellings too:
     // otherwise the next, caller-provided argument becomes an executable
@@ -77,7 +75,15 @@ export function assertGitArgs(args: string[]): void {
     if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) {
       throw new Error(`git arg rejected — command-runner flag: ${a}`);
     }
-    configValuePosition = a === '-c' || a === '--config';
+    if (configValuePosition) {
+      configValuePosition = false;
+      const key = a.split('=', 1)[0];
+      if (GIT_EXEC_CONFIG_KEY.test(key)) {
+        throw new Error(`git arg rejected — exec-capable config key: ${key}`);
+      }
+    } else {
+      configValuePosition = GIT_CONFIG_FLAGS.has(a);
+    }
   }
 }
 
