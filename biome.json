@@ -26,7 +26,8 @@
       "!packages/acp/model/src/index.ts",
       "!packages/acp/model/src/reducer.ts",
       "!packages/acp/model/src/sanitiser.ts",
-      "!packages/acp/model/src/types.ts"
+      "!packages/acp/model/src/types.ts",
+      "!packages/agent-plugins/adapter-core/src/completion-contract.ts"
     ]
   },
   "formatter": {
