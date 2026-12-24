@@ -6314,6 +6314,35 @@ sweepSection.jsonSchema = js.obj({
 	dir: js.str,
 	flatten: js.bool
 });
+/** `bro groom` — the repo reset ritual (spec: specs/bro-zml.spec.md).
+*  `checkout` names the branch the main checkout returns to: `false`
+*  skips the switch/pull leg, `"default"` resolves origin/HEAD at run
+*  time, a literal branch name pins it. `clean` is the residue leg:
+*  `"local"` retires merged worktrees + local branches, `"all"` adds
+*  merged remote branches on origin, `false` cleans nothing. `sweep`
+*  chains the bead outflow (`bro sweep run`) after the git legs. */
+const groomSection = (raw) => {
+	const obj = typeof raw === "object" && raw !== null ? raw : {};
+	return {
+		checkout: typeof obj.checkout === "string" && obj.checkout.trim() !== "" ? obj.checkout : typeof obj.checkout === "boolean" && obj.checkout === false ? false : DEFAULT_CONFIG.groom.checkout,
+		clean: obj.clean === "local" || obj.clean === "all" || obj.clean === false ? obj.clean : DEFAULT_CONFIG.groom.clean,
+		sweep: typeof obj.sweep === "boolean" ? obj.sweep : DEFAULT_CONFIG.groom.sweep
+	};
+};
+groomSection.jsonSchema = js.obj({
+	checkout: js.oneOf(js.str, {
+		type: "boolean",
+		const: false
+	}),
+	clean: js.oneOf({
+		type: "string",
+		enum: ["local", "all"]
+	}, {
+		type: "boolean",
+		const: false
+	}),
+	sweep: js.bool
+});
 function normalizeIgnoreEntry(v) {
 	const posInt = (x, dflt, min) => typeof x === "number" && Number.isInteger(x) && x >= min ? x : dflt;
 	if (typeof v === "string") return v.trim() === "" ? null : {
@@ -7393,6 +7422,7 @@ const CORE_SECTIONS = {
 	debt: debtSection,
 	sync: syncSection,
 	sweep: sweepSection,
+	groom: groomSection,
 	act: actSection,
 	connectors: connectorsSection,
 	hooks: hooksSection,
@@ -7429,6 +7459,11 @@ const DEFAULT_CONFIG = {
 		olderThanDays: 30,
 		dir: ".agents/sweep",
 		flatten: true
+	},
+	groom: {
+		checkout: "default",
+		clean: "local",
+		sweep: false
 	},
 	act: {
 		ignoreChecks: [],
