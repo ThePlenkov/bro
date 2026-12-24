@@ -13,7 +13,6 @@ import type {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const SDK_RANGE = '^2.15.0';
 const SDK_VERSION = '2.15.0';
-const ACPX_NESTED_VERSION = '1.9.0';
 const SDK_PACKAGES = ['packages/acp/model/package.json', 'packages/providers/package.json'];
 const SDK_WORKSPACES = ['packages/providers', 'packages/acp/model'];
 
@@ -64,13 +63,17 @@ function assertWorkspaceRanges(lock: Lockfile): void {
   }
 }
 
-test('the ACP SDK pin is deliberate: one first-party v2 copy, acpx keeps its nested v1 peer', () => {
+test('the ACP SDK pin is deliberate: exactly one v2 copy, shared with acpx', () => {
   const lock = readLockfile();
   assert.equal(lock.packages['node_modules/@agentclientprotocol/sdk']?.version, SDK_VERSION);
+  // acpx >= 0.27 moved onto the same ^2.15.0 range as the first-party
+  // consumers — the v1/v2 boundary the original pin guarded against
+  // dissolved upstream. The invariant is now the inverse: NO nested
+  // copy may exist, or acpx silently split off the shared boundary again.
   assert.equal(
     lock.packages['node_modules/acpx/node_modules/@agentclientprotocol/sdk']?.version,
-    ACPX_NESTED_VERSION,
-    'external acpx@0.24.0 remains on its own v1 SDK — it is not forced across the v2 boundary'
+    undefined,
+    'acpx shares the first-party v2 copy — a nested copy means the boundary split again'
   );
   assert.deepEqual(sdkDeclaringPackages(), SDK_PACKAGES);
   assertWorkspaceRanges(lock);
