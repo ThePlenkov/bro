@@ -2201,18 +2201,21 @@ const GIT_COMMAND_FLAGS = /* @__PURE__ */ new Set([
 *  next git operation spawn argv data. Real call sites pin identity and
 *  display config only (`user.name`, `status.showUntrackedFiles`), so a
 *  key matching the exec surface is rejected, never forwarded. */
-const GIT_EXEC_CONFIG_KEY = /(command|gitproxy|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell)/i;
+const GIT_EXEC_CONFIG_KEY = /(command|gitproxy|hookspath|fsmonitor|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell|^alias\.|textconv|\.cmd$|^web\.browser|^browser\.|^man\.viewer|^instaweb\.)/i;
+/** `-c`, `--config` and `--config-env` all consume the next arg as a
+*  key=value(ish) pair whose key decides exec capability. */
+const GIT_CONFIG_FLAGS = /* @__PURE__ */ new Set([
+	"-c",
+	"--config",
+	"--config-env"
+]);
 function assertGitArgs(args) {
 	let configValuePosition = false;
 	for (const a of args) {
-		if (configValuePosition) {
-			configValuePosition = false;
-			const key = a.split("=", 1)[0];
-			if (GIT_EXEC_CONFIG_KEY.test(key)) throw new Error(`git arg rejected — exec-capable config key: ${key}`);
-			continue;
-		}
 		if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) throw new Error(`git arg rejected — command-runner flag: ${a}`);
-		configValuePosition = a === "-c" || a === "--config";
+		const wasValuePosition = configValuePosition;
+		configValuePosition = !wasValuePosition && GIT_CONFIG_FLAGS.has(a);
+		if (wasValuePosition && GIT_EXEC_CONFIG_KEY.test(a.split("=", 1)[0])) throw new Error(`git arg rejected — exec-capable config key: ${a.split("=", 1)[0]}`);
 	}
 }
 function gitTry(args, timeoutMs) {

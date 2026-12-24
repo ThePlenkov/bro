@@ -75,14 +75,12 @@ export function assertGitArgs(args: string[]): void {
     if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) {
       throw new Error(`git arg rejected — command-runner flag: ${a}`);
     }
-    if (configValuePosition) {
-      configValuePosition = false;
-      const key = a.split('=', 1)[0];
-      if (GIT_EXEC_CONFIG_KEY.test(key)) {
-        throw new Error(`git arg rejected — exec-capable config key: ${key}`);
-      }
-    } else {
-      configValuePosition = GIT_CONFIG_FLAGS.has(a);
+    // flat, no nested conditional blocks: capture-then-update keeps the
+    // value-position scan at loop depth 1 (codescene bumpy-road seam)
+    const wasValuePosition = configValuePosition;
+    configValuePosition = !wasValuePosition && GIT_CONFIG_FLAGS.has(a);
+    if (wasValuePosition && GIT_EXEC_CONFIG_KEY.test(a.split('=', 1)[0])) {
+      throw new Error(`git arg rejected — exec-capable config key: ${a.split('=', 1)[0]}`);
     }
   }
 }
