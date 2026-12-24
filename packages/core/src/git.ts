@@ -77,7 +77,7 @@ export function assertGitArgs(args: string[]): void {
     }
     // flat, no nested conditional blocks: capture-then-update keeps the
     // value-position scan at loop depth 1 (codescene bumpy-road seam)
-    const wasValuePosition = configValuePosition;
+    const wasValuePosition: boolean = configValuePosition;
     configValuePosition = !wasValuePosition && GIT_CONFIG_FLAGS.has(a);
     if (wasValuePosition && GIT_EXEC_CONFIG_KEY.test(a.split('=', 1)[0])) {
       throw new Error(`git arg rejected — exec-capable config key: ${a.split('=', 1)[0]}`);
