@@ -88,6 +88,16 @@ function cmdQuote(arg: string): string {
   return `"${arg.replace(/[%^&|<>()"]/g, '^$&')}"`;
 }
 
+/** The cmd.exe used for `/d /s /c` spawns: ComSpec when it names a
+ *  cmd.exe binary, the bare constant otherwise — never a raw env path. */
+function comspec(): string {
+  const env = process.env.ComSpec;
+  if (env !== undefined && /(^|[\\/])cmd\.exe$/i.test(env.trim())) {
+    return env;
+  }
+  return 'cmd.exe';
+}
+
 /** Windows can't exec `.cmd`/`.bat` (npx's own shim!) or a bare PATH
  *  command without the interpreter — route through ComSpec with every
  *  argument quoted; POSIX spawns stay direct. */
@@ -99,7 +109,12 @@ function spawnTarget(file: string, args: string[]): { file: string; args: string
     return { file, args };
   }
   return {
-    file: process.env.ComSpec ?? 'cmd.exe',
+    // the `/d /s /c` flag grammar is cmd.exe's own — a ComSpec pointing
+    // at any other interpreter is broken input, not a feature. Accepting
+    // only a cmd.exe basename keeps the shell binary a constant-shape
+    // value instead of raw environment data (CodeQL
+    // js/shell-command-injection-from-environment).
+    file: comspec(),
     args: ['/d', '/s', '/c', cmdQuote(file), ...args.map(cmdQuote)],
   };
 }
