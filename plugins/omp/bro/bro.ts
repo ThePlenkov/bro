@@ -2195,8 +2195,25 @@ const GIT_COMMAND_FLAGS = /* @__PURE__ */ new Set([
 	"--exec",
 	"--template"
 ]);
+/** `-c key=value` config overrides are a second command-runner surface:
+*  exec-capable keys (`core.sshCommand`, `core.gitProxy`, `*.program`,
+*  `credential.helper=!cmd`, `diff.external`, `core.pager`, …) make the
+*  next git operation spawn argv data. Real call sites pin identity and
+*  display config only (`user.name`, `status.showUntrackedFiles`), so a
+*  key matching the exec surface is rejected, never forwarded. */
+const GIT_EXEC_CONFIG_KEY = /(command|gitproxy|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell)/i;
 function assertGitArgs(args) {
-	for (const a of args) if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) throw new Error(`git arg rejected — command-runner flag: ${a}`);
+	let configValuePosition = false;
+	for (const a of args) {
+		if (configValuePosition) {
+			configValuePosition = false;
+			const key = a.split("=", 1)[0];
+			if (GIT_EXEC_CONFIG_KEY.test(key)) throw new Error(`git arg rejected — exec-capable config key: ${key}`);
+			continue;
+		}
+		if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) throw new Error(`git arg rejected — command-runner flag: ${a}`);
+		configValuePosition = a === "-c" || a === "--config";
+	}
 }
 function gitTry(args, timeoutMs) {
 	try {
