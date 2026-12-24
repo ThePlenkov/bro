@@ -82,7 +82,7 @@ function merged(ref: string, tip: string | undefined): boolean {
  *  and says so. */
 function resolveScope(force: boolean): { main: WorktreeInfo; target: string } {
   const all = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
-  const main = all[0];
+  const main = all.at(0);
   if (main === undefined) {
     fail('not inside a git repository');
   }
@@ -141,7 +141,7 @@ function cleanLocalLeg(
     if (w.path === main.path || w.bare) {
       continue;
     }
-    if (w.head === undefined || !merged(w.head, tip)) {
+    if (!merged(w.head, tip)) {
       rep.keptWorktrees.push(w.path);
       continue;
     }
@@ -281,9 +281,10 @@ export function runGroomCommand(argv: string[]): void {
   // checkout target: positional wins, then config; 'default' → the
   // resolved default branch. No positional + config false = skip the leg.
   const cfgCheckout = cfg.checkout;
+  const posTarget = pos.at(0);
   const switchTo =
-    pos[0] !== undefined
-      ? pos[0]
+    posTarget !== undefined
+      ? posTarget
       : cfgCheckout === false
         ? undefined
         : cfgCheckout === 'default'

@@ -34,7 +34,7 @@ git dance repeated after every landed piece of work.
 
 ### Surface
 
-```
+```text
 bro groom [--remote] [--sweep] [--dry-run] [--force] [<branch>]
 ```
 
@@ -144,7 +144,7 @@ Nine tests, fixtures via `initRepo(prefix, seed)` from `./testrepo.ts`
 `./command-test-harness.ts`:
 
 1. `removes merged worktree and branch, keeps unmerged` — merged branch
-   + its worktree gone; unmerged branch kept with a `kept:` line.
+   and its worktree gone; unmerged branch kept with a `kept:` line.
 2. `refuses when the main worktree is dirty` — exit 1, nothing deleted.
 3. `dry-run prints the plan and deletes nothing`.
 4. `checkout false skips switch and pull` — main stays on its side
