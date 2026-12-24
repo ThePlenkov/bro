@@ -46,8 +46,30 @@ function repoEnv(args: string[]): NodeJS.ProcessEnv | undefined {
 const GIT_COMMAND_ARG = /^(--(upload-pack|receive-pack|exec|template)(=|$)|ext::)/;
 const GIT_COMMAND_FLAGS = new Set(['--upload-pack', '--receive-pack', '--exec', '--template']);
 
+/** `-c key=value` config overrides are a second command-runner surface:
+ *  exec-capable keys (`core.sshCommand`, `core.gitProxy`, `*.program`,
+ *  `credential.helper=!cmd`, `diff.external`, `core.pager`, …) make the
+ *  next git operation spawn argv data. Real call sites pin identity and
+ *  display config only (`user.name`, `status.showUntrackedFiles`), so a
+ *  key matching the exec surface is rejected, never forwarded. */
+const GIT_EXEC_CONFIG_KEY =
+  /(command|gitproxy|\.program$|\.external$|^credential\.|helper|^core\.pager|^core\.editor|^core\.shell)/i;
+
 export function assertGitArgs(args: string[]): void {
+  // lookahead without indexing: `-c`/`--config` consume the NEXT arg as
+  // key=value, so the value position is carried as iteration state and
+  // the key scan runs on the value itself. `-ckey=value` is not a
+  // spelling git accepts — the pair form is the whole surface.
+  let configValuePosition = false;
   for (const a of args) {
+    if (configValuePosition) {
+      configValuePosition = false;
+      const key = a.split('=', 1)[0];
+      if (GIT_EXEC_CONFIG_KEY.test(key)) {
+        throw new Error(`git arg rejected — exec-capable config key: ${key}`);
+      }
+      continue;
+    }
     // Git accepts both --upload-pack=<command> and
     // --upload-pack <command>. Reject the standalone spellings too:
     // otherwise the next, caller-provided argument becomes an executable
@@ -55,6 +77,7 @@ export function assertGitArgs(args: string[]): void {
     if (GIT_COMMAND_ARG.test(a) || GIT_COMMAND_FLAGS.has(a)) {
       throw new Error(`git arg rejected — command-runner flag: ${a}`);
     }
+    configValuePosition = a === '-c' || a === '--config';
   }
 }
 
