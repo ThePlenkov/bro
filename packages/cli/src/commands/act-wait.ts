@@ -31,6 +31,7 @@ import {
   type RearmPlan,
   rearmWatches,
   resolveLedger,
+  gatePending,
   staleStatus,
   waitForGate,
   watchVerdict,
@@ -106,17 +107,39 @@ export async function cmdWait(argv: string[]): Promise<void> {
   const cache = prStateCache(process.cwd());
   const ledger = resolveLedger(process.cwd());
   const fetcher = gateStateFetcher(rev, t, act, cache, ledger);
-  const waited = await waitForGate(fetcher, waitOpts(rev, t, argv, { interval, timeout }, cache));
+  const wOpts = waitOpts(rev, t, argv, { interval, timeout }, cache);
+  const deadline = Date.now() + timeout * 60_000;
+  let waited = await waitForGate(fetcher, wOpts);
   // bro#1819 — the settle verdict is a one-way door, and the final
   // poll's snapshot can predate reality: a digest-pinned reuse, a
   // shared-cache hit, or an external merge/resolution landing between
   // the last fetch and this moment. The settle branch (merged / blocked
   // / green) must read NOW, not the poll's snapshot — one uncached
-  // re-fetch per settle, digest pin dropped. A failed re-fetch keeps
-  // the snapshot: a best-effort verdict beats none.
+  // re-fetch per settle, digest pin dropped. And when that fresh read
+  // shows reality went pending again (a push restarted CI at the
+  // boundary), a limbo snapshot is no verdict either — the wait resumes
+  // on the remaining budget instead of settling (coderabbit on #1843).
+  // A failed re-fetch keeps the snapshot: a best-effort verdict beats none.
   let res = waited;
-  try {
-    const now = await (fetcher.fresh?.() ?? fetcher());
+  for (;;) {
+    let now: { state: PrActState; gate: ExitGate };
+    try {
+      now = await (fetcher.fresh?.() ?? fetcher());
+    } catch (err) {
+      // the fallback IS the stale-verdict hazard this fix exists to close
+      // — say so on stderr, or a silent fallback recreates #1819 with no
+      // signal (kilo on #1843). The settle still owes its best-effort
+      // verdict; the note is what separates it from a proven one.
+      console.error(
+        `act wait: settle-time re-fetch failed (${err instanceof Error ? err.message : String(err)}) — verdict reads the poll snapshot, not live state`
+      );
+      break;
+    }
+    if (gatePending(now.state) && Date.now() < deadline) {
+      waited = await waitForGate(fetcher, { ...wOpts, timeoutMs: deadline - Date.now() });
+      res = waited;
+      continue;
+    }
     // terminal states are a verdict regardless of the clock: a PR that
     // landed before the deadline expired inside a pending poll is
     // MERGED, never 'timed out' (codeant/kilo/greptile on #1843). An
@@ -129,14 +152,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
     const unprovenFreshGreen = now.gate.ok && now.state.state === 'OPEN' && !waitedGreen;
     const timedOut = (waited.timedOut && now.state.state === 'OPEN') || unprovenFreshGreen;
     res = { ...now, timedOut, polls: waited.polls };
-  } catch (err) {
-    // the fallback IS the stale-verdict hazard this fix exists to close
-    // — say so on stderr, or a silent fallback recreates #1819 with no
-    // signal (kilo on #1843). The settle still owes its best-effort
-    // verdict; the note is what separates it from a proven one.
-    console.error(
-      `act wait: settle-time re-fetch failed (${err instanceof Error ? err.message : String(err)}) — verdict reads the poll snapshot, not live state`
-    );
+    break;
   }
   const stale = staleStatus(process.cwd(), t, res.state, cache);
   // the settled wait is one gate verdict — timeout, blocked, externally
