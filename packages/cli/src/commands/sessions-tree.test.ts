@@ -5,11 +5,9 @@
  *  wherever the parent sits. */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { ledgerFacade, type LedgerFacade, type LedgerSessionRow } from '@broject/core';
+import type { LedgerFacade } from '@broject/core';
 import { capture } from './testrepo.ts';
+import { ledgerFixture, sessRow } from './ledger-testkit.ts';
 import {
   collectSessionViews,
   runSessionsCommand,
@@ -20,66 +18,55 @@ import {
 const T0 = Date.parse('2026-11-20T12:00:00.000Z');
 const BOOT = T0 - 60 * 60 * 1000;
 
-function ledgerFixture(): { ledger: LedgerFacade; cleanup(): void } {
-  const dir = mkdtempSync(join(tmpdir(), 'bro-sessions-tree-'));
-  return {
-    ledger: ledgerFacade({
-      dbPath: join(dir, 'ledger.db'),
-      env: { BRO_HOOK_SPOOL: '0' } as NodeJS.ProcessEnv,
-    }),
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
-  };
-}
-
-function sess(
-  partial: Partial<LedgerSessionRow> & { host: string; sid: string }
-): LedgerSessionRow {
-  return {
-    kind: 'session',
-    mode: 'observe',
-    state: 'live',
-    lastSeen: T0 - 60_000,
-    ...partial,
-  };
-}
-
 const views = async (ledger: LedgerFacade) =>
   collectSessionViews(ledger, { now: T0, bootTimeMs: BOOT });
 
+/** The mixed-client fixture — a claude parent with a codex child and an
+ *  acp child, both keyed to the parent across planes. */
+const seedMixedTree = (ledger: LedgerFacade): void => {
+  void ledger.append([
+    sessRow({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
+    sessRow({
+      host: 'codex',
+      sid: 'c-1',
+      parentSid: 'p-1',
+      parentHost: 'claude',
+      origin: 'subagent',
+      traceId: 'a'.repeat(32),
+      lastSeen: T0 - 1000,
+    }),
+    sessRow({
+      host: 'acp',
+      sid: 'c-2',
+      parentSid: 'p-1',
+      parentHost: 'claude',
+      origin: 'acp-child',
+      traceId: 'b'.repeat(32),
+      lastSeen: T0 - 2000,
+    }),
+  ]);
+};
+
 describe('bro sessions — the session-tree columns and --tree forest (spec bro-w1i)', () => {
-  test('mixed-client tree: a claude parent with a codex child and an acp child all render under it', async () => {
+  test('mixed-client tree: both children nest under the claude parent — no unknown-parent roots', async () => {
     const f = ledgerFixture();
     try {
-      await f.ledger.append([
-        // claude parent, two children on other planes — cross-plane keys
-        sess({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
-        sess({
-          host: 'codex',
-          sid: 'c-1',
-          parentSid: 'p-1',
-          parentHost: 'claude',
-          origin: 'subagent',
-          traceId: 'a'.repeat(32),
-          lastSeen: T0 - 1000,
-        }),
-        sess({
-          host: 'acp',
-          sid: 'c-2',
-          parentSid: 'p-1',
-          parentHost: 'claude',
-          origin: 'acp-child',
-          traceId: 'b'.repeat(32),
-          lastSeen: T0 - 2000,
-        }),
-      ]);
-      const v = await views(f.ledger);
-      // no unknown-parent roots: every child's (parent_host, parent_sid)
-      // resolves to the parent row
-      const order = sessionTreeOrder(v.rows);
+      seedMixedTree(f.ledger);
+      const order = sessionTreeOrder((await views(f.ledger)).rows);
       assert.deepEqual(
         order.map(p => `${p.row.host}:${p.row.sid}@${p.depth}`),
         ['claude:p-1@0', 'codex:c-1@1', 'acp:c-2@1']
       );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test('the tree table indents children inside the padded columns', async () => {
+    const f = ledgerFixture();
+    try {
+      seedMixedTree(f.ledger);
+      const order = sessionTreeOrder((await views(f.ledger)).rows);
       const lines = sessionTableLines(
         order.map(p => p.row),
         T0,
@@ -104,13 +91,13 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('a same-host subagent (parent_host NULL) nests under its own host row', async () => {
     const f = ledgerFixture();
     try {
-      await f.ledger.append([
-        sess({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
-        sess({
+      void f.ledger.append([
+        sessRow({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
+        // no parentHost — the same-host rule (the row's own host stands in)
+        sessRow({
           host: 'claude',
           sid: 'sub-1',
           parentSid: 'p-1',
-          parentHost: null,
           origin: 'subagent',
           lastSeen: T0 - 1000,
         }),
@@ -129,9 +116,9 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('an unknown-parent root still renders — at the top level, PARENT shows the dangling key', async () => {
     const f = ledgerFixture();
     try {
-      await f.ledger.append([
-        sess({ host: 'claude', sid: 'solo-1', lastSeen: T0 }),
-        sess({
+      void f.ledger.append([
+        sessRow({ host: 'claude', sid: 'solo-1', lastSeen: T0 }),
+        sessRow({
           host: 'codex',
           sid: 'orphan-1',
           parentSid: 'ghost-sess',
@@ -157,9 +144,9 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('--json carries parent, origin and trace; the command renders the tree', async () => {
     const f = ledgerFixture();
     try {
-      await f.ledger.append([
-        sess({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
-        sess({
+      void f.ledger.append([
+        sessRow({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
+        sessRow({
           host: 'codex',
           sid: 'c-1',
           parentSid: 'p-1',

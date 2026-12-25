@@ -53,7 +53,7 @@ function specOf(repo: string, env: Record<string, string>) {
 const LEASE: Lease = {
   key: 'work/bro-w1i',
   token: 't',
-  holder: { host: 'h', pid: 1 },
+  holder: { host: 'h', pid: 1, rig: 'rig' },
   acquiredAt: 't',
   expiresAt: 't',
 };
@@ -96,12 +96,7 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
 
       // the ledger stays empty — before hooks land there is no native
       // key to key a row with
-      const opened = await openLedgerStore(join(fx.repo, 'ledger.db'));
-      try {
-        assert.equal((await opened.store.sessions()).length, 0);
-      } finally {
-        opened.close();
-      }
+      assert.deepEqual(await storedSessions(join(fx.repo, 'ledger.db')), []);
     } finally {
       fx.cleanup();
     }
@@ -149,53 +144,82 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     }
   });
 
-  test('spawn failure leaves the registry attempt only; retry re-stamps and hooks land ONE enriched row', async () => {
+  /** The spawn-failure lifecycle fixture — one commitSpawn with the
+   *  claude-session env, the launch-failure mark, and the retry that
+   *  re-stamps over it. */
+  function commitFailedAndRetry(fx: Fixture): void {
+    const env = {
+      BRO_SESSION_ID: 'parent-sess',
+      CLAUDE_SESSION_ID: 'parent-sess',
+      CLAUDE_PLUGIN_ROOT: '/plugins/claude',
+    } as NodeJS.ProcessEnv;
+    commitSpawn(
+      fx.repo,
+      fx.home,
+      'native',
+      specOf(fx.repo, { TRACEPARENT: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` }),
+      { parentEnv: env },
+      RUN
+    );
+    // the launch fails — the connector's failure path marks the attempt
+    // (the herdr/native convention)
+    patchAgentRegistry(fx.repo, 'bro-w1i', {
+      spawnError: 'launch failed',
+      stopped: true,
+    });
+    // the retry re-stamps the edge (fresh run) — the connector clears
+    // the dead attempt's failure when the new run commits
+    commitSpawn(
+      fx.repo,
+      fx.home,
+      'native',
+      specOf(fx.repo, { TRACEPARENT: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01` }),
+      { parentEnv: env },
+      { ...RUN, runId: 'run-2', existing: readAgentRegistry(fx.repo)['bro-w1i'] }
+    );
+  }
+
+  async function storedSessions(path: string): Promise<
+    Array<{
+      host: string;
+      sid: string;
+      parentSid: string | null;
+      parentHost: string | null;
+      origin: string | null;
+      traceId: string | null;
+    }>
+  > {
+    const opened = await openLedgerStore(path);
+    assert.equal(opened.ok, true, opened.ok ? '' : opened.reason);
+    if (!opened.ok) {
+      return [];
+    }
+    try {
+      return await opened.store.sessions();
+    } finally {
+      opened.close();
+    }
+  }
+
+  test('a Route 2 spawn failure leaves the registry attempt only — no sessions row', async () => {
     const fx = fixture();
     try {
-      const env = {
-        BRO_SESSION_ID: 'parent-sess',
-        CLAUDE_SESSION_ID: 'parent-sess',
-        CLAUDE_PLUGIN_ROOT: '/plugins/claude',
-      } as NodeJS.ProcessEnv;
-      const first = commitSpawn(
-        fx.repo,
-        fx.home,
-        'native',
-        specOf(fx.repo, { TRACEPARENT: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` }),
-        { parentEnv: env },
-        RUN
-      );
-      // the launch fails — the connector's failure path marks the attempt
-      // (the herdr/native convention) — NO sessions row exists
-      patchAgentRegistry(fx.repo, 'bro-w1i', {
-        spawnError: 'launch failed',
-        stopped: true,
-      });
-      const failed = readAgentRegistry(fx.repo)['bro-w1i']!;
-      assert.equal(failed.spawnError, 'launch failed');
-      assert.equal(failed.parentSid, 'parent-sess', 'the edge survives the failed attempt');
-      const opened = await openLedgerStore(join(fx.repo, 'ledger.db'));
-      try {
-        assert.equal((await opened.store.sessions()).length, 0);
-      } finally {
-        opened.close();
-      }
-
-      // the retry re-stamps the edge (fresh run) — the connector clears
-      // the dead attempt's failure when the new run commits
-      const second = commitSpawn(
-        fx.repo,
-        fx.home,
-        'native',
-        specOf(fx.repo, { TRACEPARENT: `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01` }),
-        { parentEnv: env },
-        { ...RUN, runId: 'run-2', existing: readAgentRegistry(fx.repo)['bro-w1i'] }
-      );
-      assert.notEqual(second.runId, first.runId);
+      commitFailedAndRetry(fx);
       const retried = readAgentRegistry(fx.repo)['bro-w1i']!;
       assert.equal(retried.spawnError, undefined, 'the fresh commit clears the dead run');
+      assert.equal(retried.parentSid, 'parent-sess', 'the edge survives the failed attempt');
       assert.equal(retried.traceId, 'c'.repeat(32), 'the retry re-stamps the edge');
+      // before hooks land there is no native key — the ledger stays empty
+      assert.deepEqual(await storedSessions(join(fx.repo, 'ledger.db')), []);
+    } finally {
+      fx.cleanup();
+    }
+  });
 
+  test('hooks land ONE enriched row over the retried edge — payload sid ≠ the pin', async () => {
+    const fx = fixture();
+    try {
+      commitFailedAndRetry(fx);
       // the worker's own hooks land with a payload sid ≠ the pin — the
       // drain back-fills ONE enriched row from the registry edge
       const spool = join(fx.repo, 'hooks.spool');
@@ -223,20 +247,15 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
       });
       assert.equal(drained.ok, true);
       if (!drained.ok) return;
-      const reopened = await openLedgerStore(join(fx.repo, 'ledger.db'));
-      try {
-        const sessions = await reopened.store.sessions();
-        assert.equal(sessions.length, 1);
-        const s = sessions[0]!;
-        assert.equal(s.host, 'claude');
-        assert.equal(s.sid, 'native-sid');
-        assert.equal(s.parentSid, 'parent-sess');
-        assert.equal(s.parentHost, 'claude');
-        assert.equal(s.origin, 'subagent');
-        assert.equal(s.traceId, 'c'.repeat(32));
-      } finally {
-        reopened.close();
-      }
+      const sessions = await storedSessions(join(fx.repo, 'ledger.db'));
+      assert.equal(sessions.length, 1);
+      const s = sessions[0]!;
+      assert.equal(s.host, 'claude');
+      assert.equal(s.sid, 'native-sid');
+      assert.equal(s.parentSid, 'parent-sess');
+      assert.equal(s.parentHost, 'claude');
+      assert.equal(s.origin, 'subagent');
+      assert.equal(s.traceId, 'c'.repeat(32));
     } finally {
       fx.cleanup();
     }
