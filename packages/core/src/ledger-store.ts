@@ -869,6 +869,33 @@ function runMaintenance(
   ).run(String(ctx.nowMs));
 }
 
+/** The guarded-ALTER shape both post-freeze migrations share — PRAGMA
+ *  table_info checks each column before its ADD, so re-opening an
+ *  already-migrated ledger is a no-op, never a duplicate-column error.
+ *  Two openers can both see a column missing — the loser's ALTER fails
+ *  duplicate-column, which is the benign race, not a reason to refuse
+ *  the ledger. */
+function migrateAddedColumns(
+  db: SqliteDatabase,
+  table: string,
+  columns: ReadonlyArray<readonly [string, string]>
+): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  const have = new Set(cols.map(c => c.name));
+  for (const [name, type] of columns) {
+    if (have.has(name)) {
+      continue;
+    }
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    } catch (err) {
+      if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) {
+        throw err;
+      }
+    }
+  }
+}
+
 /** claims columns added after the F1a schema froze — ALTER TABLE for
  *  databases created before bro-izpyk.3; fresh databases get them from
  *  SCHEMA and this is a no-op. */
@@ -880,32 +907,14 @@ const CLAIMS_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 function migrateClaimsColumns(db: SqliteDatabase): void {
-  const cols = db.prepare(`PRAGMA table_info(claims)`).all() as Array<{ name: string }>;
-  const have = new Set(cols.map(c => c.name));
-  for (const [name, type] of CLAIMS_ADDED_COLUMNS) {
-    if (have.has(name)) {
-      continue;
-    }
-    try {
-      db.exec(`ALTER TABLE claims ADD COLUMN ${name} ${type}`);
-    } catch (err) {
-      // two openers can both see the column missing — the loser's
-      // ALTER fails duplicate-column, which is the benign race, not
-      // a reason to refuse the ledger
-      if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) {
-        throw err;
-      }
-    }
-  }
+  migrateAddedColumns(db, 'claims', CLAIMS_ADDED_COLUMNS);
 }
 
 /** Session-tree columns (spec bro-w1i) added after the F1a schema froze —
- *  the same guarded shape as the claims migration: PRAGMA table_info
- *  checks each column before its ADD, so re-opening an already-migrated
- *  ledger is a no-op, never a duplicate-column error. The parent index
- *  is created HERE, after the columns exist — a legacy database's
- *  SCHEMA pass cannot reference columns it is about to add, and the
- *  IF NOT EXISTS form is idempotent for every later open. */
+ *  the same guarded shape as the claims migration. The parent index is
+ *  created HERE, after the columns exist — a legacy database's SCHEMA
+ *  pass cannot reference columns it is about to add, and the IF NOT
+ *  EXISTS form is idempotent for every later open. */
 const SESSION_TREE_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ['parent_sid', 'TEXT'],
   ['parent_host', 'TEXT'],
@@ -914,21 +923,7 @@ const SESSION_TREE_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 function migrateSessionTreeColumns(db: SqliteDatabase): void {
-  const cols = db.prepare(`PRAGMA table_info(sessions)`).all() as Array<{ name: string }>;
-  const have = new Set(cols.map(c => c.name));
-  for (const [name, type] of SESSION_TREE_ADDED_COLUMNS) {
-    if (have.has(name)) {
-      continue;
-    }
-    try {
-      db.exec(`ALTER TABLE sessions ADD COLUMN ${name} ${type}`);
-    } catch (err) {
-      // same benign two-openers race as the claims migration
-      if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) {
-        throw err;
-      }
-    }
-  }
+  migrateAddedColumns(db, 'sessions', SESSION_TREE_ADDED_COLUMNS);
   db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_host, parent_sid)');
 }
 

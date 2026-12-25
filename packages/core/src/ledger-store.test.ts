@@ -457,7 +457,7 @@ function repoWithEdge(
   mkdirSync(join(repo, '.git', 'bro'), { recursive: true });
   writeFileSync(
     join(repo, '.git', 'bro', 'agents.json'),
-    `${JSON.stringify({ 'bro-w1i': { agentId: edge.agentId, backend: 'native', spawnedAt: 't', ...edge } })}\n`
+    `${JSON.stringify({ 'bro-w1i': { ...edge, backend: 'native', spawnedAt: 't' } })}\n`
   );
   return repo;
 }
