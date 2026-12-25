@@ -100,7 +100,7 @@ import {
   printUsage,
   type ExitCode,
 } from '@broject/core';
-import { ACT_STATE_TTL_MS, prStateCache, type PrActState, type PrStateCache } from '@broject/act';
+import { ACT_STATE_TTL_MS, hasLiveWatch, prStateCache, type PrActState, type PrStateCache } from '@broject/act';
 import { annotateThreads, judgeConfig, judgeFacade } from '@broject/judge';
 import {
   drivePolicy,
@@ -240,7 +240,12 @@ async function armCoverageWait(dir: string, pr: number, merge: boolean): Promise
     }, 15_000);
     child.on('exit', code => {
       clearTimeout(timer);
-      resolve(code === 0);
+      // exit 0 is not proof of coverage: `act wait --detach` also
+      // exits 0 when its marker stayed unconfirmed (the warning goes
+      // to the ignored stdio). The only honest verdict is the marker
+      // itself — a live watch for this PR exists, or the arm failed
+      // and the debt fallback must fire (greptile on #1850)
+      resolve(code === 0 && hasLiveWatch(dir, pr) === true);
     });
     child.on('error', () => {
       clearTimeout(timer);

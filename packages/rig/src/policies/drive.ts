@@ -1615,7 +1615,10 @@ async function coverageArm(
   link: string,
   blockers: string[]
 ): Promise<'covered' | 'watch' | 'debt' | 'none'> {
-  const cov = await terminalCoverage(ctx.mainRoot, { repo: ctx.repo, pr }).catch(() => null);
+  // the probe must not count drive's own per-pass heartbeat — it dies
+  // with this process, so accepting it circularly no-ops the whole
+  // ladder in --every mode (greptile on #1850)
+  const cov = await terminalCoverage(ctx.mainRoot, { repo: ctx.repo, pr }, { excludePids: [process.pid] }).catch(() => null);
   if (cov?.covered === true) {
     return 'covered';
   }
@@ -1657,6 +1660,24 @@ function coverageNote(kind: 'covered' | 'watch' | 'debt' | 'none', merge: boolea
   return 'coverage: NONE — arming failed';
 }
 
+/** The terminal verdict every capped path shares: run the coverage
+ *  ladder and escalate to error when nothing covers the drop — a
+ *  silent uncovered drop is worse than a loud failure (spec bro-1623
+ *  seam 1). */
+async function cappedTerminalVerdict(
+  ctx: DriveCtx,
+  pr: number,
+  link: string,
+  blockers: string[]
+): Promise<PrVerdict> {
+  const arm = await coverageArm(ctx, pr, link, blockers);
+  const detail = `${blockers.join('; ')} — ${coverageNote(arm, ctx.merge)}`;
+  if (arm === 'none') {
+    return { pr, link, verdict: 'error', detail };
+  }
+  return { pr, link, verdict: 'blocked', detail };
+}
+
 /** Non-green verdicts: threads preempt (same order as the loop's
  *  memberAction), then each settled blocker class earns its fixer —
  *  conflicted → rebase, ci-fail → run-log fixer, sast → annotations
@@ -1674,7 +1695,13 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
   if (gate.reopened_threads > 0) {
     // A reopened thread was resolved and then commented on again — the
     // earlier resolution was wrong. A fixer would re-resolve it and
-    // hide that, so the work parks for the user instead.
+    // hide that, so the work parks for the user instead. A capped PR
+    // parked this way is still terminal for the drive — the coverage
+    // ladder owns its continuation before the verdict lands, same as
+    // every other terminal path (greptile on #1850)
+    if (capHit) {
+      return cappedTerminalVerdict(ctx, pr, link, gate.blockers);
+    }
     return {
       pr,
       link,
@@ -1686,12 +1713,7 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
     if (capHit) {
       // attempts exhausted — the verdict is incomplete until coverage
       // exists (spec bro-1623 seam 1)
-      const arm = await coverageArm(ctx, pr, link, gate.blockers);
-      const detail = `${gate.blockers.join('; ')} — ${coverageNote(arm, ctx.merge)}`;
-      if (arm === 'none') {
-        return { pr, link, verdict: 'error', detail };
-      }
-      return { pr, link, verdict: 'blocked', detail };
+      return cappedTerminalVerdict(ctx, pr, link, gate.blockers);
     }
     if (occ !== undefined) {
       return { pr, link, verdict: 'occupied', detail: occ };
@@ -1749,12 +1771,7 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
     return fallback;
   }
   if (capHit) {
-    const arm = await coverageArm(ctx, pr, link, gate.blockers);
-    const detail = `${gate.blockers.join('; ')} — ${coverageNote(arm, ctx.merge)}`;
-    if (arm === 'none') {
-      return { pr, link, verdict: 'error', detail };
-    }
-    return { pr, link, verdict: 'blocked', detail };
+    return cappedTerminalVerdict(ctx, pr, link, gate.blockers);
   }
   return { pr, link, verdict: 'blocked', detail: gate.blockers.join('; ') };
 }
