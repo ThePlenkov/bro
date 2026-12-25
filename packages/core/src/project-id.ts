@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { gitCommonDir, gitCommonDirAsync, gitTryAsync } from './git.ts';
+import { realpath } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { gitCommonDir, gitTryAsync } from './git.ts';
 import { remoteUrl } from './connectors.ts';
 
 interface RemoteParts {
@@ -142,23 +144,21 @@ export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
       return { kind: 'no-git' };
     }
   }
-  // confirmed no origin — the common dir decides. Pre-check
-  // responsiveness: a timed-out repo must not fall back to a folder
-  // hash the synchronous path will never agree with
-  const alive = await gitTryAsync(['-C', dir, 'rev-parse', '--is-inside-work-tree']);
-  if (alive.code === GIT_TIMEOUT_CODE) {
+  // confirmed no origin — the common dir decides, probed DIRECTLY so a
+  // timeout stays distinguishable from a confirmed absence (the cached
+  // async twin folds both into null)
+  const commonProbe = await gitTryAsync(['-C', dir, 'rev-parse', '--git-common-dir']);
+  if (commonProbe.code === GIT_TIMEOUT_CODE) {
     return { kind: 'slow' };
   }
-  if (alive.code !== 0) {
-    return { kind: 'no-git' };
-  }
-  const common = await gitCommonDirAsync(dir);
-  if (common === null) {
+  const commonDir = commonProbe.out.trim();
+  if (commonProbe.code !== 0 || commonDir === '') {
     return { kind: 'no-git' };
   }
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir, same trust boundary as the sync twin
-    return { kind: 'remote', id: digest(realpathSync(common)) };
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's own rev-parse output, same trust boundary as the sync twin
+    const resolved = isAbsolute(commonDir) ? commonDir : join(dir, commonDir);
+    return { kind: 'remote', id: digest(await realpath(resolved)) };
   } catch {
     // the common dir vanished mid-probe — folder fallback, like the sync
     return { kind: 'no-git' };

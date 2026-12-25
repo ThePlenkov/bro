@@ -61,7 +61,12 @@ import type {
   AcpRetainedSession,
   ProviderWireOpts,
 } from '@broject/providers';
-import { LockTimeout, SpawnError, facade, sessionProjectAsync } from '@broject/core';
+import {
+  LockTimeout,
+  SpawnError,
+  ledgerFacadeAsync,
+  sessionProjectAsync,
+} from '@broject/core';
 import type { LedgerFacade } from '@broject/core';
 import {
   acpLinkPool,
@@ -316,42 +321,26 @@ export function acpTransport(
   // ledger lazily so a listener that never brokers a session never opens
   // the db. Registration is telemetry-adjacent state, not the wire: a
   // ledger failure degrades the row, never the session.
-  let ledgerResolved: LedgerFacade | undefined;
-  const ledgerOf = (): LedgerFacade | undefined => {
-    if (deps.ledger !== undefined) {
-      return deps.ledger;
-    }
-    // the read surfaces resolve through the same connectors pin — a
-    // pinned ledger backend must receive Route 1 rows or the tree
-    // splits across backends (the sessionsLedger rule); connectors
-    // defaults to {}, so the pin bag is always well-formed
-    const prefer = loadBroConfig(cfg.cwd).connectors;
-    ledgerResolved ??= facade('ledger', { dir: cfg.cwd }, { prefer });
-    return ledgerResolved;
-  };
   /** Best-effort — a ledger hiccup must not fail the session it observes.
    *  The writes run through ONE promise chain: an open's registration
    *  may defer past the response (the bounded project probe), and a
    *  close that lands meanwhile must not overtake it — live→ended in
-   *  call order, never the reverse. */
+   *  call order, never the reverse. The FACADE resolves inside the
+   *  chain too: its connector probe is a git call, and the accept path
+   *  must never pay an unbudgeted spawnSync. */
   let ledgerChain: Promise<void> = Promise.resolve();
   const withLedger = (fn: (ledger: LedgerFacade) => Promise<void> | undefined): void => {
-    try {
-      const ledger = ledgerOf();
-      if (ledger === undefined) {
-        return;
-      }
-      ledgerChain = ledgerChain
-        .then(async () => {
-          await fn(ledger);
-        })
-        .catch(() => {
-          // the row stays whatever it was — never a wire failure; the
-          // chain itself must stay alive for the next write
-        });
-    } catch {
-      // facade resolution failed — same degrade
-    }
+    ledgerChain = ledgerChain
+      .then(async () => {
+        const ledger =
+          deps.ledger ??
+          (await ledgerFacadeAsync(cfg.cwd, loadBroConfig(cfg.cwd).connectors));
+        await fn(ledger);
+      })
+      .catch(() => {
+        // the row stays whatever it was — never a wire failure; the
+        // chain itself must stay alive for the next write
+      });
   };
   // the churn accounting (spec bro-b961a) — one guard for the transport;
   // each connection carries its own scope inside it

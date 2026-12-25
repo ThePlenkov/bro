@@ -17,6 +17,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitTry } from './git.ts';
@@ -306,12 +307,13 @@ export function sessionProject(cwd: string): string | undefined {
 
 /** Bounded async twin of sessionProject — the serve path anchors
  *  client-supplied cwds, where a spawnSync with no deadline could stall
- *  the event loop; both probes carry the sync probe budget. A slow git
- *  leaves the project UNSET (never a folder hash the synchronous path
- *  will disagree with — the next hook row re-anchors it); a confirmed
- *  no-git dir falls back to the folder digest, the same identity the
- *  sync fallback computes. An unexpected probe failure degrades the
- *  same way — the row still registers. */
+ *  the event loop; both probes carry the sync probe budget, and the
+ *  folder fallback canonicalizes asynchronously too. A slow git leaves
+ *  the project UNSET (never a folder hash the synchronous path will
+ *  disagree with — the next hook row re-anchors it); a confirmed no-git
+ *  dir falls back to the folder digest, the same identity the sync
+ *  fallback computes. An unexpected probe failure degrades the same
+ *  way — the row still registers. */
 export async function sessionProjectAsync(cwd: string): Promise<string | undefined> {
   const probe = await projectProbeAsync(cwd).catch(() => undefined);
   if (probe === undefined || probe.kind === 'slow') {
@@ -321,7 +323,8 @@ export async function sessionProjectAsync(cwd: string): Promise<string | undefin
     return probe.id;
   }
   try {
-    return digest(canonicalRealpath(cwd));
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- cwd is the caller-supplied checkout path; canonicalizing it is the fallback's purpose, same boundary as the sync twin
+    return digest(await realpath(cwd));
   } catch {
     return undefined;
   }

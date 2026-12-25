@@ -134,8 +134,10 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     const trace = 'e'.repeat(32);
     const prevTp = process.env.TRACEPARENT;
     const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    const prevTel = process.env.BRO_TELEMETRY;
     process.env.TRACEPARENT = `00-${trace}-${'7'.repeat(16)}-01`;
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
+    delete process.env.BRO_TELEMETRY;
     // a real directory as the session cwd — the project anchor must be
     // the same identity `bro sessions --project` filters on
     const cwd = f.dir;
@@ -161,6 +163,8 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
       else process.env.TRACEPARENT = prevTp;
       if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
       else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
+      if (prevTel === undefined) delete process.env.BRO_TELEMETRY;
+      else process.env.BRO_TELEMETRY = prevTel;
       await s?.closeAll();
       f.cleanup();
     }

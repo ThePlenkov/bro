@@ -85,9 +85,12 @@ const RUN = {
 describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
   test('the spawn stamps parentSid/parentHost/origin/traceId from its site knowledge, no sessions row', async () => {
     const fx = fixture();
-    // a configured exporter is what makes the trace id worth recording —
-    // pin it so the trace stamping is deterministic
+    // a configured exporter AND telemetry enabled are what make the
+    // trace id worth recording — pin both so the stamping is
+    // deterministic against any inherited environment
     const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    const prevTel = process.env.BRO_TELEMETRY;
+    delete process.env.BRO_TELEMETRY;
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
     try {
       commitSpawn(
@@ -118,6 +121,8 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     } finally {
       if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
       else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
+      if (prevTel === undefined) delete process.env.BRO_TELEMETRY;
+      else process.env.BRO_TELEMETRY = prevTel;
       fx.cleanup();
     }
   });
@@ -286,6 +291,8 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
    *  exporter env (the trace stamping needs a configured endpoint). */
   function commitFailedAndRetry(fx: Fixture): () => void {
     const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    const prevTel = process.env.BRO_TELEMETRY;
+    delete process.env.BRO_TELEMETRY;
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
     const env = {
       BRO_SESSION_ID: 'parent-sess',
@@ -319,6 +326,8 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     return () => {
       if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
       else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
+      if (prevTel === undefined) delete process.env.BRO_TELEMETRY;
+      else process.env.BRO_TELEMETRY = prevTel;
     };
   }
 
