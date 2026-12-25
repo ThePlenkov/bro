@@ -194,6 +194,29 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     }
   });
 
+  test('a prompt refreshes the row\'s last_seen — an active session reads active', async () => {
+    const f = ledgerFixture();
+    const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
+    try {
+      const opened = (await untilRow(f.ledger, 'the opened row'))!;
+      // a prompt turn costs real wire time — the refreshed stamp lands
+      // strictly after the open registration's
+      await new Promise(r => setTimeout(r, 20));
+      await s.client.agent.request('session/prompt', {
+        sessionId: 'sess-1',
+        prompt: [{ type: 'text', text: 'go' }],
+      });
+      const active = (await untilRow(f.ledger, 'the refreshed row', {
+        query: { host: 'acp', sid: 'sess-1' },
+        expect: r => r.state === 'live' && (r.lastSeen ?? 0) > (opened.lastSeen ?? 0),
+      }))!;
+      assert.equal(active.state, 'live');
+    } finally {
+      await s.closeAll();
+      f.cleanup();
+    }
+  });
+
   test('session/close marks the row ended — an ACP child without client hooks does not stay live', async () => {
     const f = ledgerFixture();
     const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);

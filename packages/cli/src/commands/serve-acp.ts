@@ -844,6 +844,13 @@ export function acpTransport(
       // reset the TTL cursor or the next sweep evicts a live
       // session that merely ran long
       sess.lastSeen = Date.now();
+      // the row's last_seen tracks activity, not just open/close — an
+      // active session without client hooks stays honest in `bro
+      // sessions` (the serialized chain keeps it ordered with the
+      // close's 'ended')
+      if (sid !== undefined) {
+        withLedger(ledger => ledger.registerSession?.({ host: 'acp', sid, state: 'live' }));
+      }
     }
   };
 
