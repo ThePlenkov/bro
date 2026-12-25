@@ -22,7 +22,9 @@ export function ledgerFixture(): {
       dbPath: join(dir, 'ledger.db'),
       env: { BRO_HOOK_SPOOL: '0' } as NodeJS.ProcessEnv,
     }),
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
