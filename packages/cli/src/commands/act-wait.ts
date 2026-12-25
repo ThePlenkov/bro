@@ -105,10 +105,22 @@ export async function cmdWait(argv: string[]): Promise<void> {
   // uncached inside cmdMerge, so a cached green never lands a PR
   const cache = prStateCache(process.cwd());
   const ledger = resolveLedger(process.cwd());
-  const res = await waitForGate(
-    gateStateFetcher(rev, t, act, cache, ledger),
-    waitOpts(rev, t, argv, { interval, timeout }, cache)
-  );
+  const fetcher = gateStateFetcher(rev, t, act, cache, ledger);
+  const waited = await waitForGate(fetcher, waitOpts(rev, t, argv, { interval, timeout }, cache));
+  // bro#1819 — the settle verdict is a one-way door, and the final
+  // poll's snapshot can predate reality: a digest-pinned reuse, a
+  // shared-cache hit, or an external merge/resolution landing between
+  // the last fetch and this moment. The settle branch (merged / blocked
+  // / green) must read NOW, not the poll's snapshot — one uncached
+  // re-fetch per settle, digest pin dropped. A failed re-fetch keeps
+  // the snapshot: a best-effort verdict beats none.
+  let res = waited;
+  try {
+    const now = await fetcher.fresh();
+    res = { ...now, timedOut: waited.timedOut, polls: waited.polls };
+  } catch {
+    /* the wait's own snapshot is the fallback — settle still owes a verdict */
+  }
   const stale = staleStatus(process.cwd(), t, res.state, cache);
   // the settled wait is one gate verdict — timeout, blocked, externally
   // settled, or green. Poll snapshots inside waitForGate are noise;
@@ -153,6 +165,9 @@ export async function cmdWait(argv: string[]): Promise<void> {
 export interface GateStateFetcher {
   (): Promise<{ state: PrActState; gate: ExitGate }>;
   invalidateDigest?: () => void;
+  /** One genuinely fresh full fetch — no digest-pin reuse, no shared
+   *  cache. Settle branches and other one-way doors pay for NOW. */
+  fresh(): Promise<{ state: PrActState; gate: ExitGate }>;
 }
 
 /** The fetch+gate closure every poll loop builds on — one place owning
@@ -201,11 +216,14 @@ export function gateStateFetcher(
     // No probe — nothing is ever pinned under a digest, the stale-pin
     // hazard cannot occur, and the shared cache keeps deduplicating
     // concurrent wait/merge processes exactly as before (kilo on #1822).
-    return makeFetch(true);
+    const passthrough: GateStateFetcher = makeFetch(true);
+    passthrough.fresh = makeFetch(false);
+    return passthrough;
   }
   const gated = digestGatedFetcher(makeFetch(false), probe);
   const fetcher: GateStateFetcher = async () => (await gated()).result;
   fetcher.invalidateDigest = () => gated.invalidate();
+  fetcher.fresh = makeFetch(false);
   return fetcher;
 }
 
