@@ -1,5 +1,6 @@
 /** `bro goal` + hook-side evaluation (spec: specs/goal/bro-6vcll.md). */
 import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -127,6 +128,90 @@ describe('goalStopLines', () => {
       return 'ctx';
     });
     assert.deepEqual(await goalStopLines(dir, 's1', { trace: 't', context: pause }), []);
+  });
+
+  /** An in-process systemone-wire api judge answering one scripted
+   *  verdict — goalStopLines is awaited, so the server can live in the
+   *  test's own loop (unlike the spawnSync-bound loop e2e harness). */
+  async function verdictJudge(choice: string): Promise<{ port: number; close: () => void }> {
+    const reply = {
+      model: 'jev-1',
+      answers: {
+        verdict: { type: 'choice', choice, probabilities: { [choice]: 0.95 }, confidence: 0.9 },
+      },
+    };
+    const server: Server = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(reply));
+      });
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr !== null && typeof addr === 'object') {
+          resolve(addr.port);
+        } else {
+          reject(new Error(`unexpected server address: ${String(addr)}`));
+        }
+      });
+    });
+    return { port, close: () => server.close() };
+  }
+
+  function wireJudge(dir: string, port: number): void {
+    writeFileSync(
+      join(dir, 'bro.config.json'),
+      JSON.stringify({
+        judge: { mode: 'shadow', provider: 'j', model: 'jev-1' },
+        providers: {
+          j: {
+            type: 'api',
+            baseUrl: `http://127.0.0.1:${port}`,
+            apiKeyCommand: "printf 'judge-key'",
+            models: { 'jev-1': 'systemone' },
+          },
+        },
+      })
+    );
+  }
+
+  test('a blocked verdict pauses the goal — silence on the next stop, resume re-arms (bro-626)', async () => {
+    const dir = repo();
+    const judge = await verdictJudge('blocked');
+    try {
+      wireJudge(dir, judge.port);
+      writeRaw(dir, 's1', ACTIVE);
+      const lines = await goalStopLines(dir, 's1', { trace: 'trace' });
+      assert.equal(lines.length, 1);
+      assert.match(lines[0]!, /blocked on external action/);
+      assert.match(lines[0]!, /bro goal resume/);
+      // paused, never cleared — the goal is still real, the agency is not ours
+      const rec = readGoal(dir, 's1');
+      assert.equal(rec?.status, 'paused');
+      assert.equal(rec?.lastVerdict, 'blocked');
+      // a paused goal stays silent: the turn loop dies here (the incident shape)
+      assert.deepEqual(await goalStopLines(dir, 's1', { trace: 'trace' }), []);
+    } finally {
+      judge.close();
+    }
+  });
+
+  test('a not_met verdict keeps the keep-going behavior — no pause, no loop-kill', async () => {
+    const dir = repo();
+    const judge = await verdictJudge('not_met');
+    try {
+      wireJudge(dir, judge.port);
+      writeRaw(dir, 's1', ACTIVE);
+      const lines = await goalStopLines(dir, 's1', { trace: 'trace' });
+      assert.equal(lines.length, 1);
+      assert.match(lines[0]!, /not yet met/);
+      assert.equal(readGoal(dir, 's1')?.status, 'active');
+    } finally {
+      judge.close();
+    }
   });
 });
 
@@ -370,6 +455,15 @@ describe('runGoalCommand', () => {
 });
 
 describe('goalStatusLine', () => {
+  test('a blocked-paused goal keeps the verdict in its status line — the pause carries its reason (bro-626)', () => {
+    const line = goalStatusLine({ ...ACTIVE, status: 'paused', lastVerdict: 'blocked' });
+    assert.match(line, /paused/);
+    assert.match(line, /last: blocked/);
+    // every other paused cause is the operator's own verb — no reminder needed
+    const plain = goalStatusLine({ ...ACTIVE, status: 'paused', lastVerdict: 'not_met' });
+    assert.ok(!plain.includes('last:'));
+  });
+
   test('renders status, budget, and last verdict', () => {
     const line = goalStatusLine({
       ...ACTIVE,
