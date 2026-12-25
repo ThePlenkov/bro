@@ -79,27 +79,43 @@ function mergeContext(main: WorktreeInfo): MergeCtx {
  *  chain (nothing merges past it). Forge-less, every member is
  *  mergeable: git lands the whole chain. `undefined` is a refusal —
  *  the reason was already printed. */
+function forgelessMergeablePrefix(live: MemberView[], ctx: MergeCtx): MemberView[] | undefined {
+  if (ctx.stacks?.mergeChain !== undefined) {
+    return live;
+  }
+  console.error('error: no merge path — no review host and no stacks connector serve this repo');
+  return undefined;
+}
+
+function reportEmptyMergePrefix(live: MemberView[]): void {
+  const bottom = live.at(0);
+  if (bottom === undefined) {
+    return;
+  }
+  console.error(`error: bottom member ${bottom.branch} has no OPEN PR — nothing can merge past it`);
+}
+
+function reportMergeStopper(live: MemberView[], mergeable: MemberView[]): void {
+  if (mergeable.length === live.length) {
+    return;
+  }
+  const stopper = live.at(mergeable.length);
+  if (stopper !== undefined) {
+    console.log(`  ${stopper.branch} has no OPEN PR — merge stops below it`);
+  }
+}
+
 function mergeablePrefix(live: MemberView[], ctx: MergeCtx): MemberView[] | undefined {
   if (ctx.rev === undefined) {
-    if (ctx.stacks?.mergeChain === undefined) {
-      console.error(
-        'error: no merge path — no review host and no stacks connector serve this repo'
-      );
-      return undefined;
-    }
-    return live;
+    return forgelessMergeablePrefix(live, ctx);
   }
   const cut = live.findIndex(m => m.pr === undefined || m.prState !== 'OPEN');
   const mergeable = cut === -1 ? live : live.slice(0, cut);
   if (mergeable.length === 0) {
-    console.error(
-      `error: bottom member ${live[0]!.branch} has no OPEN PR — nothing can merge past it`
-    );
+    reportEmptyMergePrefix(live);
     return undefined;
   }
-  if (mergeable.length < live.length) {
-    console.log(`  ${live[mergeable.length]!.branch} has no OPEN PR — merge stops below it`);
-  }
+  reportMergeStopper(live, mergeable);
   return mergeable;
 }
 
@@ -124,6 +140,8 @@ async function gateBlockers(
       docsMaxRounds: ctx.act.docsMaxRounds,
       requireApproval: ctx.act.requireApproval,
       approvers: ctx.act.approvers,
+      botPatterns: ctx.act.botPatterns,
+      noteReviewers: ctx.act.noteReviewers,
       resolveLedger: resolveLedger(ctx.root),
     }
   );

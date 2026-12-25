@@ -60,6 +60,7 @@ import {
 import {
   type AgentConnector,
   type AgentInfo,
+  type AgentRegistryEntry,
   AgentNotFound,
   type AgentState,
   agentExitFileName,
@@ -134,6 +135,17 @@ import type { Policy } from '../policy.ts';
 import { processesRootedIn, worktreeHasLiveSession } from '../proc-owner.ts';
 import type { ReadyBead } from '../ready.ts';
 
+/** Non-null assertions are type lies. Loop custody often proves a
+ *  collection is non-empty or a path was pinned several branches earlier;
+ *  keep that invariant executable so a violated assumption fails loudly at
+ *  the read instead of degrading into an undefined property access. */
+function requireValue<T>(value: T | null | undefined, what: string): T {
+  if (value === null || value === undefined) {
+    throw new Error(`loop invariant missing: ${what}`);
+  }
+  return value;
+}
+
 // --- the split context ---------------------------------------------------------
 
 /** The act gate's own section, narrowed to the knobs the service pass
@@ -141,7 +153,14 @@ import type { ReadyBead } from '../ready.ts';
  *  structurally (it feeds the same fetchPrActState opts verbatim). */
 export type LoopActCfg = Pick<
   FetchPrActStateOpts,
-  'ignoreChecks' | 'maxRounds' | 'docsPaths' | 'docsMaxRounds' | 'requireApproval' | 'approvers'
+  | 'ignoreChecks'
+  | 'maxRounds'
+  | 'docsPaths'
+  | 'docsMaxRounds'
+  | 'requireApproval'
+  | 'approvers'
+  | 'botPatterns'
+  | 'noteReviewers'
 >;
 
 /** The run record a claim stamps for custody — the loop-pid owner
@@ -840,7 +859,7 @@ function settleNoPr(
       `loop: agent gone in ${elapsed}ms (exit ${code ?? 'spawn failure'}) — environment crash, not a verdict; parked — worktree kept at ${item.worktreeDir}`
     );
     ctx.deps.say(
-      `loop: ${beads[0]!.id} agent exited ${code ?? 'spawn failure'} in ${elapsed}ms — parked (crash, not work)`
+      `loop: ${requireValue(beads[0], 'beads[0]').id} agent exited ${code ?? 'spawn failure'} in ${elapsed}ms — parked (crash, not work)`
     );
     return 'parked';
   }
@@ -854,7 +873,9 @@ function settleNoPr(
  *  The rest are ItemResult settles that splice it out. */
 
 export function clumpTitle(beads: ReadyBead[]): string {
-  return beads.length > 1 ? `${beads[0]!.title} (+${beads.length - 1} more)` : beads[0]!.title;
+  return beads.length > 1
+    ? `${requireValue(beads[0], 'beads[0]').title} (+${beads.length - 1} more)`
+    : requireValue(beads[0], 'beads[0]').title;
 }
 
 /** An agent that exits without a PR may still have left verdicts — each
@@ -870,6 +891,7 @@ function writePrompt(item: LoopItem, text: string): void {
 }
 
 function ensureWorktree(root: string, branch: string, dir: string, base?: string): void {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the loop derives this worktree path from its own claim plan
   if (existsSync(dir)) {
     return; // a previous run's worktree survived — reuse it
   }
@@ -932,7 +954,10 @@ function entryReset(
   beadId: string
 ): { cause?: string; resetAt?: string } | undefined {
   try {
-    const e = readAgentRegistry(ctx.root)[beadId];
+    // eslint-disable-next-line security/detect-object-injection -- beadId is the loop's own claimed bead key, and the cast preserves the registry index type's missing-entry truth
+    const e = (readAgentRegistry(ctx.root) as Record<string, AgentRegistryEntry | undefined>)[
+      beadId
+    ];
     if (e === undefined) {
       return undefined;
     }
@@ -958,12 +983,15 @@ function workerExit(ctx: LoopCtx, w: WorkerRef): { code: number | null; at: numb
     const home = dirname(log);
     try {
       const f = join(home, agentExitFileName(w.agentId, w.runId));
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- agent exit files live under the loop-owned worker log directory
       const n = Number(readFileSync(f, 'utf8').trim());
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- agent exit files live under the loop-owned worker log directory
       return { code: Number.isInteger(n) ? n : null, at: statSync(f).mtimeMs };
     } catch {
       // no exit record — the log clock is the next-best death stamp
     }
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- worker logs live under the loop-owned agent directory
       return { code: null, at: statSync(log).mtimeMs };
     } catch {
       // no log either — detection time is all that remains
@@ -1010,7 +1038,7 @@ function laneWall(ctx: LoopCtx, provider: string | undefined): ProviderWall | un
 
 function settleSpawnRefusal(ctx: LoopCtx, m: LoopMember, err: unknown): PushOutcome {
   const msg = err instanceof Error ? err.message : String(err);
-  const endRun = () => ctx.deps.endRun(loopSlug(m.beads[0]!.id));
+  const endRun = () => ctx.deps.endRun(loopSlug(requireValue(m.beads[0], 'm.beads[0]').id));
   if (err instanceof SpawnError && err.kind === 'cap') {
     const wall = laneWall(ctx, m.lane.provider);
     if (wall !== undefined) {
@@ -1050,7 +1078,7 @@ function settleSpawnRefusal(ctx: LoopCtx, m: LoopMember, err: unknown): PushOutc
             `custody retained until exit`
         );
       }
-      ctx.deps.say(`loop: ${m.beads[0]!.id} parked — ${wallText(wall)}`);
+      ctx.deps.say(`loop: ${requireValue(m.beads[0], 'm.beads[0]').id} parked — ${wallText(wall)}`);
       return { kind: 'done', result: 'parked' };
     }
     for (const b of openBeads(ctx, m.beads)) {
@@ -1084,7 +1112,7 @@ function settleSpawnRefusal(ctx: LoopCtx, m: LoopMember, err: unknown): PushOutc
       );
     }
   }
-  ctx.deps.say(`loop: ${m.beads[0]!.id} spawn refused — ${msg}`);
+  ctx.deps.say(`loop: ${requireValue(m.beads[0], 'm.beads[0]').id} spawn refused — ${msg}`);
   return { kind: 'done', result: 'parked' };
 }
 
@@ -1119,7 +1147,7 @@ function settleSpawnRefusal(ctx: LoopCtx, m: LoopMember, err: unknown): PushOutc
 function settleUnavailableSpawn(ctx: LoopCtx, m: LoopMember, msg: string): PushOutcome {
   patchAgentRegistryIf(
     ctx.root,
-    m.beads[0]!.id,
+    requireValue(m.beads[0], 'm.beads[0]').id,
     { stopped: true, spawnError: msg },
     cur =>
       cur !== undefined &&
@@ -1129,14 +1157,17 @@ function settleUnavailableSpawn(ctx: LoopCtx, m: LoopMember, msg: string): PushO
       cur.spawnError !== ''
   );
   const leadClaim =
-    ctx.beadsDir !== undefined ? probeStep(ctx.beadsDir, m.beads[0]!.id) : undefined;
+    ctx.beadsDir !== undefined
+      ? probeStep(ctx.beadsDir, requireValue(m.beads[0], 'm.beads[0]').id)
+      : undefined;
   if (
     leadClaim?.status === 'in_progress' &&
     leadClaim.assignee !== undefined &&
     leadClaim.assignee !== '' &&
-    (leadClaim.assignee === bdActor(ctx.beadsDir!) || leadClaim.assignee === m.beads[0]!.id)
+    (leadClaim.assignee === bdActor(requireValue(ctx.beadsDir, 'ctx.beadsDir')) ||
+      leadClaim.assignee === requireValue(m.beads[0], 'm.beads[0]').id)
   ) {
-    reopenBead(ctx, m.beads[0]!.id);
+    reopenBead(ctx, requireValue(m.beads[0], 'm.beads[0]').id);
   }
   // batch members claimed by claimMembers remain in_progress even if
   // the lead spawn never landed; release them now so the retry can
@@ -1162,7 +1193,11 @@ export function findPrForReattach(
     // A parked member may have landed after its open-PR-only lookup. Keep
     // the member record attached to the settled PR so the next pass closes
     // the bead instead of re-running the work order.
-    return open[0] ?? rev.prsForBranch(branch, 'all')[0] ?? null;
+    return (
+      (open[0] as number | undefined) ??
+      (rev.prsForBranch(branch, 'all')[0] as number | undefined) ??
+      null
+    );
   } catch {
     return 'lookup-error';
   }
@@ -1312,8 +1347,8 @@ function settleClump(ctx: LoopCtx, beads: ReadyBead[], item: LoopItem, pr: numbe
   if (beads.length === 1) {
     // the agent may have closed it already — a verdict plus a PR both
     // reaching the store is fine; a second close is a noisy error
-    if (statuses.get(beads[0]!.id) !== 'closed') {
-      closeLanded(ctx, beads[0]!.id, pr, link);
+    if (statuses.get(requireValue(beads[0], 'beads[0]').id) !== 'closed') {
+      closeLanded(ctx, requireValue(beads[0], 'beads[0]').id, pr, link);
     }
     return;
   }
@@ -1378,7 +1413,7 @@ async function finalizeMerge(
       // landing skips the call, so this arm carries its own row
       emitLifecycle(ctx.root, {
         kind: 'merge',
-        bead: beads[0]!.id,
+        bead: requireValue(beads[0], 'beads[0]').id,
         pr,
         to: 'merged',
         detail: { via: 'loop', external: true, sha: meta.headSha },
@@ -1571,7 +1606,7 @@ async function runFixRound(
     await ctx.deps.spawnWorker(m, prompt);
     return;
   }
-  const leadFix = m.beads[0]!;
+  const leadFix = requireValue(m.beads[0], 'm.beads[0]');
   const fixKey = `loop-fix-${leadFix.id}`;
   let templateReservation: string | undefined;
   let crossKindReservations: string[] = [];
@@ -1639,7 +1674,7 @@ async function runRebaseRound(
     await ctx.deps.spawnWorker(m, prompt);
     return;
   }
-  const leadRb = m.beads[0]!;
+  const leadRb = requireValue(m.beads[0], 'm.beads[0]');
   const rebaseKey = `loop-rebase-${leadRb.id}`;
   let templateReservation: string | undefined;
   let crossKindReservationsRb: string[] = [];
@@ -1703,7 +1738,9 @@ async function respawnRound(
     ) {
       m.rounds -= 1;
     }
-    ctx.deps.error(`loop ${prRef(ctx, m.pr!)}: respawn round ${m.rounds} failed — ${String(err)}`);
+    ctx.deps.error(
+      `loop ${prRef(ctx, requireValue(m.pr, 'm.pr'))}: respawn round ${m.rounds} failed — ${String(err)}`
+    );
     return 'kept';
   }
   if (m.worker !== undefined) {
@@ -1724,7 +1761,7 @@ function leave(m: LoopMember, verdict: ItemResult): ItemResult {
   if (verdict === 'parked') {
     emitLifecycle(m.item.worktreeDir, {
       kind: 'park',
-      bead: m.beads[0]!.id,
+      bead: requireValue(m.beads[0], 'm.beads[0]').id,
       ...(m.pr !== undefined ? { pr: m.pr } : {}),
       to: 'parked',
       detail: {
@@ -1744,12 +1781,12 @@ function leave(m: LoopMember, verdict: ItemResult): ItemResult {
  *  only resets on a round that actually ran. */
 
 async function serviceWorker(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict> {
-  const w = m.worker!;
+  const w = requireValue(m.worker, 'm.worker');
   ctx.stage = `worker ${w.agentId} pid=${w.pid ?? '?'}`;
-  ctx.bead = m.beads[0]!.id;
+  ctx.bead = requireValue(m.beads[0], 'm.beads[0]').id;
   let info: AgentInfo | undefined;
   try {
-    info = await ctx.deps.agents!.status(w.agentId);
+    info = await requireValue(ctx.deps.agents, 'ctx.deps.agents').status(w.agentId);
   } catch (err) {
     if (!(err instanceof AgentNotFound)) {
       m.fetchErrors += 1;
@@ -1795,7 +1832,7 @@ async function serviceWorker(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdic
  *  gate stack. Moved verbatim from serviceWorker's post-poll tail. */
 
 function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
-  const { agentId, spawnedMs, info, exit, state, superseded } = m.lost!;
+  const { agentId, spawnedMs, info, exit, state, superseded } = requireValue(m.lost, 'm.lost');
   if (m.pr !== undefined) {
     // a fix/rebase worker's exit IS the gate re-entry — same contract
     // the awaited spawn's return had. The worker may have moved the
@@ -1806,11 +1843,11 @@ function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
     m.since = ctx.deps.now();
     // custody stays with the armed watch marker — the worker's run
     // record retires with the round (bro-wg896)
-    ctx.deps.endRun(loopSlug(m.beads[0]!.id));
+    ctx.deps.endRun(loopSlug(requireValue(m.beads[0], 'm.beads[0]').id));
     // fix/rebase wall check (bro-36bhc): a rate_limited death with a
     // reset defers the re-poll to the reset (round refunded — a wall
     // death is not a repair attempt); quota/auth/reset-less parks.
-    const entry = entryReset(ctx, m.beads[0]!.id);
+    const entry = entryReset(ctx, requireValue(m.beads[0], 'm.beads[0]').id);
     const cause = info?.cause ?? entry?.cause;
     const resetAt = cause === 'rate_limited' ? (info?.resetAt ?? entry?.resetAt) : undefined;
     const verdict = agentVerdict(ctx, m.beads, m.item.worktreeDir);
@@ -1860,9 +1897,9 @@ function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
   // recorded path first, the conventional <id>.log when the entry is
   // already gone
   ctx.deps.beginRun({
-    beadId: m.beads[0]!.id,
+    beadId: requireValue(m.beads[0], 'm.beads[0]').id,
     beadIds: m.beads.map(b => b.id),
-    slug: loopSlug(m.beads[0]!.id),
+    slug: loopSlug(requireValue(m.beads[0], 'm.beads[0]').id),
     pid: process.pid,
     pidStart: procStat(process.pid)?.start,
     startedAt: new Date(ctx.deps.now()).toISOString(),
@@ -1879,7 +1916,7 @@ function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
     );
   }
   if (pr === null) {
-    const entry = entryReset(ctx, m.beads[0]!.id);
+    const entry = entryReset(ctx, requireValue(m.beads[0], 'm.beads[0]').id);
     const cause = info?.cause ?? entry?.cause;
     const resetAt = cause === 'rate_limited' ? (info?.resetAt ?? entry?.resetAt) : undefined;
     // the agent's own verdict still outranks the wall (bro-36bhc)
@@ -1960,7 +1997,7 @@ function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
     detail: {
       via: 'loop',
       branch: m.item.branch,
-      ...(agentId !== undefined ? { agent: agentId } : {}),
+      agent: agentId,
     },
   });
   // marker before the stamp — stampProjection's tracker calls can
@@ -1971,7 +2008,7 @@ function serviceLost(ctx: LoopCtx, m: LoopMember): ServiceVerdict {
   });
   // custody transfers to the armed watch — the run record's job is
   // done (the same handoff the awaited path runs at pushItem)
-  ctx.deps.endRun(loopSlug(m.beads[0]!.id));
+  ctx.deps.endRun(loopSlug(requireValue(m.beads[0], 'm.beads[0]').id));
   stampProjection(ctx, m.beads, pr);
   // ownership marking (spec bro-c650l) — the registry-spawn path's
   // discovery is HERE, not pushItem: a detached worker's PR only
@@ -2079,9 +2116,9 @@ async function serviceMember(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdic
  *  waitForGate re-entry did. 'landed'/'parked' remove it. */
 
 async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict> {
-  const pr = m.pr!;
+  const pr = requireValue(m.pr, 'm.pr');
   ctx.stage = `gate pr=${pr}`;
-  ctx.bead = m.beads[0]!.id;
+  ctx.bead = requireValue(m.beads[0], 'm.beads[0]').id;
   let snap: GateSnapshot;
   try {
     const state = await fetchPrActState(
@@ -2095,6 +2132,8 @@ async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict>
         docsMaxRounds: ctx.act.docsMaxRounds,
         requireApproval: ctx.act.requireApproval,
         approvers: ctx.act.approvers,
+        botPatterns: ctx.act.botPatterns,
+        noteReviewers: ctx.act.noteReviewers,
         stateCache: ctx.deps.stateCache,
         resolveLedger: resolveLedger(ctx.root),
       }
@@ -2109,7 +2148,7 @@ async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict>
       mergeable: state.mergeable,
       mergeState: state.mergeState,
       openThreads: state.openThreads,
-      reopenedThreads: state.reopenedThreads?.length ?? 0,
+      reopenedThreads: gate.reopened_threads,
       fixRounds: state.fixRounds,
       maxRounds: state.maxRounds,
       ok: gate.ok,
@@ -2178,7 +2217,7 @@ async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict>
   const gateRow = (to: string, detail: Record<string, unknown>): void => {
     emitLifecycle(ctx.root, {
       kind: 'gate',
-      bead: m.beads[0]!.id,
+      bead: requireValue(m.beads[0], 'm.beads[0]').id,
       pr,
       to,
       detail: {
@@ -2297,7 +2336,7 @@ async function serviceGate(ctx: LoopCtx, m: LoopMember): Promise<ServiceVerdict>
 function failMemberService(ctx: LoopCtx, m: LoopMember, err: unknown): ServiceVerdict | undefined {
   m.serviceErrors += 1;
   ctx.deps.error(
-    `loop: member ${m.beads[0]!.id} service failed (${m.serviceErrors}) — ${String(err)}`
+    `loop: member ${requireValue(m.beads[0], 'm.beads[0]').id} service failed (${m.serviceErrors}) — ${String(err)}`
   );
   if (m.serviceErrors < 3 && ctx.deps.now() - m.since < ctx.cfg.mergeTimeoutMin * 60_000) {
     m.nextPollAt = ctx.deps.now() + ctx.intervalS * 1000;
@@ -2355,6 +2394,7 @@ async function servicePass(ctx: LoopCtx): Promise<boolean> {
 function retireMember(ctx: LoopCtx, m: LoopMember, verdict: keyof LoopQueue['tally']): void {
   ctx.q.stack.splice(ctx.q.stack.indexOf(m), 1);
   releaseMemberReservation(ctx, m);
+  // eslint-disable-next-line security/detect-object-injection -- verdict is the finite keyof union produced by serviceVerdict, not external input
   ctx.q.tally[verdict] += 1;
   if (verdict === 'parked') {
     for (const b of m.beads) {
@@ -2366,7 +2406,11 @@ function retireMember(ctx: LoopCtx, m: LoopMember, verdict: keyof LoopQueue['tal
   }
   if (ctx.json) {
     ctx.deps.out(
-      JSON.stringify({ bead: m.beads[0]!.id, beads: m.beads.map(b => b.id), result: verdict })
+      JSON.stringify({
+        bead: requireValue(m.beads[0], 'm.beads[0]').id,
+        beads: m.beads.map(b => b.id),
+        result: verdict,
+      })
     );
   }
 }
@@ -2389,7 +2433,9 @@ export function stackPlan(
   const item = planItem(
     bead,
     ctx.root,
-    slot === undefined ? undefined : { stack: { name: ctx.stack!, n: slot.n } }
+    slot === undefined
+      ? undefined
+      : { stack: { name: requireValue(ctx.stack, 'ctx.stack'), n: slot.n } }
   );
   return { slot, item };
 }
@@ -2411,6 +2457,7 @@ function planItemAndWorktree(
     ctx.deps.say(`\nloop: ${bead.id} → ${item.branch} @ ${item.worktreeDir}`);
     // a surviving worktree dir is reused as-is — its branch kept its
     // original base, so the stack edge only records on fresh creation
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the loop derives this worktree path from its own claim plan
     const fresh = !existsSync(item.worktreeDir);
     reused = !fresh;
     ensureWorktree(ctx.root, item.branch, item.worktreeDir, slot?.base);
@@ -2509,7 +2556,7 @@ function armMember(
  *  else fails the clump and re-queues the still-open members. */
 
 async function pushItem(ctx: LoopCtx, beads: ReadyBead[]): Promise<PushOutcome> {
-  const lead = beads[0]!;
+  const lead = requireValue(beads[0], 'beads[0]');
   // the lead's spawn lane resolves before any worktree exists — a
   // fleet.routing config error (an unknown `class:` label, a broken
   // chain) is deterministic: reopening would re-claim into the same
@@ -2814,7 +2861,7 @@ function pickLead(ctx: LoopCtx, candidates: ReadyBead[]): ReadyBead | undefined 
       if (!claimableByLadder(ctx, b, true)) {
         continue;
       }
-      const got = ctx.deps.claimUpTo([b], 1)[0];
+      const got = ctx.deps.claimUpTo([b], 1)[0] as ReadyBead | undefined;
       if (got !== undefined) {
         return got;
       }
@@ -2844,7 +2891,7 @@ function claimMembers(ctx: LoopCtx, want: ReadyBead[]): ReadyBead[] {
       continue;
     }
     try {
-      const got = ctx.deps.claimUpTo([m], 1)[0];
+      const got = ctx.deps.claimUpTo([m], 1)[0] as ReadyBead | undefined;
       if (got === undefined) {
         continue; // raced away
       }
@@ -3027,7 +3074,10 @@ function syncAfterLand(ctx: LoopCtx): void {
 function buildBeadsBySlug(ctx: LoopCtx): Map<string, ReconcileBead> | null {
   const out = new Map<string, ReconcileBead>();
   try {
-    const rows = ctx.deps.tasks.list({ all: true });
+    const rows = ctx.deps.tasks.list({ all: true }) as (
+      | { id?: string; status?: string }
+      | undefined
+    )[];
     if (rows.length >= TASK_LIST_SNAPSHOT_CAP) {
       return null;
     }
@@ -3192,12 +3242,12 @@ async function reconcileFleet(ctx: LoopCtx): Promise<void> {
                     gitTry(['-C', t.path, 'submodule', 'deinit', '-f', '--all']);
                     const rm = gitTry(['-C', ctx.root, 'worktree', 'remove', '--force', t.path]);
                     if (rm.code !== 0) {
-                      ctx.tails?.push(
+                      ctx.tails.push(
                         `worktree ${t.path} not removed (orphan reconcile) — ${rm.err.trim()}`
                       );
                     }
                   } else {
-                    ctx.tails?.push(
+                    ctx.tails.push(
                       rooted.length > 0 || sessionLive
                         ? `worktree ${t.path} kept (orphan reconcile) — ${sessionLive ? 'a live session owns it' : `hosts live process(es): ${rooted.map(h => h.pid).join(', ')}`}; branch ${row.headRef} kept with it`
                         : `worktree ${t.path} kept (orphan reconcile) — has uncommitted changes or status unreadable; branch ${row.headRef} kept with it`
@@ -3218,7 +3268,7 @@ async function reconcileFleet(ctx: LoopCtx): Promise<void> {
               if (!stillCheckedOut) {
                 deleteLocalBranch(ctx, row.headRef);
               } else {
-                ctx.tails?.push(`branch ${row.headRef} not deleted — checked out in a worktree`);
+                ctx.tails.push(`branch ${row.headRef} not deleted — checked out in a worktree`);
               }
             } else {
               deleteLocalBranch(ctx, row.headRef);
@@ -3326,12 +3376,12 @@ export function topFillers(
     count: number;
   }
   const groups = new Map<string, Grp>();
-  let truncated = false;
+  const walkState = { truncated: false };
   let nodes = 0;
   const t0 = Date.now();
   const spent = () => {
     if (nodes > budget.nodes || Date.now() - t0 > budget.ms) {
-      truncated = true;
+      walkState.truncated = true;
       return true;
     }
     return false;
@@ -3449,7 +3499,7 @@ export function topFillers(
   if (groups.size > top3.length) {
     parts.push('+more');
   }
-  if (truncated) {
+  if (walkState.truncated) {
     parts.push('…');
   }
   return parts.join(', ');
@@ -3472,7 +3522,7 @@ async function settleOutcome(
   // here would double the merge authority's verdict.
   if (out.result === 'failed' || out.result === 'parked') {
     try {
-      await ctx.deps.reportOutcome(ids[0]!, out.result);
+      await ctx.deps.reportOutcome(requireValue(ids[0], 'ids[0]'), out.result);
     } catch {
       /* the outbox is durable — a failed pass retries on reconcile,
          and the park journal below still runs */
@@ -3517,6 +3567,7 @@ async function settleOutcome(
 function sweepCeilingReservations(dir: string, fleet: FleetPrRow[]): number {
   let names: string[];
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the ceiling reservation directory is derived from this clone's common git dir
     names = readdirSync(dir);
   } catch {
     return 0;
@@ -3530,12 +3581,14 @@ function sweepCeilingReservations(dir: string, fleet: FleetPrRow[]): number {
     const p = join(dir, name);
     let res: CeilingRes | undefined;
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- reservation files are names enumerated inside the loop-owned ceiling directory
       res = JSON.parse(readFileSync(p, 'utf8')) as CeilingRes;
     } catch {
       res = undefined;
     }
     if (res !== undefined && res.branch !== undefined && heads.has(res.branch)) {
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- reservation files are names enumerated inside the loop-owned ceiling directory
         unlinkSync(p);
       } catch {
         /* raced removal — fine */
@@ -3544,6 +3597,7 @@ function sweepCeilingReservations(dir: string, fleet: FleetPrRow[]): number {
     }
     if (res !== undefined && typeof res.pid === 'number' && !pidAlive(res.pid, res.pidStart)) {
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- reservation files are names enumerated inside the loop-owned ceiling directory
         unlinkSync(p);
       } catch {
         /* raced removal — fine */
@@ -3576,6 +3630,7 @@ function reserveCeilingSlot(
   if (remote === 'remote-held') return null;
   if (remote !== null) return remote;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the ceiling reservation directory is derived from this clone's common git dir
     mkdirSync(dir, { recursive: true });
     const p = join(dir, `${CEILING_RES_PREFIX}${process.pid}-${ctx.deps.now()}.json`);
     const res: CeilingRes = {
@@ -3583,6 +3638,7 @@ function reserveCeilingSlot(
       pidStart: procStat(process.pid)?.start,
       ts: ctx.deps.now(),
     };
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the reservation filename is generated inside the loop-owned ceiling directory
     writeFileSync(p, JSON.stringify(res), 'utf8');
     return p;
   } catch {
@@ -3600,8 +3656,10 @@ function stampCeilingReservation(file: string, branch: string): void {
     return;
   }
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- reservation handles are created by reserveCeilingSlot under the loop-owned ceiling directory
     const res = JSON.parse(readFileSync(file, 'utf8')) as CeilingRes;
     res.branch = branch;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- reservation handles are created by reserveCeilingSlot under the loop-owned ceiling directory
     writeFileSync(file, JSON.stringify(res), 'utf8');
   } catch {
     /* the file stays counted either way — a branchless reservation is the same held slot */
@@ -3623,10 +3681,25 @@ function releaseCeilingFile(file: string | null, say: (message: string) => void)
     return;
   }
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- reservation handles are created by reserveCeilingSlot under the loop-owned ceiling directory
     unlinkSync(file);
   } catch {
     /* already gone */
   }
+}
+
+/** The admitted member owns its ceiling reservation until either its
+ *  PR appears in the fleet listing or it leaves the stack without one.
+ *  Returning null makes the transfer explicit at the claim site. */
+function retainMemberCeilingReservation(
+  ctx: LoopCtx,
+  reservation: string | null,
+  branch: string
+): null {
+  if (reservation === null) return null;
+  stampCeilingReservation(reservation, branch);
+  ctx.q.ceilingRes.set(branch, reservation);
+  return null;
 }
 
 /** A member left the stack — its reservation (if the PR never listed
@@ -3739,12 +3812,10 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
             new Set(fleet.map(row => row.headRef))
           );
           if (ceilingRes === null) {
-            if (!ctx.claimsHeld) {
-              ctx.claimsHeld = { open: -1, max: ctx.cfg.maxOpenTotal };
-              ctx.deps.say(
-                `loop: claims held — ceiling reservation unwritable/${ctx.cfg.maxOpenTotal}`
-              );
-            }
+            ctx.claimsHeld = { open: -1, max: ctx.cfg.maxOpenTotal };
+            ctx.deps.say(
+              `loop: claims held — ceiling reservation unwritable/${ctx.cfg.maxOpenTotal}`
+            );
             return true;
           }
         }
@@ -3827,7 +3898,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     ctx.q.seen.add(b.id);
   }
   ctx.q.claimed += clump.length;
-  ctx.bead = clump[0]!.id;
+  ctx.bead = requireValue(clump[0], 'clump[0]').id;
   let out: PushOutcome;
   try {
     out = await pushItem(ctx, clump);
@@ -3842,7 +3913,7 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
       noteBead(ctx, b.id, `loop: push failed — ${msg}`);
       reopenBead(ctx, b.id);
     }
-    ctx.deps.endRun(loopSlug(clump[0]!.id));
+    ctx.deps.endRun(loopSlug(requireValue(clump[0], 'clump[0]').id));
     unseeClump(ctx, clump);
     return holdForInfra(ctx, 'push', err);
   }
@@ -3865,13 +3936,9 @@ async function tryClaim(ctx: LoopCtx): Promise<boolean> {
     return holdForInfra(ctx, 'claim', out.why);
   }
   if (out.kind === 'member') {
-    if (ceilingRes !== null) {
-      // the reservation lives until the member's PR lists (swept then)
-      // or the member leaves the stack without one
-      stampCeilingReservation(ceilingRes, out.member.item.branch);
-      ctx.q.ceilingRes.set(out.member.item.branch, ceilingRes);
-      ceilingRes = null;
-    }
+    // the reservation lives until the member's PR lists (swept then)
+    // or the member leaves the stack without one
+    ceilingRes = retainMemberCeilingReservation(ctx, ceilingRes, out.member.item.branch);
   } else {
     // parked/failed — no PR will ever list for this admission
     releaseCeilingFile(ceilingRes, ctx.deps.say);
@@ -4048,8 +4115,9 @@ async function runQueue(ctx: LoopCtx): Promise<void> {
         ctx.stage =
           pending === undefined
             ? idle
-            : `worker ${pending.worker!.agentId} pid=${pending.worker!.pid ?? '?'}`;
-        ctx.bead = pending === undefined ? undefined : pending.beads[0]!.id;
+            : `worker ${requireValue(pending.worker, 'pending.worker').agentId} pid=${requireValue(pending.worker, 'pending.worker').pid ?? '?'}`;
+        ctx.bead =
+          pending === undefined ? undefined : requireValue(pending.beads[0], 'pending.beads[0]').id;
         // the wake is the earliest member's own cadence — a worker's
         // WORKER_POLL_MS .exit probe, a gate's interval — still capped
         // by the merge deadline: a member at mergeTimeoutMin must park

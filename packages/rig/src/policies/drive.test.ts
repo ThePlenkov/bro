@@ -603,6 +603,8 @@ function world(ctxOver: Partial<DriveCtx> = {}, depOver: Partial<DriveDeps> = {}
       docsMaxRounds: 1,
       requireApproval: false,
       approvers: [],
+      botPatterns: [],
+      noteReviewers: [],
     },
     merge: true,
     json: true,
@@ -793,9 +795,7 @@ describe('drivePolicy.onGate — the gate verdict', () => {
     assert.deepEqual(w.closed, [
       { id: 'fixer-1', reason: '[#7](https://github.com/o/r/pull/7) closed — fixer done' },
     ]);
-    assert.deepEqual(w.settles, [
-      { worktree: recordedWorktree, molSteps: ['fixer-1'] },
-    ]);
+    assert.deepEqual(w.settles, [{ worktree: recordedWorktree, molSteps: ['fixer-1'] }]);
     // the head the pass acted on rides the pass work for the
     // foreign-push signal
     assert.equal(w.ctx.work.heads.get(7), 'h1');

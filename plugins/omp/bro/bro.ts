@@ -6385,6 +6385,50 @@ function parseApprovers(raw) {
 	const valid = raw.map((v) => typeof v === "string" ? v.trim() : "").filter((v) => v !== "");
 	return raw.length > 0 && valid.length === 0 ? ["!"] : valid;
 }
+const NOTE_REVIEWER_MODES = ["advisory", "gate"];
+function isNoteReviewerObject(raw) {
+	if (typeof raw !== "object") return false;
+	if (raw === null) return false;
+	return !Array.isArray(raw);
+}
+function nonEmptyString(raw) {
+	if (typeof raw !== "string") return false;
+	return raw.trim() !== "";
+}
+function noteReviewerMode(raw, index) {
+	if (NOTE_REVIEWER_MODES.includes(raw)) return raw;
+	if (raw !== void 0) console.error(`bro.config: act.noteReviewers[${index}].mode must be advisory or gate — using advisory`);
+	return "advisory";
+}
+function parseNoteReviewer(raw, index) {
+	if (!isNoteReviewerObject(raw)) {
+		console.error(`bro.config: act.noteReviewers[${index}] must be an object — dropped`);
+		return null;
+	}
+	if (!nonEmptyString(raw.author)) {
+		console.error(`bro.config: act.noteReviewers[${index}].author is required — dropped`);
+		return null;
+	}
+	const out = {
+		author: raw.author.trim(),
+		mode: noteReviewerMode(raw.mode, index)
+	};
+	if (raw.blockPattern !== void 0) out.blockPattern = nonEmptyString(raw.blockPattern) ? raw.blockPattern : "";
+	return out;
+}
+function parseNoteReviewers(raw) {
+	if (!Array.isArray(raw)) return [];
+	const out = [];
+	for (const [index, entry] of raw.entries()) {
+		const parsed = parseNoteReviewer(entry, index);
+		if (parsed !== null) out.push(parsed);
+	}
+	return out;
+}
+function parseStringList(raw) {
+	if (!Array.isArray(raw)) return [];
+	return raw.filter((v) => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
+}
 const actSection = (raw) => {
 	const obj = typeof raw === "object" && raw !== null ? raw : {};
 	return {
@@ -6396,6 +6440,8 @@ const actSection = (raw) => {
 		reviewSettleMinutes: countOr(obj.reviewSettleMinutes, DEFAULT_CONFIG.act.reviewSettleMinutes),
 		requireApproval: obj.requireApproval === true,
 		approvers: parseApprovers(obj.approvers),
+		botPatterns: parseStringList(obj.botPatterns),
+		noteReviewers: parseNoteReviewers(obj.noteReviewers),
 		mergeQueue: parseMergeQueue(obj.mergeQueue)
 	};
 };
@@ -6415,6 +6461,15 @@ actSection.jsonSchema = js.obj({
 	reviewSettleMinutes: js.int(),
 	requireApproval: js.bool,
 	approvers: js.strList,
+	botPatterns: js.strList,
+	noteReviewers: {
+		type: "array",
+		items: js.obj({
+			author: js.str,
+			mode: { enum: NOTE_REVIEWER_MODES },
+			blockPattern: js.str
+		}, { required: ["author"] })
+	},
 	mergeQueue: js.obj({
 		label: js.str,
 		comment: js.str
@@ -7471,6 +7526,8 @@ const DEFAULT_CONFIG = {
 		reviewSettleMinutes: 5,
 		requireApproval: false,
 		approvers: [],
+		botPatterns: [],
+		noteReviewers: [],
 		mergeQueue: {}
 	},
 	connectors: {},

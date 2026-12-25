@@ -79,6 +79,42 @@
             "pattern": "\\S"
           }
         },
+        "botPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "noteReviewers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "author": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "mode": {
+                "enum": [
+                  "advisory",
+                  "gate"
+                ]
+              },
+              "blockPattern": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "author"
+            ]
+          }
+        },
         "mergeQueue": {
           "type": "object",
           "properties": {

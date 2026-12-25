@@ -486,6 +486,8 @@ async function readAct(dir: string): Promise<BroStatus['act']> {
         docsMaxRounds: act.docsMaxRounds,
         requireApproval: act.requireApproval,
         approvers: act.approvers,
+        botPatterns: act.botPatterns,
+        noteReviewers: act.noteReviewers,
         stateCache: prStateCache(dir),
         resolveLedger: resolveLedger(dir),
       }

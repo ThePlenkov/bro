@@ -664,6 +664,8 @@ async function observeTarget(
     docsMaxRounds: act.docsMaxRounds,
     requireApproval: act.requireApproval,
     approvers: act.approvers,
+    botPatterns: act.botPatterns,
+    noteReviewers: act.noteReviewers,
     stateCache: cache,
     resolveLedger: resolveLedger(dir),
   });

@@ -80,4 +80,38 @@ describe('gateLines', () => {
     );
     assert.equal(lines[0], 'pr=[#7](https://example.test/o/r/pull/7) feat/example');
   });
+
+  test('watched-note rows display edit activity rather than the original post time', () => {
+    const state: PrActState = {
+      ...mergedState,
+      notesOnHead: 1,
+      noteReviewers: [
+        {
+          author: 'svc-reconciler',
+          mode: 'advisory',
+          count: 1,
+          matched: false,
+          latest: {
+            id: 'n1',
+            author: 'svc-reconciler',
+            bot: true,
+            body: 'still valid',
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-03T00:00:00Z',
+          },
+        },
+      ],
+    };
+    const printed: string[] = [];
+    const orig = console.log;
+    console.log = (line: string) => {
+      printed.push(line);
+    };
+    try {
+      printStatus(state, blockedGate);
+    } finally {
+      console.log = orig;
+    }
+    assert.ok(printed.some(line => line.includes('latest=2026-01-03T00:00:00Z')));
+  });
 });

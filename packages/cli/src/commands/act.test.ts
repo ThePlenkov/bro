@@ -17,7 +17,8 @@ import {
   resolvePr,
 } from './act.ts';
 import { sweepMergedPrLabels } from './act-land.ts';
-import { git, initRepo, inside, tmpDir } from './testrepo.ts';
+import { cmdNotes } from './act-notes.ts';
+import { git, initRepo, inside, insideAsync, tmpDir } from './testrepo.ts';
 
 const repo = () =>
   initRepo('bro-act-cleanup-', m => writeFileSync(join(m, '.gitignore'), 'node_modules/\n'));
@@ -179,6 +180,109 @@ test('sweepMergedPrLabels removes transient bro labels but keeps debt markers', 
   sweepMergedPrLabels(rev, { repo: 'o/r', pr: 7 });
 
   assert.deepEqual(removed.sort(), ['bro-managed', 'bro-review', 'bro:bead'].sort());
+});
+
+function actNotesRev(sha: string): ReviewFacade {
+  return {
+    resolveRepo: () => 'o/r',
+    prLink: (_repo: string, pr: number) => `[#${pr}](https://example.test/pull/${pr})`,
+    currentPr: () => ({ pr: 7, state: 'OPEN', url: 'https://example.test/pull/7' }),
+    prMeta: () => ({
+      state: 'OPEN',
+      isDraft: false,
+      url: 'https://example.test/pull/7',
+      headSha: sha,
+      headRef: 'work/x',
+      baseRef: 'main',
+      mergeable: 'MERGEABLE',
+      mergeState: 'CLEAN',
+    }),
+    commitTimeAsync: async () => '2026-01-01T00:00:00Z',
+    reviewNotes: async () => [
+      {
+        id: 'old',
+        author: 'svc-bot',
+        bot: false,
+        body: 'pre-head verdict',
+        createdAt: '2025-12-31T00:00:00Z',
+      },
+      {
+        id: 'new',
+        author: 'svc-bot',
+        bot: false,
+        body: 'current verdict',
+        createdAt: '2026-01-02T00:00:00Z',
+      },
+      {
+        id: 'other',
+        author: 'human',
+        bot: false,
+        body: 'other author',
+        createdAt: '2026-01-02T00:00:00Z',
+      },
+    ],
+  } as unknown as ReviewFacade;
+}
+
+async function captureStdout(run: () => Promise<void>): Promise<string[]> {
+  const out: string[] = [];
+  const orig = console.log;
+  console.log = (...args: unknown[]) => {
+    out.push(args.join(' '));
+  };
+  try {
+    await run();
+  } finally {
+    console.log = orig;
+  }
+  return out;
+}
+
+test('cmdNotes json filters top-level notes by author and current-head evidence', async () => {
+  const connector = {
+    name: 'act-notes-test',
+    auth: () => null,
+    reviews: () => actNotesRev('a'.repeat(40)),
+  };
+  registerConnector(connector);
+  const { root, main } = initRepo('bro-act-notes-', m =>
+    writeFileSync(
+      join(m, 'bro.config.json'),
+      JSON.stringify({
+        connectors: { reviews: connector.name },
+        act: { botPatterns: ['^svc[.-]'] },
+      })
+    )
+  );
+  let out: string[] = [];
+  let separatorOut: string[] = [];
+  let emptyAuthorError: unknown;
+  try {
+    await insideAsync(main, root, async () => {
+      out = await captureStdout(() => cmdNotes(['--since-head', '--author', 'svc-bot', '--json']));
+      separatorOut = await captureStdout(() => cmdNotes(['--', '--since-head', '--json']));
+      emptyAuthorError = await cmdNotes(['--author=   ', '--json']).then(
+        () => undefined,
+        err => err
+      );
+    });
+  } finally {
+    unregisterConnector(connector.name);
+  }
+  const doc = JSON.parse(out.join('\n')) as {
+    count: number;
+    head_scoped: boolean;
+    notes: { id: string; bot: boolean }[];
+  };
+  assert.equal(doc.count, 1);
+  assert.equal(doc.head_scoped, true);
+  assert.deepEqual(
+    doc.notes.map(n => [n.id, n.bot]),
+    [['new', true]]
+  );
+  assert.equal(separatorOut.length, 3);
+  assert.match(separatorOut[0]!, /^old\t/);
+  assert.match(String(emptyAuthorError), /--author must not be empty/);
 });
 
 test('defer refs carry every selected thread in one replay-readable ref', () => {

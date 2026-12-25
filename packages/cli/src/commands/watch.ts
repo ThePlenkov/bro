@@ -116,7 +116,7 @@ export interface WatchPrGate {
   alerts?: string[];
   error?: string;
   /** Structured gate detail for board renders (the /fleet PR board
- *  shows mergeable/threads/CI columns); the text observer stays on
+   *  shows mergeable/threads/CI columns); the text observer stays on
    *  the blockers prose. Populated only on a successful probe. */
   mergeable?: string;
   mergeState?: string;
@@ -393,7 +393,9 @@ function emitRunSilent(
   silentMin: number,
   registry: () => ReturnType<typeof readAgentRegistry>
 ): void {
-  const entry = registry()[r.beadId];
+  const entry = Object.getOwnPropertyDescriptor(registry(), r.beadId)?.value as
+    | ReturnType<typeof readAgentRegistry>[string]
+    | undefined;
   emitWorkerSilent(dir, {
     bead: r.beadId,
     silentMin,
@@ -426,10 +428,7 @@ export function unprocessedClosedPrs(closed: MergedPr[]): number[] {
   return closed.filter(pr => prDebtState(pr.labels) === null).map(pr => pr.number);
 }
 
-export function closedPrSweepNote(
-  pending: number[],
-  result: { failed: number }
-): string {
+export function closedPrSweepNote(pending: number[], result: { failed: number }): string {
   if (result.failed > 0) {
     throw new Error(`${result.failed} PR(s) failed collection`);
   }
@@ -612,6 +611,8 @@ function gateStateOpts(
     docsMaxRounds: act.docsMaxRounds,
     requireApproval: act.requireApproval,
     approvers: act.approvers,
+    botPatterns: act.botPatterns,
+    noteReviewers: act.noteReviewers,
     stateCache: cache,
     resolveLedger: resolveLedger(dir),
   };
@@ -660,7 +661,7 @@ async function gateFleetPrs(
           mergeable: state.mergeable,
           mergeState: state.mergeState,
           openThreads: state.openThreads,
-          reopenedThreads: state.reopenedThreads?.length ?? 0,
+          reopenedThreads: reopenedThreadCount(state),
           ciPending: state.ciPending,
           ciFailing: state.ciFailing,
           reviewersPending: state.reviewersPending,
@@ -922,6 +923,24 @@ function attentionLines(attention: string[]): string[] {
   return attention.length === 0 ? ['  (quiet)'] : attention.map(a => `  ${a}`);
 }
 
+/** `reopenedThreads` is required on fresh state, but a shared cache row can
+ *  predate the field — count only real arrays, never trust the type alone. */
+function reopenedThreadCount(state: { reopenedThreads?: unknown }): number {
+  return Array.isArray(state.reopenedThreads) ? state.reopenedThreads.length : 0;
+}
+
+/** Render a fixed-column table without indexed type lies: `.at` carries the
+ *  out-of-range case in the type instead of asserting it away. */
+function tableLines(head: readonly string[], rows: readonly (readonly string[])[]): string[] {
+  const widths = head.map((h, i) => Math.max(h.length, ...rows.map(r => (r.at(i) ?? '').length)));
+  const line = (vals: readonly string[]) =>
+    `  ${vals
+      .map((v, i) => v.padEnd(widths.at(i) ?? v.length))
+      .join('  ')
+      .trimEnd()}`;
+  return [line(head), ...rows.map(line)];
+}
+
 function molLines(mols: WatchMol[]): string[] {
   if (mols.length === 0) {
     return ['  no open molecules'];
@@ -935,14 +954,7 @@ function molLines(mols: WatchMol[]): string[] {
     m.inProgress.join(',') || '—',
     m.blocked.join(',') || '—',
   ]);
-  const w = head.map((h, i) => Math.max(h.length, ...rows.map(r => r[i]!.length)));
-  const line = (vals: string[]) =>
-    '  ' +
-    vals
-      .map((v, i) => v.padEnd(w[i]!))
-      .join('  ')
-      .trimEnd();
-  return [line(head), ...rows.map(line)];
+  return tableLines(head, rows);
 }
 
 function gateVerdict(g: WatchPrGate): string {
@@ -950,7 +962,8 @@ function gateVerdict(g: WatchPrGate): string {
     return `probe failed — ${g.error}`;
   }
   const verdict = g.ok ? 'ok' : `blocked — ${(g.blockers ?? []).join('; ')}`;
-  return (g.alerts ?? []).length === 0 ? verdict : `${verdict} +alert: ${g.alerts!.join('; ')}`;
+  const alerts = g.alerts ?? [];
+  return alerts.length === 0 ? verdict : `${verdict} +alert: ${alerts.join('; ')}`;
 }
 
 function gateLines(gates: WatchGates): string[] {
@@ -1020,14 +1033,7 @@ function loopLines(loop: WatchLoop): string[] {
     r.silentMs === null ? '—' : `${Math.floor(r.silentMs / 60_000)}m`,
     r.log ?? '—',
   ]);
-  const w = head.map((h, i) => Math.max(h.length, ...rows.map(r => r[i]!.length)));
-  const line = (vals: string[]) =>
-    '  ' +
-    vals
-      .map((v, i) => v.padEnd(w[i]!))
-      .join('  ')
-      .trimEnd();
-  return [line(head), ...rows.map(line)];
+  return tableLines(head, rows);
 }
 
 function daemonLines(daemon: WatchDaemon): string[] {
@@ -1339,11 +1345,7 @@ export async function runWatchCommand(argv: string[]): Promise<void> {
       ts: new Date().toISOString(),
       event: 'window-end' as const,
     };
-    console.log(
-      json
-        ? JSON.stringify(event)
-        : 'watch: window-end'
-    );
+    console.log(json ? JSON.stringify(event) : 'watch: window-end');
     if (notify) {
       try {
         emitMailbox(dir, `watch: window-end (${event.ts})`);

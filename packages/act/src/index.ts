@@ -4,6 +4,19 @@ export { detectReopenedThreads } from './reopened.ts';
 export type { ResolveEvent, ResolveLedger } from './resolve-log.ts';
 export { fileResolveLog, resolveLedger, resolveLogPath } from './resolve-log.ts';
 export { fetchPrActState } from './state.ts';
+export {
+  applyBotPatterns,
+  compileConfiguredPattern,
+  noteReferencesHead,
+  scopeReviewNotes,
+  summarizeWatchedNotes,
+} from './notes.ts';
+export type {
+  NoteReviewerState,
+  ReviewNoteScope,
+  ScopedReviewNotes,
+  WatchedNotesSummary,
+} from './notes.ts';
 export { staleStatus } from './stale-status.ts';
 export { failingCiChecks, gatedCiChecks, isSast, liveSastChecks } from './state.ts';
 export type { FetchPrActStateOpts } from './state.ts';
