@@ -142,7 +142,14 @@ export async function cmdWait(argv: string[]): Promise<void> {
     // must not merge inside the review-settle window, which is exactly
     // merge.ts's timedOut guard. The same guard covers a green that
     // appears ONLY in this re-fetch: never proven by the poll loop.
-    const waitedGreen = !waited.timedOut && waited.gate.ok && waited.state.state === 'OPEN';
+    // a proven green is per-head: the proof expires the moment the
+    // head moves — CI and reviewers re-arm on the new sha, so green on
+    // a moved head is unproven again (kilo on #1843)
+    const waitedGreen =
+      !waited.timedOut &&
+      waited.gate.ok &&
+      waited.state.state === 'OPEN' &&
+      waited.state.headSha === now.state.headSha;
     const unprovenFreshGreen = now.gate.ok && now.state.state === 'OPEN' && !waitedGreen;
     // the fresh read is the most truthful state any consumer has —
     // publish it. staleStatus compares lifecycle events against the
