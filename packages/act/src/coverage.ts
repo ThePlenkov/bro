@@ -41,36 +41,38 @@ export interface TerminalCoverage {
  *  repo is not an error, just no debt coverage. bd failures (wedged
  *  dolt, missing binary) read as no debt coverage — never a throw
  *  inside a hook. */
-async function debtCover(dir: string, pr: number): Promise<boolean> {
-  try {
-    const r = await bdTryAsync(['list', '--status=open', '--json'], undefined, dir);
-    if (r.code !== 0 || r.out.trim() === '') {
-      return false;
+/** Does one bead's text reference the PR? Static patterns only — the
+ *  number is compared numerically, never interpolated into a regex
+ *  (scanner-safe by construction). */
+function beadReferencesPr(b: { title?: string; description?: string }, pr: number): boolean {
+  const text = `${b.title ?? ''}\n${b.description ?? ''}`;
+  for (const m of text.matchAll(/#(\d{1,7})\b/g)) {
+    if (Number(m[1]) === pr) {
+      return true;
     }
-    const beads = JSON.parse(r.out) as Array<{ title?: string; description?: string }>;
-    if (!Array.isArray(beads)) {
-      return false;
+  }
+  for (const m of text.matchAll(/\/pull\/(\d{1,7})\b/g)) {
+    if (Number(m[1]) === pr) {
+      return true;
     }
-    return beads.some(b => {
-      const text = `${b.title ?? ''}\n${b.description ?? ''}`;
-      // static patterns only — the PR number is compared numerically,
-      // never interpolated into a regex (scanner-safe by construction)
-      for (const m of text.matchAll(/#(\d{1,7})\b/g)) {
-        if (Number(m[1]) === pr) {
-          return true;
-        }
-      }
-      for (const m of text.matchAll(/\/pull\/(\d{1,7})\b/g)) {
-        if (Number(m[1]) === pr) {
-          return true;
-        }
-      }
-      return false;
-    });
-  } catch {
+  }
+  return false;
+}
+
+async function debtCoverInner(dir: string, pr: number): Promise<boolean> {
+  const r = await bdTryAsync(['list', '--status=open', '--json'], undefined, dir);
+  if (r.code !== 0 || r.out.trim() === '') {
     return false;
   }
+  const beads = JSON.parse(r.out) as Array<{ title?: string; description?: string }>;
+  return Array.isArray(beads) && beads.some(b => beadReferencesPr(b, pr));
 }
+
+// the promise-level catch IS the error handling — a wedged bd, a
+// missing store, a corrupt json all read as no debt coverage; the
+// probe never throws inside a hook
+const debtCover = (dir: string, pr: number): Promise<boolean> =>
+  debtCoverInner(dir, pr).catch(() => false);
 
 /** The full probe for one PR. Async because the watch scan and the bd
  *  call are; total cost is local-only (readdir + optionally one bd

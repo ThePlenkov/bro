@@ -1221,6 +1221,14 @@ function workArmDetail(c: string): string {
   return add ? worktreeTarget(c.slice(add.index + add[0].length)) : '';
 }
 
+// verbs that take ownership of the PR's continuation (spec bro-1623) —
+// a fix round, a merge, a watch, a recorded handoff. Status/threads/
+// annotations/rearm inspect; `gh pr view|checks|diff` inspect. Only
+// ownership verbs earn the `own:#<pr>` detail line the coverage sweep
+// reads — read-only inspection creates no ownership.
+const ACT_OWN_VERBS = /\bact\s+(?:wait|resolve|reply|merge|defer|handoff)\b/;
+const GH_OWN_VERBS = /\bgh\s+pr\s+(?:merge|comment|edit|ready|close|reopen)\b/;
+
 function actArmDetail(c: string): string {
   // The PR the command names — and ONLY that. The first number in the
   // command is not it: `bro act wait --interval 60` names a poll
@@ -1228,12 +1236,15 @@ function actArmDetail(c: string): string {
   // bus would act on.
   // both spellings: `bro act wait 599` and `bro act wait --pr 599`
   const m =
-    /\bact\s+(?:status|wait|threads|resolve|reply|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
+    /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
       c
     );
   if (m !== null) {
     const pr = m.at(1) ?? m.at(2);
-    return pr === undefined ? '' : `#${pr}`;
+    if (pr === undefined) {
+      return '';
+    }
+    return ACT_OWN_VERBS.test(c) ? `#${pr}\nown:#${pr}` : `#${pr}`;
   }
   const gh =
     /\bgh\s+pr\s+(?:view|checks|diff|merge|comment|edit|ready|close|reopen)\s+(\d{1,7})\b/.exec(c);
@@ -1241,7 +1252,7 @@ function actArmDetail(c: string): string {
     return '';
   }
   const [, pr] = gh;
-  return `#${pr}`;
+  return GH_OWN_VERBS.test(c) ? `#${pr}\nown:#${pr}` : `#${pr}`;
 }
 
 /** What a session armed — recorded in the marker so a parallel session
@@ -1307,7 +1318,7 @@ export function armSession(
     // trusting mtime, and a resumed session must not keep its previous
     // dead owner (the marker would read as residue while it still works)
     let body = `${Date.now()}${ownerTag()}\n${rest}`;
-    for (const line of [detail, checkoutDetail(aspect, dir)]) {
+    for (const line of [...detail.split('\n'), checkoutDetail(aspect, dir)]) {
       if (line !== '' && !body.split('\n').includes(line)) {
         body = `${body.replace(/\n?$/, '\n')}${line}\n`;
       }
