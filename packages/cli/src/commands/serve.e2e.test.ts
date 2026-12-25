@@ -2,13 +2,14 @@
  *  loopback bind, the discovery file, and clean SIGTERM shutdown are
  *  process-lifecycle behavior, so they only exist at spawn distance.
  *  No chdir — the child takes `cwd`; the parent only cleans up. */
-import { describe, test } from 'node:test';
+
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CLI_DIST, e2eEnv, initRepo, installFakeBd, runCli } from './testrepo.ts';
+import { describe, test } from 'node:test';
 import { pidAlive } from '../agent-connectors.ts';
+import { CLI_DIST, e2eEnv, initRepo, installFakeBd, runCli } from './testrepo.ts';
 
 /** Spawn `bro serve` and resolve once stdout reports the bound URL. */
 function startServe(
@@ -91,132 +92,180 @@ async function stopPid(pid: number): Promise<void> {
   if (pidAlive(pid)) throw new Error(`serve pid ${pid} survived SIGKILL`);
 }
 
+/** Fixture teardown order — the race the issue pins (bro-1855):
+ *  neutralize the discovery record BEFORE killing the listener, never
+ *  after. A cleared serve.json retires the watchdog leg at its next
+ *  poll (`state === undefined` → 'retire'), so no respawn can ever be
+ *  spawned into the tree being deleted. Killing first inverts the
+ *  window: a slow graceful shutdown escalates to SIGKILL with the
+ *  record still standing, and the watchdog's next poll reads a dead
+ *  pid mid-`rmSync` — the respawn's first writes then ENOTEMPTY the
+ *  sweep after every assertion already passed. Deleting first closes
+ *  the window structurally: while the record is gone the watchdog
+ *  retires no matter when the listener actually dies, and while the
+ *  listener is still alive the verdict is 'alive' either way. */
+function neutralizeServeState(stateFile: string): void {
+  rmSync(stateFile, { force: true });
+}
+
+/** The exit sweep with backoff — even with the record neutralized
+ *  first, a respawn armed BEFORE the deletion (or an unrelated writer)
+ *  can land a write mid-rm. One-shot rmSync fails the whole shard on
+ *  the first ENOTEMPTY; the retry rides out the stray writer — it
+ *  exits within seconds once its discovery record never comes back. */
+async function rmTreeWithRetry(root: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const enotempty =
+        err instanceof Error && 'code' in err && (err as { code?: string }).code === 'ENOTEMPTY';
+      if (!enotempty || Date.now() >= deadline) {
+        throw err;
+      }
+      await nap(200);
+    }
+  }
+}
+
+/** The full fixture teardown in one seam — neutralize the record,
+ *  stop the listener, sweep with backoff. Keeping the order in one
+ *  place is the point: the inversion IS the fix, and a teardown that
+ *  reassembles it per-test eventually gets it wrong. */
+async function teardownServeFixture(
+  root: string,
+  stateFile: string,
+  stopListener: () => Promise<void>
+): Promise<void> {
+  neutralizeServeState(stateFile);
+  await stopListener();
+  await rmTreeWithRetry(root);
+}
+
 describe('bro serve e2e', () => {
   test('binds loopback, serves the facade planes, publishes + retracts serve.json', async () => {
     const { root, main } = initRepo('bro-serve-e2e-');
     const { binDir, db } = installFakeBd(root, []);
+    const { child, url } = await startServe(main, {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      FAKE_BD_DB: db,
+    });
     try {
-      const { child, url } = await startServe(main, {
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
-        FAKE_BD_DB: db,
+      const health = await fetch(`${url}/api/v1/health`);
+      assert.equal(health.status, 200);
+      const h = (await health.json()) as { ok: boolean; pid: number; dir: string };
+      assert.equal(h.ok, true);
+      assert.equal(h.pid, child.pid);
+
+      const agents = await fetch(`${url}/api/v1/agents`);
+      const plane = (await agents.json()) as { backends: { name: string }[] };
+      assert.ok(plane.backends.some(b => b.name === 'native'));
+
+      // the snapshot composes even with an empty store — planes degrade
+      // inside the payload, they don't take the host down
+      const snap = await fetch(`${url}/api/v1/snapshot`);
+      assert.equal(snap.status, 200);
+      assert.ok('mols' in ((await snap.json()) as object));
+
+      const miss = await fetch(`${url}/api/v1/agents/native-nope`);
+      assert.equal(miss.status, 404);
+
+      // a credential-less write is refused — the session-token check
+      // ("local session context"): loopback alone authorizes nothing
+      const anon = await fetch(`${url}/api/v1/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
       });
-      try {
-        const health = await fetch(`${url}/api/v1/health`);
-        assert.equal(health.status, 200);
-        const h = (await health.json()) as { ok: boolean; pid: number; dir: string };
-        assert.equal(h.ok, true);
-        assert.equal(h.pid, child.pid);
+      assert.equal(anon.status, 401);
+      assert.equal(anon.headers.get('www-authenticate'), 'Bearer');
 
-        const agents = await fetch(`${url}/api/v1/agents`);
-        const plane = (await agents.json()) as { backends: { name: string }[] };
-        assert.ok(plane.backends.some(b => b.name === 'native'));
+      // discovery file lives in the common dir while the server runs —
+      // owner-only: it carries the token writes must present
+      const stateFile = join(main, '.git', 'bro', 'serve.json');
+      assert.equal(existsSync(stateFile), true);
+      assert.equal(statSync(stateFile).mode & 0o077, 0);
+      const state = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+        pid: number;
+        url: string;
+        token: string;
+      };
+      assert.equal(state.pid, child.pid);
+      assert.equal(state.url, url);
+      assert.equal(typeof state.token, 'string');
+      assert.ok(state.token.length > 0);
+      const auth = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${state.token}`,
+      };
 
-        // the snapshot composes even with an empty store — planes degrade
-        // inside the payload, they don't take the host down
-        const snap = await fetch(`${url}/api/v1/snapshot`);
-        assert.equal(snap.status, 200);
-        assert.ok('mols' in ((await snap.json()) as object));
+      const bad = await fetch(`${url}/api/v1/agents`, {
+        method: 'POST',
+        headers: auth,
+        body: '{}',
+      });
+      assert.equal(bad.status, 400);
 
-        const miss = await fetch(`${url}/api/v1/agents/native-nope`);
-        assert.equal(miss.status, 404);
+      // a non-JSON write is refused — the loopback CSRF guard
+      const forged = await fetch(`${url}/api/v1/agents`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${state.token}` },
+        body: '{"molStep":"fx-1"}',
+      });
+      assert.equal(forged.status, 415);
 
-        // a credential-less write is refused — the session-token check
-        // ("local session context"): loopback alone authorizes nothing
-        const anon = await fetch(`${url}/api/v1/agents`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: '{}',
-        });
-        assert.equal(anon.status, 401);
-        assert.equal(anon.headers.get('www-authenticate'), 'Bearer');
-
-        // discovery file lives in the common dir while the server runs —
-        // owner-only: it carries the token writes must present
-        const stateFile = join(main, '.git', 'bro', 'serve.json');
-        assert.equal(existsSync(stateFile), true);
-        assert.equal(statSync(stateFile).mode & 0o077, 0);
-        const state = JSON.parse(readFileSync(stateFile, 'utf8')) as {
-          pid: number;
-          url: string;
-          token: string;
-        };
-        assert.equal(state.pid, child.pid);
-        assert.equal(state.url, url);
-        assert.equal(typeof state.token, 'string');
-        assert.ok(state.token.length > 0);
-        const auth = {
-          'content-type': 'application/json',
-          authorization: `Bearer ${state.token}`,
-        };
-
-        const bad = await fetch(`${url}/api/v1/agents`, {
-          method: 'POST',
-          headers: auth,
-          body: '{}',
-        });
-        assert.equal(bad.status, 400);
-
-        // a non-JSON write is refused — the loopback CSRF guard
-        const forged = await fetch(`${url}/api/v1/agents`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${state.token}` },
-          body: '{"molStep":"fx-1"}',
-        });
-        assert.equal(forged.status, 415);
-
-        await stop(child);
-        // shutdown retracts the discovery file — a stale URL must not
-        // outlive the server it points at
-        assert.equal(existsSync(stateFile), false);
-      } finally {
+      await stop(child);
+      // shutdown retracts the discovery file — a stale URL must not
+      // outlive the server it points at
+      assert.equal(existsSync(stateFile), false);
+    } finally {
+      await teardownServeFixture(root, join(main, '.git', 'bro', 'serve.json'), async () => {
         if (child.exitCode === null) {
           child.kill('SIGKILL');
         }
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
+      });
     }
   });
 
   test('a second serve refuses while the first is alive', async () => {
     const { root, main } = initRepo('bro-serve-e2e-');
     const { binDir, db } = installFakeBd(root, []);
+    const env = {
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      FAKE_BD_DB: db,
+    };
+    const { child } = await startServe(main, env);
     try {
-      const env = {
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
-        FAKE_BD_DB: db,
-      };
-      const { child } = await startServe(main, env);
-      try {
-        const second = spawn(process.execPath, [CLI_DIST, 'serve'], {
-          cwd: main,
-          env: e2eEnv(env),
-          stdio: ['ignore', 'pipe', 'pipe'],
+      const second = spawn(process.execPath, [CLI_DIST, 'serve'], {
+        cwd: main,
+        env: e2eEnv(env),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const result = await new Promise<{ code: number | null; err: string }>(resolve => {
+        let err = '';
+        // bounded wait — if the refuse logic regresses and the second
+        // serve binds instead of exiting, kill it and fail the test
+        // rather than hanging the suite
+        const timer = setTimeout(() => {
+          second.kill('SIGKILL');
+          resolve({ code: null, err: `${err} — timed out waiting for exit` });
+        }, 15_000);
+        second.stderr!.on('data', (d: Buffer) => {
+          err += d.toString('utf8');
         });
-        const result = await new Promise<{ code: number | null; err: string }>(resolve => {
-          let err = '';
-          // bounded wait — if the refuse logic regresses and the second
-          // serve binds instead of exiting, kill it and fail the test
-          // rather than hanging the suite
-          const timer = setTimeout(() => {
-            second.kill('SIGKILL');
-            resolve({ code: null, err: `${err} — timed out waiting for exit` });
-          }, 15_000);
-          second.stderr!.on('data', (d: Buffer) => {
-            err += d.toString('utf8');
-          });
-          second.once('exit', code => {
-            clearTimeout(timer);
-            resolve({ code, err });
-          });
+        second.once('exit', code => {
+          clearTimeout(timer);
+          resolve({ code, err });
         });
-        assert.equal(result.code, 1);
-        assert.match(result.err, /already serving/);
-      } finally {
-        await stop(child).catch(() => child.kill('SIGKILL'));
-      }
+      });
+      assert.equal(result.code, 1);
+      assert.match(result.err, /already serving/);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await teardownServeFixture(root, join(main, '.git', 'bro', 'serve.json'), async () => {
+        await stop(child).catch(() => child.kill('SIGKILL'));
+      });
     }
   });
 
@@ -251,10 +300,11 @@ describe('bro serve e2e', () => {
       const h = (await health.json()) as { ok: boolean; pid: number };
       assert.equal(h.pid, pid);
     } finally {
-      if (livePid !== undefined) {
-        await stopPid(livePid);
-      }
-      rmSync(root, { recursive: true, force: true });
+      await teardownServeFixture(root, stateFile, async () => {
+        if (livePid !== undefined) {
+          await stopPid(livePid);
+        }
+      });
     }
   });
 
@@ -294,10 +344,11 @@ describe('bro serve e2e', () => {
       assert.equal(again.code, 0, again.stderr);
       assert.equal(again.stdout.trim(), token);
     } finally {
-      if (spawnedPid !== undefined) {
-        await stopPid(spawnedPid);
-      }
-      rmSync(root, { recursive: true, force: true });
+      await teardownServeFixture(root, join(main, '.git', 'bro', 'serve.json'), async () => {
+        if (spawnedPid !== undefined) {
+          await stopPid(spawnedPid);
+        }
+      });
     }
   });
 });
