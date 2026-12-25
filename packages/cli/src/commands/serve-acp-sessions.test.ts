@@ -103,14 +103,18 @@ const openAcpSession = async (
 async function untilRow(
   ledger: LedgerFacade,
   what: string,
-  query: { host: string; sid?: string } = { host: 'acp' },
-  expect?: (row: Awaited<ReturnType<LedgerFacade['sessions']>>[number]) => boolean,
-  ms = 10_000
+  opts: {
+    query?: { host: string; sid?: string };
+    expect?: (row: Awaited<ReturnType<LedgerFacade['sessions']>>[number]) => boolean;
+    ms?: number;
+  } = {}
 ): Promise<Awaited<ReturnType<LedgerFacade['sessions']>>[number] | undefined> {
   const t0 = Date.now();
+  const query = opts.query ?? { host: 'acp' };
+  const ms = opts.ms ?? 10_000;
   for (;;) {
     const rows = await ledger.sessions(query);
-    const row = expect === undefined ? rows[0] : rows.find(expect);
+    const row = opts.expect === undefined ? rows[0] : rows.find(opts.expect);
     if (row !== undefined) {
       return row;
     }
@@ -193,12 +197,10 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
       await s.client.agent.request('session/close', { sessionId: 'sess-1' });
       // the writes serialize through the ledger chain — the close's
       // 'ended' lands after the open's 'live' by construction
-      const row = (await untilRow(
-        f.ledger,
-        'the ended row',
-        { host: 'acp', sid: 'sess-1' },
-        r => r.state === 'ended'
-      ))!;
+      const row = (await untilRow(f.ledger, 'the ended row', {
+        query: { host: 'acp', sid: 'sess-1' },
+        expect: r => r.state === 'ended',
+      }))!;
       assert.equal(row.state, 'ended');
     } finally {
       await s.closeAll();
@@ -235,28 +237,18 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
       const first = await openSession(url, '/w');
       await first.client.agent.request('session/close', { sessionId: 'sess-1' });
       await first.close();
-      const ended = (await untilRow(
-        f.ledger,
-        'the ended row',
-        {
-          host: 'acp',
-          sid: 'sess-1',
-        },
-        r => r.state === 'ended'
-      ))!;
+      const ended = (await untilRow(f.ledger, 'the ended row', {
+        query: { host: 'acp', sid: 'sess-1' },
+        expect: r => r.state === 'ended',
+      }))!;
       assert.equal(ended.state, 'ended');
       // the retry re-registers 'live' over the same key (the fake answers
       // the same upstream id) — origin and trace re-stamp with it
       const retry = await openSession(url, '/w');
-      const row = (await untilRow(
-        f.ledger,
-        'the re-registered row',
-        {
-          host: 'acp',
-          sid: 'sess-1',
-        },
-        r => r.state === 'live'
-      ))!;
+      const row = (await untilRow(f.ledger, 'the re-registered row', {
+        query: { host: 'acp', sid: 'sess-1' },
+        expect: r => r.state === 'live',
+      }))!;
       assert.equal(row.state, 'live');
       assert.equal(row.origin, 'acp-child');
       await retry.close();
