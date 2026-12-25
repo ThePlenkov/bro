@@ -675,11 +675,72 @@ describe('drivePolicy.onGate — the gate verdict', () => {
       } as ReviewThread,
     ];
     w.reviewedShas = ['a', 'b', 'c', 'd', 'e'];
+    w.ctx.deps.armCoverageWait = async () => true;
     const v = await drivePolicy.onGate(w.ctx, 7);
     assert.equal(v.verdict, 'blocked');
     assert.match(v.detail ?? '', /fix-round cap hit \(4>3\)/);
     assert.match(v.detail ?? '', /do not fix inline/);
+    assert.match(v.detail ?? '', /coverage: detached act wait armed/);
     assert.equal(w.spawned.length, 0);
+  });
+
+  test('terminal coverage seam 1 — the arm order is probe → wait → bead → error', async () => {
+    // watch arming wins when it succeeds, in the run's merge mode
+    const mergeArgs: boolean[] = [];
+    const w = world({}, { armCoverageWait: async (_pr, merge) => (mergeArgs.push(merge), true) });
+    w.labels = ['bro-managed'];
+    w.threads = [
+      {
+        id: 'thread-1',
+        resolved: false,
+        comment: { body: 'please fix', path: 'src/a.ts', line: 1 },
+      } as ReviewThread,
+    ];
+    w.reviewedShas = ['a', 'b', 'c', 'd', 'e'];
+    const v = await drivePolicy.onGate(w.ctx, 7);
+    assert.equal(v.verdict, 'blocked');
+    assert.deepEqual(mergeArgs, [true]);
+    assert.match(v.detail ?? '', /coverage: detached act wait armed --merge/);
+  });
+
+  test('terminal coverage seam 1 — a failed arm falls back to the debt bead', async () => {
+    const created: string[] = [];
+    const w = world({}, { armCoverageWait: async () => false });
+    w.labels = ['bro-managed'];
+    w.threads = [
+      {
+        id: 'thread-1',
+        resolved: false,
+        comment: { body: 'please fix', path: 'src/a.ts', line: 1 },
+      } as ReviewThread,
+    ];
+    w.reviewedShas = ['a', 'b', 'c', 'd', 'e'];
+    w.ctx.deps.store.create = ((req: { title: string }) => {
+      created.push(req.title);
+      return { id: 'bead-1' };
+    }) as never;
+    const v = await drivePolicy.onGate(w.ctx, 7);
+    assert.equal(v.verdict, 'blocked');
+    assert.equal(created.length, 1);
+    assert.match(created[0] ?? '', /PR #7/);
+    assert.match(v.detail ?? '', /coverage: debt bead created/);
+  });
+
+  test('terminal coverage seam 1 — neither watch nor bead escalates to error', async () => {
+    const w = world({}, { armCoverageWait: async () => false });
+    w.labels = ['bro-managed'];
+    w.threads = [
+      {
+        id: 'thread-1',
+        resolved: false,
+        comment: { body: 'please fix', path: 'src/a.ts', line: 1 },
+      } as ReviewThread,
+    ];
+    w.reviewedShas = ['a', 'b', 'c', 'd', 'e'];
+    // the world store's create throws — nothing covers the PR
+    const v = await drivePolicy.onGate(w.ctx, 7);
+    assert.equal(v.verdict, 'error');
+    assert.match(v.detail ?? '', /coverage: NONE/);
   });
 
   test('a probe failure is the alert-worthy probe-failed verdict', async () => {

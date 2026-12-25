@@ -213,6 +213,37 @@ export async function ensureBusBroker(
   return true;
 }
 
+/** Terminal coverage's watch mechanism (spec bro-1623 seam 1): arm a
+ *  detached `act wait` on the PR in the run's merge mode — `--merge`
+ *  only when the run was merging. The wait self-detaches and exits,
+ *  so the child is short-lived; the exit code is the armed verdict.
+ *  15s bound — an arming that can't finish is not armed. */
+async function armCoverageWait(dir: string, pr: number, merge: boolean): Promise<boolean> {
+  if (SELF_ENTRY === null) {
+    return false;
+  }
+  const args = [SELF_ENTRY, 'act', 'wait', String(pr), '--detach', ...(merge ? ['--merge'] : [])];
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, args, {
+      cwd: dir,
+      stdio: 'ignore',
+      env: process.env,
+    });
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve(false);
+    }, 15_000);
+    child.on('exit', code => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
+}
+
 interface EveryToken {
   raw: string;
   value: string | null;
@@ -222,7 +253,8 @@ function everyToken(argv: string[]): EveryToken | undefined {
   const every = argv
     .filter(a => /^--every(?:=|$)/.test(a))
     .map(raw => {
-      const value = /^--every(?:=(.*))?$/.exec(raw)?.[1] ?? null;
+      const eq = raw.indexOf('=');
+      const value = eq === -1 ? null : raw.slice(eq + 1);
       return { raw, value };
     });
   if (every.length > 1) {
@@ -233,8 +265,8 @@ function everyToken(argv: string[]): EveryToken | undefined {
 }
 
 function everyValue(argv: string[], token: EveryToken): string | undefined {
-  const next = argv[argv.indexOf(token.raw) + 1];
-  return token.value ?? (next?.startsWith('--') ? undefined : next);
+  const at = argv.at(argv.indexOf(token.raw) + 1);
+  return token.value ?? (at !== undefined && at.startsWith('--') ? undefined : at);
 }
 
 function everyArgument(argv: string[], defaultEverySec: number): number | undefined {
@@ -599,9 +631,9 @@ function retireLandingWorktree(
 function retireLanding(ctx: Ctx, state: PrActState, worktree: string | undefined): void {
   try {
     const all = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
-    const main = all[0];
+    const main = all[0] as typeof here;
     const here = worktree === undefined ? undefined : all.find(w => w.path === worktree);
-    if (main && here) {
+    if (main !== undefined && here !== undefined) {
       retireLandingWorktree(ctx, state, here, main);
     }
     deleteMergedLocalBranch(state.headRef, state.headSha);
@@ -650,10 +682,10 @@ async function runLitterSweepChild(ctx: Ctx, entry: string): Promise<void> {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
-    child.stdout?.on('data', (c: Buffer) => {
+    child.stdout.on('data', (c: Buffer) => {
       out += c.toString();
     });
-    child.stderr?.on('data', (c: Buffer) => {
+    child.stderr.on('data', (c: Buffer) => {
       out += c.toString();
     });
     const done = (warn?: string): void => {
@@ -838,7 +870,7 @@ export function projectorKicker(fire: () => void, kickMs = PROJECTOR_KICK_MS): (
       },
       Math.max(0, readyAt - Date.now())
     );
-    timer.unref?.();
+    timer.unref();
   };
 }
 
@@ -925,6 +957,7 @@ export function projectorWatcher(
   const out: FSWatcher[] = [];
   for (const { dir, hit } of dirs) {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- watched dirs are runtime state-dir paths injected per projector; dynamic config-root paths are the design, same contract as bro/watches
       const w = watch(dir, (_e, name) => {
         if (typeof name === 'string' && hit(name)) {
           kick();
@@ -933,7 +966,7 @@ export function projectorWatcher(
       // an inotify limit or a dir removed mid-watch degrades to the
       // tick — never a crash inside the supervisor loop
       w.on('error', () => {});
-      w.unref?.();
+      w.unref();
       out.push(w);
     } catch {
       // an absent dir (a ledger root the plugin never created) is a
@@ -976,7 +1009,7 @@ function armProjectorWatches(ctx: Ctx): void {
     }
     const [w] = projectorWatcher([d], () => {
       if (projectorCtx !== undefined) kickProjector(projectorCtx);
-    });
+    }) as [FSWatcher | undefined];
     if (w !== undefined) {
       const drop = (): void => {
         d.w = undefined;
@@ -1184,6 +1217,7 @@ function driveDeps(ctx: Ctx): DriveDeps {
     now: () => Date.now(),
     sleepMs: ms => new Promise(r => setTimeout(r, ms)),
     mergePr: pr => mergeGreen(ctx, pr),
+    armCoverageWait: (pr, merge) => armCoverageWait(ctx.mainRoot, pr, merge),
     retireLanding: (state, worktree) => retireLanding(ctx, state, worktree),
     settleSessions: opts => {
       settleAcpSessions(ctx.mainRoot, ctx.env, opts);
@@ -1192,6 +1226,7 @@ function driveDeps(ctx: Ctx): DriveDeps {
       driveShadowNotes(ctx.mainRoot, pr, headSha, open, budget),
     isAcpProvider: name => {
       if (name === undefined) return false;
+      // eslint-disable-next-line security/detect-object-injection -- key is an operator-configured provider name against the repo's own config map, not outside data
       return ctx.env.providers?.[name]?.type === 'acp';
     },
     connectorAcceptsWorkers: connector => {
@@ -1217,10 +1252,11 @@ function driveDeps(ctx: Ctx): DriveDeps {
     ...(ctx.claims === undefined
       ? {}
       : {
-          claims: () =>
-            ctx
-              .claims!.list(ctx.project === undefined ? {} : { project: ctx.project })
-              .catch(() => []),
+          claims: () => {
+            const claims = ctx.claims;
+            if (claims === undefined) return Promise.resolve([]);
+            return claims.list(ctx.project === undefined ? {} : { project: ctx.project }).catch(() => []);
+          },
         }),
     judgeBudget: () => ({
       remaining: judgeConfig(ctx.mainRoot).judge.maxDecisionsPerRun,
