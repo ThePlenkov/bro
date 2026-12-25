@@ -25,6 +25,10 @@ import { GIT_SYNC_PROBE_TIMEOUT_MS, stateCommonDir } from '@broject/core';
 
 export interface HandoffRecord {
   pr: number;
+  /** The PR's repo slug — the terminal evidence lookup keys on it,
+   *  and a record without one can never be auto-retired (foreign
+   *  same-numbered PRs share this cache store — greptile on #1846). */
+  repo?: string;
   /** Who owns the continuation — a handle, a session id, or `drive`. */
   owner: string;
   /** The blocker names at handoff time — the finding's payload. */
@@ -58,7 +62,7 @@ function recordPath(dir: string, pr: number): string | null {
 export function writeHandoff(
   dir: string,
   pr: number,
-  rec: { owner: string; blockers?: string[]; note?: string; merge?: boolean }
+  rec: { owner: string; blockers?: string[]; note?: string; merge?: boolean; repo?: string }
 ): string | null {
   const root = handoffsDir(dir);
   const owner = rec.owner.trim();
@@ -74,6 +78,7 @@ export function writeHandoff(
       blockers: rec.blockers ?? [],
       ...(rec.note === undefined ? {} : { note: rec.note }),
       ...(rec.merge === undefined ? {} : { merge: rec.merge }),
+      ...(rec.repo === undefined ? {} : { repo: rec.repo }),
       recordedAt: Date.now(),
     };
     const path = join(root, `${pr}.json`);
@@ -116,6 +121,7 @@ export function readHandoff(dir: string, pr: number): HandoffRecord | null {
       blockers: Array.isArray(rec.blockers) ? rec.blockers.filter(b => typeof b === 'string') : [],
       ...(typeof rec.note === 'string' ? { note: rec.note } : {}),
       ...(typeof rec.merge === 'boolean' ? { merge: rec.merge } : {}),
+      ...(typeof rec.repo === 'string' ? { repo: rec.repo } : {}),
       recordedAt: typeof rec.recordedAt === 'number' ? rec.recordedAt : 0,
     };
   } catch {

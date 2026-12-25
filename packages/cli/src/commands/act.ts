@@ -38,6 +38,7 @@ import {
   type ReviewThread,
   type ReviewThreadMutation,
   type ReviewThreadMutationOutcome,
+  remoteUrl,
   reviewHost,
   type TaskStore,
 } from '@broject/core';
@@ -562,6 +563,18 @@ async function cmdDefer(argv: string[]): Promise<void> {
  *  owner, or clear the record when coverage moves elsewhere. Local
  *  store only — no host calls; the coverage probe reads what this
  *  writes. */
+/** owner/repo parsed out of the git remote — local-only evidence,
+ *  never a host call. Both ssh and https shapes; anything else is
+ *  undefined, which the handoff store treats as never-auto-retire. */
+function repoFromRemote(dir: string): string | undefined {
+  const url = remoteUrl(dir);
+  if (url === undefined) {
+    return undefined;
+  }
+  const m = /[:/]([^/:\s]+\/[^/\s]+?)(?:\.git)?$/.exec(url);
+  return m?.[1];
+}
+
 async function cmdHandoff(argv: string[]): Promise<void> {
   const json = argv.includes('--json');
   // the record is local — an explicit `bro act handoff 42 --owner x`
@@ -580,7 +593,10 @@ async function cmdHandoff(argv: string[]): Promise<void> {
     if (argv.includes('--clear')) {
       handoffClear(pr, json);
     } else {
-      handoffWrite(argv, pr, json);
+      // best-effort LOCAL repo resolution: the git remote is not the
+      // host, so the offline contract holds; an unparseable remote
+      // just means the record never auto-retires (safe direction)
+      handoffWrite(argv, pr, json, repoFromRemote(process.cwd()));
     }
     return;
   }
@@ -590,7 +606,7 @@ async function cmdHandoff(argv: string[]): Promise<void> {
     handoffClear(t.pr, json);
     return;
   }
-  handoffWrite(argv, t.pr, json);
+  handoffWrite(argv, t.pr, json, t.repo);
 }
 
 function handoffClear(pr: number, json: boolean): void {
@@ -609,7 +625,7 @@ function handoffClear(pr: number, json: boolean): void {
   }
 }
 
-function handoffWrite(argv: string[], pr: number, json: boolean): void {
+function handoffWrite(argv: string[], pr: number, json: boolean, repo?: string): void {
   const owner = flag(argv, '--owner');
   if (!owner) {
     throw new CommandError('act handoff needs --owner <who> (or --clear)', { kind: 'usage' });
@@ -618,6 +634,7 @@ function handoffWrite(argv: string[], pr: number, json: boolean): void {
   const path = writeHandoff(process.cwd(), pr, {
     owner,
     ...(note ? { note } : {}),
+    ...(repo === undefined ? {} : { repo }),
   });
   if (path === null) {
     throw new CommandError('act handoff: no writable state store (not in a repository?)', {

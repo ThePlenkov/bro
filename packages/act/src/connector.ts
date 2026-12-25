@@ -392,8 +392,12 @@ async function handoffLines(dir: string): Promise<string[]> {
       // pending one — clear it here (self-healing) instead of
       // re-assigning it at every session start (greptile on #1846).
       // Unknown openness fails open as still-pending, per spec. The
-      // scan is host-free: hooks never wait on `gh repo view`.
-      if (scanCachedTerminalState(dir, h.pr) !== null) {
+      // keyed on the record's own repo — foreign same-numbered PRs
+      // share this cache store, and a blind suffix scan would let a
+      // merged foreign PR erase a live local handoff (greptile on
+      // #1846). Records without a repo never auto-retire — the safe
+      // direction. Host-free throughout: hooks never wait on the host.
+      if (h.repo !== undefined && readCachedTerminalState(dir, { repo: h.repo, pr: h.pr }) !== null) {
         clearHandoff(dir, h.pr);
         continue;
       }
