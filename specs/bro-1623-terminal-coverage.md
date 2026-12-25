@@ -12,8 +12,22 @@ that the PR became mergeable.
 The failure is structural, not attitudinal: **nothing in bro makes
 disengagement expensive**. Every act/drive exit path — success,
 blocked, timeout, circuit-broken — is equally easy to walk away from.
-The agent's stop hook fires for unresolved threads and dirty work, but
-an *open PR with zero coverage* is invisible to every guard.
+
+The act connector's stop gate already covers part of this — it blocks
+session end when the *current branch's* PR has a non-OK gate or no
+live watch. Three gaps remain, and the incident lives in them:
+
+1. **Current-branch only** — `prProbe` resolves the checked-out
+   branch. An orchestrator session acting on several PRs (or acting
+   from a detached/neutral checkout) is uncovered for every PR but
+   one.
+2. **Watch-or-nothing** — the guard recognizes only a live watch.
+   Deferring to a debt bead or an explicit handoff — the remedies its
+   own block message preaches for threads — still blocks the stop, so
+   the guard teaches agents that debt coverage does not count.
+3. **Drive exits uncovered** — a circuit-broken or exhausted drive
+   loop is a machine-side disengagement no session hook sees: the
+   verdict drops the PR with no watch, no bead, no owner.
 
 ## Definitions
 
