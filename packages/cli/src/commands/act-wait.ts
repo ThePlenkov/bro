@@ -135,21 +135,39 @@ export async function cmdWait(argv: string[]): Promise<void> {
       );
       break;
     }
-    if (gatePending(now.state) && Date.now() < deadline) {
-      waited = await waitForGate(fetcher, { ...wOpts, timeoutMs: deadline - Date.now() });
-      res = waited;
-      continue;
-    }
     // terminal states are a verdict regardless of the clock: a PR that
     // landed before the deadline expired inside a pending poll is
     // MERGED, never 'timed out' (codeant/kilo/greptile on #1843). An
     // OPEN state keeps the timeout — a green the wait never proved
     // must not merge inside the review-settle window, which is exactly
     // merge.ts's timedOut guard. The same guard covers a green that
-    // appears ONLY in this re-fetch: never proven by the poll loop,
-    // so it settles as the unproven-green timeout — re-arm, don't land.
+    // appears ONLY in this re-fetch: never proven by the poll loop.
     const waitedGreen = !waited.timedOut && waited.gate.ok && waited.state.state === 'OPEN';
     const unprovenFreshGreen = now.gate.ok && now.state.state === 'OPEN' && !waitedGreen;
+    // the fresh read is the most truthful state any consumer has —
+    // publish it. staleStatus compares lifecycle events against the
+    // cache entry's fetchedAt; an uncached settle read never wrote one,
+    // so the badge could call the authoritative read STALE against a
+    // pre-settle timestamp (kilo/coderabbit on #1843, follow-up #1844).
+    try {
+      cache?.write(t, now.state);
+    } catch {
+      // a cache write must never turn the settle into a failure
+    }
+    if ((gatePending(now.state) || unprovenFreshGreen) && Date.now() < deadline) {
+      // reality is still in motion — pending CI, or a green the poll
+      // loop never proved. With budget left the wait resumes and the
+      // loop's own pending/settle machinery earns the verdict (kilo on
+      // #1843); only a spent deadline falls through to the timeout
+      // verdict below. The shared cache entry can predate this fresh
+      // read — drop it, or a cache-riding host (no digest probe)
+      // instantly re-settles on the pre-resume snapshot and the loop
+      // spins full fetches without sleeping (greptile on #1843).
+      cache?.invalidate(t);
+      waited = await waitForGate(fetcher, { ...wOpts, timeoutMs: deadline - Date.now() });
+      res = waited;
+      continue;
+    }
     const timedOut = (waited.timedOut && now.state.state === 'OPEN') || unprovenFreshGreen;
     res = { ...now, timedOut, polls: waited.polls };
     break;
