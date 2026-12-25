@@ -103,3 +103,14 @@ test('qualified links: gitlab merge-request form incl. nested groups (greptile o
   assert.equal(beadReferencesPr(nested, 42, 'group/sub/r'), true)
   assert.equal(beadReferencesPr(nested, 42, 'group/sub'), false)
 })
+
+test('qualified links: a nested foreign url does not cover its suffix repo (greptile on #1846)', () => {
+  const nested = { title: 'x', description: 'https://gitlab.com/group/sub/r/-/merge_requests/42' }
+  assert.equal(beadReferencesPr(nested, 42, 'sub/r'), false)
+  assert.equal(beadReferencesPr(nested, 42, 'r'), false)
+})
+
+test('qualified links: markdown-wrapped urls parse (bd link form)', () => {
+  const bead = { title: 'coverage', description: 'see [#42](https://github.com/o/r/pull/42) for details' }
+  assert.equal(beadReferencesPr(bead, 42, 'o/r'), true)
+})

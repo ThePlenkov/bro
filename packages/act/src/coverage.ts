@@ -52,26 +52,36 @@ function unqualifiedRefHits(text: string, pr: number): boolean {
   return [...text.matchAll(/#(\d{1,7})\b/g)].some(m => Number(m[1]) === pr);
 }
 
+function digitTerminated(text: string, idx: number): boolean {
+  const after = text.at(idx);
+  return after === undefined || after < '0' || after > '9';
+}
+
+/** Every url path in the text, scheme+host stripped. Local chars
+ *  cannot disambiguate host from group path (`/sub/r` is a substring
+ *  of `gitlab.com/group/sub/r`), so the host boundary must come from
+ *  the scheme, never from guessing (greptile on #1846). Urls rarely
+ *  stand alone as tokens — markdown links wrap them in `](...)`, so
+ *  the scan finds them anywhere, bounded by the delimiters that end
+ *  a url in prose */
+function urlPaths(text: string): string[] {
+  return [...text.matchAll(/https?:\/\/[^/\s]+(\/[^\s)>"'\]]*)/g)].map(m => m[1]);
+}
+
 function qualifiedRefHits(text: string, pr: number, repo: string): boolean {
-  // qualified links: exact-needle search, never regex parsing — a
-  // path-regex either fixes segment counts (gitlab nested groups
-  // break it) or greedily absorbs the host into the repo capture
-  // (the first regression test proved it). The repo is known, so the
-  // needle is the whole `/<repo>/<kind>/<pr>` tail; github uses
-  // /pull/<n>, gitlab /-/merge_requests/<n> (greptile on #1846). The
-  // digit boundary is checked on the character after the number, or
-  // /pull/42 would absorb /pull/420
-  const lower = text.toLowerCase();
+  // qualified links: exact full-path comparison inside parsed url
+  // tokens — github ends /<repo>/pull/<n>, gitlab /<repo>/-/merge_requests/<n>
+  // (nested groups included). Substring search cannot work here:
+  // `/sub/r` is a suffix of `/group/sub/r`, and only the scheme-anchored
+  // host boundary tells the repo path from the noise (greptile on #1846)
   const r = repo.toLowerCase();
-  for (const kind of ['pull', '-/merge_requests']) {
-    const needle = `/${r}/${kind}/${pr}`;
-    let idx = lower.indexOf(needle);
-    while (idx !== -1) {
-      const after = lower.at(idx + needle.length);
-      if (after === undefined || !(after >= '0' && after <= '9')) {
+  for (const path of urlPaths(text)) {
+    const lower = path.toLowerCase();
+    for (const kind of ['pull', '-/merge_requests']) {
+      const needle = `/${r}/${kind}/${pr}`;
+      if (lower.startsWith(needle) && digitTerminated(lower, needle.length)) {
         return true;
       }
-      idx = lower.indexOf(needle, idx + 1);
     }
   }
   return false;
