@@ -44,6 +44,7 @@ import {
   type GroomReport,
 } from './groom-clean.ts';
 
+// eslint-disable-next-line xss/no-mixed-html -- <branch> is a CLI usage placeholder, not HTML
 const GROOM_USAGE = 'usage: bro groom [--remote] [--sweep] [--dry-run] [--force] [<branch>]';
 
 interface GroomFlags {
