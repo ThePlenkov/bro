@@ -11,6 +11,7 @@ import { CommandError } from '@broject/core';
 import { basename, dirname } from 'node:path';
 import { existsSync } from 'node:fs';
 import {
+  bareUrl,
   clearHandoff,
   acquireMergeSlot,
   checkHistory,
@@ -193,7 +194,7 @@ function landThroughExternalQueue(
       to: 'merged',
       detail: { via: 'act', sha: head.sha, queue: true },
     });
-    writeTerminalActState(t, head, rev.prLink(t.repo, t.pr));
+    writeTerminalActState(t, head, bareUrl(rev.prLink(t.repo, t.pr)));
     return head;
   }
   console.log(
@@ -232,7 +233,7 @@ function landDirectly(request: LandRequest): LandedHead | undefined {
       to: 'merged',
       detail: { via: 'act', sha: head.sha, method: opts.method },
     });
-    writeTerminalActState(t, head, rev.prLink(t.repo, t.pr));
+    writeTerminalActState(t, head, bareUrl(rev.prLink(t.repo, t.pr)));
     return head;
   }
   console.log(

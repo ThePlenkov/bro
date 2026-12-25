@@ -31,7 +31,7 @@ import {
   type ListedWatch,
 } from './pending-watch.ts';
 import { fetchPrActState } from './state.ts';
-import { prStateCache, readCachedTerminalState } from './state-cache.ts';
+import { prStateCache, readCachedTerminalState, scanCachedTerminalState } from './state-cache.ts';
 
 /** The bound-dir PR — async when the host has the twin, else a resolved
  *  sync call (a facade without currentPrAsync still answers, just not
@@ -387,13 +387,13 @@ function actedPrs(dir: string, sessionId: string | undefined): number[] {
 async function handoffLines(dir: string): Promise<string[]> {
   try {
     const out: string[] = [];
-    const repo = await sweepRepoSlug(dir, null);
     for (const h of listHandoffs(dir)) {
       // a handoff whose PR already landed is finished work, not a
       // pending one — clear it here (self-healing) instead of
       // re-assigning it at every session start (greptile on #1846).
-      // Unknown openness fails open as still-pending, per spec.
-      if (repo !== '' && readCachedTerminalState(dir, { repo, pr: h.pr }) !== null) {
+      // Unknown openness fails open as still-pending, per spec. The
+      // scan is host-free: hooks never wait on `gh repo view`.
+      if (scanCachedTerminalState(dir, h.pr) !== null) {
         clearHandoff(dir, h.pr);
         continue;
       }
