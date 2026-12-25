@@ -71,6 +71,8 @@ export const VALUE_FLAGS = new Set([
   '--bead',
   '--new-bead',
   '--message',
+  '--owner',
+  '--note',
 ]);
 
 /** How a resolved target may be used: 'read' — accept the auto row and

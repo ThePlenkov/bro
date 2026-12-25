@@ -566,21 +566,35 @@ async function cmdHandoff(argv: string[]): Promise<void> {
   const t = resolvePr(rev, argv);
   const json = argv.includes('--json');
   if (argv.includes('--clear')) {
-    clearHandoff(process.cwd(), t.pr);
-    const out = { pr: t.pr, handoff: null, cleared: true };
-    if (json) {
-      console.log(JSON.stringify(out));
-    } else {
-      console.error(`act: handoff cleared for #${t.pr}`);
-    }
+    handoffClear(t.pr, json);
     return;
   }
+  handoffWrite(argv, t.pr, json);
+}
+
+function handoffClear(pr: number, json: boolean): void {
+  // the record still supplies coverage when removal fails — reporting
+  // cleared:true there is a lie that uncovers nothing and hides the
+  // failure (coderabbit on #1846)
+  if (!clearHandoff(process.cwd(), pr)) {
+    throw new CommandError(`act handoff: failed to remove the record for #${pr}`, {
+      kind: 'runtime',
+    });
+  }
+  if (json) {
+    console.log(JSON.stringify({ pr, handoff: null, cleared: true }));
+  } else {
+    console.error(`act: handoff cleared for #${pr}`);
+  }
+}
+
+function handoffWrite(argv: string[], pr: number, json: boolean): void {
   const owner = flag(argv, '--owner');
   if (!owner) {
     throw new CommandError('act handoff needs --owner <who> (or --clear)', { kind: 'usage' });
   }
   const note = flag(argv, '--note');
-  const path = writeHandoff(process.cwd(), t.pr, {
+  const path = writeHandoff(process.cwd(), pr, {
     owner,
     ...(note ? { note } : {}),
   });
@@ -589,11 +603,11 @@ async function cmdHandoff(argv: string[]): Promise<void> {
       kind: 'runtime',
     });
   }
-  const rec = readHandoff(process.cwd(), t.pr);
+  const rec = readHandoff(process.cwd(), pr);
   if (json) {
-    console.log(JSON.stringify({ pr: t.pr, handoff: rec }));
+    console.log(JSON.stringify({ pr, handoff: rec }));
   } else {
-    console.error(`act: #${t.pr} handoff recorded — owner ${owner}`);
+    console.error(`act: #${pr} handoff recorded — owner ${owner}`);
   }
 }
 

@@ -30,6 +30,10 @@ export interface TerminalCoverage {
   watch: boolean;
   debt: boolean;
   handoff: boolean;
+  /** The watch store could not be read — coverage verdicts are
+   *  evidence-only, and a hard block on a broken probe is a fabricated
+   *  one. */
+  probeFailed: boolean;
   /** open-or-unknown AND at least one mechanism. */
   covered: boolean;
   /** The mechanisms that fired — for the guard's evidence line. */
@@ -44,35 +48,41 @@ export interface TerminalCoverage {
 /** Does one bead's text reference the PR? Static patterns only — the
  *  number is compared numerically, never interpolated into a regex
  *  (scanner-safe by construction). */
-function beadReferencesPr(b: { title?: string; description?: string }, pr: number): boolean {
-  const text = `${b.title ?? ''}\n${b.description ?? ''}`;
-  for (const m of text.matchAll(/#(\d{1,7})\b/g)) {
-    if (Number(m[1]) === pr) {
-      return true;
-    }
-  }
-  for (const m of text.matchAll(/\/pull\/(\d{1,7})\b/g)) {
-    if (Number(m[1]) === pr) {
-      return true;
-    }
-  }
-  return false;
+function unqualifiedRefHits(text: string, pr: number): boolean {
+  return [...text.matchAll(/#(\d{1,7})\b/g)].some(m => Number(m[1]) === pr);
 }
 
-async function debtCoverInner(dir: string, pr: number): Promise<boolean> {
-  const r = await bdTryAsync(['list', '--status=open', '--json'], undefined, dir);
+function qualifiedRefHits(text: string, pr: number, repo: string): boolean {
+  // qualified links: the number matches only when the repo does — an
+  // other-repo /pull/<n> is that repo's evidence, never this PR's
+  return [...text.matchAll(/\/([^/\s]+\/[^/\s]+)\/pull\/(\d{1,7})\b/g)].some(
+    m => Number(m[2]) === pr && m[1].toLowerCase() === repo.toLowerCase()
+  );
+}
+
+function beadReferencesPr(
+  b: { title?: string; description?: string },
+  pr: number,
+  repo: string
+): boolean {
+  const text = `${b.title ?? ''}\n${b.description ?? ''}`;
+  return unqualifiedRefHits(text, pr) || qualifiedRefHits(text, pr, repo);
+}
+
+async function debtCoverInner(dir: string, pr: number, repo: string): Promise<boolean> {
+  const r = await bdTryAsync(['list', '--status=open', '--limit', '0', '--json'], undefined, dir);
   if (r.code !== 0 || r.out.trim() === '') {
     return false;
   }
   const beads = JSON.parse(r.out) as Array<{ title?: string; description?: string }>;
-  return Array.isArray(beads) && beads.some(b => beadReferencesPr(b, pr));
+  return Array.isArray(beads) && beads.some(b => beadReferencesPr(b, pr, repo));
 }
 
 // the promise-level catch IS the error handling — a wedged bd, a
 // missing store, a corrupt json all read as no debt coverage; the
 // probe never throws inside a hook
-const debtCover = (dir: string, pr: number): Promise<boolean> =>
-  debtCoverInner(dir, pr).catch(() => false);
+const debtCover = (dir: string, pr: number, repo: string): Promise<boolean> =>
+  debtCoverInner(dir, pr, repo).catch(() => false);
 
 /** The full probe for one PR. Async because the watch scan and the bd
  *  call are; total cost is local-only (readdir + optionally one bd
@@ -80,12 +90,14 @@ const debtCover = (dir: string, pr: number): Promise<boolean> =>
 export async function terminalCoverage(dir: string, t: PrTarget): Promise<TerminalCoverage> {
   const [watch, debt] = await Promise.all([
     hasLiveWatchAsync(dir, t.pr).catch(() => null),
-    debtCover(dir, t.pr),
+    debtCover(dir, t.pr, t.repo),
   ]);
-  // null (store unreadable) fails open as covered-through-watch —
-  // the probe must never fabricate a block on its own failure, the
-  // same contract the act stop gate already keeps
-  const watchCover = watch !== false;
+  // null (store unreadable) is not evidence either way: claiming
+  // 'watch' would print a lie in the gate's evidence line, claiming
+  // no-watch would hard-block sessions on a broken probe. It surfaces
+  // as probeFailed and the gate decides — never as coverage (amazon-q
+  // on #1846)
+  const watchCover = watch === true;
   const hand = readHandoff(dir, t.pr) !== null;
   const terminal = readCachedTerminalState(dir, t);
   const mechanisms: string[] = [];
@@ -99,5 +111,13 @@ export async function terminalCoverage(dir: string, t: PrTarget): Promise<Termin
     mechanisms.push('handoff');
   }
   const covered = terminal !== null || mechanisms.length > 0;
-  return { terminal, watch: watchCover, debt, handoff: hand, covered, mechanisms };
+  return {
+    terminal,
+    watch: watchCover,
+    debt,
+    handoff: hand,
+    probeFailed: watch === null,
+    covered,
+    mechanisms,
+  };
 }

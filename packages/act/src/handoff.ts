@@ -19,7 +19,7 @@
  * reports null and the probe treats the store as empty; a hook or a
  * settle must never fail because a coverage record could not land.
  */
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, stateCommonDir } from '@broject/core';
 
@@ -45,34 +45,45 @@ function recordPath(dir: string, pr: number): string | null {
 }
 
 /** Write (or supersede) the handoff record for `pr` — the path written,
- *  or null when the store is unreachable. Atomic via rename-free
- *  single write: the file is small enough that a torn write is the
- *  caller's least worry, and a corrupt read fails open as uncovered. */
+ *  or null when the store is unreachable. Published atomically through
+ *  a tmp+rename: a direct write truncates the existing record first,
+ *  so a concurrent reader (or a crashed writer) could observe torn
+ *  json — and a corrupt record reads as NO coverage, silently
+ *  uncovering the PR (greptile/coderabbit on #1846). */
 export function writeHandoff(
   dir: string,
   pr: number,
   rec: { owner: string; blockers?: string[]; note?: string }
 ): string | null {
-  const path = recordPath(dir, pr);
-  if (path === null || rec.owner === '') {
+  const root = handoffsDir(dir);
+  const owner = rec.owner.trim();
+  if (root === null || owner === '') {
     return null;
   }
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- store paths derive from the git common dir plus an integer PR; dynamic config-root paths are the design, same contract as bro/watches + bro/act-state
-    mkdirSync(handoffsDir(dir) as string, { recursive: true });
+    mkdirSync(root, { recursive: true });
     const body: HandoffRecord = {
       pr,
-      owner: rec.owner,
+      owner,
       blockers: rec.blockers ?? [],
       ...(rec.note === undefined ? {} : { note: rec.note }),
       recordedAt: Date.now(),
     };
+    const path = join(root, `${pr}.json`);
+    const tmp = `${path}.${process.pid}.tmp`;
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- store paths derive from the git common dir plus an integer PR; dynamic config-root paths are the design, same contract as bro/watches + bro/act-state
-    writeFileSync(path, `${JSON.stringify(body, null, 2)}\n`);
+    writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same store contract as the write above
+    renameSync(tmp, path);
     return path;
   } catch {
     return null;
   }
+}
+
+function isHandoffRecord(rec: Partial<HandoffRecord>, pr: number): boolean {
+  return rec.pr === pr && typeof rec.owner === 'string' && rec.owner.trim() !== '';
 }
 
 /** The recorded handoff for `pr`, or null — absent, unreadable, or
@@ -87,7 +98,7 @@ export function readHandoff(dir: string, pr: number): HandoffRecord | null {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- store paths derive from the git common dir plus an integer PR; dynamic config-root paths are the design, same contract as bro/watches + bro/act-state
     const rec = JSON.parse(readFileSync(path, 'utf8')) as Partial<HandoffRecord>;
-    if (rec.pr !== pr || typeof rec.owner !== 'string' || rec.owner === '') {
+    if (!isHandoffRecord(rec, pr)) {
       return null;
     }
     return {
@@ -104,15 +115,19 @@ export function readHandoff(dir: string, pr: number): HandoffRecord | null {
 
 /** Drop the record — the PR landed, or coverage moved to another
  *  mechanism. Best-effort: an absent file is already cleared. */
-export function clearHandoff(dir: string, pr: number): void {
+export function clearHandoff(dir: string, pr: number): boolean {
   const path = recordPath(dir, pr);
   if (path === null) {
-    return;
+    // no store — nothing to clear, and nothing claiming coverage either
+    return true;
   }
   try {
     rmSync(path, { force: true });
+    return true;
   } catch {
-    // a failed clear leaves a stale record — still coverage, never a crash
+    // a failed clear leaves the record still supplying coverage — the
+    // caller must report that, not a success (coderabbit on #1846)
+    return false;
   }
 }
 

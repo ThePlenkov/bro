@@ -175,7 +175,14 @@ export function prStateCache(
           return null;
         }
         if (Date.now() - rec.fetchedAt > ttl) {
-          drop(file);
+          // a terminal state is not freshness evidence — dropping the
+          // file here would erase the only record that the PR landed,
+          // and a failed refresh writes nothing (coderabbit on #1846).
+          // Keep it for readCachedTerminalState; the freshness contract
+          // still answers null.
+          if (rec.state.state !== 'MERGED' && rec.state.state !== 'CLOSED') {
+            drop(file);
+          }
           return null;
         }
         return rec.state;
@@ -277,10 +284,22 @@ export function readCachedTerminalState(dir: string, t: PrTarget): 'MERGED' | 'C
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
     const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
     const s = rec.state;
-    if (s?.pr !== t.pr) {
+    if (s?.pr !== t.pr || typeof rec.fetchedAt !== 'number') {
       return null;
     }
-    return s.state === 'MERGED' || s.state === 'CLOSED' ? s.state : null;
+    if (s.state === 'MERGED') {
+      // a merge cannot un-happen — permanent evidence
+      return 'MERGED';
+    }
+    if (s.state === 'CLOSED') {
+      // a closed-unmerged PR can reopen, so CLOSED is freshness
+      // evidence, not permanent truth. Past the TTL the answer degrades
+      // to unknown → assume-open, whose false positive costs one
+      // `bro act status` look; a stale CLOSED masking a reopened
+      // uncovered PR recreates the bro-1623 incident
+      return Date.now() - rec.fetchedAt > ACT_STATE_TTL_MS ? null : 'CLOSED';
+    }
+    return null;
   } catch {
     return null;
   }

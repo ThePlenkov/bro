@@ -1234,17 +1234,30 @@ function actArmDetail(c: string): string {
   // command is not it: `bro act wait --interval 60` names a poll
   // interval, and a marker that claims PR #60 for it is a lie the
   // bus would act on.
-  // both spellings: `bro act wait 599` and `bro act wait --pr 599`
-  const m =
-    /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
-      c
-    );
-  if (m !== null) {
-    const pr = m.at(1) ?? m.at(2);
-    if (pr === undefined) {
-      return '';
+  // both spellings: `bro act wait 599` and `bro act wait --pr 599`.
+  // every hit counts: a compound command
+  // (`bro act handoff 7 --owner x && bro act handoff 8 --clear`) acts on
+  // every one of its targets, and recording only the first silently
+  // uncovers the rest (coderabbit on #1846)
+  const hits = [
+    ...c.matchAll(
+      /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/g
+    ),
+  ];
+  if (hits.length > 0) {
+    const own = ACT_OWN_VERBS.test(c);
+    const lines: string[] = [];
+    for (const m of hits) {
+      const pr = m.at(1) ?? m.at(2);
+      if (pr === undefined) {
+        continue;
+      }
+      lines.push(`#${pr}`);
+      if (own) {
+        lines.push(`own:#${pr}`);
+      }
     }
-    return ACT_OWN_VERBS.test(c) ? `#${pr}\nown:#${pr}` : `#${pr}`;
+    return lines.join('\n');
   }
   const gh =
     /\bgh\s+pr\s+(?:view|checks|diff|merge|comment|edit|ready|close|reopen)\s+(\d{1,7})\b/.exec(c);
@@ -1252,6 +1265,13 @@ function actArmDetail(c: string): string {
     return '';
   }
   const [, pr] = gh;
+  // a `--repo other/project` (or `-R`) command acts on a foreign PR —
+  // the number must not enter THIS repo's sweep, whose coverage probe
+  // would interrogate the wrong PR entirely (coderabbit on #1846).
+  // The act aspect still arms; only the PR detail is omitted.
+  if (/(?:^|\s)(?:--repo|-R)(?:=|\s)\S/.test(c)) {
+    return '';
+  }
   return GH_OWN_VERBS.test(c) ? `#${pr}\nown:#${pr}` : `#${pr}`;
 }
 

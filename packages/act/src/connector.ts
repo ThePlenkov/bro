@@ -9,9 +9,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   GIT_SYNC_PROBE_TIMEOUT_MS,
+  gitCommonDir,
   loadConfig,
   reviewHost,
-  stateCommonDir,
   type Connector,
   type ConnectorHooks,
   type GateContribution,
@@ -217,11 +217,15 @@ function branchGateContribution(p: PrProbe, cov: TerminalCoverage): GateContribu
   if (!p.gate.ok) {
     const line = `${head}: ${p.gate.blockers.join('; ')}`;
     const coverNote = cov.covered ? `covered by ${cov.mechanisms.join('+') || 'terminal state'}` : '';
+    // a broken probe is not evidence of missing coverage: the hard
+    // block is reserved for a probe that actually answered (amazon-q
+    // on #1846 — fail-open means no fabricated blocks, not fabricated
+    // coverage)
+    const hardBlock = !cov.covered && !cov.probeFailed;
     return {
       aspect: 'act',
-      ...(cov.covered
-        ? {}
-        : {
+      ...(hardBlock
+        ? {
             block:
               `${line} (${watchNote}) — ` +
               'two policies, never one: review threads — fix inline or defer ' +
@@ -234,7 +238,8 @@ function branchGateContribution(p: PrProbe, cov: TerminalCoverage): GateContribu
               'List with `bro act threads`; recheck `bro act status`. ' +
               `Or pass ownership: \`bro act handoff ${p.pr} --owner <who>\` ` +
               'records the continuation',
-          }),
+          }
+        : {}),
       armedHint: cov.covered ? `${line} (${coverNote})` : undefined,
       passive: `${line} (${watchNote}; current branch — this session did not touch it)`,
     };
@@ -294,6 +299,17 @@ async function coverageSweepContributions(
     if (cov.covered) {
       continue;
     }
+    if (cov.probeFailed) {
+      // no evidence either way — the sweep must not fabricate a hard
+      // stop on a broken probe; the session still hears the open loop
+      out.push({
+        aspect: 'act',
+        armedHint:
+          `bro: PR #${pr}: coverage unreadable (watch store probe failed) — ` +
+          `check it by hand: \`bro act status ${pr}\``,
+      });
+      continue;
+    }
     out.push({
       aspect: 'act',
       block:
@@ -319,11 +335,18 @@ function actedPrs(dir: string, sessionId: string | undefined): number[] {
   if (!sessionId) {
     return [];
   }
-  const common = stateCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
+  // the writer's exact resolution, not the pinned state root: the arm
+  // marker lives under gitCommonDir's bro/hooks even when BRO_STATE_DIR
+  // pins other stores elsewhere — a pinned reader would see an empty
+  // sweep and skip every acted PR (coderabbit on #1846)
+  const common = gitCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
   if (common === null) {
     return [];
   }
-  const safe = sessionId.replace(/[^A-Za-z0-9_.-]/g, '');
+  // same normalization as the writer (hooks.ts markerPath): invalid
+  // chars become '_', they are not stripped — a mismatched filename is
+  // an invisible sweep
+  const safe = sessionId.replace(/[^\w.-]/g, '_');
   if (safe === '') {
     return [];
   }
