@@ -13,6 +13,7 @@ import {
   type PrTarget,
   type ReviewFacade,
 } from '@broject/core';
+import { journalActResolution } from './act-ownership.ts';
 
 export function usage(exitCode: ExitCode = 2): never {
   printUsage(
@@ -145,9 +146,12 @@ export function resolvePr(
 ): ResolvedTarget {
   const repo = rev.resolveRepo([]);
   const prRaw = prArgFrom(argv);
-  if (prRaw === null) {
-    return resolveImplicit(rev, repo, mode);
-  }
+  const target = prRaw === null ? resolveImplicit(rev, repo, mode) : explicitTarget(repo, prRaw);
+  journalActResolution(target);
+  return target;
+}
+
+function explicitTarget(repo: string, prRaw: string): ResolvedTarget {
   const pr = Number(prRaw);
   if (!Number.isInteger(pr) || pr <= 0) {
     console.error(`error: invalid PR number "${prRaw}"`);

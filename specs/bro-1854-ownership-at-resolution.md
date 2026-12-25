@@ -68,7 +68,19 @@ correlates journal entries with the command that just ran:
 - entries are consumed by atomic rename, so two post-tool hooks cannot
   both consume the same entry;
 - entries are verb-matched (`wait` entries only for `act wait`, and so
-  on), and unconsumed entries expire.
+  on), and unconsumed entries expire;
+- exact execution-window correlation is not cwd-rejected when the shell
+  `cd`s into a sibling linked worktree: session+command+time already
+  carry the attribution. The weaker no-pre-event fallback keeps cwd
+  locality as its parallel-session guard;
+- proof-bearing entries are consumed even when the compound shell later
+  fails (`bro act resolve … && false`): the mutation evidence is real
+  even though the shell's success-only arming heuristic is not;
+- the ACP seam keeps the announced command in a bounded in-memory
+  toolCallId row because terminal `tool_call_update` events commonly
+  omit `rawInput`. The completion uses that remembered command to consume
+  the exact execution-window journal evidence; a missing completion can
+  never grow the bounded map.
 
 Exact attribution is impossible in the general case because hosts do
 not expose their hook session id or tool-call id to child processes and
@@ -80,10 +92,42 @@ in the same cwd remains a documented edge; both commands are ownership
 commands in the same repository, so the failure cost is an extra sweep
 probe rather than a hidden uncovered PR.
 
+Thread-id mutations (`reply`, `resolve`, `resolve --unresolve`) use a
+stricter attribution rule than ordinary target resolution: explicit and
+current-branch targets are evidence, but the most-recently-open recency
+row is never journaled for them. The mutation endpoint does not prove
+that the guessed PR contains the thread, and publishing that guess would
+block the session over unrelated work.
+
 ### Bare `git push`
 
 A push cannot name the PR, but the act-state cache already carries
 `headRef`, `state`, and the PR number from the session's own act probes.
+The reader uses the same `stateCommonDir` root as the cache writer, so a
+`BRO_STATE_DIR` pin applies to both sides. Cache rows are also filtered
+by the repository encoded in their file name; a foreign row with the
+same branch name is never local ownership evidence. Repository-key
+matching is case-insensitive because the cache writer can carry the
+host's canonical capitalization while the clone URL carries another
+spelling of the same repository. The current repository is derived from
+the origin URL through a bounded local git probe, never a host call.
+
+The hook first establishes where the push ran. Bare commands use the
+hook cwd; a plainly spelled unquoted `cd <path>` prefix is resolved
+lexically so `cd ../feature-worktree && git push` reads that worktree's
+branch and cache. Quoted paths, `pushd`/`popd`, multiple pushes, and
+other ambiguous directory mutations are rejected rather than guessed.
+A later checkout, switch, branch rename, or symbolic-ref mutation in the
+same shell command is also rejected: the post-tool hook observes the
+branch only after the whole command, so it cannot prove that the
+surviving branch is the one that was pushed.
+
+The push directory must resolve to the same git common directory as the
+hook cwd. Linked worktrees therefore remain attributable, while
+`cd /other/repo && git push` can never copy a foreign PR number into the
+local session marker. Cache filenames are recognized with bounded string
+operations rather than unbounded regular-expression repetitions.
+
 For a current-branch push, the post-tool hook resolves:
 
 ```text
@@ -97,10 +141,30 @@ branch-association evidence, not freshness evidence, and is bounded by
 the act-state store's retention window. The first implementation is
 intentionally conservative: it covers bare/current-branch pushes
 (`git push`, `git push <remote>`, and refspecs whose source is `HEAD`
-or the checked-out branch). A refspec that pushes some other branch is
-not attributed to the session by this mechanism. If no usable cache row
-exists, ownership cannot be established without a host call; the hook
-records nothing rather than violating the host-free invariant.
+or the checked-out branch when the destination is absent or the same
+branch). Tag-only, all-branch, mirror, delete, and
+dry-run pushes are excluded. Separate-value push options such as
+`-o`/`--push-option` and `--receive-pack` are consumed before positional
+remote/refspec parsing; `--repo` spellings are outside the attributable
+subset because that option replaces positional-remote semantics. Simple
+output redirections are removed together with their targets before Git
+arguments are read; input redirection, here-documents, subshells, and
+brace groups remain outside the attributable subset because the small
+hook lexer cannot prove their execution context. Background `&`,
+command/variable substitution, escaped words, pipelines, and separator
+forms whose final status can hide a failed push are likewise outside the
+attributable subset. Only a bare push or an `&&` chain can prove that a
+successful shell result is the push's success. Shell comments are removed
+before parsing, and malformed redirections fail closed rather than retain
+the hook in its bounded lexer. Clustered short options
+that encode dry-run/delete are rejected; clusters ending in push-option
+`-o` still consume their separate value. Because the hook shell tokenizer drops
+quoted payloads, quoted refspecs are unparsable and therefore outside
+the first implementation rather than optimistically treated as bare
+pushes. A refspec that pushes some other branch is not attributed to
+the session by this mechanism. If no usable cache row exists, ownership
+cannot be established without a host call; the hook records nothing
+rather than violating the host-free invariant.
 
 ### Text scan remains fallback
 
@@ -118,4 +182,9 @@ directly. Journal-derived lines are deduplicated by the marker writer.
 - regression: a corrupt or unwritable journal never throws and never
   blocks the act command or hook.
 - unit/e2e: a current-branch `git push` with a cached open PR records
-  ownership; no cache row records nothing.
+  ownership; no cache row records nothing; foreign-repository rows are
+  ignored.
+- unit/e2e: a plainly spelled `cd ../worktree && git push` reads the
+  pushed worktree; ambiguous directory mutations record nothing.
+- unit: an ACP terminal update without `rawInput` still consumes the
+  announced act command's resolution evidence.

@@ -161,6 +161,15 @@ import {
   toCursorHookOutput,
 } from '../cursor-hook.ts';
 import { deriveToolSuccess } from '../host-matrix.ts';
+import {
+  actOwnershipVerbsInCommand,
+  cachedOpenPrForBranch,
+  claimActResolutions,
+  gitPushTargetsCurrentBranch,
+  gitPushWorkingDir,
+  recordActExecution,
+  takeActExecution,
+} from './act-ownership.ts';
 
 /** Explicit operator help for the hidden lifecycle plane. A bare
  *  `bro hooks` is the launcher capability probe and must stay silent, so
@@ -2339,6 +2348,90 @@ export interface AcpToolCall {
   output?: unknown;
 }
 
+interface AcpRememberedCommand {
+  command: string;
+}
+
+/** ACP terminal updates often omit rawInput. The announce and completion
+ *  cross this same long-lived proxy process, so the command can ride a
+ *  bounded in-memory toolCallId keyed row; persistent cross-process state
+ *  is unnecessary and a missing completion can never grow the map. */
+const acpToolCommands = new Map<string, AcpRememberedCommand>();
+const ACP_TOOL_COMMAND_LIMIT = 200;
+
+function acpToolCommandKey(dir: string, sessionId: string, toolCallId: string): string {
+  return `${dir}\0${sessionId}\0${toolCallId}`;
+}
+
+function rememberAcpToolCommand(key: string, command: string): void {
+  if (!acpToolCommands.has(key) && acpToolCommands.size >= ACP_TOOL_COMMAND_LIMIT) {
+    const oldest = acpToolCommands.keys().next().value;
+    if (oldest !== undefined) {
+      acpToolCommands.delete(oldest);
+    }
+  }
+  acpToolCommands.set(key, { command });
+}
+
+function acpCallCommand(
+  dir: string,
+  sessionId: string,
+  call: AcpToolCall,
+  announced: string
+): string {
+  const key = acpToolCommandKey(dir, sessionId, call.toolCallId);
+  if (call.phase === 'start') {
+    if (announced !== '') {
+      rememberAcpToolCommand(key, announced);
+    }
+    return announced;
+  }
+  const remembered = acpToolCommands.get(key)?.command ?? '';
+  acpToolCommands.delete(key);
+  return announced !== '' ? announced : remembered;
+}
+
+function failedAcpEnd(call: AcpToolCall): boolean {
+  if (call.phase !== 'end') {
+    return false;
+  }
+  return call.status === 'failed';
+}
+
+function armAcpToolCall(dir: string, sessionId: string, call: AcpToolCall, cmd: string): string[] {
+  if (failedAcpEnd(call)) {
+    armProvenOwnershipEvidence(cmd, sessionId, dir);
+    return [];
+  }
+  return armPostTool(cmd, sessionId, dir, { ownership: call.phase === 'end' });
+}
+
+async function acpPostToolGuards(dir: string, sessionId: string): Promise<string[]> {
+  return guardLines(dir, 'post-tool', sessionId, async () => {
+    const tail = await sessionTail(dir, sessionId);
+    return { text: tail.raw, trace: await guardTrace(dir, tail.entries) };
+  });
+}
+
+async function acpCompletionLines(
+  dir: string,
+  sessionId: string,
+  call: AcpToolCall,
+  cmd: string
+): Promise<string[]> {
+  if (call.phase !== 'end') {
+    return [];
+  }
+  const lines: string[] = [];
+  if (call.status === 'completed') {
+    // world-state nudges are statements of fact — they read only
+    // where the call provably succeeded, same as the hook
+    lines.push(...execNudges(cmd));
+  }
+  lines.push(...(await acpPostToolGuards(dir, sessionId)));
+  return lines;
+}
+
 /** The PostToolUse event as a library call for `bro acp proxy` (spec
  *  bro-u2eps §1) — emitPostTool's in-process half, no run.sh
  *  subprocess: the call journals into the session trace, its command
@@ -2375,26 +2468,13 @@ export async function collectToolCallGuards(
     dir
   );
   const input = (call.input ?? {}) as Record<string, unknown>;
-  const cmd = typeof input.command === 'string' ? input.command : '';
-  const lines: string[] = [];
-  if (!(call.phase === 'end' && call.status === 'failed')) {
-    lines.push(...armPostTool(cmd, sessionId, dir));
+  const announced = typeof input.command === 'string' ? input.command : '';
+  const cmd = acpCallCommand(dir, sessionId, call, announced);
+  if (call.phase === 'start' && cmd !== '') {
+    recordActExecution({ sessionId, cwd: dir, command: cmd });
   }
-  if (call.phase === 'end') {
-    if (call.status === 'completed') {
-      // world-state nudges are statements of fact — they read only
-      // where the call provably succeeded, same as the hook
-      lines.push(...execNudges(cmd));
-    }
-    // guards on post-tool: match sees the journaled trace tail (this
-    // landing included — journalTrace ran first), state sees live repo
-    lines.push(
-      ...(await guardLines(dir, 'post-tool', sessionId, async () => {
-        const tail = await sessionTail(dir, sessionId);
-        return { text: tail.raw, trace: await guardTrace(dir, tail.entries) };
-      }))
-    );
-  }
+  const lines = armAcpToolCall(dir, sessionId, call, cmd);
+  lines.push(...(await acpCompletionLines(dir, sessionId, call, cmd)));
   return { lines };
 }
 
@@ -2614,11 +2694,96 @@ function claimWorktreeArm(
  *  governing-skill citation for mutating bro subcommands (bro-d8s).
  *  `dir` is the session's repo root — hook events run in it, the acp
  *  proxy's in-process arming passes the session's cwd (spec bro-u2eps). */
-function armPostTool(cmd: string, sessionId: string, dir: string = process.cwd()): string[] {
+function resolutionOwnershipDetail(cmd: string, sessionId: string, dir: string): string {
+  const verbs = actOwnershipVerbsInCommand(cmd);
+  if (sessionId === '' || verbs.length === 0) {
+    return '';
+  }
+  const execution = takeActExecution({ sessionId, cwd: dir, command: cmd });
+  const prs = claimActResolutions({
+    dir,
+    verbs,
+    cwd: dir,
+    claimer: `${process.pid}-${Date.now()}`,
+    ...(execution === null ? {} : { since: execution.at }),
+  });
+  return prs.flatMap(pr => [`#${pr}`, `own:#${pr}`]).join('\n');
+}
+
+function mentionsGitPush(cmd: string): boolean {
+  return shellCommandSegments(cmd).some(words => words[0] === 'git' && words.includes('push'));
+}
+
+function sameGitRepository(left: string, right: string): boolean {
+  const leftCommon = gitCommonDir(left, GIT_SYNC_PROBE_TIMEOUT_MS);
+  if (leftCommon === null) {
+    return false;
+  }
+  const rightCommon = gitCommonDir(right, GIT_SYNC_PROBE_TIMEOUT_MS);
+  return rightCommon !== null && rightCommon === leftCommon;
+}
+
+function pushOwnershipDetail(cmd: string, dir: string): string {
+  if (!mentionsGitPush(cmd)) {
+    return '';
+  }
+  const pushDir = gitPushWorkingDir({ command: cmd, startDir: dir });
+  if (pushDir === null) {
+    return '';
+  }
+  if (!sameGitRepository(dir, pushDir)) {
+    return '';
+  }
+  const branchResult = gitTry(
+    ['-C', pushDir, 'branch', '--show-current'],
+    GIT_SYNC_PROBE_TIMEOUT_MS
+  );
+  const branch = branchResult.code === 0 ? branchResult.out.trim() : '';
+  if (branch === '' || !gitPushTargetsCurrentBranch({ command: cmd, branch })) {
+    return '';
+  }
+  const pr = cachedOpenPrForBranch({ dir: pushDir, branch });
+  return pr === null ? '' : `#${pr}\nown:#${pr}`;
+}
+
+function ownershipDetail(cmd: string, sessionId: string, dir: string, aspect: GateAspect): string {
+  if (aspect !== 'act') {
+    return '';
+  }
+  return [resolutionOwnershipDetail(cmd, sessionId, dir), pushOwnershipDetail(cmd, dir)]
+    .filter(detail => detail !== '')
+    .join('\n');
+}
+
+/** A failed compound shell can still contain a completed act mutation
+ *  (`bro act resolve … && false`). Resolution journal entries are
+ *  proof-bearing local evidence, unlike the success-only arming heuristic
+ *  or a push's mere branch association, so consume them even when the
+ *  shell as a whole failed. No journal evidence means no arm — this
+ *  cannot resurrect a failed command as ownership. */
+function armProvenOwnershipEvidence(cmd: string, sessionId: string, dir: string): void {
+  if (sessionId === '') {
+    return;
+  }
+  const detail = resolutionOwnershipDetail(cmd, sessionId, dir);
+  if (detail !== '') {
+    armSession(sessionId, 'act', detail, dir);
+  }
+}
+
+function armPostTool(
+  cmd: string,
+  sessionId: string,
+  dir: string = process.cwd(),
+  opts: { ownership?: boolean } = {}
+): string[] {
   const aspects = classifyArmCommands(cmd);
   if (sessionId) {
     for (const aspect of aspects) {
-      armSession(sessionId, aspect, armDetail(cmd, aspect), dir);
+      const ownership =
+        opts.ownership === false ? '' : ownershipDetail(cmd, sessionId, dir, aspect);
+      const detail = [armDetail(cmd, aspect), ownership].filter(part => part !== '').join('\n');
+      armSession(sessionId, aspect, detail, dir);
     }
     if (aspects.includes('work')) {
       claimWorktreeArm(sessionId, armDetail(cmd, 'work'), dir);
@@ -2676,6 +2841,8 @@ async function armingLinesForOutcome(
         .then(m => m.maybeSpawnStackPublish(process.cwd()))
         .catch(() => {});
     }
+  } else {
+    armProvenOwnershipEvidence(cmd, sessionId, dir);
   }
   if (outcome === true) {
     lines.push(...execNudges(cmd));
@@ -3016,6 +3183,8 @@ async function emitPreTool(input: HookInput): Promise<void> {
   const sessionId = typeof input.session_id === 'string' ? input.session_id : '';
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
+  const cmd = typeof toolInput.command === 'string' ? toolInput.command : '';
+  recordActExecution({ sessionId, cwd: process.cwd(), command: cmd });
   const earlyBlock = await preToolEarlyBlock(sessionId, input, tool, toolInput);
   if (earlyBlock !== null) {
     emitPreToolDeny(earlyBlock);
@@ -3110,6 +3279,11 @@ function emitPreToolAdvisories(input: HookInput, verdicts: PreToolVerdict[]): vo
  * and land here; they are not self-tool calls, so they stay a prompt. */
 function emitPermission(input: HookInput): boolean {
   const cmd = typeof input.tool_input?.command === 'string' ? input.tool_input.command : '';
+  recordActExecution({
+    sessionId: typeof input.session_id === 'string' ? input.session_id : '',
+    cwd: process.cwd(),
+    command: cmd,
+  });
   // the session cap — the devin client sends no pre-tool event, so its
   // permission request is where a session start is caught (spec
   // bro-bww9v). The refusal denies the call; the hook fails OPEN when

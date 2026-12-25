@@ -446,12 +446,80 @@ describe('hooks e2e — post-tool arming', () => {
     session_id: 's1',
   });
 
+  const writeActStateCacheRow = (input: {
+    repoDir: string;
+    encodedRepo: string;
+    pr: number;
+    headRef: string;
+  }) => {
+    const cache = join(input.repoDir, '.git', 'bro', 'act-state');
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(
+      join(cache, `${input.encodedRepo}-${input.pr}.json`),
+      JSON.stringify({
+        fetchedAt: Date.now(),
+        state: { pr: input.pr, headRef: input.headRef, state: 'OPEN' },
+      })
+    );
+  };
+
   test('git push arms the act aspect', () => {
     const f = hookFixture();
     inside(f.main, f.root, () => {
       const r = hook(f, 'post-tool', postTool('git push origin work/x'));
       assert.equal(r.code, 0);
       assert.equal(markerExists(f, 's1', 'act'), true);
+    });
+  });
+
+  test('a current-branch git push records ownership from the local act-state cache (bro-1854)', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      git(['remote', 'add', 'origin', 'https://github.com/o/r'], f.main);
+      writeActStateCacheRow({ repoDir: f.main, encodedRepo: 'o%2Fr', pr: 7, headRef: 'main' });
+      const r = hook(f, 'post-tool', postTool('git push'));
+      assert.equal(r.code, 0);
+      assert.match(readFileSync(join(f.markerDir, 's1.act'), 'utf8'), /^own:#7$/m);
+    });
+  });
+
+  test('a cd-prefixed push reads the pushed worktree rather than the hook cwd (bro-1854)', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      git(['remote', 'add', 'origin', 'https://github.com/o/r'], f.main);
+      const wt = linked(f, false);
+      assert.equal(wt, join(f.root, 'main--w'));
+      writeActStateCacheRow({ repoDir: f.main, encodedRepo: 'o%2Fr', pr: 9, headRef: 'work/w' });
+      const r = hook(f, 'post-tool', postTool('cd ../main--w && git push'));
+      assert.equal(r.code, 0);
+      assert.match(readFileSync(join(f.markerDir, 's1.act'), 'utf8'), /^own:#9$/m);
+    });
+  });
+
+  test('a push in another repository does not become local ownership (bro-1854)', () => {
+    const f = hookFixture();
+    const foreign = initRepo('bro-hooks-foreign-');
+    inside(f.main, f.root, () => {
+      git(['remote', 'add', 'origin', 'https://github.com/x/foreign'], foreign.main);
+      writeActStateCacheRow({
+        repoDir: foreign.main,
+        encodedRepo: 'x%2Fforeign',
+        pr: 99,
+        headRef: 'main',
+      });
+      const r = hook(f, 'post-tool', postTool(`cd ${foreign.main} && git push`));
+      assert.equal(r.code, 0);
+      assert.doesNotMatch(readFileSync(join(f.markerDir, 's1.act'), 'utf8'), /^own:#/m);
+    });
+  });
+
+  test('git push without a cache row arms the aspect but invents no ownership', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      const r = hook(f, 'post-tool', postTool('git push'));
+      assert.equal(r.code, 0);
+      const marker = readFileSync(join(f.markerDir, 's1.act'), 'utf8');
+      assert.doesNotMatch(marker, /^own:#/m);
     });
   });
 

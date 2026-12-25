@@ -254,6 +254,14 @@ export function shellCommandSegments(command: string): readonly (readonly string
   return commandSegments(command).map(values);
 }
 
+/** Command tokens after a bro package invocation, or null when the segment
+ *  does not invoke bro at command position. Shared by classifiers that need
+ *  the same npx/package spelling rules without reimplementing them. */
+export function broCommandTail(words: readonly string[]): readonly string[] | null {
+  const index = packageIndex(words);
+  return index < 0 ? null : words.slice(index + 1);
+}
+
 export function classifyExecCommand(cmd: string): 'pr-merge' | 'pr-create' | null {
   for (const segment of commandSegments(cmd)) {
     const result = classify(segment);

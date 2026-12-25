@@ -1128,6 +1128,7 @@ export const FAKE_BEAD = {
  *  round, a PR closed under the gate's feet, a merge that reports a
  *  queue hold). */
 const FAKE_HOST_PLUGIN = `// e2e fixture — a review-host connector driven by host.json beside this file
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1190,7 +1191,12 @@ const peekLoop = (s, at) => {
 const facade = {
   resolveRepo: () => 'o/r',
   prLink: (_repo, pr) => '[#' + pr + '](https://example.test/o/r/pull/' + pr + ')',
-  currentPr: () => null,
+  currentPr: () => withState((s) => {
+    const cur = s.currentPr ?? null
+    if (cur === null) return null
+    const branch = execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim()
+    return (cur.headRef ?? s.openPrHead ?? branch) === branch ? cur : null
+  }),
   prsForBranch: (branch, state) => withState((s) => {
     if (s.prLookupFails) throw new Error('host unreachable')
     peekLoop(s, 'pr-lookup')
