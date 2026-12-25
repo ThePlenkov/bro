@@ -76,6 +76,45 @@ export function dropActState(t?: PrTarget): void {
   }
 }
 
+/** A proven merge writes terminal evidence instead of dropping the
+ *  cache entry: the invalidation would erase the only local record
+ *  that the PR landed, and the bro-1623 coverage sweep reads absent as
+ *  assume-open — a false uncovered block on a PR this very command
+ *  just merged (greptile P1 on #1846). The record is honest, not
+ *  synthetic optimism: the merge mutation succeeded against the exact
+ *  head the gate evaluated, so state MERGED with zero open threads is
+ *  the observed truth. */
+export function writeTerminalActState(t: PrTarget, head: LandedHead): void {
+  try {
+    prStateCache(process.cwd())?.write(t, {
+      pr: t.pr,
+      url: `https://github.com/${t.repo}/pull/${t.pr}`,
+      headSha: head.sha,
+      headRef: head.ref,
+      state: 'MERGED',
+      isDraft: false,
+      mergeable: 'MERGED',
+      mergeState: 'MERGED',
+      openThreads: 0,
+      threads: [],
+      reopenedThreads: [],
+      ciPending: 0,
+      ciFailing: 0,
+      reviewersPending: 0,
+      reviewersFailing: 0,
+      sastPending: 0,
+      sastUnknown: 0,
+      fixRounds: 0,
+      maxRounds: 0,
+      docsOnly: false,
+      alerts: [],
+    });
+  } catch {
+    // terminal evidence is best-effort — the TTL-bounded absence only
+    // costs one host read on the next probe
+  }
+}
+
 /** Remove bro's transient PR ownership/provenance markers once the PR has
  * landed. Debt labels deliberately stay: debt:clean/collected are the
  * processed marker used by the post-merge debt collector. */
@@ -147,7 +186,7 @@ function landThroughExternalQueue(
       to: 'merged',
       detail: { via: 'act', sha: head.sha, queue: true },
     });
-    dropActState(t);
+    writeTerminalActState(t, head);
     return head;
   }
   console.log(
@@ -186,7 +225,7 @@ function landDirectly(request: LandRequest): LandedHead | undefined {
       to: 'merged',
       detail: { via: 'act', sha: head.sha, method: opts.method },
     });
-    dropActState(t);
+    writeTerminalActState(t, head);
     return head;
   }
   console.log(

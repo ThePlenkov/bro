@@ -18,6 +18,7 @@ import {
   type PrTarget,
 } from '@broject/core';
 import { terminalCoverage, type TerminalCoverage } from './coverage.ts';
+import { listHandoffs } from './handoff.ts';
 import { checkHistory } from './check-history.ts';
 import { bareUrl } from './wait.ts';
 import { evaluateExitGate } from './exit-gate.ts';
@@ -366,6 +367,30 @@ function actedPrs(dir: string, sessionId: string | undefined): number[] {
   }
 }
 
+/** Pending handoffs surface at session start — the relay's whole
+ *  point is that the NEXT session hears the handoff (greptile P1 on
+ *  #1846): the record suppresses the coverage hard-block, so without
+ *  this line the assignment would be silent on both ends. Owner and
+ *  blockers are the payload; stale records never expire on their own,
+ *  so this line repeats until someone takes or clears the handoff —
+ *  the repetition is the feature, same as the stale-watch report. */
+function handoffLines(dir: string): string[] {
+  try {
+    return listHandoffs(dir).map(h => {
+      const blockers = h.blockers.length > 0 ? ` — blockers: ${h.blockers.join('; ')}` : '';
+      const note = h.note === undefined ? '' : ` (${h.note})`;
+      return (
+        `act: PR #${h.pr} handoff pending — owner: ${h.owner}${note}${blockers}. ` +
+        `Take it with \`bro act wait ${h.pr} --merge --detach\` ` +
+        `(then \`bro act handoff ${h.pr} --clear\`) or work the blockers directly`
+      );
+    });
+  } catch {
+    // passive detection — a broken store must not break session start
+    return [];
+  }
+}
+
 export const actConnector: Connector = {
   name: 'act',
   hooks: () => ({
@@ -373,6 +398,7 @@ export const actConnector: Connector = {
       // watch markers first — local fs only, so a slow gate probe that
       // blows the hook budget can't strand a stale-promise report
       const out: string[] = await watchLines(ctx.dir);
+      out.push(...handoffLines(ctx.dir));
       const gate = await gateLine(ctx.dir);
       if (gate) {
         out.push(gate);

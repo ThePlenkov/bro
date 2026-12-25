@@ -83,7 +83,7 @@ export type ResolveMode = 'read' | 'strict' | 'record';
 export type ResolvedTarget = PrTarget & { source: 'explicit' | 'branch' | 'auto' };
 
 /** PR number from argv — `--pr N` first, then the first positional. */
-function prArgFrom(argv: string[]): string | null {
+export function prArgFrom(argv: string[]): string | null {
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     // eslint-disable-next-line security/detect-object-injection -- indexed read inside the loop's own bounds; the scanner's generic sink, not a controllable index

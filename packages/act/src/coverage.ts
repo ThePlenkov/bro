@@ -69,8 +69,12 @@ function beadReferencesPr(
   return unqualifiedRefHits(text, pr) || qualifiedRefHits(text, pr, repo);
 }
 
+// 2s, not the library default: the act connector answers inside a 4s
+// budget, and a probe that outlasts it doesn't just lose debt coverage
+// — the whole contribution vanishes and the stop goes silent
+// (greptile P1 on #1846)
 async function debtCoverInner(dir: string, pr: number, repo: string): Promise<boolean> {
-  const r = await bdTryAsync(['list', '--status=open', '--limit', '0', '--json'], undefined, dir);
+  const r = await bdTryAsync(['list', '--status=open', '--limit', '0', '--json'], 2000, dir);
   if (r.code !== 0 || r.out.trim() === '') {
     return false;
   }

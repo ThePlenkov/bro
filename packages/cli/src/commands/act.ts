@@ -47,6 +47,7 @@ import { cmdAnnotations } from './act-annotations.ts';
 import {
   commentArg,
   resolvePr,
+  prArgFrom,
   resolvePrLenient,
   threadArg,
   usage,
@@ -562,9 +563,29 @@ async function cmdDefer(argv: string[]): Promise<void> {
  *  store only — no host calls; the coverage probe reads what this
  *  writes. */
 async function cmdHandoff(argv: string[]): Promise<void> {
-  const rev = reviewHost(undefined, loadBroConfig().connectors);
-  const t = resolvePr(rev, argv);
   const json = argv.includes('--json');
+  // the record is local — an explicit `bro act handoff 42 --owner x`
+  // has everything it needs without a host round-trip, and must keep
+  // working with GitHub down or unauthenticated (greptile P1 on
+  // #1846). Implicit resolution still needs the host, and it resolves
+  // strict: silently falling to the most-recently-updated open PR
+  // would handoff — or worse, --clear — an unrelated PR's coverage
+  // (codeant on #1846).
+  const explicit = prArgFrom(argv);
+  if (explicit !== null) {
+    const pr = Number(explicit);
+    if (!Number.isInteger(pr) || pr <= 0) {
+      throw new CommandError(`act handoff: invalid PR number "${explicit}"`, { kind: 'usage' });
+    }
+    if (argv.includes('--clear')) {
+      handoffClear(pr, json);
+    } else {
+      handoffWrite(argv, pr, json);
+    }
+    return;
+  }
+  const rev = reviewHost(undefined, loadBroConfig().connectors);
+  const t = resolvePr(rev, argv, 'strict');
   if (argv.includes('--clear')) {
     handoffClear(t.pr, json);
     return;
