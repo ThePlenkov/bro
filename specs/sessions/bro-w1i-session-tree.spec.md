@@ -54,7 +54,7 @@ the join key to the traces.
 ## Design
 
 This spec declares **new facade surface**: `LedgerFacade.registerSession`
-and the three `sessions` columns below do not exist yet — adding them
+and the four `sessions` columns below do not exist yet — adding them
 is the implementation work this spec owns (bro-w1i), not a defect of
 the document.
 
@@ -127,13 +127,17 @@ differs from its `agentId` still ends up with one enriched row.
 session is accepted; the serve plane marks the row `'ended'` when the
 ACP session closes (the close already flows through
 `packages/cli/src/commands/serve-acp.ts`), so an ACP child that
-finishes without client hooks does not stay live. A spawn failure on
-either route writes `'ended'` with the spawn error outcome (the
-existing ledger outcome vocabulary) and no parent fields beyond what
-is known; a retry re-registers over the same key — `'live'` again,
-parent fields preserved by COALESCE. The derived `interrupted` rule
-(a live row whose last event predates this boot) is unchanged and
-still applies to hook-fed rows.
+finishes without client hooks does not stay live. A Route 1 spawn
+failure writes `'ended'` with the spawn error outcome (the existing
+ledger outcome vocabulary) at the key it already owns; a retry
+re-registers `'live'` over the same key, parent fields preserved by
+COALESCE. A Route 2 spawn failure writes **no** `sessions` row —
+before hooks land there is no native key to key it with — so the
+failure lives in the registry edge (the row's attempt outcome) until
+a successful spawn produces hooks; the ledger row then appears,
+enriched, through the normal ingest back-fill. The derived
+`interrupted` rule (a live row whose last event predates this boot)
+is unchanged and still applies to hook-fed rows.
 
 ### Read path
 
