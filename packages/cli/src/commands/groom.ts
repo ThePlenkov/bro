@@ -111,9 +111,10 @@ function currentBranch(): string | undefined {
 
 /** The ONE deletion predicate every channel shares: a head retires when
  *  the offline ancestry proof passes against the tracking base, or the
- *  review host's merged-PR head contains it (squash merges). Exported
- *  for tests — the invariant it pins: every deletion channel consults
- *  the complete evidence set, never a single channel. */
+ *  review host's merged-PR head contains it (squash merges; isAncestor
+ *  covers the equal case). Exported for tests — the invariant it pins:
+ *  every deletion channel consults the complete evidence set, never a
+ *  single channel. */
 export function headIsMerged(
   head: string,
   branch: string | undefined,
@@ -124,7 +125,7 @@ export function headIsMerged(
     return true;
   }
   const hostOid = branch === undefined ? undefined : evidence.get(branch);
-  return hostOid !== undefined && (head === hostOid || isAncestor(head, hostOid));
+  return hostOid !== undefined && isAncestor(head, hostOid);
 }
 
 /** Guard phase: refuse a dirty main checkout unless --force. Runs from
@@ -208,8 +209,11 @@ function mergedPrHeads(prefer: Record<string, string> | undefined): Map<string, 
 function addAncestryEvidence(
   merged: Map<string, string>,
   target: string,
-  proof: { remote: string; ref: string }
+  proof: { remote: string; ref: string } | undefined
 ): void {
+  if (proof === undefined) {
+    return;
+  }
   for (const { name, tip } of localBranches()) {
     if (name === target || merged.has(name)) {
       continue;
@@ -402,14 +406,15 @@ function printReport(rep: GroomReport): void {
 /** The clean legs behind one gate — `clean: false` cleans nothing on
  *  any channel; `'all'` adds the remote leg. The evidence builds here,
  *  once: one host round-trip feeds both legs. */
+/** The clean legs behind one gate — `clean: false` cleans nothing on
+ *  any channel; `'all'` adds the remote leg. The evidence builds here,
+ *  once: one host round-trip feeds both legs. */
 function cleanLegs(ctx: GroomCtx, clean: 'local' | 'all' | false): void {
   if (clean === false) {
     return;
   }
   ctx.evidence = mergedPrHeads(ctx.prefer);
-  if (ctx.proof !== undefined) {
-    addAncestryEvidence(ctx.evidence, ctx.target, ctx.proof);
-  }
+  addAncestryEvidence(ctx.evidence, ctx.target, ctx.proof);
   cleanLocalLeg(ctx);
   if (clean === 'all') {
     cleanRemoteLeg(ctx);
