@@ -82,7 +82,10 @@ export function writeHandoff(
   }
 }
 
-function isHandoffRecord(rec: Partial<HandoffRecord>, pr: number): boolean {
+function isHandoffRecord(
+  rec: Partial<HandoffRecord>,
+  pr: number
+): rec is Partial<HandoffRecord> & { owner: string } {
   return rec.pr === pr && typeof rec.owner === 'string' && rec.owner.trim() !== '';
 }
 

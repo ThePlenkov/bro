@@ -253,6 +253,16 @@ function branchGateContribution(p: PrProbe, cov: TerminalCoverage): GateContribu
   // turn (bro-97lk): the block points at the self-detaching form
   // (bro-b16er).
   const line = `${head}: gate OK but no live act watch`;
+  if (cov.probeFailed) {
+    // no evidence either way — a hard block here asserts the watcher
+    // is absent, which a broken probe cannot know (greptile on the
+    // round-2 head). Same fail-open as the red path.
+    return {
+      aspect: 'act',
+      armedHint: `${line} — watch store unreadable; verify by hand: \`bro act status ${p.pr}\``,
+      passive: `${line} (probe failed; current branch — this session did not touch it)`,
+    };
+  }
   return {
     aspect: 'act',
     block:

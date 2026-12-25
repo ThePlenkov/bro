@@ -1239,19 +1239,25 @@ function actArmDetail(c: string): string {
   // (`bro act handoff 7 --owner x && bro act handoff 8 --clear`) acts on
   // every one of its targets, and recording only the first silently
   // uncovers the rest (coderabbit on #1846)
+  // [^&|;\n] in the lazy arm — a command separator ends the match's
+  // ownership context, so `--pr` never binds across segments
   const hits = [
     ...c.matchAll(
-      /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/g
+      /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^&|;\n]*?--pr\s+(\d{1,7}))/g
     ),
   ];
   if (hits.length > 0) {
-    const own = ACT_OWN_VERBS.test(c);
     const lines: string[] = [];
     for (const m of hits) {
       const pr = m.at(1) ?? m.at(2);
       if (pr === undefined) {
         continue;
       }
+      // ownership is per-match, never per-command: in
+      // `bro act handoff 7 --owner x && bro act status 8` only #7 is
+      // owned — claiming #8 would hard-block a stop over work this
+      // session never took on (greptile on the round-2 head)
+      const own = ACT_OWN_VERBS.test(m[0]);
       lines.push(`#${pr}`);
       if (own) {
         lines.push(`own:#${pr}`);
