@@ -2697,6 +2697,84 @@ describe('bro agents down <target>', () => {
   });
 });
 
+describe('bro agents steer', () => {
+  test('missing text is a usage error', async () => {
+    const fx = fixture();
+    try {
+      const r = await agents(['steer', 'fx-1']);
+      assert.equal(r.code, 2);
+    } finally {
+      fx.restore();
+    }
+  });
+
+  test('a backend without a live input channel says so and points at down', async () => {
+    const { registerAgentConnector } = await import('../agent-connectors.ts');
+    const agent = {
+      id: 'ag-1',
+      molStep: 'fx-1',
+      backend: 'unsteerable-agents-test',
+      state: 'running' as const,
+    };
+    const dispose = registerAgentConnector('unsteerable-agents-test', () => ({
+      name: 'unsteerable-agents-test',
+      spawn: () => Promise.reject(new Error('unused')),
+      list: () => Promise.resolve({ agents: [agent] }),
+      status: () => Promise.resolve(agent),
+      stop: () => Promise.resolve(),
+      capabilities: () => ({ attach: false, respawn: false, supervisor: 'none' as const }),
+    }));
+    const fx = fixture();
+    try {
+      const r = await agents(['steer', 'ag-1', 'hello']);
+      assert.equal(r.code, 1);
+      assert.match(r.err.join('\n'), /no live input channel/);
+      assert.match(r.err.join('\n'), /bro agents down ag-1/);
+    } finally {
+      dispose?.();
+      fx.restore();
+    }
+  });
+
+  test('a steering backend gets the text and --interrupt in ONE call', async () => {
+    const { registerAgentConnector } = await import('../agent-connectors.ts');
+    const agent = {
+      id: 'ag-1',
+      molStep: 'fx-1',
+      backend: 'steerable-agents-test',
+      state: 'running' as const,
+    };
+    const steers: Array<{ id: string; text: string; interrupt: boolean }> = [];
+    const dispose = registerAgentConnector('steerable-agents-test', () => ({
+      name: 'steerable-agents-test',
+      spawn: () => Promise.reject(new Error('unused')),
+      list: () => Promise.resolve({ agents: [agent] }),
+      status: () => Promise.resolve(agent),
+      stop: () => Promise.resolve(),
+      steer: (id: string, text: string, opts?: { interrupt?: boolean }) => {
+        steers.push({ id, text, interrupt: opts?.interrupt === true });
+        return Promise.resolve({ state: 'working', interrupted: opts?.interrupt === true });
+      },
+      capabilities: () => ({
+        attach: true,
+        respawn: false,
+        supervisor: 'none' as const,
+        steer: true,
+      }),
+    }));
+    const fx = fixture();
+    try {
+      const r = await agents(['steer', 'ag-1', 'stop that', '--interrupt']);
+      assert.equal(r.code, 0);
+      assert.match(r.out.join('\n'), /interrupted \+ prompt delivered/);
+      assert.deepEqual(steers, [{ id: 'ag-1', text: 'stop that', interrupt: true }]);
+    } finally {
+      dispose?.();
+      fx.restore();
+    }
+  });
+});
+
 describe('discoverSessions', () => {
   /** A fake /proc where this process reads as the devin cli — the live
    *  session count checks the process identity (argv[0]). */
