@@ -44,6 +44,7 @@ mergeable=<paste the exact line from `bro review act status`>
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bro review act status [PR] [--json]`                                                                | PR state + **exit gate** — open threads, CI failures, SAST findings. Exits non-zero while blocked                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `bro review act threads [PR]`                                                                        | Unresolved review threads, TSV                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `bro review act notes [PR] [--since-head] [--author LOGIN] [--json]`                                 | Top-level PR/MR notes — advisory bot and triage comments that have no resolve button. `--since-head` scopes evidence to the current head                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `bro review act wait [PR] [--interval S] [--timeout M] [--merge] [--cleanup] [--bead ID] [--detach]` | Bounded per-PR observer (roles per spec bro-wb3yc: owner=`bro fleet daemon`, wake=`bro pulse`, re-entry=`bro fleet rig next`) — polls the gate until it settles — green, blockers, or timeout. `--merge` lands the PR on green; add `--cleanup` to retire the worktree the command runs in + the local branch after the merge lands; `--bead` closes the loop-claimed bead once the merge lands (rearm replays it); `--detach` re-spawns it as its own process group so it outlives the arming session (output on `<git-common>/bro/act-wait-<pr>.log`) |
 | `bro review act rearm [--dry-run] [--json]`                                                          | The watch-marker re-entry executor (verdict convergence under `bro fleet rig next` is follow-up bro-wb3yc.3 — rearm is the resurrection executor the verdict will invoke): each PR whose `act wait` died (host reboot, turn teardown) gets a fresh detached wait with the recorded `--merge`/`--cleanup`/`--timeout`/`--bead`; a settled marker carrying a bead reconciles the claim when the PR merged, unverifiable PRs keep theirs                                                                                                                   |
 | `bro review act merge [PR] [--squash\|--merge\|--rebase] [--admin] [--cleanup] [--bead ID]`          | Merge **only if the exit gate is green** — serialized on the beads merge slot (best-effort: without beads the merge proceeds unserialized); BLOCKED refuses and names blockers. `--cleanup` retires the merged branch's checkout (when run inside it) + local ref; `--bead` closes the loop-claimed bead on land                                                                                                                                                                                                                                        |
@@ -89,6 +90,15 @@ mergeable=<paste the exact line from `bro review act status`>
   `git log --follow` on the workflow file — not a thing to name; an
   `in_progress` gate-style check is waiting on the gate, which IS the
   verdict, not a stall.
+  **Threads are not the whole review channel.** Before closing a gate round,
+  inspect `bro review act notes <PR> --since-head --json` alongside `threads` —
+  advisory bots and triage automation often post verdicts as top-level notes
+  with no resolve button, so `open_threads=0` says nothing about them. Read
+  every actionable note on the current head and fix or debt-bead it like any
+  other finding. Notes are evidence, not threads: do not manufacture noisy
+  acknowledgments or pretend they were resolved; when a repo configures
+  `act.noteReviewers`, `status` already counts their latest head verdict and
+  enforces any configured `blockPattern` in the exit gate.
   Bot reviewers never resolve their own threads — **you** must give each
   one a verdict and resolve it: fix → resolve silently (the push is the
   verdict); reject → reply with the reason, then resolve; or **defer** —
@@ -309,8 +319,9 @@ mergeable=<paste the exact line from `bro review act status`>
   status` and confirm `watch=` names the live watch before reporting —
   a detached watcher can die between spawn and your reply, and "armed"
   without the status line is a claim, not a fact. A non-zero BLOCKED exit is the next work list,
-  not a notification to idle past: `bro review act threads <PR>`, then
-  fix/reply/defer/resolve each named blocker, push, and re-arm
+  not a notification to idle past: `bro review act threads <PR>` and
+  `bro review act notes <PR> --since-head --json`, then fix/reply/defer/resolve
+  each named blocker, push, and re-arm
   `bro review act wait --merge`. A BLOCKED event surfacing after the arming
   turn ended is live work for the next turn, not stale mail — the
   settle itself delivers it: a keyed `act`/`block` mailbox drop (drained

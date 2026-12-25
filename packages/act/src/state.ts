@@ -15,6 +15,7 @@ import type {
   CheckInfo,
   IgnoreCheckEntry,
   IgnoreCheckRule,
+  NoteReviewerConfig,
   PrMeta,
   PrTarget,
   ReviewFacade,
@@ -23,6 +24,7 @@ import type {
 } from '@broject/core';
 import type { CheckHistory } from './check-history.ts';
 import { docsOnlyPr, effectiveMaxRounds } from './docs.ts';
+import { applyBotPatterns, summarizeWatchedNotes } from './notes.ts';
 import type { PrStateCache } from './state-cache.ts';
 import { detectReopenedThreads } from './reopened.ts';
 import type { ResolveLedger } from './resolve-log.ts';
@@ -366,6 +368,76 @@ async function vetoReviewEvidence(
   }
 }
 
+/** The head committer clock is useful only for note scoping. A missing
+ *  host probe or transient failure fails open inside scopeReviewNotes;
+ *  wrapper quota remains terminal through ignoreProbeFailure. */
+async function noteHeadCommittedAt(
+  rev: ReviewFacade,
+  target: PrTarget,
+  headSha: string
+): Promise<string | undefined> {
+  if (headSha === '') return undefined;
+  return orSync(
+    rev.commitTimeAsync?.bind(rev),
+    (repo: string, sha: string): string | undefined => rev.commitTime?.(repo, sha),
+    target.repo,
+    headSha
+  ).catch(ignoreProbeFailure);
+}
+
+/** Configured watched-note evidence. The read is opt-in: no configured
+ *  reviewers means zero added host cost and zero behavior change. A host
+ *  without reviewNotes leaves the signal absent rather than pretending
+ *  the channel is empty. */
+async function watchedNoteEvidence(
+  rev: ReviewFacade,
+  target: PrTarget,
+  meta: PrMeta,
+  opts: FetchPrActStateOpts | undefined
+) {
+  const reviewers = opts?.noteReviewers ?? [];
+  if (reviewers.length === 0 || meta.state !== 'OPEN') return undefined;
+  if (rev.reviewNotes === undefined) {
+    // A host without the optional notes capability cannot produce note
+    // evidence, but configuration defects are knowable locally and must
+    // still block loudly instead of disappearing with the capability.
+    return summarizeWatchedNotes([], reviewers, { headSha: meta.headSha });
+  }
+  const [rawNotes, headCommittedAt] = await Promise.all([
+    rev.reviewNotes(target),
+    noteHeadCommittedAt(rev, target, meta.headSha),
+  ]);
+  const notes = applyBotPatterns(rawNotes, opts?.botPatterns ?? []);
+  return summarizeWatchedNotes(notes, reviewers, {
+    headSha: meta.headSha,
+    ...(headCommittedAt === undefined ? {} : { headCommittedAt }),
+  });
+}
+
+/** Cache/inflight identity for the note probe — author/mode/pattern all
+ *  answer a different gate question and must never serve across configs. */
+const noteProbeKey = (opts?: FetchPrActStateOpts): string => {
+  const reviewers = opts?.noteReviewers ?? [];
+  if (reviewers.length === 0) return '';
+  return JSON.stringify({
+    reviewers: reviewers.map(r => [r.author.toLowerCase(), r.mode, r.blockPattern ?? null]),
+    botPatterns: opts?.botPatterns ?? [],
+  });
+};
+
+function noteEvidenceFields(
+  noteSummary: Awaited<ReturnType<typeof watchedNoteEvidence>>,
+  opts: FetchPrActStateOpts | undefined
+): Pick<PrActState, 'notesOnHead' | 'notesHeadScoped' | 'noteReviewers' | 'noteProbeKey'> {
+  const probeKey = noteProbeKey(opts);
+  return {
+    notesOnHead: noteSummary?.notesOnHead,
+    notesHeadScoped: noteSummary?.headScoped,
+    noteReviewers: noteSummary?.reviewers,
+    ...(probeKey === '' ? {} : { noteProbeKey: probeKey }),
+  };
+}
+
 export interface FetchPrActStateOpts {
   ignoreChecks?: IgnoreCheckEntry[];
   /** The check that IS the gate (act.selfCheck) — a name substring. The
@@ -383,6 +455,12 @@ export interface FetchPrActStateOpts {
   /** act.approvers — trusted reviewer logins; the approval probe counts
    *  only these when non-empty (any human actor when empty). */
   approvers?: readonly string[];
+  /** act.botPatterns — extra bot-author regex sources applied to note
+   *  evidence. Bot marking is advisory and never hides a note. */
+  botPatterns?: readonly string[];
+  /** act.noteReviewers — watched top-level-note authors. Empty means the
+   *  notes host read is never paid and the gate is unchanged. */
+  noteReviewers?: readonly NoteReviewerConfig[];
   /** The shared gate-state feed (bro-0tcrl): observe-path callers pass
    *  `prStateCache(dir)` so concurrent pollers share one fetch per
    *  target per TTL window instead of each paying the full 5-7 host
@@ -432,7 +510,13 @@ const approvalProbeKey = (opts?: FetchPrActStateOpts): string =>
  *  requireApproval needs the humanApproval probe run under the SAME
  *  allowlist; an entry fetched without it carries no verdict (the
  *  probe is lazy). */
-const entryUsable = (s: PrActState, probeKey: string): boolean => {
+const entryUsable = (s: PrActState, probeKey: string, notesKey = ''): boolean => {
+  // Exact match in both directions: a configured note probe must not serve
+  // an unconfigured caller (its blockers would become default behavior),
+  // and an unconfigured entry must not serve a configured probe either.
+  if ((s.noteProbeKey ?? '') !== notesKey) {
+    return false;
+  }
   if (probeKey === '') {
     return true;
   }
@@ -463,8 +547,9 @@ export async function fetchPrActState(
 ): Promise<PrActState> {
   const cache = opts?.stateCache ?? null;
   const probeKey = approvalProbeKey(opts);
+  const notesKey = noteProbeKey(opts);
   const hit = cache?.read(target);
-  if (hit != null && entryUsable(hit, probeKey)) {
+  if (hit != null && entryUsable(hit, probeKey, notesKey)) {
     return hit;
   }
   if (cache === null) {
@@ -475,7 +560,7 @@ export async function fetchPrActState(
     // the cache to avoid.
     return fetchShared(rev, target, opts, cache);
   }
-  const key = `${target.repo}#${target.pr}${probeKey}`;
+  const key = `${target.repo}#${target.pr}${probeKey}|${notesKey}`;
   const flying = inflight.get(key);
   if (flying !== undefined) {
     return flying;
@@ -502,7 +587,7 @@ async function fetchShared(
   try {
     if (release !== null && cache !== null) {
       const hit = cache.read(target);
-      if (hit != null && entryUsable(hit, approvalProbeKey(opts))) {
+      if (hit != null && entryUsable(hit, approvalProbeKey(opts), noteProbeKey(opts))) {
         return hit;
       }
     }
@@ -534,9 +619,13 @@ async function fetchState(
   // or absent evidence falls back to the facade's dedicated probes. The
   // two fallback probes still overlap — the metadata read must finish
   // first because it is what tells us whether they are needed at all.
-  const [threads, checksAll] = await Promise.all([
+  const [threads, checksAll, noteSummary] = await Promise.all([
     meta.threads === undefined ? rev.reviewThreads(target) : Promise.resolve(meta.threads),
     meta.checks === undefined ? checksP(false) : Promise.resolve(meta.checks),
+    // Notes overlap the thread read deliberately: on GitLab both are
+    // projections of one discussions document and can share its in-flight
+    // pagination only when this probe starts before reviewThreads settles.
+    watchedNoteEvidence(rev, target, meta, opts),
   ]);
   // A failed reviews endpoint is not an empty review history. Treating it
   // as [] makes fixRounds fall to zero and can silently omit the
@@ -747,6 +836,7 @@ async function fetchState(
     docsOnly: isDocsOnly,
     alerts,
     requiredChecksMissing,
+    ...noteEvidenceFields(noteSummary, opts),
     reviewDecision,
     vetoReviews,
     mergedBy: meta.mergedBy,

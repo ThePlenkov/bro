@@ -16,6 +16,7 @@ import type {
   PrMeta,
   PrTarget,
   ReviewFacade,
+  ReviewNote,
   ReviewThread,
   ScanOpts,
 } from '@broject/core';
@@ -246,13 +247,15 @@ interface GlNote {
   resolvable?: boolean;
   resolved?: boolean;
   system?: boolean;
+  web_url?: string;
   /** false on diff notes whose line left the diff — GitLab's "outdated".
    *  Not reliably serialized on older GitLab versions, so the
    *  position.head_sha vs diff_refs.head_sha comparison below is the
    *  primary signal and this is the fallback. */
   active?: boolean;
   created_at?: string;
-  author?: { username?: string; name?: string };
+  updated_at?: string;
+  author?: { username?: string; name?: string; bot?: boolean };
   position?: {
     new_path?: string;
     old_path?: string;
@@ -312,6 +315,54 @@ function toThreads(discussions: GlDiscussion[], t: PrTarget, headSha?: string): 
   return out;
 }
 
+/** The exact discussion set `toThreads` skips, projected as top-level MR
+ *  note evidence instead. Keeping the predicates mirrored is the contract:
+ *  a resolvable discussion never appears here, and this read never changes
+ *  what counts as a thread. Note ids are composite for the same reason
+ *  thread ids are — GitLab note ids need project + MR context. */
+function isTopLevelNoteDiscussion(d: GlDiscussion, first: GlNote | undefined): boolean {
+  if (d.individual_note === true) return true;
+  return first?.resolvable !== true;
+}
+
+function noteAuthorIsBot(n: GlNote, username: string): boolean {
+  if (n.author?.bot === true) return true;
+  return isBotName(username);
+}
+
+function fallbackNoteUrl(
+  host: string | undefined,
+  t: PrTarget,
+  noteId: number | undefined
+): string | undefined {
+  if (host === undefined || noteId === undefined) return undefined;
+  return `https://${host}/${t.repo}/-/merge_requests/${t.pr}#note_${noteId}`;
+}
+
+function toNote(t: PrTarget, discussionId: string, n: GlNote, host?: string): ReviewNote {
+  const username = n.author?.username ?? 'unknown';
+  const url = n.web_url ?? fallbackNoteUrl(host, t, n.id);
+  return {
+    id: `${t.repo}/${t.pr}/${discussionId}/${n.id ?? 'unknown'}`,
+    author: username,
+    bot: noteAuthorIsBot(n, username),
+    body: n.body ?? '',
+    createdAt: n.created_at ?? '',
+    ...(n.updated_at === undefined ? {} : { updatedAt: n.updated_at }),
+    ...(url === undefined ? {} : { url }),
+  };
+}
+
+function discussionNotes(d: GlDiscussion, t: PrTarget, host?: string): ReviewNote[] {
+  const notes = (d.notes ?? []).filter(n => n.system !== true);
+  if (!isTopLevelNoteDiscussion(d, notes.at(0))) return [];
+  return notes.map(n => toNote(t, d.id, n, host));
+}
+
+function toNotes(discussions: GlDiscussion[], t: PrTarget, host?: string): ReviewNote[] {
+  return discussions.flatMap(d => discussionNotes(d, t, host));
+}
+
 function parseThreadId(id: string): { repo: string; iid: number; did: string } {
   const m = /^(.+)\/(\d+)\/([\w-]+)$/.exec(id);
   if (!m) {
@@ -358,6 +409,25 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
   const gopts = (): GlabOpts => ({ cwd: dir, env: { GITLAB_HOST: hostOnce() } });
   const link = (repo: string, pr: number): string =>
     `[#${pr}](https://${hostOnce()}/${repo}/-/merge_requests/${pr})`;
+
+  // Threads and top-level notes are two projections of the SAME MR
+  // discussions document. Share the in-flight page fan-out so a gate probe
+  // that reads both projections concurrently pays one host read, not two;
+  // the entry dies with the response, so later probes never serve staleness.
+  const discussionsInFlight = new Map<string, Promise<GlDiscussion[]>>();
+  function mrDiscussions(t: PrTarget): Promise<GlDiscussion[]> {
+    const key = `${t.repo}/${t.pr}`;
+    const flying = discussionsInFlight.get(key);
+    if (flying !== undefined) return flying;
+    const promise = glabPagedAsync<GlDiscussion>(
+      api(t.repo, `merge_requests/${t.pr}/discussions`),
+      gopts()
+    ).finally(() => {
+      discussionsInFlight.delete(key);
+    });
+    discussionsInFlight.set(key, promise);
+    return promise;
+  }
 
   function getMr(t: PrTarget): MrRow {
     try {
@@ -455,9 +525,31 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
     // tells current-diff threads from outdated ones
     const [mr, discussions] = await Promise.all([
       glabJsonAsync<MrRow>(['api', api(t.repo, `merge_requests/${t.pr}`)], gopts()),
-      glabPagedAsync<GlDiscussion>(api(t.repo, `merge_requests/${t.pr}/discussions`), gopts()),
+      mrDiscussions(t),
     ]);
     return toThreads(discussions, t, mr.diff_refs?.head_sha);
+  }
+
+  async function reviewNotes(t: PrTarget): Promise<ReviewNote[]> {
+    return toNotes(await mrDiscussions(t), t, hostOnce());
+  }
+
+  interface GlCommitRow {
+    committed_date?: string;
+    created_at?: string;
+  }
+
+  const commitPath = (repo: string, sha: string): string =>
+    api(repo, `repository/commits/${encodeURIComponent(sha)}`);
+
+  function commitTime(repo: string, sha: string): string | undefined {
+    const row = glabJson<GlCommitRow>(['api', commitPath(repo, sha)], gopts());
+    return row.committed_date ?? row.created_at;
+  }
+
+  async function commitTimeAsync(repo: string, sha: string): Promise<string | undefined> {
+    const row = await glabJsonAsync<GlCommitRow>(['api', commitPath(repo, sha)], gopts());
+    return row.committed_date ?? row.created_at;
   }
 
   // --- merged MRs ---------------------------------------------------------------
@@ -841,6 +933,9 @@ export function gitlabReview(dir: string = process.cwd()): ReviewFacade {
       ]);
     },
     reviewThreads,
+    reviewNotes,
+    commitTime,
+    commitTimeAsync,
     labels(t) {
       return getMr(t).labels ?? [];
     },

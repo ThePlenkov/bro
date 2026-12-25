@@ -177,6 +177,7 @@ export const debtSection: ConfigSection<{
   if (isPlainObject(obj.sourceConfig)) {
     for (const [name, bag] of Object.entries(obj.sourceConfig)) {
       if (name !== '__proto__' && isPlainObject(bag)) {
+        // eslint-disable-next-line security/detect-object-injection -- source names iterate the operator-owned config object being normalized, with __proto__ explicitly excluded
         sourceConfig[name] = bag;
       }
     }
@@ -381,6 +382,90 @@ function parseApprovers(raw: unknown): string[] {
   return raw.length > 0 && valid.length === 0 ? ['!'] : valid;
 }
 
+export const NOTE_REVIEWER_MODES = ['advisory', 'gate'] as const;
+export type NoteReviewerMode = (typeof NOTE_REVIEWER_MODES)[number];
+
+/** One watched top-level-note reviewer. `blockPattern` is regex source
+ *  matched against the latest head-scoped note body; act owns compiling
+ *  it so an invalid pattern can surface as a gate defect instead of a
+ *  config-load crash. */
+export interface NoteReviewerConfig {
+  author: string;
+  mode: NoteReviewerMode;
+  blockPattern?: string;
+}
+
+function isNoteReviewerObject(
+  raw: unknown
+): raw is { author?: unknown; mode?: unknown; blockPattern?: unknown } {
+  if (typeof raw !== 'object') return false;
+  if (raw === null) return false;
+  return !Array.isArray(raw);
+}
+
+function nonEmptyString(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  return raw.trim() !== '';
+}
+
+function noteReviewerMode(raw: unknown, index: number): NoteReviewerMode {
+  if ((NOTE_REVIEWER_MODES as readonly unknown[]).includes(raw)) {
+    return raw as NoteReviewerMode;
+  }
+  if (raw !== undefined) {
+    console.error(
+      `bro.config: act.noteReviewers[${index}].mode must be advisory or gate — using advisory`
+    );
+  }
+  return 'advisory';
+}
+
+function parseNoteReviewer(raw: unknown, index: number): NoteReviewerConfig | null {
+  if (!isNoteReviewerObject(raw)) {
+    console.error(`bro.config: act.noteReviewers[${index}] must be an object — dropped`);
+    return null;
+  }
+  if (!nonEmptyString(raw.author)) {
+    console.error(`bro.config: act.noteReviewers[${index}].author is required — dropped`);
+    return null;
+  }
+  const out: NoteReviewerConfig = {
+    author: raw.author.trim(),
+    mode: noteReviewerMode(raw.mode, index),
+  };
+  if (raw.blockPattern !== undefined) {
+    // Omission is valid advisory configuration; a present but empty,
+    // whitespace-only, or non-string pattern is not. Preserve it as the
+    // empty source so act reports the invalid gate loudly instead of
+    // mistaking the row for an unconfigured advisory watcher.
+    out.blockPattern = nonEmptyString(raw.blockPattern) ? raw.blockPattern : '';
+  }
+  return out;
+}
+
+function parseNoteReviewers(raw: unknown): NoteReviewerConfig[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: NoteReviewerConfig[] = [];
+  for (const [index, entry] of raw.entries()) {
+    const parsed = parseNoteReviewer(entry, index);
+    if (parsed !== null) {
+      out.push(parsed);
+    }
+  }
+  return out;
+}
+
+function parseStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw
+    .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+    .map(v => v.trim());
+}
+
 export const actSection: ConfigSection<{
   ignoreChecks: IgnoreCheckRule[];
   /** The check that IS the gate — the gate never counts itself. A
@@ -400,6 +485,13 @@ export const actSection: ConfigSection<{
   reviewSettleMinutes: number;
   requireApproval: boolean;
   approvers: string[];
+  /** Additional regex sources marking bot/service accounts in note
+   *  evidence — extends, never replaces, host metadata and built-in
+   *  bot-name rules. */
+  botPatterns: string[];
+  /** Top-level-note authors act watches. Advisory rows always surface;
+   *  a valid blockPattern makes the latest head-scoped note gate evidence. */
+  noteReviewers: NoteReviewerConfig[];
   mergeQueue: { label?: string; comment?: string };
 }> = raw => {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
@@ -411,6 +503,8 @@ export const actSection: ConfigSection<{
     reviewSettleMinutes?: unknown;
     requireApproval?: unknown;
     approvers?: unknown;
+    botPatterns?: unknown;
+    noteReviewers?: unknown;
     mergeQueue?: unknown;
   };
   return {
@@ -434,6 +528,8 @@ export const actSection: ConfigSection<{
     // bot-only until a rig asks for the APPROVED verdict (bro-3vy93)
     requireApproval: obj.requireApproval === true,
     approvers: parseApprovers(obj.approvers),
+    botPatterns: parseStringList(obj.botPatterns),
+    noteReviewers: parseNoteReviewers(obj.noteReviewers),
     mergeQueue: parseMergeQueue(obj.mergeQueue),
   };
 };
@@ -462,6 +558,18 @@ actSection.jsonSchema = js.obj({
   reviewSettleMinutes: js.int(),
   requireApproval: js.bool,
   approvers: js.strList,
+  botPatterns: js.strList,
+  noteReviewers: {
+    type: 'array',
+    items: js.obj(
+      {
+        author: js.str,
+        mode: { enum: NOTE_REVIEWER_MODES },
+        blockPattern: js.str,
+      },
+      { required: ['author'] }
+    ),
+  },
   mergeQueue: js.obj({ label: js.str, comment: js.str }),
 });
 
@@ -490,6 +598,7 @@ export const providersSection: ConfigSection<Record<string, ProviderEntry>> = ra
     }
     const entry = parseProviderEntry(trimmed, v);
     if (entry !== null) {
+      // eslint-disable-next-line security/detect-object-injection -- provider names iterate the operator-owned config map after trimming, not outside data
       out[trimmed] = entry;
     }
   }
@@ -857,14 +966,18 @@ function parseSinkDef(raw: unknown, i: number): SinkDef | null {
   }
   const sink: SinkDef = { type: o.type as SinkType };
   for (const k of SINK_STR_KEYS) {
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed SINK_STR_KEYS allowlist
     const v = o[k];
     if (nonEmptyStr(v)) {
+      // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed SINK_STR_KEYS allowlist onto the sink being built
       sink[k] = v.trim();
     }
   }
   for (const k of SINK_NUM_KEYS) {
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed SINK_NUM_KEYS allowlist
     const v = o[k];
     if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed SINK_NUM_KEYS allowlist onto the sink being built
       sink[k] = v;
     }
   }
@@ -1116,6 +1229,7 @@ function declareRoute(route: string, entry: unknown, routes: Record<string, stri
     console.error(`bro.config: serve.providers route '${name}' is a reserved key — entry dropped`);
     return;
   }
+  // eslint-disable-next-line security/detect-object-injection -- route names come from the validated operator config map being normalized
   routes[name] = entry.trim();
 }
 
@@ -1238,6 +1352,7 @@ function serveClients(raw: unknown): ServeClients | undefined {
   for (const [name, value] of Object.entries(raw)) {
     if (name === '__proto__') continue;
     const cfg = serveClientConfig(value, name);
+    // eslint-disable-next-line security/detect-object-injection -- client names iterate the operator-owned serve config with __proto__ explicitly excluded
     if (cfg !== undefined) out[name] = cfg;
   }
   return Object.keys(out).length > 0 ? out : undefined;
@@ -1317,6 +1432,7 @@ function serveLimits(raw: unknown): Record<string, ServeLaneLimits> | undefined 
   for (const [entry, v] of Object.entries(raw as Record<string, unknown>)) {
     if (entry === '__proto__') continue;
     const limits = serveLaneLimits(v);
+    // eslint-disable-next-line security/detect-object-injection -- lane names iterate the operator-owned serve config with __proto__ explicitly excluded
     if (limits !== undefined) out[entry] = limits;
   }
   return Object.keys(out).length === 0 ? undefined : out;
@@ -1504,8 +1620,10 @@ export interface MirrorPolicy {
 export const mirrorSection: ConfigSection<MirrorPolicy> = raw => {
   const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
   const list = (k: string, dflt: string[] = []): string[] =>
+    // eslint-disable-next-line security/detect-object-injection -- the key is a fixed field selector supplied by this parser, not external input
     Array.isArray(obj[k])
-      ? (obj[k] as unknown[])
+      ? // eslint-disable-next-line security/detect-object-injection -- the key is a fixed field selector supplied by this parser, not external input
+        (obj[k] as unknown[])
           .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
           .map(v => v.trim())
       : dflt;
@@ -1544,6 +1662,7 @@ function fleetProfile(name: string, v: unknown): FleetProfile | null {
   }
   const prof: FleetProfile = { provider };
   for (const f of ['model', 'backend'] as const) {
+    // eslint-disable-next-line security/detect-object-injection -- fields iterate the fixed model/backend allowlist
     const raw2 = p[f];
     if (raw2 === undefined) {
       continue;
@@ -1555,6 +1674,7 @@ function fleetProfile(name: string, v: unknown): FleetProfile | null {
       );
       continue;
     }
+    // eslint-disable-next-line security/detect-object-injection -- fields iterate the fixed model/backend allowlist onto the profile being built
     prof[f] = s;
   }
   if (p.autoApprove !== undefined) {
@@ -1584,6 +1704,7 @@ function fleetProfiles(raw: unknown): Record<string, FleetProfile> {
     }
     const prof = fleetProfile(name, v);
     if (prof !== null) {
+      // eslint-disable-next-line security/detect-object-injection -- profile names iterate the operator-owned fleet config map
       out[name] = prof;
     }
   }
@@ -1606,6 +1727,7 @@ function fleetProviderCaps(raw: unknown): Record<string, number> {
       );
       continue;
     }
+    // eslint-disable-next-line security/detect-object-injection -- profile names iterate the operator-owned fleet config map
     out[name] = v;
   }
   return out;
@@ -1722,6 +1844,7 @@ export const querySection: ConfigSection<{
   if (typeof obj.env === 'object' && obj.env !== null) {
     for (const [k, v] of Object.entries(obj.env)) {
       if (typeof v === 'string') {
+        // eslint-disable-next-line security/detect-object-injection -- environment names iterate the operator-owned config env object
         env[k] = v;
       }
     }
@@ -2128,6 +2251,11 @@ export interface BroConfig {
      *  The knob that keeps a machine `User` account from satisfying the
      *  gate on its own output. */
     approvers: string[];
+    /** Additional bot username regex sources for top-level note evidence. */
+    botPatterns: string[];
+    /** Watched top-level-note reviewers — advisory visibility plus an
+     *  optional blockPattern gate on the latest current-head note. */
+    noteReviewers: NoteReviewerConfig[];
     /** External-merge-queue knobs (spec specs/bro-huy5o.6.md) — the
      *  connector pick lives in `connectors.mergeQueue`; these are the
      *  enqueue mechanics it reads. `label` adds a queue label on the
@@ -2290,6 +2418,8 @@ export const DEFAULT_CONFIG: BroConfig = {
     reviewSettleMinutes: 5,
     requireApproval: false,
     approvers: [],
+    botPatterns: [],
+    noteReviewers: [],
     mergeQueue: {},
   },
   connectors: {},
@@ -2518,6 +2648,7 @@ function readConfigFile(name: string, path: string): unknown {
  *  reports broken here exactly when loadConfig would skip it). Returns
  *  'ok' | 'broken' | null (file absent). */
 export function probeConfigFile(path: string): 'ok' | 'broken' | null {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path is the explicit probe target supplied by the config loader, not shell input
   if (!existsSync(path)) {
     return null;
   }
@@ -2539,11 +2670,13 @@ function applySections(
   // shadow a section whose semantics the CLI enforces (fleet cap)
   for (const [key, schema] of Object.entries({ ...sections, ...CORE_SECTIONS })) {
     try {
+      // eslint-disable-next-line security/detect-object-injection -- keys iterate the static section registry while normalizing raw config
       config[key] = schema(raw[key]);
     } catch (err) {
       if (err instanceof SpawnFormulaConfigError) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`warning: bro.config "${key}" invalid (${msg}) — using defaults`);
+      // eslint-disable-next-line security/detect-object-injection -- keys iterate the static section registry while applying defaults
       config[key] = schema(undefined);
     }
   }
@@ -2571,6 +2704,7 @@ function mainWorktreeRoot(cwd: string): string | null {
   const parent = dirname(common);
   let names: string[] = [];
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- parent is the directory being walked by the repository-root probe
     names = readdirSync(parent);
   } catch {
     return null;
@@ -2579,6 +2713,7 @@ function mainWorktreeRoot(cwd: string): string | null {
     const dir = join(parent, name);
     const gitfile = join(dir, '.git');
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- gitfile is the .git marker path constructed inside the repository-root probe
       if (!statSync(gitfile).isFile()) {
         continue;
       }
@@ -2664,6 +2799,7 @@ export function repoOptedIn(startDir: string): boolean {
   const markers = [...CONFIG_LAYER_FILES.project, ...CONFIG_LAYER_FILES.local, '.beads'];
   let dir = startDir;
   for (;;) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the marker names are fixed config filenames joined to the directory being walked
     if (markers.some(m => existsSync(join(dir, m)))) {
       return true;
     }
@@ -2701,7 +2837,9 @@ export function deepMerge(
     if (k === '__proto__') {
       continue;
     }
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the config object being deep-merged
     const cur = out[k];
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the config object being deep-merged onto the result
     out[k] = isPlainObject(v) && isPlainObject(cur) ? deepMerge(cur, v) : v;
   }
   return out;
@@ -3044,6 +3182,7 @@ function scanConfigLayerDir(
   broken: string[],
   probes?: FileProbe[]
 ): boolean {
+  // eslint-disable-next-line security/detect-object-injection -- layer is the fixed config-layer enum selecting whose filenames to probe
   for (const name of CONFIG_LAYER_FILES[layer]) {
     const verdict = probeLayerCandidate(layer, dir, name, layers, broken, probes);
     if (verdict !== 'missing') {
@@ -3174,6 +3313,7 @@ function dropUnpinnedRoutingEntries(config: BroConfig & Record<string, unknown>)
     }
     if (chain.length === 0) {
       console.error(`bro.config: fleet.routing.${cls} has no usable entries — class dropped`);
+      // eslint-disable-next-line security/detect-object-injection -- class iterates the static routing-class config being validated
       delete config.fleet.routing[cls];
     } else {
       row.chain = chain;

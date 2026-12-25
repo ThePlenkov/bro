@@ -4,6 +4,7 @@ import type { CheckInfo, PrMeta, PrTarget, ReviewFacade, ReviewThread } from '@b
 import type { CheckHistory } from './check-history.ts';
 import type { PrStateCache } from './state-cache.ts';
 import type { PrActState } from './types.ts';
+import { evaluateExitGate } from './exit-gate.ts';
 import { fetchPrActState } from './state.ts';
 
 const SHA = 'a'.repeat(40);
@@ -401,25 +402,25 @@ describe('fetchPrActState — the human-approval probe (bro-3vy93)', () => {
   });
 });
 
-describe('fetchPrActState — approval probe identity (PR 636 review)', () => {
-  const memCache = (): PrStateCache => {
-    let entry: PrActState | null = null;
-    return {
-      read: () => entry,
-      write: (_t, s) => {
-        entry = s;
-      },
-      invalidate: () => {
-        entry = null;
-      },
-      invalidateAll: () => {
-        entry = null;
-      },
-      acquire: () => () => {},
-      acquireAsync: async () => () => {},
-    };
+const memCache = (): PrStateCache => {
+  let entry: PrActState | null = null;
+  return {
+    read: () => entry,
+    write: (_t, s) => {
+      entry = s;
+    },
+    invalidate: () => {
+      entry = null;
+    },
+    invalidateAll: () => {
+      entry = null;
+    },
+    acquire: () => () => {},
+    acquireAsync: async () => () => {},
   };
+};
 
+describe('fetchPrActState — approval probe identity (PR 636 review)', () => {
   test('a verdict probed under a different allowlist is not served', async () => {
     const rev = fakeRev([], []);
     const seen: string[][] = [];
@@ -874,5 +875,183 @@ describe('fetchPrActState — lazy required-check membership', () => {
     const state = await fetchPrActState(rev, target);
     assert.equal(state.sastUnknown, 1);
     assert.equal(requiredProbeCalls(), 1);
+  });
+});
+
+describe('fetchPrActState — watched top-level notes (bro-1597)', () => {
+  function requiredReviewer(state: PrActState) {
+    const reviewer = state.noteReviewers?.[0];
+    assert.ok(reviewer !== undefined);
+    return reviewer;
+  }
+
+  test('fetches notes only when configured, summarizes the head, and enforces blockPattern', async () => {
+    let noteReads = 0;
+    const rev = {
+      ...fakeRev([], []),
+      reviewNotes: async () => {
+        noteReads += 1;
+        return [
+          {
+            id: 'old',
+            author: 'svc-reconciler',
+            bot: false,
+            body: '0 Not met',
+            createdAt: '2025-01-01T00:00:00Z',
+          },
+          {
+            id: 'new',
+            author: 'svc-reconciler',
+            bot: false,
+            body: '2 Not met',
+            createdAt: '2026-01-02T00:00:00Z',
+          },
+        ];
+      },
+      commitTimeAsync: async () => '2026-01-01T00:00:00Z',
+    } as unknown as ReviewFacade;
+    const state = await fetchPrActState(rev, target, {
+      botPatterns: ['^svc[.-]'],
+      noteReviewers: [
+        {
+          author: 'svc-reconciler',
+          mode: 'advisory',
+          blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+        },
+      ],
+    });
+    assert.equal(noteReads, 1);
+    assert.equal(state.notesOnHead, 1);
+    assert.equal(state.notesHeadScoped, true);
+    const reviewer = requiredReviewer(state);
+    assert.ok(reviewer.latest !== undefined);
+    assert.equal(reviewer.latest.id, 'new');
+    assert.equal(reviewer.latest.bot, true);
+    assert.equal(reviewer.matched, true);
+    const gate = evaluateExitGate(state);
+    assert.equal(gate.ok, false);
+    assert.equal(gate.notes_on_head, 1);
+    assert.match(gate.blockers.join('\n'), /svc-reconciler/);
+  });
+
+  test('terminal PR metadata never waits on note evidence', async () => {
+    let noteReads = 0;
+    const rev = {
+      ...fakeRev([], []),
+      prMeta: () => ({ ...meta, state: 'MERGED' }),
+      reviewNotes: async () => {
+        noteReads += 1;
+        throw new Error('notes unavailable');
+      },
+    } as unknown as ReviewFacade;
+    const state = await fetchPrActState(rev, target, {
+      noteReviewers: [{ author: 'svc-reconciler', mode: 'gate', blockPattern: 'x' }],
+    });
+    assert.equal(noteReads, 0);
+    assert.equal(state.notesOnHead, undefined);
+  });
+
+  test('absent and explicitly empty blockPattern have distinct cache identity', async () => {
+    let noteReads = 0;
+    const rev = {
+      ...fakeRev([], []),
+      reviewNotes: async () => {
+        noteReads += 1;
+        return [];
+      },
+    } as unknown as ReviewFacade;
+    const cache = memCache();
+    const author = 'svc-reconciler';
+    await fetchPrActState(rev, target, {
+      stateCache: cache,
+      noteReviewers: [{ author, mode: 'advisory' }],
+    });
+    const invalid = await fetchPrActState(rev, target, {
+      stateCache: cache,
+      noteReviewers: [{ author, mode: 'advisory', blockPattern: '' }],
+    });
+    assert.equal(noteReads, 2);
+    assert.equal(requiredReviewer(invalid).invalidPattern, 'blockPattern is invalid or too long');
+  });
+
+  test('configured note evidence never leaks through the shared cache into an unconfigured gate', async () => {
+    const rev = {
+      ...fakeRev([], []),
+      reviewNotes: async () => [
+        {
+          id: 'new',
+          author: 'svc-reconciler',
+          bot: true,
+          body: '2 Not met',
+          createdAt: '2026-01-02T00:00:00Z',
+        },
+      ],
+      commitTimeAsync: async () => '2026-01-01T00:00:00Z',
+    } as unknown as ReviewFacade;
+    const cache = memCache();
+    const noteReviewers = [
+      {
+        author: 'svc-reconciler',
+        mode: 'advisory' as const,
+        blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+      },
+    ];
+    const configured = await fetchPrActState(rev, target, { stateCache: cache, noteReviewers });
+    assert.equal(evaluateExitGate(configured).ok, false);
+    const unconfigured = await fetchPrActState(rev, target, { stateCache: cache });
+    assert.equal(unconfigured.notesOnHead, undefined);
+    assert.equal(evaluateExitGate(unconfigured).ok, true);
+  });
+
+  test('the watched-note read starts before the review-thread read settles', async () => {
+    const events: string[] = [];
+    const threadsPending = new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+    const rev = {
+      ...fakeRev([], []),
+      reviewThreads: async () => {
+        events.push('threads-start');
+        await threadsPending;
+        events.push('threads-end');
+        return [];
+      },
+      reviewNotes: async () => {
+        events.push('notes-start');
+        return [];
+      },
+    } as unknown as ReviewFacade;
+    await fetchPrActState(rev, target, {
+      noteReviewers: [{ author: 'svc-reconciler', mode: 'advisory' }],
+    });
+    assert.ok(events.indexOf('notes-start') < events.indexOf('threads-end'));
+  });
+
+  test('a host without reviewNotes still fails loud invalid note configuration', async () => {
+    const rev = fakeRev([], []);
+    const state = await fetchPrActState(rev, target, {
+      noteReviewers: [{ author: 'svc-reconciler', mode: 'gate' }],
+    });
+    const reviewer = requiredReviewer(state);
+    assert.equal(reviewer.count, 0);
+    assert.equal(reviewer.invalidPattern, 'mode "gate" requires a blockPattern');
+    const gate = evaluateExitGate(state);
+    assert.equal(gate.ok, false);
+    assert.match(gate.blockers.join('\n'), /mode "gate" requires a blockPattern/);
+  });
+
+  test('unconfigured state pays no notes read and keeps the default gate', async () => {
+    let noteReads = 0;
+    const rev = {
+      ...fakeRev([], []),
+      reviewNotes: async () => {
+        noteReads += 1;
+        return [];
+      },
+    } as unknown as ReviewFacade;
+    const state = await fetchPrActState(rev, target, {});
+    assert.equal(noteReads, 0);
+    assert.equal(state.notesOnHead, undefined);
+    assert.equal(evaluateExitGate(state).ok, true);
   });
 });

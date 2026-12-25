@@ -49,10 +49,14 @@ type = "agent"
 needs = ["work"]
 description = """
 In the worktree, run `bro act status` until exit 0: zero open review threads,
-no pending/failing CI, no pending SAST, reviewers reported. Fix inline when
-correctness is at stake; defer minor findings to debt beads (bd create -l debt)
-and resolve with a pointer. `bro act threads` lists what's open. Exit non-zero
-= the gate holds.
+no pending/failing CI, no pending SAST, reviewers reported. Inspect BOTH review
+channels before closing the gate: `bro act threads` lists resolvable threads,
+and `bro act notes --since-head --json` lists top-level advisory/triage comments that
+have no resolve button. Read every actionable note on the current head and fix
+or debt-bead it like any other finding; do not post noisy acknowledgments back
+to bots. Fix inline when correctness is at stake; defer minor findings to debt
+beads (bd create -l debt) and resolve with a pointer. Exit non-zero = the gate
+holds.
 """
 
 [[steps]]

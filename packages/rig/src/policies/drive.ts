@@ -37,6 +37,7 @@ import {
   emitLifecycle,
   gitTry,
   type IgnoreCheckRule,
+  type NoteReviewerConfig,
   type PrMeta,
   type CheckInfo,
   type ReviewFacade,
@@ -92,11 +93,10 @@ import type { Policy } from '../policy.ts';
 
 // --- the split context ---------------------------------------------------------
 
-/** The act gate's own section — the same six knobs loop's LoopActCfg
- *  names, but with the normalized-config shapes: `ignoreChecks` is the
- *  rule list `normalizeActSection` guarantees (strings are folded to
- *  rules at load), and every field is present — the command hands the
- *  whole normalized `act` section straight through. */
+/** The normalized act gate section — `ignoreChecks` is the rule list
+ *  `normalizeActSection` guarantees (strings are folded to rules at
+ *  load), and every field is present because the command hands the whole
+ *  normalized `act` section straight through. */
 export interface DriveActCfg {
   ignoreChecks: IgnoreCheckRule[];
   maxRounds: number;
@@ -104,6 +104,8 @@ export interface DriveActCfg {
   docsMaxRounds: number;
   requireApproval: boolean;
   approvers: string[];
+  botPatterns: string[];
+  noteReviewers: NoteReviewerConfig[];
 }
 
 /** The spawn request the locked ceremony hands the command's spawn
@@ -1525,6 +1527,8 @@ async function mergeAndRetire(
       docsMaxRounds: ctx.act.docsMaxRounds,
       requireApproval: ctx.act.requireApproval,
       approvers: ctx.act.approvers,
+      botPatterns: ctx.act.botPatterns,
+      noteReviewers: ctx.act.noteReviewers,
       resolveLedger: resolveLedger(ctx.mainRoot),
     }
   ).catch(() => undefined);
@@ -1980,6 +1984,8 @@ async function drivePr(ctx: DriveCtx, pr: number): Promise<PrVerdict> {
         docsMaxRounds: ctx.act.docsMaxRounds,
         requireApproval: ctx.act.requireApproval,
         approvers: ctx.act.approvers,
+        botPatterns: ctx.act.botPatterns,
+        noteReviewers: ctx.act.noteReviewers,
         stateCache: ctx.deps.stateCache,
         resolveLedger: resolveLedger(ctx.mainRoot),
       }
@@ -2066,6 +2072,8 @@ async function fixerLost(ctx: DriveCtx, row: TaskRow): Promise<PrVerdict | undef
         docsMaxRounds: ctx.act.docsMaxRounds,
         requireApproval: ctx.act.requireApproval,
         approvers: ctx.act.approvers,
+        botPatterns: ctx.act.botPatterns,
+        noteReviewers: ctx.act.noteReviewers,
         stateCache: ctx.deps.stateCache,
         resolveLedger: resolveLedger(ctx.mainRoot),
       }

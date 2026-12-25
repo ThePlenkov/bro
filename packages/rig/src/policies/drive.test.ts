@@ -603,6 +603,8 @@ function world(ctxOver: Partial<DriveCtx> = {}, depOver: Partial<DriveDeps> = {}
       docsMaxRounds: 1,
       requireApproval: false,
       approvers: [],
+      botPatterns: [],
+      noteReviewers: [],
     },
     merge: true,
     json: true,

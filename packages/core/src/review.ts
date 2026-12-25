@@ -122,6 +122,21 @@ export interface ReviewComment {
   createdAt: string;
 }
 
+/** One top-level PR/MR note — issue/MR commentary that is NOT a
+ *  resolvable review thread. Advisory bots commonly report verdicts in
+ *  this channel, so act reads it beside threads without changing thread
+ *  semantics. `id` is the host's note/comment id; `bot` is host metadata
+ *  when available, otherwise the connector's bot-name heuristic. */
+export interface ReviewNote {
+  id: string;
+  author: string;
+  bot: boolean;
+  body: string;
+  createdAt: string;
+  updatedAt?: string;
+  url?: string;
+}
+
 /** The human-approval probe's answer (bro-3vy93). `approved` is the
  *  gate input; `reason` is the one-line 'why not' the blocker names —
  *  'changes requested by <login>', 'bot-only approvals', 'approval
@@ -522,6 +537,11 @@ export interface ReviewFacade {
    *  cannot answer leaves inheritance dark and the evidence semantics
    *  unchanged. Throws when the host cannot be read. */
   commitTree?(repo: string, sha: string): string | undefined;
+  /** The committer timestamp one commit carries — the head-scope clock
+   *  for top-level notes. Optional: without it note scoping falls back
+   *  to SHA mentions and explicit caller-provided timing evidence. */
+  commitTime?(repo: string, sha: string): string | undefined;
+  commitTimeAsync?(repo: string, sha: string): Promise<string | undefined>;
   /** Check name → failure-annotation count at a head sha. `null` means
    *  the run exists but its annotations could not be fetched — a caller
    *  that gates on findings must count it as unknown, not zero. An
@@ -546,6 +566,12 @@ export interface ReviewFacade {
   prFilesAsync?(t: PrTarget): Promise<string[]>;
 
   reviewThreads(t: PrTarget): Promise<ReviewThread[]>;
+  /** Top-level PR/MR notes — GitHub issue comments and GitLab
+   *  individual/unresolvable non-system notes. Optional because some
+   *  hosts or test doubles cannot expose them; GitHub and GitLab both
+   *  implement it. The read is evidence-only and MUST NOT alter what
+   *  `reviewThreads` counts as resolvable. */
+  reviewNotes?(t: PrTarget): Promise<ReviewNote[]>;
   /** Apply or remove a host reaction. A PR target reacts to the PR itself;
    * a host-native node id reacts to that review artifact. */
   react?(target: PrTarget | string, reaction: ReactionKind, remove?: boolean): ReactionResult;

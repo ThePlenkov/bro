@@ -18,7 +18,7 @@ const MR_DEFAULT =
 
 // d1 sits on the current diff head — d4's note is pinned to oldsha99,
 // so outdated comes from position.head_sha, not the flaky `active` flag
-const DISCUSSIONS = `[{"id":"d1","individual_note":false,"notes":[{"id":1,"resolvable":true,"resolved":false,"body":"fix this","created_at":"2026-01-01","author":{"username":"project_7_bot_x"},"position":{"new_path":"a.ts","new_line":3,"head_sha":"abc123"}}]},{"id":"d2","individual_note":true,"notes":[{"id":2,"resolvable":false,"body":"nope","author":{"username":"dev"}}]},{"id":"d3","individual_note":false,"notes":[{"id":3,"resolvable":false,"body":"chat","author":{"username":"dev"}}]},{"id":"d4","individual_note":false,"notes":[{"id":4,"resolvable":true,"resolved":true,"body":"done","author":{"username":"dev"},"position":{"new_path":"b.ts","new_line":9,"head_sha":"oldsha99"}}]}]`;
+const DISCUSSIONS = `[{"id":"d1","individual_note":false,"notes":[{"id":1,"resolvable":true,"resolved":false,"body":"fix this","created_at":"2026-01-01","author":{"username":"project_7_bot_x"},"position":{"new_path":"a.ts","new_line":3,"head_sha":"abc123"}}]},{"id":"d2","individual_note":true,"notes":[{"id":2,"resolvable":false,"body":"nope","created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:01:00Z","author":{"username":"dev"}}]},{"id":"d3","individual_note":false,"notes":[{"id":3,"resolvable":false,"body":"chat","created_at":"2026-01-03T00:00:00Z","author":{"username":"dev"}},{"id":30,"resolvable":false,"system":true,"body":"system","author":{"username":"gitlab"}}]},{"id":"d4","individual_note":false,"notes":[{"id":4,"resolvable":true,"resolved":true,"body":"done","author":{"username":"dev"},"position":{"new_path":"b.ts","new_line":9,"head_sha":"oldsha99"}}]}]`;
 
 /** Scripted glab on PATH — records argv + GITLAB_HOST to $FAKE_GLAB_LOG,
  *  answers REST reads by endpoint shape and writes by method+endpoint. */
@@ -44,6 +44,7 @@ case "$1 $2" in
       *"/bridges"*) echo '[]' ;;
       *"/pipelines"*) echo '[{"id":11,"sha":"abc123","status":"success"}]' ;;
       *"/versions"*) echo '[{"head_commit_sha":"a1"},{"head_commit_sha":"a2"},{"head_commit_sha":"a1"}]' ;;
+      *"/repository/commits/"*) echo '{"committed_date":"2026-01-01T00:00:00Z","created_at":"2025-12-31T00:00:00Z"}' ;;
       *"/discussions"*) echo '${DISCUSSIONS}' ;;
       *"/approvals"*) if [ "$FAKE_GLAB_APPROVALS_FAIL" = "1" ]; then echo 'glab api failed: 500' >&2; exit 1; fi; echo "\${FAKE_GLAB_APPROVALS:-{\\}}" ;;
       *"/merge_requests/"*)
@@ -289,6 +290,55 @@ describe('gitlabReview', { skip: WIN32 }, () => {
         { id: b!.id, resolved: b!.resolved, outdated: b!.outdated },
         { id: 'acme/widgets/42/d4', resolved: true, outdated: true }
       );
+    });
+  });
+
+  test('reviewNotes returns exactly the unresolvable non-system notes threads skip', async () => {
+    const dir = makeRepo('git@gitlab.com:acme/widgets.git');
+    try {
+      await withFakeGlabAsync({}, async () => {
+        const notes = await gitlabReview(dir).reviewNotes!(target);
+        assert.deepEqual(
+          notes.map(n => [n.id, n.author, n.body, n.createdAt]),
+          [
+            ['acme/widgets/42/d2/2', 'dev', 'nope', '2026-01-02T00:00:00Z'],
+            ['acme/widgets/42/d3/3', 'dev', 'chat', '2026-01-03T00:00:00Z'],
+          ]
+        );
+        assert.equal(notes[0]?.updatedAt, '2026-01-02T00:01:00Z');
+        assert.equal(notes[0]?.url, 'https://gitlab.com/acme/widgets/-/merge_requests/42#note_2');
+        // the read is additive: d1/d4 remain resolvable thread evidence and
+        // never leak into the note channel
+        assert.equal(
+          notes.some(n => n.id.includes('/d1/') || n.id.includes('/d4/')),
+          false
+        );
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('concurrent thread and note reads share one discussions fetch', async () => {
+    await withFakeGlabAsync({}, async log => {
+      const rev = gitlabReview();
+      await Promise.all([rev.reviewThreads(target), rev.reviewNotes!(target)]);
+      const fetches = readFileSync(log, 'utf8')
+        .split('\n')
+        .filter(line => line.includes('merge_requests/42/discussions'));
+      assert.equal(fetches.length, 1);
+    });
+  });
+
+  test('commitTime reads the committer clock through the encoded commit path', async () => {
+    await withFakeGlabAsync({}, async log => {
+      const sha = 'a'.repeat(40);
+      assert.equal(gitlabReview().commitTime!('acme/widgets', sha), '2026-01-01T00:00:00Z');
+      assert.equal(
+        await gitlabReview().commitTimeAsync!('acme/widgets', sha),
+        '2026-01-01T00:00:00Z'
+      );
+      assert.match(readFileSync(log, 'utf8'), /repository\/commits\/a{40}/);
     });
   });
 

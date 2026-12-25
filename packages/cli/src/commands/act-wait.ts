@@ -275,6 +275,8 @@ export function gateStateFetcher(
       docsMaxRounds: act.docsMaxRounds,
       requireApproval: act.requireApproval,
       approvers: act.approvers,
+      botPatterns: act.botPatterns,
+      noteReviewers: act.noteReviewers,
       // The pinning fetch must bypass the shared 30s state cache
       // (codeant on #1822): the digest is probed NOW, and a cache hit
       // can predate the state the digest describes — pinning the new

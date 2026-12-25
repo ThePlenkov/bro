@@ -28,6 +28,9 @@ Commands:
                                     --detach re-spawns the wait as its own process group —
                                     the watch survives the arming session
   threads [PR]                      Unresolved review threads (TSV)
+  notes [PR] [--since-head] [--author LOGIN] [--json]
+                                    Top-level PR/MR notes — advisory bot and
+                                    triage comments that have no resolve button
   merge [PR] [--squash|--merge|--rebase] [--admin] [--cleanup] [--bead ID]
                                     Merge only if the exit gate is green;
                                     --cleanup also retires the worktree + local branch,
@@ -73,6 +76,7 @@ export const VALUE_FLAGS = new Set([
   '--message',
   '--owner',
   '--note',
+  '--author',
 ]);
 
 /** How a resolved target may be used: 'read' — accept the auto row and

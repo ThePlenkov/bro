@@ -119,6 +119,12 @@ case "$1 $2" in
           node -e 'const n=JSON.parse(process.env.FAKE_GH_SCAN_NODE);process.stdout.write(JSON.stringify({data:{repository:{s0:n,s1:n}}}))';
         else echo '{"data":{"repository":{"s0":${SCAN_NODE},"s1":${SCAN_NODE}}}}'; fi ;;
       *"u0: pullRequest"*) echo '{"data":{"repository":{"u0":{"updatedAt":"2026-02-02T00:00:00Z"},"u1":{"updatedAt":"2026-02-02T00:00:00Z"}}}}' ;;
+      *'pullRequest(number: $pr)'*'comments(first: $n'*) case "$@" in
+          *'after: "'*) if [ -n "$FAKE_GH_NOTES_P2" ]; then echo "$FAKE_GH_NOTES_P2";
+              else echo '{"data":{"repository":{"pullRequest":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ; fi ;;
+          *) if [ -n "$FAKE_GH_NOTES" ]; then echo "$FAKE_GH_NOTES";
+              else echo '{"data":{"repository":{"pullRequest":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"IC_1","author":{"login":"kody-ai","__typename":"Bot"},"body":"top-level verdict","createdAt":"2026-01-02T00:00:00Z","updatedAt":"2026-01-02T00:01:00Z","url":"https://github.com/acme/widgets/pull/42#issuecomment-1"}]}}}}}' ; fi ;;
+        esac ;;
       *"reviews(first:100"*) case "$@" in
           *'after: "'*) echo "\${FAKE_GH_REVIEWS_P2:-{\\}}";;
           *) echo "\${FAKE_GH_REVIEWS_P1:-{\\}}";;
@@ -169,6 +175,7 @@ case "$1 $2" in
           else echo '{"check_runs":[{"id":1,"node_id":"CR_1","name":"build"},{"id":2,"node_id":"CR_2","name":"kilo"},{"id":3,"node_id":"CR_3","name":"build"},{"id":4,"node_id":"CR_4","name":"lint"}]}'; fi ;;
       *git/commits/*) if [ -n "$FAKE_GH_COMMIT" ]; then echo "$FAKE_GH_COMMIT"; else echo '{"tree":{"sha":"tree123"}}'; fi ;;
       *commits/*/status\\?*) if [ -n "$FAKE_GH_STATUS" ]; then echo "$FAKE_GH_STATUS"; else echo '{}'; fi ;;
+      *commits/*) echo '{"commit":{"committer":{"date":"2026-01-01T00:00:00Z"},"author":{"date":"2025-12-31T00:00:00Z"}}}' ;;
       *merge-async/*) if [ -n "$FAKE_GH_POLL_ERR" ]; then echo "$FAKE_GH_POLL_ERR" >&2; exit 1; fi
           echo "$FAKE_GH_ASYNC_POLL" ;;
       *rules/branches/*) echo "$FAKE_GH_BRANCH_RULES" ;;
@@ -1388,6 +1395,100 @@ describe('githubReview', { skip: WIN32 }, () => {
         },
         { author: 'reviewer-bot', bot: true, path: 'a.ts', line: 3 }
       );
+    });
+  });
+
+  test('reviewNotes reads pullRequest.comments as top-level issue notes', async () => {
+    await withFakeGhAsync(async log => {
+      const notes = await githubReview().reviewNotes!(target);
+      assert.equal(notes.length, 1);
+      assert.deepEqual(notes[0], {
+        id: 'IC_1',
+        author: 'kody-ai',
+        bot: true,
+        body: 'top-level verdict',
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:01:00Z',
+        url: 'https://github.com/acme/widgets/pull/42#issuecomment-1',
+      });
+      assert.match(readFileSync(log, 'utf8'), /comments\(first: \$n/);
+      // one terminal-page query total: the positive comments evidence above
+      // is therefore the whole read, with no hidden reviewThreads fallback
+      assert.equal(graphqlInvocationCount(log), 1);
+    });
+  });
+
+  const notePage = (id: string, hasNextPage: boolean, endCursor: string | null) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage, endCursor },
+              nodes: [
+                {
+                  id,
+                  author: { login: 'kody-ai', __typename: 'Bot' },
+                  body: `verdict ${id}`,
+                  createdAt: '2026-01-02T00:00:00Z',
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+  test('reviewNotes follows comments pagination', async () => {
+    await withFakeGhAsync(
+      async log => {
+        const notes = await githubReview().reviewNotes!(target);
+        assert.deepEqual(
+          notes.map(n => n.id),
+          ['IC_1', 'IC_2']
+        );
+        assert.equal(graphqlInvocationCount(log), 2);
+      },
+      {
+        FAKE_GH_NOTES: notePage('IC_1', true, 'cursor-1'),
+        FAKE_GH_NOTES_P2: notePage('IC_2', false, null),
+      }
+    );
+  });
+
+  test('reviewNotes refuses a non-advancing comments cursor', async () => {
+    await withFakeGhAsync(
+      async () => {
+        await assert.rejects(
+          githubReview().reviewNotes!(target),
+          /comments pagination did not advance/
+        );
+      },
+      {
+        FAKE_GH_NOTES: notePage('IC_1', true, 'cursor-1'),
+        FAKE_GH_NOTES_P2: notePage('IC_1', true, 'cursor-1'),
+      }
+    );
+  });
+
+  test('reviewNotes refuses a truncated comments page without a cursor', async () => {
+    await withFakeGhAsync(
+      async () => {
+        await assert.rejects(githubReview().reviewNotes!(target), /no next cursor/);
+      },
+      { FAKE_GH_NOTES: notePage('IC_1', true, null) }
+    );
+  });
+
+  test('commitTime reads the committer clock and refuses malformed SHAs', async () => {
+    await withFakeGhAsync(async () => {
+      const sha = 'a'.repeat(40);
+      assert.equal(githubReview().commitTime!('acme/widgets', sha), '2026-01-01T00:00:00Z');
+      assert.equal(
+        await githubReview().commitTimeAsync!('acme/widgets', sha),
+        '2026-01-01T00:00:00Z'
+      );
+      assert.throws(() => githubReview().commitTime!('acme/widgets', 'not-a-sha'), /invalid/);
     });
   });
 

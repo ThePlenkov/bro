@@ -380,6 +380,41 @@ describe('loadConfig root shape', () => {
     ]);
   });
 
+  test('act.noteReviewers and botPatterns parse watched note policy', () => {
+    const cfg = load({
+      act: {
+        botPatterns: ['^svc[.-]', '', 42],
+        noteReviewers: [
+          {
+            author: 'spec-reconciler-bot',
+            mode: 'gate',
+            blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+          },
+          { author: 'advisory-bot' },
+          { author: 'empty-pattern-bot', blockPattern: '' },
+          { author: 'space-pattern-bot', blockPattern: '   ' },
+          { author: 'nonstring-pattern-bot', blockPattern: 42 },
+          { mode: 'gate' },
+          'bad',
+        ],
+      },
+    });
+    assert.deepEqual(cfg.act.botPatterns, ['^svc[.-]']);
+    assert.deepEqual(cfg.act.noteReviewers, [
+      {
+        author: 'spec-reconciler-bot',
+        mode: 'gate',
+        blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+      },
+      { author: 'advisory-bot', mode: 'advisory' },
+      { author: 'empty-pattern-bot', mode: 'advisory', blockPattern: '' },
+      { author: 'space-pattern-bot', mode: 'advisory', blockPattern: '' },
+      { author: 'nonstring-pattern-bot', mode: 'advisory', blockPattern: '' },
+    ]);
+    assert.deepEqual(load().act.noteReviewers, []);
+    assert.deepEqual(load().act.botPatterns, []);
+  });
+
   test('non-object act section falls back to defaults', () => {
     assert.deepEqual(load({ act: 'x' }).act, DEFAULT_CONFIG.act);
   });

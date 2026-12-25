@@ -42,6 +42,7 @@ import type {
   PrTarget,
   ReviewComment,
   ReviewFacade,
+  ReviewNote,
   ReactionKind,
   ReactionResult,
   RequiredCheckSpec,
@@ -1145,19 +1146,31 @@ function reviewThreadsQuery(afterClause: string): string {
     }`;
 }
 
-function parseThreadPage(raw: string, repo: string, pr: number): ThreadPage {
+function parsePullRequestGraphql<T>(raw: string, t: PrTarget): T {
   const parsed = JSON.parse(raw) as {
-    data?: { repository?: { pullRequest?: { reviewThreads?: ThreadPage } } };
+    data?: { repository?: { pullRequest?: T } };
     errors?: unknown;
   };
   if (parsed.errors) {
     throw new Error(`GraphQL errors: ${JSON.stringify(parsed.errors)}`);
   }
-  const threads = parsed.data?.repository?.pullRequest?.reviewThreads;
-  if (!threads) {
-    throw new Error(`pull request ${prLink(repo, pr)} not found`);
+  const pullRequest = parsed.data?.repository?.pullRequest;
+  if (!pullRequest) {
+    throw new Error(`pull request ${prLink(t.repo, t.pr)} not found`);
   }
-  return threads;
+  return pullRequest;
+}
+
+function requiredPullRequestPage<T>(page: T | undefined, t: PrTarget): T {
+  if (page === undefined) {
+    throw new Error(`pull request ${prLink(t.repo, t.pr)} not found`);
+  }
+  return page;
+}
+
+function parseThreadPage(raw: string, t: PrTarget): ThreadPage {
+  const pullRequest = parsePullRequestGraphql<{ reviewThreads?: ThreadPage }>(raw, t);
+  return requiredPullRequestPage(pullRequest.reviewThreads, t);
 }
 
 /** GraphQL thread nodes → domain threads — shared by the paginated
@@ -1207,7 +1220,7 @@ async function reviewThreads(t: PrTarget): Promise<ReviewThread[]> {
       '-F',
       'n=100',
     ]);
-    const page = parseThreadPage(raw, t.repo, t.pr);
+    const page = parseThreadPage(raw, t);
     nodes.push(...toReviewThreads(page.nodes));
     if (!page.pageInfo.hasNextPage || !page.pageInfo.endCursor) {
       break;
@@ -1215,6 +1228,111 @@ async function reviewThreads(t: PrTarget): Promise<ReviewThread[]> {
     cursor = page.pageInfo.endCursor;
   }
   return nodes;
+}
+
+// --- top-level notes: issue comments ------------------------------------------
+
+interface GraphqlNoteNode {
+  id?: string;
+  author?: { login?: string; __typename?: string } | null;
+  body?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  url?: string;
+}
+
+interface NotePage {
+  nodes: GraphqlNoteNode[];
+  pageInfo: { hasNextPage: boolean; endCursor: string | null };
+}
+
+function reviewNotesQuery(afterClause: string): string {
+  return `
+    query($o: String!, $r: String!, $pr: Int!, $n: Int!) {
+      repository(owner: $o, name: $r) {
+        pullRequest(number: $pr) {
+          comments(first: $n${afterClause}) {
+            pageInfo { hasNextPage endCursor }
+            nodes { id author { login __typename } body createdAt updatedAt url }
+          }
+        }
+      }
+    }`;
+}
+
+function parseNotePage(raw: string, t: PrTarget): NotePage {
+  const pullRequest = parsePullRequestGraphql<{ comments?: NotePage }>(raw, t);
+  return requiredPullRequestPage(pullRequest.comments, t);
+}
+
+function toNote(node: GraphqlNoteNode): ReviewNote {
+  return {
+    id: node.id ?? 'unknown',
+    author: node.author?.login ?? 'unknown',
+    bot: node.author?.__typename === 'Bot',
+    body: node.body ?? '',
+    createdAt: node.createdAt ?? '',
+    ...(node.updatedAt === undefined ? {} : { updatedAt: node.updatedAt }),
+    ...(node.url === undefined ? {} : { url: node.url }),
+  };
+}
+
+/** Pull-request issue comments — the top-level channel advisory bots use.
+ *  This is deliberately separate from reviewThreads: no resolvable-thread
+ *  semantics are inferred or changed here. */
+async function reviewNotes(t: PrTarget): Promise<ReviewNote[]> {
+  const { owner, name } = parts(t.repo);
+  const out: ReviewNote[] = [];
+  let cursor = '';
+  for (;;) {
+    const afterClause = cursor ? gqlAfter(cursor) : '';
+    const raw = await ghAsync([
+      'api',
+      'graphql',
+      '-f',
+      `query=${reviewNotesQuery(afterClause)}`,
+      '-f',
+      `o=${owner}`,
+      '-f',
+      `r=${name}`,
+      '-F',
+      `pr=${t.pr}`,
+      '-F',
+      'n=100',
+    ]);
+    const page = parseNotePage(raw, t);
+    out.push(...page.nodes.map(toNote));
+    if (!page.pageInfo.hasNextPage) {
+      break;
+    }
+    if (!page.pageInfo.endCursor) {
+      throw new Error('pull request comments page truncated — no next cursor');
+    }
+    if (page.pageInfo.endCursor === cursor) {
+      throw new Error('pull request comments pagination did not advance');
+    }
+    cursor = page.pageInfo.endCursor;
+  }
+  return out;
+}
+
+interface CommitTimeRow {
+  commit?: {
+    committer?: { date?: string } | null;
+    author?: { date?: string } | null;
+  };
+}
+
+function commitTime(repo: string, sha: string): string | undefined {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error('commitTime: invalid commit sha');
+  const row = ghJson<CommitTimeRow>(['api', `repos/${repo}/commits/${sha}`]);
+  return row.commit?.committer?.date ?? row.commit?.author?.date;
+}
+
+async function commitTimeAsync(repo: string, sha: string): Promise<string | undefined> {
+  if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error('commitTime: invalid commit sha');
+  const row = await ghJsonAsync<CommitTimeRow>(['api', `repos/${repo}/commits/${sha}`]);
+  return row.commit?.committer?.date ?? row.commit?.author?.date;
 }
 
 // --- merged PRs ---------------------------------------------------------------
@@ -3588,6 +3706,8 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
     checks,
     commitChecks,
     commitTree,
+    commitTime,
+    commitTimeAsync,
     requiredStatusChecks,
     requiredStatusCheckSpecs,
     requiredCheckSnapshot,
@@ -3609,6 +3729,7 @@ export function githubReview(dir: string = process.cwd()): ReviewFacade {
 
     prFiles,
     reviewThreads,
+    reviewNotes,
     react: githubReaction,
     labels,
     prUpdatedAt,

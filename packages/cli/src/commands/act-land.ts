@@ -304,6 +304,91 @@ interface MergeCtx {
   t: ResolvedTarget;
 }
 
+function mergeDecisionState(
+  rev: ReviewFacade,
+  t: ResolvedTarget,
+  act: ReturnType<typeof loadBroConfig>['act']
+): Promise<PrActState> {
+  // deliberately OFF the shared feed: this fetch IS the merge
+  // decision — a ≤ttl-old "green" must never land a PR (bro-0tcrl)
+  return fetchPrActState(rev, t, {
+    ignoreChecks: act.ignoreChecks,
+    selfCheck: act.selfCheck,
+    checkHistory: checkHistory(process.cwd()),
+    maxRounds: act.maxRounds,
+    docsPaths: act.docsPaths,
+    docsMaxRounds: act.docsMaxRounds,
+    requireApproval: act.requireApproval,
+    approvers: act.approvers,
+    botPatterns: act.botPatterns,
+    noteReviewers: act.noteReviewers,
+    resolveLedger: resolveLedger(process.cwd()),
+  });
+}
+
+function acquireMergeSlotOrThrow(): ReturnType<typeof acquireMergeSlot> {
+  const slot = acquireMergeSlot();
+  if (slot.kind !== 'held') {
+    return slot;
+  }
+  const message =
+    `merge slot held by ${slot.holder} — another session is merging; ` +
+    'wait for `bd merge-slot check` to report available, or `bd merge-slot release` a crashed holder';
+  console.error(message);
+  throw new CommandError(message, { kind: 'runtime' });
+}
+
+interface MergeAttempt {
+  settled?: string;
+  mergedHead?: { ref: string; sha: string };
+  outcomeState?: PrActState;
+}
+
+async function attemptMerge(
+  ctx: MergeCtx,
+  method: NonNullable<ReturnType<typeof mergeMethod>>,
+  queue: MergeQueueFacade | null
+): Promise<MergeAttempt> {
+  const act = loadBroConfig().act;
+  const state = await mergeDecisionState(ctx.rev, ctx.t, act);
+
+  // a closed/merged PR can pass the gate (threads resolved, checks
+  // settled) — merging it isn't a gate question, it's a lifecycle error
+  if (state.state !== 'OPEN') {
+    // awaited inside the slot — the harvest + outcome report must
+    // finish before finally releases it, or a second act merge on
+    // the same closed PR double-scans mid-harvest (pre-extraction
+    // ordering; coderabbit on #1181)
+    return { settled: await mergeSettledState(ctx, state) };
+  }
+
+  const gate = evaluateExitGate(state, { requireApproval: act.requireApproval });
+  if (!gate.ok) {
+    refuseBlockedMerge(ctx.rev, ctx.t, gate);
+    return {};
+  }
+
+  warnHumanOwned(ctx.rev, ctx.t, state.labels);
+  return {
+    mergedHead: landPr(
+      ctx.rev,
+      ctx.t,
+      {
+        method,
+        admin: ctx.argv.includes('--admin'),
+        route: state.mergeRoute,
+        labels: state.labels,
+      },
+      {
+        ref: state.headRef,
+        sha: state.headSha,
+      },
+      queue
+    ),
+    outcomeState: state,
+  };
+}
+
 /**
  * `bro act merge` — the exit gate as the merge precondition, not a prompt.
  * Merging through bro cannot bypass a BLOCKED gate; `gh pr merge` by hand
@@ -339,80 +424,25 @@ export async function cmdMerge(argv: string[]): Promise<string | undefined> {
   // (new threads/state can't sneak in while a wedged bd would otherwise
   // burn its timeout). `unavailable` (no bd, no .beads) proceeds —
   // coordination is a bonus, never a gate of its own.
-  const slot = acquireMergeSlot();
-  if (slot.kind === 'held') {
-    console.error(
-      `merge slot held by ${slot.holder} — another session is merging; ` +
-        'wait for `bd merge-slot check` to report available, or `bd merge-slot release` a crashed holder'
-    );
-    throw new CommandError(
-      `merge slot held by ${slot.holder} — another session is merging; ` +
-        'wait for `bd merge-slot check` to report available, or `bd merge-slot release` a crashed holder',
-      { kind: 'runtime' }
-    );
-  }
+  const slot = acquireMergeSlotOrThrow();
   const ctx: MergeCtx = { argv, rev, t };
-  let mergedHead: { ref: string; sha: string } | undefined;
-  // the outcome report's measures — captured inside the merge slot,
-  // delivered after it releases (the router ack never extends the
-  // critical section; spec bro-0ykhg.4)
-  let outcomeState: PrActState | undefined;
+  let attempt: MergeAttempt;
   try {
-    const act = loadBroConfig().act;
-    // deliberately OFF the shared feed: this fetch IS the merge
-    // decision — a ≤ttl-old "green" must never land a PR (bro-0tcrl)
-    const state = await fetchPrActState(rev, t, {
-      ignoreChecks: act.ignoreChecks,
-      selfCheck: act.selfCheck,
-      checkHistory: checkHistory(process.cwd()),
-      maxRounds: act.maxRounds,
-      docsPaths: act.docsPaths,
-      docsMaxRounds: act.docsMaxRounds,
-      requireApproval: act.requireApproval,
-      approvers: act.approvers,
-      resolveLedger: resolveLedger(process.cwd()),
-    });
-
-    // a closed/merged PR can pass the gate (threads resolved, checks
-    // settled) — merging it isn't a gate question, it's a lifecycle error
-    if (state.state !== 'OPEN') {
-      // awaited inside the slot — the harvest + outcome report must
-      // finish before finally releases it, or a second act merge on
-      // the same closed PR double-scans mid-harvest (pre-extraction
-      // ordering; coderabbit on #1181)
-      return await mergeSettledState(ctx, state);
-    }
-
-    const gate = evaluateExitGate(state, { requireApproval: act.requireApproval });
-    if (!gate.ok) {
-      refuseBlockedMerge(rev, t, gate);
-      return;
-    }
-
-    warnHumanOwned(rev, t, state.labels);
-
-    mergedHead = landPr(
-      rev,
-      t,
-      { method, admin: argv.includes('--admin'), route: state.mergeRoute, labels: state.labels },
-      {
-        ref: state.headRef,
-        sha: state.headSha,
-      },
-      queue
-    );
-    outcomeState = state;
+    attempt = await attemptMerge(ctx, method, queue);
   } finally {
     if (slot.kind === 'acquired') {
       releaseMergeSlot();
     }
   }
+  if (attempt.settled !== undefined) {
+    return attempt.settled;
+  }
   // local cleanup runs AFTER the merge slot is released — it is pure git
   // plumbing and must not extend the critical section. The bead close
   // shares the ordering: a landed merge discharges the loop's claim
   // before the worktree goes away.
-  if (mergedHead) {
-    await postMergeFinalize(ctx, mergedHead, outcomeState);
+  if (attempt.mergedHead) {
+    await postMergeFinalize(ctx, attempt.mergedHead, attempt.outcomeState);
   }
   return undefined;
 }

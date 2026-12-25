@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { SpawnError, type ReviewFacade, type TaskStore } from '@broject/core';
+import type { PrActState, PrStateCache } from '@broject/act';
 import { DEFAULT_LOOP_CONFIG, type LoopConfig, type LoopItem } from '@broject/loop';
 import type { ReadyBead } from '../ready.ts';
 import {
@@ -238,6 +239,82 @@ function world(over: Partial<LoopCtx> = {}, cfgOver: Partial<LoopConfig> = {}): 
   };
   return { ctx, said, errored, updates, endRuns, failDefer, statuses, candidates, root };
 }
+
+function watchedNoteFacade(sha: string, onRead: () => void): ReviewFacade {
+  return {
+    prLink: () => '[#7](https://github.com/o/r/pull/7)',
+    prMeta: () => ({
+      state: 'OPEN',
+      isDraft: false,
+      url: 'https://github.com/o/r/pull/7',
+      headSha: sha,
+      headRef: 'loop/bro-x',
+      baseRef: 'main',
+      mergeable: 'MERGEABLE',
+      mergeState: 'CLEAN',
+    }),
+    reviewThreads: async () => [],
+    checks: () => [],
+    checkAnnotations: () => new Map(),
+    reviewedShas: () => [sha],
+    labels: () => [],
+    reviewNotes: async () => {
+      onRead();
+      return [
+        {
+          id: 'n1',
+          author: 'svc-reconciler',
+          bot: false,
+          body: '2 Not met',
+          createdAt: '2026-01-02T00:00:00Z',
+        },
+      ];
+    },
+    commitTimeAsync: async () => '2026-01-01T00:00:00Z',
+  } as unknown as ReviewFacade;
+}
+
+function captureStateCache(write: (state: PrActState) => void): PrStateCache {
+  return {
+    read: () => null,
+    write: (_target, state) => write(state),
+    invalidate: () => {},
+    invalidateAll: () => {},
+    acquire: () => null,
+    acquireAsync: async () => null,
+  };
+}
+
+describe('loopPolicy.onGate — watched-note propagation (bro-1597)', () => {
+  test('serviceGate enforces configured noteReviewers and applies botPatterns', async () => {
+    const w = world();
+    let noteReads = 0;
+    let written: PrActState | undefined;
+    w.ctx.deps.rev = watchedNoteFacade('a'.repeat(40), () => {
+      noteReads += 1;
+    });
+    w.ctx.deps.stateCache = captureStateCache(state => {
+      written = state;
+    });
+    w.ctx.act = {
+      botPatterns: ['^svc[.-]'],
+      noteReviewers: [
+        {
+          author: 'svc-reconciler',
+          mode: 'advisory',
+          blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+        },
+      ],
+    };
+
+    const verdict = await loopPolicy.onGate(w.ctx, member([bead('bro-x')], w.root, { pr: 7 }));
+
+    assert.equal(verdict, 'parked');
+    assert.equal(noteReads, 1);
+    assert.equal(written?.noteReviewers?.[0]?.latest?.bot, true);
+    assert.match(w.updates.map(u => JSON.stringify(u.patch)).join('\n'), /svc-reconciler/);
+  });
+});
 
 describe('loopPolicy.select — the claim pick', () => {
   test('a drained queue selects nothing', () => {

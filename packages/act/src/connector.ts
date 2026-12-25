@@ -67,6 +67,8 @@ async function gateLine(dir: string, target?: PrTarget): Promise<string | null> 
       docsMaxRounds: cfg.act.docsMaxRounds,
       requireApproval: cfg.act.requireApproval,
       approvers: cfg.act.approvers,
+      botPatterns: cfg.act.botPatterns,
+      noteReviewers: cfg.act.noteReviewers,
       // the feed serves most probes; lockWaitMs 0 keeps a budgeted hook
       // from ever queuing behind a peer's in-flight fetch
       stateCache: prStateCache(dir, { lockWaitMs: 0 }),
@@ -110,6 +112,8 @@ async function prProbe(dir: string): Promise<PrProbe | null> {
         docsMaxRounds: cfg.act.docsMaxRounds,
         requireApproval: cfg.act.requireApproval,
         approvers: cfg.act.approvers,
+        botPatterns: cfg.act.botPatterns,
+        noteReviewers: cfg.act.noteReviewers,
         stateCache: prStateCache(dir, { lockWaitMs: 0 }),
       }
     );
@@ -212,44 +216,50 @@ async function watchLines(dir: string): Promise<string[]> {
  *  handoff, or it already landed), so a red gate reads as the owner's
  *  work queue — an armed hint, not this session's hard stop. Uncovered
  *  stays the hard stop it always was. Null when nothing is owed. */
-function branchGateContribution(p: PrProbe, cov: TerminalCoverage): GateContribution | null {
-  const head = `bro: PR [#${p.pr}](${p.url})`;
-  const watchNote = cov.watch ? 'live act watch' : 'no live act watch';
-  if (!p.gate.ok) {
-    const line = `${head}: ${p.gate.blockers.join('; ')}`;
-    const coverNote = cov.covered
-      ? `covered by ${cov.mechanisms.join('+') || 'terminal state'}`
-      : '';
-    // a broken probe is not evidence of missing coverage: the hard
-    // block is reserved for a probe that actually answered (amazon-q
-    // on #1846 — fail-open means no fabricated blocks, not fabricated
-    // coverage)
-    const hardBlock = !cov.covered && !cov.probeFailed;
-    return {
-      aspect: 'act',
-      ...(hardBlock
-        ? {
-            block:
-              `${line} (${watchNote}) — ` +
-              'two policies, never one: review threads — fix inline or defer ' +
-              'to a debt bead (reply + resolve), and past the round cap ' +
-              '(act.maxRounds — tighter on docs-only PRs) only defer counts. ' +
-              'The cap governs THREADS ONLY: a failing check is never covered ' +
-              'by it and stays work until green — and never explain a red ' +
-              'check away without running the local oracle at least once ' +
-              '(cs check / Sonar public API / Codacy annotations via gh). ' +
-              'List with `bro act threads`; recheck `bro act status`. ' +
-              `Or pass ownership: \`bro act handoff ${p.pr} --owner <who>\` ` +
-              'records the continuation',
-          }
-        : {}),
-      armedHint: cov.covered ? `${line} (${coverNote})` : undefined,
-      passive: `${line} (${watchNote}; current branch — this session did not touch it)`,
-    };
+function blockedGateContribution(
+  p: PrProbe,
+  cov: TerminalCoverage,
+  head: string,
+  watchNote: string
+): GateContribution {
+  const line = `${head}: ${p.gate.blockers.join('; ')}`;
+  const coverNote = cov.covered ? `covered by ${cov.mechanisms.join('+') || 'terminal state'}` : '';
+  // a broken probe is not evidence of missing coverage: the hard
+  // block is reserved for a probe that actually answered (amazon-q
+  // on #1846 — fail-open means no fabricated blocks, not fabricated
+  // coverage)
+  let hardBlock = false;
+  if (!cov.covered) {
+    hardBlock = !cov.probeFailed;
   }
-  if (cov.covered) {
-    return null;
-  }
+  return {
+    aspect: 'act',
+    ...(hardBlock
+      ? {
+          block:
+            `${line} (${watchNote}) — ` +
+            'two policies, never one: review threads — fix inline or defer ' +
+            'to a debt bead (reply + resolve), and past the round cap ' +
+            '(act.maxRounds — tighter on docs-only PRs) only defer counts. ' +
+            'The cap governs THREADS ONLY: a failing check is never covered ' +
+            'by it and stays work until green — and never explain a red ' +
+            'check away without running the local oracle at least once ' +
+            '(cs check / Sonar public API / Codacy annotations via gh). ' +
+            'List with `bro act threads`; recheck `bro act status`. ' +
+            `Or pass ownership: \`bro act handoff ${p.pr} --owner <who>\` ` +
+            'records the continuation',
+        }
+      : {}),
+    armedHint: cov.covered ? `${line} (${coverNote})` : undefined,
+    passive: `${line} (${watchNote}; current branch — this session did not touch it)`,
+  };
+}
+
+function uncoveredGreenContribution(
+  p: PrProbe,
+  cov: TerminalCoverage,
+  head: string
+): GateContribution {
   // green gate is not "done" — a pushed PR ends the turn only while
   // somebody keeps polling it. A turn-bound `act wait` dies with the
   // turn (bro-97lk): the block points at the self-detaching form
@@ -273,6 +283,18 @@ function branchGateContribution(p: PrProbe, cov: TerminalCoverage): GateContribu
       'the exact open state and stop again',
     passive: `${line} (current branch — this session did not touch it)`,
   };
+}
+
+function branchGateContribution(p: PrProbe, cov: TerminalCoverage): GateContribution | null {
+  const head = `bro: PR [#${p.pr}](${p.url})`;
+  const watchNote = cov.watch ? 'live act watch' : 'no live act watch';
+  if (!p.gate.ok) {
+    return blockedGateContribution(p, cov, head, watchNote);
+  }
+  if (cov.covered) {
+    return null;
+  }
+  return uncoveredGreenContribution(p, cov, head);
 }
 
 /** The repo slug the coverage sweep probes with — the current-branch

@@ -92,7 +92,6 @@ import {
   reviewHost,
   sessionProject,
   type BusSubscription,
-  type IgnoreCheckRule,
   type ReviewFacade,
   type ReviewThread,
   type TaskStore,
@@ -464,14 +463,7 @@ interface Ctx {
    *  re-probe stays uncached: a landed verdict must be this fetch's
    *  own. */
   stateCache: PrStateCache | null;
-  act: {
-    ignoreChecks: IgnoreCheckRule[];
-    maxRounds: number;
-    docsPaths: string[];
-    docsMaxRounds: number;
-    requireApproval: boolean;
-    approvers: string[];
-  };
+  act: ReturnType<typeof loadBroConfig>['act'];
   merge: boolean;
   json: boolean;
   connector?: string;
