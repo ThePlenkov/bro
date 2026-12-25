@@ -1,0 +1,7 @@
+interface:
+  display_name: "Bro Groom"
+  short_description: "Checkout the default branch, fast-forward, and retire merged worktrees and branches"
+  brand_color: "#0E8A16"
+  default_prompt: "Use $groom with a dry run first to preview the merged residue it would retire, then run it for real."
+policy:
+  allow_implicit_invocation: true
