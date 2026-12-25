@@ -472,9 +472,30 @@ function upsertSession(
     parentHost?: string;
     origin?: SessionOrigin;
     traceId?: string;
-  }
+  },
+  /** Hook-enrichment mode: the four tree fields FILL only when unset —
+   *  recorded ancestry is never replaced by a later hook row (the
+   *  spec's "hook ingest never overwrites them" rule). The default
+   *  (append/registration rows) lets an explicit incoming value win. */
+  opts: { enrich?: boolean } = {}
 ): void {
   const now = s.lastSeen ?? Date.now();
+  // enrich flips the COALESCE: the stored side wins over a non-null
+  // incoming value, which is exactly the fill-if-absent shape
+  const tree =
+    opts.enrich === true
+      ? [
+          'parent_sid = COALESCE(sessions.parent_sid, excluded.parent_sid)',
+          'parent_host = COALESCE(sessions.parent_host, excluded.parent_host)',
+          'origin = COALESCE(sessions.origin, excluded.origin)',
+          'trace_id = COALESCE(sessions.trace_id, excluded.trace_id)',
+        ]
+      : [
+          'parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid)',
+          'parent_host = COALESCE(excluded.parent_host, sessions.parent_host)',
+          'origin = COALESCE(excluded.origin, sessions.origin)',
+          'trace_id = COALESCE(excluded.trace_id, sessions.trace_id)',
+        ];
   db.prepare(
     `INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
        parent_sid, parent_host, origin, trace_id)
@@ -490,10 +511,7 @@ function upsertSession(
          ELSE sessions.started END,
        last_seen = MAX(sessions.last_seen, excluded.last_seen),
        spawned_by = COALESCE(excluded.spawned_by, sessions.spawned_by),
-       parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid),
-       parent_host = COALESCE(excluded.parent_host, sessions.parent_host),
-       origin = COALESCE(excluded.origin, sessions.origin),
-       trace_id = COALESCE(excluded.trace_id, sessions.trace_id),
+       ${tree.join(',\n       ')},
        state = CASE WHEN sessions.state = 'ended' THEN sessions.state ELSE excluded.state END`
   ).run(
     s.host,
@@ -736,7 +754,13 @@ function registryFor(
 }
 
 /** spawned_by (a BRO_AGENT_ID badge) → that agent's registry entry —
- *  the one join hook ingest needs to enrich a spawned session row. */
+ *  the one join hook ingest needs to enrich a spawned session row.
+ *  Attempts share the agentId, and a respawn re-stamps the edge, so the
+ *  entry's spawnedAt scopes the match: a hook row older than the
+ *  current attempt's stamp belongs to an earlier run and gets NO edge
+ *  (an unknown-parent root beats another attempt's ancestry). A full
+ *  attempt key on the spool wire is a v3-format change, out of scope
+ *  here. */
 function registryEdgeFor(rec: SpoolRow, ctx: IngestContext): RegistryEdge | undefined {
   if (rec.agent === undefined || rec.agent === '') {
     return undefined;
@@ -745,8 +769,13 @@ function registryEdgeFor(rec: SpoolRow, ctx: IngestContext): RegistryEdge | unde
   if (reg === undefined) {
     return undefined;
   }
+  const tsMs = rec.ts * 1000;
   for (const entry of Object.values(reg)) {
     if (entry.agentId === rec.agent && isRegistryEdge(entry)) {
+      const spawnedAtMs = Date.parse(String(entry.spawnedAt));
+      if (Number.isFinite(spawnedAtMs) && tsMs < spawnedAtMs) {
+        continue; // the hook predates this attempt — not its edge
+      }
       const e = entry as AgentRegistryEntry & RegistryEdge;
       return {
         ...(typeof e.parentSid === 'string' && e.parentSid !== ''
@@ -780,22 +809,26 @@ function ingestSessionRow(
     return;
   }
   const edge = registryEdgeFor(rec, ctx);
-  upsertSession(db, {
-    host: rec.host,
-    sid: rec.sid,
-    project: resolved.project,
-    cwd: rec.cwd,
-    branch: resolved.branch,
-    pid: rec.pid,
-    pidStart: resolved.pidStart,
-    started: tsMs,
-    lastSeen: tsMs,
-    spawnedBy: rec.agent,
-    parentSid: edge?.parentSid,
-    parentHost: edge?.parentHost,
-    origin: edge?.origin,
-    traceId: edge?.traceId,
-  });
+  upsertSession(
+    db,
+    {
+      host: rec.host,
+      sid: rec.sid,
+      project: resolved.project,
+      cwd: rec.cwd,
+      branch: resolved.branch,
+      pid: rec.pid,
+      pidStart: resolved.pidStart,
+      started: tsMs,
+      lastSeen: tsMs,
+      spawnedBy: rec.agent,
+      parentSid: edge?.parentSid,
+      parentHost: edge?.parentHost,
+      origin: edge?.origin,
+      traceId: edge?.traceId,
+    },
+    { enrich: true }
+  );
   renewClaimsHeartbeat(db, rec.host, rec.sid, tsMs);
   st.counts.sessions += 1;
 }

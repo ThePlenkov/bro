@@ -8764,8 +8764,24 @@ function insertEvent(db, e) {
 	db.prepare(`INSERT INTO events(ts, host, sid, project, event, phase, ms, outcome, launcher, detail_json, pair)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(e.ts, e.host, e.sid ?? null, e.project ?? null, e.event, e.phase, e.ms ?? null, e.outcome ?? null, e.launcher ?? null, e.detail === void 0 ? null : JSON.stringify(e.detail), e.pair ?? null);
 }
-function upsertSession(db, s) {
+function upsertSession(db, s, 
+/** Hook-enrichment mode: the four tree fields FILL only when unset —
+*  recorded ancestry is never replaced by a later hook row (the
+*  spec's "hook ingest never overwrites them" rule). The default
+*  (append/registration rows) lets an explicit incoming value win. */
+opts = {}) {
 	const now = s.lastSeen ?? Date.now();
+	const tree = opts.enrich === true ? [
+		"parent_sid = COALESCE(sessions.parent_sid, excluded.parent_sid)",
+		"parent_host = COALESCE(sessions.parent_host, excluded.parent_host)",
+		"origin = COALESCE(sessions.origin, excluded.origin)",
+		"trace_id = COALESCE(sessions.trace_id, excluded.trace_id)"
+	] : [
+		"parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid)",
+		"parent_host = COALESCE(excluded.parent_host, sessions.parent_host)",
+		"origin = COALESCE(excluded.origin, sessions.origin)",
+		"trace_id = COALESCE(excluded.trace_id, sessions.trace_id)"
+	];
 	db.prepare(`INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
        parent_sid, parent_host, origin, trace_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -8780,10 +8796,7 @@ function upsertSession(db, s) {
          ELSE sessions.started END,
        last_seen = MAX(sessions.last_seen, excluded.last_seen),
        spawned_by = COALESCE(excluded.spawned_by, sessions.spawned_by),
-       parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid),
-       parent_host = COALESCE(excluded.parent_host, sessions.parent_host),
-       origin = COALESCE(excluded.origin, sessions.origin),
-       trace_id = COALESCE(excluded.trace_id, sessions.trace_id),
+       ${tree.join(",\n       ")},
        state = CASE WHEN sessions.state = 'ended' THEN sessions.state ELSE excluded.state END`).run(s.host, s.sid, s.project ?? null, s.cwd ?? null, s.branch ?? null, s.mode ?? "observe", s.state ?? "live", s.pid ?? null, s.pidStart ?? null, s.started ?? null, now, s.spawnedBy ?? null, s.parentSid ?? null, s.parentHost ?? null, s.origin ?? null, s.traceId ?? null);
 }
 function upsertInstall(db, i) {
@@ -8905,12 +8918,21 @@ function registryFor(rec, ctx) {
 	return reg;
 }
 /** spawned_by (a BRO_AGENT_ID badge) → that agent's registry entry —
-*  the one join hook ingest needs to enrich a spawned session row. */
+*  the one join hook ingest needs to enrich a spawned session row.
+*  Attempts share the agentId, and a respawn re-stamps the edge, so the
+*  entry's spawnedAt scopes the match: a hook row older than the
+*  current attempt's stamp belongs to an earlier run and gets NO edge
+*  (an unknown-parent root beats another attempt's ancestry). A full
+*  attempt key on the spool wire is a v3-format change, out of scope
+*  here. */
 function registryEdgeFor(rec, ctx) {
 	if (rec.agent === void 0 || rec.agent === "") return;
 	const reg = registryFor(rec, ctx);
 	if (reg === void 0) return;
+	const tsMs = rec.ts * 1e3;
 	for (const entry of Object.values(reg)) if (entry.agentId === rec.agent && isRegistryEdge(entry)) {
+		const spawnedAtMs = Date.parse(String(entry.spawnedAt));
+		if (Number.isFinite(spawnedAtMs) && tsMs < spawnedAtMs) continue;
 		const e = entry;
 		return {
 			...typeof e.parentSid === "string" && e.parentSid !== "" ? { parentSid: e.parentSid } : {},
@@ -8943,7 +8965,7 @@ function ingestSessionRow(db, rec, ctx, tsMs, resolved, st) {
 		parentHost: edge?.parentHost,
 		origin: edge?.origin,
 		traceId: edge?.traceId
-	});
+	}, { enrich: true });
 	renewClaimsHeartbeat(db, rec.host, rec.sid, tsMs);
 	st.counts.sessions += 1;
 }

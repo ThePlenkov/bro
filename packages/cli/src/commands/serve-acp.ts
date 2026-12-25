@@ -72,6 +72,7 @@ import {
 } from './serve-conductor.ts';
 import { peerAttrs } from './peer.ts';
 import { sessionParentOf } from '../hook-host.ts';
+import { loadBroConfig } from '../plugins.ts';
 
 /** A session one downstream connection owns — the retained upstream
  *  handle, the peer it lives on, and the connection state back-pointer
@@ -319,7 +320,12 @@ export function acpTransport(
     if (deps.ledger !== undefined) {
       return deps.ledger;
     }
-    ledgerResolved ??= facade('ledger', { dir: cfg.cwd });
+    // the read surfaces resolve through the same connectors pin — a
+    // pinned ledger backend must receive Route 1 rows or the tree
+    // splits across backends (the sessionsLedger rule); connectors
+    // defaults to {}, so the pin bag is always well-formed
+    const prefer = loadBroConfig(cfg.cwd).connectors;
+    ledgerResolved ??= facade('ledger', { dir: cfg.cwd }, { prefer });
     return ledgerResolved;
   };
   /** Best-effort — a ledger hiccup must not fail the session it observes. */
@@ -559,14 +565,13 @@ export function acpTransport(
   };
 
   // link death ⇒ every session it carried is dead weight — drop them
-  // all (the conductor's dropSessions convention); the next client
-  // request respawns the link
+  // through the same release path a close takes (the conductor's
+  // dropSessions convention), so the session spans end and the ledger
+  // rows read 'ended' instead of outliving the peer; the next client
+  // request respawns the link and re-registers 'live' over the key
   pool.onDeath(() => {
-    for (const [sid, sess] of sessions) {
-      sessions.delete(sid);
-      sess.conn.sessions.delete(sid);
-      sess.releaseCap?.();
-      disposeQuiet(sess.retained);
+    for (const sid of [...sessions.keys()]) {
+      release(sid);
     }
     // the peer's churn died with it — the respawned child is a fresh
     // peer, not refused for its predecessor's abandoned sessions

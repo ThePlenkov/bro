@@ -449,15 +449,27 @@ function repoWithEdge(
     parentHost?: string;
     origin?: string;
     traceId?: string;
+    /** ISO attempt stamp the scoping check reads — unparseable 't'
+     *  (the default) disables it, the legacy-row shape. */
+    spawnedAt?: string;
   }
 ): string {
   const repo = join(dir, 'repo');
   mkdirSync(repo, { recursive: true });
-  spawnSync('git', ['init', '-q', repo]);
+  // inherited GIT_DIR/GIT_WORK_TREE would redirect `git init` away from
+  // the fixture — the same scrub testrepo's git() helper applies
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
+    delete env[k];
+  }
+  const r = spawnSync('git', ['init', '-q', repo], { env });
+  if (r.status !== 0) {
+    throw new Error(`fixture git init failed — ${r.stderr?.toString() ?? ''}`);
+  }
   mkdirSync(join(repo, '.git', 'bro'), { recursive: true });
   writeFileSync(
     join(repo, '.git', 'bro', 'agents.json'),
-    `${JSON.stringify({ 'bro-w1i': { ...edge, backend: 'native', spawnedAt: 't' } })}\n`
+    `${JSON.stringify({ 'bro-w1i': { ...edge, backend: 'native', spawnedAt: edge.spawnedAt ?? 't' } })}\n`
   );
   return repo;
 }
@@ -504,6 +516,99 @@ test('hook ingest back-fills the spawn edge from the registry — one row, pin �
     assert.equal(s.traceId, 'a'.repeat(32));
   } finally {
     opened.close();
+  }
+});
+
+test('a hook row older than the respawned edge gets no edge — attempt scoping', async () => {
+  const dir = caseDir('edge-stale-attempt');
+  // the retry re-stamped the registry edge AFTER the stale run's hooks
+  // fired — those hooks must not inherit the retry's ancestry
+  const repo = repoWithEdge(dir, {
+    agentId: 'agent-9',
+    parentSid: 'retry-parent',
+    parentHost: 'claude',
+    origin: 'subagent',
+    traceId: 'd'.repeat(32),
+    spawnedAt: new Date((T0 + 30) * 1000).toISOString(),
+  });
+  const spool = join(dir, 'hooks.spool');
+  writeFileSync(
+    spool,
+    `${v2Start('e1', {
+      ts: T0,
+      host: 'codex',
+      sid: 'stale-run-sid',
+      agent: 'agent-9',
+      cwd: repo,
+      event: 'session-start',
+    })}\n`
+  );
+  await drainHookSpool({
+    spoolPath: spool,
+    dbPath: join(dir, 'ledger.db'),
+    nowMs: (T0 + 60) * 1000,
+  });
+  const opened = await openStore(dir);
+  try {
+    const s = (await opened.store.sessions())[0]!;
+    assert.equal(s.sid, 'stale-run-sid');
+    assert.equal(s.spawnedBy, 'agent-9');
+    assert.equal(s.parentSid, null, 'the stale run keeps unknown ancestry');
+    assert.equal(s.traceId, null);
+  } finally {
+    opened.close();
+  }
+});
+
+test('hook enrichment fills only unset fields — recorded ancestry is never replaced', async () => {
+  const dir = caseDir('edge-fill-if-absent');
+  const repo = repoWithEdge(dir, {
+    agentId: 'agent-9',
+    parentSid: 'new-attempt-parent',
+    parentHost: 'claude',
+    origin: 'subagent',
+    traceId: 'e'.repeat(32),
+  });
+  const opened = await openStore(dir);
+  try {
+    // the row already carries ancestry (an earlier registration/edge)
+    await opened.store.registerSession({
+      host: 'codex',
+      sid: 'native-sid',
+      origin: 'subagent',
+      parentSid: 'first-parent',
+      parentHost: 'codex',
+      traceId: 'f'.repeat(32),
+      state: 'live',
+    });
+  } finally {
+    opened.close();
+  }
+  const spool = join(dir, 'hooks.spool');
+  writeFileSync(
+    spool,
+    `${v2Start('e1', {
+      host: 'codex',
+      sid: 'native-sid',
+      agent: 'agent-9',
+      cwd: repo,
+      event: 'post-tool',
+    })}\n`
+  );
+  await drainHookSpool({
+    spoolPath: spool,
+    dbPath: join(dir, 'ledger.db'),
+    nowMs: (T0 + 10) * 1000,
+  });
+  const reopened = await openStore(dir);
+  try {
+    const s = (await reopened.store.sessions({ host: 'codex' }))[0]!;
+    assert.equal(s.parentSid, 'first-parent', 'recorded ancestry survives the hook');
+    assert.equal(s.parentHost, 'codex');
+    assert.equal(s.traceId, 'f'.repeat(32));
+    assert.equal(s.origin, 'subagent');
+  } finally {
+    reopened.close();
   }
 });
 

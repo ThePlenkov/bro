@@ -23,8 +23,8 @@ const views = async (ledger: LedgerFacade) =>
 
 /** The mixed-client fixture — a claude parent with a codex child and an
  *  acp child, both keyed to the parent across planes. */
-const seedMixedTree = (ledger: LedgerFacade): void => {
-  void ledger.append([
+const seedMixedTree = async (ledger: LedgerFacade): Promise<void> => {
+  await ledger.append([
     sessRow({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
     sessRow({
       host: 'codex',
@@ -51,7 +51,7 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('mixed-client tree: both children nest under the claude parent — no unknown-parent roots', async () => {
     const f = ledgerFixture();
     try {
-      seedMixedTree(f.ledger);
+      await seedMixedTree(f.ledger);
       const order = sessionTreeOrder((await views(f.ledger)).rows);
       assert.deepEqual(
         order.map(p => `${p.row.host}:${p.row.sid}@${p.depth}`),
@@ -65,7 +65,7 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('the tree table indents children inside the padded columns', async () => {
     const f = ledgerFixture();
     try {
-      seedMixedTree(f.ledger);
+      await seedMixedTree(f.ledger);
       const order = sessionTreeOrder((await views(f.ledger)).rows);
       const lines = sessionTableLines(
         order.map(p => p.row),
@@ -91,7 +91,7 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('a same-host subagent (parent_host NULL) nests under its own host row', async () => {
     const f = ledgerFixture();
     try {
-      void f.ledger.append([
+      await f.ledger.append([
         sessRow({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
         // no parentHost — the same-host rule (the row's own host stands in)
         sessRow({
@@ -116,7 +116,7 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('an unknown-parent root still renders — at the top level, PARENT shows the dangling key', async () => {
     const f = ledgerFixture();
     try {
-      void f.ledger.append([
+      await f.ledger.append([
         sessRow({ host: 'claude', sid: 'solo-1', lastSeen: T0 }),
         sessRow({
           host: 'codex',
@@ -144,7 +144,7 @@ describe('bro sessions — the session-tree columns and --tree forest (spec bro-
   test('--json carries parent, origin and trace; the command renders the tree', async () => {
     const f = ledgerFixture();
     try {
-      void f.ledger.append([
+      await f.ledger.append([
         sessRow({ host: 'claude', sid: 'p-1', lastSeen: T0 }),
         sessRow({
           host: 'codex',

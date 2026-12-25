@@ -22,6 +22,20 @@ import { commitSpawn } from '../agent-connectors.ts';
 
 const T0 = 1_700_000_000;
 
+/** git with the outer repo's env scrubbed — inherited GIT_DIR/
+ *  GIT_WORK_TREE/GIT_COMMON_DIR would redirect `git init` away from the
+ *  fixture (the same rule testrepo's git() helper applies). */
+function gitFixture(args: string[], cwd: string): void {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
+    delete env[k];
+  }
+  const r = spawnSync('git', args, { cwd, env });
+  if (r.status !== 0) {
+    throw new Error(`fixture git ${args.join(' ')} failed — ${r.stderr?.toString() ?? ''}`);
+  }
+}
+
 interface Fixture {
   repo: string;
   home: string;
@@ -31,7 +45,7 @@ interface Fixture {
 function fixture(): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'bro-spawn-edge-'));
   const repo = join(root, 'repo');
-  spawnSync('git', ['init', '-q', repo]);
+  gitFixture(['init', '-q', repo], root);
   mkdirSync(join(root, 'home'), { recursive: true });
   return {
     repo,
@@ -102,7 +116,7 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     }
   });
 
-  test('the herdr backend stamps origin herdr-worker', () => {
+  test('the herdr backend stamps origin herdr-worker when the parent is provable', () => {
     const fx = fixture();
     try {
       commitSpawn(
@@ -110,14 +124,45 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
         fx.home,
         'herdr',
         specOf(fx.repo, {}),
+        {
+          // the parent session's host is provable (claude marker) — the
+          // cross-plane edge names it, origin says the pane kind
+          parentEnv: {
+            BRO_SESSION_ID: 'worker-agent-1',
+            BRO_AGENT_ID: 'worker-agent-1',
+            CLAUDE_SESSION_ID: 'claude-native-sess',
+            CLAUDE_PLUGIN_ROOT: '/plugins/claude',
+          } as NodeJS.ProcessEnv,
+        },
+        RUN
+      );
+      const entry = readAgentRegistry(fx.repo)['bro-w1i']!;
+      assert.equal(entry.origin, 'herdr-worker');
+      // the BRO_SESSION_ID pin equals the badge — the spawn badge is not
+      // a session key; the native session id is the parent
+      assert.equal(entry.parentSid, 'claude-native-sess');
+      assert.equal(entry.parentHost, 'claude');
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  test('a herdr spawn whose host is unprovable writes no edge — never a fabricated same-host', () => {
+    const fx = fixture();
+    try {
+      commitSpawn(
+        fx.repo,
+        fx.home,
+        'herdr',
+        specOf(fx.repo, {}),
+        // the sid resolves but no client marker proves the host — a
+        // NULL parent_host reads as same-host, which nobody proved
         { parentEnv: { BRO_SESSION_ID: 'worker-agent-1' } as NodeJS.ProcessEnv },
         RUN
       );
       const entry = readAgentRegistry(fx.repo)['bro-w1i']!;
       assert.equal(entry.origin, 'herdr-worker');
-      assert.equal(entry.parentSid, 'worker-agent-1');
-      // no host markers in the env — the host stays unwritten, the sid
-      // alone is the same-host edge
+      assert.equal(entry.parentSid, undefined);
       assert.equal(entry.parentHost, undefined);
     } finally {
       fx.cleanup();
@@ -190,9 +235,8 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     }>
   > {
     const opened = await openLedgerStore(path);
-    assert.equal(opened.ok, true, opened.ok ? '' : opened.reason);
     if (!opened.ok) {
-      return [];
+      assert.fail(opened.reason);
     }
     try {
       return await opened.store.sessions();

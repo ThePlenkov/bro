@@ -4,7 +4,7 @@
  * vendor-neutral; only the integration edge knows client environment markers
  * and payload fingerprints.
  */
-import { sessionIdFromEnv } from '@broject/core';
+import { SESSION_ENV_VARS, sessionEnvNames } from '@broject/core';
 
 const HOOK_HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
@@ -44,21 +44,37 @@ export function hookHostOf(env: NodeJS.ProcessEnv, raw?: unknown): string {
 
 /** The spawn site's own parent identity (spec bro-w1i) — the session
  *  the running bro process belongs to, read from the env chain the
- *  host CLI (or the spawning worker's pins) provides: the session id
- *  comes from the shared resolution order and the host from the same
- *  client markers the hook edge recognizes. This is spawn-site
- *  knowledge, never a guess about the child: a site that resolves
- *  neither field writes no edge at all. */
+ *  host CLI (or the spawning worker's pins) provides. Two honesty
+ *  rules keep the edge provable:
+ *
+ *  - the resolution order is the shared session-env chain, but a value
+ *    equal to BRO_AGENT_ID is the worker's own spawn badge (the
+ *    connector pins BRO_SESSION_ID=agentId), not a session key — its
+ *    ledger row is keyed by the hook payload's native sid, so the
+ *    badge would point the child at a parent that never exists;
+ *  - parent_host NULL means same-host (the read path stands in the
+ *    row's own host), so an unprovable host must not ride a sid-only
+ *    edge — a site that resolves no proven (host, sid) pair writes no
+ *    edge at all, and the child roots as an unknown parent. */
 export function sessionParentOf(env: NodeJS.ProcessEnv): {
   parentSid?: string;
   parentHost?: string;
 } {
-  const parentSid = sessionIdFromEnv(env)?.trim();
-  if (parentSid === undefined || parentSid === '') {
+  const badge = env.BRO_AGENT_ID?.trim();
+  let parentSid: string | undefined;
+  for (const key of [...SESSION_ENV_VARS, ...sessionEnvNames()]) {
+    // eslint-disable-next-line security/detect-object-injection -- the key set is the connector-owned session-env allowlist (SESSION_ENV_VARS + names registered via registerSessionEnv), never caller input
+    const v = env[key]?.trim();
+    if (v !== undefined && v !== '' && v !== badge) {
+      parentSid = v;
+      break;
+    }
+  }
+  if (parentSid === undefined) {
     return {};
   }
   const host = hookHostOf(env);
   // 'unknown' is hookHostOf's no-marker verdict — an unprovable host
-  // must not become a cross-plane edge pointing nowhere
-  return host === 'unknown' ? { parentSid } : { parentSid, parentHost: host };
+  // must not become a same-host edge pointing at the wrong plane
+  return host === 'unknown' ? {} : { parentSid, parentHost: host };
 }

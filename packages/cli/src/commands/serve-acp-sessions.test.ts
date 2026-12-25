@@ -55,46 +55,83 @@ const listenAcp = async (
   };
 };
 
-/** initialize + session/new — the accepted-open path every test walks. */
+/** initialize + session/new — the accepted-open path every test walks.
+ *  A setup failure closes the client before rethrowing — no caller ever
+ *  receives a half-open handle. */
 const openSession = async (url: string) => {
   const c = openClient(url);
-  await c.agent.request('initialize', INIT_PARAMS);
-  await c.agent.request('session/new', { cwd: '/w', mcpServers: [] });
+  try {
+    await c.agent.request('initialize', INIT_PARAMS);
+    await c.agent.request('session/new', { cwd: '/w', mcpServers: [] });
+  } catch (err) {
+    await c.close();
+    throw err;
+  }
   return { client: c, close: () => c.close() };
+};
+
+/** The listen+open pair with the WHOLE setup inside one cleanup
+ *  boundary — a failure anywhere closes the listener (and openSession
+ *  closes its own client) before the error escapes. */
+const openAcpSession = async (
+  fake: FakeAcpAgent,
+  ledger: LedgerFacade
+): Promise<{
+  url: string;
+  client: ReturnType<typeof openClient>;
+  closeAll: () => Promise<void>;
+}> => {
+  const server = await listenAcp(fake, ledger);
+  try {
+    const s = await openSession(server.url);
+    const closeAll = async (): Promise<void> => {
+      await s.close();
+      await server.close();
+    };
+    return { url: server.url, client: s.client, closeAll };
+  } catch (err) {
+    await server.close();
+    throw err;
+  }
 };
 
 describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)', () => {
   test('an accepted session/new registers host=acp, the upstream sid, acp-child and the serve trace id', async () => {
     const f = ledgerFixture();
-    const { url, close } = await listenAcp(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
-    const s = await openSession(url);
+    // the serve process's TRACEPARENT is the parent the session span
+    // resolves — pin it so the row's trace join is deterministic
+    const trace = 'e'.repeat(32);
+    const prevTp = process.env.TRACEPARENT;
+    process.env.TRACEPARENT = `00-${trace}-${'7'.repeat(16)}-01`;
+    let s: Awaited<ReturnType<typeof openAcpSession>> | undefined;
     try {
+      s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
       const rows = await f.ledger.sessions({ host: 'acp' });
       assert.equal(rows.length, 1);
       const row = rows[0]!;
       assert.equal(row.sid, 'sess-1');
       assert.equal(row.origin, 'acp-child');
       assert.equal(row.state, 'live');
-      // the row joins the trace the session's own spans ride
-      assert.match(row.traceId ?? '', /^[\da-f]{32}$/);
+      // the row joins the trace the session's own span rode — the
+      // serve plane honors the process trace, not a fresh root
+      assert.equal(row.traceId, trace);
     } finally {
-      await s.close();
-      await close();
+      if (prevTp === undefined) delete process.env.TRACEPARENT;
+      else process.env.TRACEPARENT = prevTp;
+      await s?.closeAll();
       f.cleanup();
     }
   });
 
   test('session/close marks the row ended — an ACP child without client hooks does not stay live', async () => {
     const f = ledgerFixture();
-    const { url, close } = await listenAcp(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
-    const s = await openSession(url);
+    const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
     try {
       await s.client.agent.request('session/close', { sessionId: 'sess-1' });
       const row = (await f.ledger.sessions({ host: 'acp', sid: 'sess-1' }))[0]!;
       assert.equal(row.state, 'ended');
     } finally {
-      await s.close();
-      await close();
+      await s.closeAll();
       f.cleanup();
     }
   });
