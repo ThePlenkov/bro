@@ -158,6 +158,7 @@ export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's own rev-parse output, same trust boundary as the sync twin
     const resolved = isAbsolute(commonDir) ? commonDir : join(dir, commonDir);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the resolved common dir, same trust boundary as the sync twin's realpathSync
     return { kind: 'remote', id: digest(await realpath(resolved)) };
   } catch {
     // the common dir vanished mid-probe — folder fallback, like the sync
