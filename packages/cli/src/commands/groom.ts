@@ -140,33 +140,47 @@ function sweepLeg(rep: GroomReport): void {
  *  branches print inline at the leg (planCleanup's reasons travel with
  *  them). */
 function printReport(rep: GroomReport): void {
+  const sweptNote = rep.swept ? ', swept' : '';
+  const mode = rep.dryRun ? 'plan' : 'done';
   console.log(
-    `groom: ${rep.dryRun ? 'plan' : 'done'} — worktrees ${rep.removedWorktrees.length} removed / ` +
+    `groom: ${mode} — worktrees ${rep.removedWorktrees.length} removed / ` +
       `${rep.keptWorktrees.length} kept, branches ${rep.retiredBranches.length} retired / ` +
       `${rep.keptBranches.length} kept, remote ${rep.deletedRemote.length} deleted / ` +
-      `${rep.keptRemote.length} kept${rep.swept ? ', swept' : ''}`
+      `${rep.keptRemote.length} kept${sweptNote}`
   );
 }
 
-/** Branch names: a positional wins, then config; 'default' and absent
- *  resolve through the remote-agnostic defaultBranchName(). Config
- *  `checkout: false` skips the checkout leg but NOT the proof — the
- *  clean legs must still know what "merged" means. */
+/** 'default' and absent resolve through the remote-agnostic
+ *  defaultBranchName(); anything else is a literal branch name. */
+function normalizeBranch(t: string | undefined): string | undefined {
+  if (t === undefined) {
+    return defaultBranchName();
+  }
+  if (t === 'default') {
+    return defaultBranchName();
+  }
+  return t;
+}
+
+/** Branch names: a positional wins, then config. Config `checkout:
+ *  false` skips the checkout leg but NOT the proof — the clean legs
+ *  must still know what "merged" means. */
 function resolveTargets(
   posTarget: string | undefined,
   cfg: GroomConfig
 ): { switchTo?: string; proofTarget?: string } {
-  const named = (t: string | undefined): string | undefined =>
-    t === undefined || t === 'default' ? defaultBranchName() : t;
-  return {
-    switchTo:
-      posTarget !== undefined
-        ? named(posTarget)
-        : cfg.checkout === false
-          ? undefined
-          : named(cfg.checkout),
-    proofTarget: named(posTarget ?? (cfg.checkout === false ? 'default' : cfg.checkout)),
-  };
+  const checkoutRequested = cfg.checkout !== false;
+  let switchTo: string | undefined;
+  if (posTarget !== undefined) {
+    switchTo = normalizeBranch(posTarget);
+  } else if (checkoutRequested) {
+    switchTo = normalizeBranch(cfg.checkout === false ? undefined : cfg.checkout);
+  }
+  let proofTarget: string | undefined = posTarget;
+  if (proofTarget === undefined) {
+    proofTarget = 'default';
+  }
+  return { switchTo, proofTarget: normalizeBranch(proofTarget) };
 }
 
 function legFlags(argv: string[]): GroomFlags {
@@ -175,6 +189,19 @@ function legFlags(argv: string[]): GroomFlags {
     force: argv.includes('--force'),
     remoteLeg: argv.includes('--remote'),
     sweepLeg: argv.includes('--sweep'),
+  };
+}
+
+function initialReport(dryRun: boolean): GroomReport {
+  return {
+    dryRun,
+    removedWorktrees: [],
+    keptWorktrees: [],
+    retiredBranches: [],
+    keptBranches: [],
+    deletedRemote: [],
+    keptRemote: [],
+    swept: false,
   };
 }
 
@@ -191,16 +218,7 @@ export function runGroomCommand(argv: string[]): void {
   }
   const flags = legFlags(argv);
   const cfg = loadConfig(process.cwd(), { groom: groomSection }).groom as GroomConfig;
-  const rep: GroomReport = {
-    dryRun: flags.dryRun,
-    removedWorktrees: [],
-    keptWorktrees: [],
-    retiredBranches: [],
-    keptBranches: [],
-    deletedRemote: [],
-    keptRemote: [],
-    swept: false,
-  };
+  const rep = initialReport(flags.dryRun);
   const main = resolveScope(flags.force);
   const { switchTo, proofTarget } = resolveTargets(pos.at(0), cfg);
   checkoutDecision(main, switchTo, rep, flags.dryRun);
@@ -218,7 +236,7 @@ export function runGroomCommand(argv: string[]): void {
     dryRun: flags.dryRun,
   };
   cleanLegs(ctx, flags.remoteLeg ? 'all' : cfg.clean);
-  if (flags.sweepLeg || cfg.sweep === true) {
+  if (flags.sweepLeg || cfg.sweep) {
     sweepLeg(rep);
   }
   printReport(rep);

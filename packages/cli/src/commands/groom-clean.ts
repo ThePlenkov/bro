@@ -57,25 +57,37 @@ export function fail(msg: string, code: ExitCode = EXIT.error): never {
   throw new CommandError(`error: ${msg}`, code);
 }
 
+/** The remote the target branch tracks — `branch.<name>.remote`, git's
+ *  own facade, falling back to the first configured remote (the same
+ *  origin-first order defaultBranchName probes). */
+function trackingRemote(target: string): string {
+  const configured = gitTry(['config', '--get', `branch.${target}.remote`]).out.trim();
+  if (configured !== '') {
+    return configured;
+  }
+  const first = gitTry(['remote']).out.split('\n').filter(Boolean).at(0);
+  return first ?? 'origin';
+}
+
 /** The remote-tracking base every deletion is gated on, resolved as
- *  `<remote>/<branch>` — the remote is the one the target branch tracks
- *  (`branch.<name>.remote`, git's own facade), falling back to the first
- *  configured remote (the same origin-first order defaultBranchName
- *  probes). `undefined` = no proof ref: the offline ancestry channel is
- *  off and the host channel plans alone. */
+ *  `<remote>/<branch>`. `undefined` = no proof ref: the offline ancestry
+ *  channel is off and the host channel plans alone. */
 export function proofBase(target: string): { remote: string; ref: string } | undefined {
-  const remote =
-    gitTry(['config', '--get', `branch.${target}.remote`]).out.trim() ||
-    gitTry(['remote']).out.split('\n').filter(Boolean).at(0) ||
-    'origin';
+  const remote = trackingRemote(target);
   const res = gitTry(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${target}`]);
-  return res.code === 0 ? { remote, ref: res.out.trim() } : undefined;
+  if (res.code !== 0) {
+    return undefined;
+  }
+  return { remote, ref: res.out.trim() };
 }
 
 /** The main checkout's current branch — the never-delete floor. */
 export function currentBranch(): string | undefined {
   const res = gitTry(['symbolic-ref', '--short', 'HEAD']);
-  return res.code === 0 ? res.out.trim() : undefined;
+  if (res.code !== 0) {
+    return undefined;
+  }
+  return res.out.trim();
 }
 
 /** The ONE deletion predicate every channel shares: a head retires when
@@ -90,11 +102,19 @@ export function headIsMerged(
   proof: { remote: string; ref: string } | undefined,
   evidence: Map<string, string>
 ): boolean {
-  if (proof !== undefined && isAncestor(head, proof.ref)) {
-    return true;
+  if (proof !== undefined) {
+    if (isAncestor(head, proof.ref)) {
+      return true;
+    }
   }
-  const hostOid = branch === undefined ? undefined : evidence.get(branch);
-  return hostOid !== undefined && isAncestor(head, hostOid);
+  if (branch === undefined) {
+    return false;
+  }
+  const hostOid = evidence.get(branch);
+  if (hostOid === undefined) {
+    return false;
+  }
+  return isAncestor(head, hostOid);
 }
 
 /** The host channel — the review host's merged-PR heads, the only proof
@@ -106,10 +126,10 @@ function mergedPrHeads(prefer: Record<string, string> | undefined): Map<string, 
 }
 
 /** The offline channel — local branches whose tips are provably inside
- *  the remote-tracking base. The entry overwrites a host head that no
- *  longer contains the tip: the ancestry proof is the fresher fact, and
- *  planCleanup judges the tip against whatever head this map carries.
- *  The target branch is never evidence for itself. */
+ *  the remote-tracking base. A stale host head (the branch advanced
+ *  after the host saw it) is overwritten: the ancestry proof is the
+ *  fresher fact, and planCleanup judges the tip against whatever head
+ *  this map carries. The target branch is never evidence for itself. */
 export function addAncestryEvidence(
   merged: Map<string, string>,
   target: string,
@@ -123,8 +143,10 @@ export function addAncestryEvidence(
       continue;
     }
     const hostOid = merged.get(name);
-    if (hostOid !== undefined && isAncestor(tip, hostOid)) {
-      continue; // the host head already proves this tip
+    if (hostOid !== undefined) {
+      if (isAncestor(tip, hostOid)) {
+        continue; // the host head already proves this tip
+      }
     }
     if (!isAncestor(tip, proof.ref)) {
       continue;
@@ -170,7 +192,10 @@ function retireMergedWorktrees(ctx: GroomCtx): Set<string> {
   const freed = new Set<string>();
   const worktrees = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
   for (const w of worktrees) {
-    if (w.path === ctx.main.path || w.bare) {
+    if (w.path === ctx.main.path) {
+      continue;
+    }
+    if (w.bare) {
       continue;
     }
     const fresh = gitTry(['-C', w.path, 'rev-parse', 'HEAD']);
@@ -205,8 +230,9 @@ function retireMergedWorktrees(ctx: GroomCtx): Set<string> {
  *  same retirements a real run performs (coderabbit #1853). */
 function retireMergedBranches(ctx: GroomCtx, freedBranches: Set<string>): void {
   const held = new Set([...checkedOutBranches()].filter(b => !freedBranches.has(b)));
+  const candidates = localBranches().filter(({ name }) => name !== ctx.target);
   const plan = planCleanup(
-    localBranches().filter(({ name }) => name !== ctx.target),
+    candidates,
     ctx.evidence,
     { current: currentBranch(), checkedOut: held },
     isAncestor
@@ -230,7 +256,8 @@ function retireMergedBranches(ctx: GroomCtx, freedBranches: Set<string>): void {
       continue;
     }
     deleteMergedLocalBranch(branch, mergedHead);
-    if (gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).code !== 0) {
+    const gone = gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).code !== 0;
+    if (gone) {
       ctx.rep.retiredBranches.push(branch);
     } else {
       ctx.rep.keptBranches.push(branch);
@@ -258,12 +285,21 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
   ]);
   for (const line of refs.out.split('\n').filter(Boolean)) {
     const [ref = '', sha = ''] = line.split(' ');
-    if (ref === '' || sha === '') {
+    if (ref === '') {
+      continue;
+    }
+    if (sha === '') {
       continue;
     }
     // for-each-ref only emits refnames under the queried prefix
     const name = ref.slice(prefix.length);
-    if (name === 'HEAD' || name === ctx.target || name === repoDefault) {
+    if (name === 'HEAD') {
+      continue;
+    }
+    if (name === ctx.target) {
+      continue;
+    }
+    if (name === repoDefault) {
       continue;
     }
     if (held.has(name)) {
@@ -295,18 +331,17 @@ function cleanRemoteLeg(ctx: GroomCtx): void {
       ctx.rep.deletedRemote.push(name);
       continue;
     }
-    const live = gitTry(['ls-remote', ctx.proof.remote, `refs/heads/${name}`], 30_000)
-      .out.trim()
-      .split('\t')[0]
-      .trim();
-    if (live === '' || live !== sha) {
+    const probe = gitTry(['ls-remote', ctx.proof.remote, `refs/heads/${name}`], 30_000);
+    const live = probe.out.trim().split('\t')[0].trim();
+    if (live !== sha) {
       console.log(
         `groom: kept ${prefix}${name} — the live tip moved past the proof (${live || 'gone'})`
       );
       ctx.rep.keptRemote.push(name);
       continue;
     }
-    if (gitTry(['push', ctx.proof.remote, '--delete', name]).code === 0) {
+    const pushed = gitTry(['push', ctx.proof.remote, '--delete', name]);
+    if (pushed.code === 0) {
       ctx.rep.deletedRemote.push(name);
     } else {
       ctx.rep.keptRemote.push(name);
