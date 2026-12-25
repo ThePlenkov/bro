@@ -739,6 +739,43 @@
       },
       "additionalProperties": false
     },
+    "groom": {
+      "type": "object",
+      "properties": {
+        "checkout": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            {
+              "type": "boolean",
+              "const": false
+            }
+          ]
+        },
+        "clean": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "local",
+                "all"
+              ]
+            },
+            {
+              "type": "boolean",
+              "const": false
+            }
+          ]
+        },
+        "sweep": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "guard": {
       "type": "object",
       "properties": {

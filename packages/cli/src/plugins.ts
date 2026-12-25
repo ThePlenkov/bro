@@ -38,6 +38,7 @@ import {
   stackSection,
   sweepSection,
   syncSection,
+  groomSection,
 } from '@broject/core';
 import { DEBT_PLAN_VERSION, type DebtPlan, parseDebtPlan } from '@broject/debt';
 import { DRILL_PLAN_VERSION, type DrillPlan, drillSection, parseDrillPlan } from '@broject/drill';
@@ -127,6 +128,7 @@ import { runSpecCommand } from './commands/spec.ts';
 import { runStackCommand } from './commands/stack.ts';
 import { runStatusCommand } from './commands/status.ts';
 import { runSweepCommand } from './commands/sweep.ts';
+import { runGroomCommand } from './commands/groom.ts';
 import { runSyncCommand } from './commands/sync.ts';
 import { runTestCommand } from './commands/test.ts';
 import { runTraceCommand } from './commands/trace.ts';
@@ -1255,6 +1257,16 @@ export const PLUGINS: BroPlugin[] = [
         },
       },
     },
+  }),
+  definePlugin({
+    name: 'groom',
+    group: 'work',
+    summary:
+      'Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)',
+    run: runGroomCommand,
+    skill: 'groom',
+    configKey: 'groom',
+    configSchema: groomSection,
   }),
   definePlugin({
     name: 'query',

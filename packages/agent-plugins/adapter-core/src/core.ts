@@ -154,6 +154,7 @@ const BRO_FAST_PATH_FAMILIES: ReadonlySet<string> = new Set([
   'act',
   'debt',
   'work',
+  'groom',
   'loop',
   'next',
   'fleet',

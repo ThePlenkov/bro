@@ -771,6 +771,33 @@ describe('loadConfig plugin sections', () => {
   });
 });
 
+describe('loadConfig groom', () => {
+  test('groom section normalizes fields, falls back on bad values', () => {
+    assert.deepEqual(load({}).groom, DEFAULT_CONFIG.groom);
+    assert.deepEqual(load({ groom: 'junk' }).groom, DEFAULT_CONFIG.groom);
+    const cfg = load({ groom: { checkout: 'dev', clean: 'all', sweep: true } });
+    assert.equal(cfg.groom.checkout, 'dev');
+    assert.equal(cfg.groom.clean, 'all');
+    assert.equal(cfg.groom.sweep, true);
+    // explicit off stays off
+    assert.equal(load({ groom: { checkout: false } }).groom.checkout, false);
+    assert.equal(load({ groom: { clean: false } }).groom.clean, false);
+    // only 'local' | 'all' | false count; anything else falls back
+    for (const bad of ['deep', 42, true, null]) {
+      assert.equal(load({ groom: { clean: bad } }).groom.clean, DEFAULT_CONFIG.groom.clean);
+    }
+    // checkout keeps false or a non-blank string; blank/non-string → default
+    for (const bad of ['', '  ', 42, true]) {
+      assert.equal(
+        load({ groom: { checkout: bad } }).groom.checkout,
+        DEFAULT_CONFIG.groom.checkout
+      );
+    }
+    // sweep: only a boolean counts
+    assert.equal(load({ groom: { sweep: 'yes' } }).groom.sweep, DEFAULT_CONFIG.groom.sweep);
+  });
+});
+
 describe('loadConfig linked worktree', () => {
   /** Real git repo + linked worktree — git can't be faked for
    *  --git-common-dir, so the fixture uses the real thing. */
