@@ -310,6 +310,39 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
   return rows;
 }
 
+/** The per-branch retire step — dry-run announce, live-tip lease, then
+ *  the delete. The delete only fires when the remote still holds the
+ *  sha the proof judged; a concurrent push in between is kept, never
+ *  deleted (coderabbit #1853: the cached sha is not a lease). */
+function retireRemoteBranch(
+  ctx: GroomCtx,
+  proof: { remote: string; ref: string },
+  prefix: string,
+  name: string,
+  sha: string
+): void {
+  if (ctx.dryRun) {
+    console.log(`groom: would delete ${prefix}${name}`);
+    ctx.rep.deletedRemote.push(name);
+    return;
+  }
+  const probe = gitTry(['ls-remote', proof.remote, `refs/heads/${name}`], 30_000);
+  const live = probe.out.trim().split('\t')[0].trim();
+  if (live !== sha) {
+    console.log(
+      `groom: kept ${prefix}${name} — the live tip moved past the proof (${live || 'gone'})`
+    );
+    ctx.rep.keptRemote.push(name);
+    return;
+  }
+  const pushed = gitTry(['push', proof.remote, '--delete', name]);
+  if (pushed.code === 0) {
+    ctx.rep.deletedRemote.push(name);
+  } else {
+    ctx.rep.keptRemote.push(name);
+  }
+}
+
 /** Clean-remote leg (opt-in): merged remote branches on the target's
  *  tracking remote retire under the shared predicate; a push mirror or
  *  a second host is never groomed by implication. Each delete re-reads
@@ -320,35 +353,17 @@ function cleanRemoteLeg(ctx: GroomCtx): void {
   if (ctx.proof === undefined) {
     return;
   }
-  const prefix = `${ctx.proof.remote}/`;
+  const proof = ctx.proof;
+  const prefix = `${proof.remote}/`;
   for (const { name, sha } of remoteBranchRows(ctx)) {
-    if (!headIsMerged(sha, name, ctx.proof, ctx.evidence)) {
+    if (!headIsMerged(sha, name, proof, ctx.evidence)) {
       ctx.rep.keptRemote.push(name);
       continue;
     }
-    if (ctx.dryRun) {
-      console.log(`groom: would delete ${prefix}${name}`);
-      ctx.rep.deletedRemote.push(name);
-      continue;
-    }
-    const probe = gitTry(['ls-remote', ctx.proof.remote, `refs/heads/${name}`], 30_000);
-    const live = probe.out.trim().split('\t')[0].trim();
-    if (live !== sha) {
-      console.log(
-        `groom: kept ${prefix}${name} — the live tip moved past the proof (${live || 'gone'})`
-      );
-      ctx.rep.keptRemote.push(name);
-      continue;
-    }
-    const pushed = gitTry(['push', ctx.proof.remote, '--delete', name]);
-    if (pushed.code === 0) {
-      ctx.rep.deletedRemote.push(name);
-    } else {
-      ctx.rep.keptRemote.push(name);
-    }
+    retireRemoteBranch(ctx, proof, prefix, name, sha);
   }
   if (!ctx.dryRun) {
-    gitTry(['fetch', ctx.proof.remote, '--prune', '--quiet']);
+    gitTry(['fetch', proof.remote, '--prune', '--quiet']);
   }
 }
 
