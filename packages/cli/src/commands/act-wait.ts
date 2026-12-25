@@ -116,10 +116,27 @@ export async function cmdWait(argv: string[]): Promise<void> {
   // the snapshot: a best-effort verdict beats none.
   let res = waited;
   try {
-    const now = await fetcher.fresh();
-    res = { ...now, timedOut: waited.timedOut, polls: waited.polls };
-  } catch {
-    /* the wait's own snapshot is the fallback — settle still owes a verdict */
+    const now = await (fetcher.fresh?.() ?? fetcher());
+    // terminal states are a verdict regardless of the clock: a PR that
+    // landed before the deadline expired inside a pending poll is
+    // MERGED, never 'timed out' (codeant/kilo/greptile on #1843). An
+    // OPEN state keeps the timeout — a green the wait never proved
+    // must not merge inside the review-settle window, which is exactly
+    // merge.ts's timedOut guard. The same guard covers a green that
+    // appears ONLY in this re-fetch: never proven by the poll loop,
+    // so it settles as the unproven-green timeout — re-arm, don't land.
+    const waitedGreen = !waited.timedOut && waited.gate.ok && waited.state.state === 'OPEN';
+    const unprovenFreshGreen = now.gate.ok && now.state.state === 'OPEN' && !waitedGreen;
+    const timedOut = (waited.timedOut && now.state.state === 'OPEN') || unprovenFreshGreen;
+    res = { ...now, timedOut, polls: waited.polls };
+  } catch (err) {
+    // the fallback IS the stale-verdict hazard this fix exists to close
+    // — say so on stderr, or a silent fallback recreates #1819 with no
+    // signal (kilo on #1843). The settle still owes its best-effort
+    // verdict; the note is what separates it from a proven one.
+    console.error(
+      `act wait: settle-time re-fetch failed (${err instanceof Error ? err.message : String(err)}) — verdict reads the poll snapshot, not live state`
+    );
   }
   const stale = staleStatus(process.cwd(), t, res.state, cache);
   // the settled wait is one gate verdict — timeout, blocked, externally
@@ -166,8 +183,10 @@ export interface GateStateFetcher {
   (): Promise<{ state: PrActState; gate: ExitGate }>;
   invalidateDigest?: () => void;
   /** One genuinely fresh full fetch — no digest-pin reuse, no shared
-   *  cache. Settle branches and other one-way doors pay for NOW. */
-  fresh(): Promise<{ state: PrActState; gate: ExitGate }>;
+   *  cache. Settle branches and other one-way doors pay for NOW.
+   *  Optional: a fetcher with no caching anywhere IS always fresh —
+   *  callers fall back to the plain call. */
+  fresh?(): Promise<{ state: PrActState; gate: ExitGate }>;
 }
 
 /** The fetch+gate closure every poll loop builds on — one place owning
@@ -216,14 +235,17 @@ export function gateStateFetcher(
     // No probe — nothing is ever pinned under a digest, the stale-pin
     // hazard cannot occur, and the shared cache keeps deduplicating
     // concurrent wait/merge processes exactly as before (kilo on #1822).
-    const passthrough: GateStateFetcher = makeFetch(true);
-    passthrough.fresh = makeFetch(false);
+    const passthrough = Object.assign(makeFetch(true), { fresh: makeFetch(false) });
     return passthrough;
   }
   const gated = digestGatedFetcher(makeFetch(false), probe);
-  const fetcher: GateStateFetcher = async () => (await gated()).result;
-  fetcher.invalidateDigest = () => gated.invalidate();
-  fetcher.fresh = makeFetch(false);
+  const fetcher: GateStateFetcher = Object.assign(
+    async () => (await gated()).result,
+    {
+      invalidateDigest: () => gated.invalidate(),
+      fresh: makeFetch(false),
+    }
+  );
   return fetcher;
 }
 
