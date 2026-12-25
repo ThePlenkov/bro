@@ -773,7 +773,11 @@ function registryEdgeFor(rec: SpoolRow, ctx: IngestContext): RegistryEdge | unde
   for (const entry of Object.values(reg)) {
     if (entry.agentId === rec.agent && isRegistryEdge(entry)) {
       const spawnedAtMs = Date.parse(String(entry.spawnedAt));
-      if (Number.isFinite(spawnedAtMs) && tsMs < spawnedAtMs) {
+      // second precision both sides — the spool stores whole seconds, so
+      // a millisecond stamp would reject a fast worker's hooks fired in
+      // the spawn second; ambiguity inside that second is acceptable
+      const tsSec = Math.floor(tsMs / 1000);
+      if (Number.isFinite(spawnedAtMs) && tsSec < Math.floor(spawnedAtMs / 1000)) {
         continue; // the hook predates this attempt — not its edge
       }
       const e = entry as AgentRegistryEntry & RegistryEdge;

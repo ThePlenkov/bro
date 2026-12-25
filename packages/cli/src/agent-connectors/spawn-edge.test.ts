@@ -265,11 +265,16 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     try {
       commitFailedAndRetry(fx);
       // the worker's own hooks land with a payload sid ≠ the pin — the
-      // drain back-fills ONE enriched row from the registry edge
+      // drain back-fills ONE enriched row from the registry edge. The
+      // hook ts derives from the committed attempt (hooks fire after
+      // the spawn; the attempt scoping rejects anything older)
+      const retriedAt = Math.floor(
+        Date.parse(readAgentRegistry(fx.repo)['bro-w1i']!.spawnedAt) / 1000
+      );
       const spool = join(fx.repo, 'hooks.spool');
       const fields = [
         'v2',
-        T0,
+        retriedAt + 1,
         'start',
         'pair-1',
         'claude',
@@ -287,7 +292,7 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
       const drained = await drainHookSpool({
         spoolPath: spool,
         dbPath: join(fx.repo, 'ledger.db'),
-        nowMs: (T0 + 10) * 1000,
+        nowMs: (retriedAt + 30) * 1000,
       });
       assert.equal(drained.ok, true);
       if (!drained.ok) return;

@@ -8932,7 +8932,8 @@ function registryEdgeFor(rec, ctx) {
 	const tsMs = rec.ts * 1e3;
 	for (const entry of Object.values(reg)) if (entry.agentId === rec.agent && isRegistryEdge(entry)) {
 		const spawnedAtMs = Date.parse(String(entry.spawnedAt));
-		if (Number.isFinite(spawnedAtMs) && tsMs < spawnedAtMs) continue;
+		const tsSec = Math.floor(tsMs / 1e3);
+		if (Number.isFinite(spawnedAtMs) && tsSec < Math.floor(spawnedAtMs / 1e3)) continue;
 		const e = entry;
 		return {
 			...typeof e.parentSid === "string" && e.parentSid !== "" ? { parentSid: e.parentSid } : {},
