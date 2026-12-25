@@ -31,6 +31,7 @@ import {
   type RearmPlan,
   rearmWatches,
   resolveLedger,
+  gatePending,
   staleStatus,
   waitForGate,
   watchVerdict,
@@ -105,10 +106,79 @@ export async function cmdWait(argv: string[]): Promise<void> {
   // uncached inside cmdMerge, so a cached green never lands a PR
   const cache = prStateCache(process.cwd());
   const ledger = resolveLedger(process.cwd());
-  const res = await waitForGate(
-    gateStateFetcher(rev, t, act, cache, ledger),
-    waitOpts(rev, t, argv, { interval, timeout }, cache)
-  );
+  const fetcher = gateStateFetcher(rev, t, act, cache, ledger);
+  const wOpts = waitOpts(rev, t, argv, { interval, timeout }, cache);
+  const deadline = Date.now() + timeout * 60_000;
+  let waited = await waitForGate(fetcher, wOpts);
+  // bro#1819 — the settle verdict is a one-way door, and the final
+  // poll's snapshot can predate reality: a digest-pinned reuse, a
+  // shared-cache hit, or an external merge/resolution landing between
+  // the last fetch and this moment. The settle branch (merged / blocked
+  // / green) must read NOW, not the poll's snapshot — one uncached
+  // re-fetch per settle, digest pin dropped. And when that fresh read
+  // shows reality went pending again (a push restarted CI at the
+  // boundary), a limbo snapshot is no verdict either — the wait resumes
+  // on the remaining budget instead of settling (coderabbit on #1843).
+  // A failed re-fetch keeps the snapshot: a best-effort verdict beats none.
+  let res = waited;
+  for (;;) {
+    let now: { state: PrActState; gate: ExitGate };
+    try {
+      now = await (fetcher.fresh?.() ?? fetcher());
+    } catch (err) {
+      // the fallback IS the stale-verdict hazard this fix exists to close
+      // — say so on stderr, or a silent fallback recreates #1819 with no
+      // signal (kilo on #1843). The settle still owes its best-effort
+      // verdict; the note is what separates it from a proven one.
+      console.error(
+        `act wait: settle-time re-fetch failed (${err instanceof Error ? err.message : String(err)}) — verdict reads the poll snapshot, not live state`
+      );
+      break;
+    }
+    // terminal states are a verdict regardless of the clock: a PR that
+    // landed before the deadline expired inside a pending poll is
+    // MERGED, never 'timed out' (codeant/kilo/greptile on #1843). An
+    // OPEN state keeps the timeout — a green the wait never proved
+    // must not merge inside the review-settle window, which is exactly
+    // merge.ts's timedOut guard. The same guard covers a green that
+    // appears ONLY in this re-fetch: never proven by the poll loop.
+    // a proven green is per-head: the proof expires the moment the
+    // head moves — CI and reviewers re-arm on the new sha, so green on
+    // a moved head is unproven again (kilo on #1843)
+    const waitedGreen =
+      !waited.timedOut &&
+      waited.gate.ok &&
+      waited.state.state === 'OPEN' &&
+      waited.state.headSha === now.state.headSha;
+    const unprovenFreshGreen = now.gate.ok && now.state.state === 'OPEN' && !waitedGreen;
+    // the fresh read is the most truthful state any consumer has —
+    // publish it. staleStatus compares lifecycle events against the
+    // cache entry's fetchedAt; an uncached settle read never wrote one,
+    // so the badge could call the authoritative read STALE against a
+    // pre-settle timestamp (kilo/coderabbit on #1843, follow-up #1844).
+    try {
+      cache?.write(t, now.state);
+    } catch {
+      // a cache write must never turn the settle into a failure
+    }
+    if ((gatePending(now.state) || unprovenFreshGreen) && Date.now() < deadline) {
+      // reality is still in motion — pending CI, or a green the poll
+      // loop never proved. With budget left the wait resumes and the
+      // loop's own pending/settle machinery earns the verdict (kilo on
+      // #1843); only a spent deadline falls through to the timeout
+      // verdict below. The shared cache entry can predate this fresh
+      // read — drop it, or a cache-riding host (no digest probe)
+      // instantly re-settles on the pre-resume snapshot and the loop
+      // spins full fetches without sleeping (greptile on #1843).
+      cache?.invalidate(t);
+      waited = await waitForGate(fetcher, { ...wOpts, timeoutMs: deadline - Date.now() });
+      res = waited;
+      continue;
+    }
+    const timedOut = (waited.timedOut && now.state.state === 'OPEN') || unprovenFreshGreen;
+    res = { ...now, timedOut, polls: waited.polls };
+    break;
+  }
   const stale = staleStatus(process.cwd(), t, res.state, cache);
   // the settled wait is one gate verdict — timeout, blocked, externally
   // settled, or green. Poll snapshots inside waitForGate are noise;
@@ -153,6 +223,11 @@ export async function cmdWait(argv: string[]): Promise<void> {
 export interface GateStateFetcher {
   (): Promise<{ state: PrActState; gate: ExitGate }>;
   invalidateDigest?: () => void;
+  /** One genuinely fresh full fetch — no digest-pin reuse, no shared
+   *  cache. Settle branches and other one-way doors pay for NOW.
+   *  Optional: a fetcher with no caching anywhere IS always fresh —
+   *  callers fall back to the plain call. */
+  fresh?(): Promise<{ state: PrActState; gate: ExitGate }>;
 }
 
 /** The fetch+gate closure every poll loop builds on — one place owning
@@ -201,11 +276,17 @@ export function gateStateFetcher(
     // No probe — nothing is ever pinned under a digest, the stale-pin
     // hazard cannot occur, and the shared cache keeps deduplicating
     // concurrent wait/merge processes exactly as before (kilo on #1822).
-    return makeFetch(true);
+    const passthrough = Object.assign(makeFetch(true), { fresh: makeFetch(false) });
+    return passthrough;
   }
   const gated = digestGatedFetcher(makeFetch(false), probe);
-  const fetcher: GateStateFetcher = async () => (await gated()).result;
-  fetcher.invalidateDigest = () => gated.invalidate();
+  const fetcher: GateStateFetcher = Object.assign(
+    async () => (await gated()).result,
+    {
+      invalidateDigest: () => gated.invalidate(),
+      fresh: makeFetch(false),
+    }
+  );
   return fetcher;
 }
 

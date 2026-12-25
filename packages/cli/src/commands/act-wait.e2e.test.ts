@@ -236,6 +236,31 @@ describe('act wait — a landed PR is a verdict, not a failure (bro-0i1lm)', () 
       assert.equal(out.pr?.mergedBy, 'ThePlenkov');
     });
   });
+
+  test('an external merge after the final poll never settles BLOCKED — the settle tail re-reads NOW (bro#1819)', () => {
+    const { root, main } = fixture();
+    inside(main, root, () => {
+      // the #1819 race: the wait's last snapshot is OPEN with one
+      // unresolved thread and nothing pending — the poll loop settles
+      // on it. By the time the settle branch is chosen the PR has been
+      // merged externally (the thread resolution landed with it).
+      // readQueues.meta scripts exactly that: the gate's meta read is
+      // OPEN, the settle tail's re-fetch sees MERGED. The verdict must
+      // be the landing, never a stale BLOCKED.
+      writeHostState(join(main, 'host.json'), {
+        prState: 'OPEN',
+        threads: [THREAD],
+        readQueues: { meta: [{}, { state: 'MERGED', mergedBy: 'ThePlenkov' }] },
+      });
+      const r = runCli(['act', 'wait', '7', '--interval', '1', '--timeout', '1'], { cwd: main });
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /was already merged by ThePlenkov/);
+      const evs = drops(main);
+      assert.equal(evs.length, 1);
+      assert.match(String(evs[0]?.payload), /settled MERGED by ThePlenkov/);
+      assert.equal(verdicts(main).length, 0);
+    });
+  });
 });
 
 describe('act wait --detach (bro-b16er)', () => {
