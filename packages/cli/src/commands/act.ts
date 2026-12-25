@@ -558,23 +558,36 @@ async function cmdDefer(argv: string[]): Promise<void> {
  *  under one verdict comment is one command, not a hand-rolled loop
  *  (bro-71a10). Commentless lines resolve silently (the fix verdict). */
 
-/** `bro act handoff` — terminal coverage's third mechanism (spec
- *  bro-1623): record that the PR's continuation belongs to a named
- *  owner, or clear the record when coverage moves elsewhere. Local
- *  store only — no host calls; the coverage probe reads what this
- *  writes. */
-/** owner/repo parsed out of the git remote — local-only evidence,
- *  never a host call. Both ssh and https shapes; anything else is
- *  undefined, which the handoff store treats as never-auto-retire. */
+/** The full repo path parsed out of the git remote — local-only
+ *  evidence, never a host call. The path is everything after the
+ *  host, NOT the last two segments: GitLab nested groups are real
+ *  (`a/b/c`), and truncating them keys the handoff under a repo the
+ *  cache never writes (greptile/kilo on #1846). Both ssh and https
+ *  shapes; anything unparseable is undefined, which the handoff
+ *  store treats as never-auto-retire — the safe direction. */
 function repoFromRemote(dir: string): string | undefined {
   const url = remoteUrl(dir);
   if (url === undefined) {
     return undefined;
   }
-  const m = /[:/]([^/:\s]+\/[^/\s]+?)(?:\.git)?$/.exec(url);
-  return m?.[1];
+  // url shape first: scheme://host/full/path.git — everything after
+  // the host. It must win when both match, because a port colon in a
+  // scheme url would otherwise read as the ssh separator
+  const web = /\/\/[^/\s]+\/([^\s]+?)(?:\.git)?\/?$/.exec(url);
+  // ssh shape: git@host:full/path.git — everything after the colon
+  const ssh = url.includes('://') ? null : /:[^/:\s][^\s]*$/.exec(url);
+  const path = web !== null ? web[1] : ssh !== null ? ssh[0].slice(1) : undefined;
+  if (path === undefined) {
+    return undefined;
+  }
+  return path.replace(/\.git$/, '').replace(/\/$/, '');
 }
 
+/** `bro act handoff` — terminal coverage's third mechanism (spec
+ *  bro-1623): record that the PR's continuation belongs to a named
+ *  owner, or clear the record when coverage moves elsewhere. Local
+ *  store only — no host calls; the coverage probe reads what this
+ *  writes. */
 async function cmdHandoff(argv: string[]): Promise<void> {
   const json = argv.includes('--json');
   // the record is local — an explicit `bro act handoff 42 --owner x`
