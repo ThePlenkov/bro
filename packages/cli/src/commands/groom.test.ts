@@ -8,7 +8,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { exits } from './command-test-harness.ts';
-import { runGroomCommand } from './groom.ts';
+import { headIsMerged, runGroomCommand } from './groom.ts';
 import { git, initRepo, inside, insideAsync } from './testrepo.ts';
 
 const commit = (cwd: string, msg: string, file?: string): void => {
@@ -122,6 +122,10 @@ describe('bro groom', () => {
       const cap = await exits(() => runGroomCommand(['side']));
       assert.equal(cap.code, -1);
       assert.equal(currentBranch(main), 'side', 'the MAIN checkout took the positional');
+      assert.ok(
+        cap.out.join('').includes('acting on the main checkout'),
+        'the cross-checkout move is announced'
+      );
       assert.equal(existsSync(wt), true, 'the caller’s unmerged worktree kept');
       assert.equal(currentBranch(wt), 'work/live', 'the caller’s worktree keeps its branch');
     });
@@ -179,6 +183,53 @@ describe('bro groom', () => {
       assert.equal(cap.code, -1, 'dirty pre-check bypassed by --force');
       assert.equal(refExists(main, 'refs/heads/work/live'), true, 'merge proofs are absolute');
       assert.equal(existsSync(join(main, 'dirty.txt')), true, 'dirty file untouched');
+    });
+  });
+
+  test('clean false skips the clean legs entirely', async () => {
+    const { root, main, wt } = groomFixture('bro-groom-10-');
+    writeFileSync(join(main, 'bro.config.json'), JSON.stringify({ groom: { clean: false } }));
+    commit(main, 'groom config');
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand([]));
+      assert.equal(cap.code, -1);
+      assert.equal(existsSync(wt), true, 'no worktree retired under clean:false');
+      assert.equal(refExists(main, 'refs/heads/work/merged'), true, 'no branch retired');
+      const printed = cap.out.join('');
+      assert.ok(printed.includes('worktrees 0 removed / 0 kept'), 'the clean legs never ran');
+    });
+  });
+
+  test('headIsMerged — the one predicate every channel shares', () => {
+    const { root, main } = initRepo('groom-him-');
+    const base = git(['rev-parse', 'HEAD'], main).trim();
+    git(['switch', '-q', '-c', 'work/squash'], main);
+    commit(main, 'squash land', 's.txt');
+    const squashTip = git(['rev-parse', 'HEAD'], main).trim();
+    git(['switch', '-q', '-c', 'work/ahead'], main);
+    commit(main, 'beyond', 'b.txt');
+    const beyond = git(['rev-parse', 'HEAD'], main).trim();
+    const proof = { remote: 'origin', ref: base };
+    // isAncestor probes the git object store in cwd — the fixture's own
+    // objects, not the host repo's
+    inside(main, root, () => {
+      // squash-merged: head equals the host's merged-PR head — no ancestry
+      // needed (a squash merge creates a NEW commit, so the branch tip is
+      // never an ancestor of the tracking base)
+      assert.equal(
+        headIsMerged(squashTip, 'work/squash', undefined, new Map([['work/squash', squashTip]])),
+        true
+      );
+      // host evidence without ancestry does not leak to other heads
+      assert.equal(
+        headIsMerged(beyond, 'work/squash', undefined, new Map([['work/squash', squashTip]])),
+        false
+      );
+      // offline ancestry channel against the tracking base
+      assert.equal(headIsMerged(base, 'work/other', proof, new Map()), true);
+      // no channel has evidence — kept
+      assert.equal(headIsMerged(beyond, 'work/other', proof, new Map()), false);
+      assert.equal(headIsMerged(beyond, 'work/other', undefined, new Map()), false);
     });
   });
 });
