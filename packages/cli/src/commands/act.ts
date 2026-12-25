@@ -5,6 +5,7 @@
  *   annotations [PR] [--json] check-run annotations for the PR head
  *   merge [PR]             merge only when the exit gate is green
  *   threads [PR]           unresolved review threads, TSV
+ *   notes [PR]             top-level non-resolvable PR/MR notes
  *   resolve --thread ID [--comment TEXT] [--unresolve]
  *   reply   --thread ID --comment TEXT | --file TSV
  *   dismiss [PR] [--dry-run] [--message T]
@@ -56,6 +57,7 @@ import {
 } from './act-args.ts';
 import { cmdDismiss } from './act-dismiss.ts';
 import { claimStore, cmdMerge, dropActState } from './act-land.ts';
+import { cmdNotes } from './act-notes.ts';
 import { printStatus } from './act-report.ts';
 import { cmdRearm, cmdWait } from './act-wait.ts';
 import { flag } from './args.ts';
@@ -92,6 +94,8 @@ async function cmdStatus(argv: string[]): Promise<void> {
     docsMaxRounds: act.docsMaxRounds,
     requireApproval: act.requireApproval,
     approvers: act.approvers,
+    botPatterns: act.botPatterns,
+    noteReviewers: act.noteReviewers,
     stateCache: prStateCache(process.cwd()),
     resolveLedger: resolveLedger(process.cwd()),
   });
@@ -754,6 +758,7 @@ const COMMANDS = new Map<string, (argv: string[]) => void | Promise<void>>([
   ['merge', cmdMerge],
   ['rearm', cmdRearm],
   ['threads', cmdThreads],
+  ['notes', cmdNotes],
   ['resolve', cmdResolve],
   ['defer', cmdDefer],
   ['handoff', cmdHandoff],

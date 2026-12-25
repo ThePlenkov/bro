@@ -4,8 +4,25 @@
  * veto-review display helpers. Imports stay at core + @broject/act so
  * any act module can render without closing a cycle.
  */
-import { listWatches, type ExitGate, type GateWaitResult, type PrActState } from '@broject/act';
+import {
+  listWatches,
+  type ExitGate,
+  type GateWaitResult,
+  type NoteReviewerState,
+  type PrActState,
+} from '@broject/act';
 import type { PrTarget, ReviewFacade, VetoReview } from '@broject/core';
+
+function notesOnHeadSuffix(state: PrActState, gate: ExitGate): string {
+  if (gate.notes_on_head === undefined) return '';
+  const uncertain = state.notesHeadScoped === false ? '?' : '';
+  return ` notes_on_head=${gate.notes_on_head}${uncertain}`;
+}
+
+function reviewDecisionSuffix(state: PrActState): string {
+  if (state.reviewDecision === undefined || state.reviewDecision === 'APPROVED') return '';
+  return ` review_decision=${state.reviewDecision}`;
+}
 
 /** The act gate's status lines — the exact text `bro review act status`
  *  prints. Shared so a caller quoting the gate (the `bro ship` proof
@@ -25,13 +42,42 @@ export function gateLines(state: PrActState, gate: ExitGate): string[] {
       `sast_pending=${gate.sast_pending} sast_unknown=${gate.sast_unknown} ` +
       `fix_rounds=${gate.fix_rounds} docs_only=${gate.docs_only} ` +
       `reopened_threads=${gate.reopened_threads}` +
+      // watched top-level notes are opt-in evidence; absent config leaves
+      // the legacy status line byte-for-byte unchanged
+      notesOnHeadSuffix(state, gate) +
       // the host veto axis — a CHANGES_REQUESTED blocks merges with
       // zero open threads; surface it only when it says something
-      (state.reviewDecision === undefined || state.reviewDecision === 'APPROVED'
-        ? ''
-        : ` review_decision=${state.reviewDecision}`),
+      reviewDecisionSuffix(state),
     `exit_gate=${gate.ok ? 'OK' : 'BLOCKED'}`,
   ];
+}
+
+function noteExcerpt(body: string): string {
+  const oneLine = body.replace(/\s+/g, ' ').trim();
+  return oneLine.length <= 120 ? oneLine : `${oneLine.slice(0, 119)}…`;
+}
+
+function noteVerdict(reviewer: NoteReviewerState): string {
+  if (reviewer.invalidPattern !== undefined) return ' invalid-pattern';
+  return reviewer.matched ? ' matched' : '';
+}
+
+function printWatchedNotes(state: PrActState): void {
+  if (state.notesHeadScoped === false) {
+    console.log('  note: head scope incomplete — rows may predate the current head');
+  }
+  for (const reviewer of state.noteReviewers ?? []) {
+    const latest = reviewer.latest;
+    const verdict = noteVerdict(reviewer);
+    if (latest === undefined) {
+      console.log(`  note: ${reviewer.author} count=0 latest=none mode=${reviewer.mode}${verdict}`);
+      continue;
+    }
+    console.log(
+      `  note: ${reviewer.author} count=${reviewer.count} latest=${latest.updatedAt ?? latest.createdAt} ` +
+        `mode=${reviewer.mode}${verdict} "${noteExcerpt(latest.body)}"`
+    );
+  }
 }
 
 export function printStatus(state: PrActState, gate: ExitGate, stale = false): void {
@@ -66,6 +112,7 @@ export function printStatus(state: PrActState, gate: ExitGate, stale = false): v
       console.log(`    body: "${body}"`);
     }
   }
+  printWatchedNotes(state);
   const live = listWatches(process.cwd()).filter(l => l.alive && l.watch.pr === state.pr);
   const firstLive = live.at(0);
   console.log(

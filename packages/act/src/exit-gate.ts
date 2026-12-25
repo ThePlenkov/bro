@@ -128,6 +128,31 @@ function reviewerAndSastBlockers(state: PrActState): string[] {
   return out;
 }
 
+/** Watched-note blockers. Advisory visibility never gates; a configured
+ *  blockPattern is the operator's opt-in machine-verdict rule. An invalid
+ *  pattern blocks as a configuration defect because silently ignoring it
+ *  would weaken a gate the project explicitly declared. */
+function noteBlockers(state: PrActState): string[] {
+  const out: string[] = [];
+  for (const reviewer of state.noteReviewers ?? []) {
+    if (reviewer.invalidPattern !== undefined) {
+      const diagnosis =
+        reviewer.blockPattern === undefined
+          ? reviewer.invalidPattern
+          : `invalid blockPattern — ${reviewer.invalidPattern}`;
+      out.push(`note reviewer "${reviewer.author}" ${diagnosis} — fix act.noteReviewers`);
+      continue;
+    }
+    if (reviewer.matched && reviewer.blockPattern !== undefined) {
+      out.push(
+        `note reviewer "${reviewer.author}" latest head note matches blockPattern ` +
+          `/${reviewer.blockPattern}/ — read \`bro act notes ${state.pr} --since-head\``
+      );
+    }
+  }
+  return out;
+}
+
 /** Merge-shape blockers. BEHIND means the merge can't proceed without an
  *  update; BLOCKED is not listed — required-review blocks are intentionally
  *  bypassed via --admin, and UNSTABLE overlaps the all-checks ci_pending
@@ -190,6 +215,7 @@ function openPrBlockers(
   return [
     ...threadAndCiBlockers(state),
     ...reviewerAndSastBlockers(state),
+    ...noteBlockers(state),
     // The reopened-thread cycle-guard rides the report (see
     // reopenedBlockers) — it blocks, and its lines are part of blockers
     ...reopenedBlockers(state),
@@ -225,6 +251,9 @@ export function evaluateExitGate(
     alerts: state.alerts,
     // reopened threads DO block — the count rides along for the report
     reopened_threads: reopenedThreadsOf(state).length,
+    // absent when act.noteReviewers is unconfigured — JSON omits the key,
+    // which keeps the default status contract byte-compatible
+    notes_on_head: state.notesOnHead,
   };
   if (state.state !== 'OPEN') {
     return { ok: true, blockers: [], ...base };

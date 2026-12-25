@@ -92,7 +92,6 @@ import {
   reviewHost,
   sessionProject,
   type BusSubscription,
-  type IgnoreCheckRule,
   type ReviewFacade,
   type ReviewThread,
   type TaskStore,
@@ -100,7 +99,13 @@ import {
   printUsage,
   type ExitCode,
 } from '@broject/core';
-import { ACT_STATE_TTL_MS, hasLiveWatch, prStateCache, type PrActState, type PrStateCache } from '@broject/act';
+import {
+  ACT_STATE_TTL_MS,
+  hasLiveWatch,
+  prStateCache,
+  type PrActState,
+  type PrStateCache,
+} from '@broject/act';
 import { annotateThreads, judgeConfig, judgeFacade } from '@broject/judge';
 import {
   drivePolicy,
@@ -458,14 +463,7 @@ interface Ctx {
    *  re-probe stays uncached: a landed verdict must be this fetch's
    *  own. */
   stateCache: PrStateCache | null;
-  act: {
-    ignoreChecks: IgnoreCheckRule[];
-    maxRounds: number;
-    docsPaths: string[];
-    docsMaxRounds: number;
-    requireApproval: boolean;
-    approvers: string[];
-  };
+  act: ReturnType<typeof loadBroConfig>['act'];
   merge: boolean;
   json: boolean;
   connector?: string;
@@ -1265,7 +1263,9 @@ function driveDeps(ctx: Ctx): DriveDeps {
           claims: () => {
             const claims = ctx.claims;
             if (claims === undefined) return Promise.resolve([]);
-            return claims.list(ctx.project === undefined ? {} : { project: ctx.project }).catch(() => []);
+            return claims
+              .list(ctx.project === undefined ? {} : { project: ctx.project })
+              .catch(() => []);
           },
         }),
     judgeBudget: () => ({

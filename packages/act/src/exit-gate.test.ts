@@ -194,6 +194,72 @@ describe('evaluateExitGate', () => {
     assert.match(empty.blockers[0]!, /dismiss a stale review or wait for re-review/);
   });
 
+  it('blocks when a watched reviewer latest head note matches blockPattern', () => {
+    const gate = evaluateExitGate(
+      open({
+        notesOnHead: 1,
+        noteReviewers: [
+          {
+            author: 'spec-reconciler-bot',
+            mode: 'advisory',
+            blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+            count: 1,
+            matched: true,
+            latest: {
+              id: 'n1',
+              author: 'spec-reconciler-bot',
+              bot: true,
+              body: '2 Not met',
+              createdAt: '2026-01-02T00:00:00Z',
+            },
+          },
+        ],
+      })
+    );
+    assert.equal(gate.ok, false);
+    assert.equal(gate.notes_on_head, 1);
+    assert.match(gate.blockers[0]!, /spec-reconciler-bot/);
+    assert.match(gate.blockers[0]!, /blockPattern/);
+  });
+
+  it('advisory watched notes surface without blocking when the pattern is clean', () => {
+    const gate = evaluateExitGate(
+      open({
+        notesOnHead: 1,
+        noteReviewers: [
+          {
+            author: 'spec-reconciler-bot',
+            mode: 'advisory',
+            blockPattern: String.raw`\b[1-9][0-9]*\s+Not met\b`,
+            count: 1,
+            matched: false,
+          },
+        ],
+      })
+    );
+    assert.equal(gate.ok, true);
+    assert.equal(gate.notes_on_head, 1);
+  });
+
+  it('an invalid blockPattern blocks as a configuration defect', () => {
+    const gate = evaluateExitGate(
+      open({
+        noteReviewers: [
+          {
+            author: 'spec-reconciler-bot',
+            mode: 'gate',
+            blockPattern: '(',
+            count: 0,
+            matched: false,
+            invalidPattern: 'blockPattern is invalid or too long',
+          },
+        ],
+      })
+    );
+    assert.equal(gate.ok, false);
+    assert.match(gate.blockers[0]!, /invalid blockPattern/);
+  });
+
   it('is not blocked by stale pending statuses on a merged PR', () => {
     const g = evaluateExitGate(
       open({ state: 'MERGED', sastPending: 1, reviewersPending: 1, mergeable: 'UNKNOWN' })

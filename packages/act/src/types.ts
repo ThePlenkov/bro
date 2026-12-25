@@ -3,6 +3,7 @@
  * pr-state.ts, same semantics minus the shell plumbing.
  */
 import type { CheckInfo, MergeRoute, ReviewThread, VetoReview } from '@broject/core';
+import type { NoteReviewerState } from './notes.ts';
 import type { ReopenedThread } from './reopened.ts';
 
 export type { CheckInfo as PrCheck };
@@ -57,6 +58,17 @@ export interface PrActState {
   alerts: string[];
   /** Ruleset-required contexts absent from the head's check rollup. */
   requiredChecksMissing?: string[];
+  /** Head-scoped top-level notes authored by configured watched
+   *  reviewers. Absent when act.noteReviewers is empty or the host has
+   *  no notes capability — the signal is opt-in, never default cost. */
+  notesOnHead?: number;
+  /** False when missing commit/comment clock evidence made head scoping
+   *  fail open. Surfaced so a count is never over-sold as precise. */
+  notesHeadScoped?: boolean;
+  /** Latest-note evidence per configured watched reviewer. */
+  noteReviewers?: NoteReviewerState[];
+  /** Cache provenance for the note-reviewer configuration fingerprint. */
+  noteProbeKey?: string;
   /** Host review verdict ('APPROVED' etc.) — undefined when the facade
    *  can't say. Probed lazily via the facade's optional reviewDecision
    *  when meta doesn't carry it (GitLab approvals are a second call). */
@@ -131,4 +143,8 @@ export interface ExitGate {
   /** Reopened threads — see PrActState.reopenedThreads. These DO block;
    *  the count is here for the report. */
   reopened_threads: number;
+  /** Watched top-level notes on the current head — present only when
+   *  act.noteReviewers configures the read. Advisory by default; a
+   *  matching blockPattern adds a blocker. */
+  notes_on_head?: number;
 }
