@@ -5,7 +5,17 @@
  * the session armed 'act'. All host access goes through the resolved
  * ReviewFacade; this connector owns no vendor calls.
  */
-import { loadConfig, reviewHost, type Connector, type PrTarget } from '@broject/core';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  GIT_SYNC_PROBE_TIMEOUT_MS,
+  loadConfig,
+  reviewHost,
+  stateCommonDir,
+  type Connector,
+  type PrTarget,
+} from '@broject/core';
+import { terminalCoverage } from './coverage.ts';
 import { checkHistory } from './check-history.ts';
 import { bareUrl } from './wait.ts';
 import { evaluateExitGate } from './exit-gate.ts';
@@ -69,21 +79,10 @@ async function gateLine(dir: string, target?: PrTarget): Promise<string | null> 
   }
 }
 
-/** A live watch marker covering `pr` — any mode counts (the agent chose
- *  merge or watch-only deliberately); a dead-pid marker is unwatched by
- *  definition. `null` (store unreadable) is fail-open: a gate must never
- *  fabricate a block on a probe failure. */
-async function watchCover(dir: string, pr: number): Promise<boolean> {
-  try {
-    return (await hasLiveWatchAsync(dir, pr)) ?? true;
-  } catch {
-    return true;
-  }
-}
-
 interface PrProbe {
   pr: number;
   url: string;
+  repo: string;
   gate: ReturnType<typeof evaluateExitGate>;
 }
 
@@ -96,9 +95,10 @@ async function prProbe(dir: string): Promise<PrProbe | null> {
     if (!cur || cur.state !== 'OPEN') {
       return null;
     }
+    const repo = await resolvedRepo(rev);
     const state = await fetchPrActState(
       rev,
-      { repo: await resolvedRepo(rev), pr: cur.pr },
+      { repo, pr: cur.pr },
       {
         ignoreChecks: cfg.act.ignoreChecks,
         checkHistory: checkHistory(dir),
@@ -115,6 +115,7 @@ async function prProbe(dir: string): Promise<PrProbe | null> {
     return {
       pr: cur.pr,
       url: cur.url,
+      repo,
       gate: evaluateExitGate(state, { requireApproval: cfg.act.requireApproval }),
     };
   } catch {
@@ -203,6 +204,38 @@ async function watchLines(dir: string): Promise<string[]> {
   }
 }
 
+/** PRs this session acted on — the detail lines of its act-arm marker
+ *  (`<git-common-dir>/bro/hooks/<session>.act`, one `#<pr>` per line,
+ *  written by the post-tool arming in the cli). No marker or no session
+ *  id is an empty sweep, never an error. */
+function actedPrs(dir: string, sessionId: string | undefined): number[] {
+  if (!sessionId) {
+    return [];
+  }
+  const common = stateCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
+  if (common === null) {
+    return [];
+  }
+  const safe = sessionId.replace(/[^A-Za-z0-9_.-]/g, '');
+  if (safe === '') {
+    return [];
+  }
+  try {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- store paths derive from the git common dir plus an integer PR; dynamic config-root paths are the design, same contract as bro/watches + bro/act-state
+    const text = readFileSync(join(common, 'bro', 'hooks', `${safe}.act`), 'utf8');
+    const prs = new Set<number>();
+    for (const line of text.split('\n').slice(1)) {
+      const m = /^#(\d{1,7})\s*$/.exec(line.trim());
+      if (m) {
+        prs.add(Number(m[1]));
+      }
+    }
+    return [...prs];
+  } catch {
+    return [];
+  }
+}
+
 export const actConnector: Connector = {
   name: 'act',
   hooks: () => ({
@@ -233,49 +266,95 @@ export const actConnector: Connector = {
     },
     async stopGate(ctx) {
       const p = await prProbe(ctx.dir);
-      if (!p) {
-        return [];
-      }
-      const watched = await watchCover(ctx.dir, p.pr);
-      const head = `bro: PR [#${p.pr}](${p.url})`;
-      if (!p.gate.ok) {
-        const line = `${head}: ${p.gate.blockers.join('; ')}`;
-        const watchNote = watched ? 'live act watch' : 'no live act watch';
-        return [
-          {
+      const out: import('@broject/core').GateContribution[] = [];
+      if (p) {
+        const cov = await terminalCoverage(ctx.dir, { repo: p.repo, pr: p.pr });
+        const watched = cov.watch;
+        const head = `bro: PR [#${p.pr}](${p.url})`;
+        // coverage converts ownership, not the gate: a covered PR has a
+        // named continuation (watch/debt/handoff — or it already landed),
+        // so the red gate is the owner's work queue, not this session's
+        // hard stop (spec bro-1623). Uncovered stays the hard stop it
+        // always was.
+        const coverNote = cov.covered ? `covered by ${cov.mechanisms.join('+') || 'terminal state'}` : '';
+        if (!p.gate.ok) {
+          const line = `${head}: ${p.gate.blockers.join('; ')}`;
+          const watchNote = watched ? 'live act watch' : 'no live act watch';
+          out.push({
+            aspect: 'act',
+            ...(cov.covered
+              ? {}
+              : {
+                  block:
+                    `${line} (${watchNote}) — ` +
+                    'two policies, never one: review threads — fix inline or defer ' +
+                    'to a debt bead (reply + resolve), and past the round cap ' +
+                    '(act.maxRounds — tighter on docs-only PRs) only defer counts. ' +
+                    'The cap governs THREADS ONLY: a failing check is never covered ' +
+                    'by it and stays work until green — and never explain a red ' +
+                    'check away without running the local oracle at least once ' +
+                    '(cs check / Sonar public API / Codacy annotations via gh). ' +
+                    'List with `bro act threads`; recheck `bro act status`. ' +
+                    'Or pass ownership: `bro act handoff ' +
+                    `${p.pr} --owner <who>\` records the continuation`,
+                }),
+            armedHint: cov.covered ? `${line} (${coverNote})` : undefined,
+            passive: `${line} (${watchNote}; current branch — this session did not touch it)`,
+          });
+        } else if (!cov.covered) {
+          // green gate is not "done" — a pushed PR ends the turn only while
+          // somebody keeps polling it. A turn-bound `act wait` dies with the
+          // turn (bro-97lk): the block points at the self-detaching form
+          // (bro-b16er).
+          const line = `${head}: gate OK but no live act watch`;
+          out.push({
             aspect: 'act',
             block:
-              `${line} (${watchNote}) — ` +
-              'two policies, never one: review threads — fix inline or defer ' +
-              'to a debt bead (reply + resolve), and past the round cap ' +
-              '(act.maxRounds — tighter on docs-only PRs) only defer counts. ' +
-              'The cap governs THREADS ONLY: a failing check is never covered ' +
-              'by it and stays work until green — and never explain a red ' +
-              'check away without running the local oracle at least once ' +
-              '(cs check / Sonar public API / Codacy annotations via gh). ' +
-              'List with `bro act threads`; recheck `bro act status`',
-            passive: `${line} (${watchNote}; current branch — this session did not touch it)`,
-          },
-        ];
+              `${line} — arm one: \`bro act wait ${p.pr} --merge --cleanup --detach\` ` +
+              '(a watcher in a turn-bound shell dies with the turn); or state ' +
+              'the exact open state and stop again',
+            passive: `${line} (current branch — this session did not touch it)`,
+          });
+        }
       }
-      if (watched) {
-        return [];
-      }
-      // green gate is not "done" — a pushed PR ends the turn only while
-      // somebody keeps polling it. A turn-bound `act wait` dies with the
-      // turn (bro-97lk): the block points at the self-detaching form
-      // (bro-b16er).
-      const line = `${head}: gate OK but no live act watch`;
-      return [
-        {
+      // bro-1623 sweep: the current-branch probe covers one PR — an
+      // orchestrator acting on several owns them all. The act-arm
+      // marker's detail lines name every PR this session touched;
+      // anything still open-or-unknown with zero coverage blocks the
+      // stop. Same-repo only: the arm record lives in this repo's
+      // common dir, so a foreign PR number cannot appear here.
+      let sweepRepo: string | null = null;
+      for (const pr of actedPrs(ctx.dir, ctx.sessionId)) {
+        if (p && pr === p.pr) {
+          continue;
+        }
+        if (sweepRepo === null) {
+          if (p) {
+            sweepRepo = p.repo;
+          } else {
+            try {
+              const rev = reviewHost(ctx.dir, loadConfig(ctx.dir).connectors, { quiet: true });
+              sweepRepo = await resolvedRepo(rev);
+            } catch {
+              sweepRepo = '';
+            }
+          }
+        }
+        const cov = await terminalCoverage(ctx.dir, { repo: sweepRepo, pr });
+        if (cov.covered) {
+          continue;
+        }
+        out.push({
           aspect: 'act',
           block:
-            `${line} — arm one: \`bro act wait ${p.pr} --merge --cleanup --detach\` ` +
-            '(a watcher in a turn-bound shell dies with the turn); or state ' +
-            'the exact open state and stop again',
-          passive: `${line} (current branch — this session did not touch it)`,
-        },
-      ];
+            `bro: PR #${pr}: open and uncovered — this session acted on it and nothing owns ` +
+            'the continuation. Coverage is one of: ' +
+            `\`bro act wait ${pr} --merge --detach\` (watch), ` +
+            `a debt bead referencing #${pr} (debt), ` +
+            `\`bro act handoff ${pr} --owner <who>\` (handoff)`,
+        });
+      }
+      return out;
     },
   }),
   // mode gating (specs/bro-izpyk.2.md): the act gate is code-plane

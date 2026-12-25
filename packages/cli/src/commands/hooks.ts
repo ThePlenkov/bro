@@ -1228,7 +1228,7 @@ function actArmDetail(c: string): string {
   // bus would act on.
   // both spellings: `bro act wait 599` and `bro act wait --pr 599`
   const m =
-    /\bact\s+(?:status|wait|threads|resolve|reply|merge|rearm)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
+    /\bact\s+(?:status|wait|threads|resolve|reply|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
       c
     );
   if (m !== null) {

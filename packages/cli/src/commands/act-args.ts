@@ -51,7 +51,12 @@ Commands:
                                     Dismiss stale veto reviews — standing
                                     CHANGES_REQUESTED reviews whose referenced
                                     threads all resolved+outdated; a live veto
-                                    is refused (re-review is the reviewer's call)`,
+                                    is refused (re-review is the reviewer's call)
+  handoff [PR] --owner WHO [--note T]
+                                    Record handoff coverage for the PR (bro-1623):
+                                    the continuation belongs to WHO — the coverage
+                                    probe reads the record, the stop guard stays
+                                    silent; --clear drops the record`,
     exitCode
   );
 }
@@ -79,7 +84,8 @@ export type ResolvedTarget = PrTarget & { source: 'explicit' | 'branch' | 'auto'
 function prArgFrom(argv: string[]): string | null {
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+    // eslint-disable-next-line security/detect-object-injection -- indexed read inside the loop's own bounds; the scanner's generic sink, not a controllable index
+    const arg = argv[i] ?? '';
     if (arg.startsWith('--')) {
       if (VALUE_FLAGS.has(arg)) {
         i += 1;
@@ -92,6 +98,7 @@ function prArgFrom(argv: string[]): string | null {
   // target; indexOf('--pr') missed the `=` form and let a mutation fall
   // through to the branch's PR (codeant on #1181). A bare `--pr` now
   // fails as a usage error instead of silently dropping to implicit.
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- positional[0] IS undefined for an empty argv at runtime; the indexed-access type lies under this tsconfig
   return flag(argv, '--pr') ?? positional[0] ?? null;
 }
 
@@ -188,7 +195,7 @@ export function threadArg(argv: string[]): string {
     console.error('error: --thread required');
     usage();
   }
-  return id!;
+  return id as string;
 }
 
 export function commentArg(argv: string[]): string | null {

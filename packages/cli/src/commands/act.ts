@@ -18,10 +18,13 @@ import {
   type ActThreadVerdict,
   checkHistory,
   evaluateExitGate,
+  clearHandoff,
   fetchPrActState,
   prStateCache,
+  readHandoff,
   resolveLedger,
   staleStatus,
+  writeHandoff,
 } from '@broject/act';
 import {
   CommandError,
@@ -552,6 +555,48 @@ async function cmdDefer(argv: string[]): Promise<void> {
  *  <thread_id><TAB><comment> per line — a resolve sweep over N threads
  *  under one verdict comment is one command, not a hand-rolled loop
  *  (bro-71a10). Commentless lines resolve silently (the fix verdict). */
+
+/** `bro act handoff` — terminal coverage's third mechanism (spec
+ *  bro-1623): record that the PR's continuation belongs to a named
+ *  owner, or clear the record when coverage moves elsewhere. Local
+ *  store only — no host calls; the coverage probe reads what this
+ *  writes. */
+async function cmdHandoff(argv: string[]): Promise<void> {
+  const rev = reviewHost(undefined, loadBroConfig().connectors);
+  const t = resolvePr(rev, argv);
+  const json = argv.includes('--json');
+  if (argv.includes('--clear')) {
+    clearHandoff(process.cwd(), t.pr);
+    const out = { pr: t.pr, handoff: null, cleared: true };
+    if (json) {
+      console.log(JSON.stringify(out));
+    } else {
+      console.error(`act: handoff cleared for #${t.pr}`);
+    }
+    return;
+  }
+  const owner = flag(argv, '--owner');
+  if (!owner) {
+    throw new CommandError('act handoff needs --owner <who> (or --clear)', { kind: 'usage' });
+  }
+  const note = flag(argv, '--note');
+  const path = writeHandoff(process.cwd(), t.pr, {
+    owner,
+    ...(note ? { note } : {}),
+  });
+  if (path === null) {
+    throw new CommandError('act handoff: no writable state store (not in a repository?)', {
+      kind: 'runtime',
+    });
+  }
+  const rec = readHandoff(process.cwd(), t.pr);
+  if (json) {
+    console.log(JSON.stringify({ pr: t.pr, handoff: rec }));
+  } else {
+    console.error(`act: #${t.pr} handoff recorded — owner ${owner}`);
+  }
+}
+
 function cmdResolve(argv: string[]): void {
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
   const rev = reviewHost(undefined, loadBroConfig().connectors);
@@ -646,6 +691,7 @@ const COMMANDS = new Map<string, (argv: string[]) => void | Promise<void>>([
   ['threads', cmdThreads],
   ['resolve', cmdResolve],
   ['defer', cmdDefer],
+  ['handoff', cmdHandoff],
   ['reply', cmdReply],
   ['dismiss', cmdDismiss],
 ]);

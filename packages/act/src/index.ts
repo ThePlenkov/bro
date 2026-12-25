@@ -13,6 +13,11 @@ export {
   prStateCache,
 } from './state-cache.ts';
 export type { PrStateCache } from './state-cache.ts';
+export { terminalCoverage } from './coverage.ts';
+export type { TerminalCoverage } from './coverage.ts';
+export { clearHandoff, listHandoffs, readHandoff, writeHandoff } from './handoff.ts';
+export type { HandoffRecord } from './handoff.ts';
+export { readCachedTerminalState } from './state-cache.ts';
 export { evaluateExitGate } from './exit-gate.ts';
 export { docsOnly, effectiveMaxRounds, isDocsPath } from './docs.ts';
 export { gatePending, waitForGate } from './wait.ts';

@@ -35,6 +35,7 @@ import {
   staleStatus,
   waitForGate,
   watchVerdict,
+  writeHandoff,
   digestGatedFetcher,
 } from '@broject/act';
 import {
@@ -434,6 +435,22 @@ async function settleUnlandedWait(ctx: WaitSettleCtx, timeout: number): Promise<
     await harvestClosedPr(rev, t, res.state.state, argv);
   }
   if (res.timedOut || !res.gate.ok) {
+    // coverage relay (spec bro-1623): the wait ends while the PR is
+    // still open — ownership must pass, not lapse. Before the marker
+    // retires, the settle writes the handoff record: the blockers are
+    // the verdict's payload, the owner is the bead the wait was
+    // closing for or, failing that, whoever the session-end guard
+    // wakes. A merged/closed settle never reaches here — terminal PRs
+    // need no coverage.
+    if (res.state.state === 'OPEN') {
+      writeHandoff(process.cwd(), t.pr, {
+        owner: flag(argv, '--bead') ?? 'the next session in this repo',
+        blockers: res.gate.blockers,
+        note: res.timedOut
+          ? `act wait timed out after ${timeout}m — the gate never proved itself`
+          : 'act wait settled blocked by the exit gate',
+      });
+    }
     throw new CommandError(
       res.timedOut ? 'act wait timed out' : 'act wait blocked by the exit gate',
       { kind: 'runtime' }
