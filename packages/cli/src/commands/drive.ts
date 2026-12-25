@@ -224,11 +224,16 @@ async function armCoverageWait(dir: string, pr: number, merge: boolean): Promise
   }
   const args = [SELF_ENTRY, 'act', 'wait', String(pr), '--detach', ...(merge ? ['--merge'] : [])];
   return new Promise(resolve => {
+    // detached + unref: the arming child must outlive the drive — a
+    // SIGINT to the drive's process group must not kill the arm
+    // mid-write, or the PR is uncovered exactly when coverage matters
     const child = spawn(process.execPath, args, {
       cwd: dir,
+      detached: true,
       stdio: 'ignore',
       env: process.env,
     });
+    child.unref();
     const timer = setTimeout(() => {
       child.kill();
       resolve(false);
