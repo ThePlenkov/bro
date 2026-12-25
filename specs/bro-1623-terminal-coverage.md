@@ -38,11 +38,31 @@ An open PR has **terminal coverage** when at least one of:
    the `--merge` landing).
 2. **Debt coverage** — an open bead references the PR and names the
    remaining work (the bead queue owns the continuation).
-3. **Handoff coverage** — an explicit handoff recorded for the PR
-   naming every blocker and its owner (a human owns the continuation).
+3. **Handoff coverage** — a handoff record exists for the PR naming
+   every blocker and its owner (a human owns the continuation). The
+   record is a file `<git-common-dir>/bro/handoffs/<pr>.json` —
+   `{ owner, blockers, recordedAt, note? }` — written by
+   `bro review act handoff <PR> --owner <who> [--note …]` and by the
+   coverage relay below. A local file, not a bead: handoffs must work
+   in repos without `.beads`, and they must survive bead-queue
+   hygiene (a closed bead is not a handoff cancellation).
 
 A PR that is open and has none of the three is **uncovered** — the
 incident state.
+
+### Coverage is a relay, never a lapse
+
+Coverage is per-open-PR, not per-mechanism: when one mechanism ends
+without landing the PR, it must pass ownership before exiting. The
+bounded `act wait` is the case that matters — it settles or times out
+while the PR may still be open. The settle path gains a coverage
+step: a settle that did not merge or close the PR writes a handoff
+record (owner: the arming session or `drive`, blockers: the settle
+verdict's blockers) before removing its watch marker. The settle
+terminal output already reports the verdict; the record is what keeps
+the guard silent. A green settle that merged needs no record — the PR
+is not open. This relay is what makes watch coverage *terminal*
+rather than a 45-minute lease on coverage.
 
 ## Design
 
@@ -55,9 +75,12 @@ attempts exhausted, circuit-broken, blocked with no wait — the verdict
 is incomplete until coverage exists. Drive already knows how to arm
 detached waits; the terminal path gains a coverage step:
 
-- attempts exhausted / circuit-broken → arm `act wait --merge --detach`
-  for the PR (CI may still go green; the landing is wanted regardless
-  of who broke the loop), OR create the debt bead when arming is
+- attempts exhausted / circuit-broken → arm a detached `act wait`
+  for the PR **in the run's own merge mode** — `--merge` only when
+  the run was merging; a `drive.merge: 'never'` or `--no-merge` run
+  arms `--no-merge` (CI may still go green and the verdict is wanted
+  either way; who lands the PR is the merge mode's decision, not the
+  coverage step's), OR create the debt bead when arming is
   impossible, AND record which in the verdict detail.
 - if neither succeeds, the drive verdict itself is `error` — a silent
   uncovered drop is worse than a loud failure.
@@ -70,12 +93,20 @@ and has no terminal coverage. Same severity as unresolved threads:
 stop once, name the exact remedy:
 
 ```
-bro review act wait <PR> --merge --detach   # watch coverage
-bd create "…" --pr <PR>                     # debt coverage
+bro review act wait <PR> --merge --detach    # watch coverage
+bd create "…" --pr <PR>                      # debt coverage
+bro review act handoff <PR> --owner <who>    # handoff coverage
 ```
 
-The coverage check is local-state only (watch markers, beads) — no
-host calls in a hook. One probe of each store, milliseconds.
+The coverage check is local-state only (watch markers, beads, handoff
+records) — no host calls in a hook. One probe of each store,
+milliseconds. Openness is answered from the shared act state cache,
+which the session's own act work almost always populated moments
+ago: a cached terminal state (`MERGED`/`CLOSED`) clears the finding —
+an externally landed PR is not uncovered no matter what the markers
+say. No cache entry means assume-open: the false positive costs the
+agent one `bro act status` look and is preferred over a false
+dismissal, which recreates the incident.
 
 ### What this is not
 
@@ -95,7 +126,15 @@ host calls in a hook. One probe of each store, milliseconds.
 ## Verification
 
 - e2e: drive terminal verdict with attempts exhausted → wait marker
-  armed, verdict detail names it.
+  armed, verdict detail names it; a `drive.merge: 'never'` run arms
+  `--no-merge`.
 - e2e: session-end with an acted-on open PR and no coverage → the
   guard fires once, names the remedies; with coverage → silent.
-- unit: coverage probe reads markers + beads without host calls.
+- e2e: handoff-only coverage (record written via `bro review act
+  handoff`, no marker, no bead) → guard silent.
+- e2e: bounded `act wait` settling on a still-open PR → handoff
+  record written before the marker retires; coverage never lapses.
+- e2e: externally merged PR with no coverage → guard silent (cache
+  carries the terminal state).
+- unit: coverage probe reads markers + beads + handoff records
+  without host calls.
