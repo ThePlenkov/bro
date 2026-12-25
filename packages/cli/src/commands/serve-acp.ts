@@ -61,7 +61,7 @@ import type {
   AcpRetainedSession,
   ProviderWireOpts,
 } from '@broject/providers';
-import { LockTimeout, SpawnError, facade, sessionProject } from '@broject/core';
+import { LockTimeout, SpawnError, facade, sessionProjectAsync } from '@broject/core';
 import type { LedgerFacade } from '@broject/core';
 import {
   acpLinkPool,
@@ -329,17 +329,26 @@ export function acpTransport(
     ledgerResolved ??= facade('ledger', { dir: cfg.cwd }, { prefer });
     return ledgerResolved;
   };
-  /** Best-effort — a ledger hiccup must not fail the session it observes. */
+  /** Best-effort — a ledger hiccup must not fail the session it observes.
+   *  The writes run through ONE promise chain: an open's registration
+   *  may defer past the response (the bounded project probe), and a
+   *  close that lands meanwhile must not overtake it — live→ended in
+   *  call order, never the reverse. */
+  let ledgerChain: Promise<void> = Promise.resolve();
   const withLedger = (fn: (ledger: LedgerFacade) => Promise<void> | undefined): void => {
     try {
       const ledger = ledgerOf();
       if (ledger === undefined) {
         return;
       }
-      const p = fn(ledger);
-      p?.catch(() => {
-        // the row stays whatever it was — never a wire failure
-      });
+      ledgerChain = ledgerChain
+        .then(async () => {
+          await fn(ledger);
+        })
+        .catch(() => {
+          // the row stays whatever it was — never a wire failure; the
+          // chain itself must stay alive for the next write
+        });
     } catch {
       // facade resolution failed — same degrade
     }
@@ -741,8 +750,12 @@ export function acpTransport(
       brokered.sessSpan = sessSpan;
       const parent = sessionParentOf(process.env);
       const acpCwd = typeof params.cwd === 'string' && params.cwd !== '' ? params.cwd : undefined;
-      withLedger(ledger =>
-        ledger.registerSession?.({
+      withLedger(async ledger => {
+        // the project probe is a bounded async git call — off the
+        // synchronous accept path: the client picks `cwd`, and a hung
+        // network mount there must never stall the serve loop
+        const project = acpCwd === undefined ? undefined : await sessionProjectAsync(acpCwd);
+        await ledger.registerSession?.({
           host: 'acp',
           sid: retained.sessionId,
           origin: 'acp-child',
@@ -751,9 +764,9 @@ export function acpTransport(
           ...(otelEndpoint() !== undefined ? { traceId: sessSpan.ctx.traceId } : {}),
           state: 'live',
           cwd: acpCwd,
-          project: acpCwd === undefined ? undefined : sessionProject(acpCwd),
-        })
-      );
+          project,
+        });
+      });
       // conn.closed may have settled mid-retain — dropConn already
       // ran and can never see this session: close it upstream +
       // drop the handle now or it orphans on a dead connection

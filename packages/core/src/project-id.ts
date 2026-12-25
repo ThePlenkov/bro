@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { gitCommonDir } from './git.ts';
-import { remoteUrl } from './connectors.ts';
+import { gitCommonDir, gitCommonDirAsync } from './git.ts';
+import { remoteUrl, remoteUrlAsync } from './connectors.ts';
 
 interface RemoteParts {
   host: string;
@@ -110,5 +110,21 @@ export function projectId(dir: string): string {
     throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
   }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir
+  return digest(realpathSync(common));
+}
+
+/** Bounded async twin of projectId — serve paths anchor client-supplied
+ *  cwds where a spawnSync with no deadline could stall the event loop
+ *  on a hung network mount; both probes carry the sync probe budget. */
+export async function projectIdAsync(dir: string): Promise<string> {
+  const remote = await remoteUrlAsync(dir);
+  if (remote !== undefined) {
+    return digest(normalizeRemote(remote));
+  }
+  const common = await gitCommonDirAsync(dir);
+  if (common === null) {
+    throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir, same trust boundary as the sync twin
   return digest(realpathSync(common));
 }

@@ -468,6 +468,7 @@ export {
   ledgerFacade,
   openLedgerStore,
   sessionProject,
+  sessionProjectAsync,
   sessionSnapshotProject,
   spoolCursorKey,
 } from './ledger-store.ts';
@@ -575,7 +576,7 @@ export type {
   LeaseStore,
   LocalLeaseStoreOptions,
 } from './leases.ts';
-export { normalizeRemote, projectId } from './project-id.ts';
+export { normalizeRemote, projectId, projectIdAsync } from './project-id.ts';
 export {
   GUARD_DEFAULT_BUDGET,
   GUARD_EVENTS,

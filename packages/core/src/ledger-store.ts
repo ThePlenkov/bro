@@ -45,7 +45,7 @@ import type {
   StatsQuery,
 } from './ledger.ts';
 import { isMode, isSessionOrigin } from './ledger.ts';
-import { projectId } from './project-id.ts';
+import { projectId, projectIdAsync } from './project-id.ts';
 
 /** The sqlite handle — node:sqlite's shape, narrowed to what the store
  *  uses (same narrowing as devin/usage.ts). */
@@ -294,6 +294,22 @@ function canonicalRealpath(cwd: string): string {
 export function sessionProject(cwd: string): string | undefined {
   try {
     return projectId(cwd);
+  } catch {
+    // no remote and no git common dir — the folder itself is the project
+  }
+  try {
+    return digest(canonicalRealpath(cwd));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Bounded async twin of sessionProject — the serve path anchors
+ *  client-supplied cwds, where a spawnSync with no deadline could stall
+ *  the event loop; both probes carry the sync probe budget. */
+export async function sessionProjectAsync(cwd: string): Promise<string | undefined> {
+  try {
+    return await projectIdAsync(cwd);
   } catch {
     // no remote and no git common dir — the folder itself is the project
   }

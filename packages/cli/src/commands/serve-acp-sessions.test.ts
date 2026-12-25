@@ -10,7 +10,7 @@ import { client, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk
 import type { ClientContext, InitializeRequest } from '@agentclientprotocol/sdk';
 import { createHttpStream } from '@agentclientprotocol/sdk/experimental/http-client';
 import { fakeAcpAgent, type FakeAcpAgent } from '@broject/providers/testkit';
-import type { LedgerFacade } from '@broject/core';
+import { ledgerFacade, sessionProject, type LedgerFacade } from '@broject/core';
 import { acpTransport } from './serve-acp.ts';
 import { ledgerFixture } from './ledger-testkit.ts';
 import { authHeaders, listen, serveDeps as deps } from './serve-testkit.ts';
@@ -58,11 +58,11 @@ const listenAcp = async (
 /** initialize + session/new — the accepted-open path every test walks.
  *  A setup failure closes the client before rethrowing — no caller ever
  *  receives a half-open handle. */
-const openSession = async (url: string) => {
+const openSession = async (url: string, cwd: string) => {
   const c = openClient(url);
   try {
     await c.agent.request('initialize', INIT_PARAMS);
-    await c.agent.request('session/new', { cwd: '/w', mcpServers: [] });
+    await c.agent.request('session/new', { cwd, mcpServers: [] });
   } catch (err) {
     await c.close();
     throw err;
@@ -75,7 +75,8 @@ const openSession = async (url: string) => {
  *  closes its own client) before the error escapes. */
 const openAcpSession = async (
   fake: FakeAcpAgent,
-  ledger: LedgerFacade
+  ledger: LedgerFacade,
+  cwd = '/w'
 ): Promise<{
   url: string;
   client: ReturnType<typeof openClient>;
@@ -83,7 +84,7 @@ const openAcpSession = async (
 }> => {
   const server = await listenAcp(fake, ledger);
   try {
-    const s = await openSession(server.url);
+    const s = await openSession(server.url, cwd);
     const closeAll = async (): Promise<void> => {
       await s.close();
       await server.close();
@@ -94,6 +95,31 @@ const openAcpSession = async (
     throw err;
   }
 };
+
+/** The registration defers past the response (the bounded project probe
+ *  runs off the accept path) — reads poll for a row SATISFYING the
+ *  expectation, bounded; an earlier row of a previous lifecycle must
+ *  not satisfy a later assertion. */
+async function untilRow(
+  ledger: LedgerFacade,
+  what: string,
+  query: { host: string; sid?: string } = { host: 'acp' },
+  expect?: (row: Awaited<ReturnType<LedgerFacade['sessions']>>[number]) => boolean,
+  ms = 10_000
+): Promise< Awaited<ReturnType<LedgerFacade['sessions']>>[number] | undefined> {
+  const t0 = Date.now();
+  for (;;) {
+    const rows = await ledger.sessions(query);
+    const row = rows[0];
+    if (row !== undefined && (expect === undefined || expect(row))) {
+      return row;
+    }
+    if (Date.now() - t0 > ms) {
+      throw new Error(`untilRow() timed out — ${what} (last: ${JSON.stringify(rows[0] ?? null)})`);
+    }
+    await new Promise(r => setTimeout(r, 20));
+  }
+}
 
 describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)', () => {
   test('an accepted session/new registers host=acp, the upstream sid, acp-child and the serve trace id', async () => {
@@ -106,12 +132,14 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     process.env.TRACEPARENT = `00-${trace}-${'7'.repeat(16)}-01`;
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
+    // a real directory as the session cwd — the project anchor must be
+    // the same identity `bro sessions --project` filters on
+    const cwd = f.dir;
+    const project = sessionProject(cwd);
     let s: Awaited<ReturnType<typeof openAcpSession>> | undefined;
     try {
-      s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
-      const rows = await f.ledger.sessions({ host: 'acp' });
-      assert.equal(rows.length, 1);
-      const row = rows[0]!;
+      s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger, cwd);
+      const row = (await untilRow(f.ledger, 'the accepted session row'))!;
       assert.equal(row.sid, 'sess-1');
       assert.equal(row.origin, 'acp-child');
       assert.equal(row.state, 'live');
@@ -119,8 +147,11 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
       // serve plane honors the process trace, not a fresh root
       assert.equal(row.traceId, trace);
       // the session's cwd anchors it for the project-scoped reads
-      assert.equal(row.cwd, '/w');
-      assert.notEqual(row.project, undefined);
+      assert.equal(row.cwd, cwd);
+      assert.equal(row.project, project);
+      const inProject = await f.ledger.sessions({ project });
+      assert.equal(inProject.length, 1);
+      assert.equal(inProject[0]?.sid, 'sess-1');
     } finally {
       if (prevTp === undefined) delete process.env.TRACEPARENT;
       else process.env.TRACEPARENT = prevTp;
@@ -133,16 +164,23 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
 
   test('telemetry off — the row records no trace id that would join nothing', async () => {
     const f = ledgerFixture();
+    // the exporter endpoint AND the off-switch are both pinned: with no
+    // endpoint the gate stays closed regardless, so only the pair
+    // proves the off-switch itself closes it
     const prevOff = process.env.BRO_TELEMETRY;
+    const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     process.env.BRO_TELEMETRY = '0';
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
     const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
     try {
-      const row = (await f.ledger.sessions({ host: 'acp' }))[0]!;
+      const row = (await untilRow(f.ledger, 'the telemetry-off row'))!;
       assert.equal(row.traceId, null);
       assert.equal(row.state, 'live');
     } finally {
       if (prevOff === undefined) delete process.env.BRO_TELEMETRY;
       else process.env.BRO_TELEMETRY = prevOff;
+      if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
       await s.closeAll();
       f.cleanup();
     }
@@ -153,7 +191,9 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
     try {
       await s.client.agent.request('session/close', { sessionId: 'sess-1' });
-      const row = (await f.ledger.sessions({ host: 'acp', sid: 'sess-1' }))[0]!;
+      // the writes serialize through the ledger chain — the close's
+      // 'ended' lands after the open's 'live' by construction
+      const row = (await untilRow(f.ledger, 'the ended row', { host: 'acp', sid: 'sess-1' }, r => r.state === 'ended'))!;
       assert.equal(row.state, 'ended');
     } finally {
       await s.closeAll();
@@ -171,6 +211,9 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
         c.agent.request('session/new', { cwd: '/w', mcpServers: [] }),
         (e: unknown) => e instanceof RequestError
       );
+      // give the (nonexistent) registration the same deference the
+      // success path gets — nothing may appear
+      await new Promise(r => setTimeout(r, 300));
       assert.equal((await f.ledger.sessions()).length, 0);
     } finally {
       await c.close();
@@ -184,14 +227,21 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     const { url, close } = await listenAcp(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
     try {
       // first lifecycle: open → close → ended
-      const first = await openSession(url);
+      const first = await openSession(url, '/w');
       await first.client.agent.request('session/close', { sessionId: 'sess-1' });
       await first.close();
-      assert.equal((await f.ledger.sessions({ host: 'acp', sid: 'sess-1' }))[0]?.state, 'ended');
+      const ended = (await untilRow(f.ledger, 'the ended row', {
+        host: 'acp',
+        sid: 'sess-1',
+      }, r => r.state === 'ended'))!;
+      assert.equal(ended.state, 'ended');
       // the retry re-registers 'live' over the same key (the fake answers
       // the same upstream id) — origin and trace re-stamp with it
-      const retry = await openSession(url);
-      const row = (await f.ledger.sessions({ host: 'acp', sid: 'sess-1' }))[0]!;
+      const retry = await openSession(url, '/w');
+      const row = (await untilRow(f.ledger, 'the re-registered row', {
+        host: 'acp',
+        sid: 'sess-1',
+      }, r => r.state === 'live'))!;
       assert.equal(row.state, 'live');
       assert.equal(row.origin, 'acp-child');
       await retry.close();

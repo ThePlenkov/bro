@@ -85,6 +85,10 @@ const RUN = {
 describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
   test('the spawn stamps parentSid/parentHost/origin/traceId from its site knowledge, no sessions row', async () => {
     const fx = fixture();
+    // a configured exporter is what makes the trace id worth recording —
+    // pin it so the trace stamping is deterministic
+    const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
     try {
       commitSpawn(
         fx.repo,
@@ -112,6 +116,43 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
       // key to key a row with
       assert.deepEqual(await storedSessions(join(fx.repo, 'ledger.db')), []);
     } finally {
+      if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
+      fx.cleanup();
+    }
+  });
+
+  test('telemetry off — the registry edge records no trace id', () => {
+    const fx = fixture();
+    // the endpoint AND the off-switch are both pinned: with no endpoint
+    // the gate stays closed regardless, so only the pair proves the
+    // off-switch itself closes it
+    const prevOff = process.env.BRO_TELEMETRY;
+    const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    process.env.BRO_TELEMETRY = '0';
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
+    try {
+      commitSpawn(
+        fx.repo,
+        fx.home,
+        'native',
+        specOf(fx.repo, { TRACEPARENT: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01` }),
+        {
+          parentEnv: {
+            CLAUDE_SESSION_ID: 'parent-sess',
+            CLAUDE_PLUGIN_ROOT: '/plugins/claude',
+          } as NodeJS.ProcessEnv,
+        },
+        RUN
+      );
+      const entry = readAgentRegistry(fx.repo)['bro-w1i']!;
+      assert.equal(entry.traceId, undefined, 'a trace that joins no spans is not recorded');
+      assert.equal(entry.parentSid, 'parent-sess', 'the ancestry edge still rides');
+    } finally {
+      if (prevOff === undefined) delete process.env.BRO_TELEMETRY;
+      else process.env.BRO_TELEMETRY = prevOff;
+      if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
       fx.cleanup();
     }
   });
@@ -217,8 +258,11 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
 
   /** The spawn-failure lifecycle fixture — one commitSpawn with the
    *  claude-session env, the launch-failure mark, and the retry that
-   *  re-stamps over it. */
-  function commitFailedAndRetry(fx: Fixture): void {
+   *  re-stamps over it. Returns the cleanup that restores the pinned
+   *  exporter env (the trace stamping needs a configured endpoint). */
+  function commitFailedAndRetry(fx: Fixture): () => void {
+    const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
     const env = {
       BRO_SESSION_ID: 'parent-sess',
       CLAUDE_SESSION_ID: 'parent-sess',
@@ -248,6 +292,10 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
       { parentEnv: env },
       { ...RUN, runId: 'run-2', existing: readAgentRegistry(fx.repo)['bro-w1i'] }
     );
+    return () => {
+      if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
+    };
   }
 
   async function storedSessions(path: string): Promise<
@@ -273,8 +321,9 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
 
   test('a Route 2 spawn failure leaves the registry attempt only — no sessions row', async () => {
     const fx = fixture();
+    let restoreEp: (() => void) | undefined;
     try {
-      commitFailedAndRetry(fx);
+      restoreEp = commitFailedAndRetry(fx);
       const retried = readAgentRegistry(fx.repo)['bro-w1i']!;
       assert.equal(retried.spawnError, undefined, 'the fresh commit clears the dead run');
       assert.equal(retried.parentSid, 'parent-sess', 'the edge survives the failed attempt');
@@ -282,14 +331,16 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
       // before hooks land there is no native key — the ledger stays empty
       assert.deepEqual(await storedSessions(join(fx.repo, 'ledger.db')), []);
     } finally {
+      restoreEp?.();
       fx.cleanup();
     }
   });
 
   test('hooks land ONE enriched row over the retried edge — payload sid ≠ the pin', async () => {
     const fx = fixture();
+    let restoreEp: (() => void) | undefined;
     try {
-      commitFailedAndRetry(fx);
+      restoreEp = commitFailedAndRetry(fx);
       // the worker's own hooks land with a payload sid ≠ the pin — the
       // drain back-fills ONE enriched row from the registry edge. The
       // hook ts derives from the committed attempt (hooks fire after
@@ -332,6 +383,7 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
       assert.equal(s.origin, 'subagent');
       assert.equal(s.traceId, 'c'.repeat(32));
     } finally {
+      restoreEp?.();
       fx.cleanup();
     }
   });

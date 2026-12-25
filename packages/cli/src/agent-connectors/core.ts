@@ -143,7 +143,7 @@ import { captureLessons } from '@broject/learn';
 import { commandCliNames, commandWorkerClis, makeDevinConnector } from '@broject/devin';
 export { makeDevinConnector } from '@broject/devin';
 import { expandAgentCmd, LEARN_RETRO_CLOSEOUT, type LoopConfig, loopSection } from '@broject/loop';
-import { type AcpSeam, type FetchFn, otelEvent, otelParent } from '@broject/providers';
+import { type AcpSeam, type FetchFn, otelEndpoint, otelEvent, otelParent } from '@broject/providers';
 import { enterWorktree } from '../commands/work.ts';
 import { assertMutableConfig } from '../config-policy.ts';
 import { sessionParentOf } from '../hook-host.ts';
@@ -3509,7 +3509,13 @@ export function commitSpawn(
   // that resolves neither writes no edge. origin: herdr's workers are
   // herdr panes, every other connector spawn is a subagent.
   const parent = sessionParentOf(opts.parentEnv ?? process.env);
-  const edgeTraceId = otelParent(spec.env?.TRACEPARENT)?.traceId;
+  // the trace id records only when the worker's spans could actually
+  // join something: telemetry on (the spawner's own resolution or the
+  // endpoint the spawn hands down) — otherwise NULL, like the ACP gate
+  const telemetryOn =
+    otelEndpoint() !== undefined ||
+    (process.env.BRO_TELEMETRY !== '0' && spec.env?.OTEL_EXPORTER_OTLP_ENDPOINT !== undefined);
+  const edgeTraceId = telemetryOn ? otelParent(spec.env?.TRACEPARENT)?.traceId : undefined;
   const edgeOrigin: SessionOrigin = backend === 'herdr' ? 'herdr-worker' : 'subagent';
   const promptFile = join(home, `${agentId}.prompt.md`);
   const log = join(home, `${agentId}.log`);
