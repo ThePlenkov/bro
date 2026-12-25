@@ -8,7 +8,8 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { exits } from './command-test-harness.ts';
-import { headIsMerged, runGroomCommand } from './groom.ts';
+import { headIsMerged } from './groom-clean.ts';
+import { runGroomCommand } from './groom.ts';
 import { git, initRepo, inside, insideAsync } from './testrepo.ts';
 
 const commit = (cwd: string, msg: string, file?: string): void => {
