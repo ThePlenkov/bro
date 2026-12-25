@@ -41,6 +41,11 @@ export interface GateWake {
 }
 
 export interface WaitOptions {
+  /** Runs inside the retire path BEFORE the watch marker is removed —
+   *  the only ordering that closes the coverage relay's lapse window
+   *  (#1847). Receives the settle verdict; never awaited as a blocker
+   *  of the retire itself. */
+  beforeWatchEnd?: (result: GateWaitResult) => void;
   intervalMs?: number;
   timeoutMs?: number;
   /** Armed once before the loop: each interval sleep then races the
@@ -116,6 +121,7 @@ export async function waitForGate(
   const intervalMs = opts.intervalMs ?? 60_000;
   const maxErrors = opts.maxFetchErrors ?? 3;
   const deadline = Date.now() + (opts.timeoutMs ?? 45 * 60_000);
+  let settleResult: GateWaitResult | null = null;
   let marker: string | null = null;
   if (opts.watch) {
     // strip dir — it selects the marker root, not part of the stored schema
@@ -218,7 +224,8 @@ export async function waitForGate(
         // it is the wait running out of time, or settleWait would merge
         // before the review safety window completes (amazon-q/macroscope
         // on #1193)
-        return { state, gate, timedOut: gatePending(state) || greenUnproven, polls };
+        settleResult = { state, gate, timedOut: gatePending(state) || greenUnproven, polls };
+        return settleResult;
       }
       // cap the sleep at the deadline — a full-interval nap can overshoot
       // the configured timeout by up to intervalMs
@@ -226,6 +233,19 @@ export async function waitForGate(
     }
   } finally {
     waker?.close();
+    // the coverage relay must land BEFORE the marker retires — between
+    // retirement and the caller's post-return settle there is a window
+    // where the PR has neither a live watch nor a handoff, and a
+    // process dying in it recreates the uncovered state bro-1623
+    // exists to prevent (#1847, greptile+coderabbit on #1846). The
+    // hook never blocks the retire itself.
+    if (settleResult !== null) {
+      try {
+        opts.beforeWatchEnd?.(settleResult);
+      } catch {
+        // a hook failure must not strand the marker cleanup
+      }
+    }
     watchEnd(marker);
   }
 }
