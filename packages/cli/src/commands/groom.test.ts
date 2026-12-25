@@ -8,7 +8,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { exits } from './command-test-harness.ts';
-import { headIsMerged } from './groom-clean.ts';
+import { addAncestryEvidence, headIsMerged } from './groom-clean.ts';
 import { runGroomCommand } from './groom.ts';
 import { git, initRepo, inside, insideAsync } from './testrepo.ts';
 
@@ -231,6 +231,93 @@ describe('bro groom', () => {
       // no channel has evidence — kept
       assert.equal(headIsMerged(beyond, 'work/other', proof, new Map()), false);
       assert.equal(headIsMerged(beyond, 'work/other', undefined, new Map()), false);
+    });
+  });
+
+  test('coderabbit round: dry-run plans the branch retirements a real run performs', async () => {
+    const { root, main, wt } = groomFixture('bro-groom-11-');
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand(['--dry-run']));
+      assert.equal(cap.code, -1);
+      assert.equal(existsSync(wt), true, 'dry run removed nothing');
+      assert.equal(refExists(main, 'refs/heads/work/merged'), true);
+      // the branch plan must not hold a branch whose worktree the same
+      // plan removes — the old dry-run reported it kept (V17)
+      const printed = cap.out.join('');
+      assert.ok(printed.includes('would retire branch work/merged'), 'planned retirement');
+      assert.ok(!printed.includes('kept branch work/merged'), 'not held back by its own worktree');
+    });
+  });
+
+  test('coderabbit round: remote default branch never deleted regardless of target', async () => {
+    const { root, main } = initRepo('bro-groom-12-');
+    const bare = join(root, 'origin.git');
+    git(['init', '-q', '--bare', '-b', 'main', bare], root);
+    git(['remote', 'add', 'origin', bare], main);
+    git(['push', '-q', '-u', 'origin', 'main'], main);
+    // a dev branch ahead of main becomes the groom target
+    git(['switch', '-q', '-c', 'dev'], main);
+    commit(main, 'dev work', 'dev.txt');
+    git(['push', '-q', '-u', 'origin', 'dev'], main);
+    git(['switch', '-q', 'main'], main);
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand(['--remote']));
+      assert.equal(cap.code, -1);
+      const heads = git(['ls-remote', '--heads', bare], main);
+      assert.ok(heads.includes('refs/heads/main'), 'the remote default branch survives');
+      assert.ok(heads.includes('refs/heads/dev'), 'the target itself survives');
+    });
+  });
+
+  test('coderabbit round: remote delete skips a tip that moved past the proof', async () => {
+    const { root, main, wt } = groomFixture('bro-groom-13-');
+    const bare = join(root, 'origin.git');
+    git(['init', '-q', '--bare', '-b', 'main', bare], root);
+    git(['remote', 'add', 'origin', bare], main);
+    git(['push', '-q', '-u', 'origin', 'main'], main);
+    git(['push', '-q', 'origin', 'work/merged'], main);
+    // a concurrent contributor advances the REMOTE branch past the sha
+    // the local tracking ref (and this run's proof) still carries
+    const clone2 = join(root, 'clone2');
+    git(['clone', '-q', bare, clone2], root);
+    git(['config', 'user.email', 't@t'], clone2);
+    git(['config', 'user.name', 't'], clone2);
+    git(['switch', '-q', '-c', 'work/merged', 'origin/work/merged'], clone2);
+    commit(clone2, 'raced in', 'raced.txt');
+    git(['push', '-q', 'origin', 'work/merged'], clone2);
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand(['--remote']));
+      assert.equal(cap.code, -1);
+      const heads = git(['ls-remote', '--heads', bare], main);
+      assert.ok(heads.includes('work/merged'), 'the moved remote branch is kept, never deleted');
+      assert.ok(cap.out.join('').includes('the live tip moved past the proof'));
+    });
+  });
+
+  test('coderabbit round: addAncestryEvidence overwrites a stale host head', () => {
+    const { root, main } = initRepo('groom-anc-');
+    // work/stale: c1 → merged (ff) into main → advanced again with c2 →
+    // merged (ff) again. The host's recorded head stays c1 (stale) while
+    // the branch tip c2 is provably inside the tracking base (c2) — the
+    // stale host head must not block the retirement (coderabbit #1853).
+    git(['switch', '-q', '-c', 'work/stale'], main);
+    commit(main, 'pr work', 'h.txt');
+    const hostSeen = git(['rev-parse', 'HEAD'], main).trim();
+    git(['switch', '-q', 'main'], main);
+    git(['merge', '--ff-only', 'work/stale'], main);
+    git(['switch', '-q', 'work/stale'], main);
+    commit(main, 'more work', 'm.txt');
+    git(['switch', '-q', 'main'], main);
+    git(['merge', '--ff-only', 'work/stale'], main);
+    const proof = { remote: 'origin', ref: git(['rev-parse', 'HEAD'], main).trim() };
+    inside(main, root, () => {
+      const evidence = new Map([['work/stale', hostSeen]]);
+      addAncestryEvidence(evidence, 'main', proof);
+      assert.equal(evidence.get('work/stale'), proof.ref, 'stale host head overwritten');
+      // a host head that still contains the tip is kept
+      const kept = new Map([['work/keep', hostSeen]]);
+      addAncestryEvidence(kept, 'main', { remote: 'origin', ref: hostSeen });
+      assert.equal(kept.get('work/keep'), hostSeen, 'host head preserved when it proves the tip');
     });
   });
 });

@@ -21,8 +21,9 @@ outflow.
   offline `merge-base --is-ancestor` proof against the target's
   remote-tracking base. Unmerged work is **never** deleted — not even
   by `--force`.
-- `--force` bypasses only bro's liveness/dirty pre-checks; git's own
-  protections are never bypassed (a dirty `git switch` still fails).
+- `--force` bypasses only bro's dirty main-checkout pre-check; worktree
+  occupancy guards (live processes, sessions, registry claims) and every
+  merge proof stay unconditional.
 - The checkout and pull act on the **main** checkout — running groom
   from a linked worktree switches the main checkout and says so.
 - `pull --ff-only` only: a diverged upstream is a loud refusal (exit 1)

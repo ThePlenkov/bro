@@ -12,6 +12,7 @@
  */
 import { type ExitCode, EXIT, CommandError, gitTry } from '@broject/core';
 import {
+  defaultBranchName,
   deleteMergedLocalBranch,
   isAncestor,
   parseWorktreePorcelain,
@@ -105,9 +106,11 @@ function mergedPrHeads(prefer: Record<string, string> | undefined): Map<string, 
 }
 
 /** The offline channel — local branches whose tips are provably inside
- *  the remote-tracking base. Single-condition guards keep the loop
- *  flat; the target branch is never evidence for itself. */
-function addAncestryEvidence(
+ *  the remote-tracking base. The entry overwrites a host head that no
+ *  longer contains the tip: the ancestry proof is the fresher fact, and
+ *  planCleanup judges the tip against whatever head this map carries.
+ *  The target branch is never evidence for itself. */
+export function addAncestryEvidence(
   merged: Map<string, string>,
   target: string,
   proof: { remote: string; ref: string } | undefined
@@ -116,8 +119,12 @@ function addAncestryEvidence(
     return;
   }
   for (const { name, tip } of localBranches()) {
-    if (name === target || merged.has(name)) {
+    if (name === target) {
       continue;
+    }
+    const hostOid = merged.get(name);
+    if (hostOid !== undefined && isAncestor(tip, hostOid)) {
+      continue; // the host head already proves this tip
     }
     if (!isAncestor(tip, proof.ref)) {
       continue;
@@ -145,23 +152,35 @@ function cleanLocalLeg(ctx: GroomCtx): void {
   if (ctx.proof === undefined) {
     console.log(`groom: no remote-tracking ${ctx.target} — ancestry channel off (host only)`);
   }
-  retireMergedWorktrees(ctx);
+  const freed = retireMergedWorktrees(ctx);
   gitTry(['worktree', 'prune']);
-  retireMergedBranches(ctx);
+  retireMergedBranches(ctx, freed);
 }
 
 /** Worktree half of the clean-local leg — the SAME headIsMerged
  *  predicate the branch and remote legs use, so a squash-merged
- *  worktree retires on host evidence too. */
-function retireMergedWorktrees(ctx: GroomCtx): void {
+ *  worktree retires on host evidence too. Returns the branches whose
+ *  worktrees were removed (or, in a dry run, are planned for removal) —
+ *  the branch half must not count them as held (coderabbit #1853: the
+ *  dry-run plan must match what a real run retires). The verdict reads
+ *  the worktree's HEAD fresh — the listing's snapshot ages while legs
+ *  run, and removeMergedWorktree rechecks cleanliness and occupancy but
+ *  not HEAD. */
+function retireMergedWorktrees(ctx: GroomCtx): Set<string> {
+  const freed = new Set<string>();
   const worktrees = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
   for (const w of worktrees) {
     if (w.path === ctx.main.path || w.bare) {
       continue;
     }
-    if (!headIsMerged(w.head, w.branch, ctx.proof, ctx.evidence)) {
+    const fresh = gitTry(['-C', w.path, 'rev-parse', 'HEAD']);
+    const head = fresh.code === 0 ? fresh.out.trim() : w.head;
+    if (!headIsMerged(head, w.branch, ctx.proof, ctx.evidence)) {
       ctx.rep.keptWorktrees.push(w.path);
       continue;
+    }
+    if (w.branch !== undefined) {
+      freed.add(w.branch);
     }
     if (ctx.dryRun) {
       console.log(`groom: would remove worktree ${w.path}`);
@@ -172,18 +191,24 @@ function retireMergedWorktrees(ctx: GroomCtx): void {
       ctx.rep.removedWorktrees.push(w.path);
     } else {
       ctx.rep.keptWorktrees.push(w.path);
+      freed.delete(w.branch ?? '');
     }
   }
+  return freed;
 }
 
 /** Branch half of the clean-local leg — planCleanup owns the guards
  *  (current / protected / checked-out) and the tip-vs-merged-head
- *  proof; the ref's absence after the compare-and-delete is the truth. */
-function retireMergedBranches(ctx: GroomCtx): void {
+ *  proof; the ref's absence after the compare-and-delete is the truth.
+ *  `freedBranches` are the branches whose worktrees this run removed or
+ *  plans to remove — they stop counting as held so a dry run plans the
+ *  same retirements a real run performs (coderabbit #1853). */
+function retireMergedBranches(ctx: GroomCtx, freedBranches: Set<string>): void {
+  const held = new Set([...checkedOutBranches()].filter(b => !freedBranches.has(b)));
   const plan = planCleanup(
     localBranches().filter(({ name }) => name !== ctx.target),
     ctx.evidence,
-    { current: currentBranch(), checkedOut: checkedOutBranches() },
+    { current: currentBranch(), checkedOut: held },
     isAncestor
   );
   for (const { branch, reason } of plan.skip) {
@@ -214,15 +239,17 @@ function retireMergedBranches(ctx: GroomCtx): void {
 }
 
 /** Parsed remote branch rows on the target's tracking remote — the
- *  guard-only stage: HEAD, the target, and branches still hosting a
- *  local worktree never become candidates. Unparseable rows skip
- *  rather than crash. */
+ *  guard-only stage: HEAD, the target, the repo's default branch
+ *  (independent of the chosen target — `groom dev` must never admit
+ *  `main`), and branches still hosting a local worktree never become
+ *  candidates. Unparseable rows skip rather than crash. */
 function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
   if (ctx.proof === undefined) {
     return [];
   }
   const prefix = `${ctx.proof.remote}/`;
   const held = checkedOutBranches();
+  const repoDefault = defaultBranchName();
   const rows: Array<{ name: string; sha: string }> = [];
   const refs = gitTry([
     'for-each-ref',
@@ -236,7 +263,7 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
     }
     // for-each-ref only emits refnames under the queried prefix
     const name = ref.slice(prefix.length);
-    if (name === 'HEAD' || name === ctx.target) {
+    if (name === 'HEAD' || name === ctx.target || name === repoDefault) {
       continue;
     }
     if (held.has(name)) {
@@ -249,7 +276,10 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
 
 /** Clean-remote leg (opt-in): merged remote branches on the target's
  *  tracking remote retire under the shared predicate; a push mirror or
- *  a second host is never groomed by implication. */
+ *  a second host is never groomed by implication. Each delete re-reads
+ *  the LIVE tip first — the delete only fires when the remote still
+ *  holds the sha the proof judged; a concurrent push in between is kept,
+ *  never deleted (coderabbit #1853: the cached sha is not a lease). */
 function cleanRemoteLeg(ctx: GroomCtx): void {
   if (ctx.proof === undefined) {
     return;
@@ -263,6 +293,17 @@ function cleanRemoteLeg(ctx: GroomCtx): void {
     if (ctx.dryRun) {
       console.log(`groom: would delete ${prefix}${name}`);
       ctx.rep.deletedRemote.push(name);
+      continue;
+    }
+    const live = gitTry(['ls-remote', ctx.proof.remote, `refs/heads/${name}`], 30_000)
+      .out.trim()
+      .split('\t')[0]
+      .trim();
+    if (live === '' || live !== sha) {
+      console.log(
+        `groom: kept ${prefix}${name} — the live tip moved past the proof (${live || 'gone'})`
+      );
+      ctx.rep.keptRemote.push(name);
       continue;
     }
     if (gitTry(['push', ctx.proof.remote, '--delete', name]).code === 0) {
