@@ -1221,19 +1221,49 @@ function workArmDetail(c: string): string {
   return add ? worktreeTarget(c.slice(add.index + add[0].length)) : '';
 }
 
+// verbs that take ownership of the PR's continuation (spec bro-1623) —
+// a fix round, a merge, a watch, a recorded handoff. Status/threads/
+// annotations/rearm inspect; `gh pr view|checks|diff` inspect. Only
+// ownership verbs earn the `own:#<pr>` detail line the coverage sweep
+// reads — read-only inspection creates no ownership.
+const ACT_OWN_VERBS = /\bact\s+(?:wait|resolve|reply|merge|defer|handoff)\b/;
+const GH_OWN_VERBS = /\bgh\s+pr\s+(?:merge|comment|edit|ready|close|reopen)\b/;
+
 function actArmDetail(c: string): string {
   // The PR the command names — and ONLY that. The first number in the
   // command is not it: `bro act wait --interval 60` names a poll
   // interval, and a marker that claims PR #60 for it is a lie the
   // bus would act on.
-  // both spellings: `bro act wait 599` and `bro act wait --pr 599`
-  const m =
-    /\bact\s+(?:status|wait|threads|resolve|reply|merge|rearm)(?:\s+(\d{1,7})|\b[^\n]*?--pr\s+(\d{1,7}))/.exec(
-      c
-    );
-  if (m !== null) {
-    const pr = m.at(1) ?? m.at(2);
-    return pr === undefined ? '' : `#${pr}`;
+  // both spellings: `bro act wait 599` and `bro act wait --pr 599`.
+  // every hit counts: a compound command
+  // (`bro act handoff 7 --owner x && bro act handoff 8 --clear`) acts on
+  // every one of its targets, and recording only the first silently
+  // uncovers the rest (coderabbit on #1846)
+  // [^&|;\n] in the lazy arm — a command separator ends the match's
+  // ownership context, so `--pr` never binds across segments
+  const hits = [
+    ...c.matchAll(
+      /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^&|;\n]*?--pr(?:\s+|=)(\d{1,7}))/g
+    ),
+  ];
+  if (hits.length > 0) {
+    const lines: string[] = [];
+    for (const m of hits) {
+      const pr = m.at(1) ?? m.at(2);
+      if (pr === undefined) {
+        continue;
+      }
+      // ownership is per-match, never per-command: in
+      // `bro act handoff 7 --owner x && bro act status 8` only #7 is
+      // owned — claiming #8 would hard-block a stop over work this
+      // session never took on (greptile on the round-2 head)
+      const own = ACT_OWN_VERBS.test(m[0]);
+      lines.push(`#${pr}`);
+      if (own) {
+        lines.push(`own:#${pr}`);
+      }
+    }
+    return lines.join('\n');
   }
   const gh =
     /\bgh\s+pr\s+(?:view|checks|diff|merge|comment|edit|ready|close|reopen)\s+(\d{1,7})\b/.exec(c);
@@ -1241,7 +1271,14 @@ function actArmDetail(c: string): string {
     return '';
   }
   const [, pr] = gh;
-  return `#${pr}`;
+  // a `--repo other/project` (or `-R`) command acts on a foreign PR —
+  // the number must not enter THIS repo's sweep, whose coverage probe
+  // would interrogate the wrong PR entirely (coderabbit on #1846).
+  // The act aspect still arms; only the PR detail is omitted.
+  if (/(?:^|\s)(?:--repo|-R)(?:=|\s)\S/.test(c)) {
+    return '';
+  }
+  return GH_OWN_VERBS.test(c) ? `#${pr}\nown:#${pr}` : `#${pr}`;
 }
 
 /** What a session armed — recorded in the marker so a parallel session
@@ -1307,7 +1344,7 @@ export function armSession(
     // trusting mtime, and a resumed session must not keep its previous
     // dead owner (the marker would read as residue while it still works)
     let body = `${Date.now()}${ownerTag()}\n${rest}`;
-    for (const line of [detail, checkoutDetail(aspect, dir)]) {
+    for (const line of [...detail.split('\n'), checkoutDetail(aspect, dir)]) {
       if (line !== '' && !body.split('\n').includes(line)) {
         body = `${body.replace(/\n?$/, '\n')}${line}\n`;
       }

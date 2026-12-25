@@ -68,6 +68,30 @@ const verdicts = (main: string): Array<Record<string, unknown>> => {
 };
 
 describe('act wait — a blocked settle is a finding (bro-q4iq0)', () => {
+  test('a blocked settle on a still-open PR writes the coverage handoff (bro-1623 relay)', () => {
+    const { root, main } = fixture();
+    inside(main, root, () => {
+      writeHostState(join(main, 'host.json'), { prState: 'OPEN', threads: [THREAD] });
+      const r = runCli(['act', 'wait', '7', '--interval', '1', '--timeout', '1'], { cwd: main });
+      assert.equal(r.code, 1, r.stderr);
+      // ownership passed, not lapsed: the handoff record carries the
+      // verdict's blockers and names the continuation owner before the
+      // watch marker retires
+      const rec = JSON.parse(
+        readFileSync(join(main, '.git', 'bro', 'handoffs', '7.json'), 'utf8')
+      ) as {
+        pr: number;
+        owner: string;
+        blockers: string[];
+        note?: string;
+      };
+      assert.equal(rec.pr, 7);
+      assert.ok(rec.owner.length > 0);
+      assert.deepEqual(rec.blockers, ['1 unresolved review thread(s)']);
+      assert.match(rec.note ?? '', /blocked/);
+    });
+  });
+
   test('BLOCKED exit also drops a keyed mailbox event and a verdict marker', () => {
     const { root, main } = fixture();
     inside(main, root, () => {
@@ -234,6 +258,31 @@ describe('act wait — a landed PR is a verdict, not a failure (bro-0i1lm)', () 
       const out = JSON.parse(r.stdout) as { verdict?: string; pr?: { mergedBy?: string } };
       assert.equal(out.verdict, 'was already merged by ThePlenkov');
       assert.equal(out.pr?.mergedBy, 'ThePlenkov');
+    });
+  });
+
+  test('an external merge after the final poll never settles BLOCKED — the settle tail re-reads NOW (bro#1819)', () => {
+    const { root, main } = fixture();
+    inside(main, root, () => {
+      // the #1819 race: the wait's last snapshot is OPEN with one
+      // unresolved thread and nothing pending — the poll loop settles
+      // on it. By the time the settle branch is chosen the PR has been
+      // merged externally (the thread resolution landed with it).
+      // readQueues.meta scripts exactly that: the gate's meta read is
+      // OPEN, the settle tail's re-fetch sees MERGED. The verdict must
+      // be the landing, never a stale BLOCKED.
+      writeHostState(join(main, 'host.json'), {
+        prState: 'OPEN',
+        threads: [THREAD],
+        readQueues: { meta: [{}, { state: 'MERGED', mergedBy: 'ThePlenkov' }] },
+      });
+      const r = runCli(['act', 'wait', '7', '--interval', '1', '--timeout', '1'], { cwd: main });
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /was already merged by ThePlenkov/);
+      const evs = drops(main);
+      assert.equal(evs.length, 1);
+      assert.match(String(evs[0]?.payload), /settled MERGED by ThePlenkov/);
+      assert.equal(verdicts(main).length, 0);
     });
   });
 });

@@ -54,7 +54,7 @@ export interface GoalRecord {
   evals: number;
   /** Turn budget — 0 = no cap. */
   maxTurns: number;
-  lastVerdict?: 'met' | 'not_met' | 'impossible';
+  lastVerdict?: 'met' | 'not_met' | 'impossible' | 'blocked';
   lastReason?: string;
   resolvedAt?: number;
 }
@@ -129,10 +129,12 @@ const withGoalLock = <T>(dir: string, target: string, fn: () => T): T => {
 
 export function readGoal(dir: string, session: string): GoalRecord | null {
   const path = goalPath(dir, session);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- goalPath is bro's own goal-state path inside the git common dir; existence probe only
   if (path === null || !existsSync(path)) {
     return null;
   }
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned goal-state path; only bro writes it
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<GoalRecord>;
     if (typeof raw.condition !== 'string' || raw.condition === '') {
       return null;
@@ -154,10 +156,13 @@ export function readGoal(dir: string, session: string): GoalRecord | null {
 
 function writeGoal(dir: string, session: string, goal: GoalRecord): void {
   const path = goalPath(dir, session);
-  if (path === null) {
+  const parent = goalDir(dir);
+  if (path === null || parent === null) {
     throw new Error('not inside a git worktree — goal state needs the common git dir');
   }
-  mkdirSync(goalDir(dir)!, { recursive: true }); // NOSONAR — goalPath proved non-null
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- bro-owned goal-state dir inside the git common dir
+  mkdirSync(parent, { recursive: true });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned goal-state path
   writeFileSync(path, `${JSON.stringify(goal, null, 2)}\n`, 'utf8');
 }
 
@@ -179,7 +184,11 @@ export function sessionGoal(dir: string, sessionId: string): GoalRecord | null {
         lastReason: undefined,
         resolvedAt: undefined,
       });
-      rmSync(goalPath(dir, SEED)!, { force: true }); // NOSONAR — writeGoal proved non-null
+      const seedPath = goalPath(dir, SEED);
+      if (seedPath !== null) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- bro-owned seed path inside the git common dir
+        rmSync(seedPath, { force: true });
+      }
       return sessionGoal(dir, sessionId);
     } catch {
       // a failed materialization still serves the seed read-only —
@@ -213,11 +222,157 @@ function fmtAge(ms: number): string {
  *  session-start rehydration share it. */
 export function goalStatusLine(goal: GoalRecord): string {
   const budget = goal.maxTurns > 0 ? `${goal.evals}/${goal.maxTurns}` : `${goal.evals}`;
+  // a blocked verdict pauses the goal — the tail is the only place the
+  // pause carries its reason, so paused+blocked renders it too (every
+  // other paused cause is the operator's own verb, needing no reminder)
   const tail =
-    goal.lastVerdict !== undefined && goal.status === 'active'
+    goal.lastVerdict !== undefined &&
+    (goal.status === 'active' || (goal.status === 'paused' && goal.lastVerdict === 'blocked'))
       ? ` · last: ${goal.lastVerdict}${goal.lastReason ? ` — ${goal.lastReason}` : ''}`
       : '';
   return `goal [${goal.status} · ${fmtAge(Date.now() - goal.createdAt)} · turns ${budget}]: "${goal.condition}"${tail}`;
+}
+
+/** The verdict application — one branch per outcome, every terminal
+ *  branch writes a resolved/paused status and names the way back.
+ *  Extracted so finishEval stays a sequencing shell (recheck → journal
+ *  → apply) instead of owning five outcome branches. */
+function applyVerdict(dir: string, sessionId: string, fresh: GoalRecord, choice: string): string[] {
+  if (choice === 'met') {
+    fresh.status = 'achieved';
+    fresh.resolvedAt = Date.now();
+    writeGoal(dir, sessionId, fresh);
+    return [`◎ goal met: "${fresh.condition}" (${fresh.evals} turns) — cleared`];
+  }
+  if (choice === 'impossible') {
+    fresh.status = 'impossible';
+    fresh.resolvedAt = Date.now();
+    writeGoal(dir, sessionId, fresh);
+    return [
+      `goal judged impossible: "${fresh.condition}" — cleared; ` +
+        'report the blocker or set a new goal',
+    ];
+  }
+  if (choice === 'blocked') {
+    // paused, not cleared — the goal is still real, the agency is not
+    // ours. A paused goal stays silent, so the stop loop dies here;
+    // the human clears the blocker and `bro goal resume` re-arms.
+    fresh.status = 'paused';
+    writeGoal(dir, sessionId, fresh);
+    return [
+      `goal blocked on external action: "${fresh.condition}" — paused after ` +
+        `${fresh.evals} turns; \`bro goal resume\` continues when the blocker ` +
+        'clears, `bro goal clear` drops it',
+    ];
+  }
+  if (fresh.maxTurns > 0 && fresh.evals >= fresh.maxTurns) {
+    fresh.status = 'budget';
+    fresh.resolvedAt = Date.now();
+    writeGoal(dir, sessionId, fresh);
+    return [
+      `goal turn budget reached (${fresh.evals}/${fresh.maxTurns}): "${fresh.condition}" ` +
+        '— paused; `bro goal resume` continues, `bro goal clear` drops it',
+    ];
+  }
+  writeGoal(dir, sessionId, fresh);
+  return [
+    `goal turn ${fresh.evals}${fresh.maxTurns > 0 ? `/${fresh.maxTurns}` : ''} — not yet met: ` +
+      `"${fresh.condition}" — keep going (\`bro goal clear\` resolves it)`,
+  ];
+}
+
+/** The verdict question — one static schema, extracted so the eval
+ *  reads as sequencing rather than payload construction. */
+const VERDICT_QUESTION = {
+  verdict: {
+    type: 'choice' as const,
+    instructions:
+      'An agent session is working toward this completion condition. Judge the ' +
+      'conversation evidence (tool trace) against it. "met" = the condition is ' +
+      'demonstrably satisfied by surfaced evidence (test output, clean tree, landed ' +
+      'artifact) — belief is not evidence. "not_met" = still reachable by the agent, ' +
+      'work continues. "impossible" = no defensible path remains under current limits. ' +
+      '"blocked" = every remaining step needs a human or external action (an approval, ' +
+      'a merge the agent may not perform, a secret regeneration, an outage) — reachability ' +
+      'is not in question, agency is. blocked is never the lazy verdict: if any code, ' +
+      'test, or message the agent can still write would advance the goal, it is not_met.',
+    criteria: {
+      met: 'condition satisfied by concrete evidence in the trace',
+      not_met: 'evidence absent or incomplete but the agent can still act',
+      impossible: 'the condition can never be satisfied — blocker named',
+      blocked: 'no agent action can advance the goal — the blocker is external, named',
+    },
+  },
+};
+
+type JudgeRunResult = Awaited<ReturnType<ReturnType<typeof judgeFacade>['decide']>>;
+
+/** The eval's write half — recheck under the goal lock, journal,
+ *  apply. Top-level (never a closure) so no parent function accumulates
+ *  its branches: the decide() round-trip is async, and a
+ *  pause/clear/replace landing mid-eval must be seen, never clobbered
+ *  back to active. */
+function finishGoalEval(
+  dir: string,
+  sessionId: string,
+  goal: GoalRecord,
+  res: JudgeRunResult,
+  choice: string
+): string[] {
+  const fresh = sessionGoal(dir, sessionId);
+  if (fresh === null || fresh.createdAt !== goal.createdAt || fresh.status !== 'active') {
+    return [];
+  }
+  fresh.lastVerdict = choice as GoalRecord['lastVerdict'];
+  fresh.evals += 1;
+  try {
+    appendRow(dir, {
+      ts: new Date().toISOString(),
+      kind: 'goal-verdict',
+      subject: { threadId: sessionId || undefined },
+      questions: {},
+      answers: res.answers,
+      model: res.model,
+      latencyMs: res.latencyMs,
+      ...(res.lowConfidence.length > 0 ? { lowConfidence: res.lowConfidence } : {}),
+    });
+  } catch {
+    // the journal is a nicety, not the verdict
+  }
+  return applyVerdict(dir, sessionId, fresh, choice);
+}
+
+/** The judged eval — decide once per stop, then serialize the write
+ *  under the session's goal lock. Throws on any unverifiable step; the
+ *  caller's fail-open owns the degradation. */
+async function runGoalEval(
+  dir: string,
+  sessionId: string,
+  goal: GoalRecord,
+  evidence: { trace: string; context?: string | Promise<string | undefined> }
+): Promise<string[]> {
+  const res = await judgeFacade(dir).decide(
+    {
+      goal: goal.condition,
+      // the trace journal is metadata (tool/command/paths/ok), not
+      // output — the session context text carries the checkable
+      // surface (bd state, gate, tree) the verdict needs
+      trace: evidence.trace.slice(-8000),
+      context: (await evidence.context)?.slice(-8000),
+    },
+    VERDICT_QUESTION
+  );
+  const answer = res.answers.verdict as JudgeAnswer | undefined;
+  if (answer === undefined || answer.type !== 'choice' || res.lowConfidence.includes('verdict')) {
+    throw new Error('no confident verdict');
+  }
+  const finish = (): string[] => finishGoalEval(dir, sessionId, goal, res, answer.choice);
+  const lock = goalLock(dir, sessionId);
+  // waitMs 0 — the stop hook may not stall its host on a held lock;
+  // contention throws and the caller's fail-open degrades to the verify line
+  return lock === null
+    ? finish()
+    : withFileLock(lock, finish, { waitMs: 0, label: 'goal eval lock' });
 }
 
 /** The stop-hook evaluation — returns context lines, never a block.
@@ -252,98 +407,7 @@ export async function goalStopLines(
     ];
   }
   try {
-    const res = await judgeFacade(dir).decide(
-      {
-        goal: goal.condition,
-        // the trace journal is metadata (tool/command/paths/ok), not
-        // output — the session context text carries the checkable
-        // surface (bd state, gate, tree) the verdict needs
-        trace: evidence.trace.slice(-8000),
-        context: (await evidence.context)?.slice(-8000),
-      },
-      {
-        verdict: {
-          type: 'choice',
-          instructions:
-            'An agent session is working toward this completion condition. Judge the ' +
-            'conversation evidence (tool trace) against it. "met" = the condition is ' +
-            'demonstrably satisfied by surfaced evidence (test output, clean tree, landed ' +
-            'artifact) — belief is not evidence. "not_met" = still reachable, work ' +
-            'continues. "impossible" = no defensible path remains under current limits.',
-          criteria: {
-            met: 'condition satisfied by concrete evidence in the trace',
-            not_met: 'evidence absent or incomplete but the path is still open',
-            impossible: 'the condition can never be satisfied — blocker named',
-          },
-        },
-      }
-    );
-    const answer = res.answers.verdict as JudgeAnswer | undefined;
-    if (answer === undefined || answer.type !== 'choice' || res.lowConfidence.includes('verdict')) {
-      throw new Error('no confident verdict');
-    }
-    // the decide() round-trip is async — the recheck+write runs under
-    // the session's goal lock, merging the verdict into the LATEST
-    // record: a `bro goal pause`/`clear`/replace landing mid-eval is
-    // seen (never clobbered back to active), and a concurrent eval
-    // serializes behind this one instead of losing its verdict
-    const finishEval = (): string[] => {
-      const fresh = sessionGoal(dir, sessionId);
-      if (fresh === null || fresh.createdAt !== goal.createdAt || fresh.status !== 'active') {
-        return [];
-      }
-      fresh.lastVerdict = answer.choice as GoalRecord['lastVerdict'];
-      fresh.evals += 1;
-      try {
-        appendRow(dir, {
-          ts: new Date().toISOString(),
-          kind: 'goal-verdict',
-          subject: { threadId: sessionId || undefined },
-          questions: {},
-          answers: res.answers,
-          model: res.model,
-          latencyMs: res.latencyMs,
-          ...(res.lowConfidence.length > 0 ? { lowConfidence: res.lowConfidence } : {}),
-        });
-      } catch {
-        // the journal is a nicety, not the verdict
-      }
-      if (answer.choice === 'met') {
-        fresh.status = 'achieved';
-        fresh.resolvedAt = Date.now();
-        writeGoal(dir, sessionId, fresh);
-        return [`◎ goal met: "${fresh.condition}" (${fresh.evals} turns) — cleared`];
-      }
-      if (answer.choice === 'impossible') {
-        fresh.status = 'impossible';
-        fresh.resolvedAt = Date.now();
-        writeGoal(dir, sessionId, fresh);
-        return [
-          `goal judged impossible: "${fresh.condition}" — cleared; ` +
-            'report the blocker or set a new goal',
-        ];
-      }
-      if (fresh.maxTurns > 0 && fresh.evals >= fresh.maxTurns) {
-        fresh.status = 'budget';
-        fresh.resolvedAt = Date.now();
-        writeGoal(dir, sessionId, fresh);
-        return [
-          `goal turn budget reached (${fresh.evals}/${fresh.maxTurns}): "${fresh.condition}" ` +
-            '— paused; `bro goal resume` continues, `bro goal clear` drops it',
-        ];
-      }
-      writeGoal(dir, sessionId, fresh);
-      return [
-        `goal turn ${fresh.evals}${fresh.maxTurns > 0 ? `/${fresh.maxTurns}` : ''} — not yet met: ` +
-          `"${fresh.condition}" — keep going (\`bro goal clear\` resolves it)`,
-      ];
-    };
-    const lock = goalLock(dir, sessionId);
-    // waitMs 0 — the stop hook may not stall its host on a held lock;
-    // contention throws and the catch below degrades to the verify line
-    return lock === null
-      ? finishEval()
-      : withFileLock(lock, finishEval, { waitMs: 0, label: 'goal eval lock' });
+    return await runGoalEval(dir, sessionId, goal, evidence);
   } catch {
     // fail-open — but re-read first: a pause/clear that landed mid-eval
     // stays silent instead of re-waking the host
@@ -372,6 +436,7 @@ export function goalContextLines(dir: string, sessionId: string): string[] {
 
 function sessionFromEnv(env: NodeJS.ProcessEnv): string | undefined {
   for (const k of SESSION_ENV) {
+    // eslint-disable-next-line security/detect-object-injection -- k iterates the constant SESSION_ENV allowlist, never external input
     const v = env[k]?.trim();
     if (v) {
       return v;
@@ -402,7 +467,7 @@ function parseGoalArgs(argv: string[]): GoalArgs {
   const si = head.indexOf('--session');
   const ti = head.indexOf('--turns');
   const valueOf = (i: number, flag: string): string => {
-    const v = head[i + 1];
+    const v = head[i + 1] as string | undefined;
     if (v === undefined || v.startsWith('--')) {
       console.error(`error: ${flag} requires a value`);
       process.exit(2);
@@ -518,7 +583,7 @@ export function runGoalCommand(argv: string[]): void {
   const dir = process.cwd();
   const { session, turns, asJson, positional, verbatim } = parseGoalArgs(argv);
   const target = session ?? SEED;
-  const verb = positional[0];
+  const verb = positional[0] as string | undefined;
   // a session-scoped verb binds the session's materialized goal — the
   // seed is consumed, not left behind to re-seed the next session
   const verbGoal = () => (session === undefined ? readGoal(dir, SEED) : sessionGoal(dir, target));

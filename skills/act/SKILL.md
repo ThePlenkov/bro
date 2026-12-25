@@ -317,7 +317,10 @@ mergeable=<paste the exact line from `bro review act status`>
   at the next postTool or session start) plus a `<pr>-blocked-*.json`
   verdict marker session-start flags until a covering `act wait` sweeps
   it. Keep driving until the gate reports OK — or hand off with every
-  standing blocker and its owner named in the reply.
+  standing blocker and its owner named in the reply; a handoff only
+  counts when the owner is outside this session — a merge-gating debt
+  bead this session just filed against this PR is the loop's next task,
+  not a handoff (bro-dj9).
   The stop gate enforces this: an armed session ending with an open,
   unwatched current-branch PR is blocked once and pointed at the detached
   `act wait` form — a running `bro review drive --every` counts as coverage via

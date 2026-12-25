@@ -2361,35 +2361,14 @@ function capturedCommandError(
 }
 
 /** Delete ambient repo/agent pins from process.env (git-location and
- *  GIT_CONFIG* vars, BEADS_DIR, BRO_*, plus caller-named extras) and
- *  return a restore(). An in-process command test run inside a real work
- *  item inherits pins that redirect the fixture's git/beads lookups into
- *  the OUTER repo — same reason testrepo's git() strips them from the
- *  child's env. The same null-config pins are set so git children the
- *  in-process code spawns can't read host hooks/config either. */
-export function scrubEnv(extra: string[] = []): () => void {
-  const ambient = /^(BEADS_DIR|BRO_)/;
-  const saved: Record<string, string | undefined> = {};
-  for (const k of Object.keys(process.env)) {
-    if (AMBIENT_GIT.test(k) || ambient.test(k) || extra.includes(k)) {
-      saved[k] = process.env[k];
-      delete process.env[k];
-    }
-  }
-  // a var that matched AMBIENT_GIT is only in saved when it was set —
-  // record the pins too or they'd leak past the restore
-  for (const k of ['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
-    if (!(k in saved)) saved[k] = process.env[k];
-  }
-  process.env.GIT_CONFIG_NOSYSTEM = '1';
-  process.env.GIT_CONFIG_GLOBAL = devNull;
-  return () => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) {
-        delete process.env[k];
-      } else {
-        process.env[k] = v;
-      }
-    }
-  };
-}
+ *  GIT_CONFIG* vars, BEADS_DIR, BRO_*, XDG_CONFIG_HOME, plus
+ *  caller-named extras) and return a restore(). An in-process command
+ *  test run inside a real work item inherits pins that redirect the
+ *  fixture's git/beads lookups into the OUTER repo — same reason
+ *  testrepo's git() strips them from the child's env. The XDG pin is
+ *  the global-config-layer cut (bro-u8i3h): a host ~/.config/bro with
+ *  `connectors.agents: 'herdr'` turns every in-process spawn test into
+ *  a REAL herdr session on the host. Re-exported from core testkit —
+ *  do not re-declare here; the previous local clone is exactly what
+ *  dropped the pin. */
+export { scrubEnv } from '@broject/core';

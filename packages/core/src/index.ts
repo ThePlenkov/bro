@@ -115,6 +115,7 @@ export {
   STORE_BACKENDS,
   sweepSection,
   syncSection,
+  groomSection,
 } from './config.ts';
 export type {
   IgnoreCheckEntry,

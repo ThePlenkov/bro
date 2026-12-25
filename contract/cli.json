@@ -59,6 +59,7 @@
         "stamp",
         "sync",
         "sweep",
+        "groom",
         "exec"
       ]
     },
@@ -1677,6 +1678,21 @@
           }
         }
       },
+      "external": false
+    },
+    "groom": {
+      "name": "groom",
+      "group": "work",
+      "summary": "Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)",
+      "spellings": [
+        "groom",
+        "work groom"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "skill": "groom",
+      "configKey": "groom",
+      "plan": false,
       "external": false
     },
     "query": {

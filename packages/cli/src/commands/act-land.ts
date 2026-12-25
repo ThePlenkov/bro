@@ -11,6 +11,8 @@ import { CommandError } from '@broject/core';
 import { basename, dirname } from 'node:path';
 import { existsSync } from 'node:fs';
 import {
+  bareUrl,
+  clearHandoff,
   acquireMergeSlot,
   checkHistory,
   type ExitGate,
@@ -73,6 +75,51 @@ export function dropActState(t?: PrTarget): void {
     }
   } catch {
     // invalidation is freshness polish — the TTL bounds a missed drop
+  }
+}
+
+/** A proven merge writes terminal evidence instead of dropping the
+ *  cache entry: the invalidation would erase the only local record
+ *  that the PR landed, and the bro-1623 coverage sweep reads absent as
+ *  assume-open — a false uncovered block on a PR this very command
+ *  just merged (greptile P1 on #1846). The record is honest, not
+ *  synthetic optimism: the merge mutation succeeded against the exact
+ *  head the gate evaluated, so state MERGED with zero open threads is
+ *  the observed truth. */
+export function writeTerminalActState(t: PrTarget, head: LandedHead, url: string): void {
+  try {
+    // a confirmed merge retires the handoff outright — the record's
+    // whole purpose was owning the continuation, and a landed PR has
+    // no continuation (greptile on #1846). The session-start sweep
+    // self-heals stragglers via terminal evidence; this is the cheap
+    // primary path.
+    clearHandoff(process.cwd(), t.pr);
+    prStateCache(process.cwd())?.write(t, {
+      pr: t.pr,
+      url,
+      headSha: head.sha,
+      headRef: head.ref,
+      state: 'MERGED',
+      isDraft: false,
+      mergeable: 'MERGED',
+      mergeState: 'MERGED',
+      openThreads: 0,
+      threads: [],
+      reopenedThreads: [],
+      ciPending: 0,
+      ciFailing: 0,
+      reviewersPending: 0,
+      reviewersFailing: 0,
+      sastPending: 0,
+      sastUnknown: 0,
+      fixRounds: 0,
+      maxRounds: 0,
+      docsOnly: false,
+      alerts: [],
+    });
+  } catch {
+    // terminal evidence is best-effort — the TTL-bounded absence only
+    // costs one host read on the next probe
   }
 }
 
@@ -147,7 +194,7 @@ function landThroughExternalQueue(
       to: 'merged',
       detail: { via: 'act', sha: head.sha, queue: true },
     });
-    dropActState(t);
+    writeTerminalActState(t, head, bareUrl(rev.prLink(t.repo, t.pr)));
     return head;
   }
   console.log(
@@ -186,7 +233,7 @@ function landDirectly(request: LandRequest): LandedHead | undefined {
       to: 'merged',
       detail: { via: 'act', sha: head.sha, method: opts.method },
     });
-    dropActState(t);
+    writeTerminalActState(t, head, bareUrl(rev.prLink(t.repo, t.pr)));
     return head;
   }
   console.log(

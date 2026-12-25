@@ -74,7 +74,8 @@ export function planCleanup(
   return { delete: del, skip };
 }
 
-function localBranches(): Array<{ name: string; tip: string }> {
+/** Exported for `bro groom` — same branch rows, same shape. */
+export function localBranches(): Array<{ name: string; tip: string }> {
   return git(['for-each-ref', 'refs/heads', '--format', '%(refname:short) %(objectname)'])
     .split('\n')
     .map(s => s.trim())
@@ -87,7 +88,8 @@ function localBranches(): Array<{ name: string; tip: string }> {
 
 /** Branch names checked out in ANY worktree — `git worktree list
  * --porcelain` emits `branch refs/heads/<name>` per entry. */
-function checkedOutBranches(): Set<string> {
+/** Exported for `bro groom` — same guard input, same shape. */
+export function checkedOutBranches(): Set<string> {
   const out = new Set<string>();
   for (const line of git(['worktree', 'list', '--porcelain']).split('\n')) {
     if (line.startsWith('branch refs/heads/')) {
@@ -99,8 +101,10 @@ function checkedOutBranches(): Set<string> {
 
 /** Host unreachable (offline, auth, no connector match) → an empty map:
  *  every branch reads "no merged PR" and is kept — cleanup never deletes
- *  on absent evidence. */
-function mergedPrEvidence(prefer: Record<string, string> | undefined): Map<string, string> {
+ *  on absent evidence. Exported for `bro groom` — the repo reset ritual
+ *  retires the same merged residue and must not re-derive the
+ *  review-host merge knowledge (squash merges break ancestry proofs). */
+export function mergedPrEvidence(prefer: Record<string, string> | undefined): Map<string, string> {
   try {
     const rev = reviewHost(undefined, prefer);
     const mergedPrs = rev.mergedPrs(rev.resolveRepo([]), { limit: MERGED_LIMIT });

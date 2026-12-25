@@ -262,6 +262,40 @@ sweepSection.jsonSchema = js.obj({
   flatten: js.bool,
 });
 
+/** `bro groom` — the repo reset ritual (spec: specs/bro-zml.spec.md).
+ *  `checkout` names the branch the main checkout returns to: `false`
+ *  skips the switch/pull leg, `"default"` resolves origin/HEAD at run
+ *  time, a literal branch name pins it. `clean` is the residue leg:
+ *  `"local"` retires merged worktrees + local branches, `"all"` adds
+ *  merged remote branches on origin, `false` cleans nothing. `sweep`
+ *  chains the bead outflow (`bro sweep run`) after the git legs. */
+export const groomSection: ConfigSection<{
+  checkout: false | string;
+  clean: 'local' | 'all' | false;
+  sweep: boolean;
+}> = raw => {
+  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  return {
+    checkout:
+      typeof obj.checkout === 'string' && obj.checkout.trim() !== ''
+        ? obj.checkout
+        : typeof obj.checkout === 'boolean' && obj.checkout === false
+          ? false
+          : DEFAULT_CONFIG.groom.checkout,
+    clean:
+      obj.clean === 'local' || obj.clean === 'all' || obj.clean === false
+        ? obj.clean
+        : DEFAULT_CONFIG.groom.clean,
+    sweep: typeof obj.sweep === 'boolean' ? obj.sweep : DEFAULT_CONFIG.groom.sweep,
+  };
+};
+
+groomSection.jsonSchema = js.obj({
+  checkout: js.oneOf(js.str, { type: 'boolean', const: false }),
+  clean: js.oneOf({ type: 'string', enum: ['local', 'all'] }, { type: 'boolean', const: false }),
+  sweep: js.bool,
+});
+
 /** A conditional ignoreChecks entry — `name` keeps the bare-string
  *  substring match; the two knobs say when a *failing* check has earned
  *  the quiet ignore: `consecutiveFailures` failing head shas in a row
@@ -1982,6 +2016,7 @@ export const CORE_SECTIONS: Record<string, ConfigSection<unknown>> = {
   debt: debtSection as ConfigSection<unknown>,
   sync: syncSection as ConfigSection<unknown>,
   sweep: sweepSection as ConfigSection<unknown>,
+  groom: groomSection as ConfigSection<unknown>,
   act: actSection as ConfigSection<unknown>,
   connectors: connectorsSection as ConfigSection<unknown>,
   hooks: hooksSection as ConfigSection<unknown>,
@@ -2047,6 +2082,13 @@ export interface BroConfig {
    *  the synced set (`.agents/`); `flatten` controls the post-prune
    *  `bd flatten` stage. BRO_SWEEP_DIR wins over `dir` at use sites. */
   sweep: { olderThanDays: number; dir: string; flatten: boolean };
+  /** `bro groom` — the repo reset ritual (spec: specs/bro-zml.spec.md).
+   *  `checkout` names where the main checkout returns to (`false` skips
+   *  the leg, `"default"` resolves origin/HEAD at run time); `clean` is
+   *  the residue leg (`"local"` = merged worktrees + local branches,
+   *  `"all"` adds merged remote branches on origin); `sweep` chains the
+   *  bead outflow after the git legs. */
+  groom: { checkout: false | string; clean: 'local' | 'all' | false; sweep: boolean };
   act: {
     /** Advisory checks excluded from the exit gate — a flaky external
      *  reviewer's infra is not this repo's problem. The ignore is
@@ -2237,6 +2279,7 @@ export const DEFAULT_CONFIG: BroConfig = {
   },
   sync: { ref: 'refs/bro/data', remote: 'origin', beads: true },
   sweep: { olderThanDays: 30, dir: '.agents/sweep', flatten: true },
+  groom: { checkout: 'default', clean: 'local', sweep: false },
   act: {
     ignoreChecks: [],
     selfCheck: '',
@@ -2595,6 +2638,7 @@ export const CONFIG_SECTION_LAYERS: Record<string, 'operator' | 'policy'> = {
   claims: 'policy',
   guard: 'policy',
   sweep: 'policy',
+  groom: 'policy',
   stack: 'policy',
   connectors: 'policy',
   query: 'policy',

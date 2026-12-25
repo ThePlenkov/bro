@@ -50,6 +50,7 @@ import {
 } from '@broject/core';
 import {
   checkHistory,
+  terminalCoverage,
   evaluateExitGate,
   failingCiChecks,
   fetchPrActState,
@@ -151,6 +152,11 @@ export interface DriveDeps {
   sleepMs: (ms: number) => Promise<void>;
   /** `bro act merge` on the PR — the exitCode-normalized boolean. */
   mergePr: (pr: number) => Promise<boolean>;
+  /** Arm a detached `act wait` on the PR in the given merge mode —
+   *  the terminal coverage step's watch mechanism (spec bro-1623
+   *  seam 1). True only when the watcher actually armed. Undefined
+   *  in tests/degraded setups — the debt fallback still applies. */
+  armCoverageWait?: (pr: number, merge: boolean) => Promise<boolean>;
   /** Post-merge local retirement — worktree + branch, never throws. */
   retireLanding: (state: PrActState, worktree: string | undefined) => void;
   /** Settle recorded ACP sessions — advisory, return ignored. */
@@ -715,7 +721,7 @@ async function spawnFixerAgent(ctx: DriveCtx, pr: number, s: FixerSpawn): Promis
     // recorded worktree resolves to the fixer's, carrying an acpSessionId
     // on a configured acp provider.
     const donors: AgentRegistryEntry[] = [];
-    const own = readAgentRegistry(ctx.mainRoot)[bead.id];
+    const own = readAgentRegistry(ctx.mainRoot)[bead.id] as AgentRegistryEntry | undefined;
     if (
       own !== undefined &&
       typeof own.acpSessionId === 'string' &&
@@ -738,12 +744,14 @@ async function spawnFixerAgent(ctx: DriveCtx, pr: number, s: FixerSpawn): Promis
         const wtResolved = resolve(s.wt);
         let entryReal: string;
         try {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalising runtime registry paths is the purpose of this call; paths come from the repo's own agent registry
           entryReal = realpathSync(entryResolved);
         } catch {
           entryReal = entryResolved;
         }
         let wtReal: string;
         try {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- same registry-path canonicalisation contract as the entry side above
           wtReal = realpathSync(wtResolved);
         } catch {
           wtReal = wtResolved;
@@ -763,12 +771,13 @@ async function spawnFixerAgent(ctx: DriveCtx, pr: number, s: FixerSpawn): Promis
     // donor (fresh spawn, no resume) when the resolved connector cannot
     // run provider workers. (review #732)
     const connectorAcceptsWorkers = ctx.deps.connectorAcceptsWorkers(ctx.connector);
-    const useDonor = connectorAcceptsWorkers;
-    const spawnProvider = useDonor ? donor?.provider : undefined;
-    const spawnResume = useDonor ? donor?.acpSessionId : undefined;
+    const donor0 = donor as AgentRegistryEntry | undefined;
+    const useDonor = connectorAcceptsWorkers && donor0 !== undefined;
+    const spawnProvider = useDonor ? donor0.provider : undefined;
+    const spawnResume = useDonor ? donor0.acpSessionId : undefined;
     const spawnPrompt =
-      useDonor && donor !== undefined && typeof donor.acpSessionId === 'string'
-        ? `${s.prompt}\nSession: ${donor.acpSessionId}\n`
+      useDonor && typeof donor0.acpSessionId === 'string'
+        ? `${s.prompt}\nSession: ${donor0.acpSessionId}\n`
         : s.prompt;
     try {
       const info = await ctx.deps.spawnAgent({
@@ -1594,6 +1603,85 @@ async function classSpawn(
   return { v, declined: s.declines.has(v.verdict) };
 }
 
+/** Terminal coverage arming (spec bro-1623 seam 1): a capped-out PR
+ *  must not be dropped uncovered. Probe first — an existing watch,
+ *  bead, or handoff already owns the continuation and re-arming would
+ *  duplicate it. Then the detached wait in the run's own merge mode;
+ *  then the debt bead; then nothing, which the caller escalates to
+ *  'error' — a silent uncovered drop is worse than a loud failure. */
+async function coverageArm(
+  ctx: DriveCtx,
+  pr: number,
+  link: string,
+  blockers: string[]
+): Promise<'covered' | 'watch' | 'debt' | 'none'> {
+  // the probe must not count drive's own per-pass heartbeat — it dies
+  // with this process, so accepting it circularly no-ops the whole
+  // ladder in --every mode (greptile on #1850)
+  const cov = await terminalCoverage(
+    ctx.mainRoot,
+    { repo: ctx.repo, pr },
+    { excludePids: [process.pid] }
+  ).catch(() => null);
+  if (cov?.covered === true) {
+    return 'covered';
+  }
+  if (
+    ctx.deps.armCoverageWait !== undefined &&
+    (await ctx.deps.armCoverageWait(pr, ctx.merge).catch(() => false))
+  ) {
+    return 'watch';
+  }
+  try {
+    ctx.deps.store.create({
+      title: `coverage — PR #${pr} terminal and unwatched`,
+      description:
+        `bro drive exhausted its fixer rounds on ${link} and no coverage mechanism ` +
+        `took the continuation. Blockers at drop time: ${blockers.join('; ') || 'none recorded'}. ` +
+        `Either work the gate or hand the PR off explicitly (\`bro act handoff ${pr} --owner <who>\`).`,
+      type: 'task',
+      labels: ['bro-coverage'],
+    });
+    return 'debt';
+  } catch {
+    return 'none';
+  }
+}
+
+/** The verdict-detail suffix for a coverage outcome — the operator
+ *  reads exactly which mechanism owns the continuation, or that none
+ *  does (the error escalation). */
+function coverageNote(kind: 'covered' | 'watch' | 'debt' | 'none', merge: boolean): string {
+  if (kind === 'covered') {
+    return 'coverage: already owned';
+  }
+  if (kind === 'watch') {
+    return `coverage: detached act wait armed${merge ? ' --merge' : ''}`;
+  }
+  if (kind === 'debt') {
+    return 'coverage: debt bead created';
+  }
+  return 'coverage: NONE — arming failed';
+}
+
+/** The terminal verdict every capped path shares: run the coverage
+ *  ladder and escalate to error when nothing covers the drop — a
+ *  silent uncovered drop is worse than a loud failure (spec bro-1623
+ *  seam 1). */
+async function cappedTerminalVerdict(
+  ctx: DriveCtx,
+  pr: number,
+  link: string,
+  blockers: string[]
+): Promise<PrVerdict> {
+  const arm = await coverageArm(ctx, pr, link, blockers);
+  const detail = `${blockers.join('; ')} — ${coverageNote(arm, ctx.merge)}`;
+  if (arm === 'none') {
+    return { pr, link, verdict: 'error', detail };
+  }
+  return { pr, link, verdict: 'blocked', detail };
+}
+
 /** Non-green verdicts: threads preempt (same order as the loop's
  *  memberAction), then each settled blocker class earns its fixer —
  *  conflicted → rebase, ci-fail → run-log fixer, sast → annotations
@@ -1611,7 +1699,13 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
   if (gate.reopened_threads > 0) {
     // A reopened thread was resolved and then commented on again — the
     // earlier resolution was wrong. A fixer would re-resolve it and
-    // hide that, so the work parks for the user instead.
+    // hide that, so the work parks for the user instead. A capped PR
+    // parked this way is still terminal for the drive — the coverage
+    // ladder owns its continuation before the verdict lands, same as
+    // every other terminal path (greptile on #1850)
+    if (capHit) {
+      return cappedTerminalVerdict(ctx, pr, link, gate.blockers);
+    }
     return {
       pr,
       link,
@@ -1621,7 +1715,9 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
   }
   if (gate.open_threads > 0) {
     if (capHit) {
-      return { pr, link, verdict: 'blocked', detail: gate.blockers.join('; ') };
+      // attempts exhausted — the verdict is incomplete until coverage
+      // exists (spec bro-1623 seam 1)
+      return cappedTerminalVerdict(ctx, pr, link, gate.blockers);
     }
     if (occ !== undefined) {
       return { pr, link, verdict: 'occupied', detail: occ };
@@ -1670,8 +1766,18 @@ async function blockedVerdict(ctx: DriveCtx, b: BlockedWork): Promise<PrVerdict>
     return sast.v;
   }
   // every class declined or was capped — the first decline is the more
-  // informative report than a bare 'blocked'
-  return ci?.v ?? sast?.v ?? { pr, link, verdict: 'blocked', detail: gate.blockers.join('; ') };
+  // informative report than a bare 'blocked'. A capped PR is terminal:
+  // the coverage step owns its continuation before the verdict lands
+  // (spec bro-1623 seam 1); a declined-not-capped head still has live
+  // remediation paths and is not terminal.
+  const fallback = ci?.v ?? sast?.v;
+  if (fallback !== undefined) {
+    return fallback;
+  }
+  if (capHit) {
+    return cappedTerminalVerdict(ctx, pr, link, gate.blockers);
+  }
+  return { pr, link, verdict: 'blocked', detail: gate.blockers.join('; ') };
 }
 
 /** Ownership marking (spec bro-c650l) — drive stamps what a loop's
@@ -1966,7 +2072,7 @@ async function fixerLost(ctx: DriveCtx, row: TaskRow): Promise<PrVerdict | undef
     );
     if (st.state !== 'OPEN') {
       try {
-        const entry = readAgentRegistry(ctx.mainRoot)[row.id];
+        const entry = readAgentRegistry(ctx.mainRoot)[row.id] as AgentRegistryEntry | undefined;
         const wt = typeof entry?.worktree === 'string' ? entry.worktree : undefined;
         ctx.deps.settleSessions({
           molSteps: [row.id],
@@ -2020,7 +2126,7 @@ function emitWatchHeartbeats(
         pr,
         link: ctx.deps.rev.prLink(ctx.repo, pr),
         merge: ctx.merge,
-        timeoutMin: Math.ceil(ctx.everySec! / 60) + 1,
+        timeoutMin: Math.ceil((ctx.everySec ?? 0) / 60) + 1,
       },
       'drive'
     );
@@ -2140,7 +2246,7 @@ async function pass(ctx: DriveCtx): Promise<void> {
         await parkAlert(ctx, pr, v.verdict, v.detail); // NOSONAR — sinks deliver serially, dedup order matters
       }
       if ((v.alerts?.length ?? 0) > 0) {
-        await parkAlert(ctx, pr, 'reviewer-alert', v.alerts!.join('; ')); // NOSONAR — serial by contract
+        await parkAlert(ctx, pr, 'reviewer-alert', (v.alerts ?? []).join('; ')); // NOSONAR — serial by contract
       }
       if (ctx.json) {
         ctx.deps.emitJson(v);
