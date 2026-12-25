@@ -344,6 +344,22 @@ describe('classifyArmCommand', () => {
     assert.equal(classifyArmCommand('bro review act wait 33 --merge'), 'act');
   });
 
+  test('act arm details — ownership verbs record own:# lines, inspection does not (bro-1623)', () => {
+    // ownership: the coverage sweep reads only the own: lines
+    assert.equal(armDetail('bro act wait 33 --merge', 'act'), '#33\nown:#33');
+    assert.equal(armDetail('bro act merge 33 --squash', 'act'), '#33\nown:#33');
+    assert.equal(armDetail('bro act resolve --pr 33', 'act'), '#33\nown:#33');
+    assert.equal(armDetail('bro act handoff 33 --owner x', 'act'), '#33\nown:#33');
+    assert.equal(armDetail('gh pr merge 42', 'act'), '#42\nown:#42');
+    assert.equal(armDetail('gh pr close 42', 'act'), '#42\nown:#42');
+    // inspection creates no ownership
+    assert.equal(armDetail('bro act status 33', 'act'), '#33');
+    assert.equal(armDetail('bro act threads 33', 'act'), '#33');
+    assert.equal(armDetail('gh pr view 42', 'act'), '#42');
+    assert.equal(armDetail('gh pr checks 42', 'act'), '#42');
+    assert.equal(armDetail('gh pr diff 42', 'act'), '#42');
+  });
+
   test('arms drill on drill/wtf commands', () => {
     assert.equal(classifyArmCommand('bro drill down "x"'), 'drill');
     assert.equal(classifyArmCommand('bro wtf "why"'), 'drill');
@@ -674,16 +690,16 @@ describe('armDetail', () => {
     ['cd x && bro work enter bro-abc', 'work', 'bro-abc'],
     ['git worktree add ../bro--x -b work/x', 'work', '../bro--x'],
     ['git worktree add -b work/x ../bro--x', 'work', '../bro--x'],
-    ['bro act merge 89 --cleanup', 'act', '#89'],
-    ['gh pr merge 42 --squash', 'act', '#42'],
+    ['bro act merge 89 --cleanup', 'act', '#89\nown:#89'],
+    ['gh pr merge 42 --squash', 'act', '#42\nown:#42'],
     ['git push', 'act', ''],
     // a poll interval is not a PR: the first number in the command used
     // to be taken as one, and a marker claiming PR #60 for it is a lie
     // the bus would act on (spec bro-cqjd0)
     ['bro act wait --interval 60', 'act', ''],
-    ['bro act wait 599 --interval 60', 'act', '#599'],
+    ['bro act wait 599 --interval 60', 'act', '#599\nown:#599'],
     ['bro act status', 'act', ''],
-    ['bro act wait --pr 599', 'act', '#599'],
+    ['bro act wait --pr 599', 'act', '#599\nown:#599'],
     ['bro act status --pr 42', 'act', '#42'],
     ['gh pr checks 42', 'act', '#42'],
     ['gh pr create --fill', 'act', ''],

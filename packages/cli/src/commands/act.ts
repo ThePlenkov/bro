@@ -18,10 +18,13 @@ import {
   type ActThreadVerdict,
   checkHistory,
   evaluateExitGate,
+  clearHandoff,
   fetchPrActState,
   prStateCache,
+  readHandoff,
   resolveLedger,
   staleStatus,
+  writeHandoff,
 } from '@broject/act';
 import {
   CommandError,
@@ -35,6 +38,7 @@ import {
   type ReviewThread,
   type ReviewThreadMutation,
   type ReviewThreadMutationOutcome,
+  remoteUrl,
   reviewHost,
   type TaskStore,
 } from '@broject/core';
@@ -44,6 +48,7 @@ import { cmdAnnotations } from './act-annotations.ts';
 import {
   commentArg,
   resolvePr,
+  prArgFrom,
   resolvePrLenient,
   threadArg,
   usage,
@@ -552,6 +557,111 @@ async function cmdDefer(argv: string[]): Promise<void> {
  *  <thread_id><TAB><comment> per line — a resolve sweep over N threads
  *  under one verdict comment is one command, not a hand-rolled loop
  *  (bro-71a10). Commentless lines resolve silently (the fix verdict). */
+
+/** The full repo path parsed out of the git remote — local-only
+ *  evidence, never a host call. The path is everything after the
+ *  host, NOT the last two segments: GitLab nested groups are real
+ *  (`a/b/c`), and truncating them keys the handoff under a repo the
+ *  cache never writes (greptile/kilo on #1846). Both ssh and https
+ *  shapes; anything unparseable is undefined, which the handoff
+ *  store treats as never-auto-retire — the safe direction. */
+function repoFromRemote(dir: string): string | undefined {
+  const url = remoteUrl(dir);
+  if (url === undefined) {
+    return undefined;
+  }
+  // url shape first: scheme://host/full/path.git — everything after
+  // the host. It must win when both match, because a port colon in a
+  // scheme url would otherwise read as the ssh separator
+  const web = /\/\/[^/\s]+\/([^\s]+?)(?:\.git)?\/?$/.exec(url);
+  // ssh shape: git@host:full/path.git — everything after the colon
+  const ssh = url.includes('://') ? null : /:[^/:\s][^\s]*$/.exec(url);
+  const path = web !== null ? web[1] : ssh !== null ? ssh[0].slice(1) : undefined;
+  if (path === undefined) {
+    return undefined;
+  }
+  return path.replace(/\.git$/, '').replace(/\/$/, '');
+}
+
+/** `bro act handoff` — terminal coverage's third mechanism (spec
+ *  bro-1623): record that the PR's continuation belongs to a named
+ *  owner, or clear the record when coverage moves elsewhere. Local
+ *  store only — no host calls; the coverage probe reads what this
+ *  writes. */
+async function cmdHandoff(argv: string[]): Promise<void> {
+  const json = argv.includes('--json');
+  // the record is local — an explicit `bro act handoff 42 --owner x`
+  // has everything it needs without a host round-trip, and must keep
+  // working with GitHub down or unauthenticated (greptile P1 on
+  // #1846). Implicit resolution still needs the host, and it resolves
+  // strict: silently falling to the most-recently-updated open PR
+  // would handoff — or worse, --clear — an unrelated PR's coverage
+  // (codeant on #1846).
+  const explicit = prArgFrom(argv);
+  if (explicit !== null) {
+    const pr = Number(explicit);
+    if (!Number.isInteger(pr) || pr <= 0) {
+      throw new CommandError(`act handoff: invalid PR number "${explicit}"`, { kind: 'usage' });
+    }
+    if (argv.includes('--clear')) {
+      handoffClear(pr, json);
+    } else {
+      // best-effort LOCAL repo resolution: the git remote is not the
+      // host, so the offline contract holds; an unparseable remote
+      // just means the record never auto-retires (safe direction)
+      handoffWrite(argv, pr, json, repoFromRemote(process.cwd()));
+    }
+    return;
+  }
+  const rev = reviewHost(undefined, loadBroConfig().connectors);
+  const t = resolvePr(rev, argv, 'strict');
+  if (argv.includes('--clear')) {
+    handoffClear(t.pr, json);
+    return;
+  }
+  handoffWrite(argv, t.pr, json, t.repo);
+}
+
+function handoffClear(pr: number, json: boolean): void {
+  // the record still supplies coverage when removal fails — reporting
+  // cleared:true there is a lie that uncovers nothing and hides the
+  // failure (coderabbit on #1846)
+  if (!clearHandoff(process.cwd(), pr)) {
+    throw new CommandError(`act handoff: failed to remove the record for #${pr}`, {
+      kind: 'runtime',
+    });
+  }
+  if (json) {
+    console.log(JSON.stringify({ pr, handoff: null, cleared: true }));
+  } else {
+    console.error(`act: handoff cleared for #${pr}`);
+  }
+}
+
+function handoffWrite(argv: string[], pr: number, json: boolean, repo?: string): void {
+  const owner = flag(argv, '--owner');
+  if (!owner) {
+    throw new CommandError('act handoff needs --owner <who> (or --clear)', { kind: 'usage' });
+  }
+  const note = flag(argv, '--note');
+  const path = writeHandoff(process.cwd(), pr, {
+    owner,
+    ...(note ? { note } : {}),
+    ...(repo === undefined ? {} : { repo }),
+  });
+  if (path === null) {
+    throw new CommandError('act handoff: no writable state store (not in a repository?)', {
+      kind: 'runtime',
+    });
+  }
+  const rec = readHandoff(process.cwd(), pr);
+  if (json) {
+    console.log(JSON.stringify({ pr, handoff: rec }));
+  } else {
+    console.error(`act: #${pr} handoff recorded — owner ${owner}`);
+  }
+}
+
 function cmdResolve(argv: string[]): void {
   ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
   const rev = reviewHost(undefined, loadBroConfig().connectors);
@@ -646,6 +756,7 @@ const COMMANDS = new Map<string, (argv: string[]) => void | Promise<void>>([
   ['threads', cmdThreads],
   ['resolve', cmdResolve],
   ['defer', cmdDefer],
+  ['handoff', cmdHandoff],
   ['reply', cmdReply],
   ['dismiss', cmdDismiss],
 ]);

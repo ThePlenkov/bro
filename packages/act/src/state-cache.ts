@@ -109,6 +109,7 @@ function drop(file: string): void {
 function sweep(root: string): void {
   let names: string[];
   try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
     names = readdirSync(root);
   } catch {
     return;
@@ -119,6 +120,7 @@ function sweep(root: string): void {
     }
     const p = join(root, f);
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
       if (Date.now() - statSync(p).mtimeMs > STALE_MS) {
         rmSync(p, { force: true });
       }
@@ -162,6 +164,7 @@ export function prStateCache(
     read(t) {
       const file = fileFor(root, t);
       try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
         if (
           typeof rec.fetchedAt !== 'number' ||
@@ -172,7 +175,14 @@ export function prStateCache(
           return null;
         }
         if (Date.now() - rec.fetchedAt > ttl) {
-          drop(file);
+          // a terminal state is not freshness evidence — dropping the
+          // file here would erase the only record that the PR landed,
+          // and a failed refresh writes nothing (coderabbit on #1846).
+          // Keep it for readCachedTerminalState; the freshness contract
+          // still answers null.
+          if (rec.state.state !== 'MERGED' && rec.state.state !== 'CLOSED') {
+            drop(file);
+          }
           return null;
         }
         return rec.state;
@@ -183,6 +193,7 @@ export function prStateCache(
     fetchedAt(t) {
       const file = fileFor(root, t);
       try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
         return (
           typeof rec.fetchedAt === 'number' &&
@@ -197,9 +208,12 @@ export function prStateCache(
     },
     write(t, state) {
       try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         mkdirSync(root, { recursive: true });
         const file = fileFor(root, t);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         writeFileSync(`${file}.tmp`, JSON.stringify({ fetchedAt: Date.now(), state }));
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         renameSync(`${file}.tmp`, file);
         sweep(root);
       } catch {
@@ -221,7 +235,8 @@ export function prStateCache(
     invalidateAll() {
       let names: string[];
       try {
-        names = readdirSync(root);
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+    names = readdirSync(root);
       } catch {
         return;
       }
@@ -249,3 +264,47 @@ export function prStateCache(
     },
   };
 }
+
+/** A cached TERMINAL lifecycle state for `target` — 'MERGED'/'CLOSED'
+ *  or null. Unlike the TTL'd `read`, a terminal observation never
+ *  expires on the clock: a merged PR does not un-merge, and the
+ *  coverage probe (spec bro-1623) needs an answer minutes-to-hours
+ *  after the session's last act fetch, long past the 30s freshness
+ *  TTL. The entry's own 6h sweep still bounds it, which is fine — a
+ *  terminal observation older than that is no worse than no entry:
+ *  the probe falls back to assume-open either way. An OPEN state is
+ *  never a terminal answer and reads as null. */
+function terminalOfRecord(file: string, pr: number): 'MERGED' | 'CLOSED' | null {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+    const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
+    const s = rec.state;
+    if (s?.pr !== pr || typeof rec.fetchedAt !== 'number') {
+      return null;
+    }
+    if (s.state === 'MERGED') {
+      // a merge cannot un-happen — permanent evidence
+      return 'MERGED';
+    }
+    if (s.state === 'CLOSED') {
+      // a closed-unmerged PR can reopen, so CLOSED is freshness
+      // evidence, not permanent truth. Past the TTL the answer degrades
+      // to unknown → assume-open, whose false positive costs one
+      // `bro act status` look; a stale CLOSED masking a reopened
+      // uncovered PR recreates the bro-1623 incident
+      return Date.now() - rec.fetchedAt > ACT_STATE_TTL_MS ? null : 'CLOSED';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function readCachedTerminalState(dir: string, t: PrTarget): 'MERGED' | 'CLOSED' | null {
+  const common = stateCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
+  if (common === null) {
+    return null;
+  }
+  return terminalOfRecord(fileFor(join(common, 'bro', 'act-state'), t), t.pr);
+}
+

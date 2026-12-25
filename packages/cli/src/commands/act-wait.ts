@@ -35,6 +35,7 @@ import {
   staleStatus,
   waitForGate,
   watchVerdict,
+  writeHandoff,
   digestGatedFetcher,
 } from '@broject/act';
 import {
@@ -107,7 +108,31 @@ export async function cmdWait(argv: string[]): Promise<void> {
   const cache = prStateCache(process.cwd());
   const ledger = resolveLedger(process.cwd());
   const fetcher = gateStateFetcher(rev, t, act, cache, ledger);
-  const wOpts = waitOpts(rev, t, argv, { interval, timeout }, cache);
+  const wOpts = waitOpts(rev, t, argv, { interval, timeout }, cache) ?? {};
+  // the coverage relay (#1847): the handoff write rides the retire
+  // path itself, BEFORE the watch marker comes down. Writing it in
+  // settleUnlandedWait left a window — marker down, handoff not yet
+  // written — where a dying process uncovered the PR entirely.
+  wOpts.beforeWatchEnd = result => {
+    // the relay fires on ANY exit whose PR is still open — a green
+    // no-merge wait that retires quietly leaves nobody owning the
+    // merge decision either (greptile on #1846). In merge mode the
+    // merge that follows clears the handoff; if it fails, the handoff
+    // is exactly the truth that stands
+    if (result.state.state === 'OPEN') {
+      writeHandoff(process.cwd(), t.pr, {
+        owner: flag(argv, '--bead') ?? 'the next session in this repo',
+        blockers: result.gate.blockers,
+        note: result.timedOut
+          ? 'act wait timed out — the gate never proved itself'
+          : result.gate.ok
+            ? 'act wait proved the gate green — the merge decision returns to the fleet'
+            : 'act wait settled blocked by the exit gate',
+        merge: argv.includes('--merge'),
+        repo: t.repo,
+      });
+    }
+  };
   const deadline = Date.now() + timeout * 60_000;
   let waited = await waitForGate(fetcher, wOpts);
   // bro#1819 — the settle verdict is a one-way door, and the final
@@ -434,6 +459,10 @@ async function settleUnlandedWait(ctx: WaitSettleCtx, timeout: number): Promise<
     await harvestClosedPr(rev, t, res.state.state, argv);
   }
   if (res.timedOut || !res.gate.ok) {
+    // the coverage relay's handoff write already happened — inside
+    // waitForGate's retire path via beforeWatchEnd, BEFORE the marker
+    // came down (#1847). The write is fail-open: a store failure left
+    // no record, and this throw still reports the blocked settle.
     throw new CommandError(
       res.timedOut ? 'act wait timed out' : 'act wait blocked by the exit gate',
       { kind: 'runtime' }
