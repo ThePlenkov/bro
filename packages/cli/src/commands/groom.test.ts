@@ -269,6 +269,32 @@ describe('bro groom', () => {
     });
   });
 
+  test('greptile round: the configured checkout target reaches the proof', async () => {
+    const { root, main } = initRepo('bro-groom-14-', m => {
+      writeFileSync(join(m, 'bro.config.json'), JSON.stringify({ groom: { checkout: 'dev' } }));
+    });
+    const bare = join(root, 'origin.git');
+    git(['init', '-q', '--bare', '-b', 'main', bare], root);
+    git(['remote', 'add', 'origin', bare], main);
+    git(['push', '-q', '-u', 'origin', 'main'], main);
+    // origin/dev = origin/main + one commit; a local branch AT the dev
+    // tip (its tip IS the dev tip) retires only when the proof judges
+    // against origin/dev — the old flatten proved against origin/main
+    git(['switch', '-q', '-c', 'dev'], main);
+    commit(main, 'dev work', 'dev.txt');
+    git(['push', '-q', '-u', 'origin', 'dev'], main);
+    git(['switch', '-q', '-c', 'work/merged'], main);
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand([]));
+      assert.equal(cap.code, -1);
+      assert.equal(
+        refExists(main, 'refs/heads/work/merged'),
+        false,
+        'merged-into-dev branch retires — the proof judged against origin/dev'
+      );
+    });
+  });
+
   test('coderabbit round: remote delete skips a tip that moved past the proof', async () => {
     const { root, main, wt } = groomFixture('bro-groom-13-');
     const bare = join(root, 'origin.git');

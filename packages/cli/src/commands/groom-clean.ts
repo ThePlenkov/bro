@@ -265,23 +265,15 @@ function retireMergedBranches(ctx: GroomCtx, freedBranches: Set<string>): void {
   }
 }
 
-/** Parsed remote branch rows on the target's tracking remote — the
- *  guard-only stage: HEAD, the target, the repo's default branch
- *  (independent of the chosen target — `groom dev` must never admit
- *  `main`), and branches still hosting a local worktree never become
- *  candidates. Unparseable rows skip rather than crash. */
-function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
-  if (ctx.proof === undefined) {
-    return [];
-  }
-  const prefix = `${ctx.proof.remote}/`;
-  const held = checkedOutBranches();
-  const repoDefault = defaultBranchName();
+/** Raw parsed rows off the tracking remote's refs — parsing only: a row
+ *  missing either field skips rather than crashes. */
+function rawRemoteRows(remote: string): Array<{ name: string; sha: string }> {
+  const prefix = `${remote}/`;
   const rows: Array<{ name: string; sha: string }> = [];
   const refs = gitTry([
     'for-each-ref',
     '--format=%(refname:short) %(objectname)',
-    `refs/remotes/${ctx.proof.remote}/`,
+    `refs/remotes/${remote}/`,
   ]);
   for (const line of refs.out.split('\n').filter(Boolean)) {
     const [ref = '', sha = ''] = line.split(' ');
@@ -292,7 +284,24 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
       continue;
     }
     // for-each-ref only emits refnames under the queried prefix
-    const name = ref.slice(prefix.length);
+    rows.push({ name: ref.slice(prefix.length), sha });
+  }
+  return rows;
+}
+
+/** Parsed remote branch rows on the target's tracking remote — the
+ *  guard-only stage: HEAD, the target, the repo's default branch
+ *  (independent of the chosen target — `groom dev` must never admit
+ *  `main`), and branches still hosting a local worktree never become
+ *  candidates. */
+function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
+  if (ctx.proof === undefined) {
+    return [];
+  }
+  const held = checkedOutBranches();
+  const repoDefault = defaultBranchName();
+  const rows: Array<{ name: string; sha: string }> = [];
+  for (const { name, sha } of rawRemoteRows(ctx.proof.remote)) {
     if (name === 'HEAD') {
       continue;
     }
@@ -314,13 +323,12 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
  *  the delete. The delete only fires when the remote still holds the
  *  sha the proof judged; a concurrent push in between is kept, never
  *  deleted (coderabbit #1853: the cached sha is not a lease). */
-function retireRemoteBranch(
-  ctx: GroomCtx,
-  proof: { remote: string; ref: string },
-  prefix: string,
-  name: string,
-  sha: string
-): void {
+function retireRemoteBranch(ctx: GroomCtx, name: string, sha: string): void {
+  const proof = ctx.proof;
+  if (proof === undefined) {
+    return;
+  }
+  const prefix = `${proof.remote}/`;
   if (ctx.dryRun) {
     console.log(`groom: would delete ${prefix}${name}`);
     ctx.rep.deletedRemote.push(name);
@@ -354,13 +362,12 @@ function cleanRemoteLeg(ctx: GroomCtx): void {
     return;
   }
   const proof = ctx.proof;
-  const prefix = `${proof.remote}/`;
   for (const { name, sha } of remoteBranchRows(ctx)) {
     if (!headIsMerged(sha, name, proof, ctx.evidence)) {
       ctx.rep.keptRemote.push(name);
       continue;
     }
-    retireRemoteBranch(ctx, proof, prefix, name, sha);
+    retireRemoteBranch(ctx, name, sha);
   }
   if (!ctx.dryRun) {
     gitTry(['fetch', proof.remote, '--prune', '--quiet']);

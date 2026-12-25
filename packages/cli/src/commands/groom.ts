@@ -164,7 +164,9 @@ function normalizeBranch(t: string | undefined): string | undefined {
 
 /** Branch names: a positional wins, then config. Config `checkout:
  *  false` skips the checkout leg but NOT the proof — the clean legs
- *  must still know what "merged" means. */
+ *  must still know what "merged" means, against the configured branch
+ *  when one is set (greptile on #1853: the config target must reach the
+ *  proof, not only the switch). */
 function resolveTargets(
   posTarget: string | undefined,
   cfg: GroomConfig
@@ -176,11 +178,11 @@ function resolveTargets(
   } else if (checkoutRequested) {
     switchTo = normalizeBranch(cfg.checkout === false ? undefined : cfg.checkout);
   }
-  let proofTarget: string | undefined = posTarget;
-  if (proofTarget === undefined) {
-    proofTarget = 'default';
-  }
-  return { switchTo, proofTarget: normalizeBranch(proofTarget) };
+  const cfgTarget = cfg.checkout === false ? 'default' : cfg.checkout;
+  return {
+    switchTo,
+    proofTarget: normalizeBranch(posTarget ?? cfgTarget),
+  };
 }
 
 function legFlags(argv: string[]): GroomFlags {
