@@ -18,7 +18,7 @@ import {
   type PrTarget,
 } from '@broject/core';
 import { terminalCoverage, type TerminalCoverage } from './coverage.ts';
-import { listHandoffs } from './handoff.ts';
+import { clearHandoff, listHandoffs } from './handoff.ts';
 import { checkHistory } from './check-history.ts';
 import { bareUrl } from './wait.ts';
 import { evaluateExitGate } from './exit-gate.ts';
@@ -31,7 +31,7 @@ import {
   type ListedWatch,
 } from './pending-watch.ts';
 import { fetchPrActState } from './state.ts';
-import { prStateCache } from './state-cache.ts';
+import { prStateCache, readCachedTerminalState } from './state-cache.ts';
 
 /** The bound-dir PR — async when the host has the twin, else a resolved
  *  sync call (a facade without currentPrAsync still answers, just not
@@ -384,17 +384,32 @@ function actedPrs(dir: string, sessionId: string | undefined): number[] {
  *  blockers are the payload; stale records never expire on their own,
  *  so this line repeats until someone takes or clears the handoff —
  *  the repetition is the feature, same as the stale-watch report. */
-function handoffLines(dir: string): string[] {
+async function handoffLines(dir: string): Promise<string[]> {
   try {
-    return listHandoffs(dir).map(h => {
+    const out: string[] = [];
+    const repo = await sweepRepoSlug(dir, null);
+    for (const h of listHandoffs(dir)) {
+      // a handoff whose PR already landed is finished work, not a
+      // pending one — clear it here (self-healing) instead of
+      // re-assigning it at every session start (greptile on #1846).
+      // Unknown openness fails open as still-pending, per spec.
+      if (repo !== '' && readCachedTerminalState(dir, { repo, pr: h.pr }) !== null) {
+        clearHandoff(dir, h.pr);
+        continue;
+      }
       const blockers = h.blockers.length > 0 ? ` — blockers: ${h.blockers.join('; ')}` : '';
       const note = h.note === undefined ? '' : ` (${h.note})`;
-      return (
+      // the takeover advice preserves the surrendering watcher's merge
+      // intent — a no-merge handoff is a watch, and defaulting the
+      // advice to --merge would land what was only meant to be watched
+      const mergeFlags = h.merge === false ? ' --no-merge' : ' --merge';
+      out.push(
         `act: PR #${h.pr} handoff pending — owner: ${h.owner}${note}${blockers}. ` +
-        `Take it with \`bro act wait ${h.pr} --merge --detach\` ` +
+        `Take it with \`bro act wait ${h.pr}${mergeFlags} --detach\` ` +
         `(then \`bro act handoff ${h.pr} --clear\`) or work the blockers directly`
       );
-    });
+    }
+    return out;
   } catch {
     // passive detection — a broken store must not break session start
     return [];
@@ -408,7 +423,7 @@ export const actConnector: Connector = {
       // watch markers first — local fs only, so a slow gate probe that
       // blows the hook budget can't strand a stale-promise report
       const out: string[] = await watchLines(ctx.dir);
-      out.push(...handoffLines(ctx.dir));
+      out.push(...(await handoffLines(ctx.dir)));
       const gate = await gateLine(ctx.dir);
       if (gate) {
         out.push(gate);

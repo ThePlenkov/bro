@@ -31,6 +31,11 @@ export interface HandoffRecord {
   blockers: string[];
   /** Free-form context — why the handoff, what the owner must know. */
   note?: string;
+  /** The surrendering watcher's merge intent — a no-merge watch hands
+   *  off a WATCH, and takeover advice that defaults to --merge would
+   *  land a PR nobody meant to land (greptile on #1846). Undefined
+   *  reads as merge-armed: the dominant relay is a merge wait. */
+  merge?: boolean;
   recordedAt: number;
 }
 
@@ -53,7 +58,7 @@ function recordPath(dir: string, pr: number): string | null {
 export function writeHandoff(
   dir: string,
   pr: number,
-  rec: { owner: string; blockers?: string[]; note?: string }
+  rec: { owner: string; blockers?: string[]; note?: string; merge?: boolean }
 ): string | null {
   const root = handoffsDir(dir);
   const owner = rec.owner.trim();
@@ -68,6 +73,7 @@ export function writeHandoff(
       owner,
       blockers: rec.blockers ?? [],
       ...(rec.note === undefined ? {} : { note: rec.note }),
+      ...(rec.merge === undefined ? {} : { merge: rec.merge }),
       recordedAt: Date.now(),
     };
     const path = join(root, `${pr}.json`);
@@ -109,6 +115,7 @@ export function readHandoff(dir: string, pr: number): HandoffRecord | null {
       owner: rec.owner,
       blockers: Array.isArray(rec.blockers) ? rec.blockers.filter(b => typeof b === 'string') : [],
       ...(typeof rec.note === 'string' ? { note: rec.note } : {}),
+      ...(typeof rec.merge === 'boolean' ? { merge: rec.merge } : {}),
       recordedAt: typeof rec.recordedAt === 'number' ? rec.recordedAt : 0,
     };
   } catch {

@@ -449,6 +449,9 @@ async function settleUnlandedWait(ctx: WaitSettleCtx, timeout: number): Promise<
         note: res.timedOut
           ? `act wait timed out after ${timeout}m — the gate never proved itself`
           : 'act wait settled blocked by the exit gate',
+        // the surrendering watcher's merge intent is part of the
+        // handoff — a no-merge wait hands off a watch, not a landing
+        merge: argv.includes('--merge'),
       });
     }
     throw new CommandError(

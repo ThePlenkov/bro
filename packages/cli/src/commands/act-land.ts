@@ -11,6 +11,7 @@ import { CommandError } from '@broject/core';
 import { basename, dirname } from 'node:path';
 import { existsSync } from 'node:fs';
 import {
+  clearHandoff,
   acquireMergeSlot,
   checkHistory,
   type ExitGate,
@@ -84,11 +85,17 @@ export function dropActState(t?: PrTarget): void {
  *  synthetic optimism: the merge mutation succeeded against the exact
  *  head the gate evaluated, so state MERGED with zero open threads is
  *  the observed truth. */
-export function writeTerminalActState(t: PrTarget, head: LandedHead): void {
+export function writeTerminalActState(t: PrTarget, head: LandedHead, url: string): void {
   try {
+    // a confirmed merge retires the handoff outright — the record's
+    // whole purpose was owning the continuation, and a landed PR has
+    // no continuation (greptile on #1846). The session-start sweep
+    // self-heals stragglers via terminal evidence; this is the cheap
+    // primary path.
+    clearHandoff(process.cwd(), t.pr);
     prStateCache(process.cwd())?.write(t, {
       pr: t.pr,
-      url: `https://github.com/${t.repo}/pull/${t.pr}`,
+      url,
       headSha: head.sha,
       headRef: head.ref,
       state: 'MERGED',
@@ -186,7 +193,7 @@ function landThroughExternalQueue(
       to: 'merged',
       detail: { via: 'act', sha: head.sha, queue: true },
     });
-    writeTerminalActState(t, head);
+    writeTerminalActState(t, head, rev.prLink(t.repo, t.pr));
     return head;
   }
   console.log(
@@ -225,7 +232,7 @@ function landDirectly(request: LandRequest): LandedHead | undefined {
       to: 'merged',
       detail: { via: 'act', sha: head.sha, method: opts.method },
     });
-    writeTerminalActState(t, head);
+    writeTerminalActState(t, head, rev.prLink(t.repo, t.pr));
     return head;
   }
   console.log(
