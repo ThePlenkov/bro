@@ -6083,14 +6083,14 @@ function readAgentRegistry(dir) {
 /** Parse the registry document once for both IO twins. Entries with no
 *  agentId/backend are torn writes — drop rather than let them masquerade
 *  as live agents in dedup. */
-const nonEmptyString = (value) => typeof value === "string" && value !== "";
+const nonEmptyString$1 = (value) => typeof value === "string" && value !== "";
 function registryEntry(value) {
 	if (typeof value !== "object") return void 0;
 	if (value === null) return void 0;
 	if (Array.isArray(value)) return void 0;
 	const ent = value;
-	if (!nonEmptyString(ent.agentId)) return void 0;
-	if (!nonEmptyString(ent.backend)) return void 0;
+	if (!nonEmptyString$1(ent.agentId)) return void 0;
+	if (!nonEmptyString$1(ent.backend)) return void 0;
 	return value;
 }
 function parseAgentRegistryDocument(text) {
