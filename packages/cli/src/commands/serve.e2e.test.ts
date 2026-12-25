@@ -131,9 +131,23 @@ async function rmTreeWithRetry(root: string): Promise<void> {
 }
 
 /** The full fixture teardown in one seam — neutralize the record,
- *  stop the listener, sweep with backoff. Keeping the order in one
- *  place is the point: the inversion IS the fix, and a teardown that
- *  reassembles it per-test eventually gets it wrong. */
+ *  stop the listener, sweep the casualty window, then the tree.
+ *  Keeping the order in one place is the point: the inversion IS the
+ *  fix, and a teardown that reassembles it per-test eventually gets
+ *  it wrong.
+ *
+ *  The casualty pass is NOT optional (greptile on the first round):
+ *  the watchdog reads serve.json once per tick and holds it in
+ *  memory — deleting the file does not reach a tick already in
+ *  flight. If that process resumes after the listener's death, the
+ *  verdict is 'respawn' against the stale read, and the replacement
+ *  rewrites the record when it binds — even when the listener's own
+ *  shutdown was graceful. The pass polls for exactly that
+ *  reappearance: a rewritten record names the replacement pid, and
+ *  killing it plus re-neutralizing converges because every
+ *  generation's watchdog retires on the same cleared record. The
+ *  window is boot time plus slack — in the common case nothing
+ *  reappears and the wait is the price of knowing that. */
 async function teardownServeFixture(
   root: string,
   stateFile: string,
@@ -141,6 +155,23 @@ async function teardownServeFixture(
 ): Promise<void> {
   neutralizeServeState(stateFile);
   await stopListener();
+  let windowEnd = Date.now() + 3_000;
+  while (Date.now() < windowEnd) {
+    if (existsSync(stateFile)) {
+      try {
+        const replacement = (JSON.parse(readFileSync(stateFile, 'utf8')) as { pid: number }).pid;
+        neutralizeServeState(stateFile);
+        await stopPid(replacement);
+        // a fresh replacement re-arms the window — its own boot is
+        // the clock for a chained in-flight tick
+        windowEnd = Date.now() + 3_000;
+        continue;
+      } catch {
+        /* record mid-write or already gone — keep polling */
+      }
+    }
+    await nap(100);
+  }
   await rmTreeWithRetry(root);
 }
 
@@ -148,16 +179,24 @@ describe('bro serve e2e', () => {
   test('binds loopback, serves the facade planes, publishes + retracts serve.json', async () => {
     const { root, main } = initRepo('bro-serve-e2e-');
     const { binDir, db } = installFakeBd(root, []);
-    const { child, url } = await startServe(main, {
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
-      FAKE_BD_DB: db,
-    });
+    // child starts unbound — a startServe reject still enters the
+    // finally, and the teardown sweeps the tree either way (greptile:
+    // startup outside try skipped cleanup entirely). startServe kills
+    // its own child on every reject path, so the stopListener only
+    // fires when startup succeeded.
+    let child: ChildProcess | undefined;
     try {
+      const started = await startServe(main, {
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        FAKE_BD_DB: db,
+      });
+      child = started.child;
+      const { url } = started;
       const health = await fetch(`${url}/api/v1/health`);
       assert.equal(health.status, 200);
       const h = (await health.json()) as { ok: boolean; pid: number; dir: string };
       assert.equal(h.ok, true);
-      assert.equal(h.pid, child.pid);
+      assert.equal(h.pid, started.child.pid);
 
       const agents = await fetch(`${url}/api/v1/agents`);
       const plane = (await agents.json()) as { backends: { name: string }[] };
@@ -192,7 +231,7 @@ describe('bro serve e2e', () => {
         url: string;
         token: string;
       };
-      assert.equal(state.pid, child.pid);
+      assert.equal(state.pid, started.child.pid);
       assert.equal(state.url, url);
       assert.equal(typeof state.token, 'string');
       assert.ok(state.token.length > 0);
@@ -222,7 +261,7 @@ describe('bro serve e2e', () => {
       assert.equal(existsSync(stateFile), false);
     } finally {
       await teardownServeFixture(root, join(main, '.git', 'bro', 'serve.json'), async () => {
-        if (child.exitCode === null) {
+        if (child !== undefined && child.exitCode === null) {
           child.kill('SIGKILL');
         }
       });
@@ -236,8 +275,9 @@ describe('bro serve e2e', () => {
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       FAKE_BD_DB: db,
     };
-    const { child } = await startServe(main, env);
+    let child: ChildProcess | undefined;
     try {
+      child = (await startServe(main, env)).child;
       const second = spawn(process.execPath, [CLI_DIST, 'serve'], {
         cwd: main,
         env: e2eEnv(env),
@@ -264,7 +304,10 @@ describe('bro serve e2e', () => {
       assert.match(result.err, /already serving/);
     } finally {
       await teardownServeFixture(root, join(main, '.git', 'bro', 'serve.json'), async () => {
-        await stop(child).catch(() => child.kill('SIGKILL'));
+        if (child !== undefined) {
+          const c = child;
+          await stop(c).catch(() => c.kill('SIGKILL'));
+        }
       });
     }
   });
