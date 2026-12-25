@@ -179,6 +179,31 @@ function cleanLocalLeg(ctx: GroomCtx): void {
   retireMergedBranches(ctx, freed);
 }
 
+/** The merged candidates off the live listing — each row re-reads the
+ *  worktree's HEAD fresh (the listing's snapshot ages while legs run,
+ *  and removeMergedWorktree rechecks cleanliness and occupancy but not
+ *  HEAD); a worktree whose fresh head is unmerged is reported kept. */
+function mergedWorktreeCandidates(ctx: GroomCtx): Array<{ w: WorktreeInfo; head: string }> {
+  const worktrees = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
+  const candidates: Array<{ w: WorktreeInfo; head: string }> = [];
+  for (const w of worktrees) {
+    if (w.path === ctx.main.path) {
+      continue;
+    }
+    if (w.bare) {
+      continue;
+    }
+    const fresh = gitTry(['-C', w.path, 'rev-parse', 'HEAD']);
+    const head = fresh.code === 0 ? fresh.out.trim() : w.head;
+    if (headIsMerged(head, w.branch, ctx.proof, ctx.evidence)) {
+      candidates.push({ w, head });
+    } else {
+      ctx.rep.keptWorktrees.push(w.path);
+    }
+  }
+  return candidates;
+}
+
 /** Worktree half of the clean-local leg — the SAME headIsMerged
  *  predicate the branch and remote legs use, so a squash-merged
  *  worktree retires on host evidence too. Returns the branches whose
@@ -190,20 +215,7 @@ function cleanLocalLeg(ctx: GroomCtx): void {
  *  not HEAD. */
 function retireMergedWorktrees(ctx: GroomCtx): Set<string> {
   const freed = new Set<string>();
-  const worktrees = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
-  for (const w of worktrees) {
-    if (w.path === ctx.main.path) {
-      continue;
-    }
-    if (w.bare) {
-      continue;
-    }
-    const fresh = gitTry(['-C', w.path, 'rev-parse', 'HEAD']);
-    const head = fresh.code === 0 ? fresh.out.trim() : w.head;
-    if (!headIsMerged(head, w.branch, ctx.proof, ctx.evidence)) {
-      ctx.rep.keptWorktrees.push(w.path);
-      continue;
-    }
+  for (const { w } of mergedWorktreeCandidates(ctx)) {
     if (w.branch !== undefined) {
       freed.add(w.branch);
     }
