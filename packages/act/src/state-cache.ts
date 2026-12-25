@@ -308,31 +308,3 @@ export function readCachedTerminalState(dir: string, t: PrTarget): 'MERGED' | 'C
   return terminalOfRecord(fileFor(join(common, 'bro', 'act-state'), t), t.pr);
 }
 
-/** The host-free variant for hook paths: scan the cache files whose
- *  names end in this PR number, whatever repo they belong to. A hook
- *  must never wait on `gh repo view` — the 4s budget is for local
- *  evidence only (greptile on #1846). Repo collisions are theoretical:
- *  the scan answers for THIS repo's records in practice because the
- *  store lives in this repo's common dir. */
-export function scanCachedTerminalState(dir: string, pr: number): 'MERGED' | 'CLOSED' | null {
-  const common = stateCommonDir(dir, GIT_SYNC_PROBE_TIMEOUT_MS);
-  if (common === null) {
-    return null;
-  }
-  try {
-    const root = join(common, 'bro', 'act-state');
-    const suffix = `-${pr}.json`;
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir; dynamic config-root paths are the design, same contract as bro/watches
-    for (const f of readdirSync(root)) {
-      if (f.endsWith(suffix)) {
-        const hit = terminalOfRecord(join(root, f), pr);
-        if (hit !== null) {
-          return hit;
-        }
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}

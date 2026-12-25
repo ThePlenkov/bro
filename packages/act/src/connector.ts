@@ -31,7 +31,7 @@ import {
   type ListedWatch,
 } from './pending-watch.ts';
 import { fetchPrActState } from './state.ts';
-import { prStateCache, readCachedTerminalState, scanCachedTerminalState } from './state-cache.ts';
+import { prStateCache, readCachedTerminalState } from './state-cache.ts';
 
 /** The bound-dir PR — async when the host has the twin, else a resolved
  *  sync call (a facade without currentPrAsync still answers, just not
