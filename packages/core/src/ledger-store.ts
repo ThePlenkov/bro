@@ -306,12 +306,16 @@ export function sessionProject(cwd: string): string | undefined {
 
 /** Bounded async twin of sessionProject — the serve path anchors
  *  client-supplied cwds, where a spawnSync with no deadline could stall
- *  the event loop; both probes carry the sync probe budget. */
+ *  the event loop; both probes carry the sync probe budget. Every
+ *  rejection is handled here: the function degrades to the folder
+ *  digest, then to undefined — it never rejects. */
 export async function sessionProjectAsync(cwd: string): Promise<string | undefined> {
-  try {
-    return await projectIdAsync(cwd);
-  } catch {
+  const probed = await projectIdAsync(cwd).catch(() => {
     // no remote and no git common dir — the folder itself is the project
+    return undefined;
+  });
+  if (probed !== undefined) {
+    return probed;
   }
   try {
     return digest(canonicalRealpath(cwd));
