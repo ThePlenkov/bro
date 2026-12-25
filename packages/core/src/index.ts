@@ -487,6 +487,7 @@ export {
 } from './hook-spool.ts';
 export type { SpoolOutcome, SpoolRow } from './hook-spool.ts';
 export { isMode, MODES } from './ledger.ts';
+export { isSessionOrigin, SESSION_ORIGINS } from './ledger.ts';
 export {
   broStateDir,
   inboxPath,
@@ -533,8 +534,10 @@ export type {
   LedgerRow,
   LedgerSessionRow,
   Mode,
+  RegisterSessionInput,
   SessionKey,
   SessionQuery,
+  SessionOrigin,
   SessionRow,
   SessionState,
   StatsQuery,

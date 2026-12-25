@@ -50,6 +50,10 @@ const srow = (host: string, sid: string, mode: Mode = 'observe'): SessionRow => 
   started: null,
   lastSeen: Date.now(),
   spawnedBy: null,
+  parentSid: null,
+  parentHost: null,
+  origin: null,
+  traceId: null,
 });
 
 describe('modeArgs', () => {

@@ -56,6 +56,7 @@ import {
   type ClaimRow,
   type LedgerFacade,
   type Mode,
+  type SessionOrigin,
   type SessionRow,
   type SessionState,
 } from '@broject/core';
@@ -68,13 +69,16 @@ import { loadBroConfig } from '../plugins.ts';
 import { safeResumeArgv } from '../session-planes/resume.ts';
 import { runSessionsResume } from './sessions-resume.ts';
 
-const USAGE = `usage: bro sessions [--project|--all] [--host <h>] [--live] [--json]
+const USAGE = `usage: bro sessions [--project|--all] [--host <h>] [--live] [--tree] [--json]
        bro sessions resume [--print] [--last|--pick] [<host>:<sid>|<sid>|<agentId>]
 
   --project    only sessions of the current project (worktrees fold in)
   --all        every session on the machine — the default
   --host <h>   only sessions of this host (claude, codex, devin, …)
   --live       only sessions whose derived state is live
+  --tree       render the ancestry forest — children indented under
+               their (parent_host, parent_sid) key, unknown parents
+               root with — (spec bro-w1i)
   --json       {sessions, warnings} — epoch-ms times, full sids
 
 State is derived at read time: a session last seen before this boot is
@@ -84,6 +88,11 @@ registry — interactive sessions show —. CLAIMS lists the resource
 URIs the session holds (bro claim list); RESUME marks whether the
 host has a resume command — 'bro sessions resume <host>:<sid>' runs
 it, --json carries the resolved argv.
+
+PARENT/ORIGIN/TRACE carry the session tree (spec bro-w1i): the parent's
+ledger key (host:sid), the plane that produced the row (interactive |
+subagent | acp-child | herdr-worker) and the trace the session's spans
+join. --tree renders the forest those keys form.
 
 resume runs the host CLI's own resume command in the session's cwd —
 <host>:<sid>, a sid (exact or unique prefix), an agentId, --last, or
@@ -95,6 +104,7 @@ export interface SessionsArgs {
   all: boolean;
   host?: string;
   live: boolean;
+  tree: boolean;
   json: boolean;
 }
 
@@ -103,7 +113,7 @@ export interface SessionsArgs {
  *  parsing rejects unknown flags and stray positionals as usage errors. */
 export function sessionsArgs(argv: string[]): SessionsArgs {
   const rest = positionals(argv, new Set(['--host']), {
-    boolFlags: new Set(['--project', '--all', '--live', '--json']),
+    boolFlags: new Set(['--project', '--all', '--live', '--json', '--tree']),
     strict: true,
   });
   if (rest.length > 0) {
@@ -118,7 +128,14 @@ export function sessionsArgs(argv: string[]): SessionsArgs {
   if (host !== undefined && host.trim() === '') {
     throw new CommandError('error: --host requires a non-empty value', EXIT.usage);
   }
-  return { project, all, host, live: argv.includes('--live'), json: argv.includes('--json') };
+  return {
+    project,
+    all,
+    host,
+    live: argv.includes('--live'),
+    tree: argv.includes('--tree'),
+    json: argv.includes('--json'),
+  };
 }
 
 /** Boot time in epoch ms — `os.uptime()` is seconds since boot, so this
@@ -210,6 +227,14 @@ export interface SessionViewRow {
   /** The host's resume argv — null when the host has no resume command
    *  bro knows (or the plane threw); absent when never computed. */
   resumeArgv?: string[] | null;
+  /** The parent's ledger key as `host:sid` (spec bro-w1i) — the row's
+   *  own host stands in when parent_host is NULL (same-host rule);
+   *  null when the row records no parent. */
+  parent: string | null;
+  /** The session plane that produced the row (spec bro-w1i). */
+  origin: SessionOrigin | null;
+  /** The trace the session's spans join (spec bro-w1i). */
+  trace: string | null;
 }
 
 export interface SessionViews {
@@ -367,6 +392,14 @@ export async function collectSessionViews(
       started: s.started,
       lastSeen: s.lastSeen,
       spawnedBy: s.spawnedBy,
+      // parent key renders host:sid — parent_host NULL means same-host,
+      // so the row's own host stands in (spec bro-w1i)
+      parent:
+        s.parentSid === null || s.parentSid === ''
+          ? null
+          : `${s.parentHost ?? s.host}:${s.parentSid}`,
+      origin: s.origin,
+      trace: s.traceId,
       ...(bead !== undefined ? { bead } : {}),
       ...(claims !== undefined ? { claims } : {}),
       resumeArgv: safeResumeArgv(s.host, s.sid, s.cwd ?? ''),
@@ -396,6 +429,9 @@ export function sessionJsonRow(r: SessionViewRow): Record<string, unknown> {
     bead: r.bead ?? null,
     claims: r.claims ?? [],
     resumeArgv: r.resumeArgv ?? null,
+    parent: r.parent,
+    origin: r.origin,
+    trace: r.trace,
   };
 }
 
@@ -410,8 +446,14 @@ export function displayClaimUri(uri: string): string {
 }
 
 /** Table lines — padded columns, `—` for absent facts. Exported pure so
- *  tests see exactly what the TTY gets. */
-export function sessionTableLines(rows: SessionViewRow[], now: number): string[] {
+ *  tests see exactly what the TTY gets. `indents` (parallel to rows)
+ *  prefixes the first cell — `--tree` nests children under their parent
+ *  inside the padded SID column so every column stays aligned. */
+export function sessionTableLines(
+  rows: SessionViewRow[],
+  now: number,
+  indents?: readonly number[]
+): string[] {
   const cols: [
     keyof SessionViewRow | 'worktree' | 'agent' | 'seen' | 'startedAge' | 'resume',
     string,
@@ -428,6 +470,11 @@ export function sessionTableLines(rows: SessionViewRow[], now: number): string[]
     ['branch', 'BRANCH'],
     ['startedAge', 'STARTED'],
     ['seen', 'SEEN'],
+    // session-tree columns (spec bro-w1i) — appended so the established
+    // column positions above stay stable for scripts that split on them
+    ['origin', 'ORIGIN'],
+    ['parent', 'PARENT'],
+    ['trace', 'TRACE'],
   ];
   const cell = (r: SessionViewRow, k: string): string => {
     switch (k) {
@@ -437,6 +484,12 @@ export function sessionTableLines(rows: SessionViewRow[], now: number): string[]
         return r.spawnedBy ?? '—';
       case 'bead':
         return r.bead ?? '—';
+      case 'origin':
+        return r.origin ?? '—';
+      case 'parent':
+        return r.parent ?? '—';
+      case 'trace':
+        return r.trace === null ? '—' : shortSid(r.trace);
       case 'worktree':
         return displayWorktree(r.cwd);
       case 'branch':
@@ -457,7 +510,16 @@ export function sessionTableLines(rows: SessionViewRow[], now: number): string[]
       }
     }
   };
-  const cells = rows.map(r => cols.map(([k]) => cell(r, k)));
+  const cells = rows.map((r, i) => {
+    const c = cols.map(([k]) => cell(r, k));
+    // .at, not bracket access — the variable index reads as an object
+    // injection sink to the scanner (and .at carries the undefined case)
+    const depth = indents?.at(i) ?? 0;
+    if (depth > 0) {
+      c[0] = `${'  '.repeat(depth)}${c[0] ?? ''}`;
+    }
+    return c;
+  });
   const widths = cols.map(([, h], i) => Math.max(h.length, ...cells.map(c => c[i]!.length)));
   const line = (vals: string[]) =>
     vals
@@ -465,6 +527,75 @@ export function sessionTableLines(rows: SessionViewRow[], now: number): string[]
       .join('  ')
       .trimEnd();
   return [line(cols.map(([, h]) => h)), ...cells.map(c => line(c))];
+}
+
+/** The `host\0sid` key a tree groups children by — the parent key a row
+ *  resolves against is `(parent_host, parent_sid)`, with parent_host
+ *  NULL meaning the row's own host (the same-host rule, spec bro-w1i). */
+const treeKeyOf = (host: string, sid: string): string => `${host}\0${sid}`;
+
+function treeParentKeyOf(r: SessionViewRow): string | undefined {
+  if (r.parent === null) {
+    return undefined;
+  }
+  const sep = r.parent.indexOf(':');
+  if (sep <= 0) {
+    return undefined;
+  }
+  return treeKeyOf(r.parent.slice(0, sep), r.parent.slice(sep + 1));
+}
+
+/** The ancestry forest (spec bro-w1i) — rows in the listing's own
+ *  last_seen DESC order; each row lands under its parent's key when
+ *  that parent is among the listed rows, otherwise it roots (`—` for
+ *  the unknown parent shows in the PARENT column). A cross-plane child
+ *  renders under its parent wherever the parent sits. Returns the rows
+ *  in render order plus their indent depth; a row already placed (an
+ *  ancestry cycle's non-root member) is never placed twice. */
+export function sessionTreeOrder(rows: SessionViewRow[]): Array<{
+  row: SessionViewRow;
+  depth: number;
+}> {
+  const byKey = new Map(rows.map(r => [treeKeyOf(r.host, r.sid), r]));
+  const children = new Map<string, SessionViewRow[]>();
+  const roots: SessionViewRow[] = [];
+  for (const r of rows) {
+    const pk = treeParentKeyOf(r);
+    if (pk !== undefined && byKey.has(pk)) {
+      const held = children.get(pk);
+      if (held === undefined) {
+        children.set(pk, [r]);
+      } else {
+        held.push(r);
+      }
+    } else {
+      roots.push(r);
+    }
+  }
+  const placed = new Set<string>();
+  const out: Array<{ row: SessionViewRow; depth: number }> = [];
+  const walk = (r: SessionViewRow, depth: number): void => {
+    const key = treeKeyOf(r.host, r.sid);
+    if (placed.has(key)) {
+      return; // cycle guard — the row rendered at its first placement
+    }
+    placed.add(key);
+    out.push({ row: r, depth });
+    for (const child of children.get(key) ?? []) {
+      walk(child, depth + 1);
+    }
+  };
+  for (const r of roots) {
+    walk(r, 0);
+  }
+  // a cycle's members whose parent chain never bottoms out still answer —
+  // rendered as roots after the forest, never dropped
+  for (const r of rows) {
+    if (!placed.has(treeKeyOf(r.host, r.sid))) {
+      out.push({ row: r, depth: 0 });
+    }
+  }
+  return out;
 }
 
 export interface SessionsDeps {
@@ -607,6 +738,15 @@ export async function runSessionsCommand(argv: string[], deps: SessionsDeps = {}
   }
   if (views.rows.length === 0) {
     console.log(args.live ? 'no live sessions' : 'no sessions recorded');
+  } else if (args.tree) {
+    const forest = sessionTreeOrder(views.rows);
+    for (const line of sessionTableLines(
+      forest.map(p => p.row),
+      now,
+      forest.map(p => p.depth)
+    )) {
+      console.log(line);
+    }
   } else {
     for (const line of sessionTableLines(views.rows, now)) {
       console.log(line);

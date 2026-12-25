@@ -116,6 +116,7 @@ import {
   resolveStepClass,
   retagSessionSlots,
   SESSION_SLOT_TTL_MS,
+  type SessionOrigin,
   type SessionPlane,
   SpawnError,
   type SpawnSpec,
@@ -142,9 +143,10 @@ import { captureLessons } from '@broject/learn';
 import { commandCliNames, commandWorkerClis, makeDevinConnector } from '@broject/devin';
 export { makeDevinConnector } from '@broject/devin';
 import { expandAgentCmd, LEARN_RETRO_CLOSEOUT, type LoopConfig, loopSection } from '@broject/loop';
-import { type AcpSeam, type FetchFn, otelEvent } from '@broject/providers';
+import { type AcpSeam, type FetchFn, otelEvent, otelParent } from '@broject/providers';
 import { enterWorktree } from '../commands/work.ts';
 import { assertMutableConfig } from '../config-policy.ts';
+import { sessionParentOf } from '../hook-host.ts';
 import {
   COPILOT_COUNT_TTL_MS,
   copilotCountFile,
@@ -3469,6 +3471,9 @@ export function commitSpawn(
     entry?: (agentId: string) => Record<string, unknown>;
     claimAs?: string;
     sessionQuota?: SessionQuotaLane;
+    /** The env the spawn-edge fields read (spec bro-w1i) — defaults to
+     *  process.env; tests pin a fixture env. */
+    parentEnv?: NodeJS.ProcessEnv;
   },
   /** The run's write facts — the minted id, the claim verdict, the
    *  registry row this spawn replaces, and the work lease it holds. */
@@ -3494,6 +3499,18 @@ export function commitSpawn(
 } {
   mkdirPrivateSync({ path: home });
   const { agentId, existing, lease, runId } = run;
+  // Route 2 spawn edge (spec bro-w1i) — the child's native hook sid is
+  // unknown here (BRO_SESSION_ID pins the agentId; hook ingest reads the
+  // client's payload sid), so the edge rides the registry row and hook
+  // ingest back-fills the session row from it (COALESCE). The spawn
+  // itself never inserts a sessions row on this route. Parent identity
+  // comes from spawn-site knowledge only — the env chain the spawning
+  // session provides and the TRACEPARENT the spawn hands down; a site
+  // that resolves neither writes no edge. origin: herdr's workers are
+  // herdr panes, every other connector spawn is a subagent.
+  const parent = sessionParentOf(opts.parentEnv ?? process.env);
+  const edgeTraceId = otelParent(spec.env?.TRACEPARENT)?.traceId;
+  const edgeOrigin: SessionOrigin = backend === 'herdr' ? 'herdr-worker' : 'subagent';
   const promptFile = join(home, `${agentId}.prompt.md`);
   const log = join(home, `${agentId}.log`);
   const captureStderr = backend !== 'gascity' && backend !== 'copilot' && backend !== 'devin';
@@ -3599,6 +3616,14 @@ export function commitSpawn(
     formula_sha: spec.pipeline?.formulaSha,
     pipeline_stage: spec.pipeline?.stage,
     session_id: spec.pipeline === undefined ? undefined : (spec.pipeline.sessionId ?? agentId),
+    // spawn edge (spec bro-w1i Route 2) — the same provenance write: a
+    // respawn re-stamps it, and a spawn whose site resolves no parent
+    // (no env chain) clears a stale edge instead of keeping one it
+    // never earned
+    parentSid: parent.parentSid,
+    parentHost: parent.parentHost,
+    origin: edgeOrigin,
+    traceId: edgeTraceId,
     // the acp driver patches the real session id after session/new —
     // clear the previous run's so it never masquerades as this run's
     acpSessionId: undefined,

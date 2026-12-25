@@ -34,6 +34,7 @@ import { acquireFileLock } from './filelock.ts';
 import { BD_NO_STORE } from './bd.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDirAsync, gitTry } from './git.ts';
 import { taskStoreAt } from './tasks.ts';
+import type { SessionOrigin } from './ledger.ts';
 
 export type AgentState = 'spawned' | 'running' | 'exited' | 'lost' | 'stopped' | 'blocked';
 
@@ -897,6 +898,17 @@ export interface AgentRegistryEntry {
    *  (spec bro-xkv42.2). Absent on pre-storeDir entries — the check
    *  falls back to beadsDir(dir). */
   storeDir?: string;
+  /** Spawn edge (spec bro-w1i Route 2) — the parent session key, the
+   *  session plane and the trace the spawn handed down. Written at
+   *  commitSpawn; hook ingest back-fills the session row's
+   *  parent_sid/parent_host/origin/trace_id from it (COALESCE) once the
+   *  worker's own hooks land. The child's native sid is unknown at
+   *  spawn, so the edge waits here instead of splitting ancestry and
+   *  activity across two rows. */
+  parentSid?: string;
+  parentHost?: string;
+  origin?: SessionOrigin;
+  traceId?: string;
   [key: string]: unknown;
 }
 
