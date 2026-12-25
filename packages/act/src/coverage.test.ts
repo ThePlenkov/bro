@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { scrubEnv } from '@broject/core'
-import { terminalCoverage } from './coverage.ts'
+import { beadReferencesPr, terminalCoverage } from './coverage.ts'
 import { writeHandoff } from './handoff.ts'
 import { watchBegin, watchEnd } from './pending-watch.ts'
 import { tmpDir } from './testtmp.ts'
@@ -86,4 +86,20 @@ test('a cache entry for a different PR never answers for this one', async () => 
   const cov = await terminalCoverage(dir, t)
   assert.equal(cov.terminal, null)
   assert.equal(cov.covered, false)
+})
+
+test('qualified links: github /pull form matches only its own repo', () => {
+  const bead = { title: 'x', description: 'see https://github.com/o/r/pull/42' }
+  assert.equal(beadReferencesPr(bead, 42, 'o/r'), true)
+  assert.equal(beadReferencesPr(bead, 42, 'other/repo'), false)
+  assert.equal(beadReferencesPr(bead, 43, 'o/r'), false)
+})
+
+test('qualified links: gitlab merge-request form incl. nested groups (greptile on #1846)', () => {
+  const flat = { title: 'x', description: 'see https://gitlab.com/o/r/-/merge_requests/42' }
+  assert.equal(beadReferencesPr(flat, 42, 'o/r'), true)
+  assert.equal(beadReferencesPr(flat, 42, 'other/repo'), false)
+  const nested = { title: 'x', description: 'https://gitlab.com/group/sub/r/-/merge_requests/42' }
+  assert.equal(beadReferencesPr(nested, 42, 'group/sub/r'), true)
+  assert.equal(beadReferencesPr(nested, 42, 'group/sub'), false)
 })

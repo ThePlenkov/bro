@@ -53,14 +53,31 @@ function unqualifiedRefHits(text: string, pr: number): boolean {
 }
 
 function qualifiedRefHits(text: string, pr: number, repo: string): boolean {
-  // qualified links: the number matches only when the repo does — an
-  // other-repo /pull/<n> is that repo's evidence, never this PR's
-  return [...text.matchAll(/\/([^/\s]+\/[^/\s]+)\/pull\/(\d{1,7})\b/g)].some(
-    m => Number(m[2]) === pr && m[1].toLowerCase() === repo.toLowerCase()
-  );
+  // qualified links: exact-needle search, never regex parsing — a
+  // path-regex either fixes segment counts (gitlab nested groups
+  // break it) or greedily absorbs the host into the repo capture
+  // (the first regression test proved it). The repo is known, so the
+  // needle is the whole `/<repo>/<kind>/<pr>` tail; github uses
+  // /pull/<n>, gitlab /-/merge_requests/<n> (greptile on #1846). The
+  // digit boundary is checked on the character after the number, or
+  // /pull/42 would absorb /pull/420
+  const lower = text.toLowerCase();
+  const r = repo.toLowerCase();
+  for (const kind of ['pull', '-/merge_requests']) {
+    const needle = `/${r}/${kind}/${pr}`;
+    let idx = lower.indexOf(needle);
+    while (idx !== -1) {
+      const after = lower.at(idx + needle.length);
+      if (after === undefined || !(after >= '0' && after <= '9')) {
+        return true;
+      }
+      idx = lower.indexOf(needle, idx + 1);
+    }
+  }
+  return false;
 }
 
-function beadReferencesPr(
+export function beadReferencesPr(
   b: { title?: string; description?: string },
   pr: number,
   repo: string
@@ -74,12 +91,20 @@ function beadReferencesPr(
 // — the whole contribution vanishes and the stop goes silent
 // (greptile P1 on #1846)
 async function debtCoverInner(dir: string, pr: number, repo: string): Promise<boolean> {
-  const r = await bdTryAsync(['list', '--status=open', '--limit', '0', '--json'], 2000, dir);
+  // unfinished debt covers, not only `open`: a claimed bead
+  // (in_progress) or a blocked/deferred one still names the PR and
+  // owns its remaining work — reading only `open` would drop coverage
+  // exactly when someone picked the work up (greptile on #1846).
+  // bd's --status filter is single-valued, so the filter is in-code
+  const r = await bdTryAsync(['list', '--limit', '0', '--json'], 2000, dir);
   if (r.code !== 0 || r.out.trim() === '') {
     return false;
   }
-  const beads = JSON.parse(r.out) as Array<{ title?: string; description?: string }>;
-  return Array.isArray(beads) && beads.some(b => beadReferencesPr(b, pr, repo));
+  const beads = JSON.parse(r.out) as Array<{ title?: string; description?: string; status?: string }>;
+  return (
+    Array.isArray(beads) &&
+    beads.some(b => b.status !== 'closed' && beadReferencesPr(b, pr, repo))
+  );
 }
 
 // the promise-level catch IS the error handling — a wedged bd, a

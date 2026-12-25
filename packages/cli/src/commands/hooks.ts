@@ -1243,7 +1243,7 @@ function actArmDetail(c: string): string {
   // ownership context, so `--pr` never binds across segments
   const hits = [
     ...c.matchAll(
-      /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^&|;\n]*?--pr\s+(\d{1,7}))/g
+      /\bact\s+(?:status|wait|threads|resolve|reply|defer|merge|rearm|handoff)(?:\s+(\d{1,7})|\b[^&|;\n]*?--pr(?:\s+|=)(\d{1,7}))/g
     ),
   ];
   if (hits.length > 0) {

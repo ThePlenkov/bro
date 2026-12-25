@@ -397,7 +397,12 @@ async function handoffLines(dir: string): Promise<string[]> {
       // merged foreign PR erase a live local handoff (greptile on
       // #1846). Records without a repo never auto-retire — the safe
       // direction. Host-free throughout: hooks never wait on the host.
-      if (h.repo !== undefined && readCachedTerminalState(dir, { repo: h.repo, pr: h.pr }) !== null) {
+      // only MERGED is permanent evidence — CLOSED is TTL-bound
+      // freshness, and a closed-unmerged PR can reopen; retiring the
+      // handoff on it could uncover exactly the PR that comes back
+      // (codeant on #1846). An abandoned-closed PR's handoff lingers
+      // instead — visible, rare, and the fail-open direction
+      if (h.repo !== undefined && readCachedTerminalState(dir, { repo: h.repo, pr: h.pr }) === 'MERGED') {
         clearHandoff(dir, h.pr);
         continue;
       }

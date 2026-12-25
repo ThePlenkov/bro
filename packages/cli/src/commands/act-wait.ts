@@ -114,13 +114,20 @@ export async function cmdWait(argv: string[]): Promise<void> {
   // settleUnlandedWait left a window — marker down, handoff not yet
   // written — where a dying process uncovered the PR entirely.
   wOpts.beforeWatchEnd = result => {
-    if ((result.timedOut || !result.gate.ok) && result.state.state === 'OPEN') {
+    // the relay fires on ANY exit whose PR is still open — a green
+    // no-merge wait that retires quietly leaves nobody owning the
+    // merge decision either (greptile on #1846). In merge mode the
+    // merge that follows clears the handoff; if it fails, the handoff
+    // is exactly the truth that stands
+    if (result.state.state === 'OPEN') {
       writeHandoff(process.cwd(), t.pr, {
         owner: flag(argv, '--bead') ?? 'the next session in this repo',
         blockers: result.gate.blockers,
         note: result.timedOut
           ? 'act wait timed out — the gate never proved itself'
-          : 'act wait settled blocked by the exit gate',
+          : result.gate.ok
+            ? 'act wait proved the gate green — the merge decision returns to the fleet'
+            : 'act wait settled blocked by the exit gate',
         merge: argv.includes('--merge'),
         repo: t.repo,
       });
