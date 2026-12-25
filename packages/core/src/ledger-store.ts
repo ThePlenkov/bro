@@ -310,10 +310,11 @@ export function sessionProject(cwd: string): string | undefined {
  *  leaves the project UNSET (never a folder hash the synchronous path
  *  will disagree with — the next hook row re-anchors it); a confirmed
  *  no-git dir falls back to the folder digest, the same identity the
- *  sync fallback computes. */
+ *  sync fallback computes. An unexpected probe failure degrades the
+ *  same way — the row still registers. */
 export async function sessionProjectAsync(cwd: string): Promise<string | undefined> {
-  const probe = await projectProbeAsync(cwd);
-  if (probe.kind === 'slow') {
+  const probe = await projectProbeAsync(cwd).catch(() => undefined);
+  if (probe === undefined || probe.kind === 'slow') {
     return undefined;
   }
   if (probe.kind === 'remote') {

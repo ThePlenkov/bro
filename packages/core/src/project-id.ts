@@ -133,7 +133,14 @@ export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
     return { kind: 'slow' };
   }
   if (remoteProbe.code === 0 && remoteProbe.out.trim() !== '') {
-    return { kind: 'remote', id: digest(normalizeRemote(remoteProbe.out.trim())) };
+    // an origin that resists parsing (a local path with spaces, say) is
+    // the sync twin's throw-and-folder-fallback case — never a reason
+    // to reject the registration
+    try {
+      return { kind: 'remote', id: digest(normalizeRemote(remoteProbe.out.trim())) };
+    } catch {
+      return { kind: 'no-git' };
+    }
   }
   // confirmed no origin — the common dir decides. Pre-check
   // responsiveness: a timed-out repo must not fall back to a folder
@@ -149,8 +156,13 @@ export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
   if (common === null) {
     return { kind: 'no-git' };
   }
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir, same trust boundary as the sync twin
-  return { kind: 'remote', id: digest(realpathSync(common)) };
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir, same trust boundary as the sync twin
+    return { kind: 'remote', id: digest(realpathSync(common)) };
+  } catch {
+    // the common dir vanished mid-probe — folder fallback, like the sync
+    return { kind: 'no-git' };
+  }
 }
 
 /** Bounded async twin of projectId — throws when the probes time out

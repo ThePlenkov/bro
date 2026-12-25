@@ -236,6 +236,30 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     }
   });
 
+  test('a provider-registered session variable names its own host', () => {
+    const fx = fixture();
+    try {
+      commitSpawn(
+        fx.repo,
+        fx.home,
+        'native',
+        specOf(fx.repo, {}),
+        {
+          // the devin provider registers DEVIN_SESSION_ID — a
+          // multi-segment name whose host is still provable from the
+          // variable itself
+          parentEnv: { DEVIN_SESSION_ID: 'devin-native-sess' } as NodeJS.ProcessEnv,
+        },
+        RUN
+      );
+      const entry = readAgentRegistry(fx.repo)['bro-w1i']!;
+      assert.equal(entry.parentSid, 'devin-native-sess');
+      assert.equal(entry.parentHost, 'devin');
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   test('a spawn whose site resolves no parent writes no edge — never guessed', () => {
     const fx = fixture();
     try {
