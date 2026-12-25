@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { gitCommonDir, gitCommonDirAsync } from './git.ts';
-import { remoteUrl, remoteUrlAsync } from './connectors.ts';
+import { gitCommonDir, gitCommonDirAsync, gitTryAsync } from './git.ts';
+import { remoteUrl } from './connectors.ts';
 
 interface RemoteParts {
   host: string;
@@ -113,18 +113,55 @@ export function projectId(dir: string): string {
   return digest(realpathSync(common));
 }
 
-/** Bounded async twin of projectId — serve paths anchor client-supplied
- *  cwds where a spawnSync with no deadline could stall the event loop
- *  on a hung network mount; both probes carry the sync probe budget. */
-export async function projectIdAsync(dir: string): Promise<string> {
-  const remote = await remoteUrlAsync(dir);
-  if (remote !== undefined) {
-    return digest(normalizeRemote(remote));
+/** The bounded remote probe's outcome — a slow git is NOT "no origin":
+ *  the caller keeps the project unset rather than saving an identity
+ *  the synchronous path will never agree with (spec bro-w1i review — a
+ *  timeout-resolved folder hash would hide the session from
+ *  `--project` listings once git responds). */
+export type ProjectProbe =
+  | { kind: 'remote'; id: string }
+  | { kind: 'no-git' }
+  | { kind: 'slow' };
+
+/** The conventional timeout exit code gitTryAsync reports on its bound
+ *  (git's own 124), distinct from a confirmed answer. */
+const GIT_TIMEOUT_CODE = 124;
+
+export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
+  const remoteProbe = await gitTryAsync(['-C', dir, 'remote', 'get-url', 'origin']);
+  if (remoteProbe.code === GIT_TIMEOUT_CODE) {
+    return { kind: 'slow' };
+  }
+  if (remoteProbe.code === 0 && remoteProbe.out.trim() !== '') {
+    return { kind: 'remote', id: digest(normalizeRemote(remoteProbe.out.trim())) };
+  }
+  // confirmed no origin — the common dir decides. Pre-check
+  // responsiveness: a timed-out repo must not fall back to a folder
+  // hash the synchronous path will never agree with
+  const alive = await gitTryAsync(['-C', dir, 'rev-parse', '--is-inside-work-tree']);
+  if (alive.code === GIT_TIMEOUT_CODE) {
+    return { kind: 'slow' };
+  }
+  if (alive.code !== 0) {
+    return { kind: 'no-git' };
   }
   const common = await gitCommonDirAsync(dir);
   if (common === null) {
-    throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
+    return { kind: 'no-git' };
   }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir, same trust boundary as the sync twin
-  return digest(realpathSync(common));
+  return { kind: 'remote', id: digest(realpathSync(common)) };
+}
+
+/** Bounded async twin of projectId — throws when the probes time out
+ *  (the caller may retry) and on confirmed no-git. */
+export async function projectIdAsync(dir: string): Promise<string> {
+  const probe = await projectProbeAsync(dir);
+  if (probe.kind === 'no-git') {
+    throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
+  }
+  if (probe.kind === 'slow') {
+    throw new Error(`project identity probe timed out in ${dir}`);
+  }
+  return probe.id;
 }

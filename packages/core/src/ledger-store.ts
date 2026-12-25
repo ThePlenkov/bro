@@ -45,7 +45,7 @@ import type {
   StatsQuery,
 } from './ledger.ts';
 import { isMode, isSessionOrigin } from './ledger.ts';
-import { projectId, projectIdAsync } from './project-id.ts';
+import { projectProbeAsync, projectId } from './project-id.ts';
 
 /** The sqlite handle — node:sqlite's shape, narrowed to what the store
  *  uses (same narrowing as devin/usage.ts). */
@@ -306,16 +306,18 @@ export function sessionProject(cwd: string): string | undefined {
 
 /** Bounded async twin of sessionProject — the serve path anchors
  *  client-supplied cwds, where a spawnSync with no deadline could stall
- *  the event loop; both probes carry the sync probe budget. Every
- *  rejection is handled here: the function degrades to the folder
- *  digest, then to undefined — it never rejects. */
+ *  the event loop; both probes carry the sync probe budget. A slow git
+ *  leaves the project UNSET (never a folder hash the synchronous path
+ *  will disagree with — the next hook row re-anchors it); a confirmed
+ *  no-git dir falls back to the folder digest, the same identity the
+ *  sync fallback computes. */
 export async function sessionProjectAsync(cwd: string): Promise<string | undefined> {
-  const probed = await projectIdAsync(cwd).catch(() => {
-    // no remote and no git common dir — the folder itself is the project
+  const probe = await projectProbeAsync(cwd);
+  if (probe.kind === 'slow') {
     return undefined;
-  });
-  if (probed !== undefined) {
-    return probed;
+  }
+  if (probe.kind === 'remote') {
+    return probe.id;
   }
   try {
     return digest(canonicalRealpath(cwd));

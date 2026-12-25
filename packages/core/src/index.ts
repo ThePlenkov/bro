@@ -576,7 +576,13 @@ export type {
   LeaseStore,
   LocalLeaseStoreOptions,
 } from './leases.ts';
-export { normalizeRemote, projectId, projectIdAsync } from './project-id.ts';
+export {
+  normalizeRemote,
+  projectProbeAsync,
+  projectId,
+  projectIdAsync,
+  type ProjectProbe,
+} from './project-id.ts';
 export {
   GUARD_DEFAULT_BUDGET,
   GUARD_EVENTS,

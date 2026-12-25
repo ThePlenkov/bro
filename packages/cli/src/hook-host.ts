@@ -62,10 +62,11 @@ function hostOfSessionEnvKey(key: string, env: NodeJS.ProcessEnv): string | unde
       return 'opencode';
   }
   // a provider-registered name — DEVIN_SESSION_ID → devin, and the
-  // shape is validated by registerSessionEnv itself
-  const suffix = '_SESSION_ID';
-  if (key.endsWith(suffix)) {
-    const name = key.slice(0, -suffix.length).toLowerCase();
+  // shape is validated by registerSessionEnv itself. The last segment
+  // decides, not a substring: FOO_SESSION_ID_X is not a session var
+  const segments = key.split('_');
+  if (segments.pop() === 'SESSION_ID' && segments.length > 0) {
+    const name = segments.join('_').toLowerCase();
     return HOOK_HOST_RE.test(name) ? name : undefined;
   }
   return undefined;

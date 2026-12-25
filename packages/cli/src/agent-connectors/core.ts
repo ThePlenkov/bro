@@ -3510,12 +3510,19 @@ export function commitSpawn(
   // herdr panes, every other connector spawn is a subagent.
   const parent = sessionParentOf(opts.parentEnv ?? process.env);
   // the trace id records only when the worker's spans could actually
-  // join something: telemetry on (the spawner's own resolution or the
-  // endpoint the spawn hands down) — otherwise NULL, like the ACP gate
+  // join something: the telemetry kill-switch wins over everything (an
+  // explicit BRO_TELEMETRY=0 disables even a configured endpoint), and
+  // either the spawner's own resolution or the endpoint the spawn hands
+  // down must resolve — otherwise NULL, like the ACP gate
   const telemetryOn =
-    otelEndpoint() !== undefined ||
-    (process.env.BRO_TELEMETRY !== '0' && spec.env?.OTEL_EXPORTER_OTLP_ENDPOINT !== undefined);
-  const edgeTraceId = telemetryOn ? otelParent(spec.env?.TRACEPARENT)?.traceId : undefined;
+    process.env.BRO_TELEMETRY !== '0' &&
+    (otelEndpoint() !== undefined || spec.env?.OTEL_EXPORTER_OTLP_ENDPOINT !== undefined);
+  // a MISSING TRACEPARENT is its own state (no trace was handed down),
+  // distinct from a malformed one that parses to nothing
+  const edgeTraceId =
+    telemetryOn && spec.env?.TRACEPARENT !== undefined
+      ? otelParent(spec.env.TRACEPARENT)?.traceId
+      : undefined;
   const edgeOrigin: SessionOrigin = backend === 'herdr' ? 'herdr-worker' : 'subagent';
   const promptFile = join(home, `${agentId}.prompt.md`);
   const log = join(home, `${agentId}.log`);
