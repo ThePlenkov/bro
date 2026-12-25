@@ -65,8 +65,11 @@ function trackingRemote(target: string): string {
   if (configured !== '') {
     return configured;
   }
-  const first = gitTry(['remote']).out.split('\n').filter(Boolean).at(0);
-  return first ?? 'origin';
+  const remotes = gitTry(['remote']).out.split('\n').filter(Boolean);
+  if (remotes.length > 0) {
+    return remotes[0];
+  }
+  return 'origin';
 }
 
 /** The remote-tracking base every deletion is gated on, resolved as

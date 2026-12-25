@@ -197,5 +197,8 @@
   },
   "connectors": {
     "specs": "native"
+  },
+  "update": {
+    "repo": "/mnt/wsl/workspace/ubuntu/bro-stable"
   }
 }

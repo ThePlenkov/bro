@@ -121,6 +121,7 @@ const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
 	"debt",
 	"work",
 	"groom",
+	"update",
 	"loop",
 	"next",
 	"fleet",
@@ -2112,11 +2113,7 @@ function spawnEnvironment(env, mode) {
 *  exit-code policy stay with the caller; `done` resolves exactly once,
 *  on 'close' or 'error' (a spawn failure still surfaces via `error`
 *  with its message merged into `err`). */
-function spawnCollect(cmd, args, cwd, env, 
-/** `detached` puts the child at the head of its own process group so a
-*  caller can `process.kill(-proc.pid)` the whole supervised tree
-*  (bd's `timeout` supervisor + bd) instead of just the direct child. */
-opts) {
+function spawnCollect(cmd, args, cwd, env, opts) {
 	const proc = spawn(cmd, args, {
 		cwd,
 		detached: opts?.detached,
@@ -2528,10 +2525,7 @@ function bd(args, cwd) {
 /** Non-throwing bd — same contract as gitTry for paths where beads is
 *  optional (merge slot, hooks): a missing binary or absent database must
 *  degrade, not stall. */
-function bdTry(args, timeoutMs = bdTimeoutMs(), 
-/** Run bd against another store dir — the global queue lives outside
-*  the project checkout, so callers pass it explicitly. */
-cwd) {
+function bdTry(args, timeoutMs = bdTimeoutMs(), cwd) {
 	const s = supervised(args, timeoutMs);
 	const proc = spawnSync(s.cmd, s.argv, {
 		cwd,
@@ -6371,6 +6365,17 @@ groomSection.jsonSchema = js.obj({
 	}),
 	sweep: js.bool
 });
+/** `bro update` — self-update: the source checkout's fresh build becomes
+*  the pinned global install, then every installed/stale host client
+*  refreshes its bro plugin/adapter (spec: specs/bro-update.spec.md).
+*  `repo` is the source checkout the fresh build comes from — unset
+*  falls back to the sibling `bro-stable` of the current repo's parent
+*  (the rig layout: dev and stable checkouts side by side). */
+const updateSection = (raw) => {
+	const obj = typeof raw === "object" && raw !== null ? raw : {};
+	return { repo: typeof obj.repo === "string" && obj.repo.trim() !== "" ? obj.repo : DEFAULT_CONFIG.update.repo };
+};
+updateSection.jsonSchema = js.obj({ repo: js.str });
 function normalizeIgnoreEntry(v) {
 	const posInt = (x, dflt, min) => typeof x === "number" && Number.isInteger(x) && x >= min ? x : dflt;
 	if (typeof v === "string") return v.trim() === "" ? null : {
@@ -7506,6 +7511,7 @@ const CORE_SECTIONS = {
 	sync: syncSection,
 	sweep: sweepSection,
 	groom: groomSection,
+	update: updateSection,
 	act: actSection,
 	connectors: connectorsSection,
 	hooks: hooksSection,
@@ -7548,6 +7554,7 @@ const DEFAULT_CONFIG = {
 		clean: "local",
 		sweep: false
 	},
+	update: { repo: "" },
 	act: {
 		ignoreChecks: [],
 		selfCheck: "",
@@ -7798,12 +7805,7 @@ function deepMerge(base, overlay) {
 /** Reads the raw layer objects loadConfig merges — exported so `bro
 *  doctor` reports effective layers and per-section provenance from the
 *  same load path instead of re-reading files. */
-function loadConfigLayers(cwd = process.cwd(), 
-/** Restrict the scan to these layers — the host gateway reads ONLY the
-*  global file so a state dir inside a checkout (or a dotfiles $HOME)
-*  can't smuggle repo-level serve.backend/providers into the shared
-*  listener's config. */
-only) {
+function loadConfigLayers(cwd = process.cwd(), only) {
 	const base = resolve(cwd);
 	const cacheDir = hookCacheDir(base);
 	let projectDirs = null;
@@ -8034,12 +8036,7 @@ function dropUnpinnedRoutingEntries(config) {
 		} else row.chain = chain;
 	}
 }
-function loadConfig(cwd = process.cwd(), 
-/** Plugin-registered section schemas — key = configKey, applied over the
-*  merged raw. A throwing schema falls back to schema(undefined). */
-sections = {}, 
-/** Layer subset — forwarded to loadConfigLayers. */
-only) {
+function loadConfig(cwd = process.cwd(), sections = {}, only) {
 	return configFromLayers(loadConfigLayers(cwd, only), sections);
 }
 /** Relative specs anchor at the config's own dir — an inherited config's
@@ -8076,6 +8073,7 @@ const EXIT = {
 	timeout: 4
 };
 EXIT.ok, EXIT.error, EXIT.usage, EXIT.actionable, EXIT.timeout;
+Number.isInteger;
 String.raw`\S`, String.raw`\S`;
 // packages/core/src/stacks.ts
 /**

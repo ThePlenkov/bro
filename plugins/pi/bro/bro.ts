@@ -118,6 +118,7 @@ const BRO_FAST_PATH_FAMILIES = /* @__PURE__ */ new Set([
 	"debt",
 	"work",
 	"groom",
+	"update",
 	"loop",
 	"next",
 	"fleet",
