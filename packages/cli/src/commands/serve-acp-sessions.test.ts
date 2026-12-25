@@ -99,10 +99,13 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
   test('an accepted session/new registers host=acp, the upstream sid, acp-child and the serve trace id', async () => {
     const f = ledgerFixture();
     // the serve process's TRACEPARENT is the parent the session span
-    // resolves — pin it so the row's trace join is deterministic
+    // resolves, and a configured exporter is what makes the trace id
+    // worth recording — pin both so the row's trace join is deterministic
     const trace = 'e'.repeat(32);
     const prevTp = process.env.TRACEPARENT;
+    const prevEp = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     process.env.TRACEPARENT = `00-${trace}-${'7'.repeat(16)}-01`;
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:9';
     let s: Awaited<ReturnType<typeof openAcpSession>> | undefined;
     try {
       s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
@@ -115,10 +118,32 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
       // the row joins the trace the session's own span rode — the
       // serve plane honors the process trace, not a fresh root
       assert.equal(row.traceId, trace);
+      // the session's cwd anchors it for the project-scoped reads
+      assert.equal(row.cwd, '/w');
+      assert.notEqual(row.project, undefined);
     } finally {
       if (prevTp === undefined) delete process.env.TRACEPARENT;
       else process.env.TRACEPARENT = prevTp;
+      if (prevEp === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEp;
       await s?.closeAll();
+      f.cleanup();
+    }
+  });
+
+  test('telemetry off — the row records no trace id that would join nothing', async () => {
+    const f = ledgerFixture();
+    const prevOff = process.env.BRO_TELEMETRY;
+    process.env.BRO_TELEMETRY = '0';
+    const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
+    try {
+      const row = (await f.ledger.sessions({ host: 'acp' }))[0]!;
+      assert.equal(row.traceId, null);
+      assert.equal(row.state, 'live');
+    } finally {
+      if (prevOff === undefined) delete process.env.BRO_TELEMETRY;
+      else process.env.BRO_TELEMETRY = prevOff;
+      await s.closeAll();
       f.cleanup();
     }
   });

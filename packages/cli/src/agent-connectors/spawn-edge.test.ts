@@ -169,6 +169,32 @@ describe('Route 2 — the commitSpawn registry edge (spec bro-w1i)', () => {
     }
   });
 
+  test("the parent host comes from the sid's own variable, not an unrelated marker", () => {
+    const fx = fixture();
+    try {
+      commitSpawn(
+        fx.repo,
+        fx.home,
+        'native',
+        specOf(fx.repo, {}),
+        {
+          // a stale cursor marker must not pair with the claude sid —
+          // the (host, sid) pair is provable from the variable itself
+          parentEnv: {
+            CLAUDE_SESSION_ID: 'claude-sess',
+            CURSOR_PLUGIN_ROOT: '/stale/cursor',
+          } as NodeJS.ProcessEnv,
+        },
+        RUN
+      );
+      const entry = readAgentRegistry(fx.repo)['bro-w1i']!;
+      assert.equal(entry.parentSid, 'claude-sess');
+      assert.equal(entry.parentHost, 'claude');
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   test('a spawn whose site resolves no parent writes no edge — never guessed', () => {
     const fx = fixture();
     try {

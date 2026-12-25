@@ -170,7 +170,9 @@ export type LedgerRow = LedgerEventRow | LedgerSessionRow | LedgerInstallRow;
  *  are never overwritten by a later call that omits them (the same
  *  rule `spawned_by` follows). `state` is the caller's authoritative
  *  lifecycle verdict — a re-registration may move an ended row back to
- *  live over the same key (a spawn retry), which hook ingest may not. */
+ *  live over the same key (a spawn retry), which hook ingest may not.
+ *  `cwd`/`project` anchor the row for project-scoped reads — the
+ *  client's working directory when the registering surface knows it. */
 export interface RegisterSessionInput {
   host: string;
   sid: string;
@@ -179,6 +181,8 @@ export interface RegisterSessionInput {
   parentHost?: string;
   traceId?: string;
   state?: SessionState;
+  cwd?: string;
+  project?: string;
 }
 
 export interface LedgerFacade {

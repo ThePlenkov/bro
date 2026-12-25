@@ -453,6 +453,23 @@ function insertEvent(db: SqliteDatabase, e: EventInsert): void {
   );
 }
 
+/** The tree-field SET fragments of the session upsert — built once. The
+ *  hook-enrichment variant fills only unset fields (recorded ancestry
+ *  is never replaced by a later hook row); the default lets an explicit
+ *  incoming value win. */
+const TREE_INCOMING_WINS = [
+  'parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid)',
+  'parent_host = COALESCE(excluded.parent_host, sessions.parent_host)',
+  'origin = COALESCE(excluded.origin, sessions.origin)',
+  'trace_id = COALESCE(excluded.trace_id, sessions.trace_id)',
+].join(',\n       ');
+const TREE_FILL_IF_ABSENT = [
+  'parent_sid = COALESCE(sessions.parent_sid, excluded.parent_sid)',
+  'parent_host = COALESCE(sessions.parent_host, excluded.parent_host)',
+  'origin = COALESCE(sessions.origin, excluded.origin)',
+  'trace_id = COALESCE(sessions.trace_id, excluded.trace_id)',
+].join(',\n       ');
+
 function upsertSession(
   db: SqliteDatabase,
   s: {
@@ -480,22 +497,10 @@ function upsertSession(
   opts: { enrich?: boolean } = {}
 ): void {
   const now = s.lastSeen ?? Date.now();
-  // enrich flips the COALESCE: the stored side wins over a non-null
-  // incoming value, which is exactly the fill-if-absent shape
-  const tree =
-    opts.enrich === true
-      ? [
-          'parent_sid = COALESCE(sessions.parent_sid, excluded.parent_sid)',
-          'parent_host = COALESCE(sessions.parent_host, excluded.parent_host)',
-          'origin = COALESCE(sessions.origin, excluded.origin)',
-          'trace_id = COALESCE(sessions.trace_id, excluded.trace_id)',
-        ]
-      : [
-          'parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid)',
-          'parent_host = COALESCE(excluded.parent_host, sessions.parent_host)',
-          'origin = COALESCE(excluded.origin, sessions.origin)',
-          'trace_id = COALESCE(excluded.trace_id, sessions.trace_id)',
-        ];
+  // the two tree-field fragments are constants, built once — enrich
+  // flips the COALESCE (the stored side wins over a non-null incoming
+  // value, exactly the fill-if-absent shape) without per-call SQL work
+  const tree = opts.enrich === true ? TREE_FILL_IF_ABSENT : TREE_INCOMING_WINS;
   db.prepare(
     `INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
        parent_sid, parent_host, origin, trace_id)
@@ -511,7 +516,7 @@ function upsertSession(
          ELSE sessions.started END,
        last_seen = MAX(sessions.last_seen, excluded.last_seen),
        spawned_by = COALESCE(excluded.spawned_by, sessions.spawned_by),
-       ${tree.join(',\n       ')},
+       ${tree},
        state = CASE WHEN sessions.state = 'ended' THEN sessions.state ELSE excluded.state END`
   ).run(
     s.host,
@@ -1216,17 +1221,21 @@ function buildStore(db: SqliteDatabase): LedgerStore {
       // verdict: a retry re-registers 'live' over a row its own close
       // marked 'ended', which the hook-fed upsert must not do. Parent
       // fields/origin/trace stay COALESCE — a write that omits them
-      // never blanks what an earlier registration recorded.
+      // never blanks what an earlier registration recorded. cwd/project
+      // anchor the row for project-scoped reads (the same identity
+      // ingest computes).
       db.prepare(
-        `INSERT INTO sessions(host, sid, mode, state, last_seen, origin, parent_sid, parent_host, trace_id)
-           VALUES (?, ?, 'observe', ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions(host, sid, mode, state, last_seen, origin, parent_sid, parent_host, trace_id, project, cwd)
+           VALUES (?, ?, 'observe', ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(host, sid) DO UPDATE SET
              state = excluded.state,
              last_seen = MAX(sessions.last_seen, excluded.last_seen),
              origin = COALESCE(excluded.origin, sessions.origin),
              parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid),
              parent_host = COALESCE(excluded.parent_host, sessions.parent_host),
-             trace_id = COALESCE(excluded.trace_id, sessions.trace_id)`
+             trace_id = COALESCE(excluded.trace_id, sessions.trace_id),
+             project = COALESCE(excluded.project, sessions.project),
+             cwd = COALESCE(excluded.cwd, sessions.cwd)`
       ).run(
         input.host,
         input.sid,
@@ -1235,7 +1244,9 @@ function buildStore(db: SqliteDatabase): LedgerStore {
         input.origin ?? null,
         input.parentSid ?? null,
         input.parentHost ?? null,
-        input.traceId ?? null
+        input.traceId ?? null,
+        input.project ?? null,
+        input.cwd ?? null
       );
     },
     async sessions(q: SessionQuery = {}): Promise<SessionRow[]> {

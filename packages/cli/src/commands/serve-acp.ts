@@ -50,6 +50,7 @@ import {
   AcpLaneCooldown,
   AcpCooldownError,
   armWallFromError,
+  otelEndpoint,
   otelEvent,
   otelParent,
   otelSpan,
@@ -60,7 +61,7 @@ import type {
   AcpRetainedSession,
   ProviderWireOpts,
 } from '@broject/providers';
-import { LockTimeout, SpawnError, facade } from '@broject/core';
+import { LockTimeout, SpawnError, facade, sessionProject } from '@broject/core';
 import type { LedgerFacade } from '@broject/core';
 import {
   acpLinkPool,
@@ -725,9 +726,13 @@ export function acpTransport(
       // the row keys on the same (host='acp', upstream sid) the serve
       // plane addresses on every later turn, so no reconciliation
       // exists or is needed. The session's own span carries the trace
-      // the row joins (the serve plane's trace model); parent identity
-      // comes from the serve process's env chain — the spawn-site
-      // knowledge this plane has, never a guessed child key.
+      // the row joins — recorded only when telemetry would actually
+      // emit (a trace id that joins no spans sends readers looking for
+      // a trace that was never sent). Parent identity comes from the
+      // serve process's env chain — the spawn-site knowledge this
+      // plane has, never a guessed child key. cwd/project anchor the
+      // row for the project-scoped reads (the same identity ingest
+      // computes).
       const sessSpan = otelSpan('acp.session', {
         'acp.by': by,
         'acp.client': st.clientName,
@@ -735,6 +740,7 @@ export function acpTransport(
       });
       brokered.sessSpan = sessSpan;
       const parent = sessionParentOf(process.env);
+      const acpCwd = typeof params.cwd === 'string' && params.cwd !== '' ? params.cwd : undefined;
       withLedger(ledger =>
         ledger.registerSession?.({
           host: 'acp',
@@ -742,8 +748,10 @@ export function acpTransport(
           origin: 'acp-child',
           parentSid: parent.parentSid,
           parentHost: parent.parentHost,
-          traceId: sessSpan.ctx.traceId,
+          ...(otelEndpoint() !== undefined ? { traceId: sessSpan.ctx.traceId } : {}),
           state: 'live',
+          cwd: acpCwd,
+          project: acpCwd === undefined ? undefined : sessionProject(acpCwd),
         })
       );
       // conn.closed may have settled mid-retain — dropConn already
