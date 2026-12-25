@@ -176,17 +176,22 @@ function checkoutLeg(main: WorktreeInfo, switchTo: string, rep: GroomReport): vo
 /** Checkout decision, hoisted out of the dispatcher: a dry run only
  *  announces a switch that would move the main checkout; a real run
  *  always runs the leg — being on the target already still fast-forwards. */
-function checkoutDecision(main: WorktreeInfo, switchTo: string | undefined, ctx: GroomCtx): void {
+function checkoutDecision(
+  main: WorktreeInfo,
+  switchTo: string | undefined,
+  rep: GroomReport,
+  dryRun: boolean
+): void {
   if (switchTo === undefined) {
     return;
   }
-  if (ctx.dryRun) {
+  if (dryRun) {
     if (switchTo !== currentBranch()) {
       console.log(`groom: would switch the main checkout to ${switchTo}`);
     }
     return;
   }
-  checkoutLeg(main, switchTo, ctx.rep);
+  checkoutLeg(main, switchTo, rep);
 }
 
 /** The host channel — the review host's merged-PR heads, the only proof
@@ -286,8 +291,15 @@ function retireMergedBranches(ctx: GroomCtx): void {
       ctx.rep.retiredBranches.push(branch);
       continue;
     }
-    const tip = gitTry(['rev-parse', '--verify', `refs/heads/${branch}`]).out.trim();
-    deleteMergedLocalBranch(branch, tip);
+    // the PLANNED merged head — the sha the evidence proved — never a
+    // fresh tip read: another process advancing the branch between plan
+    // and delete must hit deleteMergedLocalBranch's compare-and-delete
+    // guard, not ride in as the "merged head" itself
+    const mergedHead = ctx.evidence.get(branch);
+    if (mergedHead === undefined) {
+      continue;
+    }
+    deleteMergedLocalBranch(branch, mergedHead);
     if (gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).code !== 0) {
       ctx.rep.retiredBranches.push(branch);
     } else {
@@ -317,10 +329,15 @@ function remoteBranchRows(ctx: GroomCtx): Array<{ name: string; sha: string }> {
     if (ref === '' || sha === '') {
       continue;
     }
-    const name = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
-    if (name !== 'HEAD' && name !== ctx.target && !held.has(name)) {
-      rows.push({ name, sha });
+    // for-each-ref only emits refnames under the queried prefix
+    const name = ref.slice(prefix.length);
+    if (name === 'HEAD' || name === ctx.target) {
+      continue;
     }
+    if (held.has(name)) {
+      continue;
+    }
+    rows.push({ name, sha });
   }
   return rows;
 }
@@ -454,6 +471,10 @@ export function runGroomCommand(argv: string[]): void {
   };
   const main = resolveScope(flags.force);
   const { switchTo, proofTarget } = resolveTargets(pos.at(0), cfg);
+  checkoutDecision(main, switchTo, rep, flags.dryRun);
+  // the proof base resolves AFTER the checkout/pull leg — a proof read
+  // before the pull would judge the run's own freshly-landed merges
+  // against a stale tracking ref (greptile on #1853)
   const proof = proofTarget === undefined ? undefined : proofBase(proofTarget);
   const ctx: GroomCtx = {
     rep,
@@ -464,7 +485,6 @@ export function runGroomCommand(argv: string[]): void {
     prefer: connectorPreferences(),
     dryRun: flags.dryRun,
   };
-  checkoutDecision(main, switchTo, ctx);
   cleanLegs(ctx, flags.remoteLeg ? 'all' : cfg.clean);
   if (flags.sweepLeg || cfg.sweep === true) {
     sweepLeg(rep);

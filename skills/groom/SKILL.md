@@ -61,7 +61,8 @@ outflow.
 
 - Run groom after work lands — it is the end-of-work ritual, not a
   scheduler job; for scheduled disposal wire `bro sweep run` instead.
-- Groom targets `origin` only. A second host (a review fork) is never
+- Groom targets ONE remote: the one the target branch tracks
+  (`branch.<target>.remote`). A push mirror or a second host is never
   groomed by implication.
 - Kept residue is always reported — read the `kept:` lines before
   re-running with `--force`.
