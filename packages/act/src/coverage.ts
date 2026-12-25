@@ -20,7 +20,7 @@
  */
 import { bdTryAsync } from '@broject/core';
 import { readHandoff } from './handoff.ts';
-import { hasLiveWatchAsync } from './pending-watch.ts';
+import { hasLiveWatchAsync, listWatchesAsync } from './pending-watch.ts';
 import { readCachedTerminalState } from './state-cache.ts';
 import type { PrTarget } from '@broject/core';
 
@@ -126,11 +126,28 @@ const debtCover = (dir: string, pr: number, repo: string): Promise<boolean> =>
 /** The full probe for one PR. Async because the watch scan and the bd
  *  call are; total cost is local-only (readdir + optionally one bd
  *  invocation). */
-export async function terminalCoverage(dir: string, t: PrTarget): Promise<TerminalCoverage> {
-  const [watch, debt] = await Promise.all([
-    hasLiveWatchAsync(dir, t.pr).catch(() => null),
-    debtCover(dir, t.pr, t.repo),
-  ]);
+export async function terminalCoverage(
+  dir: string,
+  t: PrTarget,
+  opts?: { excludePids?: number[] }
+): Promise<TerminalCoverage> {
+  // excludePids: a caller probing for terminal coverage must not count
+  // its OWN supervision — drive's per-pass heartbeat dies with the
+  // drive, so accepting it makes the coverage ladder a circular no-op
+  // in --every mode (greptile on #1850). Foreign live markers stay:
+  // their owner's own terminal ladder is exactly the relay the spec
+  // means. null keeps the hasLiveWatch contract — unreadable is not
+  // evidence either way
+  const watchProbe =
+    opts?.excludePids === undefined
+      ? hasLiveWatchAsync(dir, t.pr).catch(() => null)
+      : listWatchesAsync(dir)
+          .then(list => {
+            const excl = new Set(opts.excludePids);
+            return list.some(l => l.alive && l.watch.pr === t.pr && !excl.has(l.watch.pid));
+          })
+          .catch(() => null);
+  const [watch, debt] = await Promise.all([watchProbe, debtCover(dir, t.pr, t.repo)]);
   // null (store unreadable) is not evidence either way: claiming
   // 'watch' would print a lie in the gate's evidence line, claiming
   // no-watch would hard-block sessions on a broken probe. It surfaces

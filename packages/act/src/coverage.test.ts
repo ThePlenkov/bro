@@ -114,3 +114,21 @@ test('qualified links: markdown-wrapped urls parse (bd link form)', () => {
   const bead = { title: 'coverage', description: 'see [#42](https://github.com/o/r/pull/42) for details' }
   assert.equal(beadReferencesPr(bead, 42, 'o/r'), true)
 })
+
+test('excludePids: own supervision is not terminal coverage (greptile on #1850)', async () => {
+  const { dir } = stateRoot()
+  const path = watchBegin(dir, {
+    pr: 42,
+    link: '[#42](https://github.com/o/r/pull/42)',
+    merge: true,
+    timeoutMin: 45,
+  })
+  assert.ok(path !== null)
+  // the same live marker counts for a foreign probe...
+  const foreign = await terminalCoverage(dir, t)
+  assert.equal(foreign.covered, true)
+  // ...but never for the owner itself — its heartbeat dies with it
+  const own = await terminalCoverage(dir, t, { excludePids: [process.pid] })
+  assert.equal(own.covered, false)
+  watchEnd(path)
+})
