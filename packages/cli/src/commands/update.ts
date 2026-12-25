@@ -28,6 +28,7 @@ import {
 } from '@broject/core';
 import { SELF_ENTRY } from './self-entry.ts';
 
+// eslint-disable-next-line xss/no-mixed-html -- <a,b> is a CLI usage placeholder, not HTML
 const UPDATE_USAGE = 'usage: bro update [--full] [--dry-run] [--skip-clients] [--clients <a,b>]';
 
 export interface UpdateDeps {
