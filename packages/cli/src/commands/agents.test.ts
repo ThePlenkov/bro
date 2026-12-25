@@ -32,7 +32,14 @@ import {
 } from '@broject/core';
 import { readJournal, ROUTE_CLASS_KIND } from '@broject/judge';
 import { fakeFetch } from '@broject/providers/testkit';
-import { capture, initRepo, installFakeBd, killRun, readBeads } from './testrepo.ts';
+import {
+  capture,
+  initRepo,
+  installFakeBd,
+  killRun,
+  readBeads,
+  scrubEnv,
+} from './testrepo.ts';
 
 // real host planes would flake spawn tests — the registry clear is the belt
 clearExternalPlanes();
@@ -83,17 +90,14 @@ function fixture(rows: Array<Record<string, unknown>> = []): Fixture {
     PATH: process.env.PATH ?? '',
     FAKE_BD_DB: process.env.FAKE_BD_DB,
     BEADS_ACTOR: process.env.BEADS_ACTOR,
-    // ambient repo/store pins from an outer agent session (GIT_DIR,
-    // BEADS_DIR, BRO_*) would redirect the in-process connector's git
-    // lookups into the outer repo — scrub them like testrepo's git()
-    scrubbed: {} as Record<string, string | undefined>,
   };
-  for (const k of Object.keys(process.env)) {
-    if (/^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|BEADS_DIR|BRO_)/.test(k)) {
-      prev.scrubbed[k] = process.env[k];
-      delete process.env[k];
-    }
-  }
+  // Ambient repo/store pins (GIT_*, BEADS_DIR, BRO_*) would redirect the
+  // in-process connector's git lookups into the outer repo, and an
+  // unpinned XDG_CONFIG_HOME leaks the host's global config layer —
+  // there `connectors.agents: 'herdr'` + its provider turn every spawn
+  // test below into a REAL herdr session (the adhoc 'Timeout Delay
+  // Snippet' flood). scrubEnv carries both cuts (bro-u8i3h).
+  const unscrub = scrubEnv();
   process.env.PATH = `${binDir}:${prev.PATH}`;
   process.env.FAKE_BD_DB = db;
   process.env.BEADS_ACTOR = 'tester';
@@ -134,13 +138,7 @@ function fixture(rows: Array<Record<string, unknown>> = []): Fixture {
           process.env[k] = v;
         }
       }
-      for (const [k, v] of Object.entries(prev.scrubbed)) {
-        if (v === undefined) {
-          delete process.env[k];
-        } else {
-          process.env[k] = v;
-        }
-      }
+      unscrub();
       rmSync(root, { recursive: true, force: true });
     },
   };

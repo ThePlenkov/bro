@@ -10,7 +10,13 @@ import {
   writeAgentRegistry,
 } from '@broject/core';
 import { fakeAcpAgent, fakeFetch } from '@broject/providers/testkit';
-import { capture, initRepo, installFakeBd, killRun } from './testrepo.ts';
+import {
+  capture,
+  initRepo,
+  installFakeBd,
+  killRun,
+  scrubEnv,
+} from './testrepo.ts';
 import { delegate } from './delegate.ts';
 import type { JudgeFacade } from '@broject/core';
 import { runDelegateCommand } from './delegate-cli.ts';
@@ -41,16 +47,6 @@ function killRegistered(main: string): void {
   }
 }
 
-function restoreEnv(scrubbed: Record<string, string | undefined>): void {
-  for (const [k, v] of Object.entries(scrubbed)) {
-    if (v === undefined) {
-      delete process.env[k];
-    } else {
-      process.env[k] = v;
-    }
-  }
-}
-
 /** Real git repo + fake bd on PATH + agents.native.command — the
  *  agents.test fixture pattern: wait tests only need the repo (the
  *  registry wall read is real); detach spawns a long-lived node — the
@@ -72,14 +68,12 @@ function fixture(): Fixture {
   const prev = {
     cwd: process.cwd(),
     PATH: process.env.PATH ?? '',
-    scrubbed: {} as Record<string, string | undefined>,
   };
-  for (const k of Object.keys(process.env)) {
-    if (/^(GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|BEADS_DIR|BRO_)/.test(k)) {
-      prev.scrubbed[k] = process.env[k];
-      delete process.env[k];
-    }
-  }
+  // scrubEnv carries the ambient GIT_/BEADS_/BRO_ scrub AND the
+  // XDG_CONFIG_HOME pin (bro-u8i3h) — without the pin the host's global
+  // config layer (`connectors.agents: 'herdr'` + its provider) selects
+  // the connector and every spawn test below fires a REAL herdr session
+  const unscrub = scrubEnv();
   process.env.PATH = `${binDir}:${prev.PATH}`;
   process.chdir(main);
   return {
@@ -90,7 +84,7 @@ function fixture(): Fixture {
       killRegistered(main);
       process.chdir(prev.cwd);
       process.env.PATH = prev.PATH;
-      restoreEnv(prev.scrubbed);
+      unscrub();
       rmSync(root, { recursive: true, force: true });
     },
   };
