@@ -66,18 +66,27 @@ liveness/dirty pre-checks — git's own protections are never bypassed
    is repo-level; running from a linked worktree switches the main
    checkout and says so). Then `git pull --ff-only` there; no upstream →
    skip with a note; diverged → loud refuse (exit 1), never an automatic
-   rebase. Default branch resolves via `defaultBranch()` (`act-land.ts`
-   — refreshes `origin/HEAD` first).
-3. **Clean local** — for every linked worktree whose head is provably
-   merged (`isAncestor(head, origin/<target>)`) →
+   rebase. The target resolves remote-agnostically through
+   `defaultBranchName()` (work.ts — origin/HEAD first, then any other
+   remote's HEAD, then `remote show`, then local main/master).
+3. **Clean local** — merged linked worktrees retire under
    `removeMergedWorktree()` (work.ts — clean-status, unoccupied,
-   re-verified at removal time). For every local branch except the
-   target and the main checkout's current branch whose tip is provably
-   merged → `deleteMergedLocalBranch(branch, tip)` (work.ts —
-   compare-and-delete tip guard). Unmerged leftovers are reported kept.
-4. **Clean remote** (`--remote` / `clean: "all"`) — on `origin` only,
-   for each non-default remote branch whose tip is provably merged →
-   `git push origin --delete <branch>`; then `git fetch --prune --quiet`.
+   re-verified at removal time). Merged local branches retire through
+   `planCleanup` — cleanup's shared safety core (current / protected /
+   checked-out guards, tip-vs-merged-head proof) — fed the union of two
+   evidence channels: the review host's merged-PR heads (the only proof
+   that survives squash merges) and groom's offline ancestry proof
+   against `<remote>/<target>`. The target branch is never a candidate;
+   the host channel fails closed to keep-everything when offline.
+4. **Clean remote** (`--remote` / `clean: "all"`) — on the target's
+   tracking remote only (`branch.<target>.remote`, git's own facade;
+   fall back to the first configured remote), for each non-default
+   remote branch whose tip is provably merged by the same evidence
+   union (direct ancestry against the tracking base, or the host's
+   merged-PR head) → `git push <remote> --delete <branch>`; then
+   `git fetch <remote> --prune --quiet`. A push mirror or a second host
+   is never groomed by implication; a remote branch still hosting a
+   local worktree stays.
 5. **Sweep** (`--sweep` / `groom.sweep: true`) — invoke the existing
    `runSweepCommand(['run'])` best-effort: a sweep gate refusal is
    reported and does not fail groom (the refusal is sweep's feature).
@@ -86,18 +95,30 @@ liveness/dirty pre-checks — git's own protections are never bypassed
    worktrees removed/kept, branches deleted/kept, remote deleted/kept,
    sweep outcome. Exit 0 unless checkout/pull hard-failed.
 
-### Reused primitives (owned by `work.ts` / `act-land.ts` — groom imports, never reimplements)
+### Reused primitives (owned by `work.ts` / `cleanup.ts` / `sweep.ts` — groom imports, never reimplements)
 
-- `defaultBranch()` — act-land.ts (origin/HEAD refresh + main/master fallback)
+- `defaultBranchName()` — work.ts (remote-agnostic: origin/HEAD → any
+  remote's HEAD → `remote show` → local main/master)
 - `parseWorktreePorcelain()`, `dirtyCount()`, `isAncestor()`,
   `removeMergedWorktree()`, `deleteMergedLocalBranch()` — work.ts
+- `planCleanup()`, `mergedPrEvidence()`, `localBranches()`,
+  `checkedOutBranches()` — cleanup.ts (the merged-branch safety core +
+  the review-host merge knowledge that survives squash merges)
 - `runSweepCommand()` — sweep.ts (sweep leg)
 - `gitTry` / `git`, `CommandError`, `EXIT`, `loadConfig` — @broject/core
 
+The proof base resolves through git's own facades —
+`branch.<target>.remote` names the tracking remote,
+`refs/remotes/<remote>/<target>` is the proof ref; no remote names are
+hardcoded. Missing proof ref only disables the offline ancestry
+channel — the host channel still plans (and keeps everything when it
+has no evidence either).
+
 ### Guards summary (fail-closed)
 
-- Merge proof is a git fact (`merge-base --is-ancestor`), never a
-  heuristic; unmerged work is never deleted — not even by `--force`.
+- Merged evidence is a fact, never a heuristic — the review host's
+  merged-PR heads or `merge-base --is-ancestor`; unmerged work is never
+  deleted — not even by `--force`.
 - `removeMergedWorktree` internally re-verifies clean status, no live
   processes/sessions/registry claims, at removal time.
 - Diverged upstream is a manual-fix situation — reported, not resolved.

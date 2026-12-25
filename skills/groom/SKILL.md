@@ -16,9 +16,11 @@ outflow.
 
 ## The contract
 
-- Every deletion is gated on a git merge proof
-  (`merge-base --is-ancestor` against `origin/<target>`). Unmerged
-  work is **never** deleted — not even by `--force`.
+- Every deletion is gated on merged evidence — the review host's
+  merged-PR heads (the only proof that survives squash merges) or an
+  offline `merge-base --is-ancestor` proof against the target's
+  remote-tracking base. Unmerged work is **never** deleted — not even
+  by `--force`.
 - `--force` bypasses only bro's liveness/dirty pre-checks; git's own
   protections are never bypassed (a dirty `git switch` still fails).
 - The checkout and pull act on the **main** checkout — running groom
@@ -26,8 +28,9 @@ outflow.
 - `pull --ff-only` only: a diverged upstream is a loud refusal (exit 1)
   and a hand-fix — never an automatic rebase. No upstream = skipped
   with a note.
-- A missing `origin/<target>` disables the clean legs (fail-closed):
-  without a proof ref, nothing is deleted.
+- A missing remote-tracking ref only turns off the offline ancestry
+  channel — the review-host channel still plans, and keeps everything
+  when it has no evidence either (fail-closed on absent evidence).
 - The sweep leg is best-effort: a `bro sweep run` gate refusal (or an
   absent store) is reported as `sweep skipped` and does not fail groom.
 
@@ -38,19 +41,21 @@ outflow.
 | `bro groom [--remote] [--sweep] [--dry-run] [--force] [<branch>]` | guard → checkout → ff-pull → clean merged worktrees/branches → report |
 
 - `[<branch>]` — checkout target override (implies the checkout leg);
-  default resolves `origin/HEAD` via config `groom.checkout`.
-- `--remote` — also delete merged remote branches on `origin` only.
+  default resolves the repo's default branch remote-agnostically
+  (`defaultBranchName()`) via config `groom.checkout`.
+- `--remote` — also delete merged remote branches on the target's
+  tracking remote only.
 - `--sweep` — chain `bro sweep run` (the bead outflow) after the git legs.
 - `--dry-run` — print the whole plan without acting.
 - `--force` — proceed despite dirty/live pre-checks; merge proofs stay absolute.
 
 ## Config (bro.config.json, key `groom`)
 
-| Key        | Default     | Meaning                                                                          |
-| ---------- | ----------- | -------------------------------------------------------------------------------- |
-| `checkout` | `"default"` | `false` skips the switch/pull leg; `"default"` = `origin/HEAD`; or a branch name |
-| `clean`    | `"local"`   | `"all"` adds the remote-branch leg without the flag; `false` cleans nothing      |
-| `sweep`    | `false`     | `true` chains the bead outflow after the git legs                                |
+| Key        | Default     | Meaning                                                                     |
+| ---------- | ----------- | --------------------------------------------------------------------------- |
+| `checkout` | `"default"` | `false` skips the switch/pull leg; or the branch to return to               |
+| `clean`    | `"local"`   | `"all"` adds the remote-branch leg without the flag; `false` cleans nothing |
+| `sweep`    | `false`     | `true` chains the bead outflow after the git legs                           |
 
 ## Policy
 

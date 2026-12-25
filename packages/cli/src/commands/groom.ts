@@ -8,12 +8,16 @@
  *
  * Legs, in order: guard → checkout → clean local → clean remote
  * (opt-in) → bead sweep (opt-in) → report. Fail-closed everywhere:
- * every deletion is gated on a git merge proof (`merge-base
- * --is-ancestor` against origin/<target>), `--force` bypasses only
- * bro's liveness/dirty pre-checks, and a diverged upstream is a loud
- * refusal — never an automatic rebase. The merged-retention primitives
- * are `work.ts`/`act-land.ts`'s — groom composes and reports, it does
- * not reimplement deletion guards.
+ * every deletion is gated on merged evidence — the union of the review
+ * host's merged-PR heads (the only proof that survives squash merges,
+ * owned by `cleanup`) and an offline ancestry proof against the target's
+ * remote-tracking base — `--force` bypasses only bro's liveness/dirty
+ * pre-checks, and a diverged upstream is a loud refusal — never an
+ * automatic rebase. The primitives are borrowed, never reimplemented:
+ * worktree retention from `work.ts` (spec bro-dgp), merged-branch
+ * retention from `cleanup.ts`'s `planCleanup`, bead outflow from
+ * `sweep.ts`, the default branch from work.ts's remote-agnostic
+ * `defaultBranchName()`. Groom composes facades and reports.
  */
 import {
   type ExitCode,
@@ -26,8 +30,8 @@ import {
   positionals,
   printUsage,
 } from '@broject/core';
-import { defaultBranch } from './act-land.ts';
 import {
+  defaultBranchName,
   deleteMergedLocalBranch,
   dirtyCount,
   isAncestor,
@@ -35,6 +39,8 @@ import {
   removeMergedWorktree,
   type WorktreeInfo,
 } from './work.ts';
+import { checkedOutBranches, localBranches, mergedPrEvidence, planCleanup } from './cleanup.ts';
+import { loadBroConfig } from '../plugins.ts';
 import { runSweepCommand } from './sweep.ts';
 
 const GROOM_USAGE = 'usage: bro groom [--remote] [--sweep] [--dry-run] [--force] [<branch>]';
@@ -53,16 +59,23 @@ interface GroomReport {
   swept: boolean;
 }
 
-function fail(msg: string, code: ExitCode = EXIT.error): never {
-  throw new CommandError(`error: ${msg}`, code);
+/** The remote-tracking base every deletion is gated on, resolved as
+ *  `<remote>/<branch>` — the remote is the one the target branch tracks
+ *  (`branch.<name>.remote`, git's own facade), falling back to the first
+ *  configured remote (the same origin-first order defaultBranchName
+ *  probes). `undefined` = no proof ref: the clean legs fail closed with
+ *  a note instead of guessing a base. */
+function proofBase(target: string): { remote: string; ref: string } | undefined {
+  const remote =
+    gitTry(['config', '--get', `branch.${target}.remote`]).out.trim() ||
+    gitTry(['remote']).out.split('\n').filter(Boolean).at(0) ||
+    'origin';
+  const res = gitTry(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${target}`]);
+  return res.code === 0 ? { remote, ref: res.out.trim() } : undefined;
 }
 
-/** The remote-tracking proof ref every deletion is gated on. Missing
- *  proof ref → no deletions (fail-closed): `undefined` disables the
- *  clean legs with a note instead of guessing a base. */
-function originTip(target: string): string | undefined {
-  const res = gitTry(['rev-parse', '--verify', '--quiet', `origin/${target}`]);
-  return res.code === 0 ? res.out.trim() : undefined;
+function fail(msg: string, code: ExitCode = EXIT.error): never {
+  throw new CommandError(`error: ${msg}`, code);
 }
 
 /** The main checkout's current branch — the never-delete floor. */
@@ -76,11 +89,10 @@ function merged(ref: string, tip: string | undefined): boolean {
   return tip !== undefined && isAncestor(ref, tip);
 }
 
-/** Guard + resolution phase: refuse a dirty main checkout unless
- *  --force, then pin every target the legs share. Runs from any cwd —
- *  a groom started inside a linked worktree acts on the main checkout
- *  and says so. */
-function resolveScope(force: boolean): { main: WorktreeInfo; target: string } {
+/** Guard phase: refuse a dirty main checkout unless --force. Runs from
+ *  any cwd — a groom started inside a linked worktree acts on the main
+ *  checkout and says so. */
+function resolveScope(force: boolean): WorktreeInfo {
   const all = parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out);
   const main = all.at(0);
   if (main === undefined) {
@@ -93,7 +105,7 @@ function resolveScope(force: boolean): { main: WorktreeInfo; target: string } {
   if (main.path !== process.cwd()) {
     console.log(`groom: acting on the main checkout ${main.path}`);
   }
-  return { main, target: defaultBranch() };
+  return main;
 }
 
 /** Checkout + pull leg — switch the MAIN checkout, then fast-forward.
@@ -121,27 +133,64 @@ function checkoutLeg(main: WorktreeInfo, switchTo: string, rep: GroomReport): vo
   console.log(`groom: fast-forwarded to ${rep.pulled}`);
 }
 
+/** The merged evidence BOTH deletion channels rest on — the union of
+ *  the review host's merged-PR heads (the only proof that survives
+ *  squash merges — cleanup owns that knowledge) and groom's offline
+ *  ancestry proof against the remote-tracking base, keyed by branch
+ *  name. Empty map offline: the ancestry channel still plans, the host
+ *  channel keeps everything (fail-closed on absent evidence). Computed
+ *  once per run — one host round-trip feeds both clean legs. */
+function mergedEvidence(
+  target: string,
+  proof: { remote: string; ref: string } | undefined,
+  prefer: Record<string, string> | undefined
+): Map<string, string> {
+  const merged = new Map(mergedPrEvidence(prefer));
+  if (proof !== undefined) {
+    for (const { name, tip } of localBranches()) {
+      if (name !== target && !merged.has(name) && isAncestor(tip, proof.ref)) {
+        merged.set(name, proof.ref);
+      }
+    }
+  }
+  return merged;
+}
+
+/** Connector preferences with cleanup's degradation contract — a broken
+ *  config must not abort the ritual before the keep-all fallback. */
+function connectorPreferences(): Record<string, string> | undefined {
+  try {
+    return loadBroConfig().connectors;
+  } catch (err) {
+    console.error(
+      `groom: bro config unreadable (${err instanceof Error ? err.message : String(err)}) — using default connectors`
+    );
+    return undefined;
+  }
+}
+
 /** Clean-local leg: merged linked worktrees retire under
- *  removeMergedWorktree's occupancy guards, merged local branches under
- *  deleteMergedLocalBranch's compare-and-delete tip guard. The target
- *  branch and the main checkout's current branch are never candidates;
- *  a missing proof ref disables the whole leg. */
+ *  removeMergedWorktree's occupancy guards; merged local branches retire
+ *  through planCleanup — cleanup's shared safety core (current /
+ *  protected / checked-out guards, tip-vs-merged-head proof). The
+ *  target branch is never a candidate; a missing proof ref only removes
+ *  the offline ancestry channel — the host channel still plans. */
 function cleanLocalLeg(
   main: WorktreeInfo,
   target: string,
-  tip: string | undefined,
+  proof: { remote: string; ref: string } | undefined,
+  evidence: Map<string, string>,
   rep: GroomReport
 ): void {
-  if (tip === undefined) {
-    console.log(`groom: no origin/${target} — clean legs skipped (fail-closed)`);
-    return;
+  if (proof === undefined) {
+    console.log(`groom: no remote-tracking ${target} — ancestry channel off (host evidence only)`);
   }
   const here = currentBranch();
   for (const w of parseWorktreePorcelain(gitTry(['worktree', 'list', '--porcelain']).out)) {
     if (w.path === main.path || w.bare) {
       continue;
     }
-    if (!merged(w.head, tip)) {
+    if (!merged(w.head, proof?.ref)) {
       rep.keptWorktrees.push(w.path);
       continue;
     }
@@ -157,66 +206,82 @@ function cleanLocalLeg(
     }
   }
   gitTry(['worktree', 'prune']);
-  const refs = gitTry(['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads/']);
-  for (const line of refs.out.split('\n').filter(Boolean)) {
-    const [name, sha] = line.split(' ');
-    if (name === target || name === here) {
-      continue;
-    }
-    if (!merged(sha, tip)) {
-      rep.keptBranches.push(name);
-      continue;
-    }
+  const plan = planCleanup(
+    localBranches().filter(({ name }) => name !== target),
+    evidence,
+    { current: here, checkedOut: checkedOutBranches() },
+    isAncestor
+  );
+  for (const { branch, reason } of plan.skip) {
+    console.log(`groom: kept branch ${branch} (${reason})`);
+    rep.keptBranches.push(branch);
+  }
+  for (const branch of plan.delete) {
     if (rep.dryRun) {
-      console.log(`groom: would retire branch ${name}`);
-      rep.retiredBranches.push(name);
+      console.log(`groom: would retire branch ${branch}`);
+      rep.retiredBranches.push(branch);
       continue;
     }
-    deleteMergedLocalBranch(name, sha);
+    const tip = gitTry(['rev-parse', '--verify', `refs/heads/${branch}`]).out.trim();
+    deleteMergedLocalBranch(branch, tip);
     // the delete is compare-and-delete — the ref's absence is the truth
-    if (gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]).code !== 0) {
-      rep.retiredBranches.push(name);
+    if (gitTry(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).code !== 0) {
+      rep.retiredBranches.push(branch);
     } else {
-      rep.keptBranches.push(name);
+      rep.keptBranches.push(branch);
     }
   }
 }
 
-/** Clean-remote leg (opt-in): merged remote branches on origin retire;
- *  anything unmerged stays. Origin only — a push mirror or a second
- *  host is never groomed by implication. */
-function cleanRemoteLeg(target: string, tip: string | undefined, rep: GroomReport): void {
-  if (tip === undefined) {
+/** Clean-remote leg (opt-in): merged remote branches on the target's
+ *  tracking remote retire — a remote branch's tip proves itself against
+ *  the tracking base directly (its local twin may already be retired),
+ *  and the host's merged-PR heads add the squash-merge channel.
+ *  Anything unmerged — or still hosting a local worktree — stays. That
+ *  one remote only; a push mirror or a second host is never groomed by
+ *  implication. */
+function cleanRemoteLeg(
+  target: string,
+  proof: { remote: string; ref: string } | undefined,
+  evidence: Map<string, string>,
+  rep: GroomReport
+): void {
+  if (proof === undefined) {
     return;
   }
+  const prefix = `${proof.remote}/`;
+  const held = checkedOutBranches();
   const refs = gitTry([
     'for-each-ref',
     '--format=%(refname:short) %(objectname)',
-    'refs/remotes/origin/',
+    `refs/remotes/${proof.remote}/`,
   ]);
   for (const line of refs.out.split('\n').filter(Boolean)) {
     const [ref, sha] = line.split(' ');
-    const name = ref.replace(/^origin\//, '');
-    if (name === 'HEAD' || name === target) {
+    const name = ref.startsWith(prefix) ? ref.slice(prefix.length) : ref;
+    if (name === 'HEAD' || name === target || held.has(name)) {
       continue;
     }
-    if (!merged(sha, tip)) {
+    const hostOid = evidence.get(name);
+    const mergedIntoBase = isAncestor(sha, proof.ref);
+    const mergedIntoHost = hostOid !== undefined && (sha === hostOid || isAncestor(sha, hostOid));
+    if (!mergedIntoBase && !mergedIntoHost) {
       rep.keptRemote.push(name);
       continue;
     }
     if (rep.dryRun) {
-      console.log(`groom: would delete origin/${name}`);
+      console.log(`groom: would delete ${prefix}${name}`);
       rep.deletedRemote.push(name);
       continue;
     }
-    if (gitTry(['push', 'origin', '--delete', name]).code === 0) {
+    if (gitTry(['push', proof.remote, '--delete', name]).code === 0) {
       rep.deletedRemote.push(name);
     } else {
       rep.keptRemote.push(name);
     }
   }
   if (!rep.dryRun) {
-    gitTry(['fetch', '--prune', '--quiet']);
+    gitTry(['fetch', proof.remote, '--prune', '--quiet']);
   }
 }
 
@@ -236,18 +301,16 @@ function sweepLeg(rep: GroomReport): void {
   }
 }
 
-/** One line per decision — the run's whole effect, scannable. */
+/** One line per decision — the run's whole effect, scannable. Kept
+ *  branches print inline at the leg (planCleanup's reasons travel with
+ *  them). */
 function printReport(rep: GroomReport): void {
-  const say = (line: string): void => console.log(`groom: ${line}`);
-  say(
-    `${rep.dryRun ? 'plan' : 'done'} — worktrees ${rep.removedWorktrees.length} removed / ` +
+  console.log(
+    `groom: ${rep.dryRun ? 'plan' : 'done'} — worktrees ${rep.removedWorktrees.length} removed / ` +
       `${rep.keptWorktrees.length} kept, branches ${rep.retiredBranches.length} retired / ` +
       `${rep.keptBranches.length} kept, remote ${rep.deletedRemote.length} deleted / ` +
       `${rep.keptRemote.length} kept${rep.swept ? ', swept' : ''}`
   );
-  for (const b of rep.keptBranches) {
-    say(`kept branch ${b} (unmerged)`);
-  }
 }
 
 export function runGroomCommand(argv: string[]): void {
@@ -278,21 +341,22 @@ export function runGroomCommand(argv: string[]): void {
     keptRemote: [],
     swept: false,
   };
-  const { main, target } = resolveScope(force);
-  // the proof ref exists before anything acts on it
-  const tip = originTip(target);
-  // checkout target: positional wins, then config; 'default' → the
-  // resolved default branch. No positional + config false = skip the leg.
-  const cfgCheckout = cfg.checkout;
+  const main = resolveScope(force);
+  // branch names: a positional wins, then config; 'default' and absent
+  // resolve through the remote-agnostic defaultBranchName(). Config
+  // `checkout: false` skips the checkout leg but NOT the proof — the
+  // clean legs must still know what "merged" means.
   const posTarget = pos.at(0);
+  const named = (t: string | undefined): string | undefined =>
+    t === undefined || t === 'default' ? defaultBranchName() : t;
   const switchTo =
     posTarget !== undefined
-      ? posTarget
-      : cfgCheckout === false
+      ? named(posTarget)
+      : cfg.checkout === false
         ? undefined
-        : cfgCheckout === 'default'
-          ? target
-          : cfgCheckout;
+        : named(cfg.checkout);
+  const proofTarget = named(posTarget ?? (cfg.checkout === false ? 'default' : cfg.checkout));
+  const proof = proofTarget === undefined ? undefined : proofBase(proofTarget);
   if (switchTo !== undefined && switchTo !== currentBranch()) {
     if (dryRun) {
       console.log(`groom: would switch the main checkout to ${switchTo}`);
@@ -302,9 +366,12 @@ export function runGroomCommand(argv: string[]): void {
   } else if (switchTo !== undefined && !dryRun) {
     checkoutLeg(main, switchTo, rep); // already there — the pull still runs
   }
-  cleanLocalLeg(main, target, tip, rep);
+  // one evidence build feeds both clean legs — one host round-trip
+  const prefer = connectorPreferences();
+  const evidence = mergedEvidence(proofTarget ?? '', proof, prefer);
+  cleanLocalLeg(main, proofTarget ?? '', proof, evidence, rep);
   if (argv.includes('--remote') || cfg.clean === 'all') {
-    cleanRemoteLeg(target, tip, rep);
+    cleanRemoteLeg(proofTarget ?? '', proof, evidence, rep);
   }
   if (argv.includes('--sweep') || cfg.sweep === true) {
     sweepLeg(rep);
