@@ -539,6 +539,11 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
     if (nextDirectory === lastDirectory) return;
     lastDirectory = nextDirectory;
     failures = 0;
+    // the readiness budget is per-location: a directory switch reopens
+    // the gate with a fresh 10s bypass instead of inheriting the time
+    // the previous location already spent probing
+    readiness = 'unknown';
+    waitedMs = 0;
     setBoard(null);
     if (nextDirectory !== undefined) void refresh(nextDirectory);
   };
