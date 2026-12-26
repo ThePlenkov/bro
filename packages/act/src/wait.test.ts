@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { bareUrl } from './wait.ts';
 import { describe, it, test } from 'node:test';
@@ -7,6 +7,7 @@ import { evaluateExitGate } from './exit-gate.ts';
 import type { PrActState } from './types.ts';
 import { openActState as open } from './act-fixtures.ts';
 import { tmpDir } from './testtmp.ts';
+import { listWatches } from './pending-watch.ts';
 import { gatePending, waitForGate } from './wait.ts';
 
 const fetcher = (states: PrActState[]) => {
@@ -84,19 +85,12 @@ test('beforeWatchEnd fires while the wait marker is still live', async () => {
       },
       beforeWatchEnd: result => {
         assert.equal(result.state.openThreads, 1);
-        const wd = join(state, 'bro', 'watches');
-        hookSawLiveMarker =
-          existsSync(wd) &&
-          readdirSync(wd).some(f => f.endsWith('.json') && !f.includes('-blocked-'));
+        hookSawLiveMarker = listWatches(dir).some(marker => marker.alive);
       },
     });
     assert.equal(res.gate.ok, false);
     assert.equal(hookSawLiveMarker, true);
-    const wd = join(state, 'bro', 'watches');
-    const live = existsSync(wd)
-      ? readdirSync(wd).filter(f => f.endsWith('.json') && !f.includes('-blocked-'))
-      : [];
-    assert.deepEqual(live, []);
+    assert.deepEqual(listWatches(dir), []);
   } finally {
     if (previousStateDir === undefined) {
       delete process.env.BRO_STATE_DIR;

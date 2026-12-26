@@ -2,7 +2,7 @@ import { describe, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { prStateCache } from '@broject/act';
+import { listWatches, prStateCache, type PendingWatch } from '@broject/act';
 import {
   initRepo,
   installFakeHost,
@@ -63,15 +63,11 @@ const drops = (repo: RepoRef): Array<Record<string, unknown>> => {
     .map(f => JSON.parse(readFileSync(join(nd, f), 'utf8')) as Record<string, unknown>);
 };
 
-const verdicts = (repo: RepoRef): Array<Record<string, unknown>> => {
-  const wd = watchesDir(repo);
-  if (!existsSync(wd)) {
-    return [];
-  }
-  return readdirSync(wd)
-    .filter(f => f.includes('-blocked-'))
-    .map(f => JSON.parse(readFileSync(join(wd, f), 'utf8')) as Record<string, unknown>);
-};
+const watchMarkers = (repo: RepoRef): PendingWatch[] =>
+  listWatches(repo.main).map(({ watch }) => watch);
+
+const verdicts = (repo: RepoRef): PendingWatch[] =>
+  watchMarkers(repo).filter(marker => marker.verdict === 'blocked');
 
 function ownershipFixture() {
   const f = fixture();
@@ -514,9 +510,7 @@ async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
   assert.equal(v.verdict, 'blocked');
   assert.deepEqual(v.blockers, ['1 unresolved review thread(s)']);
   // the live watch marker retired — only the verdict remains
-  const live = existsSync(watchesDir(repo))
-    ? readdirSync(watchesDir(repo)).filter(f => f.endsWith('.json') && !f.includes('-blocked-'))
-    : [];
+  const live = watchMarkers(repo).filter(marker => marker.verdict !== 'blocked');
   assert.deepEqual(live, []);
 }
 
