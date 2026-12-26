@@ -253,6 +253,13 @@ function globalEntryPath(): string {
   );
 }
 
+/** The configured source repo — `update.repo` from the config layers
+ *  (empty string when unset; the sibling fallback resolves later). */
+function loadUpdateRepo(): string {
+  const cfg = loadConfig(process.cwd(), { update: updateSection }).update as { repo: string };
+  return cfg.repo;
+}
+
 /** The refresh-set selection — the requested names intersect the
  *  installed/stale verdict (naming an absent host must not install it,
  *  greptile/kilo on #1865); discovery is lazy: a dry run or
@@ -295,6 +302,32 @@ function updateContext(
   };
 }
 
+/** The plan + its log line — the dispatcher's read-only half. */
+function planUpdate(argv: string[], deps: UpdateDeps): { plan: UpdatePlan; dryRun: boolean } {
+  const dryRun = argv.includes('--dry-run');
+  const full = argv.includes('--full');
+  const skipClients = argv.includes('--skip-clients');
+  const requested = flag(argv, '--clients')
+    ?.split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  const refreshLeg = !dryRun && !skipClients;
+  const { clients, clientsDeferred } = resolveRefreshSet(requested, refreshLeg, deps);
+  const plan: UpdatePlan = {
+    repo: deps.sourceRepo(),
+    full,
+    dryRun,
+    skipClients,
+    clients,
+    clientsDeferred,
+  };
+  console.log(`update: source ${plan.repo}${full ? ' (npm ci)' : ''}${dryRun ? ' — DRY RUN' : ''}`);
+  for (const step of buildPlan(plan)) {
+    console.log(`update: ${step}`);
+  }
+  return { plan, dryRun };
+}
+
 export function runUpdate(argv: string[], deps?: UpdateDeps): void {
   if (hasHelpFlag(argv)) {
     console.log(UPDATE_USAGE);
@@ -307,27 +340,8 @@ export function runUpdate(argv: string[], deps?: UpdateDeps): void {
   if (pos.length > 0) {
     throw new CommandError(`unexpected args: ${pos.join(' ')}`, EXIT.usage);
   }
-  const cfg = loadConfig(process.cwd(), { update: updateSection }).update as { repo: string };
-  const impl = deps ?? realDeps({ repo: cfg.repo, globalEntry: globalEntryPath });
-  const { dryRun, full, skipClients, repo } = updateContext(argv, impl);
-  const refreshLeg = !dryRun && !skipClients;
-  const requested = flag(argv, '--clients')
-    ?.split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
-  const { clients, clientsDeferred } = resolveRefreshSet(requested, refreshLeg, impl);
-  const plan: UpdatePlan = {
-    repo,
-    full,
-    dryRun,
-    skipClients,
-    clients,
-    clientsDeferred,
-  };
-  console.log(`update: source ${repo}${full ? ' (npm ci)' : ''}${dryRun ? ' — DRY RUN' : ''}`);
-  for (const step of buildPlan(plan)) {
-    console.log(`update: ${step}`);
-  }
+  const impl = deps ?? realDeps({ repo: loadUpdateRepo(), globalEntry: globalEntryPath });
+  const { plan, dryRun } = planUpdate(argv, impl);
   if (dryRun) {
     console.log('update: dry run — nothing executed');
     return;

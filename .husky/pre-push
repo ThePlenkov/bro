@@ -1,0 +1,28 @@
+#!/bin/sh
+# Chain a husky repository's pre-push to the machine-wide guard.
+#
+# husky sets core.hooksPath=.husky/_, which is why these repositories do not
+# pick up ~/.config/git/hooks. Rather than duplicate the guard, the repository
+# hook delegates to the shared one; the inline fallback keeps the rule true on
+# a machine where the global hook is not installed yet.
+
+if [ -f "$HOME/.config/git/hooks/pre-push.guard" ]; then
+  exec sh "$HOME/.config/git/hooks/pre-push.guard" "$@"
+fi
+
+if [ "${CURSOR_ALLOW_MAIN_PUSH:-}" = "1" ]; then
+  exit 0
+fi
+
+failed=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "$remote_ref" ] && continue
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      echo "pre-push: refusing to push to protected branch $remote_ref." >&2
+      echo "pre-push: push a feature branch and open an MR instead." >&2
+      failed=1
+      ;;
+  esac
+done
+exit "$failed"
