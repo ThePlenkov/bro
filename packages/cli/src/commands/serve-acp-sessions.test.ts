@@ -217,6 +217,31 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     }
   });
 
+  test('a failed prompt leaves the row ended — the refresh never resurrects a dead child', async () => {
+    const f = ledgerFixture();
+    const s = await openAcpSession(fakeAcpAgent({ failPrompt: 'auth' }), f.ledger);
+    try {
+      await untilRow(f.ledger, 'the opened row');
+      await assert.rejects(
+        s.client.agent.request('session/prompt', {
+          sessionId: 'sess-1',
+          prompt: [{ type: 'text', text: 'go' }],
+        }),
+        (e: unknown) => e instanceof RequestError
+      );
+      // the eviction queued `ended` on the chain — the prompt-path
+      // refresh must not follow it with `live`
+      const row = (await untilRow(f.ledger, 'the ended row', {
+        query: { host: 'acp', sid: 'sess-1' },
+        expect: r => r.state === 'ended',
+      }))!;
+      assert.equal(row.state, 'ended');
+    } finally {
+      await s.closeAll();
+      f.cleanup();
+    }
+  });
+
   test('session/close marks the row ended — an ACP child without client hooks does not stay live', async () => {
     const f = ledgerFixture();
     const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);

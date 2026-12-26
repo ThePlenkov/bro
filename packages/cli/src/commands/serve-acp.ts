@@ -846,9 +846,10 @@ export function acpTransport(
       sess.lastSeen = Date.now();
       // the row's last_seen tracks activity, not just open/close — an
       // active session without client hooks stays honest in `bro
-      // sessions` (the serialized chain keeps it ordered with the
-      // close's 'ended')
-      if (sid !== undefined) {
+      // sessions`. Only a STILL-OWNED session refreshes: a failed
+      // turn's eviction queued `ended` on the same chain, and a live
+      // write after it would resurrect a dead child.
+      if (sid !== undefined && sessions.get(sid) === sess) {
         withLedger(ledger => ledger.registerSession?.({ host: 'acp', sid, state: 'live' }));
       }
     }
