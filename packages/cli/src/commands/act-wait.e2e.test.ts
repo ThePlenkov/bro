@@ -647,18 +647,15 @@ describe('act wait --detach (bro-b16er)', () => {
     assert.deepEqual(left, []);
   });
 
+  const drainedQueue = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
+
   const waitForInitialPoll = async (main: string): Promise<void> => {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       const queues = readHostState(join(main, 'host.json')).readQueues as
         | { checks?: unknown; threads?: unknown }
         | undefined;
-      if (
-        Array.isArray(queues?.checks) &&
-        queues.checks.length === 0 &&
-        Array.isArray(queues.threads) &&
-        queues.threads.length === 0
-      ) {
+      if (drainedQueue(queues?.checks) && drainedQueue(queues?.threads)) {
         return;
       }
       await new Promise(res => setTimeout(res, 50));
