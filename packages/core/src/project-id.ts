@@ -174,6 +174,7 @@ export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
     if (fallback.code !== 0 || raw === '') {
       return { kind: 'no-git' };
     }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the caller-supplied checkout path; canonicalizing it is the fallback's purpose, same boundary as the sync twin
     const base = await realpath(dir);
     commonDir = isAbsolute(raw) ? raw : join(base, raw);
   }
