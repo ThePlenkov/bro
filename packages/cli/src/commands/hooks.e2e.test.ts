@@ -483,6 +483,18 @@ describe('hooks e2e — post-tool arming', () => {
     });
   });
 
+  test('a configured remote push refspec makes an implicit push unattributable (bro-1854)', () => {
+    const f = hookFixture();
+    inside(f.main, f.root, () => {
+      git(['remote', 'add', 'origin', 'https://github.com/o/r'], f.main);
+      git(['config', 'remote.origin.push', 'refs/heads/release:refs/heads/release'], f.main);
+      writeActStateCacheRow({ repoDir: f.main, encodedRepo: 'o%2Fr', pr: 7, headRef: 'main' });
+      const r = hook(f, 'post-tool', postTool('git push origin'));
+      assert.equal(r.code, 0);
+      assert.doesNotMatch(readFileSync(join(f.markerDir, 's1.act'), 'utf8'), /^own:#/m);
+    });
+  });
+
   test('a cd-prefixed push reads the pushed worktree rather than the hook cwd (bro-1854)', () => {
     const f = hookFixture();
     inside(f.main, f.root, () => {

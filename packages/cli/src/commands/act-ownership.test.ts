@@ -110,6 +110,22 @@ describe('act ownership command evidence (bro-1854)', () => {
     for (const [command, expected] of PUSH_BRANCH_FORMS) {
       assert.equal(gitPushTargetsCurrentBranch({ command, branch: 'main' }), expected, command);
     }
+    assert.equal(
+      gitPushTargetsCurrentBranch({
+        command: 'git push origin',
+        branch: 'main',
+        allowImplicit: false,
+      }),
+      false
+    );
+    assert.equal(
+      gitPushTargetsCurrentBranch({
+        command: 'git push origin HEAD:main',
+        branch: 'main',
+        allowImplicit: false,
+      }),
+      true
+    );
   });
 
   test('push association reads the pinned state store', () => {

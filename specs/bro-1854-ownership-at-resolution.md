@@ -158,7 +158,11 @@ successful shell result is the push's success. Shell comments are removed
 before parsing, and malformed redirections fail closed rather than retain
 the hook in its bounded lexer. Clustered short options
 that encode dry-run/delete are rejected; clusters ending in push-option
-`-o` still consume their separate value. Because the hook shell tokenizer drops
+`-o` still consume their separate value. A push without a written
+refspec is also unattributable when any configured `remote.*.push`
+refspec exists, because that configuration can replace the checked-out
+branch as the push source; explicit `HEAD`/current-branch refspecs remain
+attributable. Because the hook shell tokenizer drops
 quoted payloads, quoted refspecs are unparsable and therefore outside
 the first implementation rather than optimistically treated as bare
 pushes. A refspec that pushes some other branch is not attributed to

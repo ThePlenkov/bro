@@ -2723,6 +2723,21 @@ function sameGitRepository(left: string, right: string): boolean {
   return rightCommon !== null && rightCommon === leftCommon;
 }
 
+function configuredPushRefspec(dir: string): boolean {
+  const result = gitTry(['-C', dir, 'config', '--list'], GIT_SYNC_PROBE_TIMEOUT_MS);
+  if (result.code !== 0) {
+    return true;
+  }
+  return result.out.split('\n').some(line => {
+    const separator = line.indexOf('=');
+    if (separator < 0) {
+      return false;
+    }
+    const key = line.slice(0, separator).toLowerCase();
+    return key.startsWith('remote.') && key.endsWith('.push');
+  });
+}
+
 function pushOwnershipDetail(cmd: string, dir: string): string {
   if (!mentionsGitPush(cmd)) {
     return '';
@@ -2739,7 +2754,8 @@ function pushOwnershipDetail(cmd: string, dir: string): string {
     GIT_SYNC_PROBE_TIMEOUT_MS
   );
   const branch = branchResult.code === 0 ? branchResult.out.trim() : '';
-  if (branch === '' || !gitPushTargetsCurrentBranch({ command: cmd, branch })) {
+  const allowImplicit = !configuredPushRefspec(pushDir);
+  if (branch === '' || !gitPushTargetsCurrentBranch({ command: cmd, branch, allowImplicit })) {
     return '';
   }
   const pr = cachedOpenPrForBranch({ dir: pushDir, branch });

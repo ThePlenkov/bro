@@ -140,6 +140,7 @@ interface ClaimProbe extends PathProbe {
 interface BranchCommand {
   command: string;
   branch: string;
+  allowImplicit?: boolean;
 }
 
 export interface PushCwdProbe {
@@ -150,6 +151,7 @@ export interface PushCwdProbe {
 interface PushSegmentProbe {
   words: readonly string[];
   branch: string;
+  allowImplicit: boolean;
 }
 
 interface RefspecProbe {
@@ -875,7 +877,7 @@ function pushSegmentTargetsBranch(probe: PushSegmentProbe): boolean {
     return false;
   }
   if (positional.length <= 1) {
-    return true;
+    return probe.allowImplicit;
   }
   return refspecTargetsBranch({ refspec: positional.at(1) ?? '', branch: probe.branch });
 }
@@ -890,7 +892,11 @@ export function gitPushTargetsCurrentBranch(probe: BranchCommand): boolean {
     return false;
   }
   return shellCommandSegments(command).some(words =>
-    pushSegmentTargetsBranch({ words, branch: probe.branch })
+    pushSegmentTargetsBranch({
+      words,
+      branch: probe.branch,
+      allowImplicit: probe.allowImplicit !== false,
+    })
   );
 }
 
