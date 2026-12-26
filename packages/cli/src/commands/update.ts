@@ -22,6 +22,7 @@ import {
   CommandError,
   flag,
   gitTry,
+  hasHelpFlag,
   loadConfig,
   positionals,
   updateSection,
@@ -252,7 +253,53 @@ function globalEntryPath(): string {
   );
 }
 
+/** The refresh-set selection — the requested names intersect the
+ *  installed/stale verdict (naming an absent host must not install it,
+ *  greptile/kilo on #1865); discovery is lazy: a dry run or
+ *  --skip-clients never spawns the clients list, and the plan marks the
+ *  set as deferred. */
+function resolveRefreshSet(
+  requested: string[] | undefined,
+  refreshLeg: boolean,
+  impl: UpdateDeps
+): { clients: string[]; clientsDeferred: boolean } {
+  if (!refreshLeg) {
+    if (requested !== undefined) {
+      return { clients: requested, clientsDeferred: false };
+    }
+    return { clients: [], clientsDeferred: true };
+  }
+  const discovered = impl.refreshableClients();
+  if (requested !== undefined) {
+    const clients = requested.filter(c => discovered.includes(c));
+    for (const missing of requested.filter(c => !discovered.includes(c))) {
+      console.log(`update: client ${missing} not installed — skipped`);
+    }
+    return { clients, clientsDeferred: false };
+  }
+  return { clients: discovered, clientsDeferred: false };
+}
+
+/** Everything the legs share, resolved once: flags, config, the source
+ *  repo. */
+function updateContext(
+  argv: string[],
+  deps: UpdateDeps
+): { dryRun: boolean; full: boolean; skipClients: boolean; repo: string } {
+  const dryRun = argv.includes('--dry-run');
+  return {
+    dryRun,
+    full: argv.includes('--full'),
+    skipClients: argv.includes('--skip-clients'),
+    repo: deps.sourceRepo(),
+  };
+}
+
 export function runUpdate(argv: string[], deps?: UpdateDeps): void {
+  if (hasHelpFlag(argv)) {
+    console.log(UPDATE_USAGE);
+    return;
+  }
   const pos = positionals(argv, new Set(['--clients']), {
     boolFlags: new Set(['--full', '--dry-run', '--skip-clients']),
     strict: true,
@@ -260,46 +307,24 @@ export function runUpdate(argv: string[], deps?: UpdateDeps): void {
   if (pos.length > 0) {
     throw new CommandError(`unexpected args: ${pos.join(' ')}`, EXIT.usage);
   }
-  const full = argv.includes('--full');
-  const dryRun = argv.includes('--dry-run');
-  const skipClients = argv.includes('--skip-clients');
-  const clientsFlag = flag(argv, '--clients');
   const cfg = loadConfig(process.cwd(), { update: updateSection }).update as { repo: string };
   const impl = deps ?? realDeps({ repo: cfg.repo, globalEntry: globalEntryPath });
-  // the requested set intersects the installed/stale verdict — naming an
-  // absent host must not install it (greptile/kilo on #1865); discovery
-  // is lazy: a dry run or --skip-clients never spawns the clients list
+  const { dryRun, full, skipClients, repo } = updateContext(argv, impl);
   const refreshLeg = !dryRun && !skipClients;
-  const requested = clientsFlag
+  const requested = flag(argv, '--clients')
     ?.split(',')
     .map(s => s.trim())
     .filter(Boolean);
-  let clients: string[] = [];
-  let clientsDeferred = false;
-  if (refreshLeg) {
-    const discovered = impl.refreshableClients();
-    if (requested !== undefined) {
-      clients = requested.filter(c => discovered.includes(c));
-      for (const missing of requested.filter(c => !discovered.includes(c))) {
-        console.log(`update: client ${missing} not installed — skipped`);
-      }
-    } else {
-      clients = discovered;
-    }
-  } else if (requested !== undefined) {
-    clients = requested; // the leg is off — the plan still names the set
-  } else {
-    clientsDeferred = true;
-  }
+  const { clients, clientsDeferred } = resolveRefreshSet(requested, refreshLeg, impl);
   const plan: UpdatePlan = {
-    repo: impl.sourceRepo(),
+    repo,
     full,
     dryRun,
     skipClients,
     clients,
     clientsDeferred,
   };
-  console.log(`update: source ${plan.repo}${full ? ' (npm ci)' : ''}${dryRun ? ' — DRY RUN' : ''}`);
+  console.log(`update: source ${repo}${full ? ' (npm ci)' : ''}${dryRun ? ' — DRY RUN' : ''}`);
   for (const step of buildPlan(plan)) {
     console.log(`update: ${step}`);
   }
