@@ -129,6 +129,21 @@ function actMarker({ main, sessionId = 's1' }: RepoRef & { sessionId?: string })
   return readFileSync(join(main, '.git', 'bro', 'hooks', `${sessionId}.act`), 'utf8');
 }
 
+function assertCoverageHandoff(main: string): void {
+  const handoffPath = join(main, '.git', 'bro', 'handoffs', '7.json');
+  assert.ok(existsSync(handoffPath), 'blocked settle wrote no coverage handoff');
+  const rec = JSON.parse(readFileSync(handoffPath, 'utf8')) as {
+    pr: number;
+    owner: string;
+    blockers: string[];
+    note?: string;
+  };
+  assert.equal(rec.pr, 7);
+  assert.ok(rec.owner.length > 0);
+  assert.deepEqual(rec.blockers, ['1 unresolved review thread(s)']);
+  assert.match(rec.note ?? '', /blocked/);
+}
+
 describe('act ownership — resolution-time recording (bro-1854)', () => {
   test('implicit act wait journals the resolved PR and post-tool folds it into the arm marker', () => {
     const { root, main } = ownershipFixture();
@@ -265,18 +280,7 @@ describe('act wait — a blocked settle is a finding (bro-q4iq0)', () => {
       // ownership passed, not lapsed: the handoff record carries the
       // verdict's blockers and names the continuation owner before the
       // watch marker retires
-      const rec = JSON.parse(
-        readFileSync(join(main, '.git', 'bro', 'handoffs', '7.json'), 'utf8')
-      ) as {
-        pr: number;
-        owner: string;
-        blockers: string[];
-        note?: string;
-      };
-      assert.equal(rec.pr, 7);
-      assert.ok(rec.owner.length > 0);
-      assert.deepEqual(rec.blockers, ['1 unresolved review thread(s)']);
-      assert.match(rec.note ?? '', /blocked/);
+      assertCoverageHandoff(main);
     });
   });
 
@@ -487,7 +491,6 @@ describe('act wait — a landed PR is a verdict, not a failure (bro-0i1lm)', () 
  *  is ordered by the implementation and can be asserted without racing
  *  the detached child. */
 async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
-  const handoffPath = join(repo.main, '.git', 'bro', 'handoffs', '7.json');
   const deadline = Date.now() + 15_000;
   let ev: Record<string, unknown> | undefined;
   while (Date.now() < deadline) {
@@ -505,17 +508,7 @@ async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
   assert.match(String(ev.payload), /settled BLOCKED/);
   // the coverage relay: the handoff landed BEFORE the watch marker
   // retired, naming the blockers and the continuation owner
-  assert.ok(existsSync(handoffPath), 'blocked detached settle wrote no coverage handoff');
-  const rec = JSON.parse(readFileSync(handoffPath, 'utf8')) as {
-    pr: number;
-    owner: string;
-    blockers: string[];
-    note?: string;
-  };
-  assert.equal(rec.pr, 7);
-  assert.ok(rec.owner.length > 0);
-  assert.deepEqual(rec.blockers, ['1 unresolved review thread(s)']);
-  assert.match(rec.note ?? '', /blocked/);
+  assertCoverageHandoff(repo.main);
   // the blocked verdict marker — what session-start rehydrates
   const [v] = verdicts(repo);
   assert.ok(v, 'no blocked verdict marker');
@@ -571,7 +564,10 @@ describe('act wait --detach (bro-b16er)', () => {
     return null;
   };
 
-  test('arms a watcher in its own process group — marker + log record it', async t => {
+  const armPendingDetachedWait = (
+    t: TestContext,
+    json = false
+  ): { main: string; pid: number; stdout: string } => {
     const { root, main } = fixture();
     const pid = { n: 0 };
     reaper(t, root, pid);
@@ -580,16 +576,28 @@ describe('act wait --detach (bro-b16er)', () => {
       prState: 'OPEN',
       checks: [{ name: 'ci', state: 'PENDING', bucket: 'pending' }],
     });
-    const r = runCli(['act', 'wait', '7', '--interval', '1', '--timeout', '1', '--detach'], {
-      cwd: main,
-    });
+    const args = ['act', 'wait', '7', '--interval', '1', '--timeout', '1', '--detach'];
+    if (json) {
+      args.push('--json');
+    }
+    const r = runCli(args, { cwd: main });
     assert.equal(r.code, 0, r.stderr);
-    const m = /pid (\d+)/.exec(r.stdout);
-    assert.ok(m !== null, r.stdout);
-    pid.n = Number(m[1]);
+    if (json) {
+      pid.n = (JSON.parse(r.stdout) as { pid: number }).pid;
+    } else {
+      const m = /pid (\d+)/.exec(r.stdout);
+      assert.ok(m !== null, r.stdout);
+      pid.n = Number(m[1]);
+    }
+    assert.ok(markerFor(main, pid.n) !== null, 'detached wait never wrote its marker');
+    return { main, pid: pid.n, stdout: r.stdout };
+  };
+
+  test('arms a watcher in its own process group — marker + log record it', async t => {
+    const { main, pid } = armPendingDetachedWait(t);
     // the child's own marker is the durable record — session-start flags
     // it dead, `act status` shows it live
-    const w = markerFor(main, pid.n);
+    const w = markerFor(main, pid);
     assert.ok(w !== null, 'detached wait never wrote its marker');
     assert.equal(w.pr, 7);
     assert.equal(w.merge, false);
@@ -600,7 +608,7 @@ describe('act wait --detach (bro-b16er)', () => {
     assert.match(readFileSync(log, 'utf8'), /act wait 7/);
     // the arming process is gone; the watcher keeps polling — the point
     await new Promise(res => setTimeout(res, 1500));
-    assert.doesNotThrow(() => process.kill(pid.n, 0));
+    assert.doesNotThrow(() => process.kill(pid, 0));
   });
 
   test('a detached --merge lands the PR after the arming process exits', async t => {
@@ -637,24 +645,10 @@ describe('act wait --detach (bro-b16er)', () => {
   });
 
   test('a detached wait armed on zero threads settles BLOCKED when review threads arrive mid-wait — coverage never drops (adt-cli #450 regression)', async t => {
-    const { root, main } = fixture();
-    const pid = { n: 0 };
-    reaper(t, root, pid);
     // the regression shape: the watcher arms while the gate shows zero
     // open threads and CI still running — exactly the state that read
     // as "nothing to act on" when the watch was promised
-    writeHostState(join(main, 'host.json'), {
-      prState: 'OPEN',
-      checks: [{ name: 'ci', state: 'PENDING', bucket: 'pending' }],
-    });
-    const r = runCli(['act', 'wait', '7', '--interval', '1', '--timeout', '1', '--detach'], {
-      cwd: main,
-    });
-    assert.equal(r.code, 0, r.stderr);
-    const m = /pid (\d+)/.exec(r.stdout);
-    assert.ok(m !== null, r.stdout);
-    pid.n = Number(m[1]);
-    assert.ok(markerFor(main, pid.n) !== null, 'detached wait never wrote its marker');
+    const { main } = armPendingDetachedWait(t);
     // mid-wait the review lands: CI finishes green and the threads
     // appear — the gate settles BLOCKED on the still-open PR. The
     // watcher exiting here must not leave the PR unwatched with no
@@ -695,21 +689,10 @@ describe('act wait --detach (bro-b16er)', () => {
   });
 
   test('--json reports the armed pid', async t => {
-    const { root, main } = fixture();
-    const pid = { n: 0 };
-    reaper(t, root, pid);
-    writeHostState(join(main, 'host.json'), {
-      prState: 'OPEN',
-      checks: [{ name: 'ci', state: 'PENDING', bucket: 'pending' }],
-    });
-    const r = runCli(
-      ['act', 'wait', '7', '--interval', '1', '--timeout', '1', '--detach', '--json'],
-      { cwd: main }
-    );
-    assert.equal(r.code, 0, r.stderr);
-    const out = JSON.parse(r.stdout) as { pr: number; pid: number; state: string };
+    const { pid, stdout } = armPendingDetachedWait(t, true);
+    const out = JSON.parse(stdout) as { pr: number; pid: number; state: string };
     assert.equal(out.pr, 7);
+    assert.equal(out.pid, pid);
     assert.equal(out.state, 'armed');
-    pid.n = out.pid;
   });
 });
