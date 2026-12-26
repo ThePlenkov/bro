@@ -130,15 +130,14 @@ export function buildPlan(plan: UpdatePlan): string[] {
   steps.push(`npm ${plan.full ? 'ci' : 'install'} ${plan.repo}`);
   steps.push(`build ${plan.repo}`);
   steps.push(`pack + global install ${plan.repo}`);
-  if (!plan.skipClients) {
-    if (plan.clientsDeferred) {
-      steps.push('refresh clients (discovered at run time)');
-    } else {
-      for (const client of plan.clients) {
-        steps.push(`refresh client ${client}`);
-      }
-    }
+  let clientSteps: string[] = plan.clients.map(c => `refresh client ${c}`);
+  if (plan.clientsDeferred) {
+    clientSteps = ['refresh clients (discovered at run time)'];
   }
+  if (plan.skipClients) {
+    clientSteps = [];
+  }
+  steps.push(...clientSteps);
   return steps;
 }
 
