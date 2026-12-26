@@ -483,9 +483,9 @@ describe('act wait — a landed PR is a verdict, not a failure (bro-0i1lm)', () 
  *  handoff record (naming blockers and the continuation owner), the
  *  blocked verdict marker session-start rehydrates, the keyed mailbox
  *  drop a live session drains, and no live watch marker surviving. The
- *  handoff deliberately overlaps the live watch for the relay window —
- *  it is written BEFORE the marker retires — so the test synchronizes
- *  on the keyed mailbox drop instead: recordBlockedVerdict publishes it
+ *  handoff-before-retire ordering itself is proven by the waitForGate
+ *  unit regression in packages/act; this black-box test synchronizes on
+ *  the keyed mailbox drop because recordBlockedVerdict publishes it
  *  after waitForGate has returned (handoff written, marker retired) and
  *  after the verdict marker lands. Once it exists, the terminal state
  *  is ordered by the implementation and can be asserted without racing
@@ -506,8 +506,7 @@ async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
   assert.equal(ev.kind, 'block');
   assert.equal(ev.key, 'act-wait-7');
   assert.match(String(ev.payload), /settled BLOCKED/);
-  // the coverage relay: the handoff landed BEFORE the watch marker
-  // retired, naming the blockers and the continuation owner
+  // the structured coverage handoff names the blockers and owner
   assertCoverageHandoff(repo.main);
   // the blocked verdict marker — what session-start rehydrates
   const [v] = verdicts(repo);
@@ -571,10 +570,14 @@ describe('act wait --detach (bro-b16er)', () => {
     const { root, main } = fixture();
     const pid = { n: 0 };
     reaper(t, root, pid);
-    // a pending check keeps the detached child polling
+    const pendingCheck = { name: 'ci', state: 'PENDING', bucket: 'pending' };
+    // a pending check keeps the detached child polling; readQueues pin
+    // the first full poll to pending CI plus zero threads even when the
+    // test mutates host.json immediately after arming
     writeHostState(join(main, 'host.json'), {
       prState: 'OPEN',
-      checks: [{ name: 'ci', state: 'PENDING', bucket: 'pending' }],
+      checks: [pendingCheck],
+      readQueues: { checks: [[pendingCheck]], threads: [[]] },
     });
     const args = ['act', 'wait', '7', '--interval', '1', '--timeout', '1', '--detach'];
     if (json) {
@@ -644,11 +647,31 @@ describe('act wait --detach (bro-b16er)', () => {
     assert.deepEqual(left, []);
   });
 
+  const waitForInitialPoll = async (main: string): Promise<void> => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const queues = readHostState(join(main, 'host.json')).readQueues as
+        | { checks?: unknown; threads?: unknown }
+        | undefined;
+      if (
+        Array.isArray(queues?.checks) &&
+        queues.checks.length === 0 &&
+        Array.isArray(queues.threads) &&
+        queues.threads.length === 0
+      ) {
+        return;
+      }
+      await new Promise(res => setTimeout(res, 50));
+    }
+    assert.fail('detached wait never completed the pinned initial poll');
+  };
+
   test('a detached wait armed on zero threads settles BLOCKED when review threads arrive mid-wait — coverage never drops (adt-cli #450 regression)', async t => {
     // the regression shape: the watcher arms while the gate shows zero
     // open threads and CI still running — exactly the state that read
     // as "nothing to act on" when the watch was promised
     const { main } = armPendingDetachedWait(t);
+    await waitForInitialPoll(main);
     // mid-wait the review lands: CI finishes green and the threads
     // appear — the gate settles BLOCKED on the still-open PR. The
     // watcher exiting here must not leave the PR unwatched with no

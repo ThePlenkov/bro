@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { bareUrl } from './wait.ts';
 import { describe, it, test } from 'node:test';
 import { evaluateExitGate } from './exit-gate.ts';
 import type { PrActState } from './types.ts';
 import { openActState as open } from './act-fixtures.ts';
+import { tmpDir } from './testtmp.ts';
 import { gatePending, waitForGate } from './wait.ts';
 
 const fetcher = (states: PrActState[]) => {
@@ -59,6 +62,48 @@ test('waitForGate settles on blockers without waiting them out', async () => {
   assert.equal(res.gate.ok, false);
   assert.equal(res.state.openThreads, 2);
   assert.equal(res.polls, 2);
+});
+
+test('beforeWatchEnd fires while the wait marker is still live', async () => {
+  const root = tmpDir('bro-wait-order-');
+  const dir = join(root, 'checkout');
+  mkdirSync(dir, { recursive: true });
+  const state = join(root, 'state');
+  const previousStateDir = process.env.BRO_STATE_DIR;
+  process.env.BRO_STATE_DIR = state;
+  try {
+    let hookSawLiveMarker = false;
+    const res = await waitForGate(fetcher([open({ openThreads: 1 })]), {
+      intervalMs: 0,
+      watch: {
+        dir,
+        pr: 7,
+        link: '[#7](https://example.test/o/r/pull/7)',
+        merge: false,
+        timeoutMin: 1,
+      },
+      beforeWatchEnd: result => {
+        assert.equal(result.state.openThreads, 1);
+        const wd = join(state, 'bro', 'watches');
+        hookSawLiveMarker =
+          existsSync(wd) &&
+          readdirSync(wd).some(f => f.endsWith('.json') && !f.includes('-blocked-'));
+      },
+    });
+    assert.equal(res.gate.ok, false);
+    assert.equal(hookSawLiveMarker, true);
+    const wd = join(state, 'bro', 'watches');
+    const live = existsSync(wd)
+      ? readdirSync(wd).filter(f => f.endsWith('.json') && !f.includes('-blocked-'))
+      : [];
+    assert.deepEqual(live, []);
+  } finally {
+    if (previousStateDir === undefined) {
+      delete process.env.BRO_STATE_DIR;
+    } else {
+      process.env.BRO_STATE_DIR = previousStateDir;
+    }
+  }
 });
 
 test('a failing check settles immediately — not waited out', async () => {
