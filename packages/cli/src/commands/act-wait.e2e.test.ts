@@ -474,6 +474,53 @@ describe('act wait — a landed PR is a verdict, not a failure (bro-0i1lm)', () 
   });
 });
 
+/** The newly-blocked-gate terminal coverage, asserted as one unit: the
+ *  handoff record (naming blockers and the continuation owner), the
+ *  blocked verdict marker session-start rehydrates, the keyed mailbox
+ *  drop a live session drains, and no live watch marker surviving — the
+ *  PR is never simultaneously "watched" and handed off. Polls rather
+ *  than reads once: the detached child's polls ride the shared
+ *  observe-cache, whose reads can be up to ACT_STATE_TTL_MS (30s) old
+ *  by design, so the settle lands one TTL after the child's first
+ *  fetch. Nothing about the coverage relay depends on how long the
+ *  settle takes — the wait is what the regression window looks like. */
+async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
+  const handoffPath = join(repo.main, '.git', 'bro', 'handoffs', '7.json');
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline && !existsSync(handoffPath)) {
+    await new Promise(res => setTimeout(res, 250));
+  }
+  // the coverage relay: the handoff landed BEFORE the watch marker
+  // retired, naming the blockers and the continuation owner
+  assert.ok(existsSync(handoffPath), 'blocked detached settle wrote no coverage handoff');
+  const rec = JSON.parse(readFileSync(handoffPath, 'utf8')) as {
+    pr: number;
+    owner: string;
+    blockers: string[];
+    note?: string;
+  };
+  assert.equal(rec.pr, 7);
+  assert.ok(rec.owner.length > 0);
+  assert.deepEqual(rec.blockers, ['1 unresolved review thread(s)']);
+  assert.match(rec.note ?? '', /blocked/);
+  // the blocked verdict marker — what session-start rehydrates
+  const [v] = verdicts(repo);
+  assert.ok(v, 'no blocked verdict marker');
+  assert.equal(v.verdict, 'blocked');
+  assert.deepEqual(v.blockers, ['1 unresolved review thread(s)']);
+  // the keyed mailbox drop — what a live session drains mid-turn
+  const [ev] = drops(repo);
+  assert.ok(ev, 'no keyed mailbox drop');
+  assert.equal(ev.kind, 'block');
+  assert.equal(ev.key, 'act-wait-7');
+  assert.match(String(ev.payload), /settled BLOCKED/);
+  // the live watch marker retired — only the verdict remains
+  const live = existsSync(watchesDir(repo))
+    ? readdirSync(watchesDir(repo)).filter(f => f.endsWith('.json') && !f.includes('-blocked-'))
+    : [];
+  assert.deepEqual(live, []);
+}
+
 describe('act wait --detach (bro-b16er)', () => {
   /** SIGKILL the detached child at teardown — the test leaks nothing. */
   const reaper = (t: TestContext, root: string, pid: { n: number }): void => {
@@ -569,6 +616,37 @@ describe('act wait --detach (bro-b16er)', () => {
     const wd = watchesDir({ main });
     const left = existsSync(wd) ? readdirSync(wd).filter(f => f.endsWith('.json')) : [];
     assert.deepEqual(left, []);
+  });
+
+  test('a detached wait armed on zero threads settles BLOCKED when review threads arrive mid-wait — coverage never drops (adt-cli #450 regression)', async t => {
+    const { root, main } = fixture();
+    const pid = { n: 0 };
+    reaper(t, root, pid);
+    // the regression shape: the watcher arms while the gate shows zero
+    // open threads and CI still running — exactly the state that read
+    // as "nothing to act on" when the watch was promised
+    writeHostState(join(main, 'host.json'), {
+      prState: 'OPEN',
+      checks: [{ name: 'ci', state: 'PENDING', bucket: 'pending' }],
+    });
+    const r = runCli(['act', 'wait', '7', '--interval', '1', '--timeout', '1', '--detach'], {
+      cwd: main,
+    });
+    assert.equal(r.code, 0, r.stderr);
+    const m = /pid (\d+)/.exec(r.stdout);
+    assert.ok(m !== null, r.stdout);
+    pid.n = Number(m[1]);
+    assert.ok(markerFor(main, pid.n) !== null, 'detached wait never wrote its marker');
+    // mid-wait the review lands: CI finishes green and the threads
+    // appear — the gate settles BLOCKED on the still-open PR. The
+    // watcher exiting here must not leave the PR unwatched with no
+    // continuation: the handoff, the verdict marker, and the keyed
+    // mailbox drop are the terminal coverage.
+    writeHostState(join(main, 'host.json'), {
+      checks: [{ name: 'ci', state: 'SUCCESS', bucket: 'pass' }],
+      threads: [THREAD],
+    });
+    await assertBlockedCoverage({ main });
   });
 
   test('conflicting merge strategies refuse before the wait starts', () => {
