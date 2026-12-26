@@ -300,6 +300,30 @@ describe('act ownership command evidence (bro-1854)', () => {
     });
   });
 
+  test('fallback locality canonicalizes a missing child through a symlinked prefix', () => {
+    const { root, main } = initRepo('bro-act-own-linkdot-');
+    inside(main, root, () => {
+      // macOS temp roots symlink /var to /private/var: the hook cwd
+      // realpaths through the symlink while a journal entry cwd naming
+      // a missing dot-prefixed child stays lexical unless the missing
+      // basename canonicalizes through its nearest existing ancestor.
+      const link = join(root, 'link');
+      symlinkSync(main, link, process.platform === 'win32' ? 'junction' : 'dir');
+      const journal = join(main, '.git', 'bro', 'act-resolutions');
+      mkdirSync(journal, { recursive: true });
+      const at = Date.now();
+      const entry = { v: 1, at, pid: process.pid, verb: 'wait', repo: 'o/r', pr: 7 };
+      writeFileSync(
+        join(journal, `${at}-1-1.json`),
+        JSON.stringify({ ...entry, cwd: join(link, '..foo'), source: 'branch' })
+      );
+      assert.deepEqual(
+        claimActResolutions({ dir: main, verbs: ['wait'], cwd: main, claimer: 'test' }),
+        [7]
+      );
+    });
+  });
+
   test('exact windows accept sibling-worktree cwd while fallback keeps locality', () => {
     const { root, main } = initRepo('bro-act-own-journal-');
     inside(main, root, () => {

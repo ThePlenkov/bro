@@ -17,7 +17,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   GIT_SYNC_PROBE_TIMEOUT_MS,
   gitCommonDir,
@@ -412,8 +412,24 @@ function canonicalCwd(cwd: string): string {
   try {
     return realpathSync(cwd);
   } catch {
+    return canonicalizeMissing(cwd);
+  }
+}
+
+/** A non-existent cwd still has a canonical nearest existing ancestor:
+ *  realpath that ancestor and re-append the unresolved basename. On
+ *  macOS temp roots /var is a symlink to /private/var, so a journal
+ *  entry cwd naming a missing child (`<main>/..foo`) must canonicalize
+ *  through the same symlinked prefix as the hook cwd or `relative()`
+ *  misclassifies the child as outside. The basename is appended
+ *  lexically — `..foo` stays a child whose name starts with dots, only
+ *  a literal `..` segment keeps its parent meaning. */
+function canonicalizeMissing(cwd: string): string {
+  const parent = dirname(cwd);
+  if (parent === cwd) {
     return cwd;
   }
+  return join(canonicalCwd(parent), basename(cwd));
 }
 
 function exactCwdEvidence(probe: EntryProbe): boolean {
