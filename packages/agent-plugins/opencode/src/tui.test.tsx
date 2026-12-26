@@ -293,6 +293,17 @@ describe('tui setup', () => {
     await teardown();
   });
 
+  void test('an unreadable bro state degrades to an immediate read — never proof of absence', async () => {
+    const h = harness({ serverPlugin: 'absent' });
+    // bro IS in the inventory but the state tag is unrecognizable —
+    // shape drift must fall back to reading, not hold the board back
+    h.setServerPlugins([{ id: 'bro', state: {} }]);
+    const teardown = await setup(h);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(h.boardCalls(), 1);
+    await teardown();
+  });
+
   void test('a host without the plugin API reads immediately — pre-fix behavior preserved', async () => {
     const h = harness({ serverPlugin: 'no-api' });
     const teardown = await setup(h);

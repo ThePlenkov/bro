@@ -414,6 +414,10 @@ export function broServerPluginState(
     const state = objectRecord(e.state);
     if (state.status === 'active') return 'active';
     if (state.status === 'failed') return 'failed';
+    // bro is IN the inventory but its state tag is unreadable — that is
+    // shape drift, not evidence of a still-loading plugin: absence must
+    // stay reserved for a valid inventory without bro
+    return 'unknown';
   }
   return 'absent';
 }
@@ -455,7 +459,13 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
   // The server never waits for plugins — firing the board read before
   // registration is one 400 in the service log on every single boot.
   let readiness: 'unknown' | 'waiting' | 'done' = 'unknown';
-  let waitedMs = 0;
+  // first positive-absence probe of the current generation — the 10s
+  // bypass measures elapsed time, not probe count, so event-driven
+  // extra probes can neither exhaust the budget early nor stretch it
+  let absentSince: number | null = null;
+  // bumped on every location switch: a probe that resolves across the
+  // boundary belongs to the old feed and must not touch the new gate
+  let generation = 0;
 
   const directory = (): string | undefined => contextDirectory({ context });
   const read = (targetDirectory: string): Promise<unknown> =>
@@ -485,10 +495,19 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
     retryTimers.add(timer);
   };
 
-  const reprobe = (targetDirectory: string): void => {
+  let reprobePending = false;
+  const reprobe = (): void => {
+    // one pending re-probe at a time — plugin.updated pings and timer
+    // cadence must not multiply polling chains
+    if (reprobePending) return;
+    reprobePending = true;
     const timer = setTimeout(() => {
       retryTimers.delete(timer);
-      void refresh(targetDirectory);
+      reprobePending = false;
+      // the re-probe exists only while the gate is open: once readiness
+      // settled (activation, bypass) it has no work, and it refreshes
+      // the current location rather than the directory it was armed for
+      if (readiness !== 'done') void refresh();
     }, 500);
     retryTimers.add(timer);
   };
@@ -505,15 +524,29 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
       // per boot. The bypass bound keeps detection drift (renamed id,
       // changed inventory shape) from silencing the board forever:
       // past it, the pre-fix behavior takes over and the ladder absorbs.
-      if (await serverPluginReady(context)) {
-        readiness = 'done';
-      } else if (waitedMs < 10_000) {
-        readiness = 'waiting';
-        waitedMs += 500;
-        reprobe(targetDirectory);
+      const probeGeneration = generation;
+      const ready = await serverPluginReady(context);
+      // the probe resolves asynchronously — a location switch, teardown,
+      // or a sibling refresh that already claimed the read must not be
+      // overwritten by this stale completion
+      if (
+        probeGeneration !== generation ||
+        !current(targetDirectory) ||
+        inflight.has(targetDirectory)
+      )
         return;
-      } else {
+      if (ready) {
         readiness = 'done';
+        absentSince = null;
+      } else {
+        readiness = 'waiting';
+        if (absentSince === null) absentSince = Date.now();
+        if (Date.now() - absentSince < 10_000) {
+          reprobe();
+          return;
+        }
+        readiness = 'done';
+        absentSince = null;
       }
     }
     inflight.add(targetDirectory);
@@ -543,7 +576,8 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
     // the gate with a fresh 10s bypass instead of inheriting the time
     // the previous location already spent probing
     readiness = 'unknown';
-    waitedMs = 0;
+    absentSince = null;
+    generation += 1;
     setBoard(null);
     if (nextDirectory !== undefined) void refresh(nextDirectory);
   };
