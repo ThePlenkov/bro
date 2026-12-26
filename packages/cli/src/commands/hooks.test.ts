@@ -1077,6 +1077,49 @@ describe('acp proxy seam collectors (bro-u2eps)', () => {
     }
   });
 
+  test('collectToolCallGuards carries an act command to an input-less completion (bro-1854)', async () => {
+    const { root, main } = initRepo('bro-acp-own-', m => {
+      writeFileSync(join(m, 'bro.config.json'), '{}');
+    });
+    const common = resolve(main, git(['rev-parse', '--git-common-dir'], main).trim());
+    try {
+      const command = 'bro act wait --interval 1 --timeout 1';
+      await collectToolCallGuards(main, 's-acp-own', {
+        phase: 'start',
+        toolCallId: 'tc-own',
+        name: 'Bash',
+        status: 'in_progress',
+        input: { command },
+      });
+      const at = Date.now();
+      const journal = join(common, 'bro', 'act-resolutions');
+      mkdirSync(journal, { recursive: true });
+      writeFileSync(
+        join(journal, `${at}-1-1.json`),
+        JSON.stringify({
+          v: 1,
+          at,
+          pid: process.pid,
+          cwd: main,
+          verb: 'wait',
+          repo: 'o/r',
+          pr: 7,
+          source: 'branch',
+        })
+      );
+      await collectToolCallGuards(main, 's-acp-own', {
+        phase: 'end',
+        toolCallId: 'tc-own',
+        name: 'Bash',
+        status: 'completed',
+      });
+      const marker = readFileSync(join(common, 'bro', 'hooks', 's-acp-own.act'), 'utf8');
+      assert.match(marker, /^own:#7$/m);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
   test('collectToolCallGuards on a proven failure journals but arms nothing', async () => {
     const { root, main } = initRepo('bro-acp-seam-', m => {
       writeFileSync(join(m, 'bro.config.json'), '{}');

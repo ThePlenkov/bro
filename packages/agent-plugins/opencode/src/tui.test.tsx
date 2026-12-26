@@ -29,6 +29,7 @@ function harness(
     boardFails?: boolean;
     boardFailsOnce?: boolean;
     location?: string | null;
+    serverPlugin?: 'active' | 'absent' | 'no-api';
   } = {}
 ) {
   const toasts: Toast[] = [];
@@ -59,6 +60,13 @@ function harness(
         }
       : options.board;
 
+  // the host's plugin inventory — the server plugin defaults to active
+  // because the harness board stub simulates a working server; the
+  // readiness tests override it to 'absent' (still loading)
+  const pluginEntries: unknown[] =
+    options.serverPlugin === 'absent' ? [] : [{ id: 'bro', state: { status: 'active' } }];
+  const dataListeners = new Set<(event: unknown) => void>();
+
   const [hostLocation, setHostLocation] = createSolidSignal<{ directory: string } | undefined>(
     options.location === null ? undefined : { directory: options.location ?? dir }
   );
@@ -81,6 +89,13 @@ function harness(
       },
     },
     client: {
+      ...(options.serverPlugin === 'no-api'
+        ? {}
+        : {
+            plugin: {
+              list: async () => ({ data: [...pluginEntries] }),
+            },
+          }),
       rpc: () => ({
         board: async (input: unknown, callOptions: unknown) => {
           boardCalls.push({ input, options: callOptions });
@@ -100,7 +115,12 @@ function harness(
       }),
     },
     keymap: { layer: (f: () => unknown) => layers.push(f() as never) },
-    data: { listen: (_handler: (event: unknown) => void) => () => {} },
+    data: {
+      listen: (handler: (event: unknown) => void) => {
+        dataListeners.add(handler);
+        return () => dataListeners.delete(handler);
+      },
+    },
     ui: {
       toast: { show: (t: Toast) => toasts.push(t) },
       slot: (claim: { append?: string; render: (input: unknown) => unknown }) => {
@@ -132,6 +152,13 @@ function harness(
     boardCallDetails: () => [...boardCalls],
     setLocation: (directory?: string) => {
       setHostLocation(directory === undefined ? undefined : { directory });
+    },
+    setServerPlugins: (entries: unknown[]) => {
+      pluginEntries.length = 0;
+      pluginEntries.push(...entries);
+    },
+    emitData: (event: unknown) => {
+      for (const listener of [...dataListeners]) listener(event);
     },
   };
 }
@@ -225,6 +252,63 @@ describe('tui setup', () => {
     // the server's RPC registration
     await new Promise(resolve => setTimeout(resolve, 800));
     assert.equal(h.boardCalls(), 2);
+    await teardown();
+  });
+
+  void test('a still-loading server plugin holds the first read — no premature board call (bro-oa7)', async () => {
+    const h = harness({ serverPlugin: 'absent' });
+    const teardown = await setup(h);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // the inventory says bro is not yet active — firing the board RPC
+    // here is the boot-time 400 the gate exists to prevent
+    assert.equal(h.boardCalls(), 0);
+    await teardown();
+  });
+
+  void test('the first read fires once plugin.updated reports the server plugin active', async () => {
+    const h = harness({ serverPlugin: 'absent' });
+    const teardown = await setup(h);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(h.boardCalls(), 0);
+    // registration completes host-side: the inventory flips and the
+    // plugin.updated ping prompts the re-probe
+    h.setServerPlugins([{ id: 'bro', state: { status: 'active' } }]);
+    h.emitData({ details: { type: 'plugin.updated' } });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(h.boardCalls(), 1);
+    await teardown();
+  });
+
+  void test('the readiness probe re-fires on its own cadence while the inventory stays absent', async () => {
+    const h = harness({ serverPlugin: 'absent' });
+    const teardown = await setup(h);
+    // the gate re-probes every 500ms without ever touching the board
+    // RPC — and the activation is picked up even when plugin.updated
+    // is missed
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.equal(h.boardCalls(), 0);
+    h.setServerPlugins([{ id: 'bro', state: { status: 'active' } }]);
+    await new Promise(resolve => setTimeout(resolve, 700));
+    assert.equal(h.boardCalls(), 1);
+    await teardown();
+  });
+
+  void test('an unreadable bro state degrades to an immediate read — never proof of absence', async () => {
+    const h = harness({ serverPlugin: 'absent' });
+    // bro IS in the inventory but the state tag is unrecognizable —
+    // shape drift must fall back to reading, not hold the board back
+    h.setServerPlugins([{ id: 'bro', state: {} }]);
+    const teardown = await setup(h);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(h.boardCalls(), 1);
+    await teardown();
+  });
+
+  void test('a host without the plugin API reads immediately — pre-fix behavior preserved', async () => {
+    const h = harness({ serverPlugin: 'no-api' });
+    const teardown = await setup(h);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(h.boardCalls(), 1);
     await teardown();
   });
 

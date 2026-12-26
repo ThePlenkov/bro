@@ -629,6 +629,7 @@ function spawnWaitChild(
     return spawn(process.execPath, [entry, ...opts.args], {
       cwd: opts.cwd,
       detached: true,
+      env: { ...process.env, BRO_ACT_RESOLUTION_JOURNAL: '0' },
       stdio: fd === undefined ? 'ignore' : ['ignore', fd, fd],
     });
   } catch {

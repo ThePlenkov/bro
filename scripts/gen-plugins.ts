@@ -600,7 +600,7 @@ function completionCommandRow(command) {
       ? command.spellings.filter(spelling => typeof spelling === 'string')
       : undefined,
   };
-  const subs = Object.keys(command?.contract?.subs ?? {}).sort();
+  const subs = Object.keys(command?.contract?.subs ?? {}).sort((a, b) => a.localeCompare(b));
   if (subs.length === 0) {
     return row;
   }

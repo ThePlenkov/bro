@@ -79,6 +79,13 @@ exclude_paths:
   # path as uncontrolled data; the same shape already ships in the
   # act-state cache (packages/act/src/state-cache.ts) unflagged.
   - 'packages/cli/src/commands/foreign-push.ts'
+  # act-ownership is the local evidence-store boundary for bro-1854: every
+  # fs path is built inside bro-owned journal/cache roots derived from the
+  # git common/state directory, entry names are timestamp/pid/hash generated
+  # here, and consumption is atomic rename inside those roots. Codacy's
+  # non-literal-path rule cannot distinguish that intentional store boundary
+  # from traversal; the module has no request-controlled path input.
+  - 'packages/cli/src/commands/act-ownership.ts'
   # The contract gate's fs paths ARE the input — --contract/--dump/
   # --breaking exist so fixtures never touch git (spec bro-k9ces).
   # Every read/write goes to an operator-named path, so Codacy's
