@@ -47,5 +47,7 @@ plugin reinstall).
   global install, and the client refresh spawns the new entry.
 - `--full` pins `npm ci` — use it after suspicious lockfile state.
 - Do not bypass the private registry mirror on a red npm install (repo
-  policy) — the pinned install keeps working unchanged; wait for the
-  mirror and re-run.
+  policy) — the PINNED GLOBAL install keeps working unchanged; wait for
+  the mirror and re-run. (Other installs — the user's local adapter
+  copies, per-client caches — are refreshed by the client leg and are
+  NOT covered by this guarantee.)

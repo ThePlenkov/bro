@@ -6,7 +6,9 @@ Date: 2026-12-25 · Status: approved in conversation · Owner: bro · Bead: bro-
 
 One command that updates bro itself end-to-end: the source checkout's
 fresh build becomes the pinned global install, then every installed/stale
-host client refreshes its bro plugin/adapter. Replaces the hand-run
+GLOBAL-scope host client refreshes its bro plugin/adapter (local-scope
+copies refresh via `bro clients install <client> --local`, a separate
+decision). Replaces the hand-run
 promote dance (pull → deps → build → pack → global install → per-host
 plugin reinstall) that the 2026-12-25 session ran manually to ship
 `bro groom`.
@@ -30,7 +32,9 @@ plugin reinstall) that the 2026-12-25 session ran manually to ship
   `skills/update/SKILL.md`, dispatcher fast-path row `/bro update`.
 - Config: new `update` section — `update.repo` names the source checkout
   the fresh build comes from. Unset falls back to the sibling
-  `bro-stable` of the current repo's parent (the rig layout); missing
+  `bro-stable` of the current repo's ROOT (the rig layout — resolved
+  from the caller's `git rev-parse --show-toplevel`, so nested
+  directories anchor correctly); missing
   both fails with the exact config hint.
 - The clients refresh spawns the NEW on-disk dist entry: after the
   global install the package files are the fresh build, so the spawned

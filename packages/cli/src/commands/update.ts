@@ -42,7 +42,17 @@ export interface UpdateDeps {
   installGlobal(tarball: string): void;
   globalEntry(): string;
   refreshableClients(): string[];
-  refreshClient(entry: string, client: string): void;
+  /** Returns the per-scope outcomes so the caller can fail on refusals
+   *  (JAzmk: a blocked refresh must not report success). */
+  refreshClient(
+    entry: string,
+    client: string
+  ): Array<{
+    client: string;
+    scope: string;
+    action: string;
+    path: string;
+  }>;
 }
 
 export interface UpdatePlan {
@@ -173,6 +183,8 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
         rmSync(join(cliDir, f));
       }
       sh('npm', ['pack', '--pack-destination', '.'], cliDir);
+      // single pass: the fresh tarball is the newest broject tarball the
+      // pack step just produced (kody on #1865: no second directory scan)
       const tarball = readdirSync(cliDir)
         .filter(f => f.startsWith('broject-bro-') && f.endsWith('.tgz'))
         .sort()
@@ -212,7 +224,9 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
       // clients (claude/codex/cursor) re-copy the cache and re-register
       // through their own planes; adapter clients overwrite the files.
       // The bare `bro clients install` refuses manifest clients — the
-      // exact gap greptile flagged on #1865.
+      // exact gap greptile flagged on #1865. A refused outcome fails the
+      // refresh loudly: a silent success while the adapter stayed stale
+      // is the exact failure class greptile flagged (JAzmk).
       const outcomes = installClient(client, ['global'], {
         cwd: process.cwd(),
         env: process.env,
@@ -222,6 +236,18 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
       for (const o of outcomes) {
         console.log(`update: ${client} ${o.scope} ${o.action} — ${o.path}`);
       }
+      if (outcomes.some(o => o.action === 'refused')) {
+        throw new CommandError(
+          `client ${client} refresh refused — see the outcomes above`,
+          EXIT.error
+        );
+      }
+      return outcomes.map(o => ({
+        client: o.client,
+        scope: o.scope,
+        action: o.action,
+        path: o.path,
+      }));
     },
   };
 }
@@ -328,21 +354,6 @@ function resolveRefreshSet(
   return { clients, clientsDeferred: false };
 }
 
-/** Everything the legs share, resolved once: flags, config, the source
- *  repo. */
-function updateContext(
-  argv: string[],
-  deps: UpdateDeps
-): { dryRun: boolean; full: boolean; skipClients: boolean; repo: string } {
-  const dryRun = argv.includes('--dry-run');
-  return {
-    dryRun,
-    full: argv.includes('--full'),
-    skipClients: argv.includes('--skip-clients'),
-    repo: deps.sourceRepo(),
-  };
-}
-
 /** The plan + its log line — the dispatcher's read-only half. */
 function planUpdate(argv: string[], deps: UpdateDeps): { plan: UpdatePlan; dryRun: boolean } {
   const dryRun = argv.includes('--dry-run');
@@ -367,6 +378,21 @@ function planUpdate(argv: string[], deps: UpdateDeps): { plan: UpdatePlan; dryRu
     console.log(`update: ${step}`);
   }
   return { plan, dryRun };
+}
+
+/** The client refresh — a refused outcome (the host CLI refused the
+ *  reinstall) fails the refresh loudly: a silent success report while
+ *  the adapter stayed stale is the exact failure class greptile flagged
+ *  on #1865 (blocked refresh reported success). */
+function refreshOneClient(deps: UpdateDeps, client: string): void {
+  const entry = deps.globalEntry();
+  const outcomes = deps.refreshClient(entry, client);
+  for (const o of outcomes) {
+    console.log(`update: ${client} ${o.scope} ${o.action} — ${o.path}`);
+  }
+  if (outcomes.some(o => o.action === 'refused')) {
+    throw new CommandError(`client ${client} refresh refused — see the outcomes above`, EXIT.error);
+  }
 }
 
 export function runUpdate(argv: string[], deps?: UpdateDeps): void {

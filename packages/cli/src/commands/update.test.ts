@@ -40,17 +40,19 @@ describe('update source repo resolution', () => {
     mkdirSync(stable, { recursive: true });
     mkdirSync(dev, { recursive: true });
     // the sibling anchors on the caller's REPO ROOT — a real git repo
-    spawnSync('git', ['init', '-q'], { cwd: dev });
-    spawnSync('git', ['commit', '--allow-empty', '-qm', 'init'], {
-      cwd: dev,
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: 't',
-        GIT_AUTHOR_EMAIL: 't@t',
-        GIT_COMMITTER_NAME: 't',
-        GIT_COMMITTER_EMAIL: 't@t',
-      },
-    });
+    // the ambient GIT_* env (a host repo's hooks, identity pins) must
+    // not leak into the fixture's git children — scrub like testrepo.ts
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@t',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@t',
+    };
+    spawnSync('git', ['init', '-q'], { cwd: dev, env: gitEnv });
+    spawnSync('git', ['commit', '--allow-empty', '-qm', 'init'], { cwd: dev, env: gitEnv });
     const prevCwd = process.cwd();
     process.chdir(dev); // the sibling anchors on the caller's repo root
     try {
@@ -168,6 +170,7 @@ describe('bro update execution', () => {
       },
       refreshClient(entry, client) {
         note('refresh', entry, client);
+        return [{ client, scope: 'global', action: 'installed', path: `/installed/${client}` }];
       },
     };
   }
