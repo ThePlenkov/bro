@@ -341,8 +341,12 @@ export function acpTransport(
         await fn(ledger);
       })
       .catch(() => {
-        // the row stays whatever it was — never a wire failure; the
-        // chain itself must stay alive for the next write
+        // the row stays whatever it was — never a wire failure. A FAILED
+        // resolution (a transient SQLite lock during first open) must not
+        // stay cached: dropping it lets the next write re-resolve. A
+        // successful facade re-resolves to the same singleton, so the
+        // reset is harmless on ordinary write failures.
+        ledgerResolved = undefined;
       });
   };
   // the churn accounting (spec bro-b961a) — one guard for the transport;
