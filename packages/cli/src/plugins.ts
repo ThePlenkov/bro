@@ -39,6 +39,7 @@ import {
   sweepSection,
   syncSection,
   groomSection,
+  updateSection,
 } from '@broject/core';
 import { DEBT_PLAN_VERSION, type DebtPlan, parseDebtPlan } from '@broject/debt';
 import { DRILL_PLAN_VERSION, type DrillPlan, drillSection, parseDrillPlan } from '@broject/drill';
@@ -129,6 +130,7 @@ import { runStackCommand } from './commands/stack.ts';
 import { runStatusCommand } from './commands/status.ts';
 import { runSweepCommand } from './commands/sweep.ts';
 import { runGroomCommand } from './commands/groom.ts';
+import { runUpdateCommand } from './commands/update.ts';
 import { runSyncCommand } from './commands/sync.ts';
 import { runTestCommand } from './commands/test.ts';
 import { runTraceCommand } from './commands/trace.ts';
@@ -1267,6 +1269,16 @@ export const PLUGINS: BroPlugin[] = [
     skill: 'groom',
     configKey: 'groom',
     configSchema: groomSection,
+  }),
+  definePlugin({
+    name: 'update',
+    group: 'self',
+    summary:
+      'Self-update: source checkout → build → pinned global install → refresh installed/stale host clients',
+    run: runUpdateCommand,
+    skill: 'update',
+    configKey: 'update',
+    configSchema: updateSection,
   }),
   definePlugin({
     name: 'query',

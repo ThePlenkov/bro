@@ -297,6 +297,28 @@ groomSection.jsonSchema = js.obj({
   sweep: js.bool,
 });
 
+/** `bro update` — self-update: the source checkout's fresh build becomes
+ *  the pinned global install, then every installed/stale host client
+ *  refreshes its bro plugin/adapter (spec: specs/bro-update.spec.md).
+ *  `repo` is the source checkout the fresh build comes from — unset
+ *  falls back to the sibling `bro-stable` of the current repo's parent
+ *  (the rig layout: dev and stable checkouts side by side). */
+export const updateSection: ConfigSection<{
+  repo: string;
+}> = raw => {
+  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  return {
+    repo:
+      typeof obj.repo === 'string' && obj.repo.trim() !== ''
+        ? obj.repo
+        : DEFAULT_CONFIG.update.repo,
+  };
+};
+
+updateSection.jsonSchema = js.obj({
+  repo: js.str,
+});
+
 /** A conditional ignoreChecks entry — `name` keeps the bare-string
  *  substring match; the two knobs say when a *failing* check has earned
  *  the quiet ignore: `consecutiveFailures` failing head shas in a row
@@ -2140,6 +2162,7 @@ export const CORE_SECTIONS: Record<string, ConfigSection<unknown>> = {
   sync: syncSection as ConfigSection<unknown>,
   sweep: sweepSection as ConfigSection<unknown>,
   groom: groomSection as ConfigSection<unknown>,
+  update: updateSection as ConfigSection<unknown>,
   act: actSection as ConfigSection<unknown>,
   connectors: connectorsSection as ConfigSection<unknown>,
   hooks: hooksSection as ConfigSection<unknown>,
@@ -2205,6 +2228,10 @@ export interface BroConfig {
    *  the synced set (`.agents/`); `flatten` controls the post-prune
    *  `bd flatten` stage. BRO_SWEEP_DIR wins over `dir` at use sites. */
   sweep: { olderThanDays: number; dir: string; flatten: boolean };
+  /** `bro update` — self-update (spec: specs/bro-update.spec.md). `repo`
+   *  is the source checkout the fresh build comes from; unset falls back
+   *  to the sibling `bro-stable` of the current repo's parent. */
+  update: { repo: string };
   /** `bro groom` — the repo reset ritual (spec: specs/bro-zml.spec.md).
    *  `checkout` names where the main checkout returns to (`false` skips
    *  the leg, `"default"` resolves origin/HEAD at run time); `clean` is
@@ -2408,6 +2435,7 @@ export const DEFAULT_CONFIG: BroConfig = {
   sync: { ref: 'refs/bro/data', remote: 'origin', beads: true },
   sweep: { olderThanDays: 30, dir: '.agents/sweep', flatten: true },
   groom: { checkout: 'default', clean: 'local', sweep: false },
+  update: { repo: '' },
   act: {
     ignoreChecks: [],
     selfCheck: '',
@@ -2774,6 +2802,7 @@ export const CONFIG_SECTION_LAYERS: Record<string, 'operator' | 'policy'> = {
   guard: 'policy',
   sweep: 'policy',
   groom: 'policy',
+  update: 'policy',
   stack: 'policy',
   connectors: 'policy',
   query: 'policy',

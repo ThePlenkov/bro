@@ -54,6 +54,7 @@
     "sweep",
     "sync",
     "trace",
+    "update",
     "watch",
     "watchdog",
     "work",

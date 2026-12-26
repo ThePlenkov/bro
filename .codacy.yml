@@ -47,6 +47,12 @@ exclude_paths:
   # committed tree — the script has no external input beyond the version
   # argv. Same intentional-boundary class as gen-plugins.ts.
   - 'scripts/check-release-pins.ts'
+  # update.ts is the self-update command: every fs path is operator-owned
+  # config (update.repo — the source checkout) or the running install's
+  # own dist entry (SELF_ENTRY); the operator selects the boundary, no
+  # untrusted input reaches these reads. Same intentional-boundary class
+  # as review-policy.ts/pack-cli.ts.
+  - 'packages/cli/src/commands/update.ts'
   # published-surface.ts carries legacy nested-alternation help-grammar
   # regexes (ALT_SIG, SPACED_SLOT) that predate the safe-regex rule and only
   # surfaced when the file entered the bro-msah5 diff. They parse bro's own

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Bro Update"
+  short_description: "Update bro itself, then refresh installed host clients' plugins and adapters"
+  brand_color: "#0E8A16"
+  default_prompt: "Use $update with a dry run first to preview the source checkout and client refresh plan, then run it for real."
+policy:
+  allow_implicit_invocation: true

@@ -2440,6 +2440,17 @@
       },
       "additionalProperties": false
     },
+    "update": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false
+    },
     "watch": {
       "type": "object",
       "properties": {
