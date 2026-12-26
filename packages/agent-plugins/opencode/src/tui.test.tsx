@@ -255,7 +255,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('a still-loading server plugin holds the first read — no premature board call (bro-oa7)', async () => {
+  void test('a still-loading server plugin holds the first read — no premature board call (bro-oa7)', async () => {
     const h = harness({ serverPlugin: 'absent' });
     const teardown = await setup(h);
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -265,7 +265,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('the first read fires once plugin.updated reports the server plugin active', async () => {
+  void test('the first read fires once plugin.updated reports the server plugin active', async () => {
     const h = harness({ serverPlugin: 'absent' });
     const teardown = await setup(h);
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -279,7 +279,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('the readiness probe re-fires on its own cadence while the inventory stays absent', async () => {
+  void test('the readiness probe re-fires on its own cadence while the inventory stays absent', async () => {
     const h = harness({ serverPlugin: 'absent' });
     const teardown = await setup(h);
     // the gate re-probes every 500ms without ever touching the board
@@ -293,7 +293,7 @@ describe('tui setup', () => {
     await teardown();
   });
 
-  test('a host without the plugin API reads immediately — pre-fix behavior preserved', async () => {
+  void test('a host without the plugin API reads immediately — pre-fix behavior preserved', async () => {
     const h = harness({ serverPlugin: 'no-api' });
     const teardown = await setup(h);
     await new Promise(resolve => setTimeout(resolve, 100));
