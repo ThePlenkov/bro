@@ -326,15 +326,18 @@ export function acpTransport(
    *  may defer past the response (the bounded project probe), and a
    *  close that lands meanwhile must not overtake it — live→ended in
    *  call order, never the reverse. The FACADE resolves inside the
-   *  chain too: its connector probe is a git call, and the accept path
-   *  must never pay an unbudgeted spawnSync. */
+   *  chain too (its connector probe is a git call, and the accept path
+   *  must never pay an unbudgeted spawnSync) — resolved ONCE and
+   *  cached: every write lands on the same facade instance. */
+  let ledgerResolved: Promise<LedgerFacade> | undefined;
   let ledgerChain: Promise<void> = Promise.resolve();
   const withLedger = (fn: (ledger: LedgerFacade) => Promise<void> | undefined): void => {
     ledgerChain = ledgerChain
       .then(async () => {
         const ledger =
-          deps.ledger ??
-          (await ledgerFacadeAsync(cfg.cwd, loadBroConfig(cfg.cwd).connectors));
+          deps.ledger !== undefined
+            ? deps.ledger
+            : await (ledgerResolved ??= ledgerFacadeAsync(cfg.cwd, loadBroConfig(cfg.cwd).connectors));
         await fn(ledger);
       })
       .catch(() => {
