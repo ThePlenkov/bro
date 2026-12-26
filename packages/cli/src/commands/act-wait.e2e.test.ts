@@ -2,6 +2,7 @@ import { describe, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { prStateCache } from '@broject/act';
 import {
   initRepo,
   installFakeHost,
@@ -477,19 +478,31 @@ describe('act wait — a landed PR is a verdict, not a failure (bro-0i1lm)', () 
 /** The newly-blocked-gate terminal coverage, asserted as one unit: the
  *  handoff record (naming blockers and the continuation owner), the
  *  blocked verdict marker session-start rehydrates, the keyed mailbox
- *  drop a live session drains, and no live watch marker surviving — the
- *  PR is never simultaneously "watched" and handed off. Polls rather
- *  than reads once: the detached child's polls ride the shared
- *  observe-cache, whose reads can be up to ACT_STATE_TTL_MS (30s) old
- *  by design, so the settle lands one TTL after the child's first
- *  fetch. Nothing about the coverage relay depends on how long the
- *  settle takes — the wait is what the regression window looks like. */
+ *  drop a live session drains, and no live watch marker surviving. The
+ *  handoff deliberately overlaps the live watch for the relay window —
+ *  it is written BEFORE the marker retires — so the test synchronizes
+ *  on the keyed mailbox drop instead: recordBlockedVerdict publishes it
+ *  after waitForGate has returned (handoff written, marker retired) and
+ *  after the verdict marker lands. Once it exists, the terminal state
+ *  is ordered by the implementation and can be asserted without racing
+ *  the detached child. */
 async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
   const handoffPath = join(repo.main, '.git', 'bro', 'handoffs', '7.json');
-  const deadline = Date.now() + 45_000;
-  while (Date.now() < deadline && !existsSync(handoffPath)) {
-    await new Promise(res => setTimeout(res, 250));
+  const deadline = Date.now() + 15_000;
+  let ev: Record<string, unknown> | undefined;
+  while (Date.now() < deadline) {
+    ev = drops(repo).find(d => d.kind === 'block' && d.key === 'act-wait-7');
+    if (ev !== undefined) {
+      break;
+    }
+    await new Promise(res => setTimeout(res, 100));
   }
+  // the keyed mailbox drop — what a live session drains mid-turn, and
+  // this test's terminal synchronization point
+  assert.ok(ev, 'no keyed mailbox drop');
+  assert.equal(ev.kind, 'block');
+  assert.equal(ev.key, 'act-wait-7');
+  assert.match(String(ev.payload), /settled BLOCKED/);
   // the coverage relay: the handoff landed BEFORE the watch marker
   // retired, naming the blockers and the continuation owner
   assert.ok(existsSync(handoffPath), 'blocked detached settle wrote no coverage handoff');
@@ -508,17 +521,22 @@ async function assertBlockedCoverage(repo: RepoRef): Promise<void> {
   assert.ok(v, 'no blocked verdict marker');
   assert.equal(v.verdict, 'blocked');
   assert.deepEqual(v.blockers, ['1 unresolved review thread(s)']);
-  // the keyed mailbox drop — what a live session drains mid-turn
-  const [ev] = drops(repo);
-  assert.ok(ev, 'no keyed mailbox drop');
-  assert.equal(ev.kind, 'block');
-  assert.equal(ev.key, 'act-wait-7');
-  assert.match(String(ev.payload), /settled BLOCKED/);
   // the live watch marker retired — only the verdict remains
   const live = existsSync(watchesDir(repo))
     ? readdirSync(watchesDir(repo)).filter(f => f.endsWith('.json') && !f.includes('-blocked-'))
     : [];
   assert.deepEqual(live, []);
+}
+
+/** Drop the fake host PR's shared observe-cache entry under the same
+ *  fetch lock the poller uses. host.json is mutated out-of-band here,
+ *  so nothing else invalidates the entry; without this the regression
+ *  would wait out the cache's 30s freshness TTL instead of exercising
+ *  the transition on the child's next one-second poll. */
+function invalidateObservedActState(main: string): void {
+  const cache = prStateCache(main);
+  assert.ok(cache !== null, 'fixture repo has no act-state cache');
+  cache.invalidate({ repo: 'o/r', pr: 7 });
 }
 
 describe('act wait --detach (bro-b16er)', () => {
@@ -646,6 +664,7 @@ describe('act wait --detach (bro-b16er)', () => {
       checks: [{ name: 'ci', state: 'SUCCESS', bucket: 'pass' }],
       threads: [THREAD],
     });
+    invalidateObservedActState(main);
     await assertBlockedCoverage({ main });
   });
 
