@@ -117,6 +117,7 @@ export {
   sweepSection,
   syncSection,
   groomSection,
+  updateSection,
 } from './config.ts';
 export type {
   IgnoreCheckEntry,

@@ -75,7 +75,8 @@
         "dogfood",
         "benchmark",
         "guard",
-        "providers"
+        "providers",
+        "update"
       ]
     },
     "comms": {
@@ -1691,6 +1692,21 @@
       "hidden": false,
       "skill": "groom",
       "configKey": "groom",
+      "plan": false,
+      "external": false
+    },
+    "update": {
+      "name": "update",
+      "group": "self",
+      "summary": "Self-update: source checkout → build → pinned global install → refresh installed/stale host clients",
+      "spellings": [
+        "update",
+        "self update"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "skill": "update",
+      "configKey": "update",
       "plan": false,
       "external": false
     },
