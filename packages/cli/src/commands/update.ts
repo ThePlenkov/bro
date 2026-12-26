@@ -28,6 +28,7 @@ import {
   updateSection,
 } from '@broject/core';
 import { SELF_ENTRY } from './self-entry.ts';
+import { installClient } from './plugins.ts';
 
 // eslint-disable-next-line xss/no-mixed-html -- <a,b> is a CLI usage placeholder, not HTML
 const UPDATE_USAGE = 'usage: bro update [--full] [--dry-run] [--skip-clients] [--clients <a,b>]';
@@ -203,18 +204,50 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
           EXIT.error
         );
       }
-      const rows = JSON.parse(res.stdout) as Array<{
-        client: string;
-        scope: string;
-        state?: string;
-        status?: string;
-      }>;
+      const rows = parseClientsList(res.stdout);
       return refreshableClientsFrom(Array.isArray(rows) ? rows : []);
     },
     refreshClient(entry, client) {
-      sh(process.execPath, [entry, 'clients', 'install', client, '--global'], process.cwd());
+      // plugins.ts's installClient is the full-matrix facade: manifest
+      // clients (claude/codex/cursor) re-copy the cache and re-register
+      // through their own planes; adapter clients overwrite the files.
+      // The bare `bro clients install` refuses manifest clients — the
+      // exact gap greptile flagged on #1865.
+      const outcomes = installClient(client, ['global'], {
+        cwd: process.cwd(),
+        env: process.env,
+        dryRun: false,
+        force: false,
+      });
+      for (const o of outcomes) {
+        console.log(`update: ${client} ${o.scope} ${o.action} — ${o.path}`);
+      }
     },
   };
+}
+
+/** The clients-list decode — a malformed list is a degraded refresh, not
+ *  a raw SyntaxError escaping the CommandError contract (amazon-q on
+ *  #1865). */
+function parseClientsList(stdout: string): Array<{
+  client: string;
+  scope: string;
+  state?: string;
+  status?: string;
+}> {
+  try {
+    return JSON.parse(stdout) as Array<{
+      client: string;
+      scope: string;
+      state?: string;
+      status?: string;
+    }>;
+  } catch (err) {
+    throw new CommandError(
+      `clients list emitted non-JSON output — ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`,
+      EXIT.error
+    );
+  }
 }
 
 /** Run the planned steps — the global install is last before the client
