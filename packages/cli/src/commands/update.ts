@@ -259,6 +259,18 @@ function loadUpdateRepo(): string {
   return cfg.repo;
 }
 
+/** The off-leg set — the plan still names the requested hosts when the
+ *  caller gave them; otherwise the discovery defers to run time. */
+function deferredOrRequestedSet(requested: string[] | undefined): {
+  clients: string[];
+  clientsDeferred: boolean;
+} {
+  if (requested !== undefined) {
+    return { clients: requested, clientsDeferred: false };
+  }
+  return { clients: [], clientsDeferred: true };
+}
+
 /** The refresh-set selection — the requested names intersect the
  *  installed/stale verdict (naming an absent host must not install it,
  *  greptile/kilo on #1865); discovery is lazy: a dry run or
@@ -270,20 +282,17 @@ function resolveRefreshSet(
   impl: UpdateDeps
 ): { clients: string[]; clientsDeferred: boolean } {
   if (!refreshLeg) {
-    if (requested !== undefined) {
-      return { clients: requested, clientsDeferred: false };
-    }
-    return { clients: [], clientsDeferred: true };
+    return deferredOrRequestedSet(requested);
   }
   const discovered = impl.refreshableClients();
-  if (requested !== undefined) {
-    const clients = requested.filter(c => discovered.includes(c));
-    for (const missing of requested.filter(c => !discovered.includes(c))) {
-      console.log(`update: client ${missing} not installed — skipped`);
-    }
-    return { clients, clientsDeferred: false };
+  if (requested === undefined) {
+    return { clients: discovered, clientsDeferred: false };
   }
-  return { clients: discovered, clientsDeferred: false };
+  const clients = requested.filter(c => discovered.includes(c));
+  for (const missing of requested.filter(c => !discovered.includes(c))) {
+    console.log(`update: client ${missing} not installed — skipped`);
+  }
+  return { clients, clientsDeferred: false };
 }
 
 /** Everything the legs share, resolved once: flags, config, the source
