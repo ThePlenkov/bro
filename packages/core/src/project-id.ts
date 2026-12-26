@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { gitCommonDir } from './git.ts';
+import { realpath } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { gitCommonDir, gitTryAsync } from './git.ts';
 import { remoteUrl } from './connectors.ts';
 
 interface RemoteParts {
@@ -111,4 +113,88 @@ export function projectId(dir: string): string {
   }
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's git common dir
   return digest(realpathSync(common));
+}
+
+/** The bounded remote probe's outcome — a slow git is NOT "no origin":
+ *  the caller keeps the project unset rather than saving an identity
+ *  the synchronous path will never agree with (spec bro-w1i review — a
+ *  timeout-resolved folder hash would hide the session from
+ *  `--project` listings once git responds). */
+export type ProjectProbe =
+  | { kind: 'remote'; id: string }
+  | { kind: 'no-git' }
+  | { kind: 'slow' };
+
+/** The conventional timeout exit code gitTryAsync reports on its bound
+ *  (git's own 124), distinct from a confirmed answer. */
+const GIT_TIMEOUT_CODE = 124;
+
+export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
+  const remoteProbe = await gitTryAsync(['-C', dir, 'remote', 'get-url', 'origin']);
+  if (remoteProbe.code === GIT_TIMEOUT_CODE) {
+    return { kind: 'slow' };
+  }
+  if (remoteProbe.code === 0 && remoteProbe.out.trim() !== '') {
+    // an origin that resists parsing (a local path with spaces, say) is
+    // the sync twin's throw-and-folder-fallback case — never a reason
+    // to reject the registration
+    try {
+      return { kind: 'remote', id: digest(normalizeRemote(remoteProbe.out.trim())) };
+    } catch {
+      return { kind: 'no-git' };
+    }
+  }
+  // confirmed no origin — the common dir decides, probed DIRECTLY so a
+  // timeout (code 124) stays distinguishable from a confirmed absence
+  // (the cached async twin folds both into null).
+  // --path-format=absolute matches the sync twin's identity exactly — no
+  // relative-path join to get wrong across symlinked aliases. The
+  // pre-2.31 fallback canonicalizes `dir` before joining, because a
+  // relative `../.git` must resolve against the PHYSICAL cwd, not the
+  // alias.
+  const primary = await gitTryAsync([
+    '-C',
+    dir,
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ]);
+  if (primary.code === GIT_TIMEOUT_CODE) {
+    return { kind: 'slow' };
+  }
+  let commonDir = primary.code === 0 ? primary.out.trim() : '';
+  if (commonDir === '') {
+    // a failure here is ambiguous — not a repository, or git < 2.31
+    // rejecting --path-format. The plain probe distinguishes.
+    const fallback = await gitTryAsync(['-C', dir, 'rev-parse', '--git-common-dir']);
+    if (fallback.code === GIT_TIMEOUT_CODE) {
+      return { kind: 'slow' };
+    }
+    const raw = fallback.out.trim();
+    if (fallback.code !== 0 || raw === '') {
+      return { kind: 'no-git' };
+    }
+    const base = await realpath(dir);
+    commonDir = isAbsolute(raw) ? raw : join(base, raw);
+  }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's own rev-parse output, same trust boundary as the sync twin
+    return { kind: 'remote', id: digest(await realpath(commonDir)) };
+  } catch {
+    // the common dir vanished mid-probe — folder fallback, like the sync
+    return { kind: 'no-git' };
+  }
+}
+
+/** Bounded async twin of projectId — throws when the probes time out
+ *  (the caller may retry) and on confirmed no-git. */
+export async function projectIdAsync(dir: string): Promise<string> {
+  const probe = await projectProbeAsync(dir);
+  if (probe.kind === 'no-git') {
+    throw new Error(`cannot identify project in ${dir} — no origin or git common dir`);
+  }
+  if (probe.kind === 'slow') {
+    throw new Error(`project identity probe timed out in ${dir}`);
+  }
+  return probe.id;
 }

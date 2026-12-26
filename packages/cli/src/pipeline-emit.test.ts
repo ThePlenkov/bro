@@ -116,6 +116,10 @@ const sessionRow = (over: Partial<SessionRow>): SessionRow => ({
   started: Date.now(),
   lastSeen: Date.now(),
   spawnedBy: null,
+  parentSid: null,
+  parentHost: null,
+  origin: null,
+  traceId: null,
   ...over,
 });
 

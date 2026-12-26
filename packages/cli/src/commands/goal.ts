@@ -237,12 +237,7 @@ export function goalStatusLine(goal: GoalRecord): string {
  *  branch writes a resolved/paused status and names the way back.
  *  Extracted so finishEval stays a sequencing shell (recheck → journal
  *  → apply) instead of owning five outcome branches. */
-function applyVerdict(
-  dir: string,
-  sessionId: string,
-  fresh: GoalRecord,
-  choice: string
-): string[] {
+function applyVerdict(dir: string, sessionId: string, fresh: GoalRecord, choice: string): string[] {
   if (choice === 'met') {
     fresh.status = 'achieved';
     fresh.resolvedAt = Date.now();
@@ -375,7 +370,9 @@ async function runGoalEval(
   const lock = goalLock(dir, sessionId);
   // waitMs 0 — the stop hook may not stall its host on a held lock;
   // contention throws and the caller's fail-open degrades to the verify line
-  return lock === null ? finish() : withFileLock(lock, finish, { waitMs: 0, label: 'goal eval lock' });
+  return lock === null
+    ? finish()
+    : withFileLock(lock, finish, { waitMs: 0, label: 'goal eval lock' });
 }
 
 /** The stop-hook evaluation — returns context lines, never a block.

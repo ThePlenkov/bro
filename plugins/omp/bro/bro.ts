@@ -647,7 +647,7 @@ function createCommandResolver(opts = {}) {
 	};
 }
 // packages/agent-plugins/adapter-core/src/completion-contract.ts
-const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: <target> <+1|-1|emoji>\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_<plane>_<read> tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"profile\":{\"summary\":\"Composable bro profile — core ⊕ config layers: personality + behavior [--json]\",\"spellings\":[\"profile\",\"self profile\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"list\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session <id>] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as <provider>/<model> [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"groom\":{\"summary\":\"Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)\",\"spellings\":[\"groom\",\"work groom\"]},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall <client>\",\"spellings\":[\"clients\"]}}}";
+const BRO_COMPLETION_CONTRACT_JSON = "{\"groups\":{\"review\":{\"summary\":\"PR review loop — gates, threads, debt\"},\"flow\":{\"summary\":\"scheduling & work chains — claims, loops, stacks\"},\"fleet\":{\"summary\":\"agent plane — workers, serve, the board\"},\"work\":{\"summary\":\"worktree & session mechanics\"},\"self\":{\"summary\":\"self-correction — retro, lessons, judgment, guards\"},\"comms\":{\"summary\":\"events & session mailbox\"},\"plan\":{\"summary\":\"versioned plans\"},\"mesh\":{\"summary\":\"inter-rig federation\"},\"spec\":{\"summary\":\"spec-driven development\"},\"pipeline\":{\"summary\":\"pipeline customer surface — accept verdicts, intake answers\"}},\"commands\":{\"react\":{\"summary\":\"React to a PR or review finding: <target> <+1|-1|emoji>\",\"spellings\":[\"react\",\"review react\"]},\"debt\":{\"summary\":\"Review-debt pipeline: collect|status|stats|trend|prs|list|mark|set|sync|next|watch|import\",\"spellings\":[\"debt\",\"review debt\"],\"contract\":{\"subs\":{\"import\":{},\"next\":{},\"stats\":{},\"status\":{},\"trend\":{}}}},\"act\":{\"summary\":\"Open-PR loop: status|annotations|wait|rearm|threads|resolve|defer|reply|merge|dismiss\",\"spellings\":[\"act\",\"review act\"],\"contract\":{\"subs\":{\"annotations\":{},\"dismiss\":{},\"status\":{}}}},\"merge\":{\"summary\":\"Full merge cycle as one verb: ready → gate → automerge → retro [--bead|--no-retro]\",\"spellings\":[\"merge\",\"review merge\"]},\"ship\":{\"summary\":\"Ship a PR with proof: bro merge → evidence (required checks green on the landed commit) + proof bundle\",\"spellings\":[\"ship\",\"pipeline ship\"],\"contract\":{\"subs\":{\"status\":{}}}},\"test\":{\"summary\":\"Scoped dev-side test lane — substring filters over the tsx harness (bro-6xjvb)\",\"spellings\":[\"test\",\"flow test\"]},\"convoy\":{\"summary\":\"Convoy execution over beads molecules: status|next|done|pour|list|run\",\"spellings\":[\"convoy\",\"flow convoy\"],\"contract\":{\"subs\":{\"next\":{}}}},\"next\":{\"summary\":\"Claim + emit the top ready bead — the autonomous backlog loop\",\"spellings\":[\"next\",\"flow next\"]},\"loop\":{\"summary\":\"Autonomous backlog runner — claim → agent → gate → close → repeat\",\"spellings\":[\"loop\",\"flow loop\"]},\"watchdog\":{\"summary\":\"Infinite read-only pipeline watchdog — launch brief + tick-0 baselines [--json]\",\"spellings\":[\"watchdog\",\"flow watchdog\"]},\"pipeline\":{\"summary\":\"Pipeline surface — run|accept|answer|delegate|wake: queue→run starter, verdict store, judge delegation, settled-run waker\",\"spellings\":[\"pipeline\"],\"contract\":{\"subs\":{\"accept\":{},\"answer\":{},\"delegate\":{},\"run\":{},\"wake\":{}}}},\"fleet\":{\"summary\":\"Fleet view — mols × steps × agents × worktrees × PRs; walls [--json | clear <account> | --all]; leases [--json | release <key>]; hosts [--json]\",\"spellings\":[\"fleet\"],\"contract\":{\"subs\":{\"can-spawn\":{},\"hosts\":{},\"leases\":{},\"walls\":{}}}},\"archive\":{\"summary\":\"Git-linked session archival: status|run|prune — verdict legs (dirty/unpushed/pr/active), fail closed; export + git sidecar; prune only with a completed archive\",\"spellings\":[\"archive\",\"fleet archive\"],\"contract\":{\"subs\":{\"prune\":{},\"run\":{},\"status\":{}}}},\"sessions\":{\"summary\":\"Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json]\",\"spellings\":[\"sessions\",\"fleet sessions\"],\"contract\":{\"subs\":{\"resume\":{}}}},\"mode\":{\"summary\":\"Per-session behaviour mode — observe | plan | code | review | orchestrate; get, set, list, clear, render snapshots [--json]\",\"spellings\":[\"mode\",\"fleet mode\"],\"contract\":{\"subs\":{\"clear\":{},\"get\":{},\"list\":{},\"render\":{}}}},\"claim\":{\"summary\":\"Session resource claims — leases on worktree/branch/task/pr/path/role URIs in the session ledger [--json]\",\"spellings\":[\"claim\",\"fleet claim\"],\"contract\":{\"subs\":{\"list\":{},\"release\":{}}}},\"delegate\":{\"summary\":\"Activate another agent — sync ask (--wait, pooled ACP or api chat turn) or detached registry spawn (--detach)\",\"spellings\":[\"delegate\",\"fleet delegate\"]},\"agents\":{\"summary\":\"Agent supervisor — status|up|down over the orchestrator connectors\",\"spellings\":[\"agents\",\"fleet agents\"],\"contract\":{\"subs\":{\"status\":{}}}},\"status\":{\"summary\":\"The compact live board — beads + fleet + drill + git [--json|--deep]\",\"spellings\":[\"status\",\"fleet status\"]},\"notify\":{\"summary\":\"Drop an event into the session mailbox — drained into context by the next postTool probe\",\"spellings\":[\"notify\",\"comms notify\"]},\"msg\":{\"summary\":\"Message a fleet session — ledger-resolved <host>:<sid>|sid|agentId|orchestrator; inbox file on proven hosts + events record\",\"spellings\":[\"msg\",\"comms msg\"]},\"sinks\":{\"summary\":\"Outbound event sinks — list configured webhooks, send a probe [list|test]\",\"spellings\":[\"sinks\",\"comms sinks\"]},\"watch\":{\"summary\":\"Orchestrator heartbeat — mols × act gates × fleet snapshot [--once|--every N|--notify|--json|install|uninstall]\",\"spellings\":[\"watch\",\"review watch\"]},\"drive\":{\"summary\":\"Post-PR review driver — poll act gates, spawn fixer agents, merge on green [--once|--every N|--no-merge]\",\"spellings\":[\"drive\",\"review drive\"]},\"daemon\":{\"summary\":\"Project-scoped supervisor — owns the drive pass long-term [up|status|down|run --every N]\",\"spellings\":[\"daemon\",\"fleet daemon\"]},\"resume\":{\"summary\":\"Post-restart recovery — rearm dead watches, revive the daemon, audit survivors [--dry-run|--json]\",\"spellings\":[\"resume\",\"fleet resume\"]},\"serve\":{\"summary\":\"Facade host for thin clients — HTTP/JSON on 127.0.0.1 [--port N]\",\"spellings\":[\"serve\",\"fleet serve\"]},\"provider\":{\"summary\":\"Claude-facing Messages-API plane — host listener + url|token|env wiring helpers\",\"spellings\":[\"provider\",\"fleet provider\"]},\"mcp\":{\"summary\":\"Stdio MCP server over the read planes — bro_<plane>_<read> tools\",\"spellings\":[\"mcp\",\"fleet mcp\"]},\"pulse\":{\"summary\":\"Session-owned metronome — tick + mailbox beat every S seconds [S|--no-notify|--json|-- <cmd>…]\",\"spellings\":[\"pulse\",\"fleet pulse\"]},\"bus\":{\"summary\":\"Local event bus — serve/publish/subscribe agent events by topic\",\"spellings\":[\"bus\",\"comms bus\"]},\"check\":{\"summary\":\"Run the repo sverka workflow — per-step stats + findings [--json]\",\"spellings\":[\"check\"]},\"cleanup\":{\"summary\":\"Delete local branches whose PR merged and stale temp dirs [--remote] [--dry-run]\",\"spellings\":[\"cleanup\",\"review cleanup\"]},\"drill\":{\"summary\":\"Scoped descent over beads: down|up|current|tree|list|report|distill\",\"spellings\":[\"drill\",\"work drill\"]},\"unwind\":{\"summary\":\"Alias for `drill up`\",\"spellings\":[\"unwind\",\"work unwind\"]},\"queue\":{\"summary\":\"Frame-scoped intake queue: ls|drill|bump|rm — rank-ordered items that promote to frames\",\"spellings\":[\"queue\",\"work queue\"]},\"retrospect\":{\"summary\":\"Self-correction: capture|record|status|list|schema\",\"spellings\":[\"retrospect\",\"self retrospect\"]},\"wtf\":{\"summary\":\"Alias for `retrospect capture` — vent, verbatim\",\"spellings\":[\"wtf\",\"self wtf\"]},\"learn\":{\"summary\":\"Self-improvement loop — lessons: add|list|show|forget|promote|capture|probe\",\"spellings\":[\"learn\",\"self learn\"]},\"profile\":{\"summary\":\"Composable bro profile — core ⊕ config layers: personality + behavior [--json]\",\"spellings\":[\"profile\",\"self profile\"]},\"goal\":{\"summary\":\"Session-scoped completion goal — status|pause|resume|clear, or <condition> to set; hooks remind + judge-verdict\",\"spellings\":[\"goal\",\"work goal\"]},\"skills\":{\"summary\":\"Agent-skill deps — skills.install sources materialise into .agents/skills/ [sync|list]\",\"spellings\":[\"skills\",\"self skills\"],\"contract\":{\"subs\":{\"list\":{},\"sync\":{}}}},\"judge\":{\"summary\":\"Calibrated decision judge — decide smoke test over systemone + llm-judge\",\"spellings\":[\"judge\",\"self judge\"]},\"dogfood\":{\"summary\":\"Scenario-driven e2e self-test — markdown runbook, fresh-agent runner, analyst verdict\",\"spellings\":[\"dogfood\",\"self dogfood\"]},\"benchmark\":{\"summary\":\"Paired bare-vs-BRO workflow outcome benchmarks\",\"spellings\":[\"benchmark\",\"self benchmark\"]},\"guard\":{\"summary\":\"Declarative prompt guards — list resolved declarations [--json]\",\"spellings\":[\"guard\",\"self guard\"]},\"work\":{\"summary\":\"Parallel-friendly worktrees: enter|leave|list|prune\",\"spellings\":[\"work\"]},\"stack\":{\"summary\":\"Stacked bead→worktree→PR chains: push|list|sync|publish|merge\",\"spellings\":[\"stack\",\"flow stack\"]},\"stamp\":{\"summary\":\"Attribute shared-output writes — record/read the last build stamp\",\"spellings\":[\"stamp\",\"work stamp\"]},\"spec\":{\"summary\":\"Spec-driven development policy: status|show|list|check|drift|lint|key|new|migrate|tree|init\",\"spellings\":[\"spec\"]},\"telemetry\":{\"summary\":\"Hook + command latency report — perf journal rollup [--session <id>] [--json]\",\"spellings\":[\"telemetry\",\"fleet telemetry\"]},\"trace\":{\"summary\":\"<ref> → provenance chain (VERIFIED/FORGED/MISSING) · export — OTLP export of session trace journals\",\"spellings\":[\"trace\",\"fleet trace\"]},\"otel\":{\"summary\":\"Hook-first telemetry — status|test|on|off; every dispatched hook exports through the emitHook facade (spec bro-xgejl)\",\"spellings\":[\"otel\",\"fleet otel\"],\"contract\":{\"subs\":{\"off\":{},\"on\":{},\"status\":{},\"test\":{}}}},\"acp\":{\"summary\":\"ACP edge — bare `bro acp` is bro-as-agent (slash commands + routed provider); `proxy -- <agent cmd>` the cascade edge\",\"spellings\":[\"acp\",\"fleet acp\"],\"contract\":{\"subs\":{\"proxy\":{}}}},\"providers\":{\"summary\":\"Provider registry — models catalog as <provider>/<model> [name…]\",\"spellings\":[\"providers\",\"self providers\"]},\"router\":{\"summary\":\"The model router — the served catalog and the clients it renders for: models|clients|client <id> [--write]\",\"spellings\":[\"router\"]},\"setup\":{\"summary\":\"Wire bro into the current repo\",\"spellings\":[\"setup\"]},\"doctor\":{\"summary\":\"Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]\",\"spellings\":[\"doctor\"]},\"rig\":{\"summary\":\"Rig freshness — main checkout tracks upstream, rebuilt + hotpatched: sync|status|watch|install\",\"spellings\":[\"rig\",\"fleet rig\"],\"contract\":{\"subs\":{\"next\":{},\"status\":{}}}},\"sync\":{\"summary\":\"Push/pull artifact dirs on refs/bro/data [--pull]\",\"spellings\":[\"sync\",\"work sync\"]},\"sweep\":{\"summary\":\"Bead lifecycle sweep: open|status|distill|run — stale-open close, harvest, archive → prune\",\"spellings\":[\"sweep\",\"work sweep\"],\"contract\":{\"subs\":{\"open\":{}}}},\"groom\":{\"summary\":\"Repo reset ritual: checkout default branch, ff-pull, retire merged worktrees/branches (--remote, --sweep opt-in)\",\"spellings\":[\"groom\",\"work groom\"]},\"query\":{\"summary\":\"Cross-provider GraphQL plan — `bro query <plan.toml>` or `kind = \\\"query\\\"` via `bro run`\",\"spellings\":[\"query\",\"plan query\"]},\"mesh\":{\"summary\":\"Inter-rig work federation over local, beads-remote, GitHub, Wasteland, and NATS bindings\",\"spellings\":[\"mesh\"],\"contract\":{\"subs\":{\"inbox\":{},\"wait\":{}}}},\"request\":{\"summary\":\"Post a request to a repo or peer — delivers into same-machine checkouts (specs/cross-repo)\",\"spellings\":[\"request\",\"mesh request\"]},\"wait\":{\"summary\":\"Dep-plane watcher — `bro wait external:<rig>:<id>` polls the dep stores, verdict = exit code (specs/cross-repo)\",\"spellings\":[\"wait\"]},\"run\":{\"summary\":\"Execute a plan file — `kind` routes to the owning plugin\",\"spellings\":[\"run\",\"plan run\"]},\"exec\":{\"summary\":\"Run a shell command, then fire taskFinish connector probes — the pane report-back for agent kinds without a native task-exit wake (spec bro-84zrj)\",\"spellings\":[\"exec\",\"work exec\"]},\"plan\":{\"summary\":\"Plan contract — kinds, schema versions, shipped JSON Schemas: list|validate|describe\",\"spellings\":[\"plan\"]},\"plugins\":{\"summary\":\"The BroPlugin registry — plugins for bro (commands, skills, config)\",\"spellings\":[\"plugins\"]},\"clients\":{\"summary\":\"Agents that use bro — install matrix + adapters: list|install|uninstall <client>\",\"spellings\":[\"clients\"]}}}";
 // packages/agent-plugins/adapter-core/src/completions.ts
 /**
 * `/bro` argument completion derived from the machine CLI contract.
@@ -4192,6 +4192,15 @@ const MODES = [
 function isMode(value) {
 	return typeof value === "string" && MODES.includes(value);
 }
+const SESSION_ORIGINS = [
+	"interactive",
+	"subagent",
+	"acp-child",
+	"herdr-worker"
+];
+function isSessionOrigin(value) {
+	return typeof value === "string" && SESSION_ORIGINS.includes(value);
+}
 // packages/core/src/matrix.ts
 /** Ordered complexity scale fallback — low→high, 2–10 entries (the
 *  score question's level count bound). A declared `fleet.matrix.
@@ -6053,6 +6062,61 @@ function taskStoreAsync(dir) {
 	};
 }
 // packages/core/src/agents.ts
+/** `<git-common-dir>/bro/agents.json` — shared across linked worktrees,
+*  same anchor as the hooks markers and stack edges. */
+function agentRegistryPath(dir) {
+	const r = gitTry([
+		"-C",
+		dir,
+		"rev-parse",
+		"--path-format=absolute",
+		"--git-common-dir"
+	], GIT_SYNC_PROBE_TIMEOUT_MS);
+	const common = r.code === 0 ? r.out.trim() : "";
+	return common === "" ? null : join(common, "bro", "agents.json");
+}
+function readAgentRegistry(dir) {
+	const path = agentRegistryPath(dir);
+	if (!path) return {};
+	return readAgentRegistryFile(path);
+}
+/** Parse the registry document once for both IO twins. Entries with no
+*  agentId/backend are torn writes — drop rather than let them masquerade
+*  as live agents in dedup. */
+const nonEmptyString$1 = (value) => typeof value === "string" && value !== "";
+function registryEntry(value) {
+	if (typeof value !== "object") return void 0;
+	if (value === null) return void 0;
+	if (Array.isArray(value)) return void 0;
+	const ent = value;
+	if (!nonEmptyString$1(ent.agentId)) return void 0;
+	if (!nonEmptyString$1(ent.backend)) return void 0;
+	return value;
+}
+function parseAgentRegistryDocument(text) {
+	const v = JSON.parse(text);
+	if (typeof v !== "object" || v === null || Array.isArray(v)) throw new SyntaxError("agents.json must contain an object");
+	const entries = [];
+	for (const [key, value] of Object.entries(v)) {
+		const ent = registryEntry(value);
+		if (ent !== void 0) entries.push([key, ent]);
+	}
+	return Object.fromEntries(entries);
+}
+/** Read the registry at a KNOWN path — no git probe. Callers that
+*  already resolved (or must distinguish) the path use this: an
+*  unresolvable agentRegistryPath can then answer "unverifiable"
+*  instead of being flattened into the empty registry a failed probe
+*  would fake (the tmp sweep's orphan verdict needs the difference —
+*  'unknown' keeps a live worker's pinned root, 'free' rmdir's it). */
+function readAgentRegistryFile(path) {
+	try {
+		return parseAgentRegistryDocument(readFileSync(path, "utf8"));
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+}
 /** bro.config.json `agents` section — per-backend knob bags
 *  (`agents.<backend>.configDir`, `agents.<backend>.command`). Only
 *  object-valued entries survive; connector selection stays in
@@ -8615,6 +8679,10 @@ CREATE TABLE IF NOT EXISTS sessions(
   started INTEGER,
   last_seen INTEGER NOT NULL,
   spawned_by TEXT,
+  parent_sid TEXT,
+  parent_host TEXT,
+  origin TEXT,
+  trace_id TEXT,
   PRIMARY KEY(host, sid)
 );
 CREATE TABLE IF NOT EXISTS events(
@@ -8789,10 +8857,33 @@ function insertEvent(db, e) {
 	db.prepare(`INSERT INTO events(ts, host, sid, project, event, phase, ms, outcome, launcher, detail_json, pair)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(e.ts, e.host, e.sid ?? null, e.project ?? null, e.event, e.phase, e.ms ?? null, e.outcome ?? null, e.launcher ?? null, e.detail === void 0 ? null : JSON.stringify(e.detail), e.pair ?? null);
 }
-function upsertSession(db, s) {
+/** The tree-field SET fragments of the session upsert — built once. The
+*  hook-enrichment variant fills only unset fields (recorded ancestry
+*  is never replaced by a later hook row); the default lets an explicit
+*  incoming value win. */
+const TREE_INCOMING_WINS = [
+	"parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid)",
+	"parent_host = COALESCE(excluded.parent_host, sessions.parent_host)",
+	"origin = COALESCE(excluded.origin, sessions.origin)",
+	"trace_id = COALESCE(excluded.trace_id, sessions.trace_id)"
+].join(",\n       ");
+const TREE_FILL_IF_ABSENT = [
+	"parent_sid = COALESCE(sessions.parent_sid, excluded.parent_sid)",
+	"parent_host = COALESCE(sessions.parent_host, excluded.parent_host)",
+	"origin = COALESCE(sessions.origin, excluded.origin)",
+	"trace_id = COALESCE(sessions.trace_id, excluded.trace_id)"
+].join(",\n       ");
+function upsertSession(db, s, 
+/** Hook-enrichment mode: the four tree fields FILL only when unset —
+*  recorded ancestry is never replaced by a later hook row (the
+*  spec's "hook ingest never overwrites them" rule). The default
+*  (append/registration rows) lets an explicit incoming value win. */
+opts = {}) {
 	const now = s.lastSeen ?? Date.now();
-	db.prepare(`INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	const tree = opts.enrich === true ? TREE_FILL_IF_ABSENT : TREE_INCOMING_WINS;
+	db.prepare(`INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
+       parent_sid, parent_host, origin, trace_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(host, sid) DO UPDATE SET
        project = COALESCE(excluded.project, sessions.project),
        cwd = COALESCE(excluded.cwd, sessions.cwd),
@@ -8804,7 +8895,8 @@ function upsertSession(db, s) {
          ELSE sessions.started END,
        last_seen = MAX(sessions.last_seen, excluded.last_seen),
        spawned_by = COALESCE(excluded.spawned_by, sessions.spawned_by),
-       state = CASE WHEN sessions.state = 'ended' THEN sessions.state ELSE excluded.state END`).run(s.host, s.sid, s.project ?? null, s.cwd ?? null, s.branch ?? null, s.mode ?? "observe", s.state ?? "live", s.pid ?? null, s.pidStart ?? null, s.started ?? null, now, s.spawnedBy ?? null);
+       ${tree},
+       state = CASE WHEN sessions.state = 'ended' THEN sessions.state ELSE excluded.state END`).run(s.host, s.sid, s.project ?? null, s.cwd ?? null, s.branch ?? null, s.mode ?? "observe", s.state ?? "live", s.pid ?? null, s.pidStart ?? null, s.started ?? null, now, s.spawnedBy ?? null, s.parentSid ?? null, s.parentHost ?? null, s.origin ?? null, s.traceId ?? null);
 }
 function upsertInstall(db, i) {
 	const seen = i.seenAt ?? Date.now();
@@ -8903,10 +8995,61 @@ function renewClaimsHeartbeat(db, host, sid, nowMs) {
 	return db.prepare(`UPDATE claims SET lease_until = MAX(COALESCE(lease_until, 0), ? + ttl_ms)
          WHERE host = ? AND sid = ? AND ttl_ms IS NOT NULL`).run(nowMs, host, sid).changes;
 }
+function isRegistryEdge(value) {
+	return typeof value === "object" && value !== null;
+}
+/** cwd → the project's agent registry, once per drain (lazy resolve
+*  when the pre-pass did not prime the cache — a direct `ingest` call
+*  still pays at most one read per distinct cwd). undefined = not a
+*  git repo / unresolvable; a thrown read degrades the same way — the
+*  back-fill is enrichment, never a failed drain. */
+function registryFor(rec, ctx) {
+	if (rec.cwd === void 0) return;
+	ctx.registries ??= /* @__PURE__ */ new Map();
+	if (ctx.registries.has(rec.cwd)) return ctx.registries.get(rec.cwd);
+	let reg;
+	try {
+		reg = readAgentRegistry(rec.cwd);
+	} catch {
+		reg = void 0;
+	}
+	ctx.registries.set(rec.cwd, reg);
+	return reg;
+}
+/** spawned_by (a BRO_AGENT_ID badge) → that agent's registry entry —
+*  the one join hook ingest needs to enrich a spawned session row.
+*  Attempts share the agentId, and a respawn re-stamps the edge, so the
+*  entry's spawnedAt scopes the match: a hook row older than the
+*  current attempt's stamp belongs to an earlier run and gets NO edge
+*  (an unknown-parent root beats another attempt's ancestry). A full
+*  attempt key on the spool wire is a v3-format change, out of scope
+*  here. */
+function registryEdgeFor(rec, ctx) {
+	if (rec.agent === void 0 || rec.agent === "") return;
+	const reg = registryFor(rec, ctx);
+	if (reg === void 0) return;
+	const tsMs = rec.ts * 1e3;
+	for (const entry of Object.values(reg)) if (entry.agentId === rec.agent && isRegistryEdge(entry)) {
+		const spawnedAtMs = Date.parse(String(entry.spawnedAt));
+		const tsSec = Math.floor(tsMs / 1e3);
+		if (Number.isFinite(spawnedAtMs) && tsSec < Math.floor(spawnedAtMs / 1e3)) continue;
+		const e = entry;
+		return {
+			...typeof e.parentSid === "string" && e.parentSid !== "" ? { parentSid: e.parentSid } : {},
+			...typeof e.parentHost === "string" && e.parentHost !== "" ? { parentHost: e.parentHost } : {},
+			...isSessionOrigin(e.origin) ? { origin: e.origin } : {},
+			...typeof e.traceId === "string" && e.traceId !== "" ? { traceId: e.traceId } : {}
+		};
+	}
+}
 /** Session upsert for one record — only rows carrying a sid touch the
-*  sessions table (v1 rows and sid-less v2 rows skip it). */
-function ingestSessionRow(db, rec, tsMs, resolved, st) {
+*  sessions table (v1 rows and sid-less v2 rows skip it). A row whose
+*  spawned_by resolves to a registry entry is back-filled from that
+*  entry's spawn edge (spec bro-w1i): one row per session, keyed by the
+*  hook-native (host, sid), enriched once the hooks land. */
+function ingestSessionRow(db, rec, ctx, tsMs, resolved, st) {
 	if (rec.sid === void 0 || rec.sid === "") return;
+	const edge = registryEdgeFor(rec, ctx);
 	upsertSession(db, {
 		host: rec.host,
 		sid: rec.sid,
@@ -8917,8 +9060,12 @@ function ingestSessionRow(db, rec, tsMs, resolved, st) {
 		pidStart: resolved.pidStart,
 		started: tsMs,
 		lastSeen: tsMs,
-		spawnedBy: rec.agent
-	});
+		spawnedBy: rec.agent,
+		parentSid: edge?.parentSid,
+		parentHost: edge?.parentHost,
+		origin: edge?.origin,
+		traceId: edge?.traceId
+	}, { enrich: true });
 	renewClaimsHeartbeat(db, rec.host, rec.sid, tsMs);
 	st.counts.sessions += 1;
 }
@@ -8937,7 +9084,7 @@ function ingestRecord(db, rec, ctx, st) {
 	});
 	st.counts.installs += 1;
 	const { project, branch } = recordProjectBranch(rec, ctx);
-	ingestSessionRow(db, rec, tsMs, {
+	ingestSessionRow(db, rec, ctx, tsMs, {
 		project,
 		branch,
 		pidStart: recordPidStart(rec, ctx)
@@ -8973,6 +9120,24 @@ function runMaintenance(db, ctx, counts, days) {
 	db.prepare(`INSERT INTO meta(key, value) VALUES ('ledger_maint_at', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(String(ctx.nowMs));
 }
+/** The guarded-ALTER shape both post-freeze migrations share — PRAGMA
+*  table_info checks each column before its ADD, so re-opening an
+*  already-migrated ledger is a no-op, never a duplicate-column error.
+*  Two openers can both see a column missing — the loser's ALTER fails
+*  duplicate-column, which is the benign race, not a reason to refuse
+*  the ledger. */
+function migrateAddedColumns(db, table, columns) {
+	const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+	const have = new Set(cols.map((c) => c.name));
+	for (const [name, type] of columns) {
+		if (have.has(name)) continue;
+		try {
+			db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+		} catch (err) {
+			if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) throw err;
+		}
+	}
+}
 /** claims columns added after the F1a schema froze — ALTER TABLE for
 *  databases created before bro-izpyk.3; fresh databases get them from
 *  SCHEMA and this is a no-op. */
@@ -8983,16 +9148,22 @@ const CLAIMS_ADDED_COLUMNS = [
 	["detail", "TEXT"]
 ];
 function migrateClaimsColumns(db) {
-	const cols = db.prepare(`PRAGMA table_info(claims)`).all();
-	const have = new Set(cols.map((c) => c.name));
-	for (const [name, type] of CLAIMS_ADDED_COLUMNS) {
-		if (have.has(name)) continue;
-		try {
-			db.exec(`ALTER TABLE claims ADD COLUMN ${name} ${type}`);
-		} catch (err) {
-			if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) throw err;
-		}
-	}
+	migrateAddedColumns(db, "claims", CLAIMS_ADDED_COLUMNS);
+}
+/** Session-tree columns (spec bro-w1i) added after the F1a schema froze —
+*  the same guarded shape as the claims migration. The parent index is
+*  created HERE, after the columns exist — a legacy database's SCHEMA
+*  pass cannot reference columns it is about to add, and the IF NOT
+*  EXISTS form is idempotent for every later open. */
+const SESSION_TREE_ADDED_COLUMNS = [
+	["parent_sid", "TEXT"],
+	["parent_host", "TEXT"],
+	["origin", "TEXT"],
+	["trace_id", "TEXT"]
+];
+function migrateSessionTreeColumns(db) {
+	migrateAddedColumns(db, "sessions", SESSION_TREE_ADDED_COLUMNS);
+	db.exec("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_host, parent_sid)");
 }
 function claimDbRow(r) {
 	return {
@@ -9160,7 +9331,11 @@ function buildStore(db) {
 						started: s.started,
 						lastSeen: s.lastSeen,
 						state: s.state,
-						spawnedBy: s.spawnedBy
+						spawnedBy: s.spawnedBy,
+						parentSid: s.parentSid,
+						parentHost: s.parentHost,
+						origin: s.origin,
+						traceId: s.traceId
 					});
 				} else {
 					const i = row;
@@ -9178,6 +9353,19 @@ function buildStore(db) {
 				} catch {}
 				throw err;
 			}
+		},
+		async registerSession(input) {
+			db.prepare(`INSERT INTO sessions(host, sid, mode, state, last_seen, origin, parent_sid, parent_host, trace_id, project, cwd)
+           VALUES (?, ?, 'observe', ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(host, sid) DO UPDATE SET
+             state = excluded.state,
+             last_seen = MAX(sessions.last_seen, excluded.last_seen),
+             origin = COALESCE(excluded.origin, sessions.origin),
+             parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid),
+             parent_host = COALESCE(excluded.parent_host, sessions.parent_host),
+             trace_id = COALESCE(excluded.trace_id, sessions.trace_id),
+             project = COALESCE(excluded.project, sessions.project),
+             cwd = COALESCE(excluded.cwd, sessions.cwd)`).run(input.host, input.sid, input.state ?? "live", Date.now(), input.origin ?? null, input.parentSid ?? null, input.parentHost ?? null, input.traceId ?? null, input.project ?? null, input.cwd ?? null);
 		},
 		async sessions(q = {}) {
 			const where = [];
@@ -9198,7 +9386,8 @@ function buildStore(db) {
 				where.push("state = ?");
 				params.push(q.state);
 			}
-			const sql = `SELECT host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by
+			const sql = `SELECT host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
+         parent_sid, parent_host, origin, trace_id
          FROM sessions${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""}
          ORDER BY last_seen DESC`;
 			return db.prepare(sql).all(...params).map((r) => ({
@@ -9213,7 +9402,11 @@ function buildStore(db) {
 				pidStart: r.pid_start ?? null,
 				started: r.started ?? null,
 				lastSeen: Number(r.last_seen),
-				spawnedBy: r.spawned_by ?? null
+				spawnedBy: r.spawned_by ?? null,
+				parentSid: r.parent_sid ?? null,
+				parentHost: r.parent_host ?? null,
+				origin: isSessionOrigin(r.origin) ? r.origin : null,
+				traceId: r.trace_id ?? null
 			}));
 		},
 		async installs() {
@@ -9306,6 +9499,7 @@ async function openLedgerStore(path) {
 		client.exec("PRAGMA busy_timeout = 3000");
 		client.exec(SCHEMA);
 		migrateClaimsColumns(client);
+		migrateSessionTreeColumns(client);
 		return {
 			ok: true,
 			store: buildStore(client),
@@ -9393,7 +9587,8 @@ function drainIntoStore(store, spoolPath, opts = {}) {
 		nowMs: opts.nowMs ?? Date.now(),
 		watchdogSeconds: opts.watchdogSeconds ?? 8,
 		projects: /* @__PURE__ */ new Map(),
-		pidStarts: /* @__PURE__ */ new Map()
+		pidStarts: /* @__PURE__ */ new Map(),
+		registries: /* @__PURE__ */ new Map()
 	};
 	const pids = [];
 	for (const batch of batches) for (const r of batch.rows) {
@@ -9406,6 +9601,7 @@ function drainIntoStore(store, spoolPath, opts = {}) {
 			pids.push(r.pid);
 		}
 	}
+	for (const batch of batches) for (const r of batch.rows) if (r.agent !== void 0 && r.agent !== "" && r.cwd !== void 0) registryFor(r, ctx);
 	for (const [pid, start] of pidStartsMany(pids)) ctx.pidStarts.set(pid, start);
 	const counts = store.ingest(batches, ctx);
 	store.checkpoint();
@@ -9425,7 +9621,10 @@ function ledgerFacade(opts = {}) {
 	const open = () => opening ??= openLedgerStore(dbPath);
 	const store = async () => {
 		const h = await open();
-		if (!h.ok) throw new Error(`ledger store unavailable at ${h.path}: ${h.reason}`);
+		if (!h.ok) {
+			opening = void 0;
+			throw new Error(`ledger store unavailable at ${h.path}: ${h.reason}`);
+		}
 		return h.store;
 	};
 	/** Opportunistic drain on the same connection — the size/ino cursor
@@ -9448,6 +9647,9 @@ function ledgerFacade(opts = {}) {
 	};
 	return {
 		append: async (rows) => (await store()).append(rows),
+		registerSession: async (input) => {
+			await (await store()).registerSession(input);
+		},
 		drainWarning: () => drainError,
 		sessions: async (q) => {
 			const s = await store();

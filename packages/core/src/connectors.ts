@@ -662,7 +662,7 @@ export function remoteUrl(dir: string): string | undefined {
 
 /** Async remoteUrl — hook/probe paths can't pay spawnSync (spec
  *  bro-36sx7.2); bounded like every async git probe. */
-async function remoteUrlAsync(dir: string): Promise<string | undefined> {
+export async function remoteUrlAsync(dir: string): Promise<string | undefined> {
   const r = await gitTryAsync(['-C', dir, 'remote', 'get-url', 'origin']);
   return r.code === 0 && r.out.trim() !== '' ? r.out.trim() : undefined;
 }

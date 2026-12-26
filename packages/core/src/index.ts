@@ -468,6 +468,7 @@ export {
   ledgerFacade,
   openLedgerStore,
   sessionProject,
+  sessionProjectAsync,
   sessionSnapshotProject,
   spoolCursorKey,
 } from './ledger-store.ts';
@@ -492,6 +493,7 @@ export {
 } from './hook-spool.ts';
 export type { SpoolOutcome, SpoolRow } from './hook-spool.ts';
 export { isMode, MODES } from './ledger.ts';
+export { isSessionOrigin, SESSION_ORIGINS } from './ledger.ts';
 export {
   broStateDir,
   inboxPath,
@@ -538,8 +540,10 @@ export type {
   LedgerRow,
   LedgerSessionRow,
   Mode,
+  RegisterSessionInput,
   SessionKey,
   SessionQuery,
+  SessionOrigin,
   SessionRow,
   SessionState,
   StatsQuery,
@@ -572,7 +576,13 @@ export type {
   LeaseStore,
   LocalLeaseStoreOptions,
 } from './leases.ts';
-export { normalizeRemote, projectId } from './project-id.ts';
+export {
+  normalizeRemote,
+  projectProbeAsync,
+  projectId,
+  projectIdAsync,
+  type ProjectProbe,
+} from './project-id.ts';
 export {
   GUARD_DEFAULT_BUDGET,
   GUARD_EVENTS,

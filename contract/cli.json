@@ -674,7 +674,7 @@
     "sessions": {
       "name": "sessions",
       "group": "fleet",
-      "summary": "Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]",
+      "summary": "Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json]",
       "spellings": [
         "sessions",
         "fleet sessions"
@@ -689,7 +689,8 @@
           "--project": "only sessions of the current project — the default is machine-wide",
           "--all": "every session on the machine — the default",
           "--host <h>": "only sessions of this host (claude, codex, devin, …)",
-          "--live": "only sessions whose derived state is live"
+          "--live": "only sessions whose derived state is live",
+          "--tree": "render the ancestry forest — children under their (parent_host, parent_sid) key (spec bro-w1i)"
         },
         "json": "schemas/cli/sessions.schema.json",
         "exits": {

@@ -109,7 +109,7 @@ function drop(file: string): void {
 function sweep(root: string): void {
   let names: string[];
   try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
     names = readdirSync(root);
   } catch {
     return;
@@ -193,13 +193,11 @@ export function prStateCache(
     fetchedAt(t) {
       const file = fileFor(root, t);
       try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         const rec = JSON.parse(readFileSync(file, 'utf8')) as Partial<CacheRecord>;
-        return (
-          typeof rec.fetchedAt === 'number' &&
+        return typeof rec.fetchedAt === 'number' &&
           Number.isInteger(rec.fetchedAt) &&
           Number.isFinite(rec.fetchedAt)
-        )
           ? rec.fetchedAt
           : null;
       } catch {
@@ -208,12 +206,12 @@ export function prStateCache(
     },
     write(t, state) {
       try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         mkdirSync(root, { recursive: true });
         const file = fileFor(root, t);
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         writeFileSync(`${file}.tmp`, JSON.stringify({ fetchedAt: Date.now(), state }));
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
         renameSync(`${file}.tmp`, file);
         sweep(root);
       } catch {
@@ -235,8 +233,8 @@ export function prStateCache(
     invalidateAll() {
       let names: string[];
       try {
-          // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
-    names = readdirSync(root);
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- cache-store paths derive from the git common dir plus an encoded repo slug; dynamic config-root paths are the design, same contract as bro/watches
+        names = readdirSync(root);
       } catch {
         return;
       }
@@ -307,4 +305,3 @@ export function readCachedTerminalState(dir: string, t: PrTarget): 'MERGED' | 'C
   }
   return terminalOfRecord(fileFor(join(common, 'bro', 'act-state'), t), t.pr);
 }
-

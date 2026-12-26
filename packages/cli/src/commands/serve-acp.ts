@@ -50,6 +50,7 @@ import {
   AcpLaneCooldown,
   AcpCooldownError,
   armWallFromError,
+  otelEndpoint,
   otelEvent,
   otelParent,
   otelSpan,
@@ -60,7 +61,13 @@ import type {
   AcpRetainedSession,
   ProviderWireOpts,
 } from '@broject/providers';
-import { LockTimeout, SpawnError } from '@broject/core';
+import {
+  LockTimeout,
+  SpawnError,
+  ledgerFacadeAsync,
+  sessionProjectAsync,
+} from '@broject/core';
+import type { LedgerFacade } from '@broject/core';
 import {
   acpLinkPool,
   admitLaneCap,
@@ -70,6 +77,8 @@ import {
   type ConductorConfig,
 } from './serve-conductor.ts';
 import { peerAttrs } from './peer.ts';
+import { sessionParentOf } from '../hook-host.ts';
+import { loadBroConfig } from '../plugins.ts';
 
 /** A session one downstream connection owns — the retained upstream
  *  handle, the peer it lives on, and the connection state back-pointer
@@ -90,6 +99,10 @@ interface BrokeredSession {
   /** The provider-cap claims this session holds (spec bro-x601l) —
    *  the lane's slot goes back when the session dies. */
   releaseCap?: () => void;
+  /** The session's own span (spec bro-w1i) — opened at registration;
+   *  its trace id is the ledger row's trace join and it ends with the
+   *  session. */
+  sessSpan?: ReturnType<typeof otelSpan>;
 }
 
 /** Per-connection state — minted inside `buildAgent` so it is exactly
@@ -297,9 +310,45 @@ const closeMeansGone = (err: unknown): boolean =>
 
 export function acpTransport(
   cfg: ConductorConfig,
-  opts: ProviderWireOpts = {}
+  opts: ProviderWireOpts = {},
+  deps: { ledger?: LedgerFacade } = {}
 ): ((req: IncomingMessage, res: ServerResponse) => void) & { dispose: () => void } {
   const by = `acp-transport:${cfg.backend}`;
+  // the session-tree ledger (spec bro-w1i Route 1) — the serve plane owns
+  // the child's session identity, so `session/new` registers the row at
+  // the same (host, sid) every later turn addresses, and release marks it
+  // 'ended'. Injectable for tests; production resolves the machine-wide
+  // ledger lazily so a listener that never brokers a session never opens
+  // the db. Registration is telemetry-adjacent state, not the wire: a
+  // ledger failure degrades the row, never the session.
+  /** Best-effort — a ledger hiccup must not fail the session it observes.
+   *  The writes run through ONE promise chain: an open's registration
+   *  may defer past the response (the bounded project probe), and a
+   *  close that lands meanwhile must not overtake it — live→ended in
+   *  call order, never the reverse. The FACADE resolves inside the
+   *  chain too (its connector probe is a git call, and the accept path
+   *  must never pay an unbudgeted spawnSync) — resolved ONCE and
+   *  cached: every write lands on the same facade instance. */
+  let ledgerResolved: Promise<LedgerFacade> | undefined;
+  let ledgerChain: Promise<void> = Promise.resolve();
+  const withLedger = (fn: (ledger: LedgerFacade) => Promise<void> | undefined): void => {
+    ledgerChain = ledgerChain
+      .then(async () => {
+        const ledger =
+          deps.ledger !== undefined
+            ? deps.ledger
+            : await (ledgerResolved ??= ledgerFacadeAsync(cfg.cwd, loadBroConfig(cfg.cwd).connectors));
+        await fn(ledger);
+      })
+      .catch(() => {
+        // the row stays whatever it was — never a wire failure. A FAILED
+        // resolution (a transient SQLite lock during first open) must not
+        // stay cached: dropping it lets the next write re-resolve. A
+        // successful facade re-resolves to the same singleton, so the
+        // reset is harmless on ordinary write failures.
+        ledgerResolved = undefined;
+      });
+  };
   // the churn accounting (spec bro-b961a) — one guard for the transport;
   // each connection carries its own scope inside it
   const guard = new AcpDeadLoopGuard({
@@ -439,6 +488,13 @@ export function acpTransport(
     sess.conn.sessions.delete(sid);
     sess.releaseCap?.();
     disposeQuiet(sess.retained);
+    // the session's own span closes with it — the ledger row's trace_id
+    // names the trace this span rode (spec bro-w1i)
+    sess.sessSpan?.end({ 'acp.session_id': sid });
+    sess.sessSpan = undefined;
+    // the ACP child is gone — mark its ledger row 'ended' (spec bro-w1i):
+    // a child that finishes without client hooks must not stay live
+    withLedger(ledger => ledger.registerSession?.({ host: 'acp', sid, state: 'ended' }));
   };
 
   /** Best-effort upstream close, then release — shared by disconnect
@@ -515,14 +571,13 @@ export function acpTransport(
   };
 
   // link death ⇒ every session it carried is dead weight — drop them
-  // all (the conductor's dropSessions convention); the next client
-  // request respawns the link
+  // through the same release path a close takes (the conductor's
+  // dropSessions convention), so the session spans end and the ledger
+  // rows read 'ended' instead of outliving the peer; the next client
+  // request respawns the link and re-registers 'live' over the key
   pool.onDeath(() => {
-    for (const [sid, sess] of sessions) {
-      sessions.delete(sid);
-      sess.conn.sessions.delete(sid);
-      sess.releaseCap?.();
-      disposeQuiet(sess.retained);
+    for (const sid of [...sessions.keys()]) {
+      release(sid);
     }
     // the peer's churn died with it — the respawned child is a fresh
     // peer, not refused for its predecessor's abandoned sessions
@@ -591,6 +646,10 @@ export function acpTransport(
     prev.conn.sessions.delete(sid);
     prev.releaseCap?.();
     disposeQuiet(prev.retained);
+    // the displaced run is gone — its span closes un-emitted otherwise,
+    // and the next registration over the same key re-stamps the row
+    prev.sessSpan?.end({ 'acp.session_id': sid, displaced: true }, 'error');
+    prev.sessSpan = undefined;
   };
 
   const extractBead = (params: Record<string, unknown>): string | undefined => {
@@ -668,6 +727,42 @@ export function acpTransport(
       };
       sessions.set(retained.sessionId, brokered);
       st.sessions.add(retained.sessionId);
+      // Route 1 registration (spec bro-w1i) — the session IS accepted:
+      // the row keys on the same (host='acp', upstream sid) the serve
+      // plane addresses on every later turn, so no reconciliation
+      // exists or is needed. The session's own span carries the trace
+      // the row joins — recorded only when telemetry would actually
+      // emit (a trace id that joins no spans sends readers looking for
+      // a trace that was never sent). Parent identity comes from the
+      // serve process's env chain — the spawn-site knowledge this
+      // plane has, never a guessed child key. cwd/project anchor the
+      // row for the project-scoped reads (the same identity ingest
+      // computes).
+      const sessSpan = otelSpan('acp.session', {
+        'acp.by': by,
+        'acp.client': st.clientName,
+        'acp.session_id': retained.sessionId,
+      });
+      brokered.sessSpan = sessSpan;
+      const parent = sessionParentOf(process.env);
+      const acpCwd = typeof params.cwd === 'string' && params.cwd !== '' ? params.cwd : undefined;
+      withLedger(async ledger => {
+        // the project probe is a bounded async git call — off the
+        // synchronous accept path: the client picks `cwd`, and a hung
+        // network mount there must never stall the serve loop
+        const project = acpCwd === undefined ? undefined : await sessionProjectAsync(acpCwd);
+        await ledger.registerSession?.({
+          host: 'acp',
+          sid: retained.sessionId,
+          origin: 'acp-child',
+          parentSid: parent.parentSid,
+          parentHost: parent.parentHost,
+          ...(otelEndpoint() !== undefined ? { traceId: sessSpan.ctx.traceId } : {}),
+          state: 'live',
+          cwd: acpCwd,
+          project,
+        });
+      });
       // conn.closed may have settled mid-retain — dropConn already
       // ran and can never see this session: close it upstream +
       // drop the handle now or it orphans on a dead connection
@@ -756,6 +851,14 @@ export function acpTransport(
       // reset the TTL cursor or the next sweep evicts a live
       // session that merely ran long
       sess.lastSeen = Date.now();
+      // the row's last_seen tracks activity, not just open/close — an
+      // active session without client hooks stays honest in `bro
+      // sessions`. Only a STILL-OWNED session refreshes: a failed
+      // turn's eviction queued `ended` on the same chain, and a live
+      // write after it would resurrect a dead child.
+      if (sid !== undefined && sessions.get(sid) === sess) {
+        withLedger(ledger => ledger.registerSession?.({ host: 'acp', sid, state: 'live' }));
+      }
     }
   };
 

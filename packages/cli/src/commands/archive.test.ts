@@ -105,6 +105,10 @@ describe('archive acpx identity provenance', () => {
     started: null,
     lastSeen: 1000,
     spawnedBy: null,
+    parentSid: null,
+    parentHost: null,
+    origin: null,
+    traceId: null,
     ...partial,
   });
 

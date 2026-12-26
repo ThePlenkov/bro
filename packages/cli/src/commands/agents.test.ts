@@ -32,14 +32,7 @@ import {
 } from '@broject/core';
 import { readJournal, ROUTE_CLASS_KIND } from '@broject/judge';
 import { fakeFetch } from '@broject/providers/testkit';
-import {
-  capture,
-  initRepo,
-  installFakeBd,
-  killRun,
-  readBeads,
-  scrubEnv,
-} from './testrepo.ts';
+import { capture, initRepo, installFakeBd, killRun, readBeads, scrubEnv } from './testrepo.ts';
 
 // real host planes would flake spawn tests — the registry clear is the belt
 clearExternalPlanes();
