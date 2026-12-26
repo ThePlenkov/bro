@@ -41,7 +41,6 @@ If the prompt names a family below exactly, read that family's
 | `/bro debt`      | `bro review debt`  | `skills/debt/SKILL.md`   |
 | `/bro work`      | `bro work`         | `skills/work/SKILL.md`   |
 | `/bro groom`     | `bro groom`        | `skills/groom/SKILL.md`  |
-| `/bro update`    | `bro update`       | `skills/update/SKILL.md` |
 | `/bro loop`      | `bro flow loop`    | `skills/loop/SKILL.md`   |
 | `/bro next`      | `bro flow next`    | `skills/next/SKILL.md`   |
 | `/bro fleet`     | `bro fleet`        | `skills/agents/SKILL.md` |

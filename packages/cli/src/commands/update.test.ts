@@ -1,9 +1,12 @@
 /** `bro update` — self-update (spec: specs/bro-update.spec.md). The
  *  contracts pinned here: the step sequence, the fail-closed JFrog
  *  contract (a red install never reaches the global install), dry-run
- *  executing nothing, the clients selection, and the source-repo
- *  resolution. The real npm/git flow rides the injected deps. */
+ *  executing nothing (and spawning no discovery), the clients selection
+ *  (state field, absent-host skip, --clients intersection), and the
+ *  source-repo resolution. The real npm/git flow rides the injected
+ *  deps. */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,28 +33,65 @@ describe('update source repo resolution', () => {
     );
   });
 
-  test('unset falls back to the sibling bro-stable of the cwd parent', () => {
+  test('unset falls back to the sibling bro-stable of the repo root parent', () => {
     const parent = tempDir('bro-upd-rig-');
     const stable = join(parent, 'bro-stable');
     const dev = join(parent, 'bro');
     mkdirSync(stable, { recursive: true });
     mkdirSync(dev, { recursive: true });
-    assert.equal(resolveSourceRepo(dev, undefined), stable);
-    // no sibling → the config hint, not a silent guess
-    assert.throws(() => resolveSourceRepo(tempDir('bro-upd-lone-'), undefined), /update\.repo/);
+    // the sibling anchors on the caller's REPO ROOT — a real git repo
+    spawnSync('git', ['init', '-q'], { cwd: dev });
+    spawnSync('git', ['commit', '--allow-empty', '-qm', 'init'], {
+      cwd: dev,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 't',
+        GIT_AUTHOR_EMAIL: 't@t',
+        GIT_COMMITTER_NAME: 't',
+        GIT_COMMITTER_EMAIL: 't@t',
+      },
+    });
+    const prevCwd = process.cwd();
+    process.chdir(dev); // the sibling anchors on the caller's repo root
+    try {
+      assert.equal(resolveSourceRepo(join(dev, 'nested', 'deep'), undefined), stable);
+    } finally {
+      process.chdir(prevCwd);
+    }
+    // no sibling → the config hint, not a silent guess (the cwd anchors
+    // outside any repo whose parent could carry a bro-stable sibling)
+    const lone = tempDir('bro-upd-lone-');
+    const prev = process.cwd();
+    process.chdir(lone);
+    try {
+      assert.throws(() => resolveSourceRepo(lone, undefined), /update\.repo/);
+    } finally {
+      process.chdir(prev);
+    }
   });
 });
 
 describe('update clients selection', () => {
-  test('installed and stale global clients refresh; absent and local never do', () => {
+  test('the state field drives the verdict; installed and stale global refresh', () => {
     const rows = [
-      { client: 'claude', scope: 'global', status: 'installed' },
-      { client: 'opencode', scope: 'global', status: 'stale' },
+      { client: 'claude', scope: 'global', state: 'installed' },
+      { client: 'opencode', scope: 'global', state: 'stale' },
+      { client: 'kilo', scope: 'global', state: 'absent' },
+      { client: 'pi', scope: 'local', state: 'stale' },
+      // the legacy status spelling still counts (compat)
+      { client: 'codex', scope: 'global', status: 'installed' },
+      { client: 'cursor', scope: 'global', status: 'stale' },
+    ];
+    assert.deepEqual(refreshableClientsFrom(rows), ['claude', 'opencode', 'codex', 'cursor']);
+  });
+
+  test('absent and local never refresh even with the legacy spelling', () => {
+    const rows = [
       { client: 'kilo', scope: 'global', status: 'absent' },
       { client: 'pi', scope: 'local', status: 'stale' },
-      { client: 'claude', scope: 'local', status: 'stale' },
+      { client: 'omp', scope: 'global', state: 'absent' },
     ];
-    assert.deepEqual(refreshableClientsFrom(rows), ['claude', 'opencode']);
+    assert.deepEqual(refreshableClientsFrom(rows), []);
   });
 });
 
@@ -63,6 +103,7 @@ describe('update plan', () => {
       dryRun: false,
       skipClients: false,
       clients: ['claude'],
+      clientsDeferred: false,
     };
     assert.deepEqual(buildPlan(base), [
       'pull --ff-only /src',
@@ -73,6 +114,18 @@ describe('update plan', () => {
     ]);
     assert.ok(buildPlan({ ...base, full: true })[1].includes('npm ci'));
     assert.deepEqual(buildPlan({ ...base, skipClients: true }).length, 4);
+  });
+
+  test('a deferred refresh set prints the run-time discovery note', () => {
+    const steps = buildPlan({
+      repo: '/src',
+      full: false,
+      dryRun: false,
+      skipClients: false,
+      clients: [],
+      clientsDeferred: true,
+    });
+    assert.ok(steps.at(-1)?.includes('discovered at run time'));
   });
 });
 
@@ -121,8 +174,7 @@ describe('bro update execution', () => {
 
   test('executes the full sequence and refreshes clients through the new entry', async () => {
     const calls: Calls = [];
-    const src = tempDir('bro-upd-run-');
-    await runUpdate(['--clients', 'claude,pi'], recordingDeps(calls));
+    await runUpdate([], recordingDeps(calls));
     assert.deepEqual(
       calls.map(c => c[0]),
       ['pull', 'npm install', 'build', 'pack', 'installGlobal', 'refresh', 'refresh']
@@ -144,20 +196,30 @@ describe('bro update execution', () => {
     );
   });
 
-  test('dry run prints the plan and executes nothing', async () => {
+  test('dry run prints the plan, executes nothing, spawns no discovery', async () => {
     const calls: Calls = [];
     await runUpdate(['--dry-run'], recordingDeps(calls));
-    assert.deepEqual(calls, [], 'a dry run is read-only');
+    assert.deepEqual(calls, [], 'a dry run is read-only — no git, npm, or clients-list spawn');
   });
 
-  test('--clients restricts the refresh set', async () => {
+  test('--clients intersects with the installed set', async () => {
     const calls: Calls = [];
-    const src = tempDir('bro-upd-clients-');
-    await runUpdate(['--clients', 'claude'], recordingDeps(calls));
+    await runUpdate(['--clients', 'claude,pi,absent-host'], recordingDeps(calls));
     const refreshes = calls.filter(c => c[0] === 'refresh');
     assert.deepEqual(
       refreshes.map(c => c[2]),
-      ['claude']
+      ['claude', 'pi'],
+      'absent hosts never install'
+    );
+  });
+
+  test('--skip-clients names the requested set but runs no refresh', async () => {
+    const calls: Calls = [];
+    await runUpdate(['--skip-clients', '--clients', 'claude'], recordingDeps(calls));
+    assert.deepEqual(
+      calls.filter(c => c[0] === 'refresh'),
+      [],
+      'the leg is off'
     );
   });
 });

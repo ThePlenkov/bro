@@ -49,6 +49,9 @@ export interface UpdatePlan {
   dryRun: boolean;
   skipClients: boolean;
   clients: string[];
+  /** The refresh set discovers at run time — a dry run or
+   *  --skip-clients never spawns the discovery (kilo/codeant on #1865). */
+  clientsDeferred: boolean;
 }
 
 function sh(cmd: string, args: string[], cwd: string): void {
@@ -62,9 +65,20 @@ function sh(cmd: string, args: string[], cwd: string): void {
   }
 }
 
+/** The repo root of the caller's checkout — the sibling fallback anchors
+ *  here, not the cwd: a nested directory would otherwise look for
+ *  bro-stable in the wrong parent (kilo on #1865). */
+function callerRepoRoot(): string {
+  const root = gitTry(['rev-parse', '--show-toplevel']);
+  if (root.code === 0 && root.out.trim() !== '') {
+    return root.out.trim();
+  }
+  return process.cwd();
+}
+
 /** The source checkout the fresh build comes from — config `update.repo`
- *  wins; the default is the sibling `bro-stable` of the current repo's
- *  parent (the rig layout: dev and stable checkouts side by side). */
+ *  wins; the default is the sibling `bro-stable` of the caller's repo
+ *  root (the rig layout: dev and stable checkouts side by side). */
 export function resolveSourceRepo(cwd: string, configured: string | undefined): string {
   if (configured !== undefined && configured.trim() !== '') {
     const dir = resolve(configured.trim());
@@ -73,7 +87,7 @@ export function resolveSourceRepo(cwd: string, configured: string | undefined): 
     }
     return dir;
   }
-  const sibling = resolve(dirname(resolve(cwd)), 'bro-stable');
+  const sibling = resolve(dirname(callerRepoRoot()), 'bro-stable');
   if (existsSync(sibling)) {
     return sibling;
   }
@@ -85,16 +99,18 @@ export function resolveSourceRepo(cwd: string, configured: string | undefined): 
 
 /** The installed/stale global host clients — the clients surface's own
  *  verdict; absent clients never refresh (installing a new host is
- *  `bro clients install`, a separate decision). */
+ *  `bro clients install`, a separate decision). The rows carry `state`
+ *  (`installed | stale | absent`); `status` is the legacy spelling. */
 export function refreshableClientsFrom(
-  list: Array<{ client: string; scope: string; status: string }>
+  list: Array<{ client: string; scope: string; state?: string; status?: string }>
 ): string[] {
   const out: string[] = [];
   for (const row of list) {
     if (row.scope !== 'global') {
       continue;
     }
-    if (row.status !== 'installed' && row.status !== 'stale') {
+    const state = row.state ?? row.status;
+    if (state !== 'installed' && state !== 'stale') {
       continue;
     }
     if (!out.includes(row.client)) {
@@ -104,7 +120,9 @@ export function refreshableClientsFrom(
   return out;
 }
 
-/** Every step, printed before anything runs. */
+/** Every step, printed before anything runs. `clientsDeferred` marks the
+ *  refresh set as discoverable only at run time (a dry run or
+ *  --skip-clients never spawns the discovery). */
 export function buildPlan(plan: UpdatePlan): string[] {
   const steps: string[] = [];
   steps.push(`pull --ff-only ${plan.repo}`);
@@ -112,8 +130,12 @@ export function buildPlan(plan: UpdatePlan): string[] {
   steps.push(`build ${plan.repo}`);
   steps.push(`pack + global install ${plan.repo}`);
   if (!plan.skipClients) {
-    for (const client of plan.clients) {
-      steps.push(`refresh client ${client}`);
+    if (plan.clientsDeferred) {
+      steps.push('refresh clients (discovered at run time)');
+    } else {
+      for (const client of plan.clients) {
+        steps.push(`refresh client ${client}`);
+      }
     }
   }
   return steps;
@@ -143,10 +165,11 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
     },
     pack(dir) {
       const cliDir = join(dir, 'packages/cli');
-      for (const f of readdirSync(cliDir)) {
-        if (f.startsWith('broject-bro-') && f.endsWith('.tgz')) {
-          rmSync(join(cliDir, f));
-        }
+      const stale = readdirSync(cliDir).filter(
+        f => f.startsWith('broject-bro-') && f.endsWith('.tgz')
+      );
+      for (const f of stale) {
+        rmSync(join(cliDir, f));
       }
       sh('npm', ['pack', '--pack-destination', '.'], cliDir);
       const tarball = readdirSync(cliDir)
@@ -156,7 +179,9 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
       if (tarball === undefined) {
         throw new CommandError('npm pack produced no tarball', EXIT.error);
       }
-      const sha = gitTry(['rev-parse', '--short', 'HEAD']).out.trim();
+      // the tarball stamps the SOURCE checkout's commit — the caller's
+      // repo is a different repository (kilo/greptile on #1865)
+      const sha = gitTry(['-C', dir, 'rev-parse', '--short', 'HEAD']).out.trim();
       const stamped = join(cliDir, tarball.replace('.tgz', `-${sha}.tgz`));
       renameSync(join(cliDir, tarball), stamped);
       return stamped;
@@ -181,7 +206,8 @@ function realDeps(ctx: { repo: string; globalEntry(): string }): UpdateDeps {
       const rows = JSON.parse(res.stdout) as Array<{
         client: string;
         scope: string;
-        status: string;
+        state?: string;
+        status?: string;
       }>;
       return refreshableClientsFrom(Array.isArray(rows) ? rows : []);
     },
@@ -240,14 +266,39 @@ export function runUpdate(argv: string[], deps?: UpdateDeps): void {
   const clientsFlag = flag(argv, '--clients');
   const cfg = loadConfig(process.cwd(), { update: updateSection }).update as { repo: string };
   const impl = deps ?? realDeps({ repo: cfg.repo, globalEntry: globalEntryPath });
-  const clients =
-    clientsFlag !== undefined
-      ? clientsFlag
-          .split(',')
-          .map(s => s.trim())
-          .filter(Boolean)
-      : impl.refreshableClients();
-  const plan: UpdatePlan = { repo: impl.sourceRepo(), full, dryRun, skipClients, clients };
+  // the requested set intersects the installed/stale verdict — naming an
+  // absent host must not install it (greptile/kilo on #1865); discovery
+  // is lazy: a dry run or --skip-clients never spawns the clients list
+  const refreshLeg = !dryRun && !skipClients;
+  const requested = clientsFlag
+    ?.split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  let clients: string[] = [];
+  let clientsDeferred = false;
+  if (refreshLeg) {
+    const discovered = impl.refreshableClients();
+    if (requested !== undefined) {
+      clients = requested.filter(c => discovered.includes(c));
+      for (const missing of requested.filter(c => !discovered.includes(c))) {
+        console.log(`update: client ${missing} not installed — skipped`);
+      }
+    } else {
+      clients = discovered;
+    }
+  } else if (requested !== undefined) {
+    clients = requested; // the leg is off — the plan still names the set
+  } else {
+    clientsDeferred = true;
+  }
+  const plan: UpdatePlan = {
+    repo: impl.sourceRepo(),
+    full,
+    dryRun,
+    skipClients,
+    clients,
+    clientsDeferred,
+  };
   console.log(`update: source ${plan.repo}${full ? ' (npm ci)' : ''}${dryRun ? ' — DRY RUN' : ''}`);
   for (const step of buildPlan(plan)) {
     console.log(`update: ${step}`);
