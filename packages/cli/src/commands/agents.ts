@@ -32,6 +32,12 @@
  *                       no arg: supervisor down. With a target: stop
  *                       that one agent — idempotent, a gone agent is
  *                       the desired end state, exit 0.
+ *   bro agents steer <id|step> <text> [--interrupt] [--connector <name>]
+ *                       deliver text to a LIVE worker mid-run —
+ *                       --interrupt first cancels the in-flight turn
+ *                       (herdr send-keys esc) so the text becomes the
+ *                       NEXT instruction, not a queued composer
+ *                       follow-up consumed after the current turn.
  *   bro agents log <id|step> [--follow] [--lines <N>]
  *                       tail the agent's recorded .log — the wire
  *                       streams into it, nothing else surfaces it
@@ -140,6 +146,10 @@ function usage(exitCode: ExitCode = 2): never {
                 with a near-identical prompt earns a warning (advisory —
                 the spawn still lands)
   bro agents down [<id|step>] [--connector <name>]
+  bro agents steer <id|step> <text> [--interrupt] [--connector <name>]
+                deliver text to a LIVE worker mid-run; --interrupt cancels
+                the in-flight turn first — a plain prompt only queues
+                behind it. backends without an input channel say so.
   bro agents log <id|step> [--follow] [--lines <N>] [--connector <name>]
   bro agents prune [--connector <name>] [--older-than <N>d] [--json]
                 reap terminal registry entries (exited/lost/stopped —
@@ -1742,6 +1752,52 @@ async function cmdRun(dir: string, env: AgentConnectorEnv, argv: string[]): Prom
   reportSpawn(info, molStep);
 }
 
+/** `bro agents steer <id|step> <text> [--interrupt]` — the ONE call for
+ *  "correct/stop that worker NOW": the connector cancels the in-flight
+ *  turn when --interrupt asks it to, then delivers the text as the next
+ *  instruction with delivery proven (herdr --wait --until working).
+ *  Distinct from `bro msg` (hook-paced inbox, lands between turns) and
+ *  from `down` (a stop, not a correction). */
+async function cmdSteer(dir: string, env: AgentConnectorEnv, argv: string[]): Promise<void> {
+  const pos = positionals(argv, new Set(['--connector']), {
+    strict: true,
+    boolFlags: new Set(['--interrupt']),
+  });
+  const connectorName = flag(argv, '--connector');
+  const interrupt = argv.includes('--interrupt');
+  if (pos.length < 2) {
+    usage();
+  }
+  const [target, ...words] = pos;
+  const text = words.join(' ').trim();
+  if (target === undefined || text === '') {
+    usage();
+  }
+  const { hit, degraded } = await findAgent(dir, env, target, connectorName);
+  if (!hit) {
+    if (degraded.length > 0) {
+      die(`steer: no agent "${target}" found — backend(s) degraded: ${degraded.join('; ')}`);
+    }
+    die(`steer: no agent "${target}"`);
+  }
+  const { conn, agent } = hit;
+  if (conn.steer === undefined || conn.capabilities().steer !== true) {
+    die(
+      `steer: backend ${conn.name} has no live input channel for ${agent.id} — stop it with 'bro agents down ${target}' instead`
+    );
+  }
+  try {
+    const res = await conn.steer(agent.id, text, { interrupt });
+    console.log(
+      `steer → ${agent.id} (${conn.name}) — ${res.interrupted ? 'interrupted + ' : ''}prompt delivered (state: ${res.state})`
+    );
+  } catch (err) {
+    die(
+      `steer: ${agent.id} (${conn.name}) — ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 async function cmdDown(dir: string, env: AgentConnectorEnv, argv: string[]): Promise<void> {
   const pos = positionals(argv, new Set(['--connector']));
   const connectorName = flag(argv, '--connector');
@@ -2232,6 +2288,9 @@ export async function runAgentsCommand(argv: string[]): Promise<void> {
       return;
     case 'down':
       await cmdDown(dir, env, argv.slice(1));
+      return;
+    case 'steer':
+      await cmdSteer(dir, env, argv.slice(1));
       return;
     case 'log':
       await cmdLog(dir, env, argv.slice(1));

@@ -59,6 +59,10 @@ receive it the notify way.
   session waits in the file until its next hook; nothing expires it.
   For anything that must not wait, the events record is the audit —
   but delivery itself is still hook-paced.
+- **Urgent mid-turn steering is NOT msg.** To correct or stop a
+  bro-managed worker NOW, use `bro agents steer <id> <text>
+  --interrupt` — msg lands on the next hook at best. msg is for
+  context that can wait for a turn boundary.
 - **`bro task give` assigns, it does not claim.** The bead's
   `assignee` marks the fleet address; the recipient's own `bd
   --claim`/`bro work enter` is what binds the work.
