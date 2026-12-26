@@ -483,16 +483,43 @@ describe('hooks e2e — post-tool arming', () => {
     });
   });
 
-  test('a configured remote push refspec makes an implicit push unattributable (bro-1854)', () => {
+  const assertConfiguredImplicitPushUnattributable = (input: {
+    config: readonly string[];
+    command?: string;
+  }) => {
     const f = hookFixture();
     inside(f.main, f.root, () => {
       git(['remote', 'add', 'origin', 'https://github.com/o/r'], f.main);
-      git(['config', 'remote.origin.push', 'refs/heads/release:refs/heads/release'], f.main);
+      git(['remote', 'add', 'backup', 'https://github.com/x/foreign'], f.main);
+      if (input.config.length > 0) {
+        git(['config', ...input.config], f.main);
+      }
       writeActStateCacheRow({ repoDir: f.main, encodedRepo: 'o%2Fr', pr: 7, headRef: 'main' });
-      const r = hook(f, 'post-tool', postTool('git push origin'));
+      const r = hook(f, 'post-tool', postTool(input.command ?? 'git push origin'));
       assert.equal(r.code, 0);
       assert.doesNotMatch(readFileSync(join(f.markerDir, 's1.act'), 'utf8'), /^own:#/m);
     });
+  };
+
+  test('a configured remote push refspec makes an implicit push unattributable (bro-1854)', () => {
+    assertConfiguredImplicitPushUnattributable({
+      config: ['remote.origin.push', 'refs/heads/release:refs/heads/release'],
+    });
+  });
+
+  test('matching-mode push.default makes an implicit push unattributable (bro-1854)', () => {
+    assertConfiguredImplicitPushUnattributable({ config: ['push.default', 'matching'] });
+  });
+
+  test('a backup remote.pushDefault makes a bare push unattributable (bro-1854)', () => {
+    assertConfiguredImplicitPushUnattributable({
+      config: ['remote.pushDefault', 'backup'],
+      command: 'git push',
+    });
+  });
+
+  test('a push to an unrelated remote does not claim the origin PR (bro-1854)', () => {
+    assertConfiguredImplicitPushUnattributable({ config: [], command: 'git push backup HEAD' });
   });
 
   test('a cd-prefixed push reads the pushed worktree rather than the hook cwd (bro-1854)', () => {

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
+  actCommandWorkingDirs,
   actOwnershipVerbsInCommand,
   cachedOpenPrForBranch,
   claimActResolutions,
   gitPushTargetsCurrentBranch,
   gitPushWorkingDir,
+  recordActExecution,
+  takeActExecution,
 } from './act-ownership.ts';
 import { git, initRepo, inside } from './testrepo.ts';
 
@@ -15,6 +18,9 @@ const PUSH_BRANCH_FORMS: ReadonlyArray<readonly [string, boolean]> = [
   ['git push', true],
   ['git push origin', true],
   ['git push origin HEAD:main', true],
+  ['git push origin release HEAD', true],
+  ['git push origin release other', false],
+  ['git push origin tag main', false],
   ['git push -o ci.skip origin HEAD', true],
   ['git push --push-option ci.skip origin HEAD', true],
   ['git push --push-option=ci.skip origin HEAD', true],
@@ -158,6 +164,142 @@ describe('act ownership command evidence (bro-1854)', () => {
     });
   });
 
+  test('ownership command working directories follow plainly spelled cd builtins', () => {
+    const startDir = '/repo/main';
+    assert.deepEqual(actCommandWorkingDirs({ command: 'bro act wait', startDir }), [startDir]);
+    assert.deepEqual(
+      actCommandWorkingDirs({ command: 'cd ../feature-a && bro act wait', startDir }),
+      ['/repo/feature-a']
+    );
+    assert.deepEqual(
+      actCommandWorkingDirs({
+        command: 'cd ../feature-a && bro act wait && cd ../feature-b && bro act reply',
+        startDir,
+      }),
+      ['/repo/feature-a', '/repo/feature-b']
+    );
+    assert.equal(
+      actCommandWorkingDirs({ command: "cd '../feature-a' && bro act wait", startDir }),
+      null
+    );
+    assert.equal(actCommandWorkingDirs({ command: '# wait\nbro act wait', startDir }), null);
+    assert.equal(
+      actCommandWorkingDirs({ command: 'cd ../feature-* && bro act wait', startDir }),
+      null
+    );
+    assert.equal(actCommandWorkingDirs({ command: 'cd feature && bro act wait', startDir }), null);
+    assert.equal(
+      actCommandWorkingDirs({ command: 'FOO=bar cd ../feature-a && bro act wait', startDir }),
+      null
+    );
+    assert.equal(
+      actCommandWorkingDirs({ command: 'env -C ../feature-a bro act wait', startDir }),
+      null
+    );
+  });
+
+  test('execution contexts key host call ids and exact claims honor visible invocation counts', () => {
+    const { root, main } = initRepo('bro-act-own-execution-');
+    inside(main, root, () => {
+      const base = { sessionId: 's1', cwd: main, command: 'bro act wait' };
+      recordActExecution({ ...base, toolUseId: 'one' });
+      recordActExecution({ ...base, toolUseId: 'two' });
+      assert.notEqual(takeActExecution({ ...base, toolUseId: 'one' }), null);
+      assert.notEqual(takeActExecution({ ...base, toolUseId: 'two' }), null);
+
+      const journal = join(main, '.git', 'bro', 'act-resolutions');
+      mkdirSync(journal, { recursive: true });
+      const at = Date.now();
+      for (const [offset, pr] of [
+        [0, 7],
+        [1, 8],
+      ] as const) {
+        writeFileSync(
+          join(journal, `${at + offset}-1-1.json`),
+          JSON.stringify({
+            v: 1,
+            at: at + offset,
+            pid: process.pid,
+            cwd: main,
+            verb: 'wait',
+            repo: 'o/r',
+            pr,
+            source: 'branch',
+          })
+        );
+      }
+      const query = { dir: main, verbs: ['wait'], cwd: main, claimer: 'test', since: at - 1 };
+      const first = claimActResolutions(query);
+      const second = claimActResolutions(query);
+      assert.equal(first.length, 1);
+      assert.equal(second.length, 1);
+      assert.deepEqual([...first, ...second].sort(), [7, 8]);
+    });
+  });
+
+  test('exact cwd evidence canonicalizes a symlinked worktree path', () => {
+    const { root, main } = initRepo('bro-act-own-symlink-');
+    inside(main, root, () => {
+      const real = join(root, 'feature-real');
+      const link = join(root, 'feature-link');
+      mkdirSync(real, { recursive: true });
+      symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+      const journal = join(main, '.git', 'bro', 'act-resolutions');
+      mkdirSync(journal, { recursive: true });
+      const at = Date.now();
+      writeFileSync(
+        join(journal, `${at}-1-1.json`),
+        JSON.stringify({
+          v: 1,
+          at,
+          pid: process.pid,
+          cwd: real,
+          verb: 'wait',
+          repo: 'o/r',
+          pr: 7,
+          source: 'branch',
+        })
+      );
+      assert.deepEqual(
+        claimActResolutions({
+          dir: main,
+          verbs: ['wait'],
+          cwd: main,
+          claimer: 'test',
+          since: at - 1,
+          executionCwds: [link],
+        }),
+        [7]
+      );
+    });
+  });
+
+  test('fallback locality keeps a dotdot-prefixed child directory local', () => {
+    const { root, main } = initRepo('bro-act-own-dotdot-');
+    inside(main, root, () => {
+      const journal = join(main, '.git', 'bro', 'act-resolutions');
+      mkdirSync(journal, { recursive: true });
+      const at = Date.now();
+      writeFileSync(
+        join(journal, `${at}-1-1.json`),
+        JSON.stringify({
+          v: 1,
+          at,
+          pid: process.pid,
+          cwd: join(main, '..foo'),
+          verb: 'wait',
+          repo: 'o/r',
+          pr: 7,
+          source: 'branch',
+        })
+      );
+      assert.deepEqual(
+        claimActResolutions({ dir: main, verbs: ['wait'], cwd: main, claimer: 'test' }),
+        [7]
+      );
+    });
+  });
+
   test('exact windows accept sibling-worktree cwd while fallback keeps locality', () => {
     const { root, main } = initRepo('bro-act-own-journal-');
     inside(main, root, () => {
@@ -178,6 +320,24 @@ describe('act ownership command evidence (bro-1854)', () => {
       const query = { dir: main, verbs: ['wait'], cwd: main, claimer: 'test' };
       assert.deepEqual(claimActResolutions(query), []);
       assert.deepEqual(claimActResolutions({ ...query, since: at - 1 }), [7]);
+
+      writeFileSync(join(journal, `${at + 1}-1-2.json`), JSON.stringify({ ...entry, at: at + 1 }));
+      writeFileSync(
+        join(journal, `${at + 2}-1-3.json`),
+        JSON.stringify({ ...entry, at: at + 2, cwd: main, pr: 8 })
+      );
+      assert.deepEqual(
+        claimActResolutions({
+          ...query,
+          since: at - 1,
+          executionCwds: [join(root, 'sibling-worktree')],
+        }),
+        [7]
+      );
+      assert.deepEqual(
+        claimActResolutions({ ...query, since: at - 1, executionCwds: [main] }),
+        [8]
+      );
     });
   });
 });

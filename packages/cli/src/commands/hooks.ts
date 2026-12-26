@@ -166,7 +166,9 @@ import {
   cachedOpenPrForBranch,
   claimActResolutions,
   gitPushTargetsCurrentBranch,
+  gitPushRemoteEvidence,
   gitPushWorkingDir,
+  gitRepoForRemote,
   recordActExecution,
   takeActExecution,
 } from './act-ownership.ts';
@@ -2400,10 +2402,13 @@ function failedAcpEnd(call: AcpToolCall): boolean {
 
 function armAcpToolCall(dir: string, sessionId: string, call: AcpToolCall, cmd: string): string[] {
   if (failedAcpEnd(call)) {
-    armProvenOwnershipEvidence(cmd, sessionId, dir);
+    armProvenOwnershipEvidence(cmd, sessionId, dir, call.toolCallId);
     return [];
   }
-  return armPostTool(cmd, sessionId, dir, { ownership: call.phase === 'end' });
+  return armPostTool(cmd, sessionId, dir, {
+    ownership: call.phase === 'end',
+    toolUseId: call.toolCallId,
+  });
 }
 
 async function acpPostToolGuards(dir: string, sessionId: string): Promise<string[]> {
@@ -2471,7 +2476,7 @@ export async function collectToolCallGuards(
   const announced = typeof input.command === 'string' ? input.command : '';
   const cmd = acpCallCommand(dir, sessionId, call, announced);
   if (call.phase === 'start' && cmd !== '') {
-    recordActExecution({ sessionId, cwd: dir, command: cmd });
+    recordActExecution({ sessionId, cwd: dir, command: cmd, toolUseId: call.toolCallId });
   }
   const lines = armAcpToolCall(dir, sessionId, call, cmd);
   lines.push(...(await acpCompletionLines(dir, sessionId, call, cmd)));
@@ -2694,18 +2699,23 @@ function claimWorktreeArm(
  *  governing-skill citation for mutating bro subcommands (bro-d8s).
  *  `dir` is the session's repo root — hook events run in it, the acp
  *  proxy's in-process arming passes the session's cwd (spec bro-u2eps). */
-function resolutionOwnershipDetail(cmd: string, sessionId: string, dir: string): string {
+function resolutionOwnershipDetail(
+  cmd: string,
+  sessionId: string,
+  dir: string,
+  toolUseId?: string
+): string {
   const verbs = actOwnershipVerbsInCommand(cmd);
   if (sessionId === '' || verbs.length === 0) {
     return '';
   }
-  const execution = takeActExecution({ sessionId, cwd: dir, command: cmd });
+  const execution = takeActExecution({ sessionId, cwd: dir, command: cmd, toolUseId });
   const prs = claimActResolutions({
     dir,
     verbs,
     cwd: dir,
     claimer: `${process.pid}-${Date.now()}`,
-    ...(execution === null ? {} : { since: execution.at }),
+    ...(execution === null ? {} : { since: execution.at, executionCwds: execution.actCwds }),
   });
   return prs.flatMap(pr => [`#${pr}`, `own:#${pr}`]).join('\n');
 }
@@ -2723,19 +2733,80 @@ function sameGitRepository(left: string, right: string): boolean {
   return rightCommon !== null && rightCommon === leftCommon;
 }
 
-function configuredPushRefspec(dir: string): boolean {
+interface ImplicitPushConfigScan {
+  configuredRefspec: boolean;
+  pushDefault: string | null;
+}
+
+function scanImplicitPushConfigLine(
+  scan: ImplicitPushConfigScan,
+  line: string
+): ImplicitPushConfigScan {
+  const separator = line.indexOf('=');
+  if (separator < 0) {
+    return scan;
+  }
+  const key = line.slice(0, separator).toLowerCase();
+  if (key.startsWith('remote.') && key.endsWith('.push')) {
+    return { ...scan, configuredRefspec: true };
+  }
+  return key === 'push.default'
+    ? {
+        ...scan,
+        pushDefault: line
+          .slice(separator + 1)
+          .trim()
+          .toLowerCase(),
+      }
+    : scan;
+}
+
+function implicitPushConfigurationUnclear(dir: string): boolean {
   const result = gitTry(['-C', dir, 'config', '--list'], GIT_SYNC_PROBE_TIMEOUT_MS);
   if (result.code !== 0) {
     return true;
   }
-  return result.out.split('\n').some(line => {
-    const separator = line.indexOf('=');
-    if (separator < 0) {
-      return false;
+  const scan = result.out
+    .split('\n')
+    .reduce<ImplicitPushConfigScan>((scan, line) => scanImplicitPushConfigLine(scan, line), {
+      configuredRefspec: false,
+      pushDefault: null,
+    });
+  if (scan.configuredRefspec) {
+    return true;
+  }
+  return scan.pushDefault !== null && !['simple', 'current', 'upstream'].includes(scan.pushDefault);
+}
+
+function gitConfigValue(dir: string, key: string): string | null {
+  const result = gitTry(['-C', dir, 'config', '--get', key], GIT_SYNC_PROBE_TIMEOUT_MS);
+  return result.code === 0 && result.out.trim() !== '' ? result.out.trim() : null;
+}
+
+function defaultPushRemote(dir: string, branch: string): string {
+  const keys = [`branch.${branch}.pushRemote`, 'remote.pushDefault', `branch.${branch}.remote`];
+  for (const key of keys) {
+    const value = gitConfigValue(dir, key);
+    if (value !== null) {
+      return value;
     }
-    const key = line.slice(0, separator).toLowerCase();
-    return key.startsWith('remote.') && key.endsWith('.push');
-  });
+  }
+  return 'origin';
+}
+
+function sameRemoteRepository(dir: string, remote: string): boolean {
+  const origin = gitRepoForRemote({ dir, remote: 'origin' });
+  const pushed = gitRepoForRemote({ dir, remote });
+  return origin !== null && pushed !== null && origin.toLowerCase() === pushed.toLowerCase();
+}
+
+function pushTargetsOriginRepository(cmd: string, dir: string, branch: string): boolean {
+  const evidence = gitPushRemoteEvidence(cmd);
+  if (!evidence.parsable) {
+    return false;
+  }
+  const remote = evidence.remote ?? defaultPushRemote(dir, branch);
+  return sameRemoteRepository(dir, remote);
 }
 
 function pushOwnershipDetail(cmd: string, dir: string): string {
@@ -2754,19 +2825,30 @@ function pushOwnershipDetail(cmd: string, dir: string): string {
     GIT_SYNC_PROBE_TIMEOUT_MS
   );
   const branch = branchResult.code === 0 ? branchResult.out.trim() : '';
-  const allowImplicit = !configuredPushRefspec(pushDir);
+  const allowImplicit = !implicitPushConfigurationUnclear(pushDir);
   if (branch === '' || !gitPushTargetsCurrentBranch({ command: cmd, branch, allowImplicit })) {
+    return '';
+  }
+  if (!pushTargetsOriginRepository(cmd, pushDir, branch)) {
     return '';
   }
   const pr = cachedOpenPrForBranch({ dir: pushDir, branch });
   return pr === null ? '' : `#${pr}\nown:#${pr}`;
 }
 
-function ownershipDetail(cmd: string, sessionId: string, dir: string, aspect: GateAspect): string {
-  if (aspect !== 'act') {
+function ownershipDetail(
+  cmd: string,
+  sessionId: string,
+  dir: string,
+  probe: { aspect: GateAspect; toolUseId?: string }
+): string {
+  if (probe.aspect !== 'act') {
     return '';
   }
-  return [resolutionOwnershipDetail(cmd, sessionId, dir), pushOwnershipDetail(cmd, dir)]
+  return [
+    resolutionOwnershipDetail(cmd, sessionId, dir, probe.toolUseId),
+    pushOwnershipDetail(cmd, dir),
+  ]
     .filter(detail => detail !== '')
     .join('\n');
 }
@@ -2777,11 +2859,16 @@ function ownershipDetail(cmd: string, sessionId: string, dir: string, aspect: Ga
  *  or a push's mere branch association, so consume them even when the
  *  shell as a whole failed. No journal evidence means no arm — this
  *  cannot resurrect a failed command as ownership. */
-function armProvenOwnershipEvidence(cmd: string, sessionId: string, dir: string): void {
+function armProvenOwnershipEvidence(
+  cmd: string,
+  sessionId: string,
+  dir: string,
+  toolUseId?: string
+): void {
   if (sessionId === '') {
     return;
   }
-  const detail = resolutionOwnershipDetail(cmd, sessionId, dir);
+  const detail = resolutionOwnershipDetail(cmd, sessionId, dir, toolUseId);
   if (detail !== '') {
     armSession(sessionId, 'act', detail, dir);
   }
@@ -2791,13 +2878,15 @@ function armPostTool(
   cmd: string,
   sessionId: string,
   dir: string = process.cwd(),
-  opts: { ownership?: boolean } = {}
+  opts: { ownership?: boolean; toolUseId?: string } = {}
 ): string[] {
   const aspects = classifyArmCommands(cmd);
   if (sessionId) {
     for (const aspect of aspects) {
       const ownership =
-        opts.ownership === false ? '' : ownershipDetail(cmd, sessionId, dir, aspect);
+        opts.ownership === false
+          ? ''
+          : ownershipDetail(cmd, sessionId, dir, { aspect, toolUseId: opts.toolUseId });
       const detail = [armDetail(cmd, aspect), ownership].filter(part => part !== '').join('\n');
       armSession(sessionId, aspect, detail, dir);
     }
@@ -2831,15 +2920,19 @@ function execNudges(cmd: string): string[] {
   }
 }
 
-async function armingLinesForOutcome(
-  outcome: unknown,
-  cmd: string,
-  sessionId: string,
-  dir: string = process.cwd()
-): Promise<string[]> {
+interface ArmingOutcomeInput {
+  outcome: unknown;
+  cmd: string;
+  sessionId: string;
+  dir: string;
+  toolUseId?: string;
+}
+
+async function armingLinesForOutcome(probe: ArmingOutcomeInput): Promise<string[]> {
+  const { outcome, cmd, sessionId, dir, toolUseId } = probe;
   const lines: string[] = [];
   if (outcome !== false) {
-    lines.push(...armPostTool(cmd, sessionId, dir));
+    lines.push(...armPostTool(cmd, sessionId, dir, { toolUseId }));
     // a `gh pr create` in a formula-attested session earns the detached
     // PR-body footer stamp (spec bro-7d5nb §traceability) — same
     // over-approximation as arming: hosts that can't observe the exit
@@ -2858,7 +2951,7 @@ async function armingLinesForOutcome(
         .catch(() => {});
     }
   } else {
-    armProvenOwnershipEvidence(cmd, sessionId, dir);
+    armProvenOwnershipEvidence(cmd, sessionId, dir, toolUseId);
   }
   if (outcome === true) {
     lines.push(...execNudges(cmd));
@@ -2948,7 +3041,15 @@ async function emitPostTool(input: HookInput): Promise<void> {
   // failure. A host that cannot observe outcomes (Codex PostToolUse
   // fires on non-zero exits) over-approximates: a false arm costs one
   // probe that finds nothing, a missed arm loses the gate entirely.
-  lines.push(...(await armingLinesForOutcome(outcome, cmd, sessionId)));
+  lines.push(
+    ...(await armingLinesForOutcome({
+      outcome,
+      cmd,
+      sessionId,
+      dir: process.cwd(),
+      toolUseId: callIdOf(input),
+    }))
+  );
   // connector postTool probes run on every event — a failed exec is
   // still a delivery tick for a drained mailbox (notify). Guards read
   // the same journaled tail — one parallel flight with the probes
@@ -3200,7 +3301,12 @@ async function emitPreTool(input: HookInput): Promise<void> {
   const tool = typeof input.tool_name === 'string' ? input.tool_name : '';
   const toolInput = (input.tool_input ?? {}) as Record<string, unknown>;
   const cmd = typeof toolInput.command === 'string' ? toolInput.command : '';
-  recordActExecution({ sessionId, cwd: process.cwd(), command: cmd });
+  recordActExecution({
+    sessionId,
+    cwd: process.cwd(),
+    command: cmd,
+    toolUseId: callIdOf(input),
+  });
   const earlyBlock = await preToolEarlyBlock(sessionId, input, tool, toolInput);
   if (earlyBlock !== null) {
     emitPreToolDeny(earlyBlock);
@@ -3299,6 +3405,7 @@ function emitPermission(input: HookInput): boolean {
     sessionId: typeof input.session_id === 'string' ? input.session_id : '',
     cwd: process.cwd(),
     command: cmd,
+    toolUseId: callIdOf(input),
   });
   // the session cap — the devin client sends no pre-tool event, so its
   // permission request is where a session start is caught (spec

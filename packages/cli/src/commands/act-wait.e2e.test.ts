@@ -101,6 +101,7 @@ interface OwnershipHookInput extends RepoRef {
   command: string;
   sessionId?: string;
   success?: boolean;
+  toolUseId?: string;
 }
 
 function ownershipHook({
@@ -109,6 +110,7 @@ function ownershipHook({
   command,
   sessionId = 's1',
   success = true,
+  toolUseId,
 }: OwnershipHookInput) {
   return runCli(['hooks', event], {
     cwd: main,
@@ -116,6 +118,7 @@ function ownershipHook({
       session_id: sessionId,
       tool_name: 'exec',
       tool_input: { command },
+      ...(toolUseId === undefined ? {} : { tool_use_id: toolUseId }),
       ...(event === 'post-tool' ? { tool_response: { success } } : {}),
     }),
   });
@@ -131,10 +134,16 @@ describe('act ownership — resolution-time recording (bro-1854)', () => {
     inside(main, root, () => {
       writeOwnershipHost({ main });
       const command = 'bro act wait --interval 1 --timeout 1';
-      assert.equal(ownershipHook({ main, event: 'pre-tool', command }).code, 0);
+      assert.equal(
+        ownershipHook({ main, event: 'pre-tool', command, toolUseId: 'call-1' }).code,
+        0
+      );
       const r = runCli(['act', 'wait', '--interval', '1', '--timeout', '1'], { cwd: main });
       assert.equal(r.code, 0, r.stderr);
-      assert.equal(ownershipHook({ main, event: 'post-tool', command }).code, 0);
+      assert.equal(
+        ownershipHook({ main, event: 'post-tool', command, toolUseId: 'call-1' }).code,
+        0
+      );
       const lines = actMarker({ main }).split('\n');
       assert.equal(lines.filter(line => line === 'own:#7').length, 1);
     });

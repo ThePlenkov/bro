@@ -60,19 +60,33 @@ Hooks remain host-free. The post-tool hook for the same shell tool call
 correlates journal entries with the command that just ran:
 
 - the pre-tool and permission hooks opportunistically record an
-  execution-context row keyed by session, cwd, and exact command text;
+  execution-context row keyed by session, hook cwd, host tool-call id,
+  and exact command text;
+- the execution row also records the working directories in which the
+  bounded shell parser can prove the visible ownership verbs run. This
+  keeps overlapping `cd ../worktree && bro act …` calls from claiming
+  each other's sibling-worktree entries merely because they share hook
+  cwd, verb, and command shape;
 - the post-tool hook reads that row and accepts entries whose resolution
-  time lies inside the tool-call execution window;
+  time lies inside the tool-call execution window and whose cwd matches
+  one parsed execution cwd after canonicalizing symlinked paths that
+  still exist. A command whose comment/multiline shape the small lexer
+  cannot prove is unparsable rather than an empty execution-cwd list.
+Wildcard `cd` operands, plain relative operands vulnerable to `CDPATH`,
+assignment-prefixed `cd`, and `env -C`/`--chdir` execution are likewise
+unknown rather than falsely exact directories. An unparsable command
+keeps the weaker
+  time+command evidence rather than blocking the hook;
 - when a host does not fire either pre-event (Devin is one), the hook
-  degrades to matching ownership verbs plus cwd locality, newest first;
+  degrades to matching ownership verbs plus hook-cwd locality, newest
+  first;
+- either exact or fallback correlation consumes at most as many entries
+  per verb as the command text visibly invoked, so one post-tool event
+  cannot drain every overlapping call's records;
 - entries are consumed by atomic rename, so two post-tool hooks cannot
   both consume the same entry;
 - entries are verb-matched (`wait` entries only for `act wait`, and so
   on), and unconsumed entries expire;
-- exact execution-window correlation is not cwd-rejected when the shell
-  `cd`s into a sibling linked worktree: session+command+time already
-  carry the attribution. The weaker no-pre-event fallback keeps cwd
-  locality as its parallel-session guard;
 - proof-bearing entries are consumed even when the compound shell later
   fails (`bro act resolve … && false`): the mutation evidence is real
   even though the shell's success-only arming heuristic is not;
@@ -82,15 +96,15 @@ correlates journal entries with the command that just ran:
   the exact execution-window journal evidence; a missing completion can
   never grow the bounded map.
 
-Exact attribution is impossible in the general case because hosts do
-not expose their hook session id or tool-call id to child processes and
-parallel sessions may run identical commands. This design chooses the
-strongest available local evidence in order: exact session/command
-execution window, atomic consumption, verb match, cwd locality, then
-recency. Cross-attribution of identical simultaneous implicit commands
-in the same cwd remains a documented edge; both commands are ownership
-commands in the same repository, so the failure cost is an extra sweep
-probe rather than a hidden uncovered PR.
+Exact attribution is impossible in the fully general case because hosts
+do not expose hook identifiers to child processes and an unrestricted
+shell can hide its execution cwd. This design chooses the strongest
+available local evidence in order: exact session/tool-call/command
+execution window, parsed execution cwd, bounded invocation counts,
+atomic consumption, verb match, hook-cwd locality, then recency. Truly
+indistinguishable simultaneous implicit commands in the same cwd remain
+a documented edge; unparsable cwd evidence degrades conservatively
+rather than blocking either command.
 
 Thread-id mutations (`reply`, `resolve`, `resolve --unresolve`) use a
 stricter attribution rule than ordinary target resolution: explicit and
@@ -161,8 +175,17 @@ that encode dry-run/delete are rejected; clusters ending in push-option
 `-o` still consume their separate value. A push without a written
 refspec is also unattributable when any configured `remote.*.push`
 refspec exists, because that configuration can replace the checked-out
-branch as the push source; explicit `HEAD`/current-branch refspecs remain
-attributable. Because the hook shell tokenizer drops
+branch as the push source, or when `push.default` is outside the
+current-branch modes (`simple`, `current`, and `upstream`) because
+`matching`/`nothing` cannot prove the checked-out branch was pushed.
+Explicit `HEAD`/current-branch refspecs remain attributable, and every
+written refspec is checked so a multi-branch push still records the
+current-branch PR when one of its refspecs pushes that branch. Git's
+`tag <name>` shorthand is not branch evidence. Before the cached origin
+association is used, the positional or implicitly resolved remote is
+compared with origin as a normalized repository identity; unrelated
+backup remotes therefore remain unattributed, as do unresolvable remote
+references. Because the hook shell tokenizer drops
 quoted payloads, quoted refspecs are unparsable and therefore outside
 the first implementation rather than optimistically treated as bare
 pushes. A refspec that pushes some other branch is not attributed to

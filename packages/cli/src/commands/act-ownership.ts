@@ -6,17 +6,18 @@
  * and fail-open: the journal is evidence for the coverage sweep, never
  * a gate on the command that wrote it.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   GIT_SYNC_PROBE_TIMEOUT_MS,
   gitCommonDir,
@@ -65,6 +66,8 @@ interface ExecutionContext {
   at: number;
   sessionId: string;
   cwd: string;
+  toolUseId: string;
+  actCwds: string[] | null;
 }
 
 interface ResolutionTarget {
@@ -92,6 +95,7 @@ export interface ActCommandExecution {
   sessionId: string;
   cwd: string;
   command: string;
+  toolUseId?: string;
 }
 
 interface ExecutionLocation extends ActCommandExecution {
@@ -117,12 +121,13 @@ interface ResolutionQuery {
   since?: number;
   cwd: string;
   claimer: string;
+  executionCwds?: readonly string[] | null;
 }
 
 interface ClaimCursor extends ResolutionQuery {
   root: string;
   verbSet: Set<string>;
-  fallbackCounts?: Map<string, number>;
+  invocationCounts: Map<string, number>;
   until: number;
   windowSince?: number;
 }
@@ -170,7 +175,6 @@ interface CacheRowProbe {
 }
 
 let activeVerb: string | undefined;
-let sequence = 0;
 const journaled = new Set<string>();
 
 /** The dispatch layer's current act verb. One CLI process runs one act
@@ -245,7 +249,6 @@ export function journalActResolution(target: ResolutionTarget): void {
       return;
     }
     mkdirSync(root, { recursive: true });
-    sequence += 1;
     const entry: ResolutionEntry = {
       v: 1,
       at: Date.now(),
@@ -256,7 +259,7 @@ export function journalActResolution(target: ResolutionTarget): void {
       pr: target.pr,
       source: target.source,
     };
-    const file = join(root, `${entry.at}-${entry.pid}-${sequence}.json`);
+    const file = join(root, `${entry.at}-${entry.pid}-${randomUUID()}.json`);
     writeAtomic({ path: file, text: JSON.stringify(entry) });
     pruneJsonFiles({ root, ttlMs: JOURNAL_TTL_MS });
   } catch {
@@ -300,6 +303,8 @@ function executionPath(location: ExecutionLocation): string {
     .update('\0')
     .update(location.cwd)
     .update('\0')
+    .update(location.toolUseId ?? '')
+    .update('\0')
     .update(location.command)
     .digest('hex');
   return join(location.root, `${key}.json`);
@@ -332,6 +337,8 @@ export function recordActExecution(ctx: ActCommandExecution): void {
       at: Date.now(),
       sessionId: ctx.sessionId,
       cwd: ctx.cwd,
+      toolUseId: ctx.toolUseId ?? '',
+      actCwds: actCommandWorkingDirs({ command: ctx.command, startDir: ctx.cwd }),
     };
     writeAtomic({ path, text: JSON.stringify(row) });
     pruneJsonFiles({ root: location.root, ttlMs: EXECUTION_TTL_MS });
@@ -346,6 +353,9 @@ function executionRowValid(row: Partial<ExecutionContext>, ctx: ActCommandExecut
     Number.isInteger(row.at),
     row.sessionId === ctx.sessionId,
     row.cwd === ctx.cwd,
+    row.toolUseId === (ctx.toolUseId ?? ''),
+    row.actCwds === null ||
+      (Array.isArray(row.actCwds) && row.actCwds.every(cwd => typeof cwd === 'string')),
     Date.now() - Number(row.at) <= EXECUTION_TTL_MS,
   ].every(Boolean);
 }
@@ -389,19 +399,36 @@ function readResolution(probe: PathProbe): ResolutionEntry | null {
 }
 
 function cwdLocal(probe: CwdProbe): boolean {
-  const rel = relative(probe.hookCwd, probe.entryCwd);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  const rel = relative(canonicalCwd(probe.hookCwd), canonicalCwd(probe.entryCwd));
+  return rel === '' || (!(rel === '..' || rel.startsWith(`..${sep}`)) && !isAbsolute(rel));
 }
 
-/** Exact execution-window correlation already binds session and command,
- *  so it must not reject an act that cd'ed into a sibling worktree of the
- *  same repository. The weaker post-only fallback keeps cwd locality as
- *  its parallel-session guard. */
+/** Exact execution-window correlation uses the ownership command's parsed
+ *  working directories when the bounded shell subset can prove them. An
+ *  unparsable command keeps time+command evidence alone; the weaker
+ *  post-only fallback keeps hook-cwd locality as its parallel-session
+ *  guard. */
+function canonicalCwd(cwd: string): string {
+  try {
+    return realpathSync(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
+function exactCwdEvidence(probe: EntryProbe): boolean {
+  if (probe.cursor.executionCwds === undefined || probe.cursor.executionCwds === null) {
+    return true;
+  }
+  const entryCwd = canonicalCwd(probe.entry.cwd);
+  return probe.cursor.executionCwds.some(cwd => canonicalCwd(cwd) === entryCwd);
+}
+
 function cwdEvidence(probe: EntryProbe): boolean {
-  return (
-    probe.cursor.windowSince !== undefined ||
-    cwdLocal({ entryCwd: probe.entry.cwd, hookCwd: probe.cursor.cwd })
-  );
+  if (probe.cursor.windowSince !== undefined) {
+    return exactCwdEvidence(probe);
+  }
+  return cwdLocal({ entryCwd: probe.entry.cwd, hookCwd: probe.cursor.cwd });
 }
 
 function consume(probe: ConsumeProbe): boolean {
@@ -425,11 +452,8 @@ function withinWindow(probe: EntryProbe): boolean {
   ].every(Boolean);
 }
 
-function fallbackAvailable(probe: EntryProbe): boolean {
-  if (probe.cursor.fallbackCounts === undefined) {
-    return true;
-  }
-  return (probe.cursor.fallbackCounts.get(probe.entry.verb) ?? 0) > 0;
+function invocationAvailable(probe: EntryProbe): boolean {
+  return (probe.cursor.invocationCounts.get(probe.entry.verb) ?? 0) > 0;
 }
 
 function entryAcceptable(probe: EntryProbe): boolean {
@@ -438,7 +462,7 @@ function entryAcceptable(probe: EntryProbe): boolean {
     cwdEvidence(probe),
     Date.now() - probe.entry.at <= JOURNAL_TTL_MS,
     withinWindow(probe),
-    fallbackAvailable(probe),
+    invocationAvailable(probe),
   ].every(Boolean);
 }
 
@@ -450,13 +474,10 @@ function countVerbs(verbs: string[]): Map<string, number> {
   return counts;
 }
 
-function noteFallbackConsumed(probe: EntryProbe): void {
-  if (probe.cursor.fallbackCounts === undefined) {
-    return;
-  }
-  probe.cursor.fallbackCounts.set(
+function noteInvocationConsumed(probe: EntryProbe): void {
+  probe.cursor.invocationCounts.set(
     probe.entry.verb,
-    (probe.cursor.fallbackCounts.get(probe.entry.verb) ?? 0) - 1
+    (probe.cursor.invocationCounts.get(probe.entry.verb) ?? 0) - 1
   );
 }
 
@@ -467,7 +488,7 @@ function claimResolution(probe: ClaimProbe): number | null {
   if (!consume({ path: probe.path, claimer: probe.cursor.claimer })) {
     return null;
   }
-  noteFallbackConsumed(probe);
+  noteInvocationConsumed(probe);
   return probe.entry.pr;
 }
 
@@ -476,16 +497,17 @@ function claimCursor(query: ResolutionQuery, root: string): ClaimCursor {
     ...query,
     root,
     verbSet: new Set(query.verbs),
-    fallbackCounts: query.since === undefined ? countVerbs(query.verbs) : undefined,
+    invocationCounts: countVerbs(query.verbs),
     until: Date.now(),
     windowSince: query.since === undefined ? undefined : query.since - CLOCK_SKEW_MS,
   };
 }
 
 /** Consume matching resolution entries and return their PR numbers.
- *  With `since`, every in-window entry is eligible; without it (hosts
- *  with no pre-event), only as many newest entries per verb as the command
- *  text visibly invoked are eligible. Atomic rename makes consumption
+ *  With `since`, in-window entries are eligible; without it (hosts
+ *  with no pre-event), recency is the only time evidence. Either way only
+ *  as many newest entries per verb as the command text visibly invoked are
+ *  eligible. Atomic rename makes consumption
  *  single-owner even when post-tool hooks race. */
 export function claimActResolutions(query: ResolutionQuery): number[] {
   try {
@@ -534,7 +556,13 @@ function cdArgument(args: readonly string[]): string | null {
   if (target.startsWith('-')) {
     return null;
   }
-  return target.includes('~') ? null : target;
+  if (['~', '*', '?', '[', ']'].some(char => target.includes(char))) {
+    return null;
+  }
+  if (!target.includes('/') && !target.startsWith('.')) {
+    return null;
+  }
+  return target;
 }
 
 function chdirTarget(words: readonly string[]): string | null | undefined {
@@ -673,6 +701,9 @@ function parsablePushCommand(command: string): string | null {
     (char, index) =>
       char === '#' && (index === 0 || SHELL_WHITESPACE.has(command.at(index - 1) ?? ''))
   );
+  if (commentIndex >= 0 && command.includes('\n', commentIndex)) {
+    return null;
+  }
   const uncommented = commentIndex < 0 ? command : command.slice(0, commentIndex);
   const unparsable = ['"', "'", '(', ')', '{', '}', '`', '$', '\\', ';', '|', '\n'];
   if (unparsable.some(char => uncommented.includes(char))) {
@@ -706,14 +737,24 @@ function noteBranchMutation(scan: PushCwdScan, words: readonly string[]): PushCw
   return isBranchMutationWords(words) ? { ...scan, unknown: true } : scan;
 }
 
-interface PushCwdScan {
+interface ShellCwdScan {
   cwd: string;
-  pushCwd: string | null;
   unknown: boolean;
+}
+
+interface PushCwdScan extends ShellCwdScan {
+  pushCwd: string | null;
   pushes: number;
 }
 
-function noteChdir(scan: PushCwdScan, target: string | null | undefined): PushCwdScan {
+interface ActCwdScan extends ShellCwdScan {
+  actCwds: string[];
+}
+
+function noteChdir<TScan extends ShellCwdScan>(
+  scan: TScan,
+  target: string | null | undefined
+): TScan {
   if (target === undefined) {
     return scan;
   }
@@ -723,7 +764,10 @@ function noteChdir(scan: PushCwdScan, target: string | null | undefined): PushCw
   return { ...scan, cwd: resolve(scan.cwd, target) };
 }
 
-function noteDirectoryStack(scan: PushCwdScan, words: readonly string[]): PushCwdScan {
+function noteDirectoryStack<TScan extends ShellCwdScan>(
+  scan: TScan,
+  words: readonly string[]
+): TScan {
   if (words.at(0) === 'pushd') {
     return { ...scan, unknown: true };
   }
@@ -737,11 +781,64 @@ function notePush(scan: PushCwdScan, words: readonly string[]): PushCwdScan {
   return { ...scan, pushes: scan.pushes + 1, pushCwd: scan.cwd };
 }
 
+function assignmentPrefixedCd(words: readonly string[]): boolean {
+  const cdIndex = words.indexOf('cd');
+  if (cdIndex <= 0) {
+    return false;
+  }
+  return words.slice(0, cdIndex).some(word => word.includes('='));
+}
+
+function envChdirWords(words: readonly string[]): boolean {
+  if (words.at(0) !== 'env') {
+    return false;
+  }
+  return words.slice(1).some(word => word === '-C' || word.startsWith('--chdir'));
+}
+
+function noteHiddenChdir<TScan extends ShellCwdScan>(scan: TScan, words: readonly string[]): TScan {
+  return assignmentPrefixedCd(words) || envChdirWords(words) ? { ...scan, unknown: true } : scan;
+}
+
 function scanPushSegment(scan: PushCwdScan, words: readonly string[]): PushCwdScan {
   return notePush(
-    noteBranchMutation(noteDirectoryStack(noteChdir(scan, chdirTarget(words)), words), words),
+    noteBranchMutation(
+      noteDirectoryStack(noteHiddenChdir(noteChdir(scan, chdirTarget(words)), words), words),
+      words
+    ),
     words
   );
+}
+
+function noteActCwd(scan: ActCwdScan, words: readonly string[]): ActCwdScan {
+  if (ownershipVerbInWords(words) === null) {
+    return scan;
+  }
+  return scan.actCwds.includes(scan.cwd) ? scan : { ...scan, actCwds: [...scan.actCwds, scan.cwd] };
+}
+
+function scanActSegment(scan: ActCwdScan, words: readonly string[]): ActCwdScan {
+  return noteActCwd(
+    noteDirectoryStack(noteHiddenChdir(noteChdir(scan, chdirTarget(words)), words), words),
+    words
+  );
+}
+
+/** Working directories in which this command's visible ownership verbs run,
+ *  or null when the bounded shell subset cannot prove them. This is not a
+ *  full shell interpreter: it exists only to keep exact-window journal
+ *  correlation from charging a sibling worktree's resolution to the wrong
+ *  parallel shell call. */
+export function actCommandWorkingDirs(probe: PushCwdProbe): string[] | null {
+  const command = parsablePushCommand(probe.command);
+  if (command === null) {
+    return null;
+  }
+  const scan = shellCommandSegments(command).reduce<ActCwdScan>(
+    (scan, words) => scanActSegment(scan, words),
+    { cwd: probe.startDir, unknown: false, actCwds: [] }
+  );
+  return scan.unknown ? null : scan.actCwds;
 }
 
 /** The working directory of ONE simple current-branch push command. Shell
@@ -879,7 +976,34 @@ function pushSegmentTargetsBranch(probe: PushSegmentProbe): boolean {
   if (positional.length <= 1) {
     return probe.allowImplicit;
   }
-  return refspecTargetsBranch({ refspec: positional.at(1) ?? '', branch: probe.branch });
+  const refspecs = positional.slice(1);
+  if (refspecs.includes('tag')) {
+    return false;
+  }
+  return refspecs.some(refspec => refspecTargetsBranch({ refspec, branch: probe.branch }));
+}
+
+export interface PushRemoteEvidence {
+  parsable: boolean;
+  remote: string | null;
+}
+
+/** The positional remote of the one plainly parsable push in a command, or
+ *  null when the push uses Git's implicit remote resolution. */
+export function gitPushRemoteEvidence(command: string): PushRemoteEvidence {
+  const parsable = parsablePushCommand(command);
+  if (parsable === null) {
+    return { parsable: false, remote: null };
+  }
+  const pushes = shellCommandSegments(parsable).filter(words => isPushWords(words));
+  if (pushes.length !== 1) {
+    return { parsable: false, remote: null };
+  }
+  const positional = pushPositionalArgs(pushes.at(0)?.slice(2) ?? []);
+  if (positional === null || positional.length === 0) {
+    return { parsable: positional !== null, remote: null };
+  }
+  return { parsable: true, remote: positional.at(0) ?? null };
 }
 
 export function gitPushTargetsCurrentBranch(probe: BranchCommand): boolean {
@@ -923,20 +1047,32 @@ function cachedOpenPr(probe: CacheRowProbe): number | null {
   return usable ? Number(state?.pr) : null;
 }
 
-function localRepo(dir: string): string | null {
-  const remote = gitTry(['-C', dir, 'remote', 'get-url', 'origin'], GIT_SYNC_PROBE_TIMEOUT_MS);
-  if (remote.code !== 0) {
-    return null;
-  }
-  if (remote.out.trim() === '') {
-    return null;
-  }
+interface RemoteProbe {
+  dir: string;
+  remote: string;
+}
+
+function repoFromUrl(url: string): string | null {
   try {
-    const parts = normalizeRemote(remote.out.trim()).split('/');
+    const parts = normalizeRemote(url).split('/');
     return parts.length >= 3 ? parts.slice(1).join('/') : null;
   } catch {
     return null;
   }
+}
+
+/** Repository identity for a configured remote name or a literal push URL. */
+export function gitRepoForRemote(probe: RemoteProbe): string | null {
+  const remote = gitTry(
+    ['-C', probe.dir, 'remote', 'get-url', probe.remote],
+    GIT_SYNC_PROBE_TIMEOUT_MS
+  );
+  const url = remote.code === 0 && remote.out.trim() !== '' ? remote.out.trim() : probe.remote;
+  return repoFromUrl(url);
+}
+
+function localRepo(dir: string): string | null {
+  return gitRepoForRemote({ dir, remote: 'origin' });
 }
 
 function decimalSuffix(value: string): boolean {
