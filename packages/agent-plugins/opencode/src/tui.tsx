@@ -394,6 +394,52 @@ interface BoardFeed {
   stop: () => void;
 }
 
+/* rpc readiness — bro-oa7                                              */
+/* -------------------------------------------------------------------- */
+
+/** The server plugin's load state read off the host's plugin list.
+ *  Shape from the host schema: entries carry `id` and a tagged
+ *  `state` — `{status:'active'} | {status:'failed', error}` — and a
+ *  plugin still loading is simply ABSENT from the list. Detection is
+ *  deliberately strict: bro's entry is the one with `id === 'bro'`;
+ *  anything unparseable is 'unknown', never a false proof of absence. */
+export function broServerPluginState(
+  listResponse: unknown
+): 'active' | 'failed' | 'absent' | 'unknown' {
+  const resp = objectRecord(listResponse);
+  if (!Array.isArray(resp.data)) return 'unknown';
+  for (const entry of resp.data) {
+    const e = objectRecord(entry);
+    if (e.id !== 'bro') continue;
+    const state = objectRecord(e.state);
+    if (state.status === 'active') return 'active';
+    if (state.status === 'failed') return 'failed';
+  }
+  return 'absent';
+}
+
+/** May the first board read fire without hitting an unregistered
+ *  contract? `false` only on positive evidence — bro is in the host's
+ *  plugin inventory but not yet active. Everything else (older host
+ *  without the plugin API, shape drift, a probe error, a failed plugin)
+ *  degrades to the pre-fix behavior: read now, retry ladder absorbs.
+ *  The server never waits for plugins (host design, bro-oa7), so
+ *  'absent' is the only state worth waiting out. */
+async function serverPluginReady(context: Plugin.Context): Promise<boolean> {
+  const client = context.client as {
+    plugin?: { list?: (args?: unknown) => Promise<unknown> };
+  };
+  if (typeof client.plugin?.list !== 'function') return true;
+  try {
+    const state = broServerPluginState(await client.plugin.list({}));
+    // 'unknown' is shape drift — waiting on a state machine we cannot
+    // read is pointless, so only positive absence holds the read back
+    return state !== 'absent';
+  } catch {
+    return true;
+  }
+}
+
 /** The location-keyed board feed. Reads never queue behind another
  *  project's read, stale responses die at the boundary, and retry timers
  *  belong to the feed teardown instead of leaking past plugin reloads. */
@@ -403,6 +449,13 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
   const retryTimers = new Set<ReturnType<typeof setTimeout>>();
   let failures = 0;
   let stopped = false;
+  // rpc-readiness gate (bro-oa7): 'unknown' until the first probe,
+  // 'waiting' while bro is positively absent from the host inventory,
+  // 'done' once the contract must be registered (or detection gave up).
+  // The server never waits for plugins — firing the board read before
+  // registration is one 400 in the service log on every single boot.
+  let readiness: 'unknown' | 'waiting' | 'done' = 'unknown';
+  let waitedMs = 0;
 
   const directory = (): string | undefined => contextDirectory({ context });
   const read = (targetDirectory: string): Promise<unknown> =>
@@ -432,12 +485,37 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
     retryTimers.add(timer);
   };
 
+  const reprobe = (targetDirectory: string): void => {
+    const timer = setTimeout(() => {
+      retryTimers.delete(timer);
+      void refresh(targetDirectory);
+    }, 500);
+    retryTimers.add(timer);
+  };
+
   const refresh = async (targetDirectory = directory()): Promise<void> => {
     if (targetDirectory === undefined) {
       setBoard(null);
       return;
     }
     if (!current(targetDirectory) || inflight.has(targetDirectory)) return;
+    if (readiness !== 'done') {
+      // positive absence holds the read back — this is the whole fix:
+      // a board fetch into an unregistered contract is one logged 400
+      // per boot. The bypass bound keeps detection drift (renamed id,
+      // changed inventory shape) from silencing the board forever:
+      // past it, the pre-fix behavior takes over and the ladder absorbs.
+      if (await serverPluginReady(context)) {
+        readiness = 'done';
+      } else if (waitedMs < 10_000) {
+        readiness = 'waiting';
+        waitedMs += 500;
+        reprobe(targetDirectory);
+        return;
+      } else {
+        readiness = 'done';
+      }
+    }
     inflight.add(targetDirectory);
     try {
       applyResult(targetDirectory, await read(targetDirectory));
@@ -469,8 +547,16 @@ function createBoardFeed({ context }: ContextValue): BoardFeed {
   // Host data events are the closest public invalidation signal opencode
   // exposes; they make the common location switch immediate while the
   // one-second local reconcile remains the no-event fallback.
-  const stopDataListen = context.data.listen(() => {
+  const stopDataListen = context.data.listen(event => {
     reconcileLocation();
+    // the host publishes plugin.updated (empty payload) as each plugin
+    // settles — while the readiness gate is open it is the prompt
+    // re-probe, so the first board read lands the moment registration
+    // completes rather than up to 500ms later
+    const details = objectRecord(event).details;
+    if (readiness === 'waiting' && objectRecord(details).type === 'plugin.updated') {
+      void refresh();
+    }
   });
 
   const stop = (): void => {
