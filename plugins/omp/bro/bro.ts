@@ -9621,7 +9621,10 @@ function ledgerFacade(opts = {}) {
 	const open = () => opening ??= openLedgerStore(dbPath);
 	const store = async () => {
 		const h = await open();
-		if (!h.ok) throw new Error(`ledger store unavailable at ${h.path}: ${h.reason}`);
+		if (!h.ok) {
+			opening = void 0;
+			throw new Error(`ledger store unavailable at ${h.path}: ${h.reason}`);
+		}
 		return h.store;
 	};
 	/** Opportunistic drain on the same connection — the size/ino cursor

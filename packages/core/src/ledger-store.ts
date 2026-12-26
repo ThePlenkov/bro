@@ -1657,6 +1657,11 @@ export function ledgerFacade(
   const store = async (): Promise<LedgerStore> => {
     const h = await open();
     if (!h.ok) {
+      // a failed open must not poison the process — a transient SQLite
+      // lock during the first open would otherwise fail every later
+      // write for the lifetime of the serve process. Clearing the cache
+      // makes the next call reopen; a successful open is unaffected.
+      opening = undefined;
       throw new Error(`ledger store unavailable at ${h.path}: ${h.reason}`);
     }
     return h.store;

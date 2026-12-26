@@ -681,6 +681,25 @@ test('registerSession lifecycle: spawn failure ends the row, retry re-registers 
   }
 });
 
+test('a failed ledger open is retried on the next call — no poisoned cache', async () => {
+  const dir = caseDir('facade-reopen');
+  const dbPath = join(dir, 'ledger.db');
+  // the first open fails (a transient lock during open/migration reads
+  // the same) — the facade must reopen on the next call, not cache the
+  // failure for the process lifetime
+  writeFileSync(dbPath, 'definitely not a sqlite database');
+  const facade = ledgerFacade({
+    dbPath,
+    env: { BRO_HOOK_SPOOL: '0', XDG_STATE_HOME: join(dir, 'xdg') } as NodeJS.ProcessEnv,
+  });
+  await assert.rejects(() => facade.sessions(), /ledger store unavailable/);
+  // the transient condition clears (the db file is replaced) — the next
+  // call must succeed through the same facade instance
+  rmSync(dbPath);
+  const sessions = await facade.sessions();
+  assert.deepEqual(sessions, []);
+});
+
 test('guarded migration: a pre-tree ledger gains the columns; re-opening is a no-op', async () => {
   const dir = caseDir('edge-migration');
   const dbPath = join(dir, 'ledger.db');

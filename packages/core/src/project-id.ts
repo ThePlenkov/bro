@@ -145,21 +145,41 @@ export async function projectProbeAsync(dir: string): Promise<ProjectProbe> {
     }
   }
   // confirmed no origin — the common dir decides, probed DIRECTLY so a
-  // timeout stays distinguishable from a confirmed absence (the cached
-  // async twin folds both into null)
-  const commonProbe = await gitTryAsync(['-C', dir, 'rev-parse', '--git-common-dir']);
-  if (commonProbe.code === GIT_TIMEOUT_CODE) {
+  // timeout (code 124) stays distinguishable from a confirmed absence
+  // (the cached async twin folds both into null).
+  // --path-format=absolute matches the sync twin's identity exactly — no
+  // relative-path join to get wrong across symlinked aliases. The
+  // pre-2.31 fallback canonicalizes `dir` before joining, because a
+  // relative `../.git` must resolve against the PHYSICAL cwd, not the
+  // alias.
+  const primary = await gitTryAsync([
+    '-C',
+    dir,
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-common-dir',
+  ]);
+  if (primary.code === GIT_TIMEOUT_CODE) {
     return { kind: 'slow' };
   }
-  const commonDir = commonProbe.out.trim();
-  if (commonProbe.code !== 0 || commonDir === '') {
-    return { kind: 'no-git' };
+  let commonDir = primary.code === 0 ? primary.out.trim() : '';
+  if (commonDir === '') {
+    // a failure here is ambiguous — not a repository, or git < 2.31
+    // rejecting --path-format. The plain probe distinguishes.
+    const fallback = await gitTryAsync(['-C', dir, 'rev-parse', '--git-common-dir']);
+    if (fallback.code === GIT_TIMEOUT_CODE) {
+      return { kind: 'slow' };
+    }
+    const raw = fallback.out.trim();
+    if (fallback.code !== 0 || raw === '') {
+      return { kind: 'no-git' };
+    }
+    const base = await realpath(dir);
+    commonDir = isAbsolute(raw) ? raw : join(base, raw);
   }
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- path comes from the repository's own rev-parse output, same trust boundary as the sync twin
-    const resolved = isAbsolute(commonDir) ? commonDir : join(dir, commonDir);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- the resolved common dir, same trust boundary as the sync twin's realpathSync
-    return { kind: 'remote', id: digest(await realpath(resolved)) };
+    return { kind: 'remote', id: digest(await realpath(commonDir)) };
   } catch {
     // the common dir vanished mid-probe — folder fallback, like the sync
     return { kind: 'no-git' };
