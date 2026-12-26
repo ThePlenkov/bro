@@ -60,6 +60,7 @@ import { claimStore, cmdMerge, dropActState } from './act-land.ts';
 import { cmdNotes } from './act-notes.ts';
 import { printStatus } from './act-report.ts';
 import { cmdRearm, cmdWait } from './act-wait.ts';
+import { journalActResolution, setActCommandVerb } from './act-ownership.ts';
 import { flag } from './args.ts';
 
 export type { ResolvedTarget, ResolveMode } from './act-args.ts';
@@ -261,16 +262,35 @@ function ledgerRecord(repo: string, pr: number, threadId: string): void {
   }
 }
 
+/** The PR a thread mutation can honestly be attributed to. Explicit and
+ *  branch resolutions are evidence; the recency row is only a guess and
+ *  must never become ownership just because a thread id mutated. */
+function attributableTarget(rev: ReviewFacade, argv: string[]) {
+  try {
+    const target = resolvePrLenient(rev, argv);
+    return target?.source === 'auto' ? null : target;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort ownership evidence for thread-id mutations. The mutation
+ *  already landed by the time this runs; a missing or ambiguous target
+ *  only means the sweep falls back to older evidence, never that the
+ *  reply/resolve is reconsidered. */
+function journalAttributableTarget(rev: ReviewFacade, argv: string[]): void {
+  const target = attributableTarget(rev, argv);
+  if (target !== null) {
+    journalActResolution(target);
+  }
+}
+
 /** Record a resolve in the ledger — the source of "this thread was
  *  resolved before" for the reopened-thread cycle-guard. Best-effort: a
  *  missing git dir or an unwritable ledger means the reopen is not
  *  detected, never a crash. */
 function recordResolve(rev: ReviewFacade, argv: string[], threadId: string): void {
   try {
-    const ledger = resolveLedger(process.cwd());
-    if (ledger === null) {
-      return;
-    }
     // resolvePrLenient, not resolvePr — resolvePr exits on an invalid
     // number or a missing implicit PR, and cmdResolve calls this AFTER
     // the thread is already resolved: an exit here would strand the
@@ -286,6 +306,11 @@ function recordResolve(rev: ReviewFacade, argv: string[], threadId: string): voi
       console.error(
         `act: note — no branch PR for this thread; ledger record of ${threadId} skipped`
       );
+      return;
+    }
+    journalActResolution(target);
+    const ledger = resolveLedger(process.cwd());
+    if (ledger === null) {
       return;
     }
     ledger.record({ repo: target.repo, pr: target.pr, thread: threadId });
@@ -377,6 +402,7 @@ function resolveOne(
   if (unresolve) {
     rev.resolveThread(id, true);
     console.error(`act: unresolved ${id}`);
+    journalAttributableTarget(rev, argv);
     emitLifecycle(process.cwd(), {
       kind: 'verdict',
       to: 'unresolved',
@@ -717,6 +743,9 @@ function replyBatch(rev: ReviewFacade, argv: string[], fileIdx: number): void {
     console.error(`act: replied on ${row.id}`);
     disposition(row.id, isDeferComment(row.body) ? 'deferred' : 'replied');
   }
+  if (rows.length > 0) {
+    journalAttributableTarget(rev, argv);
+  }
   console.error(`act reply: ${rows.length} repl(ies)`);
   if (tabless.length > 0) {
     throw new CommandError(
@@ -741,6 +770,7 @@ function replyOne(rev: ReviewFacade, argv: string[]): void {
   }
   rev.replyThread(id, comment);
   console.error(`act: replied on ${id}`);
+  journalAttributableTarget(rev, argv);
   // The documented defer flow replies "deferred to <bead>" then
   // resolves silently — journaled as deferred here so the silent
   // resolve's "fixed" cannot mask it.
@@ -1088,5 +1118,10 @@ export async function runActCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(rest)) {
     usage(0);
   }
-  await handler(rest);
+  setActCommandVerb(cmd);
+  try {
+    await handler(rest);
+  } finally {
+    setActCommandVerb(undefined);
+  }
 }
