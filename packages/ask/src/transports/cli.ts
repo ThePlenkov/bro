@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { ResolvedAsker } from '../transports.ts';
+import { truncateAnswer } from './shared.ts';
 
 const PROMPT_TOKEN = '{prompt}';
 const TIMEOUT_SIGKILL_GRACE_MS = 1500;
@@ -71,11 +72,4 @@ export async function cliTransport(asker: ResolvedAsker, prompt: string): Promis
       child.stdin.end();
     }
   });
-}
-
-function truncateAnswer(answer: string, maxChars: number): string {
-  if (answer.length <= maxChars) {
-    return answer;
-  }
-  return `${answer.slice(0, maxChars)}…[truncated ${answer.length - maxChars} chars]`;
 }

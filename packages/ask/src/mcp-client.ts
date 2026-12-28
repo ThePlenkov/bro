@@ -123,8 +123,12 @@ class StdioJsonRpcClient {
           this.rejectAll(
             new Error(`${this.server}: timed out after ${timeoutSec}s calling ${this.tool}`)
           );
-        } else if (code !== 0 && this.pending.size > 0) {
-          this.rejectAll(new Error(`${this.server}: exited ${code}${this.stderrText()}`));
+        } else if (this.pending.size > 0) {
+          this.rejectAll(
+            new Error(
+              `${this.server}: exited ${code} while calling ${this.tool}${this.stderrText()}`
+            )
+          );
         }
         resolve();
       });

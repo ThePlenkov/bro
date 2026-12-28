@@ -10,6 +10,10 @@ function fixtureCommand(): string[] {
   return [process.execPath, 'src/fixtures/echo-mcp-server.mjs'];
 }
 
+function cleanExitFixtureCommand(): string[] {
+  return [process.execPath, 'src/fixtures/clean-exit-mcp-server.mjs'];
+}
+
 function entry(overrides: Partial<AskerEntry> = {}): AskerEntry {
   return {
     role: 'search',
@@ -92,6 +96,13 @@ test('stdio MCP rejects no-text tool responses naming server and tool', async ()
   await assert.rejects(
     () => callMcpTool({ kind: 'stdio', command: fixtureCommand() }, 'no-text', {}, 5),
     /no text content.*no-text/
+  );
+});
+
+test('stdio MCP rejects clean server exit with a tool request pending', async () => {
+  await assert.rejects(
+    () => callMcpTool({ kind: 'stdio', command: cleanExitFixtureCommand() }, 'echo', {}, 5),
+    /clean-exit-mcp-server\.mjs: exited 0.*echo/
   );
 });
 

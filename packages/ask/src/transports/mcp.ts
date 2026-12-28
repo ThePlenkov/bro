@@ -1,5 +1,6 @@
 import { callMcpTool, type McpBinding } from '../mcp-client.ts';
 import type { ResolvedAsker } from '../transports.ts';
+import { truncateAnswer } from './shared.ts';
 
 export async function mcpTransport(asker: ResolvedAsker, prompt: string): Promise<string> {
   const { entry } = asker;
@@ -23,11 +24,4 @@ function bindingFor(asker: ResolvedAsker): McpBinding {
     return { kind: 'stdio', command };
   }
   return { kind: 'http', url: url! };
-}
-
-function truncateAnswer(answer: string, maxChars: number): string {
-  if (answer.length <= maxChars) {
-    return answer;
-  }
-  return `${answer.slice(0, maxChars)}…[truncated ${answer.length - maxChars} chars]`;
 }
