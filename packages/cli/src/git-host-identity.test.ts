@@ -148,8 +148,8 @@ describe('resolveHostPolicy', () => {
 
   test('host probes carry the exact destination being judged', () => {
     const seen: string[] = [];
-    const run: HostRun = (tool, args, host) => {
-      seen.push(`${tool}:${host ?? ''}:${args.join(' ')}`);
+    const run: HostRun = (tool, args, target) => {
+      seen.push(`${tool}:${target?.host ?? ''}:${args.join(' ')}`);
       const out = tool === 'gh' ? GH_USER : GLAB_USER;
       return { code: 0, out, err: '' };
     };

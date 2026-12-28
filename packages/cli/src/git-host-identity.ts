@@ -21,11 +21,21 @@ export interface ProcResult {
   readonly err: string;
 }
 
+/** The host-CLI probe target — one typed shape, never a bare hostname
+ *  positional. */
+export interface HostProbeTarget {
+  readonly host: string;
+}
+
 /** One tolerant runner for every probe the seam makes — tests script it;
  *  production binds each tool to its codebase-owned spawn seam. The
- *  optional host is the exact destination being judged, so a multi-pushurl
- *  remote never borrows the first URL's account or instance. */
-export type HostRun = (tool: 'git' | 'gh' | 'glab', args: string[], host?: string) => ProcResult;
+ *  optional target is the exact destination being judged, so a
+ *  multi-pushurl remote never borrows the first URL's account or instance. */
+export type HostRun = (
+  tool: 'git' | 'gh' | 'glab',
+  args: string[],
+  target?: HostProbeTarget
+) => ProcResult;
 
 export interface HostIdentity {
   readonly name: string;
@@ -119,7 +129,7 @@ export function ghProbeArgs(host: string | undefined, args: string[]): string[] 
  *  --hostname is already in the policy probe argv, glab pins GITLAB_HOST,
  *  so self-hosted instances are hit deterministically. */
 export function hostRun(cwd: string): HostRun {
-  return (tool, args, host) => {
+  return (tool, args, target) => {
     if (tool === 'git') {
       return gitTry(['-C', cwd, ...args]);
     }
@@ -130,7 +140,7 @@ export function hostRun(cwd: string): HostRun {
       'glab',
       args,
       cwd,
-      host === undefined ? undefined : { ...process.env, GITLAB_HOST: host }
+      target === undefined ? undefined : { ...process.env, GITLAB_HOST: target.host }
     );
   };
 }
@@ -168,9 +178,9 @@ const isEmail = (value: unknown): value is string =>
 
 function githubUser(
   run: HostRun,
-  host: string
+  target: HostProbeTarget
 ): { id: number; login: string; email?: string } | undefined {
-  const user = probeJson(run('gh', ghProbeArgs(host, ['api', 'user']), host).out);
+  const user = probeJson(run('gh', ghProbeArgs(target.host, ['api', 'user']), target).out);
   if (user === undefined) {
     return undefined;
   }
@@ -182,9 +192,9 @@ function githubUser(
 
 function gitlabUser(
   run: HostRun,
-  host: string
+  target: HostProbeTarget
 ): { id: number; username: string; email: string } | undefined {
-  const user = probeJson(run('glab', ['api', 'user'], host).out);
+  const user = probeJson(run('glab', ['api', 'user'], target).out);
   if (user === undefined) {
     return undefined;
   }
@@ -198,7 +208,7 @@ function gitlabUser(
 }
 
 function githubPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | undefined {
-  const user = githubUser(run, classified.host);
+  const user = githubUser(run, classified);
   if (user === undefined) {
     return undefined;
   }
@@ -213,7 +223,7 @@ function githubPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | 
 }
 
 function gitlabPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | undefined {
-  const user = gitlabUser(run, classified.host);
+  const user = gitlabUser(run, classified);
   if (user === undefined) {
     return undefined;
   }
