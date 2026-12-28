@@ -703,17 +703,21 @@ function reportRank(row: HerdrPaneRow, recorded: string[]): number {
   return 0;
 }
 
-function unboundAgent(row: HerdrPaneRow): boolean {
-  return row.agent === undefined || row.agent === '';
+/** The daemon may refresh its own fleet binding — `fleet` is a
+ *  self-reported integration label, not a foreign recognized agent. Any
+ *  other non-empty binding belongs to the pane's own authority. */
+function fleetReportableAgent(row: HerdrPaneRow): boolean {
+  if (row.agent === undefined) return true;
+  if (row.agent === '') return true;
+  return row.agent === FLEET_PANE_IDENTITY.agent;
 }
 
 /** Candidates that satisfy the ownership half of the report-agent rule:
- *  managed panes only, and only panes carrying no recognized agent at
- *  all. Even bro's own fleet binding is not rewritten — its presence
- *  means the semantic report already landed. */
+ *  managed panes only, and only panes carrying no foreign recognized
+ *  agent. An existing fleet binding is refreshed so state moves land. */
 function reportCandidates(rows: HerdrPaneRow[], recorded: string[]): HerdrPaneRow[] {
   return managedPaneRows(rows, recorded)
-    .filter(unboundAgent)
+    .filter(fleetReportableAgent)
     .sort((a, b) => reportRank(a, recorded) - reportRank(b, recorded))
     .slice(0, REPORT_PROBE_MAX);
 }

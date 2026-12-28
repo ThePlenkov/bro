@@ -778,7 +778,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     );
   });
 
-  test('a pane already carrying the fleet report identity is not rewritten', () => {
+  test('a pane already carrying the fleet report identity is refreshed', () => {
     const root = armedRoot();
     const { r, calls } = fleetPass({
       root,
@@ -789,8 +789,9 @@ describe('projectFleet — a live pass over a fake herdr', () => {
         panes: [pane({ id: 'wF:p1', ws: 'wF', agent: 'fleet', label: 'bro: native-1' })],
       }),
     });
-    assert.equal(r.leds, 0);
-    assert.ok(!calls.some(c => c[1] === 'report-agent'));
+    assert.equal(r.leds, 1);
+    const report = calls.find(c => c[1] === 'report-agent');
+    assert.deepEqual(report?.slice(0, 3), ['pane', 'report-agent', 'wF:p1']);
   });
 
   test('a status pane missing from pane list gets no push', () => {
