@@ -1,7 +1,8 @@
 /** The fleet projector's herdr-facing half — the ownership ledger,
  *  the managed∩open target set, and every write surface (workspace
- *  labels, report-metadata tokens, fleet-state files, the backstop
- *  report-agent push). The bro-plane reads (act cache, loop runs,
+ *  labels, report-metadata tokens, fleet-state files, managed-pane
+ *  presentation metadata, and the constrained report-agent write). The
+ *  bro-plane reads (act cache, loop runs,
  *  beads, proc probes, config) are injected by the caller — this
  *  module only ever talks to herdr and the fleet-state dir. */
 import { createHash, randomInt } from 'node:crypto';
@@ -16,14 +17,24 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { PaneLed } from '@broject/acp-session';
-import { callJson, callOk, nextSeq, STATUS_IDENTITY } from '../client/index.ts';
+import {
+  callJson,
+  callOk,
+  nextSeq,
+  PANE_SOURCE,
+  paneArgs,
+  plain,
+  reportArgs,
+} from '../client/index.ts';
 import {
   definedFields,
   type HerdrPaneRow,
+  type HerdrProcessInfo,
   labelFor,
+  managedPaneRows,
   paneLed,
+  paneProcessLive,
   projectTree,
-  statusPaneLive,
   statusString,
   type TreeInput,
   type TreeProjection,
@@ -50,10 +61,18 @@ export interface HerdrWorkspace {
 
 function realpathOrNull(p: string): string | null {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- canonicalising the git-common/plugin-state path is the purpose of this ledger seam; no content crosses it
     return realpathSync(p);
   } catch {
     return null;
   }
+}
+
+/** Existence probes for herdr/plugin-owned runtime paths — dynamic
+ *  checkout and state roots are the design; this helper is the boundary. */
+function pathExists(p: string): boolean {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is a herdr-reported worktree or bro-owned runtime-state file; existence is the only probe
+  return existsSync(p);
 }
 
 /** What the projector reads out of the plugin's state file — the
@@ -62,9 +81,9 @@ interface PluginLedger {
   /** worktree path → the plugin's workspace binding + ownership flag. */
   workspaces: Map<string, { ws?: string; managed?: boolean }>;
   /** workspace id → `bro: status` pane candidates, newest first —
-   *  the backstop push tries each until a live pane answers, so a
-   *  newer stale binding's dead `pane_id` falls back to an older live
-   *  one instead of clobbering (spec bro-idsat). */
+   *  compatibility rows for managed-pane discovery; a newer stale
+   *  binding's dead `pane_id` falls back to an older live one instead
+   *  of clobbering (spec bro-idsat). */
   statusPanes: Map<string, string[]>;
 }
 
@@ -166,6 +185,7 @@ function dropLedgerRow(
 ): void {
   for (const p of ledgerPaths(ctx)) {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is one fixed state.json/state-<scope>.json candidate inside bro's plugin-state directories
       const parsed = JSON.parse(readFileSync(p, 'utf8')) as PluginLedgerFile;
       if (parsed.workspaces === undefined) continue;
       const entry = Object.entries(parsed.workspaces).find(([key]) => key === path);
@@ -174,6 +194,7 @@ function dropLedgerRow(
       parsed.workspaces = Object.fromEntries(
         Object.entries(parsed.workspaces).filter(([key]) => key !== path)
       );
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same fixed plugin-ledger candidate boundary as the read above
       writeFileSync(p, JSON.stringify(parsed));
     } catch {
       // A concurrent plugin write or a missing legacy copy is harmless: the
@@ -201,8 +222,10 @@ function scanLedgerFile(
 ): void {
   let fd: number | undefined;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is one fixed state.json/state-<scope>.json candidate inside bro's plugin-state directories
     fd = openSync(p, 'r');
     const mtime = fstatSync(fd).mtimeMs;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fd is the same ledger-candidate descriptor opened on the line above, so bytes and mtime cannot diverge
     const parsed = JSON.parse(readFileSync(fd, 'utf8')) as PluginLedgerFile;
     for (const [path, rec] of Object.entries(parsed.workspaces ?? {})) {
       add(out.ws, path, { rec, mtime, live: rec.ws !== undefined && liveWs.has(rec.ws) });
@@ -292,9 +315,8 @@ export interface ProjectResult {
   /** fleet-state files written this pass — content-dedup'd, so a
    *  steady-state pass writes 0. */
   files: number;
-  /** backstop `pane report-agent` calls that succeeded — every pass
-   *  re-pushes to live status panes (they're not dedup'd: the pane
-   *  process is primary but a dead window needs the daemon's push). */
+  /** constrained `pane report-agent` calls that succeeded — at most one
+   *  per workspace pass, and only on a managed pane proven live. */
   leds: number;
   /** A plane read that failed while herdr itself answered — named so
    *  the tick can say it instead of looking like a clean skip. */
@@ -305,8 +327,8 @@ interface WsTarget {
   tree: HerdrWorktree;
   wsId: string;
   live: HerdrWorkspace;
-  /** status-pane candidates newest-first — the push walks them until
-   *  a pane row answers live (a dead recorded pane falls back). */
+  /** Ledger-recorded status panes newest-first — compatibility candidates
+   *  for managed-pane discovery when an older row lacks the `bro:` label. */
   statusPanes?: string[];
 }
 
@@ -418,9 +440,9 @@ function keepPaths(
 ): Set<string> {
   return new Set([
     ...trees
-      .filter(t => t.open_workspace_id !== undefined && existsSync(t.path))
+      .filter(t => t.open_workspace_id !== undefined && pathExists(t.path))
       .map(t => fleetStatusPath(statusBase, t.path)),
-    ...armedWorktrees.filter(existsSync).map(t => fleetStatusPath(statusBase, t)),
+    ...armedWorktrees.filter(pathExists).map(t => fleetStatusPath(statusBase, t)),
   ]);
 }
 
@@ -459,7 +481,7 @@ function writePass<P extends { beads: { id: string }[] }>(
       truncated = ordered.length - done;
       break;
     }
-    if (!existsSync(t.tree.path)) {
+    if (!pathExists(t.tree.path)) {
       if (callOk(['workspace', 'close', t.wsId])) {
         dropLedgerRow(j.ctx, t.tree.path, t.wsId);
         j.keep.delete(fleetStatusPath(j.statusBase, t.tree.path));
@@ -480,6 +502,7 @@ function writePass<P extends { beads: { id: string }[] }>(
       base: j.statusBase,
       now: j.ctx.now,
     });
+    writes += r.meta;
     files += r.files;
     leds += r.leds;
     if (r.path !== undefined) j.keep.add(r.path);
@@ -524,7 +547,9 @@ function renameDiff(j: WriteJob): number {
 function metaDiff(j: WriteJob): number {
   const args = metaArgs({
     wsId: j.ws.wsId,
-    status: statusString(j.proj),
+    status: paneLed(j.proj).state,
+    ...(j.proj.pr !== undefined ? { pr: String(j.proj.pr) } : {}),
+    ...(j.proj.gate !== undefined ? { gate: j.proj.gate } : {}),
     tokens: j.ws.live.tokens ?? {},
     now: j.now,
   });
@@ -535,15 +560,36 @@ function metaDiff(j: WriteJob): number {
  *  live tokens are the dedup record, `now` is the seq. */
 interface MetaCall {
   wsId: string;
+  /** herdr's semantic state — durable even when no pane can report it. */
   status: string;
+  pr?: string;
+  gate?: string;
   tokens: Record<string, string>;
   now: number;
 }
 
+/** Add one token set/clear diff. Returns whether the call became dirty. */
+interface MetaToken {
+  key: string;
+  value: string | undefined;
+}
+
+function tokenDiff(args: string[], tokens: ReadonlyMap<string, string>, token: MetaToken): boolean {
+  const current = tokens.get(token.key);
+  if (token.value !== undefined && token.value !== '') {
+    if (current === token.value) return false;
+    args.push('--token', `${token.key}=${token.value}`);
+    return true;
+  }
+  if (current === undefined) return false;
+  args.push('--clear-token', token.key);
+  return true;
+}
+
 /** The report-metadata argv — or null when the live tokens already
- *  hold the projection AND the plugin-era keys are gone. The `status`
- *  token mirrors the label's bracket contents; `--clear-token` on
- *  vacate. */
+ *  hold the projection AND the plugin-era keys are gone. `status` is
+ *  the semantic LED state; `pr` and `gate` are orthogonal machine
+ *  tokens, cleared when their layer vacates. */
 function metaArgs(j: MetaCall): string[] | null {
   const args = [
     'workspace',
@@ -554,20 +600,18 @@ function metaArgs(j: MetaCall): string[] | null {
     '--seq',
     String(j.now),
   ];
+  const tokens = new Map(Object.entries(j.tokens));
   let dirty = false;
-  if (j.status !== '' && j.tokens.status !== j.status) {
-    args.push('--token', `status=${j.status}`);
-    dirty = true;
-  } else if (j.status === '' && j.tokens.status !== undefined) {
-    args.push('--clear-token', 'status');
-    dirty = true;
+  for (const token of [
+    { key: 'status', value: j.status },
+    { key: 'pr', value: j.pr },
+    { key: 'gate', value: j.gate },
+  ]) {
+    dirty = tokenDiff(args, tokens, token) || dirty;
   }
-  // retire the plugin-era keys — the daemon's `status` token replaces them
+  // retire the plugin-era keys — the daemon's semantic tokens replace them
   for (const k of ['bro.worker', 'bro.pr', 'bro.gate']) {
-    if (j.tokens[k] !== undefined) {
-      args.push('--clear-token', k);
-      dirty = true;
-    }
+    dirty = tokenDiff(args, tokens, { key: k, value: undefined }) || dirty;
   }
   return dirty ? args : null;
 }
@@ -586,27 +630,34 @@ interface PaneJob {
   now: number;
 }
 
-/** The `pane report-agent` argv for a backstop push — same source,
- *  agent, and seq discipline the pane process uses, so a daemon push
- *  is indistinguishable from the pane's own (and fresher than it). */
-function backstopArgs(paneId: string, led: PaneLed, seq: number): string[] {
-  const args = [
-    'pane',
-    'report-agent',
-    paneId,
-    '--source',
-    STATUS_IDENTITY.source,
-    '--agent',
-    STATUS_IDENTITY.agent,
-    '--seq',
-    String(seq),
-    '--state',
-    led.state,
+/** The daemon projector's pane identity — self-reported by design,
+ *  never a herdr-reserved or builtin agent name. */
+const FLEET_PANE_IDENTITY = { source: PANE_SOURCE, agent: 'fleet' } as const;
+
+/** Projector identities that are ours to refresh. Every other non-empty
+ *  agent — including the status/session panes' own self-report names —
+ *  is foreign to this writer and hard-excludes `report-agent`. */
+const OWN_REPORTED_AGENTS: ReadonlySet<string> = new Set([
+  FLEET_PANE_IDENTITY.agent,
+  'bro-fleet',
+  PANE_SOURCE,
+]);
+
+/** The one presentation-metadata call the daemon owns. It deliberately
+ *  does not clear labels or rewrite display-agent: status/session view
+ *  processes own those richer fields, and clearing would clobber them. */
+interface PaneWriteTarget {
+  paneId: string;
+  seq: number;
+}
+
+function projectorMetaArgs(target: PaneWriteTarget, proj: TreeProjection, led: PaneLed): string[] {
+  const detail = statusString(proj) || led.message || led.state;
+  return [
+    ...paneArgs('report-metadata', target.paneId, target.seq, FLEET_PANE_IDENTITY),
+    '--state-label',
+    `${led.state}=${plain(detail)}`,
   ];
-  if (led.message !== undefined && led.message !== '') {
-    args.push('--message', led.message);
-  }
-  return args;
 }
 
 /** The fleet-state doc one job writes — every optional field rides a
@@ -647,14 +698,71 @@ function stateOf(j: PaneJob, path: string, led: PaneLed): FleetPaneState {
   };
 }
 
+/** At most this many eligible panes get a process-info probe per pass —
+ *  one wedged pane costs one herdr timeout, so the cap bounds the tick. */
+const REPORT_PROBE_MAX = 3;
+
+/** Pane-role preference for the one report-agent carrier: mirrors first
+ *  (the unrecognized surface of detached native workers), then the two
+ *  self-reporting view panes, then the event renderer. */
+function reportRank(row: HerdrPaneRow, recorded: string[]): number {
+  if (row.label === 'bro: session') return 1;
+  if (row.label === 'bro: status' || recorded.includes(row.pane_id)) return 2;
+  if (row.label === 'bro: events') return 3;
+  return 0;
+}
+
+function foreignAgent(row: HerdrPaneRow): boolean {
+  const agent = row.agent;
+  return agent !== undefined && agent !== '' && !OWN_REPORTED_AGENTS.has(agent);
+}
+
+/** Candidates that satisfy the ownership half of the report-agent rule:
+ *  managed panes only, never a pane carrying a foreign recognized agent. */
+function reportCandidates(rows: HerdrPaneRow[], recorded: string[]): HerdrPaneRow[] {
+  return managedPaneRows(rows, recorded)
+    .filter(row => !foreignAgent(row))
+    .sort((a, b) => reportRank(a, recorded) - reportRank(b, recorded))
+    .slice(0, REPORT_PROBE_MAX);
+}
+
+interface ProcessInfoEnvelope extends HerdrProcessInfo {
+  process_info?: HerdrProcessInfo;
+}
+
+/** The liveness half of the report-agent rule — process-info must prove
+ *  a non-shell foreground process. Dead panes and empty shells fail closed. */
+function paneBusy(row: HerdrPaneRow): boolean {
+  const pi = callJson<ProcessInfoEnvelope>(['pane', 'process-info', '--pane', row.pane_id]);
+  return paneProcessLive(pi?.process_info ?? pi);
+}
+
+/** Pick the first managed, agent-free pane whose foreground can hold a
+ *  self-reported authority. Undefined means no report is written. */
+function selectReportPane(rows: HerdrPaneRow[], recorded: string[]): string | undefined {
+  for (const row of reportCandidates(rows, recorded)) {
+    if (paneBusy(row)) return row.pane_id;
+  }
+  return undefined;
+}
+
+/** Write presentation metadata to every managed pane. Unlike
+ *  report-agent this does not seize HookAuthority, so devin/foreign-agent
+ *  panes are valid metadata targets. */
+function writePaneMetadata(panes: HerdrPaneRow[], j: PaneJob, led: PaneLed): number {
+  let meta = 0;
+  for (const pane of panes) {
+    const args = projectorMetaArgs({ paneId: pane.pane_id, seq: nextSeq(j.now) }, j.proj, led);
+    if (callOk(args)) meta += 1;
+  }
+  return meta;
+}
+
 /** One workspace's pane-side write: the fleet-state file the `bro:
- *  status` pane renders and self-reports (primary), plus a backstop
- *  `report-agent` push to the recorded status pane when it is still
- *  ours-to-write. The file is content-dedup'd (the pane's fs.watch
- *  must only fire on real moves); the push is not — a crashed
- *  status-view leaves an unbound pane whose every tick needs the
- *  daemon's heartbeat until the plugin re-arms it. */
-function paneWrites(j: PaneJob): { files: number; leds: number; path?: string } {
+ *  status` pane renders and self-reports, presentation metadata on every
+ *  managed pane, and at most one `report-agent` assertion on a managed
+ *  pane proven live and free of a foreign recognized agent. */
+function paneWrites(j: PaneJob): { files: number; leds: number; meta: number; path?: string } {
   const path = fleetStatusPath(j.base, j.ws.tree.path);
   const led = paneLed(j.proj);
   const state = stateOf(j, path, led);
@@ -664,23 +772,21 @@ function paneWrites(j: PaneJob): { files: number; leds: number; path?: string } 
   } catch {
     // an unwritable state dir skips the file, never the pass
   }
-  let leds = 0;
-  if (j.ws.statusPanes !== undefined) {
-    const rows = paneRows(j.ws.wsId);
-    // walk the candidates newest-first — a dead recorded pane falls
-    // back to an older live binding instead of killing the push
-    const pane =
-      rows === undefined ? undefined : j.ws.statusPanes.find(p => statusPaneLive(rows, p));
-    if (pane !== undefined) {
-      leds = callOk(backstopArgs(pane, led, nextSeq(j.now))) ? 1 : 0;
-    }
-  }
-  return { files, leds, path };
+  const rows = paneRows(j.ws.wsId);
+  const recorded = j.ws.statusPanes ?? [];
+  const panes = rows === undefined ? [] : managedPaneRows(rows, recorded);
+  const meta = writePaneMetadata(panes, j, led);
+  const pane = rows === undefined ? undefined : selectReportPane(rows, recorded);
+  const leds =
+    pane !== undefined && callOk(reportArgs(pane, led, nextSeq(j.now), FLEET_PANE_IDENTITY))
+      ? 1
+      : 0;
+  return { files, leds, meta, path };
 }
 
-/** `pane list --workspace <ws>` — the status pane's existence +
- *  bound-agent check for the backstop push. Undefined on any failure —
- *  a skipped push, not a tick verdict. */
+/** `pane list --workspace <ws>` — managed-pane discovery plus the
+ *  bound-agent check. Undefined on any failure — skipped pane writes,
+ *  never a tick verdict. */
 function paneRows(wsId: string): HerdrPaneRow[] | undefined {
   return callJson<{ panes?: HerdrPaneRow[] }>(['pane', 'list', '--workspace', wsId])?.panes;
 }

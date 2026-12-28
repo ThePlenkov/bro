@@ -1,0 +1,104 @@
+# bro-kkm75 — herdr semantic state reports
+
+## Problem
+
+Issue #943 asks that fleet state reach herdr as semantic state rather
+than only as workspace-label text. The issue describes the pre-refactor
+`plugins/herdr` reconcile writer; in the current tree the daemon fleet
+projector is the single writer of workspace fleet status (spec
+bro-u19mq), while the plugin reconcile intentionally owns only pane and
+workspace lifecycle. The correct implementation point is therefore the
+projector pass, not a second writer in the session plugin.
+
+The current projection still leaves three gaps:
+
+1. workspace metadata carries one label-shaped `status` string rather
+   than durable semantic `status` plus orthogonal `pr` and `gate` tokens;
+2. mirror/renderer panes do not carry `--state-label` presentation
+   metadata;
+3. the daemon's status-pane backstop can push `report-agent` without
+   proving that a live non-shell foreground process exists, even though
+   herdr silently drops or auto-clears reports on dead/idle panes.
+
+## Design
+
+Keep the single-writer split. `plugins/herdr` reconcile continues to own
+`worktree open`, mirror/renderer/session/status pane lifecycle, and the
+`managed` workspace ledger. The daemon projector owns every fleet-state
+projection write.
+
+### Workspace metadata
+
+For every managed∩open workspace projection pass, ensure these
+server-side tokens through `workspace report-metadata` with source
+`bro.fleet`:
+
+- `status` — the semantic LED state (`working`, `blocked`, `idle`, or
+  `unknown`) produced by the shared `paneLed` classifier. This is a
+  deliberate narrowing of the legacy combined detail token: issue #943
+  requires a server-side semantic state that survives pane death, while
+  the detailed text remains available in `--state-label` and the
+  fleet-state file;
+- `pr` — the decimal PR number when one resolves;
+- `gate` — the compact gate fragment when the act cache supplies one.
+
+Vacated `pr`/`gate` values are cleared. Legacy plugin-era keys
+(`bro.worker`, `bro.pr`, `bro.gate`) are cleared when present. Writes
+remain diffed against the live workspace token set: metadata persists
+server-side, so an unchanged pass need not rewrite it; a herdr restart
+or token loss appears as a diff and is repaired on the next pass.
+
+### Managed-pane presentation metadata
+
+For every pane in a managed workspace that carries bro's managed-pane
+label (`bro: …` or `✖ bro: …`), and for the ledger-recorded status pane
+compatibility candidate, write `pane report-metadata` with the projector
+identity and a current `--state-label <semantic>=<status detail>`. The
+status detail is the same compact text the workspace label brackets use
+(`silent16h·#765 1f`, `no PR`, …), falling back to the LED message or
+semantic word when no detail exists. The daemon does not clear labels or
+rewrite `--display-agent`: status/session pane foreground processes own
+those richer presentation fields, and a clear would clobber them.
+
+### Constrained `report-agent`
+
+Each pass may assert the semantic LED with `pane report-agent` only on
+one managed pane that satisfies all of these constraints:
+
+1. the pane is present in the workspace's live `pane list`;
+2. the pane has no foreign or independently owned agent binding (only
+   the projector/legacy fleet identities may be refreshed; `devin`,
+   `bro-status`, `bro-session`, and every other agent are hard
+   exclusions for this writer);
+3. `pane process-info` proves a live non-shell foreground process — an
+   empty shell or dead pane is never reported to because herdr silently
+   drops/auto-clears those reports.
+
+Mirror-style bro panes are preferred because they are the unrecognized
+process surfaces for detached `native-*` workers; session, status, and
+renderer panes remain fallbacks. Metadata is still written to managed
+panes regardless of their agent binding because metadata does not seize
+the pane's HookAuthority. In particular, a devin-managed pane is never
+report-agent'd: devin's own authority owns its state.
+
+## Tests
+
+Unit/integration tests exercise the projector pass over the fake herdr
+CLI boundary:
+
+- workspace argv carries separate `status`, `pr`, and `gate` tokens and
+  clears vacated/legacy keys;
+- managed pane rows receive `--state-label` metadata whether or not they
+  are report-agent candidates;
+- a live unrecognized managed pane receives `report-agent`;
+- devin/foreign-agent panes, missing panes, empty shells, and panes with
+  unreadable process information never receive `report-agent`;
+- user-owned workspaces remain untouched.
+
+## Non-goals
+
+- No second fleet-status writer in `plugins/herdr` reconcile.
+- No `report-agent` release sweep; semantic state is reasserted only
+  where a live eligible pane proves the report can stick.
+- Workspace labels remain the human workspace-list surface; they are not
+  a replacement for semantic state and are otherwise unchanged.

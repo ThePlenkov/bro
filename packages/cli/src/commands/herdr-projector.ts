@@ -36,7 +36,7 @@ import {
   parseTs,
   providerCommand,
   runFleetPass,
-  TERMINAL,
+  terminalWorkerState,
   type TreeInput,
 } from '@broject/herdr-kit';
 import { loopSection } from '@broject/loop';
@@ -58,14 +58,15 @@ export {
   type HerdrPaneRow,
   labelFor,
   type ProjectResult,
+  managedPaneRows,
   paneLed,
+  paneProcessLive,
   pluginLedgerDirs,
   prFor,
   projectTree,
   prToken,
   type RunRow,
   silentBucketMin,
-  statusPaneLive,
   statusString,
   type TreeInput,
   type TreeProjection,
@@ -83,6 +84,7 @@ function actStates(ctx: Pick<PassCtx, 'state'>): ActEntry[] {
   const dir = join(ctx.state, 'bro', 'act-state');
   let names: string[];
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is bro's own act-state cache inside the resolved runtime-state root
     names = readdirSync(dir).filter(f => f.endsWith('.json'));
   } catch {
     return [];
@@ -90,6 +92,7 @@ function actStates(ctx: Pick<PassCtx, 'state'>): ActEntry[] {
   const out: ActEntry[] = [];
   for (const f of names) {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- f is a .json filename returned by the act-state cache readdir above
       const v = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Partial<ActEntry>;
       if (typeof v.fetchedAt === 'number' && typeof v.state?.pr === 'number') {
         out.push(v as ActEntry);
@@ -155,7 +158,7 @@ interface Planes {
   stall: number;
   /** `providers` section — resolves a registry entry's `provider` to
    *  the agent binary name its command spawns. */
-  providers: Record<string, ProviderEntry>;
+  providers: ReadonlyMap<string, ProviderEntry>;
   sessions: DiscoveredSession[];
 }
 
@@ -218,7 +221,7 @@ function readPlanes(ctx: PassCtx): Planes {
     beads: readBeads(ctx.root).inProgress,
     details: hooks === null ? [] : liveWorkEntries(hooks, ['.work'], ctx.now),
     stall: stallMin(ctx),
-    providers: config.providers ?? {},
+    providers: new Map(Object.entries(config.providers)),
     sessions,
   };
 }
@@ -266,8 +269,8 @@ function agentRows(t: HerdrWorktree, p: Planes, ctx: PassCtx): AgentRow[] {
       // empty string is no evidence — drive.ts/acp-settle.ts/learn-evidence.ts
       // all exclude it; the lane pin must not disagree with them
       const hasAcpSession = typeof e.acpSessionId === 'string' && e.acpSessionId !== '';
-      const acp =
-        (e.provider !== undefined && p.providers[e.provider]?.type === 'acp') || hasAcpSession;
+      const provider = e.provider === undefined ? undefined : p.providers.get(e.provider);
+      const acp = provider?.type === 'acp' || hasAcpSession;
       const safeAgentId =
         typeof e.agentId === 'string' &&
         e.agentId !== '.' &&
@@ -277,11 +280,11 @@ function agentRows(t: HerdrWorktree, p: Planes, ctx: PassCtx): AgentRow[] {
       return {
         key,
         live,
-        ...(live ? {} : { terminal: TERMINAL[st] }),
+        ...(live ? {} : { terminal: terminalWorkerState(st) }),
         silentMs: live ? agentSilentMs(e, ctx) : null,
         ...(e.provider !== undefined
           ? {
-              agent: agentOfCommand(providerCommand(p.providers[e.provider])) ?? e.provider,
+              agent: agentOfCommand(providerCommand(provider)) ?? e.provider,
               provider: e.provider,
             }
           : {}),
@@ -347,8 +350,11 @@ export function projectFleet(mainRoot: string, now = Date.now()): ProjectResult 
       degraded: 'registry read',
     };
   }
-  return runFleetPass({ ...ctx, armedWorktrees: armedWorktrees(ctx) }, {
-    planes: () => readPlanes(ctx),
-    input: (t, planes) => treeInput(t, planes, ctx),
-  });
+  return runFleetPass(
+    { ...ctx, armedWorktrees: armedWorktrees(ctx) },
+    {
+      planes: () => readPlanes(ctx),
+      input: (t, planes) => treeInput(t, planes, ctx),
+    }
+  );
 }
