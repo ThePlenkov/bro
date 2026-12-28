@@ -102,7 +102,7 @@ Unit/integration tests exercise the projector pass over the fake herdr
 CLI boundary:
 
 - workspace argv carries separate `status`, `pr`, and `gate` tokens and
-  clears vacated/legacy keys;
+  clears vacated `pr`/`gate` keys without emitting invalid dotted legacy clears;
 - managed pane rows receive `--state-label` metadata whether or not they
   are report-agent candidates;
 - a live unrecognized managed pane receives `report-agent`;
