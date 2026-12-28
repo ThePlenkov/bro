@@ -638,6 +638,12 @@ interface PaneWriteTarget {
   seq: number;
 }
 
+/** Presentation metadata uses a source distinct from the report-agent
+ *  authority and from the status/session view reporters. herdr keys pane
+ *  metadata by source alone, so sharing `bro:fleet` would let this pass
+ *  replace a view's richer display-agent/guard record. */
+const FLEET_METADATA_SOURCE = 'bro:fleet-projector';
+
 function projectorMetaArgs(target: PaneWriteTarget, proj: TreeProjection, led: PaneLed): string[] {
   const detail = statusString(proj) || led.message || led.state;
   return [
@@ -645,7 +651,7 @@ function projectorMetaArgs(target: PaneWriteTarget, proj: TreeProjection, led: P
     'report-metadata',
     target.paneId,
     '--source',
-    PANE_SOURCE,
+    FLEET_METADATA_SOURCE,
     '--seq',
     String(target.seq),
     '--state-label',

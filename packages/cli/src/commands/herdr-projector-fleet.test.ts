@@ -837,6 +837,10 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       metas.every(c => !c.includes('--agent')),
       'projector metadata stays unguarded — an agent guard would hide it on foreign-owned panes'
     );
+    assert.ok(
+      metas.every(c => c[c.indexOf('--source') + 1] === 'bro:fleet-projector'),
+      'the projector source is distinct from the report authority and view reporters'
+    );
     const report = calls.find(c => c.slice(0, 2).join(' ') === 'pane report-agent');
     assert.deepEqual(report?.slice(0, 3), ['pane', 'report-agent', 'p-mirror']);
     assert.ok(!calls.some(c => c.slice(0, 3).join(' ') === 'pane report-agent p-devin'));
