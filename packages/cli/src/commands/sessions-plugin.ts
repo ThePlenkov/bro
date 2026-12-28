@@ -10,7 +10,7 @@ export const sessionsPlugin = definePlugin({
   name: 'sessions',
   group: 'fleet',
   summary:
-    'Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree [--json]',
+    'Agent sessions on this machine — the session-ledger view: host, sid, state, mode, agent, bead, claims, resume, worktree, parent/origin/trace, tree [--json]',
   run: argv => runSessionsCommand(argv),
   configKey: 'sessionStore',
   configSchema: sessionStoreSection,
@@ -21,6 +21,8 @@ export const sessionsPlugin = definePlugin({
       '--all': 'every session on the machine — the default',
       '--host <h>': 'only sessions of this host (claude, codex, devin, …)',
       '--live': 'only sessions whose derived state is live',
+      '--tree':
+        'render the ancestry forest — children under their (parent_host, parent_sid) key (spec bro-w1i)',
     },
     json: 'schemas/cli/sessions.schema.json',
     exits: {

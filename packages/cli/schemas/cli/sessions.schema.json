@@ -27,7 +27,10 @@
           "spawnedBy",
           "bead",
           "claims",
-          "resumeArgv"
+          "resumeArgv",
+          "parent",
+          "origin",
+          "trace"
         ],
         "properties": {
           "host": { "type": "string" },
@@ -55,6 +58,19 @@
             "type": ["array", "null"],
             "items": { "type": "string" },
             "description": "The host's resume argv — null when the host has no resume command bro knows."
+          },
+          "parent": {
+            "type": ["string", "null"],
+            "description": "The parent's ledger key as host:sid (spec bro-w1i); null when the row records no parent."
+          },
+          "origin": {
+            "type": ["string", "null"],
+            "enum": ["interactive", "subagent", "acp-child", "herdr-worker", null],
+            "description": "The session plane that produced the row (spec bro-w1i); null = unknown/legacy."
+          },
+          "trace": {
+            "type": ["string", "null"],
+            "description": "The trace the session's spans join (spec bro-w1i); null when telemetry is off."
           }
         }
       }
