@@ -106,6 +106,7 @@ export {
   probeConfigFile,
   providersSection,
   querySection,
+  askSection,
   decodeConfigText,
   repoOptedIn,
   sddSection,
@@ -120,6 +121,8 @@ export {
   updateSection,
 } from './config.ts';
 export type {
+  AskerEntry,
+  AskSection,
   IgnoreCheckEntry,
   IgnoreCheckRule,
   NoteReviewerConfig,

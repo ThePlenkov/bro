@@ -1886,6 +1886,108 @@ export const querySection: ConfigSection<{
 // (explicit unset), so the schema must too
 querySection.jsonSchema = js.obj({ concurrency: js.int(1), env: js.map({ type: 'string' }) });
 
+export interface AskerEntry {
+  role: string;
+  transport: string;
+  command?: string[];
+  promptIn?: 'argv' | 'stdin';
+  url?: string;
+  tool?: string;
+  timeoutSec: number;
+  maxAnswerChars: number;
+}
+
+export interface AskSection {
+  concurrency: number;
+  events: { fullAnswers: boolean };
+  askers: Record<string, AskerEntry>;
+}
+
+function parseAskerEntry(raw: unknown): AskerEntry {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error('asker entry must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.role !== 'string' || obj.role.trim() === '') {
+    throw new Error('asker role must be a non-empty token');
+  }
+  if (typeof obj.transport !== 'string' || obj.transport.trim() === '') {
+    throw new Error('asker transport must be a non-empty string');
+  }
+  const entry: AskerEntry = {
+    role: obj.role.trim(),
+    transport: obj.transport,
+    timeoutSec: 60,
+    maxAnswerChars: 65536,
+  };
+  if (Array.isArray(obj.command)) {
+    entry.command = obj.command.filter((c): c is string => typeof c === 'string');
+  }
+  if (obj.promptIn === 'argv' || obj.promptIn === 'stdin') {
+    entry.promptIn = obj.promptIn;
+  } else {
+    entry.promptIn = 'stdin';
+  }
+  if (typeof obj.url === 'string' && obj.url !== '') {
+    entry.url = obj.url;
+  }
+  if (typeof obj.tool === 'string' && obj.tool !== '') {
+    entry.tool = obj.tool;
+  }
+  if (obj.timeoutSec !== undefined) {
+    if (typeof obj.timeoutSec !== 'number' || !Number.isInteger(obj.timeoutSec) || obj.timeoutSec <= 0) {
+      throw new Error('timeoutSec: must be a positive integer');
+    }
+    entry.timeoutSec = obj.timeoutSec;
+  }
+  if (obj.maxAnswerChars !== undefined) {
+    if (typeof obj.maxAnswerChars !== 'number' || !Number.isInteger(obj.maxAnswerChars) || obj.maxAnswerChars <= 0) {
+      throw new Error('maxAnswerChars: must be a positive integer');
+    }
+    entry.maxAnswerChars = obj.maxAnswerChars;
+  }
+  return entry;
+}
+
+/** bro.config.json `ask` section — fleet advisors with roles (plan kind
+ *  ask, askers plane, bro ask). `concurrency` is the parallel fan-out
+ *  cap (default 4); `events.fullAnswers` controls whether answer text
+ *  emits to session events (default false); `askers` is the named advisor
+ *  registry. */
+export const askSection: ConfigSection<AskSection> = raw => {
+  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
+    concurrency?: unknown;
+    events?: unknown;
+    askers?: unknown;
+  };
+  const askers: Record<string, AskerEntry> = {};
+  if (typeof obj.askers === 'object' && obj.askers !== null) {
+    for (const [name, rawEntry] of Object.entries(obj.askers)) {
+      // eslint-disable-next-line security/detect-object-injection -- asker names iterate the user-declared askers object
+      askers[name] = parseAskerEntry(rawEntry);
+    }
+  }
+  const eventsObj = typeof obj.events === 'object' && obj.events !== null ? (obj.events as Record<string, unknown>) : {};
+  return {
+    concurrency:
+      typeof obj.concurrency === 'number' &&
+      Number.isInteger(obj.concurrency) &&
+      obj.concurrency >= 1
+        ? obj.concurrency
+        : DEFAULT_CONFIG.ask.concurrency,
+    events: {
+      fullAnswers: eventsObj.fullAnswers === true,
+    },
+    askers,
+  };
+};
+
+askSection.jsonSchema = js.obj({
+  concurrency: js.int(1),
+  events: js.obj({ fullAnswers: { type: 'boolean' } }),
+  askers: js.map({ type: 'object' }),
+});
+
 /** One `mesh.peers.<alias>` entry — rig must be a mesh:// URI, remote a
  *  non-empty string; transport survives verbatim (parsePeer judges it —
  *  stripping it here would silently downgrade explicit bindings). */
@@ -2173,6 +2275,7 @@ export const CORE_SECTIONS: Record<string, ConfigSection<unknown>> = {
   claims: claimsSection as ConfigSection<unknown>,
   fleet: fleetSection as ConfigSection<unknown>,
   query: querySection as ConfigSection<unknown>,
+  ask: askSection as ConfigSection<unknown>,
   spawn: spawnSection as ConfigSection<unknown>,
   mesh: meshSection as ConfigSection<unknown>,
   mcp: mcpSection as ConfigSection<unknown>,
@@ -2339,6 +2442,9 @@ export interface BroConfig {
    *  own field overrides (default 4); `env` is the global literal
    *  overlay applied under each step's `env`. */
   query: { concurrency: number; env: Record<string, string> };
+  /** `ask` plan & advisor defaults — fleet advisors with roles asked in
+   *  parallel by `bro ask` or `kind = "ask"` plans. */
+  ask: AskSection;
   /** Spawn-guard knobs (spec bro-eqi2d). `externalBlock` arms the
    *  external-agent exclusion — bro refuses to start a session while an
    *  agent it does not own is actively working (default true).
@@ -2466,6 +2572,7 @@ export const DEFAULT_CONFIG: BroConfig = {
     leases: { roleTtlSeconds: 60, workTtlMinutes: 360 },
   },
   query: { concurrency: 4, env: {} },
+  ask: { concurrency: 4, events: { fullAnswers: false }, askers: {} },
   spawn: { externalBlock: true, externalIdleSec: 480 },
   mesh: { peers: {} },
   mcp: {},
@@ -2806,6 +2913,7 @@ export const CONFIG_SECTION_LAYERS: Record<string, 'operator' | 'policy'> = {
   stack: 'policy',
   connectors: 'policy',
   query: 'policy',
+  ask: 'policy',
   drill: 'policy',
   learn: 'policy',
   watch: 'policy',

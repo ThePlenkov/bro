@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 import { tmpDir } from './testtmp.ts';
 import {
   DEFAULT_CONFIG,
+  askSection,
   defineConfig,
   globalConfigDir,
   loadConfig,
@@ -1279,3 +1280,27 @@ describe('fleet.routing model pin (bro-1lvvx)', () => {
     );
   });
 });
+
+describe('ask section', () => {
+  test('defaults apply when the section is absent', () => {
+    const cfg = askSection(undefined);
+    assert.deepEqual(cfg, { concurrency: 4, events: { fullAnswers: false }, askers: {} });
+  });
+  test('asker entry parses with defaults; unknown keys dropped', () => {
+    const cfg = askSection({ askers: { g: { role: 'search', transport: 'cli', command: ['glean'], junk: 1 } } });
+    assert.deepEqual(cfg.askers.g, { role: 'search', transport: 'cli', command: ['glean'], promptIn: 'stdin', timeoutSec: 60, maxAnswerChars: 65536 });
+  });
+  test('role must be a non-empty token; transport survives verbatim', () => {
+    assert.throws(() => askSection({ askers: { g: { role: '', transport: 'cli' } } }), /role/);
+    assert.equal(askSection({ askers: { g: { role: 'r', transport: 'carrier-pigeon' } } }).askers.g.transport, 'carrier-pigeon');
+  });
+  test('timeoutSec and maxAnswerChars must be positive integers when present', () => {
+    assert.throws(() => askSection({ askers: { g: { role: 'r', transport: 'cli', timeoutSec: 0 } } }), /timeoutSec/);
+    assert.throws(() => askSection({ askers: { g: { role: 'r', transport: 'cli', maxAnswerChars: -1 } } }), /maxAnswerChars/);
+  });
+  test('events.fullAnswers coerces to boolean default false', () => {
+    assert.equal(askSection({ events: { fullAnswers: true } }).events.fullAnswers, true);
+    assert.equal(askSection({ events: {} }).events.fullAnswers, false);
+  });
+});
+
