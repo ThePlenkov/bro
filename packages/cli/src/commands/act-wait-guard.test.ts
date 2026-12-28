@@ -5,7 +5,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { hasRecentBlockedVerdict, watchVerdict } from '@broject/act';
+import {
+  hasLiveWatch,
+  hasRecentBlockedVerdict,
+  watchBegin,
+  watchEnd,
+  watchVerdict,
+} from '@broject/act';
 
 import { armGuardFlag, clearGuardFlag, guardFlagPath } from './act-wait.ts';
 
@@ -110,7 +116,7 @@ test('arming the guard flag keeps it out of git status via the local exclude', (
     const lines = readFileSync(exclude, 'utf8')
       .split('\n')
       .map(l => l.trim());
-    assert.equal(lines.filter(l => l === '**/.bro/mr-act-open.flag').length, 1);
+    assert.equal(lines.filter(l => l === '**/.bro/mr-act-open.flag*').length, 1);
     // the pre-existing local rules are still there
     assert.equal(lines.filter(l => l === 'bro.config.local.*').length, 1);
   } finally {
@@ -134,6 +140,35 @@ test('a fresh blocked verdict marker proves the child armed and settled', () => 
 
     // another pr's verdict is not this watch's evidence
     assert.equal(hasRecentBlockedVerdict(dir, 43, before), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a settle keeps one line while another watch on the pr is still running', () => {
+  const { dir } = gitFixture('bro-guard-live');
+  try {
+    armGuardFlag(dir, 42); // the settling watch-only wait's own line
+    armGuardFlag(dir, 42); // the still-running --merge wait's line
+    const marker = watchBegin(dir, {
+      pr: 42,
+      link: '[#42](http://x/42)',
+      merge: true,
+      timeoutMin: 1,
+    });
+
+    clearGuardFlag(dir, 42); // the watch-only wait settles green
+    // the running wait keeps exactly one line — its own settle retires it
+    assert.equal(
+      readFileSync(guardFlagPath(dir), 'utf8')
+        .split('\n')
+        .filter(l => l.trim() === '42').length,
+      1
+    );
+
+    watchEnd(marker); // the second wait settles too
+    clearGuardFlag(dir, 42);
+    assert.equal(existsSync(guardFlagPath(dir)), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

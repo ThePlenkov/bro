@@ -39,6 +39,7 @@ import {
   watchVerdict,
   writeHandoff,
   digestGatedFetcher,
+  hasLiveWatch,
   hasRecentBlockedVerdict,
   type RearmResult,
 } from '@broject/act';
@@ -79,11 +80,11 @@ import { SELF_ENTRY } from './self-entry.ts';
  *  without acting" rule made mechanical. */
 const GUARD_FLAG_RELATIVE = join('.bro', 'mr-act-open.flag');
 
-/** The exclude pattern covers the flag wherever the wait's cwd sat — a
- *  `.bro/` dir is created per cwd, and a root-anchored pattern would
- *  miss a subdirectory run; the doublestar prefix matches the worktree
- *  root too. */
-const GUARD_FLAG_EXCLUDE_PATTERN = '**/.bro/mr-act-open.flag';
+/** The exclude pattern covers the flag — and its atomic-write sibling —
+ *  wherever the wait's cwd sat: a `.bro/` dir is created per cwd, and a
+ *  root-anchored pattern would miss a subdirectory run. The doublestar
+ *  prefix matches the worktree root too. */
+const GUARD_FLAG_EXCLUDE_PATTERN = '**/.bro/mr-act-open.flag*';
 
 export function guardFlagPath(dir: string): string {
   return join(dir, GUARD_FLAG_RELATIVE);
@@ -249,10 +250,18 @@ export function clearGuardFlag(
       }
       const idx = prs.indexOf(pr);
       if (idx === -1) return; // another watcher's prs stay untouched
-      const rest =
-        mode === 'settle'
-          ? prs.filter(p => p !== pr) // every watch on a settled pr retires
-          : [...prs.slice(0, idx), ...prs.slice(idx + 1)]; // this attempt's line only
+      const rest = (() => {
+        if (mode === 'rollback') {
+          // this attempt's line only — a live earlier watch keeps its ownership
+          return [...prs.slice(0, idx), ...prs.slice(idx + 1)];
+        }
+        // a settled pr is no longer actionable — retire every watch on it.
+        // The exception is a watch still RUNNING on the same pr (a
+        // watch-only wait settling while a --merge wait keeps polling):
+        // its settle would be its own last act, so leave it one line.
+        const live = hasLiveWatch(dir, pr);
+        return live === true ? [pr, ...prs.filter(p => p !== pr)] : prs.filter(p => p !== pr);
+      })();
       try {
         if (rest.length === 0) {
           // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
