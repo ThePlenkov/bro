@@ -44,7 +44,7 @@ This inventory is not copied from the issue text. It is derived from the live ma
 ### 3.1 Counts
 
 | class | count | entries |
-|---|---:|---|
+| --- | ---: | --- |
 | all plugin entries | 77 | every row in `contract/cli.json` |
 | non-hidden entries | 72 | includes 3 aliases |
 | visible primary commands | 69 | non-hidden minus `unwind`, `wtf`, `telemetry` |
@@ -60,83 +60,83 @@ Root help therefore shows 17 structural rows before examples and doc-plane lines
 “Old spelling” means the flat spelling existing before and after grouping. “Preferred target” is the spelling documentation should teach. “Currently accepted” is the compatibility surface as frozen in `contract/cli.json` today. No row in this table authorizes removal.
 
 | entry | target surface | old spelling | preferred target | currently accepted | notes |
-|---|---|---|---|---|---|
-| `react` | review | `bro react` | `bro review react` | `bro react` + `bro review react` |  |
-| `debt` | review | `bro debt` | `bro review debt` | `bro debt` + `bro review debt` |  |
-| `act` | review | `bro act` | `bro review act` | `bro act` + `bro review act` |  |
-| `merge` | review | `bro merge` | `bro review merge` | `bro merge` + `bro review merge` |  |
-| `ship` | pipeline | `bro ship` | `bro pipeline ship` | `bro ship` + `bro pipeline ship` |  |
-| `test` | flow | `bro test` | `bro flow test` | `bro test` + `bro flow test` |  |
-| `convoy` | flow | `bro convoy` | `bro flow convoy` | `bro convoy` + `bro flow convoy` |  |
-| `next` | flow | `bro next` | `bro flow next` | `bro next` + `bro flow next` |  |
-| `loop` | flow | `bro loop` | `bro flow loop` | `bro loop` + `bro flow loop` |  |
-| `watchdog` | flow | `bro watchdog` | `bro flow watchdog` | `bro watchdog` + `bro flow watchdog` |  |
+| --- | --- | --- | --- | --- | --- |
+| `react` | review | `bro react` | `bro review react` | `bro react` + `bro review react` | |
+| `debt` | review | `bro debt` | `bro review debt` | `bro debt` + `bro review debt` | |
+| `act` | review | `bro act` | `bro review act` | `bro act` + `bro review act` | |
+| `merge` | review | `bro merge` | `bro review merge` | `bro merge` + `bro review merge` | |
+| `ship` | pipeline | `bro ship` | `bro pipeline ship` | `bro ship` + `bro pipeline ship` | |
+| `test` | flow | `bro test` | `bro flow test` | `bro test` + `bro flow test` | |
+| `convoy` | flow | `bro convoy` | `bro flow convoy` | `bro convoy` + `bro flow convoy` | |
+| `next` | flow | `bro next` | `bro flow next` | `bro next` + `bro flow next` | |
+| `loop` | flow | `bro loop` | `bro flow loop` | `bro loop` + `bro flow loop` | |
+| `watchdog` | flow | `bro watchdog` | `bro flow watchdog` | `bro watchdog` + `bro flow watchdog` | |
 | `pipeline` | pipeline | `bro pipeline` | `bro pipeline` | `bro pipeline` | Group host. There is no `bro pipeline pipeline` spelling; `bro pipeline <verb>` is already the grouped form. |
 | `fleet` | fleet | `bro fleet` | `bro fleet` | `bro fleet` | Group host. There is no `bro fleet fleet` spelling; bare/subcommand argv falls through to this host unless it names another fleet member. |
-| `archive` | fleet | `bro archive` | `bro fleet archive` | `bro archive` + `bro fleet archive` |  |
-| `sessions` | fleet | `bro sessions` | `bro fleet sessions` | `bro sessions` + `bro fleet sessions` |  |
-| `mode` | fleet | `bro mode` | `bro fleet mode` | `bro mode` + `bro fleet mode` |  |
-| `claim` | fleet | `bro claim` | `bro fleet claim` | `bro claim` + `bro fleet claim` |  |
-| `delegate` | fleet | `bro delegate` | `bro fleet delegate` | `bro delegate` + `bro fleet delegate` |  |
-| `agents` | fleet | `bro agents` | `bro fleet agents` | `bro agents` + `bro fleet agents` |  |
-| `status` | fleet | `bro status` | `bro fleet status` | `bro status` + `bro fleet status` |  |
-| `notify` | comms | `bro notify` | `bro comms notify` | `bro notify` + `bro comms notify` |  |
-| `msg` | comms | `bro msg` | `bro comms msg` | `bro msg` + `bro comms msg` |  |
-| `sinks` | comms | `bro sinks` | `bro comms sinks` | `bro sinks` + `bro comms sinks` |  |
-| `watch` | review | `bro watch` | `bro review watch` | `bro watch` + `bro review watch` |  |
-| `drive` | review | `bro drive` | `bro review drive` | `bro drive` + `bro review drive` |  |
-| `daemon` | fleet | `bro daemon` | `bro fleet daemon` | `bro daemon` + `bro fleet daemon` |  |
-| `resume` | fleet | `bro resume` | `bro fleet resume` | `bro resume` + `bro fleet resume` |  |
-| `serve` | fleet | `bro serve` | `bro fleet serve` | `bro serve` + `bro fleet serve` |  |
-| `provider` | fleet | `bro provider` | `bro fleet provider` | `bro provider` + `bro fleet provider` |  |
-| `mcp` | fleet | `bro mcp` | `bro fleet mcp` | `bro mcp` + `bro fleet mcp` |  |
-| `pulse` | fleet | `bro pulse` | `bro fleet pulse` | `bro pulse` + `bro fleet pulse` |  |
-| `bus` | comms | `bro bus` | `bro comms bus` | `bro bus` + `bro comms bus` |  |
-| `check` | top-level | `bro check` | `bro check` | `bro check` |  |
-| `cleanup` | review | `bro cleanup` | `bro review cleanup` | `bro cleanup` + `bro review cleanup` |  |
-| `drill` | work | `bro drill` | `bro work drill` | `bro drill` + `bro work drill` |  |
+| `archive` | fleet | `bro archive` | `bro fleet archive` | `bro archive` + `bro fleet archive` | |
+| `sessions` | fleet | `bro sessions` | `bro fleet sessions` | `bro sessions` + `bro fleet sessions` | |
+| `mode` | fleet | `bro mode` | `bro fleet mode` | `bro mode` + `bro fleet mode` | |
+| `claim` | fleet | `bro claim` | `bro fleet claim` | `bro claim` + `bro fleet claim` | |
+| `delegate` | fleet | `bro delegate` | `bro fleet delegate` | `bro delegate` + `bro fleet delegate` | |
+| `agents` | fleet | `bro agents` | `bro fleet agents` | `bro agents` + `bro fleet agents` | |
+| `status` | fleet | `bro status` | `bro fleet status` | `bro status` + `bro fleet status` | |
+| `notify` | comms | `bro notify` | `bro comms notify` | `bro notify` + `bro comms notify` | |
+| `msg` | comms | `bro msg` | `bro comms msg` | `bro msg` + `bro comms msg` | |
+| `sinks` | comms | `bro sinks` | `bro comms sinks` | `bro sinks` + `bro comms sinks` | |
+| `watch` | review | `bro watch` | `bro review watch` | `bro watch` + `bro review watch` | |
+| `drive` | review | `bro drive` | `bro review drive` | `bro drive` + `bro review drive` | |
+| `daemon` | fleet | `bro daemon` | `bro fleet daemon` | `bro daemon` + `bro fleet daemon` | |
+| `resume` | fleet | `bro resume` | `bro fleet resume` | `bro resume` + `bro fleet resume` | |
+| `serve` | fleet | `bro serve` | `bro fleet serve` | `bro serve` + `bro fleet serve` | |
+| `provider` | fleet | `bro provider` | `bro fleet provider` | `bro provider` + `bro fleet provider` | |
+| `mcp` | fleet | `bro mcp` | `bro fleet mcp` | `bro mcp` + `bro fleet mcp` | |
+| `pulse` | fleet | `bro pulse` | `bro fleet pulse` | `bro pulse` + `bro fleet pulse` | |
+| `bus` | comms | `bro bus` | `bro comms bus` | `bro bus` + `bro comms bus` | |
+| `check` | top-level | `bro check` | `bro check` | `bro check` | |
+| `cleanup` | review | `bro cleanup` | `bro review cleanup` | `bro cleanup` + `bro review cleanup` | |
+| `drill` | work | `bro drill` | `bro work drill` | `bro drill` + `bro work drill` | |
 | `unwind` | work | `bro unwind` | `bro work drill up` | `bro unwind` + `bro work unwind` | Alias entry. Prefer the explicit target `bro work drill up`; `bro unwind` and `bro work unwind` remain compatibility spellings. |
-| `queue` | work | `bro queue` | `bro work queue` | `bro queue` + `bro work queue` |  |
-| `retrospect` | self | `bro retrospect` | `bro self retrospect` | `bro retrospect` + `bro self retrospect` |  |
+| `queue` | work | `bro queue` | `bro work queue` | `bro queue` + `bro work queue` | |
+| `retrospect` | self | `bro retrospect` | `bro self retrospect` | `bro retrospect` + `bro self retrospect` | |
 | `wtf` | self | `bro wtf` | `bro self retrospect capture` or `bro self retrospect status` | `bro wtf` + `bro self wtf` | Alias entry, but not behaviorally exact today: bare `bro wtf` reports status while arguments route to capture. Prefer `bro self retrospect …`; see decision D6. |
-| `learn` | self | `bro learn` | `bro self learn` | `bro learn` + `bro self learn` |  |
-| `profile` | self | `bro profile` | `bro self profile` | `bro profile` + `bro self profile` |  |
-| `goal` | work | `bro goal` | `bro work goal` | `bro goal` + `bro work goal` |  |
-| `skills` | self | `bro skills` | `bro self skills` | `bro skills` + `bro self skills` |  |
-| `judge` | self | `bro judge` | `bro self judge` | `bro judge` + `bro self judge` |  |
-| `dogfood` | self | `bro dogfood` | `bro self dogfood` | `bro dogfood` + `bro self dogfood` |  |
-| `benchmark` | self | `bro benchmark` | `bro self benchmark` | `bro benchmark` + `bro self benchmark` |  |
-| `guard` | self | `bro guard` | `bro self guard` | `bro guard` + `bro self guard` |  |
+| `learn` | self | `bro learn` | `bro self learn` | `bro learn` + `bro self learn` | |
+| `profile` | self | `bro profile` | `bro self profile` | `bro profile` + `bro self profile` | |
+| `goal` | work | `bro goal` | `bro work goal` | `bro goal` + `bro work goal` | |
+| `skills` | self | `bro skills` | `bro self skills` | `bro skills` + `bro self skills` | |
+| `judge` | self | `bro judge` | `bro self judge` | `bro judge` + `bro self judge` | |
+| `dogfood` | self | `bro dogfood` | `bro self dogfood` | `bro dogfood` + `bro self dogfood` | |
+| `benchmark` | self | `bro benchmark` | `bro self benchmark` | `bro benchmark` + `bro self benchmark` | |
+| `guard` | self | `bro guard` | `bro self guard` | `bro guard` + `bro self guard` | |
 | `docs` | hidden | `bro docs` | `bro docs` | `bro docs` | Hidden registry/config owner for the doc plane, not a user command; actual doc dispatch is `bro task …` / `bro store …`. |
 | `work` | work | `bro work` | `bro work` | `bro work` | Group host. There is no `bro work work` spelling; `bro work <verb>` is already the grouped form. |
-| `stack` | flow | `bro stack` | `bro flow stack` | `bro stack` + `bro flow stack` |  |
-| `stamp` | work | `bro stamp` | `bro work stamp` | `bro stamp` + `bro work stamp` |  |
+| `stack` | flow | `bro stack` | `bro flow stack` | `bro stack` + `bro flow stack` | |
+| `stamp` | work | `bro stamp` | `bro work stamp` | `bro stamp` + `bro work stamp` | |
 | `spec` | spec | `bro spec` | `bro spec` | `bro spec` | Group host. There is no `bro spec spec` spelling; `bro spec <verb>` is already the grouped form. |
 | `hooks` | hidden | `bro hooks` | `bro hooks` | `bro hooks` | Hidden host plumbing. User-facing telemetry reaches selected reads through `telemetry`/`trace`/`otel`. |
 | `telemetry` | fleet | `bro telemetry` | `bro fleet telemetry` | `bro telemetry` + `bro fleet telemetry` | Public facade entry. Prefer `bro fleet telemetry`; the implementation currently forwards to hidden `hooks perf`. See decision D6. |
-| `trace` | fleet | `bro trace` | `bro fleet trace` | `bro trace` + `bro fleet trace` |  |
-| `otel` | fleet | `bro otel` | `bro fleet otel` | `bro otel` + `bro fleet otel` |  |
+| `trace` | fleet | `bro trace` | `bro fleet trace` | `bro trace` + `bro fleet trace` | |
+| `otel` | fleet | `bro otel` | `bro fleet otel` | `bro otel` + `bro fleet otel` | |
 | `acp-worker` | hidden | `bro acp-worker` | `bro acp-worker` | `bro acp-worker` | Hidden spawn unit; never typed by users. |
 | `herdr` | hidden | `bro herdr` | `bro herdr` | `bro herdr` | Hidden bridge helper; spawned by integration code. |
-| `acp` | fleet | `bro acp` | `bro fleet acp` | `bro acp` + `bro fleet acp` |  |
-| `providers` | self | `bro providers` | `bro self providers` | `bro providers` + `bro self providers` |  |
+| `acp` | fleet | `bro acp` | `bro fleet acp` | `bro acp` + `bro fleet acp` | |
+| `providers` | self | `bro providers` | `bro self providers` | `bro providers` + `bro self providers` | |
 | `router` | top-level | `bro router` | `bro router` | `bro router` | Top-level namespace host for the router sub-CLI, not a capability member in the current taxonomy. |
-| `setup` | top-level | `bro setup` | `bro setup` | `bro setup` |  |
-| `doctor` | top-level | `bro doctor` | `bro doctor` | `bro doctor` |  |
-| `rig` | fleet | `bro rig` | `bro fleet rig` | `bro rig` + `bro fleet rig` |  |
-| `sync` | work | `bro sync` | `bro work sync` | `bro sync` + `bro work sync` |  |
-| `sweep` | work | `bro sweep` | `bro work sweep` | `bro sweep` + `bro work sweep` |  |
-| `groom` | work | `bro groom` | `bro work groom` | `bro groom` + `bro work groom` |  |
-| `update` | self | `bro update` | `bro self update` | `bro update` + `bro self update` |  |
-| `query` | plan | `bro query` | `bro plan query` | `bro query` + `bro plan query` |  |
+| `setup` | top-level | `bro setup` | `bro setup` | `bro setup` | |
+| `doctor` | top-level | `bro doctor` | `bro doctor` | `bro doctor` | |
+| `rig` | fleet | `bro rig` | `bro fleet rig` | `bro rig` + `bro fleet rig` | |
+| `sync` | work | `bro sync` | `bro work sync` | `bro sync` + `bro work sync` | |
+| `sweep` | work | `bro sweep` | `bro work sweep` | `bro sweep` + `bro work sweep` | |
+| `groom` | work | `bro groom` | `bro work groom` | `bro groom` + `bro work groom` | |
+| `update` | self | `bro update` | `bro self update` | `bro update` + `bro self update` | |
+| `query` | plan | `bro query` | `bro plan query` | `bro query` + `bro plan query` | |
 | `mesh` | mesh | `bro mesh` | `bro mesh` | `bro mesh` | Group host. There is no `bro mesh mesh` spelling; `bro mesh <verb>` is already the grouped form. |
-| `request` | mesh | `bro request` | `bro mesh request` | `bro request` + `bro mesh request` |  |
+| `request` | mesh | `bro request` | `bro mesh request` | `bro request` + `bro mesh request` | |
 | `wait` | top-level | `bro wait` | `bro wait` | `bro wait` | Deliberately top-level: putting it in mesh would shadow the mesh host's own `wait` thread subcommand. |
-| `run` | plan | `bro run` | `bro plan run` | `bro run` + `bro plan run` |  |
-| `exec` | work | `bro exec` | `bro work exec` | `bro exec` + `bro work exec` |  |
+| `run` | plan | `bro run` | `bro plan run` | `bro run` + `bro plan run` | |
+| `exec` | work | `bro exec` | `bro work exec` | `bro exec` + `bro work exec` | |
 | `plan` | plan | `bro plan` | `bro plan` | `bro plan` | Group host. There is no `bro plan plan` spelling; `bro plan <verb>` is already the grouped form. |
-| `plugins` | top-level | `bro plugins` | `bro plugins` | `bro plugins` |  |
-| `clients` | top-level | `bro clients` | `bro clients` | `bro clients` |  |
+| `plugins` | top-level | `bro plugins` | `bro plugins` | `bro plugins` | |
+| `clients` | top-level | `bro clients` | `bro clients` | `bro clients` | |
 | `contract` | hidden | `bro contract` | `bro contract` | `bro contract` | Hidden machine-contract surface for generators and conformance tooling. |
 
 ## 4. Target grouping
@@ -144,7 +144,7 @@ Root help therefore shows 17 structural rows before examples and doc-plane lines
 The recommended target is the shipped ten-group taxonomy, with memberships frozen unless one of the explicit decisions in §10 selects a move.
 
 | group | entries | members | purpose |
-|---|---:|---|---|
+| --- | ---: | --- | --- |
 | `review` | 7 | react, debt, act, merge, watch, drive, cleanup | PR review loop — gates, threads, debt |
 | `flow` | 6 | test, convoy, next, loop, watchdog, stack | scheduling & work chains — claims, loops, stacks |
 | `fleet` | 19 | **fleet** (host), archive, sessions, mode, claim, delegate, agents, status, daemon, resume, serve, provider, mcp, pulse, telemetry → hooks perf, trace, otel, acp, rig | agent plane — workers, serve, the board |
@@ -159,7 +159,7 @@ The recommended target is the shipped ten-group taxonomy, with memberships froze
 Visible singletons stay top-level because they are operator/meta planes rather than capability members:
 
 | singleton | rationale |
-|---|---|
+| --- | --- |
 | `check` | repository verification workflow; broader than PR review |
 | `setup` | installation/bootstrap |
 | `doctor` | environment diagnostics |
@@ -171,7 +171,7 @@ Visible singletons stay top-level because they are operator/meta planes rather t
 Hidden singletons are plumbing, not user-facing structure:
 
 | hidden entry | rationale |
-|---|---|
+| --- | --- |
 | `docs` | owns the beads config section and documents the doc plane; direct invocation is not the dispatch path |
 | `hooks` | host lifecycle hook entrypoint |
 | `acp-worker` | provider spawn unit executed by backends |
@@ -197,7 +197,7 @@ Hidden singletons are plumbing, not user-facing structure:
 There are four different compatibility mechanisms and they must not be conflated:
 
 | mechanism | meaning | current examples | removal posture |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | flat spelling | original plugin name, still dispatched from the root | `bro act`, `bro debt`, `bro loop` | default permanent; warning only through explicit per-name `flatDeprecated` |
 | grouped spelling | capability spelling produced by `group` | `bro review act` | part of the machine contract; moving groups is a breaking reroute |
 | alias entry | separate name pointing at another command/subcommand | `wtf`, `unwind`, `telemetry` | may be permanent; removal requires `deprecated` first |
@@ -227,7 +227,7 @@ No alias or flat spelling is removed as part of this design. If Petr chooses ret
 Changing `group` changes or removes a grouped spelling. The current contract correctly treats it as a breaking reroute. Three possible policies:
 
 | option | policy | cost/benefit |
-|---|---|---|
+| --- | --- | --- |
 | **A — freeze (recommended)** | ratify current memberships; no moves without an exceptional design decision | zero user churn; some imperfect memberships remain |
 | B — one-time correction window | move disputed commands now and record each removed grouped spelling in `contract/BREAKING.md` | cleaner taxonomy before wider adoption, but breaks early grouped-spelling users |
 | C — compatibility shim | teach dispatch to accept old grouped spellings temporarily and warn | best user experience, but adds a second compatibility layer and new contract state |
@@ -273,7 +273,7 @@ Required invariants:
 The doc plane currently accepts both canonical noun-first form (`bro task list`) and verb-first shorthand (`bro list`, `bro show <id>`). Options:
 
 | option | policy | recommendation |
-|---|---|---|
+| --- | --- | --- |
 | **A — document both (recommended now)** | noun-first is canonical; shorthand remains a convenience for the default `task` type | least churn; matches existing help and muscle memory |
 | B — deprecate shorthand | warnings on verb-first, removal later | simpler grammar but breaks a convenient interactive surface |
 | C — hide shorthand | keep it working but remove from help | worst of both worlds: undocumented but still implicit |
@@ -314,7 +314,7 @@ Known naming drift (`retrospect`/`wtf`/`retro`, `work` owning `configKey: 'stack
 The recommended answers keep the shipped taxonomy stable. Alternatives are explicit because the issue correctly identified them as design judgment calls.
 
 | id | question | options | recommendation |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | D1 | Is the current taxonomy frozen? | freeze / one-time correction window / compatibility shims | **Freeze by default**; override per row below only if the benefit exceeds contract churn |
 | D2 | `status` | `fleet` (current) / top-level meta | **Keep `fleet` for now** despite its cross-plane reads; moving it removes `bro fleet status`. Revisit only with usage evidence or a shim |
 | D3 | `sync` | `work` (current) / new `backends` group / top-level | **Keep `work`**; a one-command backends namespace adds structure without helping users, while `store` remains the doc-plane persistence noun |
