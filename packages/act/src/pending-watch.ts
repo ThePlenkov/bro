@@ -355,7 +355,7 @@ function readMarker(file: string): PendingWatch | null {
       typeof w.startedAt === 'number' &&
       Number.isFinite(w.startedAt) &&
       typeof w.timeoutMin === 'number'
-      ? w
+      ? (w as PendingWatch) // every field is proven above — this is the validation boundary
       : null;
   } catch {
     return null;
