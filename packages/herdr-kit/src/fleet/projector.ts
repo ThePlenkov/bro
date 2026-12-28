@@ -17,15 +17,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { PaneLed } from '@broject/acp-session';
-import {
-  callJson,
-  callOk,
-  nextSeq,
-  PANE_SOURCE,
-  paneArgs,
-  plain,
-  reportArgs,
-} from '../client/index.ts';
+import { callJson, callOk, nextSeq, PANE_SOURCE, plain, reportArgs } from '../client/index.ts';
 import {
   definedFields,
   type HerdrPaneRow,
@@ -635,8 +627,12 @@ interface PaneJob {
 const FLEET_PANE_IDENTITY = { source: PANE_SOURCE, agent: 'fleet' } as const;
 
 /** The one presentation-metadata call the daemon owns. It deliberately
- *  does not clear labels or rewrite display-agent: status/session view
- *  processes own those richer fields, and clearing would clobber them. */
+ *  carries no `--agent` guard: herdr hides guarded presentation fields
+ *  unless that agent is the pane's effective authority, which would make
+ *  the label invisible on exactly the devin/self-owned panes metadata is
+ *  meant to annotate. It also does not clear labels or rewrite
+ *  display-agent: status/session view processes own those richer fields,
+ *  and clearing would clobber them. */
 interface PaneWriteTarget {
   paneId: string;
   seq: number;
@@ -645,7 +641,13 @@ interface PaneWriteTarget {
 function projectorMetaArgs(target: PaneWriteTarget, proj: TreeProjection, led: PaneLed): string[] {
   const detail = statusString(proj) || led.message || led.state;
   return [
-    ...paneArgs('report-metadata', target.paneId, target.seq, FLEET_PANE_IDENTITY),
+    'pane',
+    'report-metadata',
+    target.paneId,
+    '--source',
+    PANE_SOURCE,
+    '--seq',
+    String(target.seq),
     '--state-label',
     `${led.state}=${plain(detail)}`,
   ];

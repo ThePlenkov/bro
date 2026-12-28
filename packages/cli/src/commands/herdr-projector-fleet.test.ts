@@ -833,6 +833,10 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       'metadata lands on every bro-managed pane, including a devin-owned one'
     );
     assert.ok(metas.every(c => c.includes('--state-label') && c.includes('unknown=no PR')));
+    assert.ok(
+      metas.every(c => !c.includes('--agent')),
+      'projector metadata stays unguarded — an agent guard would hide it on foreign-owned panes'
+    );
     const report = calls.find(c => c.slice(0, 2).join(' ') === 'pane report-agent');
     assert.deepEqual(report?.slice(0, 3), ['pane', 'report-agent', 'p-mirror']);
     assert.ok(!calls.some(c => c.slice(0, 3).join(' ') === 'pane report-agent p-devin'));

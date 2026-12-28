@@ -56,9 +56,13 @@ compatibility candidate, write `pane report-metadata` with the projector
 identity and a current `--state-label <semantic>=<status detail>`. The
 status detail is the same compact text the workspace label brackets use
 (`silent16h·#765 1f`, `no PR`, …), falling back to the LED message or
-semantic word when no detail exists. The daemon does not clear labels or
-rewrite `--display-agent`: status/session pane foreground processes own
-those richer presentation fields, and a clear would clobber them.
+semantic word when no detail exists. The projector deliberately omits
+herdr's optional `--agent` guard: a guarded state-label is hidden unless
+that agent is the pane's effective authority, which would defeat the
+metadata channel on devin/self-owned panes. The daemon does not clear
+labels or rewrite `--display-agent`: status/session pane foreground
+processes own those richer presentation fields, and a clear would
+clobber them.
 
 ### Constrained `report-agent`
 
