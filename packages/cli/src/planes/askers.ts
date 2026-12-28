@@ -6,70 +6,52 @@
  *  read exposes askers + roles; config is read fresh on every call —
  *  a config change between calls is visible without re-creating the
  *  plane. */
+import { AskSelectionError } from '@broject/ask';
 import {
+  js,
   loadConfig,
   PlaneVerbError,
+  validateSchemaValue,
   verbsNotWired,
   type PlaneCtx,
   type PlaneDescriptor,
   type PlaneRow,
 } from '@broject/core';
 import { dispatchRead } from './helpers.ts';
-import { askFanout, AskSelectionError } from '../commands/ask.ts';
+import { askFanout, type AskPrompt } from '../commands/ask.ts';
 
 const VERBS = ['ask'];
 const ASK = 'ask';
+const MAX_FANOUT_SEC = 120;
 
-/** The exec arg surface — types are checked here so a mistyped field
- *  is a client bug, not a silent cast. `agents` is an array of asker
- *  names; `timeoutSec` is declared for schema parity but v1 honors
- *  each asker's configured `timeoutSec` (the shared askFanout core
- *  owns fan-out timing). */
-const ASK_ARG_TYPES: Record<string, 'string' | 'number' | 'boolean'> = {
-  prompt: 'string',
-  role: 'string',
-};
+/** The advertised MCP schema is also the gate for direct and REST calls. */
+const ASK_ARGS = js.obj(
+  {
+    prompt: { ...js.str, description: 'the question to fan out over the askers' },
+    agents: {
+      ...js.strList,
+      minItems: 1,
+      description: 'asker names to ask — intersected with role',
+    },
+    role: { ...js.str, description: 'ask every asker holding this role — intersected with agents' },
+    timeoutSec: {
+      type: 'number',
+      exclusiveMinimum: 0,
+      maximum: MAX_FANOUT_SEC,
+      description: `Whole fan-out deadline in seconds (default and maximum ${MAX_FANOUT_SEC}); shorter asker limits still apply`,
+    },
+  },
+  { anyOf: [{ required: ['prompt'] }] }
+);
 
-interface AskVerbArgs {
-  prompt: string;
-  agents?: string[];
-  role?: string;
-  timeoutSec?: number;
-}
-
-/** exec args → the askFanout selection — PlaneVerbError on a mistyped
- *  field (client bug), the loud AskSelectionError on an empty
- *  intersection (mapped to PlaneVerbError at the exec boundary). */
-function askArgs(args: Record<string, unknown>): AskVerbArgs {
-  for (const [k, kind] of Object.entries(ASK_ARG_TYPES)) {
-    // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed ASK_ARG_TYPES allowlist over client args
-    const v = args[k];
-    if (v !== undefined && (typeof v !== kind || v === '')) {
-      throw new PlaneVerbError('askers', ASK, `${k} must be a non-empty ${kind}`);
-    }
-  }
-  if (args['prompt'] === undefined) {
-    throw new PlaneVerbError('askers', ASK, 'prompt must be a non-empty string');
-  }
-  const agents = args['agents'];
-  if (
-    agents !== undefined &&
-    (!Array.isArray(agents) || agents.some(a => typeof a !== 'string' || a === ''))
-  ) {
-    throw new PlaneVerbError('askers', ASK, 'agents must be an array of non-empty strings');
-  }
-  const timeoutSec = args['timeoutSec'];
-  if (
-    timeoutSec !== undefined &&
-    (typeof timeoutSec !== 'number' || !Number.isFinite(timeoutSec) || timeoutSec <= 0)
-  ) {
-    throw new PlaneVerbError('askers', ASK, 'timeoutSec must be a positive number');
-  }
+function askArgs(args: Record<string, unknown>): AskPrompt {
+  const issue = validateSchemaValue(args, ASK_ARGS, ASK).at(0);
+  if (issue) throw new PlaneVerbError('askers', ASK, `${issue.path} ${issue.message}`);
   return {
-    prompt: args['prompt'] as string,
-    agents: agents as string[] | undefined,
-    role: args['role'] as string | undefined,
-    timeoutSec: timeoutSec as number | undefined,
+    prompt: args.prompt as string,
+    agents: args.agents as string[] | undefined,
+    role: args.role as string | undefined,
+    timeoutSec: (args.timeoutSec as number | undefined) ?? MAX_FANOUT_SEC,
   };
 }
 
@@ -107,29 +89,7 @@ export function askersPlane(ctx: PlaneCtx): PlaneDescriptor {
       list: { type: 'object', properties: {} },
       registry: { type: 'object', properties: {} },
     },
-    verbArgs: {
-      [ASK]: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          prompt: { type: 'string', description: 'the question to fan out over the askers' },
-          agents: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'asker names to ask — intersected with role',
-          },
-          role: {
-            type: 'string',
-            description: 'ask every asker holding this role — intersected with agents',
-          },
-          timeoutSec: {
-            type: 'number',
-            description: "fan-out bound — reserved; v1 uses each asker's configured timeout",
-          },
-        },
-        anyOf: [{ required: ['prompt'] }],
-      },
-    },
+    verbArgs: { [ASK]: ASK_ARGS },
     /** read is config-backed (always answerable); `ask` is capable when
      *  at least one asker is configured — an empty registry hides the
      *  tool instead of serving all-error rows. */

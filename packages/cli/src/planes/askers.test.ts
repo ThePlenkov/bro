@@ -10,23 +10,12 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PlaneVerbError } from '@broject/core';
+import type { AskPlanResult } from '@broject/ask';
 import { tmpDir } from '../commands/testrepo.ts';
+import { askFixtures } from '../commands/ask-testkit.ts';
 import { askersPlane, type AskerRow } from './askers.ts';
 
-const CONFIG = {
-  ask: {
-    askers: {
-      g1: { role: 'advisor', transport: 'cli', command: ['echo', '{prompt}'], promptIn: 'argv' },
-      g2: { role: 'advisor', transport: 'cli', command: ['cat'] },
-    },
-  },
-};
-
-function askersFixture(): string {
-  const dir = tmpDir('bro-askers-plane-');
-  writeFileSync(join(dir, 'bro.config.json'), JSON.stringify(CONFIG));
-  return dir;
-}
+const { calls, fixture: askersFixture } = askFixtures();
 
 function plane(dir = askersFixture()) {
   return askersPlane({ dir, connectors: {} });
@@ -117,15 +106,62 @@ describe('askers plane registry', () => {
 
 describe('askers plane exec — ask', () => {
   test('exec fans out through askFanout — role selection, merged answers', async () => {
-    const res = (await plane().exec('ask', { prompt: 'hello', role: 'advisor' })) as {
-      ok: boolean;
-      asks: Record<string, { asker: string; answer?: string }>;
-    };
+    const res = (await plane().exec('ask', { prompt: 'hello', role: 'advisor' })) as AskPlanResult;
     assert.equal(res.ok, true);
     assert.deepEqual(Object.keys(res.asks), ['g1', 'g2']);
     assert.equal(res.asks.g1?.answer, 'hello');
     assert.equal(res.asks.g2?.answer, 'hello');
+    assert.deepEqual(
+      calls.map(event => event.kind),
+      ['ask.fanout', 'ask.step', 'ask.step']
+    );
+    assert.doesNotMatch(JSON.stringify(calls), /hello/);
   });
+
+  test('timeoutSec bounds the real transport even when the configured limit is longer', async () => {
+    const dir = askersFixture({
+      slow: {
+        role: 'advisor',
+        transport: 'cli',
+        timeoutSec: 5,
+        command: [process.execPath, '-e', 'setTimeout(() => console.log("too late"), 1200)'],
+      },
+    });
+    const res = (await plane(dir).exec('ask', {
+      prompt: 'q',
+      agents: ['slow'],
+      timeoutSec: 0.15,
+    })) as AskPlanResult;
+    assert.equal(res.ok, false);
+    assert.match(res.asks.slow.error ?? '', /slow.*timed out/);
+    assert.deepEqual(calls[1].payload, {
+      asker: 'slow',
+      ok: false,
+      error: { errorClass: 'Timeout' },
+    });
+  });
+
+  for (const [field, bad] of [
+    ['prompt', { prompt: ' \t' }],
+    ['plan', { plan: 'a.toml' }],
+    ['source', { source: 'not-the-caller' }],
+    ['agents', { agents: ['g1', '  '] }],
+    ['absent', { agents: ['g1', 'absent'] }],
+    ['timeoutSec', { timeoutSec: Number.MAX_VALUE }],
+  ] as const) {
+    test(`refuses invalid ${field} before dispatch`, async () => {
+      const p = plane();
+      await assert.rejects(
+        () => p.exec('ask', { prompt: 'question', role: 'advisor', ...bad }),
+        (error: unknown) => {
+          assert.ok(error instanceof PlaneVerbError);
+          assert.ok(error.message.includes(field), error.message);
+          return true;
+        }
+      );
+      assert.deepEqual(calls, []);
+    });
+  }
 
   test('bad args are client bugs — PlaneVerbError, never a silent cast', async () => {
     const p = plane();

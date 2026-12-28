@@ -7,12 +7,7 @@ import { createRequire } from 'node:module';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ACT_PLAN_VERSION, type ActPlan, parseActPlan } from '@broject/act';
-import {
-  applyAskPlan,
-  parseAskPlan,
-  PLAN_VERSION as ASK_PLAN_VERSION,
-  type AskPlan,
-} from '@broject/ask';
+import { parseAskPlan, PLAN_VERSION as ASK_PLAN_VERSION } from '@broject/ask';
 import { CONVOY_PLAN_VERSION, type ConvoyPlan, parseConvoyPlan } from '@broject/convoy';
 import {
   actSection,
@@ -68,7 +63,7 @@ import { runAcpCommand } from './commands/acp.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
 import { runAgentsCommand } from './commands/agents.ts';
-import { runAskCommand } from './commands/ask.ts';
+import { printAsk, runAskCommand, type SourcedAskPlan } from './commands/ask.ts';
 import { archivePlugin } from './plugin-archive.ts';
 import { runStampCommand } from './commands/buildstamp.ts';
 import { runBusCommand } from './commands/bus.ts';
@@ -1310,20 +1305,17 @@ export const PLUGINS: BroPlugin[] = [
   definePlugin({
     name: 'ask',
     group: 'plan',
-    summary: 'Ask fan-out — `bro ask "prompt"` or `kind = "ask"` via `bro run`',
+    summary: 'Ask advisors — `bro ask --role search "prompt"` or `kind = "ask"` via `bro run`',
     run: argv => runAskCommand(argv, PLUGINS),
     skill: 'ask',
     configKey: 'ask',
     configSchema: askSection,
-    planSchema: (doc, source) => parseAskPlan(doc, source),
+    planSchema: (doc, source): SourcedAskPlan => ({
+      ...parseAskPlan(doc, source),
+      planSource: source,
+    }),
     planVersion: ASK_PLAN_VERSION,
-    runPlan: async plan => {
-      const code = await applyAskPlan(plan as AskPlan);
-      if (code !== 0) {
-        const core = await import('@broject/core');
-        throw new core.CommandError('', core.passthroughExitCode(code));
-      }
-    },
+    runPlan: plan => printAsk(plan as SourcedAskPlan),
   }),
   definePlugin({
     name: 'mesh',

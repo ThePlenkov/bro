@@ -4,31 +4,29 @@
  * Every fan-out run emits:
  *  - one `ask.fanout` event: run id as key, selection and planSource
  *    as payload (no prompts, no answers).
- *  - one `ask.step` event per asker result: asker name as key, run id
- *    as cause, ok/error presence metadata, and an answer digest by default.
+ *  - one `ask.step` event per step: run id + original step id as key,
+ *    run id as cause and asker name in the payload.
  *
  * Internal search results must never leak into event sinks. By default
- * (`fullAnswers` = false), the payload carries `{ length, sha256, prefix }`
- * (first 256 characters) rather than the raw answer. When `fullAnswers` = true,
- * the full answer string rides the event.
+ * (`fullAnswers` = false), the payload carries only `{ length, sha256 }`.
+ * The opt-in covers answer text, never prompts or failure diagnostics.
  *
  * Fail-open by contract: any failure resolving the facade or publishing
  * must never fail the ask run.
  */
 import { createHash, randomUUID } from 'node:crypto';
+import type { AskErrorInfo, AskPlanResult, AskStepResult } from '@broject/ask';
 import {
   facade,
   loadConfig,
+  type BroConfig,
   type EventsFacade,
   type EventInput,
-  type EventPublishResult,
 } from '@broject/core';
-import { bounded } from '../planes/helpers.ts';
 
 export interface AnswerDigestObject {
   length: number;
   sha256: string;
-  prefix: string;
 }
 
 export type AnswerDigest = string | AnswerDigestObject;
@@ -38,15 +36,14 @@ export function answerDigest(answer: string, full: boolean): AnswerDigest {
   if (full) {
     return answer;
   }
-  const hash = createHash('sha256').update(answer).digest('hex');
   return {
     length: answer.length,
-    sha256: hash,
-    prefix: answer.slice(0, 256),
+    sha256: createHash('sha256').update(answer).digest('hex'),
   };
 }
 
 export interface AskEventsDeps {
+  config?: Pick<BroConfig, 'ask' | 'connectors'>;
   events?: EventsFacade;
   env?: Record<string, string | undefined>;
   fullAnswers?: boolean;
@@ -58,23 +55,72 @@ export interface AskRunInfo {
   planSource?: string;
 }
 
-export interface AskStepResult {
-  asker: string;
-  answer?: string;
-  error?: string;
-}
-
 const DEFAULT_PUBLISH_TIMEOUT_MS = 2_000;
 
-function resolveEventsFacade(dir: string, deps?: AskEventsDeps): EventsFacade | undefined {
-  if (deps?.events !== undefined) {
-    return deps.events;
+/** Project individual fields: a structurally compatible object may also
+ * contain raw diagnostics that must never reach an event sink. */
+function eventError(info?: AskErrorInfo): AskErrorInfo {
+  const error: AskErrorInfo = { errorClass: info?.errorClass ?? 'Transport' };
+  if (info?.exitCode !== undefined) error.exitCode = info.exitCode;
+  if (info?.signal !== undefined) error.signal = info.signal;
+  if (info?.httpStatus !== undefined) error.httpStatus = info.httpStatus;
+  return error;
+}
+
+function stepPayload(step: AskStepResult, full: boolean) {
+  if (step.error !== undefined) {
+    return { asker: step.asker, ok: false, error: eventError(step.errorInfo) };
   }
+  return {
+    asker: step.asker,
+    ok: true,
+    ...(step.answer === undefined ? {} : { digest: answerDigest(step.answer, full) }),
+  };
+}
+
+function askEvents(
+  run: AskRunInfo,
+  steps: AskStepResult[],
+  source: string,
+  full: boolean
+): EventInput[] {
+  const runId = randomUUID();
+  const fanout: EventInput = {
+    topic: 'notify',
+    kind: 'ask.fanout',
+    key: runId,
+    source,
+    payload: {
+      selection: run.selection,
+      ...(run.planSource === undefined ? {} : { planSource: run.planSource }),
+    },
+  };
+  const results = steps.map(step => ({
+    topic: 'notify',
+    kind: 'ask.step',
+    key: `${runId}:${step.id}`,
+    cause: runId,
+    source,
+    payload: stepPayload(step, full),
+  }));
+  return [fanout, ...results];
+}
+
+/** One budget, including the fanout. The async callback also isolates a
+ * connector that throws synchronously before returning its promise. */
+async function publishBatch(
+  events: EventsFacade,
+  batch: EventInput[],
+  timeoutMs: number
+): Promise<boolean> {
+  const deadline = Promise.withResolvers<false>();
+  const timer = setTimeout(() => deadline.resolve(false), timeoutMs);
   try {
-    const prefer = loadConfig(dir).connectors;
-    return facade('events', { dir }, { prefer });
-  } catch {
-    return undefined;
+    const pending = batch.map(async event => events.publish(event, { timeoutMs }));
+    const results = await Promise.race([Promise.allSettled(pending), deadline.promise]);
+    return results !== false && results.every(r => r.status === 'fulfilled' && r.value.published);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -82,68 +128,18 @@ function resolveEventsFacade(dir: string, deps?: AskEventsDeps): EventsFacade | 
 export async function publishAskEvents(
   dir: string,
   run: AskRunInfo,
-  results: Record<string, AskStepResult>,
-  deps?: AskEventsDeps
+  results: AskPlanResult['asks'],
+  deps: AskEventsDeps = {}
 ): Promise<void> {
   try {
-    const events = resolveEventsFacade(dir, deps);
-    if (events === undefined) {
-      return;
-    }
-
-    const env = deps?.env ?? process.env;
-    const source =
-      env.BRO_AGENT_ID !== undefined && env.BRO_AGENT_ID !== '' ? env.BRO_AGENT_ID : 'cli';
-
-    const full = deps?.fullAnswers ?? loadConfig(dir).ask.events.fullAnswers;
-    const timeout = deps?.timeoutMs ?? DEFAULT_PUBLISH_TIMEOUT_MS;
-
-    const runId = randomUUID();
-
-    const publishBounded = async (event: EventInput): Promise<EventPublishResult> => {
-      return await bounded(events.publish(event), timeout, {
-        published: false,
-        reason: 'publish-timeout',
-      });
-    };
-
-    // 1. One ask.fanout event per run
-    const fanoutEvent: EventInput = {
-      topic: 'notify',
-      kind: 'ask.fanout',
-      key: runId,
-      source,
-      payload: {
-        selection: run.selection,
-        ...(run.planSource !== undefined ? { planSource: run.planSource } : {}),
-      },
-    };
-    await publishBounded(fanoutEvent);
-
-    // 2. One ask.step event per asker result
-    for (const res of Object.values(results)) {
-      const stepPayload: Record<string, unknown> = {
-        asker: res.asker,
-        ok: res.error === undefined,
-      };
-      if (res.answer !== undefined) {
-        stepPayload.digest = answerDigest(res.answer, full);
-      }
-      if (res.error !== undefined) {
-        stepPayload.error = res.error;
-      }
-
-      const stepEvent: EventInput = {
-        topic: 'notify',
-        kind: 'ask.step',
-        key: res.asker,
-        cause: runId,
-        source,
-        payload: stepPayload,
-      };
-      await publishBounded(stepEvent);
-    }
+    const config = deps.config ?? loadConfig(dir);
+    const events = deps.events ?? facade('events', { dir }, { prefer: config.connectors });
+    const source = (deps.env ?? process.env).BRO_AGENT_ID || 'cli';
+    const full = deps.fullAnswers ?? config.ask.events.fullAnswers;
+    const batch = askEvents(run, Object.values(results), source, full);
+    if (await publishBatch(events, batch, deps.timeoutMs ?? DEFAULT_PUBLISH_TIMEOUT_MS)) return;
   } catch {
-    // Fail-open: any unexpected error in event publishing must not fail the ask run.
+    // Never include a connector exception or its payload in the warning.
   }
+  console.error('warning: ask: not all events could be published');
 }

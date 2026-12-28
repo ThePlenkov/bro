@@ -17,124 +17,113 @@
  * exits 1 with the error attributed in the merged doc.
  */
 import {
+  AskSelectionError,
+  runAskPlan,
+  selectAskers,
+  type AskPlan,
+  type AskPlanResult,
+  type AskSelection,
+} from '@broject/ask';
+import {
+  type BroPlugin,
   CommandError,
   EXIT,
   flag,
+  hasHelpFlag,
   loadConfig,
-  passthroughExitCode,
   positionals,
+  printUsage,
 } from '@broject/core';
-import { runAskPlan, selectAskers, type AskPlan } from '@broject/ask';
 import { resolvePlanDoc } from './plan.ts';
-import type { BroPlugin } from '@broject/core';
 import { publishAskEvents } from './ask-events.ts';
 
-/** One asker's merged fan-out row — the shape every surface returns. */
-export interface AskFanoutRow {
-  asker: string;
-  answer?: string;
-  error?: string;
+export interface AskPrompt extends AskSelection {
+  prompt: string;
+  timeoutSec?: number;
 }
 
-export interface AskFanoutResult {
-  ok: boolean;
-  asks: Record<string, AskFanoutRow>;
-}
+/** The plugin stamps the source after validation. It is not an authored plan key. */
+export type SourcedAskPlan = AskPlan & { planSource?: string };
 
-/** The loud empty-selection refusal, typed so the askers plane can map
- *  it to PlaneVerbError (client bug) without message string-matching.
- *  The message carries the configured askers + roles and the selection
- *  that matched nothing. */
-export class AskSelectionError extends Error {
-  override name = 'AskSelectionError';
-}
-
-/** Fan a prompt over the selected askers — the shared core behind
- *  `bro ask` and the askers plane's `ask` verb. Selection is the
- *  agents×role intersection over the config read fresh from `dir`; the
- *  empty intersection is the loud AskSelectionError, never a silent
- *  all-askers fan-out. Events are a later seam — this stays quiet. */
+/** Every entry point records one run. Resolve selection, bindings and
+ * event policy from the same config snapshot, even for a long fan-out. */
 export async function askFanout(
   dir: string,
-  opts: { prompt: string; agents?: string[]; role?: string }
-): Promise<AskFanoutResult> {
-  const cfg = loadConfig(dir);
-  let selected: ReturnType<typeof selectAskers>;
-  try {
-    selected = selectAskers(cfg.ask, { agents: opts.agents, role: opts.role });
-  } catch (err) {
-    throw new AskSelectionError(err instanceof Error ? err.message : String(err));
-  }
-  const plan: AskPlan = {
-    steps: selected.map(s => ({ id: s.name, asker: s.name, prompt: opts.prompt })),
-  };
-  const result = await runAskPlan(plan, dir);
-  await publishAskEvents(dir, { selection: selected.map(s => s.name) }, result.asks);
+  request: AskPrompt | SourcedAskPlan
+): Promise<AskPlanResult> {
+  const config = loadConfig(dir);
+  const isPlan = 'steps' in request;
+  const plan = isPlan
+    ? request
+    : {
+        steps: selectAskers(config.ask, request).map(({ name }) => ({
+          id: name,
+          asker: name,
+          prompt: request.prompt,
+        })),
+      };
+  const result = await runAskPlan(plan, dir, {
+    config: config.ask,
+    timeoutSec: isPlan ? undefined : request.timeoutSec,
+  });
+  const selection = [...new Set(plan.steps.map(step => step.asker))];
+  const planSource = isPlan ? request.planSource : undefined;
+  await publishAskEvents(dir, { selection, planSource }, result.asks, { config });
   return result;
 }
 
 const VALUE_FLAGS = new Set(['--agents', '--role', '--plan']);
+const USAGE = `usage: bro ask [--agents a,b] [--role r] "prompt"
+       bro ask --plan <file.toml>
 
-interface AskArgv {
-  prompt?: string;
-  agents?: string[];
-  role?: string;
-  plan?: string;
-}
+Choose at least one selector; --agents and --role intersect.
+Use a kind = "ask" plan for per-step prompts, without selectors.
+Prints merged JSON in declaration order; any failed step exits 1.`;
 
-function parseAskArgv(argv: string[]): AskArgv {
+function parseAskArgv(argv: string[]): AskPrompt | { plan: string } {
   const plan = flag(argv, '--plan');
   const agentsArg = flag(argv, '--agents');
   const role = flag(argv, '--role');
   const positional = positionals(argv, VALUE_FLAGS, { strict: true });
-  if (plan !== undefined && positional.length > 0) {
-    throw new CommandError('error: pass a prompt or --plan, not both', EXIT.usage);
+  if (plan !== undefined) {
+    if (agentsArg !== undefined || role !== undefined || positional.length > 0) {
+      throw new CommandError('error: --plan cannot be combined with --agents, --role or a prompt', {
+        kind: 'usage',
+      });
+    }
+    return { plan };
   }
-  return {
-    prompt: positional.length > 0 ? positional.join(' ') : undefined,
-    agents: agentsArg === undefined ? undefined : agentsArg.split(',').map(a => a.trim()),
-    role,
-    plan,
-  };
+  const prompt = positional.join(' ');
+  if (!prompt.trim()) printUsage(USAGE, EXIT.usage);
+  return { prompt, agents: agentsArg?.split(',').map(a => a.trim()), role };
 }
 
-const USAGE = 'usage: bro ask [--agents a,b] [--role r] [--plan file] "prompt"';
-
-export async function runAskCommand(argv: string[], plugins: readonly BroPlugin[]): Promise<void> {
-  const sel = parseAskArgv(argv);
-  if (sel.plan !== undefined) {
-    // the shared resolve pipeline (parse → kind route → version gate →
-    // planSchema) `bro run` applies — no second parser here either
-    const { plugin, plan } = resolvePlanDoc(sel.plan, plugins);
-    if (plugin.name !== 'ask' || !plugin.runPlan) {
-      throw new Error(`${sel.plan}: expected a kind = "ask" plan, got kind = "${plugin.name}"`);
-    }
-    const result = await runAskPlan(plan as AskPlan);
-    console.log(JSON.stringify(result, null, 2));
-    if (!result.ok) {
-      throw new CommandError('', passthroughExitCode(EXIT.error));
-    }
-    return;
-  }
-  if (sel.prompt === undefined || sel.prompt.trim() === '') {
-    console.error(USAGE);
-    process.exit(EXIT.usage);
-  }
-  let result: AskFanoutResult;
+export async function printAsk(request: AskPrompt | SourcedAskPlan): Promise<void> {
+  let result: AskPlanResult;
   try {
-    result = await askFanout(process.cwd(), {
-      prompt: sel.prompt,
-      agents: sel.agents,
-      role: sel.role,
-    });
+    result = await askFanout(process.cwd(), request);
   } catch (err) {
     if (err instanceof AskSelectionError) {
-      throw new CommandError(err.message, { kind: 'runtime' });
+      throw new CommandError(err.message, { kind: 'config', cause: err });
     }
     throw err;
   }
   console.log(JSON.stringify(result, null, 2));
-  if (!result.ok) {
-    throw new CommandError('', passthroughExitCode(EXIT.error));
+  if (!result.ok) throw new CommandError('', { kind: 'runtime' });
+}
+
+export async function runAskCommand(argv: string[], plugins: readonly BroPlugin[]): Promise<void> {
+  if (hasHelpFlag(argv)) printUsage(USAGE, EXIT.ok);
+  const request = parseAskArgv(argv);
+  if (!('plan' in request)) return printAsk(request);
+  const { plugin, plan } = resolvePlanDoc(request.plan, plugins);
+  if (plugin.name !== 'ask' || !plugin.runPlan) {
+    throw new CommandError(
+      `${request.plan}: expected a kind = "ask" plan, got kind = "${plugin.name}"`,
+      {
+        kind: 'usage',
+      }
+    );
   }
+  await plugin.runPlan(plan);
 }
