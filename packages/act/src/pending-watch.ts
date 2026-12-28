@@ -125,22 +125,31 @@ function coveredBy(live: ListedWatch[], w: PendingWatch): boolean {
  *  stay on disk (hidden from reports by listWatches) until the covering
  *  watch ends. A replacement that crashes leaves both records
  *  flaggable; one that completes retires them in watchEnd. */
-export function watchBegin(dir: string, w: Omit<PendingWatch, 'pid' | 'startedAt'>): string | null {
+/** Write a marker atomically — tmp then rename, so a reader never sees
+ *  a torn marker. The payload gains the writing process's block (pid,
+ *  pidStart, startedAt). Returns the marker's path, or null when the
+ *  watches dir is unwritable — markers are best-effort state, never a
+ *  gate. */
+function writeWatchMarker(
+  dir: string,
+  name: string,
+  payload: Record<string, unknown>
+): string | null {
   const wd = watchesDir(dir);
-  if (!wd) {
+  if (wd === null) {
     return null;
   }
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- wd is bro's own watches dir under the git common dir; the name is module-generated
     mkdirSync(wd, { recursive: true });
-    // unique per wait — two waits on the same PR in one process each own
-    // their marker, so neither publish nor watchEnd clobbers the other's
-    const path = join(wd, `${w.pr}-${process.pid}-${randomBytes(6).toString('hex')}.json`);
+    const path = join(wd, name);
     const tmp = `${path}.tmp`;
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned marker path
     writeFileSync(
       tmp,
       JSON.stringify(
         {
-          ...w,
+          ...payload,
           pid: process.pid,
           pidStart: procStat(process.pid)?.start ?? undefined,
           startedAt: Date.now(),
@@ -149,11 +158,18 @@ export function watchBegin(dir: string, w: Omit<PendingWatch, 'pid' | 'startedAt
         2
       )
     );
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned marker path
     renameSync(tmp, path);
     return path;
   } catch {
     return null;
   }
+}
+
+export function watchBegin(dir: string, w: Omit<PendingWatch, 'pid' | 'startedAt'>): string | null {
+  // unique per wait — two waits on the same PR in one process each own
+  // their marker, so neither publish nor watchEnd clobbers the other's
+  return writeWatchMarker(dir, `${w.pr}-${process.pid}-${randomBytes(6).toString('hex')}.json`, w);
 }
 
 /** Remove this wait's own marker — called on settle, timeout, or throw.
@@ -200,32 +216,7 @@ export function watchHeartbeat(
   w: Omit<PendingWatch, 'pid' | 'startedAt'>,
   kind = 'supervisor'
 ): string | null {
-  const wd = watchesDir(dir);
-  if (!wd) {
-    return null;
-  }
-  try {
-    mkdirSync(wd, { recursive: true });
-    const path = join(wd, `${w.pr}-${kind}-${process.pid}.json`);
-    const tmp = `${path}.tmp`;
-    writeFileSync(
-      tmp,
-      JSON.stringify(
-        {
-          ...w,
-          pid: process.pid,
-          pidStart: procStat(process.pid)?.start ?? undefined,
-          startedAt: Date.now(),
-        },
-        null,
-        2
-      )
-    );
-    renameSync(tmp, path);
-    return path;
-  } catch {
-    return null;
-  }
+  return writeWatchMarker(dir, `${w.pr}-${kind}-${process.pid}.json`, w);
 }
 
 /** Re-stamp an existing marker's clock in place — same file, same
@@ -246,7 +237,9 @@ export function watchRefresh(path: string | null): void {
   }
   const tmp = `${path}.tmp`;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- re-stamps bro's own existing marker in place; the path came from watchBegin
     writeFileSync(tmp, JSON.stringify({ ...w, startedAt: Date.now() }, null, 2));
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned marker path
     renameSync(tmp, path);
   } catch {
     // best-effort — a failed re-stamp leaves the old marker to its TTL
@@ -265,35 +258,33 @@ export function watchVerdict(
   w: { pr: number; link: string; timeoutMin: number },
   blockers: string[]
 ): string | null {
+  return writeWatchMarker(
+    dir,
+    `${w.pr}-blocked-${process.pid}-${randomBytes(6).toString('hex')}.json`,
+    { ...w, merge: false, verdict: 'blocked', blockers }
+  );
+}
+
+/** Did a blocked settle for `pr` land a verdict marker at or after
+ *  `sinceMs`? The parent's never-armed probe (act-wait detach): a child
+ *  that settled BLOCKED between two marker polls exits nonzero with its
+ *  watch already down — its verdict marker is the trace that says
+ *  "armed, ran, settled". Fail-open false: no git dir, unreadable dir
+ *  or marker — absence of evidence is never evidence of a settled
+ *  wait. */
+export function hasRecentBlockedVerdict(dir: string, pr: number, sinceMs: number): boolean {
   const wd = watchesDir(dir);
-  if (!wd) {
-    return null;
+  if (wd === null) {
+    return false;
   }
-  try {
-    mkdirSync(wd, { recursive: true });
-    const path = join(wd, `${w.pr}-blocked-${process.pid}-${randomBytes(6).toString('hex')}.json`);
-    const tmp = `${path}.tmp`;
-    writeFileSync(
-      tmp,
-      JSON.stringify(
-        {
-          ...w,
-          merge: false,
-          verdict: 'blocked',
-          blockers,
-          pid: process.pid,
-          pidStart: procStat(process.pid)?.start ?? undefined,
-          startedAt: Date.now(),
-        },
-        null,
-        2
-      )
-    );
-    renameSync(tmp, path);
-    return path;
-  } catch {
-    return null;
-  }
+  return listWatchesIn(wd).some(
+    l =>
+      l.watch.pr === pr &&
+      // the only verdict readMarker admits is 'blocked' — its presence
+      // is the settled-blocked evidence
+      l.watch.verdict !== undefined &&
+      l.watch.startedAt >= sinceMs
+  );
 }
 
 /** Is a live watch covering `pr`? Tri-state for gate decisions:
@@ -315,6 +306,7 @@ export async function hasLiveWatchAsync(dir: string, pr: number): Promise<boolea
 
 function hasLiveWatchAt(wd: string, pr: number): boolean | null {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- wd is bro's own watches dir; the readdir is the ENOENT tri-state probe
     readdirSync(wd);
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
@@ -330,6 +322,7 @@ function hasLiveWatchAt(wd: string, pr: number): boolean | null {
  *  is what finally removes it. Returns true only for the winner. */
 export function watchRetire(file: string): boolean {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- renames bro's own marker to its .retired claim; the path comes from the watches listing
     renameSync(file, `${file}.retired`);
   } catch {
     return false; // gone or claimed by a racing retire — it reports
@@ -339,7 +332,13 @@ export function watchRetire(file: string): boolean {
 
 function readMarker(file: string): PendingWatch | null {
   try {
-    const w = JSON.parse(readFileSync(file, 'utf8')) as PendingWatch;
+    // the JSON.parse cast lies about `verdict` (a runtime string, not
+    // the literal union) — the field checks below ARE the runtime
+    // validation, so read through the widened view
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- reads bro's own marker; the path comes from the watches listing
+    const w = JSON.parse(readFileSync(file, 'utf8')) as Omit<PendingWatch, 'verdict'> & {
+      verdict?: unknown;
+    };
     return typeof w.pr === 'number' &&
       typeof w.link === 'string' &&
       typeof w.pid === 'number' &&
@@ -356,7 +355,7 @@ function readMarker(file: string): PendingWatch | null {
       typeof w.startedAt === 'number' &&
       Number.isFinite(w.startedAt) &&
       typeof w.timeoutMin === 'number'
-      ? w
+      ? (w as PendingWatch) // every field is proven above — this is the validation boundary
       : null;
   } catch {
     return null;
@@ -373,6 +372,7 @@ function pruneFile(file: string): void {
 
 function fileAge(file: string): number {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- stats bro's own marker; the path comes from the watches listing
     return statSync(file).mtimeMs;
   } catch {
     return 0; // vanished — the prune attempt below fails silently too
@@ -386,6 +386,7 @@ function fileAge(file: string): number {
 function listWatchesIn(wd: string): ListedWatch[] {
   let files: string[];
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- wd is bro's own watches dir under the git common dir
     files = readdirSync(wd);
   } catch {
     return [];
@@ -457,7 +458,8 @@ function listWatchesAt(wd: string): ListedWatch[] {
 export function watchMarkerKind(file: string, w: PendingWatch): string {
   const second = basename(file)
     .replace(/\.json(\.retired)?$/, '')
-    .split('-')[1];
+    .split('-')
+    .at(1);
   return second === String(w.pid) ? 'wait' : (second ?? 'supervisor');
 }
 
@@ -543,6 +545,15 @@ function deadWatchPlanFrom(listed: ListedWatch[]): RearmPlan[] {
   return [...byPr.entries()].map(([pr, p]) => ({ pr, ...p }));
 }
 
+/** The re-arm pass result — one named shape shared by `rearmWatches`
+ *  and its CLI wrapper (`rearmPass`), so the wrapper stays a
+ *  pass-through over the same triple instead of restating it. */
+export interface RearmResult {
+  rearmed: Array<{ pr: number; pid: number }>;
+  settled: Array<{ pr: number; bead?: string }>;
+  kept: Array<{ pr: number; reason: string }>;
+}
+
 /** Resurrect dead watchers: host reboot / turn teardown kills the
  *  polling process but the promise — and a still-open PR — stays. Per
  *  open PR `respawn` puts a fresh `act wait` up (its marker covers the
@@ -561,15 +572,11 @@ export async function rearmWatches(opts: {
    *  bare spawn that exits early must resolve to undefined, keeping the
    *  dead markers instead of sweeping the only record of the promise. */
   respawn?: (plan: RearmPlan) => number | undefined | Promise<number | undefined>;
-}): Promise<{
-  rearmed: Array<{ pr: number; pid: number }>;
-  settled: Array<{ pr: number; bead?: string }>;
-  kept: Array<{ pr: number; reason: string }>;
-}> {
-  const out = {
-    rearmed: [] as Array<{ pr: number; pid: number }>,
-    settled: [] as Array<{ pr: number; bead?: string }>,
-    kept: [] as Array<{ pr: number; reason: string }>,
+}): Promise<RearmResult> {
+  const out: RearmResult = {
+    rearmed: [],
+    settled: [],
+    kept: [],
   };
   for (const plan of await deadWatchPlanAsync(opts.dir)) {
     await rearmOne(plan, opts, out);
@@ -586,11 +593,7 @@ async function rearmOne(
     isOpen: (pr: number) => Promise<boolean>;
     respawn?: (plan: RearmPlan) => number | undefined | Promise<number | undefined>;
   },
-  out: {
-    rearmed: Array<{ pr: number; pid: number }>;
-    settled: Array<{ pr: number; bead?: string }>;
-    kept: Array<{ pr: number; reason: string }>;
-  }
+  out: RearmResult
 ): Promise<void> {
   const sweep = (): void => {
     for (const f of plan.files) {
