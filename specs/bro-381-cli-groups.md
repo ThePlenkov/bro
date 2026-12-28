@@ -55,11 +55,20 @@ This inventory is not copied from the issue text. It is derived from the live ma
 
 Root help therefore shows 17 structural rows before examples and doc-plane lines: ten groups plus seven meta commands. This is no longer the original “36 peer commands” wall, but the grouped surface is large enough that membership quality matters.
 
-### 3.2 Complete migration map
+### 3.2 What moved since the issue text
 
-“Old spelling” means the flat spelling existing before and after grouping. “Preferred target” is the spelling documentation should teach. “Currently accepted” is the compatibility surface as frozen in `contract/cli.json` today. No row in this table authorizes removal.
+- The registry grew from 39 plugin entries (36 visible plus aliases) to 77 entries.
+- The issue's nine proposed groups are all present, and a tenth (`pipeline`) now exists for the post-issue ship/pipeline customer surface.
+- `archive`, `sessions`, and `profile` are easy to miss in a naive read of `plugins.ts` because they are imported plugin objects rather than inline `definePlugin({...})` blocks; they are part of the real surface.
+- Several memberships the issue left open are already shipped: `status` is in `fleet`, `sync`/`goal`/`drill` are in `work`, and `check` is top-level.
+- Aliases are not hidden entirely. They render as arrow rows in group help; whether that is correct is decision D12.
+- The issue described the second dispatch layer as verb-first. Today's doc plane is canonically noun-first (`bro task list`) with a verb-first shorthand (`bro list`) for the default task type.
 
-| entry | target surface | old spelling | preferred target | currently accepted | notes |
+### 3.3 Complete migration map
+
+“Old spelling” means the flat spelling existing before and after grouping. “Preferred target” is the spelling documentation should teach. “Current spellings” is the surface frozen in `contract/cli.json` today; for hidden rows it means mechanical dispatch/registration only, not a supported user-facing promise. No row in this table authorizes removal.
+
+| entry | target surface | old spelling | preferred target | current spellings | notes |
 | --- | --- | --- | --- | --- | --- |
 | `react` | review | `bro react` | `bro review react` | `bro react` + `bro review react` | |
 | `debt` | review | `bro debt` | `bro review debt` | `bro debt` + `bro review debt` | |
