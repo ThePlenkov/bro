@@ -2691,6 +2691,37 @@ describe('bro agents down <target>', () => {
 });
 
 describe('bro agents steer', () => {
+  /** The recording steerable probe both delivery tests drive — one
+   *  registration, the steers array is the assertion surface. */
+  async function registerSteerProbe(
+    steers: Array<{ id: string; text: string; interrupt: boolean }>
+  ): Promise<(() => void) | undefined> {
+    const { registerAgentConnector } = await import('../agent-connectors.ts');
+    const agent = {
+      id: 'ag-1',
+      molStep: 'fx-1',
+      backend: 'steerable-agents-test',
+      state: 'running' as const,
+    };
+    return registerAgentConnector('steerable-agents-test', () => ({
+      name: 'steerable-agents-test',
+      spawn: () => Promise.reject(new Error('unused')),
+      list: () => Promise.resolve({ agents: [agent] }),
+      status: () => Promise.resolve(agent),
+      stop: () => Promise.resolve(),
+      steer: (id: string, text: string, opts?: { interrupt?: boolean }) => {
+        steers.push({ id, text, interrupt: opts?.interrupt === true });
+        return Promise.resolve({ state: 'working', interrupted: opts?.interrupt === true });
+      },
+      capabilities: () => ({
+        attach: true,
+        respawn: false,
+        supervisor: 'none' as const,
+        steer: true,
+      }),
+    }));
+  }
+
   test('missing text is a usage error', async () => {
     const fx = fixture();
     try {
@@ -2730,31 +2761,8 @@ describe('bro agents steer', () => {
   });
 
   test('a steering backend gets the text and --interrupt in ONE call', async () => {
-    const { registerAgentConnector } = await import('../agent-connectors.ts');
-    const agent = {
-      id: 'ag-1',
-      molStep: 'fx-1',
-      backend: 'steerable-agents-test',
-      state: 'running' as const,
-    };
     const steers: Array<{ id: string; text: string; interrupt: boolean }> = [];
-    const dispose = registerAgentConnector('steerable-agents-test', () => ({
-      name: 'steerable-agents-test',
-      spawn: () => Promise.reject(new Error('unused')),
-      list: () => Promise.resolve({ agents: [agent] }),
-      status: () => Promise.resolve(agent),
-      stop: () => Promise.resolve(),
-      steer: (id: string, text: string, opts?: { interrupt?: boolean }) => {
-        steers.push({ id, text, interrupt: opts?.interrupt === true });
-        return Promise.resolve({ state: 'working', interrupted: opts?.interrupt === true });
-      },
-      capabilities: () => ({
-        attach: true,
-        respawn: false,
-        supervisor: 'none' as const,
-        steer: true,
-      }),
-    }));
+    const dispose = await registerSteerProbe(steers);
     const fx = fixture();
     try {
       const r = await agents(['steer', 'ag-1', 'stop that', '--interrupt']);
@@ -2768,31 +2776,8 @@ describe('bro agents steer', () => {
   });
 
   test('a --interrupt token AFTER `--` is payload text, never the option', async () => {
-    const { registerAgentConnector } = await import('../agent-connectors.ts');
-    const agent = {
-      id: 'ag-1',
-      molStep: 'fx-1',
-      backend: 'steerable-agents-test',
-      state: 'running' as const,
-    };
     const steers: Array<{ id: string; text: string; interrupt: boolean }> = [];
-    const dispose = registerAgentConnector('steerable-agents-test', () => ({
-      name: 'steerable-agents-test',
-      spawn: () => Promise.reject(new Error('unused')),
-      list: () => Promise.resolve({ agents: [agent] }),
-      status: () => Promise.resolve(agent),
-      stop: () => Promise.resolve(),
-      steer: (id: string, text: string, opts?: { interrupt?: boolean }) => {
-        steers.push({ id, text, interrupt: opts?.interrupt === true });
-        return Promise.resolve({ state: 'working', interrupted: opts?.interrupt === true });
-      },
-      capabilities: () => ({
-        attach: true,
-        respawn: false,
-        supervisor: 'none' as const,
-        steer: true,
-      }),
-    }));
+    const dispose = await registerSteerProbe(steers);
     const fx = fixture();
     try {
       const r = await agents(['steer', 'ag-1', '--', 'explain', '--interrupt']);
