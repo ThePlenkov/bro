@@ -5,6 +5,7 @@
  */
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { BRO_COMPLETION_CONTRACT_JSON } from './completion-contract.ts';
 import {
   BRO_COMPLETION_CONTRACT,
   broArgumentCompletions,
@@ -211,4 +212,11 @@ test('the live cli contract completes current verbs, group members, and subs', (
     'string',
     'the live contract is embedded for the adapter bundle'
   );
+});
+
+test('plan completions preserve usage placeholders and show an ask selector', () => {
+  const items = broArgumentCompletions('plan ');
+  assert.match(items?.find(item => item.value === 'plan ask')?.description ?? '', /--role search/);
+  assert.match(items?.find(item => item.value === 'plan query')?.description ?? '', /<plan\.toml>/);
+  assert.equal(BRO_COMPLETION_CONTRACT_JSON.includes('<'), false);
 });

@@ -617,12 +617,13 @@ function completionContractJson() {
       .filter(([, command]) => command?.hidden !== true)
       .map(([name, command]) => [name, completionCommandRow(command)])
   );
-  return JSON.stringify({ groups, commands });
+  // Keep usage placeholders out of the embedded source as literal tags.
+  // JSON.parse restores the exact CLI text for the completion dropdown.
+  return JSON.stringify({ groups, commands }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 }
 
 function completionContractModule() {
   return `// GENERATED from contract/cli.json by scripts/gen-plugins.ts — do not hand-edit.
-// eslint-disable-next-line xss/no-mixed-html -- serialized completion-contract JSON, not HTML.
 export const BRO_COMPLETION_CONTRACT_JSON = ${JSON.stringify(completionContractJson())};
 `;
 }
