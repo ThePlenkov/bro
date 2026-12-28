@@ -10,7 +10,6 @@ import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { PaneLed } from '@broject/acp-session';
 import type { AgentRegistryEntry, AgentState, ProviderEntry } from '@broject/core';
-import { STATUS_IDENTITY } from '../client/index.ts';
 
 export type WorkerState = 'working' | 'silent' | 'exited' | 'interrupted' | 'lost' | 'stopped';
 
@@ -258,26 +257,62 @@ export function paneLed(p: TreeProjection): PaneLed {
   return led !== undefined ? led(p) : { state: 'idle' };
 }
 
-/** One `pane list` row — the backstop reads pane_id + bound agent. */
+/** One `pane list` row — pane id, label ownership marker, and bound agent. */
 export interface HerdrPaneRow {
   pane_id: string;
   /** herdr's DETECTED or reported agent — absent means unbound. */
   agent?: string;
+  /** The pane label — bro-owned panes carry the plugin's `bro:` markers. */
+  label?: string;
 }
 
-/** The recorded status pane is pushable while it exists and is either
- *  unbound or bound to ourselves — a row carrying a FOREIGN agent
- *  means the pane id was recycled under somebody else and the push
- *  must not land there. */
-export function statusPaneLive(rows: HerdrPaneRow[], paneId: string): boolean {
-  const row = rows.find(r => r.pane_id === paneId);
-  return (
-    row !== undefined &&
-    (row.agent === undefined ||
-      row.agent === '' ||
-      row.agent === STATUS_IDENTITY.agent ||
-      row.agent === STATUS_IDENTITY.source)
+/** `pane process-info` fields liveness needs. */
+export interface HerdrProcessInfo {
+  shell_pid?: number;
+  foreground_processes?: { pid?: number }[];
+}
+
+/** A reportable pane must have a live non-shell foreground process.
+ *  Missing or malformed process information is not proof of life. */
+export function paneProcessLive(info: HerdrProcessInfo | undefined): boolean {
+  if (info?.shell_pid === undefined) return false;
+  return (info.foreground_processes ?? []).some(
+    proc => proc.pid !== undefined && proc.pid !== info.shell_pid
   );
+}
+
+/** The plugin's pane-label ownership marker. Mirrors are `bro: <step>`
+ *  or `✖ bro: <step>`; the fixed role panes are `bro: session`,
+ *  `bro: status`, and `bro: events`. */
+export function broManagedPaneLabel(label: string | undefined): boolean {
+  return label?.startsWith('bro: ') === true || label?.startsWith('✖ bro: ') === true;
+}
+
+/** Ledger evidence is compatible only when the live row carries no
+ *  conflicting label. Missing rows and positively relabeled panes are
+ *  both exclusions; an unlabeled row is the old-herdr compatibility case. */
+function ledgerCompatibleRow(row: HerdrPaneRow | undefined): row is HerdrPaneRow {
+  if (row === undefined) return false;
+  if (row.label === undefined) return true;
+  return row.label === '';
+}
+
+/** Live rows that are bro-managed panes — label-discovered rows plus
+ *  any ledger-recorded compatibility candidates. Output order follows
+ *  `pane list`; recorded extras append once. */
+export function managedPaneRows(rows: HerdrPaneRow[], recorded: string[] = []): HerdrPaneRow[] {
+  const byId = new Map(rows.map(r => [r.pane_id, r]));
+  const out = new Map<string, HerdrPaneRow>();
+  for (const row of rows.filter(r => broManagedPaneLabel(r.label))) {
+    out.set(row.pane_id, row);
+  }
+  for (const id of recorded) {
+    const row = byId.get(id);
+    // setting an already label-discovered id rewrites the same row in
+    // place; Map keeps its original ordering position
+    if (ledgerCompatibleRow(row)) out.set(id, row);
+  }
+  return [...out.values()];
 }
 
 export interface ActEntry {
@@ -292,6 +327,7 @@ export function agentSilentMs(e: AgentRegistryEntry, ctx: { now: number }): numb
   const refs: number[] = [];
   if (typeof e.log === 'string' && e.log !== '') {
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- e.log is the registry-owned worker log path; only its mtime is read
       refs.push(statSync(e.log).mtimeMs);
     } catch {
       // no log yet — spawnedAt still bounds the silence
@@ -302,12 +338,22 @@ export function agentSilentMs(e: AgentRegistryEntry, ctx: { now: number }): numb
   return refs.length === 0 ? null : Math.max(0, ctx.now - Math.max(...refs));
 }
 
-export const TERMINAL: Partial<Record<AgentState, WorkerState>> = {
-  blocked: 'interrupted',
-  exited: 'exited',
-  lost: 'lost',
-  stopped: 'stopped',
-};
+/** Terminal registry state → worker verdict. A switch keeps the mapping
+ *  exhaustive over the finite state union without a dynamic object index. */
+export function terminalWorkerState(state: AgentState): WorkerState | undefined {
+  switch (state) {
+    case 'blocked':
+      return 'interrupted';
+    case 'exited':
+      return 'exited';
+    case 'lost':
+      return 'lost';
+    case 'stopped':
+      return 'stopped';
+    default:
+      return undefined;
+  }
+}
 
 export const parseTs = (s: unknown): number => {
   if (typeof s !== 'string') return 0;
@@ -459,11 +505,11 @@ export function projectTree(i: TreeInput): {
 /** The tree's resolved slug — claim first, then a run's beadId, then
  *  the freshest agent's registry key. */
 function treeSlug(i: TreeInput): string | undefined {
-  return (
-    i.claim ??
-    i.runs.find(r => r.beadId !== undefined)?.beadId ??
-    (i.agents.find(a => a.live) ?? i.agents[0])?.key
-  );
+  const bead = i.claim ?? i.runs.find(r => r.beadId !== undefined)?.beadId;
+  if (bead !== undefined) return bead;
+  const live = i.agents.find(a => a.live);
+  if (live !== undefined) return live.key;
+  return i.agents.length === 0 ? undefined : i.agents[0].key;
 }
 
 /** The least-silent live agent names the pipeline driver. Never use a
