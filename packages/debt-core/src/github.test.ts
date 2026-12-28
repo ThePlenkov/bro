@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -11,6 +11,7 @@ import {
   GITHUB_ASSIGNED_ISSUES_QUERY,
   GITHUB_REVIEWER_PRS_QUERY,
   gitHubGraphqlArgs,
+  ghGraphql,
   ghGraphqlAsync,
   issueQualifier,
   normalizeGitHubPrNode,
@@ -43,6 +44,27 @@ const ISSUE_NODE: RawGitHubIssueNode = {
   createdAt: '2026-01-21T00:00:00Z',
   labels: { nodes: [{ name: 'debt' }] },
 };
+
+function makeFakeGh(lines: string[]): string {
+  const dir = mkdtempSync(join(tmpdir(), 'debt-core-gh-'));
+  const gh = join(dir, 'gh');
+  writeFileSync(gh, lines.join('\n'));
+  chmodSync(gh, 0o755);
+  return dir;
+}
+
+async function withPrependedPath(dirs: string[], fn: () => Promise<void>): Promise<void> {
+  const previousPath = process.env.PATH;
+  process.env.PATH = [...dirs, previousPath ?? ''].join(':');
+  try {
+    await fn();
+  } finally {
+    process.env.PATH = previousPath;
+    for (const dir of dirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
 
 describe('GitHub query fragments and qualifiers', () => {
   test('documents embed the shared fragments', () => {
@@ -100,31 +122,47 @@ describe('gh transport helpers', () => {
     if (process.platform === 'win32') {
       return;
     }
-    const dir = mkdtempSync(join(tmpdir(), 'debt-core-gh-'));
-    const gh = join(dir, 'gh');
-    writeFileSync(
-      gh,
-      [
-        '#!/usr/bin/env node',
-        'const euro = Buffer.from("€", "utf8")',
-        'process.stdout.write(String.raw`{"data":{"x":"`)',
-        'process.stdout.write(euro.subarray(0, 1))',
-        'setTimeout(() => {',
-        '  process.stdout.write(euro.subarray(1))',
-        '  process.stdout.write(String.raw`"}}`)',
-        '}, 20)',
-      ].join('\n')
-    );
-    chmodSync(gh, 0o755);
-    const previousPath = process.env.PATH;
-    process.env.PATH = `${dir}:${previousPath ?? ''}`;
-    try {
+    const dir = makeFakeGh([
+      '#!/usr/bin/env node',
+      'const euro = Buffer.from("€", "utf8")',
+      'process.stdout.write(String.raw`{"data":{"x":"`)',
+      'process.stdout.write(euro.subarray(0, 1))',
+      'setTimeout(() => {',
+      '  process.stdout.write(euro.subarray(1))',
+      '  process.stdout.write(String.raw`"}}`)',
+      '}, 20)',
+    ]);
+    await withPrependedPath([dir], async () => {
       const data = await ghGraphqlAsync<{ x: string }>('query', {});
       assert.equal(data.x, '€');
-    } finally {
-      process.env.PATH = previousPath;
-      rmSync(dir, { recursive: true, force: true });
+    });
+  });
+
+  test('gh resolution skips a searchable directory and finds the executable', async () => {
+    if (process.platform === 'win32') {
+      return;
     }
+    const blocker = mkdtempSync(join(tmpdir(), 'debt-core-gh-dir-'));
+    mkdirSync(join(blocker, 'gh'));
+    const real = makeFakeGh([
+      '#!/usr/bin/env node',
+      'console.log(JSON.stringify({ data: { ok: true } }))',
+    ]);
+    await withPrependedPath([blocker, real], async () => {
+      const data = await ghGraphqlAsync<{ ok: boolean }>('query', {});
+      assert.equal(data.ok, true);
+    });
+  });
+
+  test('sync and async transports bound a hung gh subprocess', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const dir = makeFakeGh(['#!/usr/bin/env node', 'setTimeout(() => {}, 1000)']);
+    await withPrependedPath([dir], async () => {
+      assert.throws(() => ghGraphql('query', {}, 20), /ETIMEDOUT|timed out/i);
+      await assert.rejects(ghGraphqlAsync('query', {}, 20), /terminated by SIGTERM/);
+    });
   });
 });
 
