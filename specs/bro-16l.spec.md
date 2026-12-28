@@ -45,7 +45,11 @@ sites consume it:
 3. **Spec publish** — the spec-author publish seam creates its commit in a
    temporary worktree. That worktree is aligned BEFORE the commit and the
    same guard runs BEFORE the branch push, so this automated commit+push
-   path cannot reintroduce the raw remote rejection.
+   path cannot reintroduce the raw remote rejection. A publish refusal is
+   wrapped in publish-specific recovery guidance: the temporary worktree is
+   cleaned up, so the operator applies any conversion in the publishing
+   checkout and retries the publish for the exact destination branch rather
+   than following the generic push command in a deleted worktree.
 
 ### Host classification
 

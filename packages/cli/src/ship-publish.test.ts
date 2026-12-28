@@ -262,7 +262,17 @@ describe('publishSpecPr', () => {
           guard: () => 'push refused by the identity guard',
         }
       );
-      assert.throws(() => publish(call, pr), /push refused by the identity guard/);
+      assert.throws(
+        () => publish(call, pr),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /push refused by the identity guard/);
+          assert.match(err.message, /publishing checkout/);
+          assert.match(err.message, /refs\/heads\/ship\/bro-99-spec/);
+          assert.match(err.message, /do not run the generic push remedy/);
+          return true;
+        }
+      );
       assert.ok(!events.includes('git:push'), `no push: ${events.join(', ')}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
