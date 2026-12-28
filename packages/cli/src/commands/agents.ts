@@ -1752,6 +1752,38 @@ async function cmdRun(dir: string, env: AgentConnectorEnv, argv: string[]): Prom
   reportSpawn(info, molStep);
 }
 
+/** Resolve the steer target or die trying — the not-found verdict is
+ *  honest about degraded backends (a miss beside a degraded read is
+ *  unverified, never 'gone'), and a backend without a live input
+ *  channel points at `down` instead of pretending to steer. */
+async function steerTarget(
+  dir: string,
+  env: AgentConnectorEnv,
+  target: string,
+  connectorName: string | undefined
+): Promise<{
+  conn: AgentConnector & { steer: NonNullable<AgentConnector['steer']> };
+  agent: AgentInfo;
+}> {
+  const { hit, degraded } = await findAgent(dir, env, target, connectorName);
+  if (!hit) {
+    if (degraded.length > 0) {
+      die(`steer: no agent "${target}" found — backend(s) degraded: ${degraded.join('; ')}`);
+    }
+    die(`steer: no agent "${target}"`);
+  }
+  const { conn, agent } = hit;
+  const steerFn = conn.steer;
+  if (steerFn === undefined || conn.capabilities().steer !== true) {
+    die(
+      `steer: backend ${conn.name} has no live input channel for ${agent.id} — stop it with 'bro agents down ${target}' instead`
+    );
+  }
+  // the methods are closures over the backend's state, never `this` —
+  // the spread just retypes the boundary the guard above proved
+  return { conn: { ...conn, steer: steerFn }, agent };
+}
+
 /** `bro agents steer <id|step> <text> [--interrupt]` — the ONE call for
  *  "correct/stop that worker NOW": the connector cancels the in-flight
  *  turn when --interrupt asks it to, then delivers the text as the next
@@ -1775,19 +1807,7 @@ async function cmdSteer(dir: string, env: AgentConnectorEnv, argv: string[]): Pr
   if (target === undefined || text === '') {
     usage();
   }
-  const { hit, degraded } = await findAgent(dir, env, target, connectorName);
-  if (!hit) {
-    if (degraded.length > 0) {
-      die(`steer: no agent "${target}" found — backend(s) degraded: ${degraded.join('; ')}`);
-    }
-    die(`steer: no agent "${target}"`);
-  }
-  const { conn, agent } = hit;
-  if (conn.steer === undefined || conn.capabilities().steer !== true) {
-    die(
-      `steer: backend ${conn.name} has no live input channel for ${agent.id} — stop it with 'bro agents down ${target}' instead`
-    );
-  }
+  const { conn, agent } = await steerTarget(dir, env, target, connectorName);
   try {
     const res = await conn.steer(agent.id, text, { interrupt });
     console.log(
@@ -2269,6 +2289,21 @@ async function cmdLog(dir: string, env: AgentConnectorEnv, argv: string[]): Prom
   handle.stop();
 }
 
+/** Subcommand dispatch — a Map, not a switch: one row per verb, so the
+ *  dispatcher's complexity stays flat no matter how many verbs land. */
+const SUBCOMMANDS: ReadonlyMap<
+  string,
+  (dir: string, env: AgentConnectorEnv, argv: string[]) => Promise<void>
+> = new Map([
+  ['status', cmdStatus],
+  ['up', cmdUp],
+  ['run', cmdRun],
+  ['down', cmdDown],
+  ['steer', cmdSteer],
+  ['log', cmdLog],
+  ['prune', cmdPrune],
+]);
+
 export async function runAgentsCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) {
     usage(0);
@@ -2276,33 +2311,10 @@ export async function runAgentsCommand(argv: string[]): Promise<void> {
   const dir = process.cwd();
   const env = loadAgentEnv(dir);
   const sub = argv[0];
-  switch (sub) {
-    case 'status':
-      await cmdStatus(dir, env, argv.slice(1));
-      return;
-    case 'up':
-      await cmdUp(dir, env, argv.slice(1));
-      return;
-    case 'run':
-      await cmdRun(dir, env, argv.slice(1));
-      return;
-    case 'down':
-      await cmdDown(dir, env, argv.slice(1));
-      return;
-    case 'steer':
-      await cmdSteer(dir, env, argv.slice(1));
-      return;
-    case 'log':
-      await cmdLog(dir, env, argv.slice(1));
-      return;
-    case 'prune':
-      await cmdPrune(dir, env, argv.slice(1));
-      return;
-    case undefined:
-      usage();
-      return;
-    default:
-      console.error(`error: unknown agents subcommand "${sub}"`);
-      usage();
+  const cmd = sub === undefined ? undefined : SUBCOMMANDS.get(sub);
+  if (cmd === undefined) {
+    if (sub !== undefined) console.error(`error: unknown agents subcommand "${sub}"`);
+    usage();
   }
+  await cmd(dir, env, argv.slice(1));
 }
