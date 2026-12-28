@@ -1,5 +1,6 @@
 import type { AskSection, AskerEntry } from '@broject/core';
 import { cliTransport } from './transports/cli.ts';
+import { mcpTransport } from './transports/mcp.ts';
 
 export interface ResolvedAsker {
   name: string;
@@ -18,6 +19,7 @@ export class UnknownTransportError extends Error {
 
 const registry: TransportRegistry = new Map<string, AskerTransport>();
 registerTransport('cli', cliTransport);
+registerTransport('mcp', mcpTransport);
 
 export function registerTransport(name: string, fn: AskerTransport): void {
   registry.set(name, fn);
