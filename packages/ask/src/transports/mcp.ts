@@ -23,5 +23,8 @@ function bindingFor(asker: ResolvedAsker): McpBinding {
   if (hasCommand) {
     return { kind: 'stdio', command };
   }
-  return { kind: 'http', url: url! };
+  if (url === undefined) {
+    throw new Error(`${asker.name}: mcp transport requires exactly one of command or url`);
+  }
+  return { kind: 'http', url };
 }

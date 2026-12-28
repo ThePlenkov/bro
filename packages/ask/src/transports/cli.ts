@@ -10,11 +10,12 @@ export async function cliTransport(asker: ResolvedAsker, prompt: string): Promis
   if (command === undefined || command.length === 0) {
     throw new Error(`${asker.name}: cli transport requires command`);
   }
-  const [cmd, ...args] = command;
+  const cmd = command[0];
+  const args = command.slice(1);
   const argv = promptIn === 'argv' ? args.map(arg => (arg === PROMPT_TOKEN ? prompt : arg)) : args;
 
   return await new Promise<string>((resolve, reject) => {
-    const child = spawn(cmd!, argv, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, argv, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let timedOut = false;

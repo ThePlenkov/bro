@@ -72,7 +72,7 @@ function resolveEventsFacade(dir: string, deps?: AskEventsDeps): EventsFacade | 
   }
   try {
     const prefer = loadConfig(dir).connectors;
-    return facade('events', { dir }, prefer === undefined ? {} : { prefer });
+    return facade('events', { dir }, { prefer });
   } catch {
     return undefined;
   }
@@ -121,9 +121,9 @@ export async function publishAskEvents(
     await publishBounded(fanoutEvent);
 
     // 2. One ask.step event per asker result
-    for (const [key, res] of Object.entries(results)) {
+    for (const res of Object.values(results)) {
       const stepPayload: Record<string, unknown> = {
-        asker: res.asker ?? key,
+        asker: res.asker,
         ok: res.error === undefined,
       };
       if (res.answer !== undefined) {
@@ -136,7 +136,7 @@ export async function publishAskEvents(
       const stepEvent: EventInput = {
         topic: 'notify',
         kind: 'ask.step',
-        key: res.asker ?? key,
+        key: res.asker,
         cause: runId,
         source,
         payload: stepPayload,

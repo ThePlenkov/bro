@@ -37,7 +37,7 @@ export async function runAskPlan(
 
   const ordered: Record<string, AskStepResult> = Object.create(null);
   for (const step of plan.steps) {
-    ordered[step.id] = results[step.id]!;
+    ordered[step.id] = results[step.id];
   }
   return { ok: !Object.values(ordered).some(stepFailed), asks: ordered };
 }
@@ -58,9 +58,6 @@ async function runStep(
   transports?: TransportRegistry
 ): Promise<AskStepResult> {
   const entry = askers[step.asker];
-  if (entry === undefined) {
-    return { asker: step.asker, error: `${step.asker}: asker is not configured` };
-  }
   try {
     const answer = await dispatchTransport(
       entry.transport,

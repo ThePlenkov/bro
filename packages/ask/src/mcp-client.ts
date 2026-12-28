@@ -107,8 +107,9 @@ class StdioJsonRpcClient {
     private readonly server: string,
     private readonly tool: string
   ) {
-    const [cmd, ...args] = command;
-    this.child = spawn(cmd!, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const cmd = command[0];
+    const args = command.slice(1);
+    this.child = spawn(cmd, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     this.timer = setTimeout(() => this.timeout(timeoutSec), timeoutSec * 1000);
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', chunk => {

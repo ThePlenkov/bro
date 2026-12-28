@@ -42,6 +42,7 @@ interface AskVerbArgs {
  *  intersection (mapped to PlaneVerbError at the exec boundary). */
 function askArgs(args: Record<string, unknown>): AskVerbArgs {
   for (const [k, kind] of Object.entries(ASK_ARG_TYPES)) {
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed ASK_ARG_TYPES allowlist over client args
     const v = args[k];
     if (v !== undefined && (typeof v !== kind || v === '')) {
       throw new PlaneVerbError('askers', ASK, `${k} must be a non-empty ${kind}`);
