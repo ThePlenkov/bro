@@ -855,7 +855,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     const { r, calls } = fleetPass({
       root,
       stateDir: stateDirOf(),
-      scheduler: { reportProbeOffset: () => 3 },
+      scheduler: { writeRotation: () => 3 },
       f: statusFixture({
         root,
         ws: 'wR',
@@ -872,6 +872,12 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       ['p4'],
       'the rotated probe starts at the fourth pane instead of starving behind the first three'
     );
+    const metas = calls.filter(c => c.slice(0, 2).join(' ') === 'pane report-metadata');
+    assert.equal(
+      metas[0]?.[2],
+      'p4',
+      'presentation metadata uses the same rotating window, so a wedged prefix cannot starve suffix panes'
+    );
   });
 
   test('the write deadline stops the per-pane fanout after a stalled workspace write', () => {
@@ -882,12 +888,13 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       panes: [1, 2, 3, 4].map(n => pane({ id: `pb${n}`, ws: 'wB', label: `bro: native-${n}` })),
     });
     f.scenario.delayMs = 25;
-    const { calls } = fleetPass({
+    const { r, calls } = fleetPass({
       root,
       stateDir: stateDirOf(),
       scheduler: { writeBudgetMs: 30 },
       f,
     });
+    assert.match(r.degraded ?? '', /write budget — 1 workspace/);
     assert.ok(calls.some(c => c.slice(0, 2).join(' ') === 'workspace rename'));
     assert.ok(
       !calls.some(c => c.slice(0, 2).join(' ') === 'pane list'),

@@ -99,11 +99,16 @@ report-agent'd: devin's own authority owns its state.
 The probe window is capped at three eligible panes for latency, but its
 starting offset rotates randomly on every pass. Exited `✖ bro: …` mirrors
 therefore cannot permanently starve a live fourth candidate behind the
-same fixed prefix. Every herdr write fanout also observes the fleet pass's
-wall-clock deadline between calls: once the budget expires inside a
-workspace, remaining workspace tokens, pane metadata, process probes, and
-report writes are deferred to the next pass rather than multiplying one
-wedged pane across the drive tick.
+same fixed prefix. The report probe runs before the presentation-metadata
+fanout, and that fanout rotates through managed panes with the same
+fairness rule, so a wedged prefix cannot permanently starve either a live
+report carrier or healthy metadata targets. Every herdr write fanout also
+observes the fleet pass's wall-clock deadline between calls: once the
+budget expires inside a workspace, remaining workspace tokens, pane
+metadata, process probes, and report writes are deferred to the next pass
+rather than multiplying one wedged pane across the drive tick. Deferral is
+not silent: the inner write surfaces propagate it and the pass reports the
+workspace in its existing write-budget degradation warning.
 
 ## Tests
 

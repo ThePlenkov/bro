@@ -361,10 +361,20 @@ export const WRITE_PASS_BUDGET_MS = 25_000;
 
 /** Test/scheduler seam for the report-agent probe rotation. Production
  *  uses crypto randomness; a test can make the rotation deterministic. */
-export type ProbeRotation = (candidateCount: number) => number;
+export type WriteRotation = (candidateCount: number) => number;
 
 function pastDeadline(deadline: number): boolean {
   return Date.now() >= deadline;
+}
+
+/** Rotate a same-pass work window so a wedged fixed prefix cannot
+ *  starve the suffix forever. Production randomness matches the
+ *  workspace rotation; tests inject a deterministic offset. */
+function rotatedRows<T>(rows: T[], rotation: WriteRotation = randomInt): T[] {
+  if (rows.length <= 1) return rows;
+  const raw = rotation(rows.length);
+  const offset = ((raw % rows.length) + rows.length) % rows.length;
+  return [...rows.slice(offset), ...rows.slice(0, offset)];
 }
 
 function emptyPass(degraded?: string): ProjectResult {
@@ -387,7 +397,7 @@ export function runFleetPass<P extends { beads: { id: string }[] }>(
     writeBudgetMs?: number;
     /** report-agent probe-window rotation — injectable for deterministic
      *  starvation tests; production rotates randomly per pass. */
-    reportProbeOffset?: ProbeRotation;
+    writeRotation?: WriteRotation;
   },
   deps: {
     /** lazily assembled — an unreachable herdr or an empty target set
@@ -456,7 +466,7 @@ interface WritePassJob<P extends { beads: { id: string }[] }> {
     common: string | null;
     now: number;
     writeBudgetMs?: number;
-    reportProbeOffset?: ProbeRotation;
+    writeRotation?: WriteRotation;
   };
   deps: { input: (t: HerdrWorktree, planes: P) => TreeInput };
   targets: WsTarget[];
@@ -510,7 +520,8 @@ function writePass<P extends { beads: { id: string }[] }>(
     // an empty bead plane means the backend read failed or is empty —
     // a live titled label beats a path-basename downgrade in that gap
     const safe = j.planes.beads.length === 0 ? (liveTitle(t.live.label) ?? title) : title;
-    writes += writeDiffs({ ws: t, proj: projection, title: safe, now: j.ctx.now, deadline });
+    const wsWrites = writeDiffs({ ws: t, proj: projection, title: safe, now: j.ctx.now, deadline });
+    writes += wsWrites.writes;
     const r = paneWrites({
       ws: t,
       proj: projection,
@@ -519,12 +530,16 @@ function writePass<P extends { beads: { id: string }[] }>(
       base: j.statusBase,
       now: j.ctx.now,
       deadline,
-      ...(j.ctx.reportProbeOffset !== undefined ? { probeOffset: j.ctx.reportProbeOffset } : {}),
+      ...(j.ctx.writeRotation !== undefined ? { rotation: j.ctx.writeRotation } : {}),
     });
     writes += r.meta;
     files += r.files;
     leds += r.leds;
     if (r.path !== undefined) j.keep.add(r.path);
+    if (wsWrites.deferred || r.deferred) {
+      truncated = ordered.length - done;
+      break;
+    }
     done++;
   }
   return { writes, files, leds, truncated };
@@ -546,28 +561,42 @@ interface WriteJob {
  *  tokens claiming a status the label doesn't show are a split-brain
  *  workspace (bro-7tdbs). A failing write otherwise skips that surface
  *  only. */
-function writeDiffs(j: WriteJob): number {
-  if (pastDeadline(j.deadline)) return 0;
+interface WriteOutcome {
+  writes: number;
+  /** true when the deadline made this surface skip pending work. */
+  deferred: boolean;
+}
+
+function writeDiffs(j: WriteJob): WriteOutcome {
+  const args = metaCallArgs(j);
+  if (pastDeadline(j.deadline)) {
+    return { writes: 0, deferred: renameNeeded(j) || args !== null };
+  }
   const renamed = renameDiff(j);
   if (renamed < 0) {
-    return 0;
+    return { writes: 0, deferred: false };
   }
-  if (pastDeadline(j.deadline)) return renamed;
-  return renamed + metaDiff(j);
+  if (pastDeadline(j.deadline)) {
+    return { writes: renamed, deferred: args !== null };
+  }
+  return { writes: renamed + (args !== null && callOk(args) ? 1 : 0), deferred: false };
+}
+
+function renameNeeded(j: WriteJob): boolean {
+  return (j.ws.live.label ?? '') !== labelFor(j.ws.tree.path, j.proj);
 }
 
 /** 1 written, 0 nothing to write, -1 a needed write failed. */
 function renameDiff(j: WriteJob): number {
-  const label = labelFor(j.ws.tree.path, j.proj);
-  const changed = (j.ws.live.label ?? '') !== label;
-  if (!changed) {
+  if (!renameNeeded(j)) {
     return 0;
   }
+  const label = labelFor(j.ws.tree.path, j.proj);
   return callOk(['workspace', 'rename', j.ws.wsId, label]) ? 1 : -1;
 }
 
-function metaDiff(j: WriteJob): number {
-  const args = metaArgs({
+function metaCallArgs(j: WriteJob): string[] | null {
+  return metaArgs({
     wsId: j.ws.wsId,
     status: paneLed(j.proj).state,
     ...(j.proj.pr !== undefined ? { pr: String(j.proj.pr) } : {}),
@@ -575,7 +604,6 @@ function metaDiff(j: WriteJob): number {
     tokens: j.ws.live.tokens ?? {},
     now: j.now,
   });
-  return args !== null && callOk(args) ? 1 : 0;
 }
 
 /** Everything a report-metadata diff needs — the target workspace's
@@ -649,7 +677,7 @@ interface PaneJob {
   base: string;
   now: number;
   deadline: number;
-  probeOffset?: ProbeRotation;
+  rotation?: WriteRotation;
 }
 
 /** The daemon projector's pane identity — self-reported by design,
@@ -756,15 +784,12 @@ function fleetReportableAgent(row: HerdrPaneRow): boolean {
 function reportCandidates(
   rows: HerdrPaneRow[],
   recorded: string[],
-  probeOffset: ProbeRotation = randomInt
+  rotation: WriteRotation = randomInt
 ): HerdrPaneRow[] {
   const eligible = managedPaneRows(rows, recorded)
     .filter(fleetReportableAgent)
     .sort((a, b) => reportRank(a, recorded) - reportRank(b, recorded));
-  if (eligible.length <= 1) return eligible;
-  const raw = probeOffset(eligible.length);
-  const offset = ((raw % eligible.length) + eligible.length) % eligible.length;
-  return [...eligible.slice(offset), ...eligible.slice(0, offset)].slice(0, REPORT_PROBE_MAX);
+  return rotatedRows(eligible, rotation).slice(0, REPORT_PROBE_MAX);
 }
 
 interface ProcessInfoEnvelope extends HerdrProcessInfo {
@@ -778,39 +803,71 @@ function paneBusy(row: HerdrPaneRow): boolean {
   return paneProcessLive(pi?.process_info ?? pi);
 }
 
+interface ReportSelection {
+  paneId: string | undefined;
+  deferred: boolean;
+}
+
 /** Pick the first managed, agent-free pane whose foreground can hold a
- *  self-reported authority. Undefined means no report is written. */
+ *  self-reported authority. `deferred` means the deadline stopped the
+ *  probe before the candidate window was exhausted. */
 function selectReportPane(
   rows: HerdrPaneRow[],
   recorded: string[],
   deadline: number,
-  probeOffset?: ProbeRotation
-): string | undefined {
-  for (const row of reportCandidates(rows, recorded, probeOffset)) {
-    if (pastDeadline(deadline)) return undefined;
-    if (paneBusy(row)) return row.pane_id;
+  rotation?: WriteRotation
+): ReportSelection {
+  for (const row of reportCandidates(rows, recorded, rotation)) {
+    if (pastDeadline(deadline)) return { paneId: undefined, deferred: true };
+    if (paneBusy(row)) return { paneId: row.pane_id, deferred: false };
   }
-  return undefined;
+  return { paneId: undefined, deferred: false };
+}
+
+/** Probe first, then write the one report-agent assertion. The probe is
+ *  ahead of the metadata fanout so stalled presentation writes cannot
+ *  starve the semantic carrier; the fanout itself rotates and resumes
+ *  fairly on later passes. */
+function writeReportProbe(
+  rows: HerdrPaneRow[],
+  recorded: string[],
+  j: PaneJob,
+  led: PaneLed
+): { leds: number; deferred: boolean } {
+  const selected = selectReportPane(rows, recorded, j.deadline, j.rotation);
+  if (selected.deferred || selected.paneId === undefined) {
+    return { leds: 0, deferred: selected.deferred };
+  }
+  if (pastDeadline(j.deadline)) return { leds: 0, deferred: true };
+  const ok = callOk(reportArgs(selected.paneId, led, nextSeq(j.now), FLEET_PANE_IDENTITY));
+  return { leds: ok ? 1 : 0, deferred: false };
 }
 
 /** Write presentation metadata to every managed pane. Unlike
  *  report-agent this does not seize HookAuthority, so devin/foreign-agent
- *  panes are valid metadata targets. */
-function writePaneMetadata(panes: HerdrPaneRow[], j: PaneJob, led: PaneLed): number {
-  let meta = 0;
-  for (const pane of panes) {
-    if (pastDeadline(j.deadline)) break;
+ *  panes are valid metadata targets. The rotating start keeps a wedged
+ *  prefix from starving healthy suffix panes across passes. */
+function writePaneMetadata(panes: HerdrPaneRow[], j: PaneJob, led: PaneLed): WriteOutcome {
+  let writes = 0;
+  for (const pane of rotatedRows(panes, j.rotation)) {
+    if (pastDeadline(j.deadline)) return { writes, deferred: true };
     const args = projectorMetaArgs({ paneId: pane.pane_id, seq: nextSeq(j.now) }, j.proj, led);
-    if (callOk(args)) meta += 1;
+    if (callOk(args)) writes += 1;
   }
-  return meta;
+  return { writes, deferred: false };
 }
 
 /** One workspace's pane-side write: the fleet-state file the `bro:
  *  status` pane renders and self-reports, presentation metadata on every
  *  managed pane, and at most one `report-agent` assertion on a managed
  *  pane proven live and free of a foreign recognized agent. */
-function paneWrites(j: PaneJob): { files: number; leds: number; meta: number; path?: string } {
+function paneWrites(j: PaneJob): {
+  files: number;
+  leds: number;
+  meta: number;
+  deferred: boolean;
+  path?: string;
+} {
   const path = fleetStatusPath(j.base, j.ws.tree.path);
   const led = paneLed(j.proj);
   const state = stateOf(j, path, led);
@@ -820,17 +877,20 @@ function paneWrites(j: PaneJob): { files: number; leds: number; meta: number; pa
   } catch {
     // an unwritable state dir skips the file, never the pass
   }
-  const rows = pastDeadline(j.deadline) ? undefined : paneRows(j.ws.wsId);
+  const expired = pastDeadline(j.deadline);
+  const rows = expired ? undefined : paneRows(j.ws.wsId);
   const recorded = j.ws.statusPanes ?? [];
   const panes = rows === undefined ? [] : managedPaneRows(rows, recorded);
+  const probe =
+    rows === undefined ? { leds: 0, deferred: false } : writeReportProbe(rows, recorded, j, led);
   const meta = writePaneMetadata(panes, j, led);
-  const pane =
-    rows === undefined ? undefined : selectReportPane(rows, recorded, j.deadline, j.probeOffset);
-  const leds =
-    pane !== undefined && callOk(reportArgs(pane, led, nextSeq(j.now), FLEET_PANE_IDENTITY))
-      ? 1
-      : 0;
-  return { files, leds, meta, path };
+  return {
+    files,
+    leds: probe.leds,
+    meta: meta.writes,
+    deferred: expired || probe.deferred || meta.deferred,
+    path,
+  };
 }
 
 /** `pane list --workspace <ws>` — managed-pane discovery plus the

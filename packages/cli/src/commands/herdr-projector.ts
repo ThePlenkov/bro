@@ -32,7 +32,7 @@ import {
   agentOfCommand,
   agentSilentMs,
   type HerdrWorktree,
-  type ProbeRotation,
+  type WriteRotation,
   type ProjectResult,
   parseTs,
   providerCommand,
@@ -334,7 +334,7 @@ function treeInput(t: HerdrWorktree, p: Planes, ctx: PassCtx): TreeInput {
  *  make the write budget and probe rotation deterministic. */
 export interface ProjectFleetScheduler {
   writeBudgetMs?: number;
-  reportProbeOffset?: ProbeRotation;
+  writeRotation?: WriteRotation;
 }
 
 /** One projection pass over every plugin-managed open workspace of the
