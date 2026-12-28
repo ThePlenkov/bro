@@ -341,6 +341,7 @@ The recommended answers keep the shipped taxonomy stable. Alternatives are expli
 | D12 | aliases in group tables | arrow rows visible (current) / hidden entirely | **Keep arrow rows visible**; they teach the target without pretending aliases are peers |
 | D13 | shadowed doc shorthand (`exec`, `update`) | filter unreachable shorthand from help / deprecate all shorthand / rename a plugin | **Filter help and keep noun-first as the contract**; do not rename shipped plugins for a shorthand convenience |
 | D14 | hosted-group help | current host-only help / composite host + members help / group table instead of host help | **Composite help**: preserve bare host behavior, but `bro <group> --help` shows host usage plus the member table |
+| D15 | runtime member usage lines | keep flat spellings / rewrite static usage to grouped spellings / invocation-aware help | **Keep flat usage lines for now**; grouped spelling is the discovery/documentation canonical form, while flat execution remains a supported stable spelling |
 
 ## 11. Phased implementation plan
 
@@ -381,6 +382,7 @@ Validation: help-contract e2e green; no command behavior changes beyond help/dis
 ### Phase 4 — documentation migration
 
 - update README, site command docs, skills, examples, and onboarding to prefer grouped spelling for non-host members;
+- apply the D15 decision to runtime member usage lines explicitly rather than rewriting them as a side effect;
 - explain host spelling (`bro spec check`, not `bro spec spec check`) and the doc plane (`bro task list`) in one CLI overview page;
 - regenerate command docs and embedded snapshots.
 
