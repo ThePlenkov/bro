@@ -579,9 +579,11 @@ function tokenDiff(args: string[], tokens: ReadonlyMap<string, string>, token: M
 }
 
 /** The report-metadata argv — or null when the live tokens already
- *  hold the projection AND the plugin-era keys are gone. `status` is
- *  the semantic LED state; `pr` and `gate` are orthogonal machine
- *  tokens, cleared when their layer vacates. */
+ *  hold the projection. `status` is the semantic LED state; `pr` and
+ *  `gate` are orthogonal machine tokens, cleared when their layer
+ *  vacates. The historical dotted plugin keys are deliberately not
+ *  cleared here: current herdr rejects dotted token keys, so mixing
+ *  those clears into this call would poison the semantic write. */
 function metaArgs(j: MetaCall): string[] | null {
   const args = [
     'workspace',
@@ -600,10 +602,6 @@ function metaArgs(j: MetaCall): string[] | null {
     { key: 'gate', value: j.gate },
   ]) {
     dirty = tokenDiff(args, tokens, token) || dirty;
-  }
-  // retire the plugin-era keys — the daemon's semantic tokens replace them
-  for (const k of ['bro.worker', 'bro.pr', 'bro.gate']) {
-    dirty = tokenDiff(args, tokens, { key: k, value: undefined }) || dirty;
   }
   return dirty ? args : null;
 }

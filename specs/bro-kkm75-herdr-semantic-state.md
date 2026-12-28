@@ -42,8 +42,12 @@ server-side tokens through `workspace report-metadata` with source
 - `pr` — the decimal PR number when one resolves;
 - `gate` — the compact gate fragment when the act cache supplies one.
 
-Vacated `pr`/`gate` values are cleared. Legacy plugin-era keys
-(`bro.worker`, `bro.pr`, `bro.gate`) are cleared when present. Writes
+Vacated `pr`/`gate` values are cleared. The historical dotted plugin keys
+(`bro.worker`, `bro.pr`, `bro.gate`) are deliberately not cleared in the
+semantic write: current herdr accepts only ASCII alphanumeric,
+underscore, and hyphen token keys, so a dotted clear is rejected and
+would poison the whole report. Those keys belong to the pre-reporting
+plugin lineage; the new semantic tokens are the machine surface. Writes
 remain diffed against the live workspace token set: metadata persists
 server-side, so an unchanged pass need not rewrite it; a herdr restart
 or token loss appears as a diff and is repaired on the next pass.

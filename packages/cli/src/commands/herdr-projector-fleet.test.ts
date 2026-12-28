@@ -274,11 +274,11 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     assert.deepEqual(rename.slice(0, 4), ['workspace', 'rename', 'w1', `⚙️ ${basename(root)}`]);
     const meta = mustCall({ calls, verb: 'workspace report-metadata' });
     assert.deepEqual(flagValues({ call: meta, flag: '--token' }), ['status=idle']);
-    assert.deepEqual(flagValues({ call: meta, flag: '--clear-token' }), [
-      'pr',
-      'gate',
-      'bro.worker',
-    ]);
+    assert.deepEqual(flagValues({ call: meta, flag: '--clear-token' }), ['pr', 'gate']);
+    assert.ok(
+      !meta.some(arg => ['bro.worker', 'bro.pr', 'bro.gate'].includes(arg)),
+      'dotted legacy keys are invalid under herdr token grammar and must not poison the write'
+    );
     // and the state file the status pane renders landed under root
     const st = readFleetState(fleetStatusPath(root, root));
     assert.equal(st?.workspace, 'w1');
