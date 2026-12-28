@@ -1435,6 +1435,64 @@ function worktreeOccupied(root: string, main: WorktreeInfo, probe: ProcRootOverr
   return false;
 }
 
+/** A detached worktree holds no branch ref — its commits survive removal
+ *  only while some ref reaches them; an unreachable tip would be orphaned
+ *  the moment the tree is deleted. */
+function detachedHeadUnreachable(root: string, here: WorktreeInfo): boolean {
+  if (!here.detached) {
+    return false; // a branch-co-checked-out tree keeps its commits via the branch ref
+  }
+  const head = gitTry(['-C', root, 'rev-parse', 'HEAD']);
+  if (head.code !== 0) {
+    return false;
+  }
+  return (
+    gitTry(['for-each-ref', '--format=%(refname)', '--contains', head.out.trim()]).out.trim() === ''
+  );
+}
+
+/** The ONE keep-guard verdict for a merged worktree — the dry-run plan
+ *  and the real removal decide from this same predicate, so a plan is a
+ *  projection of the run's decisions (bro-dnu: the old dry-run consulted
+ *  none of these guards and advertised removals a real run refused).
+ *  Returns undefined when the tree may retire, else the reason it is
+ *  kept: `locked`, `occupied`, `dirty(<n>)`, `unverifiable`,
+ *  `detached-unreachable`. Exported for tests — the invariant it pins: a
+ *  dry run consults the same guard set a real removal runs, never a
+ *  weaker one. */
+export function worktreeKeepReason(
+  root: string,
+  here: WorktreeInfo,
+  main: WorktreeInfo,
+  probe: ProcRootOverride = {}
+): string | undefined {
+  if (here.locked !== undefined) {
+    return here.locked === '' ? 'locked' : `locked (${here.locked})`;
+  }
+  if (worktreeOccupied(root, main, probe)) {
+    return 'occupied';
+  }
+  const status = gitTry([
+    '-c',
+    'status.showUntrackedFiles=all',
+    '-C',
+    root,
+    'status',
+    '--porcelain',
+  ]);
+  if (status.code !== 0) {
+    return 'unverifiable';
+  }
+  const dirty = status.out.split('\n').filter(Boolean).length;
+  if (dirty > 0) {
+    return `dirty(${dirty})`;
+  }
+  if (detachedHeadUnreachable(root, here)) {
+    return 'detached-unreachable';
+  }
+  return undefined;
+}
+
 /** Remove the linked worktree the merged branch was checked out in,
  *  via the main checkout. Returns false when the tree must be kept —
  *  locked (explicit human intent; `work leave` holds the same line even
@@ -1451,30 +1509,21 @@ export function removeMergedWorktree(
   main: WorktreeInfo,
   probe: ProcRootOverride = {}
 ): boolean {
-  if (here.locked !== undefined) {
-    const why = here.locked ? ` (${here.locked})` : '';
-    console.error(
-      `cleanup: ${root} is locked${why} — worktree kept; unlock with \`git worktree unlock\``
-    );
-    return false;
-  }
-  if (worktreeOccupied(root, main, probe)) {
-    return false;
-  }
-  const status = gitTry([
-    '-c',
-    'status.showUntrackedFiles=all',
-    '-C',
-    root,
-    'status',
-    '--porcelain',
-  ]);
-  if (status.code !== 0 || status.out.trim() !== '') {
-    console.error(
-      status.code !== 0
-        ? `cleanup: cannot verify ${root} is clean (${status.err}) — worktree kept`
-        : `cleanup: ${root} has uncommitted changes — worktree kept`
-    );
+  const reason = worktreeKeepReason(root, here, main, probe);
+  if (reason !== undefined) {
+    if (reason.startsWith('locked')) {
+      const why = here.locked ? ` (${here.locked})` : '';
+      console.error(
+        `cleanup: ${root} is locked${why} — worktree kept; unlock with \`git worktree unlock\``
+      );
+    } else if (reason.startsWith('dirty(')) {
+      console.error(`cleanup: ${root} has uncommitted changes — worktree kept`);
+    } else if (reason === 'unverifiable') {
+      console.error(`cleanup: cannot verify ${root} is clean — worktree kept`);
+    } else if (reason === 'detached-unreachable') {
+      console.error(`cleanup: ${root}'s detached HEAD is unreachable from any ref — worktree kept`);
+    }
+    // 'occupied': worktreeOccupied already printed the live detail
     return false;
   }
   // deletion-time revalidation: a concurrent respawn can publish a live

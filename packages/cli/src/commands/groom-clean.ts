@@ -17,6 +17,7 @@ import {
   isAncestor,
   parseWorktreePorcelain,
   removeMergedWorktree,
+  worktreeKeepReason,
   type WorktreeInfo,
 } from './work.ts';
 import { checkedOutBranches, localBranches, mergedPrEvidence, planCleanup } from './cleanup.ts';
@@ -223,6 +224,15 @@ function retireMergedWorktrees(ctx: GroomCtx): Set<string> {
       freed.add(w.branch);
     }
     if (ctx.dryRun) {
+      // the SAME keep-guards a real removal consults — a plan may
+      // advertise only removals the real run would authorize (bro-dnu)
+      const reason = worktreeKeepReason(w.path, w, ctx.main);
+      if (reason !== undefined) {
+        console.log(`groom: would keep worktree ${w.path} (${reason})`);
+        ctx.rep.keptWorktrees.push(w.path);
+        freed.delete(w.branch ?? '');
+        continue;
+      }
       console.log(`groom: would remove worktree ${w.path}`);
       ctx.rep.removedWorktrees.push(w.path);
       continue;
