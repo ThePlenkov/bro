@@ -23,6 +23,8 @@ test('unknown top-level key rejected; unknown step key rejected', () => {
   );
 });
 test('prompt required non-empty; asker required; ids are unique output keys', () => {
+  assert.throws(() => parseAskPlan({ kind: 'ask', steps: [{ asker: 'g', prompt: 'q' }] }), /\.id/);
+  assert.throws(() => parseAskPlan({ kind: 'ask', steps: [{ id: 'a', prompt: 'q' }] }), /\.asker/);
   assert.throws(
     () => parseAskPlan({ kind: 'ask', version: 1, steps: [{ id: 'a', asker: 'g', prompt: '' }] }),
     /prompt/
@@ -43,4 +45,17 @@ test('prompt required non-empty; asker required; ids are unique output keys', ()
 test('wrong kind / bad version rejected with the kind named', () => {
   assert.throws(() => parseAskPlan({ kind: 'query', version: 1, steps: [] }), /kind/);
   assert.throws(() => parseAskPlan({ kind: 'ask', version: 9, steps: [] }), /version/);
+});
+
+const steps = [{ id: 'a', asker: 'g', prompt: 'q' }];
+test('the exported parser requires kind without relying on CLI routing', () => {
+  assert.throws(() => parseAskPlan({ steps }), /kind/);
+});
+
+test('the schema pin must be a string', () => {
+  assert.throws(() => parseAskPlan({ kind: 'ask', steps, $schema: 3 }), /\$schema/);
+});
+
+test('a plan with no work is not a successful fan-out', () => {
+  assert.throws(() => parseAskPlan({ kind: 'ask', steps: [] }), /steps/);
 });

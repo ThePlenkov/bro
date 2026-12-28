@@ -25,6 +25,7 @@
     },
     "steps": {
       "type": "array",
+      "minItems": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -34,7 +35,7 @@
             "type": "string",
             "minLength": 1,
             "pattern": "\\S",
-            "description": "The output key — must be unique across steps (validator-checked)"
+            "description": "Unique step id, returned verbatim in each row. JSON keys prefix array indices and ids starting with ~ with one extra ~ to preserve declaration order."
           },
           "asker": {
             "type": "string",

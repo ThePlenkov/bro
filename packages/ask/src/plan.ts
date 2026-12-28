@@ -55,7 +55,27 @@ function parseStep(raw: unknown, i: number, errors: string[]): AskStep | undefin
   } else {
     step.prompt = raw.prompt;
   }
-  return errors.length > 0 && !nonEmpty(step.id) ? undefined : step;
+  return step.id ? step : undefined;
+}
+
+function parseSteps(raw: unknown, errors: string[]): AskStep[] {
+  if (!Array.isArray(raw)) {
+    errors.push('steps: required array of tables ([[steps]])');
+    return [];
+  }
+  if (raw.length === 0) errors.push('steps: at least one step is required');
+  const seen = new Set<string>();
+  const steps: AskStep[] = [];
+  raw.forEach((value: unknown, i) => {
+    const step = parseStep(value, i, errors);
+    if (!step) return;
+    if (seen.has(step.id)) {
+      errors.push(`steps[${i}].id "${step.id}": duplicate — ids are output keys`);
+    }
+    seen.add(step.id);
+    steps.push(step);
+  });
+  return steps;
 }
 
 /** Validate an already-parsed plan document — the plugin planSchema.
@@ -66,8 +86,11 @@ export function parseAskPlan(doc: unknown, source = 'plan'): AskPlan {
   if (!isRecord(doc)) {
     throw new Error(`${source}: plan must be a TOML table`);
   }
-  if (doc.kind !== undefined && doc.kind !== PLAN_KIND) {
+  if (doc.kind !== PLAN_KIND) {
     errors.push(`kind: expected "${PLAN_KIND}" (got ${JSON.stringify(doc.kind)})`);
+  }
+  if (doc.$schema !== undefined && typeof doc.$schema !== 'string') {
+    errors.push('$schema: must be a string');
   }
   for (const k of Object.keys(doc)) {
     if (!TOP_KEYS.has(k)) {
@@ -83,29 +106,7 @@ export function parseAskPlan(doc: unknown, source = 'plan'): AskPlan {
     }
   }
 
-  const rawSteps = doc.steps;
-  const steps: AskStep[] = [];
-  if (rawSteps === undefined) {
-    errors.push('steps: required — an ask plan with no steps runs nothing');
-  } else if (!Array.isArray(rawSteps)) {
-    errors.push('steps: must be an array of tables ([[steps]])');
-  } else {
-    const seen = new Set<string>();
-    rawSteps.forEach((raw, i) => {
-      const step = parseStep(raw, i, errors);
-      if (step && step.id !== '') {
-        if (seen.has(step.id)) {
-          errors.push(`steps[${i}].id "${step.id}": duplicate — ids are output keys`);
-        } else {
-          seen.add(step.id);
-        }
-      }
-      if (step && step.id !== '' && nonEmpty(step.asker) && nonEmpty(step.prompt)) {
-        steps.push(step);
-      }
-    });
-  }
-
+  const steps = parseSteps(doc.steps, errors);
   if (errors.length > 0) {
     throw new Error(`${source}:\n  ${errors.join('\n  ')}`);
   }

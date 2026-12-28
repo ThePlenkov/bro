@@ -101,6 +101,12 @@ const FIXTURES: Record<string, KindFixtures> = {
     ],
     invalid: [
       { doc: { kind: 'ask' }, field: 'steps' },
+      { doc: { kind: 'ask', steps: [] }, field: 'steps' },
+      { doc: { steps: [{ id: 'a', asker: 'g', prompt: 'p' }] }, field: 'kind' },
+      {
+        doc: { kind: 'ask', $schema: 1, steps: [{ id: 'a', asker: 'g', prompt: 'p' }] },
+        field: '$schema',
+      },
       { doc: { kind: 'ask', steps: [{ id: 'a', asker: 'g' }] }, field: 'prompt' },
       {
         doc: { kind: 'ask', steps: [{ id: 'a', asker: 'g', prompt: 'p', nope: 1 }] },
