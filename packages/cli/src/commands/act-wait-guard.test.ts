@@ -149,6 +149,7 @@ test('a settle keeps one line while another watch on the pr is still running', (
       link: '[#42](http://x/42)',
       merge: true,
       timeoutMin: 1,
+      workdir: dir,
     });
 
     clearGuardFlag(dir, 42); // the watch-only wait settles green

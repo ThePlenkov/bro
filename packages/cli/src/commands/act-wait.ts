@@ -27,21 +27,21 @@ import {
   evaluateExitGate,
   fetchPrActState,
   type GateWaitResult,
+  hasRecentBlockedVerdict,
   listWatches,
   type PrActState,
   prStateCache,
   type RearmPlan,
+  type RearmResult,
   rearmWatches,
   resolveLedger,
   gatePending,
   staleStatus,
   waitForGate,
+  watchMarkerKind,
   watchVerdict,
   writeHandoff,
   digestGatedFetcher,
-  hasLiveWatch,
-  hasRecentBlockedVerdict,
-  type RearmResult,
 } from '@broject/act';
 import {
   acquireFileLock,
@@ -256,11 +256,19 @@ export function clearGuardFlag(
           return [...prs.slice(0, idx), ...prs.slice(idx + 1)];
         }
         // a settled pr is no longer actionable — retire every watch on it.
-        // The exception is a watch still RUNNING on the same pr (a
-        // watch-only wait settling while a --merge wait keeps polling):
-        // its settle would be its own last act, so leave it one line.
-        const live = hasLiveWatch(dir, pr);
-        return live === true ? [pr, ...prs.filter(p => p !== pr)] : prs.filter(p => p !== pr);
+        // The exception is a watch still RUNNING for this flag's own
+        // directory (a watch-only wait settling while a --merge wait
+        // keeps polling): its settle would be its own last act, so it
+        // keeps one line. Supervisor heartbeats never clear a flag, and
+        // another worktree's wait owns its own — neither counts.
+        const liveHere = listWatches(dir).some(
+          l =>
+            l.alive &&
+            l.watch.pr === pr &&
+            watchMarkerKind(l.file, l.watch) === 'wait' &&
+            (l.watch.workdir === undefined || l.watch.workdir === dir)
+        );
+        return liveHere ? [pr, ...prs.filter(p => p !== pr)] : prs.filter(p => p !== pr);
       })();
       try {
         if (rest.length === 0) {
