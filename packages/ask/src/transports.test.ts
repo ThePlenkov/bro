@@ -65,6 +65,26 @@ test('timeout kills the child and names the asker and timeout', async () => {
   );
 });
 
+test('timeout escalates when the child ignores SIGTERM', { timeout: 4000 }, async () => {
+  const startedAt = Date.now();
+
+  await assert.rejects(
+    () =>
+      dispatchTransport(
+        'cli',
+        cliAsker(
+          [process.execPath, '-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'],
+          'argv',
+          { timeoutSec: 0.1 }
+        ),
+        'ignored'
+      ),
+    /cli-one.*timed out after 0\.1s/
+  );
+
+  assert.ok(Date.now() - startedAt < 3000);
+});
+
 test('selectAskers intersects role and agents; empty selection names the config', () => {
   const cfg: AskSection = {
     concurrency: 4,

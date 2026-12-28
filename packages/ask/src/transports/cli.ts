@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ResolvedAsker } from '../transports.ts';
 
 const PROMPT_TOKEN = '{prompt}';
+const TIMEOUT_SIGKILL_GRACE_MS = 1500;
 
 export async function cliTransport(asker: ResolvedAsker, prompt: string): Promise<string> {
   const { command, promptIn = 'stdin', timeoutSec, maxAnswerChars } = asker.entry;
@@ -16,9 +17,16 @@ export async function cliTransport(asker: ResolvedAsker, prompt: string): Promis
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let closed = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill();
+      killTimer = setTimeout(() => {
+        if (!closed) {
+          child.kill('SIGKILL');
+        }
+      }, TIMEOUT_SIGKILL_GRACE_MS);
     }, timeoutSec * 1000);
 
     child.stdout.setEncoding('utf8');
@@ -31,10 +39,17 @@ export async function cliTransport(asker: ResolvedAsker, prompt: string): Promis
     });
     child.on('error', err => {
       clearTimeout(timer);
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+      }
       reject(new Error(`${asker.name}: ${err.message}`));
     });
     child.on('close', code => {
+      closed = true;
       clearTimeout(timer);
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+      }
       if (timedOut) {
         reject(new Error(`${asker.name}: timed out after ${timeoutSec}s`));
         return;
