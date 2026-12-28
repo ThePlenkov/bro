@@ -367,6 +367,11 @@ function pastDeadline(deadline: number): boolean {
   return Date.now() >= deadline;
 }
 
+function emptyPass(degraded?: string): ProjectResult {
+  const base: ProjectResult = { reachable: true, workspaces: 0, writes: 0, files: 0, leds: 0 };
+  return degraded === undefined ? base : { ...base, degraded };
+}
+
 export function runFleetPass<P extends { beads: { id: string }[] }>(
   ctx: {
     root: string;
@@ -396,16 +401,7 @@ export function runFleetPass<P extends { beads: { id: string }[] }>(
   if (trees?.worktrees === undefined) return none;
 
   const wsList = callJson<{ workspaces?: HerdrWorkspace[] }>(['workspace', 'list']);
-  if (wsList?.workspaces === undefined) {
-    return {
-      reachable: true,
-      workspaces: 0,
-      writes: 0,
-      files: 0,
-      leds: 0,
-      degraded: 'workspace list',
-    };
-  }
+  if (wsList?.workspaces === undefined) return emptyPass('workspace list');
   const wsById = new Map(wsList.workspaces.map(w => [w.workspace_id, w]));
   const targets = managedTargets(trees.worktrees, pluginLedger(ctx, wsById), wsById);
   // state files live under the state root the pane resolves identically
@@ -414,7 +410,7 @@ export function runFleetPass<P extends { beads: { id: string }[] }>(
   const keep = keepPaths(statusBase, trees.worktrees, ctx.armedWorktrees);
   if (targets.length === 0) {
     pruneFleetStatus(statusBase, keep);
-    return { reachable: true, workspaces: 0, writes: 0, files: 0, leds: 0 };
+    return emptyPass();
   }
 
   const r = writePass({ ctx, deps, targets, planes: deps.planes(), keep, statusBase });
@@ -469,6 +465,26 @@ interface WritePassJob<P extends { beads: { id: string }[] }> {
   statusBase: string;
 }
 
+/** Rotate the starting target per pass: a prefix that repeatedly eats
+ *  the whole budget must not starve the suffix forever — a random
+ *  offset makes every workspace the head of some pass (cubic on #1240).
+ *  crypto, not Math.random — the scanner's weak-randomness finding is
+ *  noise for a rotation offset, but the strong primitive costs nothing. */
+function rotatedTargets(targets: WsTarget[]): WsTarget[] {
+  const offset = targets.length > 1 ? randomInt(targets.length) : 0;
+  return [...targets.slice(offset), ...targets.slice(0, offset)];
+}
+
+/** Close and unown a workspace whose worktree disappeared. */
+function retireMissingTarget<P extends { beads: { id: string }[] }>(
+  j: WritePassJob<P>,
+  t: WsTarget
+): void {
+  if (!callOk(['workspace', 'close', t.wsId])) return;
+  dropLedgerRow(j.ctx, t.tree.path, t.wsId);
+  j.keep.delete(fleetStatusPath(j.statusBase, t.tree.path));
+}
+
 function writePass<P extends { beads: { id: string }[] }>(
   j: WritePassJob<P>
 ): { writes: number; files: number; leds: number; truncated: number } {
@@ -478,13 +494,7 @@ function writePass<P extends { beads: { id: string }[] }>(
   const passStart = Date.now();
   const deadline = passStart + (j.ctx.writeBudgetMs ?? WRITE_PASS_BUDGET_MS);
   let truncated = 0;
-  // rotate the starting target per pass: a prefix that repeatedly eats
-  // the whole budget must not starve the suffix forever — a random
-  // offset makes every workspace the head of some pass (cubic on #1240)
-  // crypto, not Math.random — the scanner's weak-randomness finding is
-  // noise for a rotation offset, but the strong primitive costs nothing
-  const offset = j.targets.length > 1 ? randomInt(j.targets.length) : 0;
-  const ordered = [...j.targets.slice(offset), ...j.targets.slice(0, offset)];
+  const ordered = rotatedTargets(j.targets);
   let done = 0;
   for (const t of ordered) {
     if (pastDeadline(deadline)) {
@@ -492,10 +502,7 @@ function writePass<P extends { beads: { id: string }[] }>(
       break;
     }
     if (!pathExists(t.tree.path)) {
-      if (callOk(['workspace', 'close', t.wsId])) {
-        dropLedgerRow(j.ctx, t.tree.path, t.wsId);
-        j.keep.delete(fleetStatusPath(j.statusBase, t.tree.path));
-      }
+      retireMissingTarget(j, t);
       done++;
       continue;
     }
