@@ -15,6 +15,7 @@ import {
   openSync,
   readFileSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -53,7 +54,7 @@ import {
 } from '@broject/core';
 import { githubPrWake } from '@broject/github';
 import { loadBroConfig } from '../plugins.ts';
-import { type ResolvedTarget, resolvePr } from './act-args.ts';
+import { type ResolvedTarget, type ResolveMode, resolvePr } from './act-args.ts';
 import {
   closeBeadIfLanded,
   closeLandedBead,
@@ -67,12 +68,73 @@ import { flag } from './args.ts';
 import { reconcileOutcomes } from './outcome-report.ts';
 import { SELF_ENTRY } from './self-entry.ts';
 
-/**
- * `bro act wait` — the gate-watcher as a primitive: poll until nothing is
- * pending (gate green, threads/failures to act on, or timeout), print the
- * verdict. `--merge` lands the PR when the gate settles OK — the whole
- * "watcher + merge on green" loop in one backgroundable command.
- */
+/** Stop-guard contract with the `mr-act-open` guard (user config
+ *  guard.defs): while this flag exists, a session may not end silently on
+ *  a watched MR. Arming a detached watcher writes it; a green or
+ *  externally-closed settle clears it. A blocked or timed-out settle
+ *  deliberately keeps it — that is the "do not hand the blocked loop back
+ *  without acting" rule made mechanical. */
+const GUARD_FLAG_RELATIVE = join('.bro', 'mr-act-open.flag');
+
+export function guardFlagPath(dir: string): string {
+  return join(dir, GUARD_FLAG_RELATIVE);
+}
+
+export function armGuardFlag(dir: string, pr: number): void {
+  const path = guardFlagPath(dir);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is bro's own cwd and the tail is a constant; the flag lives under the repo's .bro/ dir
+  mkdirSync(dirname(path), { recursive: true });
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is the resolved pr number, never caller input
+  writeFileSync(path, `${String(pr)}\n`);
+}
+
+export function clearGuardFlag(dir: string, pr: number): void {
+  const path = guardFlagPath(dir);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
+  if (!existsSync(path)) return;
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; reads the owner pr back
+    const flagged = readFileSync(path, 'utf8').trim();
+    // another watcher's flag stays untouched
+    if (flagged !== '' && flagged !== String(pr)) return;
+  } catch {
+    /* unreadable flag: leave it for its owner */
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+  unlinkSync(path);
+}
+
+/** Both wait paths open the same way — authenticate the review connector,
+ *  build the facade, resolve the PR. Only the strictness differs: the
+ *  detached arm always refuses without a target, the foreground wait
+ *  reads leniently unless it will merge. */
+function openWaitTarget(
+  argv: string[],
+  mode: ResolveMode
+): { rev: ReviewFacade; t: ResolvedTarget } {
+  ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
+  const rev = reviewHost(undefined, loadBroConfig().connectors);
+  const t = resolvePr(rev, argv, mode);
+  return { rev, t };
+}
+
+/** The cadence flags parse once and refuse once — the foreground wait and
+ *  the detached arm share the same numbers, so a typo'd flag fails
+ *  identically in either path. */
+function parseWaitCadence(argv: string[]): { interval: number; timeout: number } {
+  const interval = Number(flag(argv, '--interval') ?? '60');
+  const timeout = Number(flag(argv, '--timeout') ?? '45');
+  if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(timeout) || timeout <= 0) {
+    console.error('error: --interval/--timeout must be positive numbers (seconds/minutes)');
+    throw new CommandError('', EXIT.usage);
+  }
+  return { interval, timeout };
+}
+
+/** `bro act wait` — the gate-watcher as a primitive: poll until nothing is
+ *  pending (gate green, threads/failures to act on, or timeout), print the
+ *  verdict. `--merge` lands the PR when the gate settles OK — the whole
+ * "watcher + merge on green" loop in one backgroundable command. */
 export async function cmdWait(argv: string[]): Promise<void> {
   // a strategy conflict dooms the post-wait merge — refuse up front so
   // the error reads on this stderr, not in a detached child's log after
@@ -84,9 +146,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
   if (argv.includes('--detach')) {
     return cmdWaitDetach(argv);
   }
-  ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
-  const rev = reviewHost(undefined, loadBroConfig().connectors);
-  const t = resolvePr(rev, argv, argv.includes('--merge') ? 'strict' : 'read');
+  const { rev, t } = openWaitTarget(argv, argv.includes('--merge') ? 'strict' : 'read');
   // a watcher's startup drains the outcome outbox — intents a crashed
   // merge/report pass left undelivered retry here (spec bro-0ykhg.4);
   // housekeeping, never a gate on the wait itself
@@ -96,12 +156,7 @@ export async function cmdWait(argv: string[]): Promise<void> {
     /* reconciliation is best-effort — the next pass retries */
   }
   const act = loadBroConfig().act;
-  const interval = Number(flag(argv, '--interval') ?? '60');
-  const timeout = Number(flag(argv, '--timeout') ?? '45');
-  if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(timeout) || timeout <= 0) {
-    console.error('error: --interval/--timeout must be positive numbers (seconds/minutes)');
-    throw new CommandError('', EXIT.usage);
-  }
+  const { interval, timeout } = parseWaitCadence(argv);
   // the wait's polls ride the shared feed — loop/watch/drive passes
   // share the same entries; the settle→merge dispatch re-gates
   // uncached inside cmdMerge, so a cached green never lands a PR
@@ -412,6 +467,7 @@ async function settleWait(ctx: WaitSettleCtx, timeout: number): Promise<void> {
   // mergeIfAsked throws typed failures; a clean return means the wait
   // ended at a green gate (and --merge landed or queued).
   await recordSettledVerdict(ctx.rev, ctx.t, res.state.url, landed ?? 'GREEN');
+  clearGuardFlag(process.cwd(), ctx.t.pr);
 }
 
 /** The externally-landed settle — the verdict is MERGED, whatever the
@@ -427,6 +483,7 @@ async function settleMergedWait(ctx: WaitSettleCtx): Promise<void> {
     console.log(landedLine(rev, t, res.state));
   }
   await recordSettledVerdict(rev, t, res.state.url, settledLabel(res.state));
+  clearGuardFlag(process.cwd(), t.pr);
   // the bead's twin rule: MERGED closes, CLOSED-unmerged keeps
   closeBeadIfLanded(argv, rev, t, res.state.state);
   await harvestClosedPr(rev, t, res.state.state, argv);
@@ -447,10 +504,14 @@ async function settleUnlandedWait(ctx: WaitSettleCtx, timeout: number): Promise<
   const { argv, rev, t, res } = ctx;
   if (!res.timedOut && !res.gate.ok) {
     await recordBlockedVerdict(rev, t, res, timeout);
+    // a blocked settle keeps the guard flag: the stop guard must block a
+    // silent session end while the loop is still actionable
   } else if (!res.timedOut && res.state.state !== 'OPEN') {
     // externally settled (closed between polls) — the "wait
     // finished" moment a sink is for (spec: specs/bro-huy5o.8.md)
     await recordSettledVerdict(rev, t, res.state.url, settledLabel(res.state));
+    // a closed PR is a dead end: nothing left to drive, un-arm the guard
+    clearGuardFlag(process.cwd(), t.pr);
   }
   // the bead's twin rule: MERGED closes, CLOSED-unmerged keeps
   closeBeadIfLanded(argv, rev, t, res.state.state);
@@ -672,22 +733,18 @@ async function awaitWaitMarker(
  *  validation stay in the parent so a typo'd PR or bad flag fails where
  *  stderr is read; the child re-runs the same wait argv minus --detach. */
 async function cmdWaitDetach(argv: string[]): Promise<void> {
-  const interval = Number(flag(argv, '--interval') ?? '60');
-  const timeout = Number(flag(argv, '--timeout') ?? '45');
-  if (!Number.isFinite(interval) || interval <= 0 || !Number.isFinite(timeout) || timeout <= 0) {
-    console.error('error: --interval/--timeout must be positive numbers (seconds/minutes)');
-    throw new CommandError('', EXIT.usage);
-  }
+  const { interval, timeout } = parseWaitCadence(argv);
   // a detached child hitting this post-settle reports into a log nobody
   // reads — refuse in the parent where the error is seen
   if (argv.includes('--cleanup') && !argv.includes('--merge')) {
     console.error('error: --cleanup requires --merge — nothing to clean without it');
     throw new CommandError('', EXIT.usage);
   }
-  ensureAuth('reviews', { dir: process.cwd() }, { prefer: loadBroConfig().connectors });
-  const rev = reviewHost(undefined, loadBroConfig().connectors);
-  const t = resolvePr(rev, argv, 'strict');
+  const { rev, t } = openWaitTarget(argv, 'strict');
   const args = detachWaitArgs(argv, t.pr, interval, timeout);
+  // arm the stop-guard before the child starts: a green settle inside the
+  // spawn clears it, a spawn that never arms un-arms it below
+  armGuardFlag(process.cwd(), t.pr);
   const supervised = await supervise({
     name: `act wait ${t.pr}`,
     detachedOnly: true,
@@ -698,6 +755,9 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
   const log = waitLogPath(process.cwd(), t.pr);
   const logTag = (sep: string): string => (log === null ? '' : `${sep}log: ${log}`);
   if (r === undefined) {
+    // the child never armed — nobody watches, so the guard flag would
+    // block sessions for a watch that does not exist
+    clearGuardFlag(process.cwd(), t.pr);
     console.error(
       `error: detached act wait on ${link} never armed — the child exited ` +
         `before its marker landed${logTag('; ')}`
