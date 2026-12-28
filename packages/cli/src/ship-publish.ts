@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ReviewFacade } from '@broject/core';
 import type { SpecPullRequest, StageCall } from '@broject/pipeline';
+import { alignWorktreeIdentity, guardWorkBranchPush, type PushGuard } from './git-host-identity.ts';
 import { gitRun, type GitRun } from './ship-drive.ts';
 import { readContained, writeContained } from './spec-io.ts';
 
@@ -88,7 +89,59 @@ function pushedSpecContent({ git, cwd, pr }: BranchProbe): string | undefined {
   }
 }
 
-function pushSpecBranch(dir: string, pr: SpecPullRequest, git: GitRun): void {
+/** The host-identity seams publish uses. Alignment runs before the
+ *  temporary worktree's commit; the guard runs after it but before the
+ *  network push. Both are injectable because publish tests script a fake
+ *  git and must never probe a real host CLI. */
+export interface PublishIdentitySeams {
+  readonly align: (cwd: string, remote: string) => string | undefined;
+  readonly guard: PushGuard;
+}
+
+const REAL_PUBLISH_IDENTITY: PublishIdentitySeams = {
+  align: alignWorktreeIdentity,
+  guard: guardWorkBranchPush,
+};
+
+/** Publish diagnostics are operator-facing stderr, never the stage's
+ *  machine-readable stdout payload. */
+function reportIdentityOutcome(line: string | undefined): void {
+  if (line !== undefined) {
+    console.error(line);
+  }
+}
+
+/** A publish refusal needs publish-specific recovery context: the generic
+ *  guard remedy names a worktree that cleanup deliberately removes, and its
+ *  plain HEAD push is not the spec branch refspec. The guard text stays
+ *  attached because its SHAs and identity-conversion command are still the
+ *  evidence the operator needs in the publishing checkout. */
+interface PublishGuardFailure {
+  readonly detail: string;
+  readonly branch: string;
+}
+
+function publishGuardError(failure: PublishGuardFailure): Error {
+  const remedy =
+    'the temporary publish worktree is removed during cleanup — apply any identity or history conversion ' +
+    `in the publishing checkout, then retry the publish (destination refs/heads/${failure.branch}); ` +
+    'do not run the generic push remedy in the deleted worktree';
+  return new Error(
+    [
+      'spec publish stopped before the network push: the identity guard found commits the host would decline',
+      remedy,
+      'guard detail:',
+      failure.detail,
+    ].join('\n')
+  );
+}
+
+function pushSpecBranch(
+  dir: string,
+  pr: SpecPullRequest,
+  git: GitRun,
+  identity: PublishIdentitySeams
+): void {
   const worktree = mkdtempSync(join(tmpdir(), 'bro-ship-publish-'));
   try {
     git(['worktree', 'add', '--detach', worktree, 'HEAD'], dir);
@@ -109,8 +162,13 @@ function pushSpecBranch(dir: string, pr: SpecPullRequest, git: GitRun): void {
           'refusing to mutate it; reconcile the branch or the spec before publishing again'
       );
     }
+    reportIdentityOutcome(identity.align(worktree, 'origin'));
     git(['add', '--', pr.path], worktree);
     git(['commit', '-m', pr.title], worktree);
+    const refused = identity.guard(worktree, 'origin');
+    if (refused !== undefined) {
+      throw publishGuardError({ detail: refused, branch: pr.branch });
+    }
     git(['push', 'origin', `HEAD:refs/heads/${pr.branch}`], worktree);
   } finally {
     removeWorktree({ git, dir, worktree });
@@ -120,7 +178,12 @@ function pushSpecBranch(dir: string, pr: SpecPullRequest, git: GitRun): void {
 /** The stage's publish seam. A crash between push and PR creation — or
  *  a human creating the PR while the run was parked — resolves through
  *  `prsForBranch` before any mutation is attempted. */
-export function publishSpecPr(dir: string, review: ReviewFacade, git: GitRun = gitRun) {
+export function publishSpecPr(
+  dir: string,
+  review: ReviewFacade,
+  git: GitRun = gitRun,
+  identity: PublishIdentitySeams = REAL_PUBLISH_IDENTITY
+) {
   return (_call: StageCall, pr: SpecPullRequest): { pr: string } => {
     const repo = review.resolveRepo([]);
     if (review.createPr === undefined) {
@@ -132,7 +195,7 @@ export function publishSpecPr(dir: string, review: ReviewFacade, git: GitRun = g
     if (review.prsForBranch(pr.branch).length > 0) {
       return { pr: review.createPr(input).url };
     }
-    pushSpecBranch(dir, pr, git);
+    pushSpecBranch(dir, pr, git, identity);
     return { pr: review.createPr(input).url };
   };
 }
