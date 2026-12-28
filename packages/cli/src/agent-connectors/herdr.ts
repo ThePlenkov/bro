@@ -190,6 +190,57 @@ function stopHerdrAgent(name: string, repoRoot: string): void {
   }
 }
 
+/** The live agent's lifecycle state as herdr classifies it — 'unknown'
+ *  only when the answer's shape carries no state string. A transport
+ *  or parse failure is NOT unknown: it propagates, because steering
+ *  decisions (interrupt or not) are keyed on this read and a swallowed
+ *  failure would silently skip the interrupt the caller asked for. */
+function herdrAgentState(name: string, cwd: string): string {
+  const res = herdrCall({ args: ['agent', 'get', name], cwd });
+  const nested = res.agent;
+  const state =
+    res.agent_status ??
+    (nested !== null && typeof nested === 'object'
+      ? (nested as Record<string, unknown>).agent_status
+      : undefined);
+  return typeof state === 'string' ? state : 'unknown';
+}
+
+/** The states a cancelled turn settles INTO — herdr's documented
+ *  default wait match. Anything else ('working' still, 'unknown', an
+ *  unreadable shape) is not a confirmed interruption. */
+const SETTLED_STATES = new Set(['idle', 'done', 'blocked']);
+
+/** Cancel the in-flight turn and confirm the settle — true only when
+ *  the agent is observed IN the settled set. The wait uses herdr's
+ *  documented default match (idle|done|blocked) rather than repeated
+ *  explicit --until flags. A wait that never resolves is verified by
+ *  one fresh read: the esc may have landed after the turn ended on
+ *  its own, but 'unknown' is not a settle either — when the agent is
+ *  not observed idle/done/blocked the interrupt is honestly
+ *  unconfirmed and reported as such. */
+function interruptTurn(name: string, cwd: string): boolean {
+  herdrCall({ args: ['agent', 'send-keys', name, 'esc'], cwd });
+  try {
+    herdrCall({ args: ['agent', 'wait', name, '--timeout', '15000'], cwd });
+    return true;
+  } catch {
+    return SETTLED_STATES.has(herdrAgentState(name, cwd));
+  }
+}
+
+/** Best-effort state re-read AFTER a proven delivery — informational
+ *  only: the prompt already landed (`--wait --until working` returned),
+ *  so a transport failure here must not reject the steer and invite a
+ *  double-submitting retry. 'unknown' is the honest printout. */
+function stateAfterDelivery(name: string, cwd: string): string {
+  try {
+    return herdrAgentState(name, cwd);
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** The knobs bag with its possibly-absent boundary — callers pass the
  *  literal bag (no dynamic keys); the ?? fallback is legitimate here
  *  because the parameter type says the key may be absent. */
@@ -283,7 +334,32 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
       markStoppedEntry({ dir, molStep: hit[0], entry: hit[1], id, stillLive: () => false });
     },
 
-    capabilities: () => ({ attach: true, respawn: true, supervisor: 'none' }),
+    async steer(id: string, text: string, opts?: { interrupt?: boolean }) {
+      const hit = find(id);
+      if (hit === undefined) throw new AgentNotFound(`no herdr agent ${id}`);
+      const name = workId({ value: hit[0] });
+      const state = herdrAgentState(name, dir);
+      // cancel the in-flight turn FIRST — a prompt submitted now only
+      // queues behind it (the composer drains when the current turn
+      // ends), which is the exact delay steering exists to avoid.
+      // `interrupted` is true only when the settle was observed.
+      const interrupted =
+        opts?.interrupt === true && state === 'working' && interruptTurn(name, dir);
+      // --wait --until working proves DELIVERY: the text is the next
+      // instruction and a turn is running. A blocked agent rejects the
+      // prompt (agent_blocked) — that rejection surfaces verbatim, an
+      // answer is what a blocked agent needs, not a queue.
+      herdrCall({
+        args: ['agent', 'prompt', name, text, '--wait', '--until', 'working'],
+        cwd: dir,
+      });
+      // re-read AFTER the prompt: the pre-prompt state is stale the
+      // moment the delivery wait returns. Best effort — the delivery
+      // is already proven, a flaky read must not fail the steer
+      return { state: stateAfterDelivery(name, dir), interrupted };
+    },
+
+    capabilities: () => ({ attach: true, respawn: true, supervisor: 'none', steer: true }),
   };
 }
 

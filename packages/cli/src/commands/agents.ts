@@ -32,6 +32,12 @@
  *                       no arg: supervisor down. With a target: stop
  *                       that one agent — idempotent, a gone agent is
  *                       the desired end state, exit 0.
+ *   bro agents steer <id|step> <text> [--interrupt] [--connector <name>]
+ *                       deliver text to a LIVE worker mid-run —
+ *                       --interrupt first cancels the in-flight turn
+ *                       (herdr send-keys esc) so the text becomes the
+ *                       NEXT instruction, not a queued composer
+ *                       follow-up consumed after the current turn.
  *   bro agents log <id|step> [--follow] [--lines <N>]
  *                       tail the agent's recorded .log — the wire
  *                       streams into it, nothing else surfaces it
@@ -118,7 +124,7 @@ import {
 import { laneStatus, laneStatusLines, type LaneStatusRow } from '../lane.ts';
 import { otherLiveWork } from './hooks.ts';
 import { devinSessionTranscript, devinTranscriptsDir, renderDevinTranscript } from '@broject/devin';
-import { flag, positionals } from './args.ts';
+import { flag, flagZone, positionals } from './args.ts';
 import { mainWorktree, worktreePathFor } from './work.ts';
 import { selectReapable } from '@broject/rig';
 
@@ -140,6 +146,10 @@ function usage(exitCode: ExitCode = 2): never {
                 with a near-identical prompt earns a warning (advisory —
                 the spawn still lands)
   bro agents down [<id|step>] [--connector <name>]
+  bro agents steer <id|step> <text> [--interrupt] [--connector <name>]
+                deliver text to a LIVE worker mid-run; --interrupt cancels
+                the in-flight turn first — a plain prompt only queues
+                behind it. backends without an input channel say so.
   bro agents log <id|step> [--follow] [--lines <N>] [--connector <name>]
   bro agents prune [--connector <name>] [--older-than <N>d] [--json]
                 reap terminal registry entries (exited/lost/stopped —
@@ -1742,6 +1752,72 @@ async function cmdRun(dir: string, env: AgentConnectorEnv, argv: string[]): Prom
   reportSpawn(info, molStep);
 }
 
+/** Resolve the steer target or die trying — the not-found verdict is
+ *  honest about degraded backends (a miss beside a degraded read is
+ *  unverified, never 'gone'), and a backend without a live input
+ *  channel points at `down` instead of pretending to steer. */
+async function steerTarget(
+  dir: string,
+  env: AgentConnectorEnv,
+  target: string,
+  connectorName: string | undefined
+): Promise<{
+  conn: AgentConnector & { steer: NonNullable<AgentConnector['steer']> };
+  agent: AgentInfo;
+}> {
+  const { hit, degraded } = await findAgent(dir, env, target, connectorName);
+  if (!hit) {
+    if (degraded.length > 0) {
+      die(`steer: no agent "${target}" found — backend(s) degraded: ${degraded.join('; ')}`);
+    }
+    die(`steer: no agent "${target}"`);
+  }
+  const { conn, agent } = hit;
+  const steerFn = conn.steer;
+  if (steerFn === undefined || conn.capabilities().steer !== true) {
+    die(
+      `steer: backend ${conn.name} has no live input channel for ${agent.id} — stop it with 'bro agents down ${target}' instead`
+    );
+  }
+  // the methods are closures over the backend's state, never `this` —
+  // the spread just retypes the boundary the guard above proved
+  return { conn: { ...conn, steer: steerFn }, agent };
+}
+
+/** `bro agents steer <id|step> <text> [--interrupt]` — the ONE call for
+ *  "correct/stop that worker NOW": the connector cancels the in-flight
+ *  turn when --interrupt asks it to, then delivers the text as the next
+ *  instruction with delivery proven (herdr --wait --until working).
+ *  Distinct from `bro msg` (hook-paced inbox, lands between turns) and
+ *  from `down` (a stop, not a correction). */
+async function cmdSteer(dir: string, env: AgentConnectorEnv, argv: string[]): Promise<void> {
+  const pos = positionals(argv, new Set(['--connector']), {
+    strict: true,
+    boolFlags: new Set(['--interrupt']),
+  });
+  const connectorName = flag(argv, '--connector');
+  // the flag zone ONLY — a `--interrupt` token inside the steered text
+  // after `--` is payload, not the option (greptile P1 on #1867)
+  const interrupt = flagZone(argv).includes('--interrupt');
+  if (pos.length < 2) {
+    usage();
+  }
+  const [target, ...words] = pos;
+  const text = words.join(' ').trim();
+  if (target === undefined || text === '') {
+    usage();
+  }
+  const { conn, agent } = await steerTarget(dir, env, target, connectorName);
+  try {
+    const res = await conn.steer(agent.id, text, { interrupt });
+    console.log(
+      `steer → ${agent.id} (${conn.name}) — ${res.interrupted ? 'interrupted + ' : ''}prompt delivered (state: ${res.state})`
+    );
+  } catch (err) {
+    die(`steer: ${agent.id} (${conn.name}) — ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function cmdDown(dir: string, env: AgentConnectorEnv, argv: string[]): Promise<void> {
   const pos = positionals(argv, new Set(['--connector']));
   const connectorName = flag(argv, '--connector');
@@ -2213,6 +2289,21 @@ async function cmdLog(dir: string, env: AgentConnectorEnv, argv: string[]): Prom
   handle.stop();
 }
 
+/** Subcommand dispatch — a Map, not a switch: one row per verb, so the
+ *  dispatcher's complexity stays flat no matter how many verbs land. */
+const SUBCOMMANDS: ReadonlyMap<
+  string,
+  (dir: string, env: AgentConnectorEnv, argv: string[]) => Promise<void>
+> = new Map([
+  ['status', cmdStatus],
+  ['up', cmdUp],
+  ['run', cmdRun],
+  ['down', cmdDown],
+  ['steer', cmdSteer],
+  ['log', cmdLog],
+  ['prune', cmdPrune],
+]);
+
 export async function runAgentsCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) {
     usage(0);
@@ -2220,30 +2311,10 @@ export async function runAgentsCommand(argv: string[]): Promise<void> {
   const dir = process.cwd();
   const env = loadAgentEnv(dir);
   const sub = argv[0];
-  switch (sub) {
-    case 'status':
-      await cmdStatus(dir, env, argv.slice(1));
-      return;
-    case 'up':
-      await cmdUp(dir, env, argv.slice(1));
-      return;
-    case 'run':
-      await cmdRun(dir, env, argv.slice(1));
-      return;
-    case 'down':
-      await cmdDown(dir, env, argv.slice(1));
-      return;
-    case 'log':
-      await cmdLog(dir, env, argv.slice(1));
-      return;
-    case 'prune':
-      await cmdPrune(dir, env, argv.slice(1));
-      return;
-    case undefined:
-      usage();
-      return;
-    default:
-      console.error(`error: unknown agents subcommand "${sub}"`);
-      usage();
+  const cmd = sub === undefined ? undefined : SUBCOMMANDS.get(sub);
+  if (cmd === undefined) {
+    if (sub !== undefined) console.error(`error: unknown agents subcommand "${sub}"`);
+    usage();
   }
+  await cmd(dir, env, argv.slice(1));
 }

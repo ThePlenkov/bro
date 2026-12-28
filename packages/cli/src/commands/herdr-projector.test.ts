@@ -40,6 +40,7 @@ import {
   workerState,
   workerToken,
 } from './herdr-projector.ts';
+import { callsOf, withEnv } from '../agent-connectors/herdr-fake.ts';
 
 const H = 3_600_000;
 const M = 60_000;
@@ -637,20 +638,8 @@ if (verb === 'worktree list') {
 `;
 
 /** Bind env keys for one call — the projector reads them per call, so
- *  a fixture only needs them inside its window. */
-function withEnv<T>(env: Record<string, string>, fn: () => T): T {
-  const saved: Record<string, string | undefined> = {};
-  for (const k of Object.keys(env)) saved[k] = process.env[k];
-  try {
-    Object.assign(process.env, env);
-    return fn();
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
+ *  a fixture only needs them inside its window. Shared copy:
+ *  agent-connectors/herdr-fake.ts. */
 
 describe('projectFleet — a live pass over a fake herdr', () => {
   /** Root + a live claim marker — the cheap arm path: `.git/bro/work`
@@ -661,12 +650,6 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     writeFileSync(join(root, '.git', 'bro', 'work'), 'session test\nb1\n');
     return root;
   };
-
-  const callsOf = (log: string): string[][] =>
-    readFileSync(log, 'utf8')
-      .trim()
-      .split('\n')
-      .map(l => JSON.parse(l) as string[]);
 
   /** The `--seq` a call carried — per-source monotonic, so tests assert
    *  it numerically rather than against the pass instant. */
