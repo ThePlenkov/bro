@@ -38,12 +38,14 @@ Failure modes the spec implies but a happy path never exercises:
 ### Task 1: `ask` config section (core)
 
 **Files:**
+
 - Modify: `packages/core/src/config.ts` (add `askSection` after `querySection` at ~1857–1884; `DEFAULT_CONFIG` entry at ~2468 next to `query: { concurrency: 4, env: {} }`; sections map entry at ~2175 next to `query: querySection as ConfigSection<unknown>`)
 - Modify: `packages/core/src/index.ts` (export `askSection` next to `querySection` at ~108)
 - Modify: `packages/core/src/config.test.ts`
 - Test: `packages/core/src/config.test.ts` (new describe block)
 
 **Interfaces:**
+
 - Consumes: `ConfigSection<T>` pattern from `querySection` (raw → typed with defaults + `.jsonSchema` via `js.*` helpers).
 - Produces: `askSection: ConfigSection<AskSection>` where `AskSection = { concurrency: number; events: { fullAnswers: boolean }; askers: Record<string, AskerEntry> }` and `AskerEntry = { role: string; transport: string; command?: string[]; promptIn?: 'argv' | 'stdin'; url?: string; tool?: string; timeoutSec: number; maxAnswerChars: number }`. Later tasks read `cfg.ask.*`.
 
@@ -60,16 +62,34 @@ describe('ask section', () => {
     assert.deepEqual(cfg, { concurrency: 4, events: { fullAnswers: false }, askers: {} });
   });
   test('asker entry parses with defaults; unknown keys dropped', () => {
-    const cfg = askSection({ askers: { g: { role: 'search', transport: 'cli', command: ['glean'], junk: 1 } } });
-    assert.deepEqual(cfg.askers.g, { role: 'search', transport: 'cli', command: ['glean'], promptIn: 'stdin', timeoutSec: 60, maxAnswerChars: 65536 });
+    const cfg = askSection({
+      askers: { g: { role: 'search', transport: 'cli', command: ['glean'], junk: 1 } },
+    });
+    assert.deepEqual(cfg.askers.g, {
+      role: 'search',
+      transport: 'cli',
+      command: ['glean'],
+      promptIn: 'stdin',
+      timeoutSec: 60,
+      maxAnswerChars: 65536,
+    });
   });
   test('role must be a non-empty token; transport survives verbatim', () => {
     assert.throws(() => askSection({ askers: { g: { role: '', transport: 'cli' } } }), /role/);
-    assert.equal(askSection({ askers: { g: { role: 'r', transport: 'carrier-pigeon' } } }).askers.g.transport, 'carrier-pigeon');
+    assert.equal(
+      askSection({ askers: { g: { role: 'r', transport: 'carrier-pigeon' } } }).askers.g.transport,
+      'carrier-pigeon'
+    );
   });
   test('timeoutSec and maxAnswerChars must be positive integers when present', () => {
-    assert.throws(() => askSection({ askers: { g: { role: 'r', transport: 'cli', timeoutSec: 0 } } }), /timeoutSec/);
-    assert.throws(() => askSection({ askers: { g: { role: 'r', transport: 'cli', maxAnswerChars: -1 } } }), /maxAnswerChars/);
+    assert.throws(
+      () => askSection({ askers: { g: { role: 'r', transport: 'cli', timeoutSec: 0 } } }),
+      /timeoutSec/
+    );
+    assert.throws(
+      () => askSection({ askers: { g: { role: 'r', transport: 'cli', maxAnswerChars: -1 } } }),
+      /maxAnswerChars/
+    );
   });
   test('events.fullAnswers coerces to boolean default false', () => {
     assert.equal(askSection({ events: { fullAnswers: true } }).events.fullAnswers, true);
@@ -89,10 +109,12 @@ describe('ask section', () => {
 ### Task 2: `ask` plan parser (`@broject/ask`)
 
 **Files:**
+
 - Create: `packages/ask/package.json` (name `@broject/ask`, mirror `packages/query/package.json` including `"test": "tsx --test \"src/**/*.test.ts\""`), `packages/ask/src/index.ts`
 - Create: `packages/ask/src/plan.ts`, `packages/ask/src/plan.test.ts`
 
 **Interfaces:**
+
 - Consumes: `checkPlanVersion`, `PLAN_ENVELOPE_KEYS` from `@broject/core` (as `query/plan.ts:8–9` does).
 - Produces: `PLAN_KIND = 'ask'`, `PLAN_VERSION = 1`, `interface AskStep { id: string; asker: string; prompt: string }`, `interface AskPlan { concurrency?: number; steps: AskStep[] }`, `parseAskPlan(doc: unknown, source?: string): AskPlan`.
 
@@ -104,16 +126,42 @@ import { test } from 'node:test';
 import { parseAskPlan } from './plan.ts';
 
 test('accepts a valid plan', () => {
-  const plan = parseAskPlan({ kind: 'ask', version: 1, steps: [{ id: 'a', asker: 'glean', prompt: 'q?' }] });
+  const plan = parseAskPlan({
+    kind: 'ask',
+    version: 1,
+    steps: [{ id: 'a', asker: 'glean', prompt: 'q?' }],
+  });
   assert.equal(plan.steps[0]!.asker, 'glean');
 });
 test('unknown top-level key rejected; unknown step key rejected', () => {
   assert.throws(() => parseAskPlan({ kind: 'ask', version: 1, nope: 1, steps: [] }), /nope/);
-  assert.throws(() => parseAskPlan({ kind: 'ask', version: 1, steps: [{ id: 'a', asker: 'g', prompt: 'p', env: {} }] }), /env/);
+  assert.throws(
+    () =>
+      parseAskPlan({
+        kind: 'ask',
+        version: 1,
+        steps: [{ id: 'a', asker: 'g', prompt: 'p', env: {} }],
+      }),
+    /env/
+  );
 });
 test('prompt required non-empty; asker required; ids are unique output keys', () => {
-  assert.throws(() => parseAskPlan({ kind: 'ask', version: 1, steps: [{ id: 'a', asker: 'g', prompt: '' }] }), /prompt/);
-  assert.throws(() => parseAskPlan({ kind: 'ask', version: 1, steps: [{ id: 'a', asker: 'g', prompt: 'p' }, { id: 'a', asker: 'g', prompt: 'q' }] }), /duplicate/);
+  assert.throws(
+    () => parseAskPlan({ kind: 'ask', version: 1, steps: [{ id: 'a', asker: 'g', prompt: '' }] }),
+    /prompt/
+  );
+  assert.throws(
+    () =>
+      parseAskPlan({
+        kind: 'ask',
+        version: 1,
+        steps: [
+          { id: 'a', asker: 'g', prompt: 'p' },
+          { id: 'a', asker: 'g', prompt: 'q' },
+        ],
+      }),
+    /duplicate/
+  );
 });
 test('wrong kind / bad version rejected with the kind named', () => {
   assert.throws(() => parseAskPlan({ kind: 'query', version: 1, steps: [] }), /kind/);
@@ -132,11 +180,13 @@ test('wrong kind / bad version rejected with the kind named', () => {
 ### Task 3: transport dispatch + merge runner + cli transport
 
 **Files:**
+
 - Create: `packages/ask/src/transports.ts` (registry + dispatch), `packages/ask/src/transports/cli.ts`
 - Create: `packages/ask/src/run.ts`
 - Test: `packages/ask/src/run.test.ts`, `packages/ask/src/transports.test.ts`
 
 **Interfaces:**
+
 - Consumes: `AskPlan`/`AskStep` (Task 2), `loadConfig` from `@broject/core` (`cfg.ask` from Task 1).
 - Produces: `type AskerTransport = (asker: ResolvedAsker, prompt: string) => Promise<string>`; `ResolvedAsker = { name: string; entry: AskerEntry }`; `dispatchTransport(transport: string, asker: ResolvedAsker, prompt: string): Promise<string>` (throws `UnknownTransportError` naming asker + transport); `selectAskers(cfg: AskSection, sel: { agents?: string[]; role?: string }): ResolvedAsker[]` (intersection; throws `Error` naming configured askers + roles when the result is empty); `applyAskPlan(plan: AskPlan, dir?: string): Promise<number>` (prints merged JSON to stdout, returns exit code).
 
@@ -145,9 +195,15 @@ test('wrong kind / bad version rejected with the kind named', () => {
 ```ts
 test('merge is declaration-ordered, per-step errors attributed, ok=false on any failure', async () => {
   // inject two fake transports via the registry (export a registerTransport for tests)
-  const plan = parseAskPlan({ kind: 'ask', version: 1, steps: [
-    { id: 'slow-ok', asker: 'good', prompt: 'p' }, { id: 'bad', asker: 'broken', prompt: 'p' }, { id: '__proto__', asker: 'good', prompt: 'p' },
-  ] });
+  const plan = parseAskPlan({
+    kind: 'ask',
+    version: 1,
+    steps: [
+      { id: 'slow-ok', asker: 'good', prompt: 'p' },
+      { id: 'bad', asker: 'broken', prompt: 'p' },
+      { id: '__proto__', asker: 'good', prompt: 'p' },
+    ],
+  });
   const code = await applyAskPlan(plan, dir, { transports: fakeRegistry });
   assert.equal(code, 1);
   // parse the printed JSON: keys appear in declaration order; asks.bad = { asker: 'broken', error: /named/ }; asks['__proto__'] is an own key with an answer
@@ -158,7 +214,10 @@ test('merge is declaration-ordered, per-step errors attributed, ok=false on any 
 
 ```ts
 test('unknown transport throws naming asker and transport', async () => {
-  await assert.rejects(() => dispatchTransport('carrier-pigeon', asker('g'), 'p'), /g.*carrier-pigeon/);
+  await assert.rejects(
+    () => dispatchTransport('carrier-pigeon', asker('g'), 'p'),
+    /g.*carrier-pigeon/
+  );
 });
 test('prompt goes to stdin verbatim — shell metachars are data', async () => {
   const out = await dispatchTransport('cli', cliAsker(['cat'], 'stdin'), '; rm -rf / $(x) `y`');
@@ -172,7 +231,10 @@ test('oversized answer truncates with a marker, never errors', async () => {
   // command emits 100 chars; maxAnswerChars 10 → answer length ≤ 10 + marker, marker names the truncated count
 });
 test('selectAskers intersects role and agents; empty selection names the config', () => {
-  assert.throws(() => selectAskers(cfgWithAskers, { role: 'ask' }), /no askers.*role "ask".*configured/i);
+  assert.throws(
+    () => selectAskers(cfgWithAskers, { role: 'ask' }),
+    /no askers.*role "ask".*configured/i
+  );
 });
 ```
 
@@ -187,11 +249,13 @@ test('selectAskers intersects role and agents; empty selection names the config'
 ### Task 4: MCP client transport (stdio + HTTP)
 
 **Files:**
+
 - Create: `packages/ask/src/mcp-client.ts`, `packages/ask/src/transports/mcp.ts`
 - Create: `packages/ask/src/fixtures/echo-mcp-server.mjs` (test-only minimal JSON-RPC-over-stdio server)
 - Test: `packages/ask/src/mcp-client.test.ts`
 
 **Interfaces:**
+
 - Consumes: `ResolvedAsker` (Task 3; uses `entry.command`/`entry.url`, `entry.tool`).
 - Produces: `callMcpTool(binding: { kind: 'stdio'; command: string[] } | { kind: 'http'; url: string }, tool: string, args: Record<string, unknown>, timeoutSec: number): Promise<string>` — text content blocks joined with `'\n'`; throws naming server + tool when the response has no text content. The `mcp` transport adapter wires `entry` → binding and passes `{ prompt }` as tool args.
 
@@ -208,6 +272,7 @@ test('selectAskers intersects role and agents; empty selection names the config'
 ### Task 5: `bro ask` command + `askers` plane + plugin wiring
 
 **Files:**
+
 - Create: `packages/cli/src/commands/ask.ts` (`runAskCommand`, `askFanout`), `packages/cli/src/planes/askers.ts`
 - Modify: `packages/cli/src/planes/index.ts` (add `registerPlane('askers', askersPlane)` next to line 16)
 - Modify: `packages/cli/src/plugins.ts` (imports at ~54 + `definePlugin` mirroring the `query` plugin at 1284–1300: `name: 'ask'`, `group: 'plan'`, `configKey: 'ask'`, `configSchema: askSection`, `planSchema: (doc, source) => parseAskPlan(doc, source)`, `planVersion: ASK_PLAN_VERSION`, `runPlan` → `applyAskPlan` with the same `CommandError`/`passthroughExitCode` shape)
@@ -215,6 +280,7 @@ test('selectAskers intersects role and agents; empty selection names the config'
 - Test: `packages/cli/src/commands/ask.test.ts`, `packages/cli/src/planes/askers.test.ts`
 
 **Interfaces:**
+
 - Consumes: `applyAskPlan`-grade fan-out (Task 3), `askSection` (Task 1), `facade`/`loadConfig` from `@broject/core`, `PlaneDescriptor` contract (`packages/cli/src/planes/agents.ts` is the model).
 - Produces: `askFanout(dir: string, opts: { prompt: string; agents?: string[]; role?: string }): Promise<{ ok: boolean; asks: Record<string, { asker: string; answer?: string; error?: string }> }>` — the single core both the CLI command and the plane verb call. Plane descriptor: `name: 'askers'`, `reads: ['registry']` (askers + roles), `verbs: ['ask']`, `mcpVerbs: ['ask']`, `restVerbs: ['ask']`, `verbArgs.ask` = `{ prompt: string, agents?: string[], role?: string, timeoutSec?: number }` with `anyOf: [{ required: ['prompt'] }]`, `cli: { ask: 'ask' }`.
 
@@ -233,11 +299,13 @@ test('selectAskers intersects role and agents; empty selection names the config'
 ### Task 6: events recording (digest policy)
 
 **Files:**
+
 - Create: `packages/cli/src/commands/ask-events.ts` (`publishAskEvents`, `answerDigest`)
 - Modify: `packages/cli/src/commands/ask.ts` (call `publishAskEvents` after fan-out inside `askFanout`)
 - Test: `packages/cli/src/commands/ask-events.test.ts`
 
 **Interfaces:**
+
 - Consumes: `facade('events', { dir })` → `{ publish(e: EventInput) }` (pattern at `packages/cli/src/pipeline-emit.ts:151–165`); `cfg.ask.events.fullAnswers` (Task 1).
 - Produces: `publishAskEvents(dir: string, run: { selection: string[]; planSource?: string }, results: Record<string, { asker: string; answer?: string; error?: string }>): Promise<void>`; `answerDigest(answer: string, full: boolean)` → full answer or `{ length, sha256, prefix }` (prefix = first 256 chars).
 
