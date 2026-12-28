@@ -291,7 +291,7 @@ export function broManagedPaneLabel(label: string | undefined): boolean {
 /** Ledger evidence is compatible only when the live row carries no
  *  conflicting label. Missing rows and positively relabeled panes are
  *  both exclusions; an unlabeled row is the old-herdr compatibility case. */
-function ledgerCompatibleRow(row: HerdrPaneRow | undefined): boolean {
+function ledgerCompatibleRow(row: HerdrPaneRow | undefined): row is HerdrPaneRow {
   if (row === undefined) return false;
   if (row.label === undefined) return true;
   return row.label === '';
