@@ -209,7 +209,19 @@ function excludeGuardFlagFromGit(dir: string): void {
   }
 }
 
-export function clearGuardFlag(dir: string, pr: number): void {
+/** Clear this pr's ownership from the guard flag.
+ *
+ *  - `settle` — the pr reached GREEN/MERGED/CLOSED: it is no longer
+ *    actionable, so EVERY outstanding watch on it retires, including
+ *    blocked or timed-out attempts a retry resolved (greptile #1878).
+ *  - `rollback` — a failed start: removes exactly this attempt's own
+ *    line; a live earlier watch on the same pr keeps its ownership
+ *    (coderabbit #1878). */
+export function clearGuardFlag(
+  dir: string,
+  pr: number,
+  mode: 'settle' | 'rollback' = 'settle'
+): void {
   const path = guardFlagPath(dir);
   if (
     !withGuardLock(dir, () => {
@@ -235,9 +247,12 @@ export function clearGuardFlag(dir: string, pr: number): void {
         }
         return;
       }
-      const idx = prs.indexOf(pr); // this attempt's own line — one remove per settle
+      const idx = prs.indexOf(pr);
       if (idx === -1) return; // another watcher's prs stay untouched
-      const rest = [...prs.slice(0, idx), ...prs.slice(idx + 1)];
+      const rest =
+        mode === 'settle'
+          ? prs.filter(p => p !== pr) // every watch on a settled pr retires
+          : [...prs.slice(0, idx), ...prs.slice(idx + 1)]; // this attempt's line only
       try {
         if (rest.length === 0) {
           // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
@@ -928,9 +943,9 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
         { kind: 'runtime' }
       );
     }
-    // the child never armed — nobody watches, so the guard flag would
-    // block sessions for a watch that does not exist
-    clearGuardFlag(process.cwd(), t.pr);
+    // the child never armed — rollback removes only this attempt's line;
+    // a live earlier watch on the same pr keeps its ownership
+    clearGuardFlag(process.cwd(), t.pr, 'rollback');
     console.error(
       `error: detached act wait on ${link} never armed — the child exited ` +
         `before its marker landed${logTag('; ')}`

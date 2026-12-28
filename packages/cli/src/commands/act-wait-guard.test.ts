@@ -59,11 +59,13 @@ test('the guard flag lists every outstanding pr and clears for its own', () => {
         .filter(l => l.trim() === '42').length,
       2
     );
-    clearGuardFlag(dir, 42);
+    clearGuardFlag(dir, 42, 'rollback');
     assert.equal(readFileSync(path, 'utf8').trim(), '42');
 
-    // the last owner's clear takes the whole flag down
-    clearGuardFlag(dir, 42);
+    // a retry's successful settle retires the earlier blocked attempt's
+    // line too — a settled pr is no longer actionable (greptile #1878)
+    armGuardFlag(dir, 42); // the retry arms on top of the kept blocked line
+    clearGuardFlag(dir, 42); // green settle
     assert.equal(existsSync(path), false);
 
     // an ownerless flag (empty file) belongs to whoever clears first
