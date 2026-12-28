@@ -1903,58 +1903,53 @@ export interface AskSection {
   askers: Record<string, AskerEntry>;
 }
 
-function parseAskerEntry(raw: unknown): AskerEntry {
-  if (typeof raw !== 'object' || raw === null) {
-    throw new Error('asker entry must be an object');
+function askerLimit(raw: unknown, path: string, fallback: number): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+    throw new Error(`${path}: must be a positive integer`);
   }
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.role !== 'string' || obj.role.trim() === '') {
-    throw new Error('asker role must be a non-empty token');
+  return raw;
+}
+
+/** Never filter an argv: removing an invalid element can change the executable
+ * or turn a positional argument into the value of an unrelated flag. */
+function askerCommand(raw: unknown, path: string): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${path}: must be a non-empty array of non-empty strings`);
   }
-  if (typeof obj.transport !== 'string' || obj.transport.trim() === '') {
-    throw new Error('asker transport must be a non-empty string');
+  return Array.from(raw, (arg: unknown, index) => {
+    if (!nonEmptyString(arg)) throw new Error(`${path}[${index}]: must be a non-empty string`);
+    return arg;
+  });
+}
+
+function parseAskerEntry(name: string, raw: unknown): AskerEntry {
+  const path = `ask.askers.${name}`;
+  if (!isPlainObject(raw)) throw new Error(`${path}: must be an object`);
+  if (!nonEmptyString(raw.role)) throw new Error(`${path}.role: must be a non-empty token`);
+  if (!nonEmptyString(raw.transport))
+    throw new Error(`${path}.transport: must be a non-empty string`);
+  const { promptIn = 'stdin' } = raw;
+  if (promptIn !== 'argv' && promptIn !== 'stdin') {
+    throw new Error(`${path}.promptIn: must be "argv" or "stdin"`);
   }
-  const entry: AskerEntry = {
-    role: obj.role.trim(),
-    transport: obj.transport,
-    timeoutSec: 60,
-    maxAnswerChars: 65536,
+  const command = askerCommand(raw.command, `${path}.command`);
+  if (promptIn === 'argv' && (!command?.includes('{prompt}', 1) || command[0] === '{prompt}')) {
+    throw new Error(
+      `${path}.command: promptIn "argv" requires a standalone {prompt} argument after the executable`
+    );
+  }
+  return {
+    role: raw.role.trim(),
+    transport: raw.transport,
+    promptIn,
+    ...(command === undefined ? {} : { command }),
+    ...(nonEmptyString(raw.url) ? { url: raw.url } : {}),
+    ...(nonEmptyString(raw.tool) ? { tool: raw.tool } : {}),
+    timeoutSec: askerLimit(raw.timeoutSec, `${path}.timeoutSec`, 60),
+    maxAnswerChars: askerLimit(raw.maxAnswerChars, `${path}.maxAnswerChars`, 65536),
   };
-  if (Array.isArray(obj.command)) {
-    entry.command = obj.command.filter((c): c is string => typeof c === 'string');
-  }
-  if (obj.promptIn === 'argv' || obj.promptIn === 'stdin') {
-    entry.promptIn = obj.promptIn;
-  } else {
-    entry.promptIn = 'stdin';
-  }
-  if (typeof obj.url === 'string' && obj.url !== '') {
-    entry.url = obj.url;
-  }
-  if (typeof obj.tool === 'string' && obj.tool !== '') {
-    entry.tool = obj.tool;
-  }
-  if (obj.timeoutSec !== undefined) {
-    if (
-      typeof obj.timeoutSec !== 'number' ||
-      !Number.isInteger(obj.timeoutSec) ||
-      obj.timeoutSec <= 0
-    ) {
-      throw new Error('timeoutSec: must be a positive integer');
-    }
-    entry.timeoutSec = obj.timeoutSec;
-  }
-  if (obj.maxAnswerChars !== undefined) {
-    if (
-      typeof obj.maxAnswerChars !== 'number' ||
-      !Number.isInteger(obj.maxAnswerChars) ||
-      obj.maxAnswerChars <= 0
-    ) {
-      throw new Error('maxAnswerChars: must be a positive integer');
-    }
-    entry.maxAnswerChars = obj.maxAnswerChars;
-  }
-  return entry;
 }
 
 /** bro.config.json `ask` section — fleet advisors with roles (plan kind
@@ -1963,22 +1958,15 @@ function parseAskerEntry(raw: unknown): AskerEntry {
  *  emits to session events (default false); `askers` is the named advisor
  *  registry. */
 export const askSection: ConfigSection<AskSection> = raw => {
-  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as {
-    concurrency?: unknown;
-    events?: unknown;
-    askers?: unknown;
-  };
-  const askers: Record<string, AskerEntry> = Object.create(null);
-  if (typeof obj.askers === 'object' && obj.askers !== null) {
-    for (const [name, rawEntry] of Object.entries(obj.askers)) {
-      // eslint-disable-next-line security/detect-object-injection -- asker names iterate the user-declared askers object
-      askers[name] = parseAskerEntry(rawEntry);
-    }
+  const obj = isPlainObject(raw) ? raw : {};
+  const { askers: registry = {} } = obj;
+  if (!isPlainObject(registry)) {
+    throw new Error('ask.askers: must be an object mapping asker names to bindings');
   }
-  const eventsObj =
-    typeof obj.events === 'object' && obj.events !== null
-      ? (obj.events as Record<string, unknown>)
-      : {};
+  const askers = Object.fromEntries(
+    Object.entries(registry).map(([name, entry]) => [name, parseAskerEntry(name, entry)])
+  );
+  Object.setPrototypeOf(askers, null);
   return {
     concurrency:
       typeof obj.concurrency === 'number' &&
@@ -1986,17 +1974,62 @@ export const askSection: ConfigSection<AskSection> = raw => {
       obj.concurrency >= 1
         ? obj.concurrency
         : DEFAULT_CONFIG.ask.concurrency,
-    events: {
-      fullAnswers: eventsObj.fullAnswers === true,
-    },
+    events: { fullAnswers: isPlainObject(obj.events) && obj.events.fullAnswers === true },
     askers,
   };
 };
 
+const askerSchema: JsonSchema = {
+  ...js.obj(
+    {
+      role: js.str,
+      transport: { ...js.str, description: 'cli for a binary or mcp for a server tool.' },
+      command: {
+        ...js.strList,
+        minItems: 1,
+        description: 'Executable followed by individual non-blank arguments; never a shell string.',
+      },
+      promptIn: {
+        enum: ['stdin', 'argv'],
+        description:
+          'CLI input defaults to stdin. argv requires a standalone {prompt} argument after the executable.',
+      },
+      url: js.str,
+      tool: { ...js.str, description: 'MCP tool accepting { prompt }; wrap other input schemas.' },
+      timeoutSec: js.int(1),
+      maxAnswerChars: js.int(1),
+    },
+    { required: ['role', 'transport'] }
+  ),
+  // The published draft-07 schema can express this cross-field rule. The
+  // local subset validator cannot, so parseAskerEntry enforces it at load.
+  if: { required: ['promptIn'], properties: { promptIn: { const: 'argv' } } },
+  then: {
+    required: ['command'],
+    properties: {
+      command: {
+        type: 'array',
+        items: [{ not: { const: '{prompt}' } }],
+        contains: { const: '{prompt}' },
+      },
+    },
+  },
+};
+
 askSection.jsonSchema = js.obj({
   concurrency: js.int(1),
-  events: js.obj({ fullAnswers: { type: 'boolean' } }),
-  askers: js.map({ type: 'object' }),
+  events: js.obj({
+    fullAnswers: {
+      ...js.bool,
+      description:
+        'Opt into full answer text in events. Default: length and SHA-256 only. Error diagnostics are never included.',
+    },
+  }),
+  askers: {
+    ...js.map(askerSchema),
+    description:
+      'Operators must bind trusted, read-only advisor binaries or MCP servers. shell: false prevents shell interpretation, not actions by the executable or server. Act-capable services are not allowed in v1.',
+  },
 });
 
 /** One `mesh.peers.<alias>` entry — rig must be a mesh:// URI, remote a

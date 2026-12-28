@@ -14,6 +14,7 @@ import {
   decodeConfigText,
 } from './config.ts';
 import { scrubEnv, testGit } from './testkit.ts';
+import { validateSchemaValue } from './schema-validator.ts';
 
 // ambient repo/agent/store pins must not reach fixture git children
 // or the code-under-test spawns — scrub once, restore after the file
@@ -1282,6 +1283,73 @@ describe('fleet.routing model pin (bro-1lvvx)', () => {
 });
 
 describe('ask section', () => {
+  const cli = { role: 'search', transport: 'cli', command: ['cat'] };
+
+  for (const [problem, binding, pattern] of [
+    ['non-array command', { command: 'echo' }, /ask\.askers\.guide\.command/],
+    ['empty command', { command: [] }, /ask\.askers\.guide\.command/],
+    ['non-string argument', { command: ['echo', 17, 'data'] }, /ask\.askers\.guide\.command/],
+    ['empty argument', { command: ['cat', ''] }, /ask\.askers\.guide\.command/],
+    ['blank executable', { command: ['  ', 'argument'] }, /ask\.askers\.guide\.command/],
+    ['unknown prompt channel', { promptIn: 'args' }, /ask\.askers\.guide\.promptIn/],
+    ['null prompt channel', { promptIn: null }, /ask\.askers\.guide\.promptIn/],
+    ['missing argv token', { promptIn: 'argv' }, /ask\.askers\.guide\.command.*\{prompt\}/],
+    [
+      'embedded token',
+      { promptIn: 'argv', command: ['echo', 'p={prompt}'] },
+      /command.*\{prompt\}/,
+    ],
+    ['executable token', { promptIn: 'argv', command: ['{prompt}'] }, /command.*\{prompt\}/],
+    ['invalid role', { role: '' }, /ask\.askers\.guide\.role/],
+    ['invalid timeout', { timeoutSec: 0 }, /ask\.askers\.guide\.timeoutSec/],
+  ] as const) {
+    test(`rejects ${problem} with the offending asker and field`, () => {
+      assert.throws(() => askSection({ askers: { guide: { ...cli, ...binding } } }), pattern);
+    });
+  }
+
+  test('rejects an array registry instead of giving its entries numeric identities', () => {
+    assert.throws(() => askSection({ askers: [cli] }), /ask\.askers.*object/);
+  });
+
+  test('real config loading diagnoses a bad binding and cannot run a filtered argv', () => {
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (message: unknown) => errors.push(String(message));
+    try {
+      const config = load({ ask: { askers: { guide: { ...cli, command: ['echo', null, 'p'] } } } });
+      assert.match(errors.join('\n'), /ask\.askers\.guide\.command/);
+      assert.deepEqual(Object.keys(config.ask.askers), []);
+    } finally {
+      console.error = original;
+    }
+  });
+
+  test('the schema validates argv and promptIn and permits HTTP bindings without a command', () => {
+    const schema = askSection.jsonSchema;
+    assert.ok(schema);
+    const check = (binding: unknown) =>
+      validateSchemaValue({ askers: { guide: binding } }, schema, 'ask');
+    const argv = { ...cli, command: ['echo', ' a b ', '{prompt}'], promptIn: 'argv' };
+    assert.deepEqual(
+      load({ ask: { askers: { guide: argv } } }).ask.askers.guide.command,
+      argv.command
+    );
+    assert.deepEqual(check(argv), []);
+    assert.deepEqual(
+      check({ role: 'r', transport: 'mcp', url: 'https://example.org', tool: 'ask' }),
+      []
+    );
+    assert.match(
+      JSON.stringify(check({ ...cli, command: ['cat', '  '] })),
+      /ask\.askers\.guide\.command/
+    );
+    assert.match(
+      JSON.stringify(check({ ...cli, promptIn: 'invalid' })),
+      /ask\.askers\.guide\.promptIn/
+    );
+  });
+
   test('defaults apply when the section is absent', () => {
     const cfg = askSection(undefined);
     assert.deepEqual(cfg, {
