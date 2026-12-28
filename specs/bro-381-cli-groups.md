@@ -64,6 +64,7 @@ Root help therefore shows 17 structural rows before examples and doc-plane lines
 - Aliases are not hidden entirely. They render as arrow rows in group help; whether that is correct is decision D12.
 - The issue described the second dispatch layer as verb-first. Today's doc plane is canonically noun-first (`bro task list`) with a verb-first shorthand (`bro list`) for the default task type.
 - The shorthand layer has two live collisions: plugin lookup wins argv[0], so `bro exec` reaches the work plugin and `bro update` reaches the self-update plugin even though root help also lists `exec` and `update` as task shorthand verbs. The noun-first forms (`bro task exec`, `bro task update`) remain unambiguous.
+- Hosted-group help is currently host-only. `bro review --help` shows the review member table, but `bro fleet --help`, `bro spec --help`, `bro plan --help`, `bro mesh --help`, `bro work --help`, and `bro pipeline --help` show only the host command's own help. Their members are discoverable from root help, not from the group page. This is a real reconciliation gap, not intended final behavior.
 
 ### 3.3 Complete migration map
 
@@ -192,7 +193,7 @@ Hidden singletons are plumbing, not user-facing structure:
 
 1. Group names and plugin names are short lowercase nouns. Verbs live below a member (`bro review debt collect`) or below a group host (`bro spec check`).
 2. Every non-hidden, non-meta plugin claims exactly one group.
-3. A plugin whose name equals its group is the **group host**. There is no doubled spelling: `bro plan`, not `bro plan plan`; `bro mesh peers`, not `bro mesh mesh peers`.
+3. A plugin whose name equals its group is the **group host**. There is no doubled spelling: `bro plan`, not `bro plan plan`; `bro mesh peers`, not `bro mesh mesh peers`. The host keeps its own bare behavior and help, but its help must also expose the group members (decision D14); today it does not.
 4. For a non-host member, both spellings currently exist:
    - flat compatibility spelling: `bro act status`;
    - grouped canonical spelling: `bro review act status`.
@@ -265,7 +266,7 @@ The effective root order today is:
 4. doc-plane fallback (`runDocVerb`);
 5. unknown-command usage error.
 
-The host case is more subtle and must remain explicit: when a group has a same-named host plugin (`fleet`, `work`, `spec`, `mesh`, `plan`, `pipeline`), the plugin match wins first. If the next token names another member of that group, dispatch transfers to that member; otherwise the host consumes the argv. Thus `bro mesh request` reaches the separate `request` plugin, while `bro mesh peers` falls through to the `mesh` host's own `peers` subcommand.
+The host case is more subtle and must remain explicit: when a group has a same-named host plugin (`fleet`, `work`, `spec`, `mesh`, `plan`, `pipeline`), the plugin match wins first. If the next token names another member of that group, dispatch transfers to that member; otherwise the host consumes the argv. Thus `bro mesh request` reaches the separate `request` plugin, while `bro mesh peers` falls through to the `mesh` host's own `peers` subcommand. The same precedence means `--help` currently reaches the host rather than a group table; see D14.
 
 ### 7.3 Collision rules
 
@@ -339,6 +340,7 @@ The recommended answers keep the shipped taxonomy stable. Alternatives are expli
 | D11 | doc verb-first shorthand | document both / deprecate / hide | **Document both**, noun-first canonical |
 | D12 | aliases in group tables | arrow rows visible (current) / hidden entirely | **Keep arrow rows visible**; they teach the target without pretending aliases are peers |
 | D13 | shadowed doc shorthand (`exec`, `update`) | filter unreachable shorthand from help / deprecate all shorthand / rename a plugin | **Filter help and keep noun-first as the contract**; do not rename shipped plugins for a shorthand convenience |
+| D14 | hosted-group help | current host-only help / composite host + members help / group table instead of host help | **Composite help**: preserve bare host behavior, but `bro <group> --help` shows host usage plus the member table |
 
 ## 11. Phased implementation plan
 
@@ -368,16 +370,23 @@ Validation: markdown-only diff; normal CI green.
 
 Validation: checker green, spec lint green, no command behavior changes.
 
-### Phase 3 — documentation migration
+### Phase 3 — help/dispatch reconciliation
+
+- implement the D14 result for hosted groups, preferably composite host + member help;
+- stop advertising shorthand verbs shadowed by plugin commands (`exec`, `update` today), or implement the D13 alternative Petr selects;
+- add focused e2e coverage for hosted and unhosted group help plus the shadowed shorthand cases.
+
+Validation: help-contract e2e green; no command behavior changes beyond help/dispatch disambiguation.
+
+### Phase 4 — documentation migration
 
 - update README, site command docs, skills, examples, and onboarding to prefer grouped spelling for non-host members;
 - explain host spelling (`bro spec check`, not `bro spec spec check`) and the doc plane (`bro task list`) in one CLI overview page;
-- stop advertising shorthand verbs shadowed by plugin commands (`exec`, `update` today), or implement the D13 alternative Petr selects;
 - regenerate command docs and embedded snapshots.
 
 Validation: generated-doc freshness checks green; no dispatch changes.
 
-### Phase 4 — alias semantics cleanup
+### Phase 5 — alias semantics cleanup
 
 Only after D6:
 
@@ -387,7 +396,7 @@ Only after D6:
 
 Validation: contract unchanged except documented metadata corrections; no removal.
 
-### Phase 5 — optional taxonomy corrections
+### Phase 6 — optional taxonomy corrections
 
 Only if Petr rejects the freeze recommendation for a specific row:
 
@@ -397,7 +406,7 @@ Only if Petr rejects the freeze recommendation for a specific row:
 
 Validation: focused dispatch tests for old/new spelling behavior.
 
-### Phase 6 — optional, evidence-led retirement
+### Phase 7 — optional, evidence-led retirement
 
 - use command telemetry to identify unused flat or alias spellings;
 - apply `flatDeprecated` or `deprecated` one name at a time;
@@ -411,7 +420,7 @@ Validation: deprecation e2e tests plus contract ledger correctness.
 A complete implementation of this design satisfies:
 
 1. `bro --help` renders groups plus a small meta row, never every grouped plugin as a peer.
-2. `bro <group> --help` renders that group's member table; aliases display as `name → target`, not independent capabilities.
+2. `bro <group> --help` renders the group's member table — composite host + member help for hosted groups after D14; aliases display as `name → target`, not independent capabilities.
 3. Every visible non-meta plugin has exactly one valid group; hidden plumbing is explicit.
 4. Group hosts have no doubled spelling and their fallthrough semantics are tested.
 5. Flat spellings continue to work silently unless an explicit per-name `flatDeprecated` entry exists.
