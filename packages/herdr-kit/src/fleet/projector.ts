@@ -359,8 +359,8 @@ function managedTargets(
  *  keeping the drive tick's worst case finite. */
 export const WRITE_PASS_BUDGET_MS = 25_000;
 
-/** Test/scheduler seam for the report-agent probe rotation. Production
- *  uses crypto randomness; a test can make the rotation deterministic. */
+/** Test/scheduler seam for pane write/probe rotation. Production uses
+ *  crypto randomness; a test can make the rotation deterministic. */
 export type WriteRotation = (candidateCount: number) => number;
 
 function pastDeadline(deadline: number): boolean {
@@ -395,8 +395,8 @@ export function runFleetPass<P extends { beads: { id: string }[] }>(
     /** write-pass wall-clock budget — defaults to WRITE_PASS_BUDGET_MS;
      *  injectable so a test doesn't pay real stall time. */
     writeBudgetMs?: number;
-    /** report-agent probe-window rotation — injectable for deterministic
-     *  starvation tests; production rotates randomly per pass. */
+    /** pane write/probe rotation — injectable for deterministic starvation
+     *  tests; production rotates randomly per pass. */
     writeRotation?: WriteRotation;
   },
   deps: {
@@ -495,6 +495,44 @@ function retireMissingTarget<P extends { beads: { id: string }[] }>(
   j.keep.delete(fleetStatusPath(j.statusBase, t.tree.path));
 }
 
+interface TargetWrites {
+  writes: number;
+  files: number;
+  leds: number;
+  deferred: boolean;
+  path: string;
+}
+
+/** Project and write one live workspace target. */
+function writeLiveTarget<P extends { beads: { id: string }[] }>(
+  j: WritePassJob<P>,
+  t: WsTarget,
+  deadline: number
+): TargetWrites {
+  const { projection, title, slug } = projectTree(j.deps.input(t.tree, j.planes));
+  // an empty bead plane means the backend read failed or is empty —
+  // a live titled label beats a path-basename downgrade in that gap
+  const safe = j.planes.beads.length === 0 ? (liveTitle(t.live.label) ?? title) : title;
+  const wsWrites = writeDiffs({ ws: t, proj: projection, title: safe, now: j.ctx.now, deadline });
+  const pane = paneWrites({
+    ws: t,
+    proj: projection,
+    title: safe,
+    slug,
+    base: j.statusBase,
+    now: j.ctx.now,
+    deadline,
+    ...(j.ctx.writeRotation !== undefined ? { rotation: j.ctx.writeRotation } : {}),
+  });
+  return {
+    writes: wsWrites.writes + pane.meta,
+    files: pane.files,
+    leds: pane.leds,
+    deferred: wsWrites.deferred || pane.deferred,
+    path: pane.path,
+  };
+}
+
 function writePass<P extends { beads: { id: string }[] }>(
   j: WritePassJob<P>
 ): { writes: number; files: number; leds: number; truncated: number } {
@@ -516,27 +554,12 @@ function writePass<P extends { beads: { id: string }[] }>(
       done++;
       continue;
     }
-    const { projection, title, slug } = projectTree(j.deps.input(t.tree, j.planes));
-    // an empty bead plane means the backend read failed or is empty —
-    // a live titled label beats a path-basename downgrade in that gap
-    const safe = j.planes.beads.length === 0 ? (liveTitle(t.live.label) ?? title) : title;
-    const wsWrites = writeDiffs({ ws: t, proj: projection, title: safe, now: j.ctx.now, deadline });
-    writes += wsWrites.writes;
-    const r = paneWrites({
-      ws: t,
-      proj: projection,
-      title: safe,
-      slug,
-      base: j.statusBase,
-      now: j.ctx.now,
-      deadline,
-      ...(j.ctx.writeRotation !== undefined ? { rotation: j.ctx.writeRotation } : {}),
-    });
-    writes += r.meta;
+    const r = writeLiveTarget(j, t, deadline);
+    writes += r.writes;
     files += r.files;
     leds += r.leds;
-    if (r.path !== undefined) j.keep.add(r.path);
-    if (wsWrites.deferred || r.deferred) {
+    j.keep.add(r.path);
+    if (r.deferred) {
       truncated = ordered.length - done;
       break;
     }
@@ -866,7 +889,7 @@ function paneWrites(j: PaneJob): {
   leds: number;
   meta: number;
   deferred: boolean;
-  path?: string;
+  path: string;
 } {
   const path = fleetStatusPath(j.base, j.ws.tree.path);
   const led = paneLed(j.proj);

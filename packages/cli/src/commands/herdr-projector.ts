@@ -331,7 +331,7 @@ function treeInput(t: HerdrWorktree, p: Planes, ctx: PassCtx): TreeInput {
 }
 
 /** Optional scheduler seams — production uses the defaults, tests can
- *  make the write budget and probe rotation deterministic. */
+ *  make the write budget and pane-write rotation deterministic. */
 export interface ProjectFleetScheduler {
   writeBudgetMs?: number;
   writeRotation?: WriteRotation;
