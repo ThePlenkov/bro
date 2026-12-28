@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "claim": "The bro groom test suite passes 20/20 including the four new bro-dnu guard tests, exit code 0.",
+  "slug": "groom-suite-green-bro-dnu",
+  "task_id": "bro-dnu",
+  "agent": "cursor-agent (GLM 5.3 Flash)",
+  "session_id": "cursor-worktree-silver-river-d347-20261228-bro-dnu",
+  "produced_at": "2026-12-28T23:05:00+01:00",
+  "target_environment": "test-suite",
+  "verification_method": "test-suite",
+  "preconditions": [
+    "commit 1c74d716 (bro-dnu fix) is HEAD of worktree/silver-river-d347",
+    "npm ci completed; workspace deps installed"
+  ],
+  "commands": [
+    {
+      "cmd": "npx tsx --test packages/cli/src/commands/groom.test.ts",
+      "cwd": "/home/pplenkov/.herdr/worktrees/bro/worktree-silver-river-d347",
+      "exit_code": 0,
+      "duration_ms": 60764,
+      "stdout_excerpt": "  ✔ bro-dnu: dry-run keeps a dirty merged worktree the old plan advertised for removal (1051.483643ms)\n  ✔ bro-dnu: the real run keeps the dirty merged worktree the plan kept (989.694814ms)\n  ✔ bro-dnu: dry-run keeps a locked merged worktree, and the real run agrees (1698.729125ms)\n  ✔ bro-dnu: worktreeKeepReason — the keep-verdict both modes consult (817.823191ms)\nℹ pass 20\nℹ fail 0\nEXIT=0"
+    }
+  ],
+  "assertions": [
+    {
+      "name": "groom suite passes 20/20 with zero failures",
+      "passed": true,
+      "evidence_quote": "ℹ pass 20\nℹ fail 0"
+    },
+    {
+      "name": "all four bro-dnu acceptance tests execute and pass",
+      "passed": true,
+      "evidence_quote": "  ✔ bro-dnu: dry-run keeps a dirty merged worktree the old plan advertised for removal (1051.483643ms)"
+    },
+    {
+      "name": "suite exits 0",
+      "passed": true,
+      "evidence_quote": "EXIT=0"
+    }
+  ],
+  "files_changed": [
+    "packages/cli/src/commands/work.ts",
+    "packages/cli/src/commands/groom-clean.ts",
+    "packages/cli/src/commands/groom.test.ts"
+  ],
+  "artifacts": [
+    {
+      "kind": "log",
+      "path": "out.stdout",
+      "sha256": null,
+      "content_excerpt": "ℹ pass 20\nℹ fail 0"
+    }
+  ],
+  "remaining_gaps": [
+    "full cli suite carries 14 pre-existing environmental/flaky failures unrelated to this change (identical githooks failure set reproduced at HEAD); not re-proven in this evidence run"
+  ],
+  "self_recheck": {
+    "performed": true,
+    "performed_at": "2026-12-28T23:06:00+01:00",
+    "method": "re-ran-command",
+    "result": "still-holds"
+  }
+}

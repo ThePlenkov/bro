@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "claim": "Bead bro-dnu is CLOSED with an evidence comment recorded on it.",
+  "slug": "bead-bro-dnu-closed",
+  "task_id": "bro-dnu",
+  "agent": "cursor-agent (GLM 5.3 Flash)",
+  "session_id": "cursor-worktree-silver-river-d347-20261228-bro-dnu",
+  "produced_at": "2026-12-28T23:05:00+01:00",
+  "target_environment": "other",
+  "verification_method": "command",
+  "preconditions": [
+    "bd issue store operational in the repo (bd primitives unaffected by the bro-hdk CLI hang)"
+  ],
+  "commands": [
+    {
+      "cmd": "bd show bro-dnu",
+      "cwd": "/home/pplenkov/.herdr/worktrees/bro/worktree-silver-river-d347",
+      "exit_code": 0,
+      "duration_ms": 4909,
+      "stdout_excerpt": "✓ bro-dnu [BUG] · groom --dry-run advertises removals a real run refuses: keep-guards live inside removeMergedWorktree, unreachable in the dry-run branch   [P1 · CLOSED]\nCreated by: Petr Plenkov · Assignee: Petr Plenkov · Type: bug\nClose reason: Closed\n      'would keep worktree <path> (locked|occupied|dirty(n)|unverifiable|detached-"
+    }
+  ],
+  "assertions": [
+    {
+      "name": "bead shows P1 CLOSED state",
+      "passed": true,
+      "evidence_quote": "✓ bro-dnu [BUG] · groom --dry-run advertises removals a real run refuses: keep-guards live inside removeMergedWorktree, unreachable in the dry-run branch   [P1 · CLOSED]"
+    },
+    {
+      "name": "close reason recorded",
+      "passed": true,
+      "evidence_quote": "Close reason: Closed"
+    },
+    {
+      "name": "evidence comment with the reason vocabulary recorded on the bead",
+      "passed": true,
+      "evidence_quote": "      'would keep worktree <path> (locked|occupied|dirty(n)|unverifiable|detached-"
+    }
+  ],
+  "files_changed": [],
+  "artifacts": [
+    {
+      "kind": "log",
+      "path": "out.stdout",
+      "sha256": null,
+      "content_excerpt": "✓ bro-dnu [BUG] · groom --dry-run advertises removals a real run refuses: keep-guards live inside removeMergedWorktree, unreachable in the dry-run branch   [P1 · CLOSED]"
+    }
+  ],
+  "remaining_gaps": [
+    "the fix itself is committed locally (1c74d716) but not pushed; no PR exists yet, so no remote review plane has consumed this closure"
+  ],
+  "self_recheck": {
+    "performed": true,
+    "performed_at": "2026-12-28T23:09:00+01:00",
+    "method": "re-read-file",
+    "result": "still-holds"
+  }
+}
