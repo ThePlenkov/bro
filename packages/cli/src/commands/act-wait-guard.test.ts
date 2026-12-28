@@ -5,13 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  hasLiveWatch,
-  hasRecentBlockedVerdict,
-  watchBegin,
-  watchEnd,
-  watchVerdict,
-} from '@broject/act';
+import { hasRecentBlockedVerdict, watchBegin, watchEnd, watchVerdict } from '@broject/act';
 
 import { armGuardFlag, clearGuardFlag, guardFlagPath } from './act-wait.ts';
 
