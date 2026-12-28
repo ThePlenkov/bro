@@ -102,4 +102,10 @@ test('selectAskers intersects role and agents; empty selection names the config'
     () => selectAskers(cfg, { role: 'ask' }),
     /no askers.*configured: glean\(search\), deepwiki\(search\), planner\(plan\).*asked for: role "ask"/i
   );
+  // no selector is never an all-askers default — the caller names its
+  // askers or its role
+  assert.throws(
+    () => selectAskers(cfg, {}),
+    /no askers match — configured: glean\(search\), deepwiki\(search\), planner\(plan\); asked for: \(all\)/
+  );
 });

@@ -85,6 +85,34 @@ const FIXTURES: Record<string, KindFixtures> = {
       },
     ],
   },
+  ask: {
+    valid: [
+      { kind: 'ask', steps: [{ id: 'a', asker: 'g', prompt: 'p' }] },
+      {
+        $schema: 'https://unpkg.com/@broject/bro/schemas/plans/ask.schema.json',
+        kind: 'ask',
+        version: 1,
+        concurrency: 2,
+        steps: [
+          { id: 'a', asker: 'g', prompt: 'p' },
+          { id: 'b', asker: 'h', prompt: 'q' },
+        ],
+      },
+    ],
+    invalid: [
+      { doc: { kind: 'ask' }, field: 'steps' },
+      { doc: { kind: 'ask', steps: [{ id: 'a', asker: 'g' }] }, field: 'prompt' },
+      {
+        doc: { kind: 'ask', steps: [{ id: 'a', asker: 'g', prompt: 'p', nope: 1 }] },
+        field: 'nope',
+      },
+      {
+        doc: { kind: 'ask', concurrency: 0, steps: [{ id: 'a', asker: 'g', prompt: 'p' }] },
+        field: 'concurrency',
+      },
+      { doc: { kind: 'query', steps: [] }, field: 'kind' },
+    ],
+  },
   convoy: {
     valid: [
       { kind: 'convoy', molecules: [{ formula: 'debt-pipeline' }] },
@@ -305,8 +333,17 @@ function parseOk(plugin: BroPlugin, doc: unknown): boolean {
 describe('plan schemas — coverage', () => {
   test('every plan-accepting plugin has a schema file, and no orphans ship', () => {
     const kinds = planPlugins.map(p => p.name).sort();
-    // non-vacuity: the known seven — a new plan kind lands here first
-    assert.deepEqual(kinds, ['act', 'convoy', 'debt', 'drill', 'next', 'query', 'retrospect']);
+    // non-vacuity: the known eight — a new plan kind lands here first
+    assert.deepEqual(kinds, [
+      'act',
+      'ask',
+      'convoy',
+      'debt',
+      'drill',
+      'next',
+      'query',
+      'retrospect',
+    ]);
     const files = readdirSync(PLANS_DIR).sort();
     assert.deepEqual(
       files,

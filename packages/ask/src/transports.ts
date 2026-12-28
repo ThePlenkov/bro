@@ -42,6 +42,12 @@ export function selectAskers(
   cfg: AskSection,
   sel: { agents?: string[]; role?: string }
 ): ResolvedAsker[] {
+  // no selector is never an all-askers default — an untargeted prompt
+  // fanned to every advisor is an accident waiting to bill, so the
+  // caller must say which askers (agents) or which role it means
+  if (sel.agents === undefined && sel.role === undefined) {
+    throw emptySelection(cfg, sel);
+  }
   const agentSet = sel.agents === undefined ? undefined : new Set(sel.agents);
   const resolved = Object.entries(cfg.askers)
     .filter(
@@ -51,11 +57,15 @@ export function selectAskers(
     )
     .map(([name, entry]) => ({ name, entry }));
   if (resolved.length === 0) {
-    throw new Error(
-      `no askers match — configured: ${configuredAskers(cfg)}; asked for: ${selectionText(sel)}`
-    );
+    throw emptySelection(cfg, sel);
   }
   return resolved;
+}
+
+function emptySelection(cfg: AskSection, sel: { agents?: string[]; role?: string }): Error {
+  return new Error(
+    `no askers match — configured: ${configuredAskers(cfg)}; asked for: ${selectionText(sel)}`
+  );
 }
 
 function configuredAskers(cfg: AskSection): string {
