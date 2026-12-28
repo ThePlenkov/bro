@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import {
   daysAgoISO,
@@ -8,6 +11,7 @@ import {
   GITHUB_ASSIGNED_ISSUES_QUERY,
   GITHUB_REVIEWER_PRS_QUERY,
   gitHubGraphqlArgs,
+  ghGraphqlAsync,
   issueQualifier,
   normalizeGitHubPrNode,
   parseGitHubGraphql,
@@ -90,6 +94,37 @@ describe('gh transport helpers', () => {
     assert.throws(() => parseGitHubGraphql('{}'), /No data/);
     assert.throws(() => parseGitHubGraphql('{"data":null}'), /No data/);
     assert.deepEqual(parseGitHubGraphql('{"data":{"ok":true}}'), { ok: true });
+  });
+
+  test('async transport preserves a multibyte character split across chunks', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'debt-core-gh-'));
+    const gh = join(dir, 'gh');
+    writeFileSync(
+      gh,
+      [
+        '#!/usr/bin/env node',
+        'const euro = Buffer.from("€", "utf8")',
+        'process.stdout.write(String.raw`{"data":{"x":"`)',
+        'process.stdout.write(euro.subarray(0, 1))',
+        'setTimeout(() => {',
+        '  process.stdout.write(euro.subarray(1))',
+        '  process.stdout.write(String.raw`"}}`)',
+        '}, 20)',
+      ].join('\n')
+    );
+    chmodSync(gh, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    try {
+      const data = await ghGraphqlAsync<{ x: string }>('query', {});
+      assert.equal(data.x, '€');
+    } finally {
+      process.env.PATH = previousPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

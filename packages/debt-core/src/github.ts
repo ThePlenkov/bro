@@ -203,11 +203,11 @@ export function ghGraphqlAsync<T>(query: string, vars: GitHubGraphqlVars): Promi
     });
     let stdout = '';
     let stderr = '';
-    proc.stdout.on('data', chunk => {
-      stdout += String(chunk);
+    proc.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
     });
-    proc.stderr.on('data', chunk => {
-      stderr += String(chunk);
+    proc.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
     });
     proc.on('error', reject);
     proc.on('close', code => {

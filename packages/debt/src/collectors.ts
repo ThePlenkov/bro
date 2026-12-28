@@ -676,7 +676,10 @@ const DEPENDABOT_SUFFIX_CHARS = `${DIGITS}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL
 
 function scanDigits(text: string, start: number): number {
   let end = start;
-  while (DIGITS.includes(text.charAt(end))) {
+  while (end < text.length) {
+    if (!DIGITS.includes(text.charAt(end))) {
+      break;
+    }
     end += 1;
   }
   return end;
