@@ -191,19 +191,35 @@ function stopHerdrAgent(name: string, repoRoot: string): void {
 }
 
 /** The live agent's lifecycle state as herdr classifies it — 'unknown'
- *  when the agent is gone, exited, or herdr cannot classify the pane. */
+ *  only when the answer's shape carries no state string. A transport
+ *  or parse failure is NOT unknown: it propagates, because steering
+ *  decisions (interrupt or not) are keyed on this read and a swallowed
+ *  failure would silently skip the interrupt the caller asked for. */
 function herdrAgentState(name: string, cwd: string): string {
+  const res = herdrCall({ args: ['agent', 'get', name], cwd });
+  const nested = res.agent;
+  const state =
+    res.agent_status ??
+    (nested !== null && typeof nested === 'object'
+      ? (nested as Record<string, unknown>).agent_status
+      : undefined);
+  return typeof state === 'string' ? state : 'unknown';
+}
+
+/** Cancel the in-flight turn and confirm the settle — true only when
+ *  the agent is observed out of 'working'. The wait uses herdr's
+ *  documented default match (idle|done|blocked) rather than repeated
+ *  explicit --until flags. A wait that never resolves is verified by
+ *  one fresh read: the esc may have landed after the turn ended on
+ *  its own, but when the agent still reads 'working' the interrupt
+ *  is honestly unconfirmed and reported as such. */
+function interruptTurn(name: string, cwd: string): boolean {
+  herdrCall({ args: ['agent', 'send-keys', name, 'esc'], cwd });
   try {
-    const res = herdrCall({ args: ['agent', 'get', name], cwd });
-    const nested = res.agent;
-    const state =
-      res.agent_status ??
-      (nested !== null && typeof nested === 'object'
-        ? (nested as Record<string, unknown>).agent_status
-        : undefined);
-    return typeof state === 'string' ? state : 'unknown';
+    herdrCall({ args: ['agent', 'wait', name, '--timeout', '15000'], cwd });
+    return true;
   } catch {
-    return 'unknown';
+    return herdrAgentState(name, cwd) !== 'working';
   }
 }
 
@@ -305,44 +321,24 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
       if (hit === undefined) throw new AgentNotFound(`no herdr agent ${id}`);
       const name = workId({ value: hit[0] });
       const state = herdrAgentState(name, dir);
-      let interrupted = false;
-      if (opts?.interrupt === true && state === 'working') {
-        // cancel the in-flight turn FIRST — a prompt submitted now only
-        // queues behind it (the composer drains when the current turn
-        // ends), which is the exact delay steering exists to avoid
-        herdrCall({ args: ['agent', 'send-keys', name, 'esc'], cwd: dir });
-        interrupted = true;
-        try {
-          // the settle is part of the interrupt: a prompt into a pane
-          // still unwinding the cancelled turn races its composer. Best
-          // effort — esc may land after the turn ended on its own, and
-          // the prompt below is the real delivery test
-          herdrCall({
-            args: [
-              'agent',
-              'wait',
-              name,
-              '--until',
-              'idle',
-              '--until',
-              'blocked',
-              '--until',
-              'done',
-              '--timeout',
-              '15000',
-            ],
-            cwd: dir,
-          });
-        } catch {
-          // settle not observed in the budget — prompt anyway
-        }
-      }
+      // cancel the in-flight turn FIRST — a prompt submitted now only
+      // queues behind it (the composer drains when the current turn
+      // ends), which is the exact delay steering exists to avoid.
+      // `interrupted` is true only when the settle was observed.
+      const interrupted =
+        opts?.interrupt === true && state === 'working' && interruptTurn(name, dir);
       // --wait --until working proves DELIVERY: the text is the next
-      // instruction and the turn actually started. A blocked agent
-      // rejects the prompt (agent_blocked) — that rejection surfaces
-      // verbatim, an answer is what a blocked agent needs, not a queue.
-      herdrCall({ args: ['agent', 'prompt', name, text, '--wait', '--until', 'working'], cwd: dir });
-      return { state: interrupted ? 'working' : state, interrupted };
+      // instruction and a turn is running. A blocked agent rejects the
+      // prompt (agent_blocked) — that rejection surfaces verbatim, an
+      // answer is what a blocked agent needs, not a queue.
+      herdrCall({
+        args: ['agent', 'prompt', name, text, '--wait', '--until', 'working'],
+        cwd: dir,
+      });
+      // re-read AFTER the prompt: the pre-prompt state is stale the
+      // moment the delivery wait returns, and the caller prints this
+      // as the current state
+      return { state: herdrAgentState(name, dir), interrupted };
     },
 
     capabilities: () => ({ attach: true, respawn: true, supervisor: 'none', steer: true }),

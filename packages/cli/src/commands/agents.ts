@@ -124,7 +124,7 @@ import {
 import { laneStatus, laneStatusLines, type LaneStatusRow } from '../lane.ts';
 import { otherLiveWork } from './hooks.ts';
 import { devinSessionTranscript, devinTranscriptsDir, renderDevinTranscript } from '@broject/devin';
-import { flag, positionals } from './args.ts';
+import { flag, flagZone, positionals } from './args.ts';
 import { mainWorktree, worktreePathFor } from './work.ts';
 import { selectReapable } from '@broject/rig';
 
@@ -1764,7 +1764,9 @@ async function cmdSteer(dir: string, env: AgentConnectorEnv, argv: string[]): Pr
     boolFlags: new Set(['--interrupt']),
   });
   const connectorName = flag(argv, '--connector');
-  const interrupt = argv.includes('--interrupt');
+  // the flag zone ONLY — a `--interrupt` token inside the steered text
+  // after `--` is payload, not the option (greptile P1 on #1867)
+  const interrupt = flagZone(argv).includes('--interrupt');
   if (pos.length < 2) {
     usage();
   }
@@ -1792,9 +1794,7 @@ async function cmdSteer(dir: string, env: AgentConnectorEnv, argv: string[]): Pr
       `steer → ${agent.id} (${conn.name}) — ${res.interrupted ? 'interrupted + ' : ''}prompt delivered (state: ${res.state})`
     );
   } catch (err) {
-    die(
-      `steer: ${agent.id} (${conn.name}) — ${err instanceof Error ? err.message : String(err)}`
-    );
+    die(`steer: ${agent.id} (${conn.name}) — ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

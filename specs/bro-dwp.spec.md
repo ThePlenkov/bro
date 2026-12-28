@@ -32,9 +32,13 @@ it NOW" case:
 - herdr connector: `steer` reads the live agent state, sends
   `agent send-keys esc` + waits for the settle when the agent is
   working and `--interrupt` was requested, then submits
-  `agent prompt --wait --until working` — delivery proven, not
-  assumed. A `blocked` agent surfaces herdr's own rejection (it needs
-  an answer, not a queued prompt).
+  `agent prompt --wait --until working`. What is proven: the prompt's
+  acceptance. The interrupt's settle wait is best-effort — a timeout
+  is re-verified with one fresh state read and reported as
+  un-interrupted when the agent never left `working`, never claimed.
+  A `blocked` agent surfaces herdr's own rejection (it needs an
+  answer, not a queued prompt). The state read is loud: a transport
+  failure propagates instead of silently skipping the interrupt.
 - CLI: `bro agents steer <id|step> <text> [--interrupt] [--connector <n>]`
   beside `down`/`log` — one call, the same `findAgent` resolution,
   honest not-found and capability-gap verdicts.
@@ -49,5 +53,9 @@ straight prompt; working + `--interrupt` → esc, settle-wait, prompt;
 working without `--interrupt` → prompt only (queued semantics made
 explicit); blocked → surfaced rejection. CLI tests: usage on missing
 text, capability-gap error for a backend without steer, the delivery
-line through a fake steering connector. Targeted test files green;
-SAST gate scoped to the branch base green.
+line through a fake steering connector, and `--`-terminated payload
+never parsing as the `--interrupt` option. Targeted test files green;
+the diff-scoped SAST sweep (`scripts/check-sast.ts` over the branch
+diff) is green — note the whole-file eslint debt in
+packages/core/src/agents.ts (bro-opz) is pre-existing on main and
+outside this diff, so the sweep's scope is the branch's own files.

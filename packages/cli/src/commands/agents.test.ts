@@ -32,14 +32,7 @@ import {
 } from '@broject/core';
 import { readJournal, ROUTE_CLASS_KIND } from '@broject/judge';
 import { fakeFetch } from '@broject/providers/testkit';
-import {
-  capture,
-  initRepo,
-  installFakeBd,
-  killRun,
-  readBeads,
-  scrubEnv,
-} from './testrepo.ts';
+import { capture, initRepo, installFakeBd, killRun, readBeads, scrubEnv } from './testrepo.ts';
 
 // real host planes would flake spawn tests — the registry clear is the belt
 clearExternalPlanes();
@@ -2768,6 +2761,45 @@ describe('bro agents steer', () => {
       assert.equal(r.code, 0);
       assert.match(r.out.join('\n'), /interrupted \+ prompt delivered/);
       assert.deepEqual(steers, [{ id: 'ag-1', text: 'stop that', interrupt: true }]);
+    } finally {
+      dispose?.();
+      fx.restore();
+    }
+  });
+
+  test('a --interrupt token AFTER `--` is payload text, never the option', async () => {
+    const { registerAgentConnector } = await import('../agent-connectors.ts');
+    const agent = {
+      id: 'ag-1',
+      molStep: 'fx-1',
+      backend: 'steerable-agents-test',
+      state: 'running' as const,
+    };
+    const steers: Array<{ id: string; text: string; interrupt: boolean }> = [];
+    const dispose = registerAgentConnector('steerable-agents-test', () => ({
+      name: 'steerable-agents-test',
+      spawn: () => Promise.reject(new Error('unused')),
+      list: () => Promise.resolve({ agents: [agent] }),
+      status: () => Promise.resolve(agent),
+      stop: () => Promise.resolve(),
+      steer: (id: string, text: string, opts?: { interrupt?: boolean }) => {
+        steers.push({ id, text, interrupt: opts?.interrupt === true });
+        return Promise.resolve({ state: 'working', interrupted: opts?.interrupt === true });
+      },
+      capabilities: () => ({
+        attach: true,
+        respawn: false,
+        supervisor: 'none' as const,
+        steer: true,
+      }),
+    }));
+    const fx = fixture();
+    try {
+      const r = await agents(['steer', 'ag-1', '--', 'explain', '--interrupt']);
+      assert.equal(r.code, 0);
+      // the words survive verbatim AND the turn is not cancelled —
+      // reading the bool from raw argv would do both wrong at once
+      assert.deepEqual(steers, [{ id: 'ag-1', text: 'explain --interrupt', interrupt: false }]);
     } finally {
       dispose?.();
       fx.restore();
