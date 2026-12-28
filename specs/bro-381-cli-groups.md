@@ -290,7 +290,7 @@ The doc plane currently accepts both canonical noun-first form (`bro task list`)
 | B — deprecate shorthand | warnings on verb-first, removal later | simpler grammar but breaks a convenient interactive surface |
 | C — hide shorthand | keep it working but remove from help | worst of both worlds: undocumented but still implicit |
 
-Recommendation: **A**. The reconciliation required by #381 is documentation and collision rules, not removal of the doc plane.
+Recommendation: **A**. The reconciliation required by [#381](https://github.com/ThePlenkov/bro/issues/381) is documentation and collision rules, not removal of the doc plane.
 
 ## 8. Ownership model
 
@@ -335,7 +335,7 @@ The recommended answers keep the shipped taxonomy stable. Alternatives are expli
 | D6 | alias exactness | exact aliases only / documented facades | **Prefer exact aliases**; reclassify `wtf` and `telemetry` as facades or make their behavior exact in a later small PR |
 | D7 | fleet size | keep observability in `fleet` / add `observe` group | **Keep in `fleet` now**; reconsider an `observe` group if telemetry/trace/otel acquire more user commands |
 | D8 | `test` placement | `flow` (current) / hidden contributor command / meta | **Keep `flow` now**; it is verification inside the autonomous work loop. Hiding is reasonable if it is confirmed contributor-only |
-| D9 | `providers` and `router` | current split (`self` + top-level host) / both in fleet / new router group | **Keep current split now**; a router namespace redesign is separate from #381 |
+| D9 | `providers` and `router` | current split (`self` + top-level host) / both in fleet / new router group | **Keep current split now**; a router namespace redesign is separate from [#381](https://github.com/ThePlenkov/bro/issues/381) |
 | D10 | admin commands (`profile`, `skills`, `update`, `plugins`, `clients`) | current mixed self/top-level / new `ops` group | **Do not add `ops` yet**; it would be a bucket, not a capability. Re-evaluate if admin surface grows |
 | D11 | doc verb-first shorthand | document both / deprecate / hide | **Document both**, noun-first canonical |
 | D12 | aliases in group tables | arrow rows visible (current) / hidden entirely | **Keep arrow rows visible**; they teach the target without pretending aliases are peers |
@@ -357,7 +357,7 @@ Each phase is independently green and revertible. Phase 0 describes the already-
 ### Phase 1 — design reconciliation (this PR)
 
 - land this spec only;
-- Petr decides D1–D12 or explicitly defers individual rows;
+- Petr decides D1–D15 or explicitly defers individual rows;
 - no code or generated-surface churn.
 
 Validation: markdown-only diff; normal CI green.
