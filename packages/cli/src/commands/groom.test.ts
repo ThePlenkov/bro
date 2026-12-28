@@ -364,6 +364,7 @@ describe('bro groom', () => {
 
   test('bro-dnu: dry-run keeps a dirty merged worktree the old plan advertised for removal', async () => {
     const { root, main, wt } = groomFixture('bro-groom-15-');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture writes inside the test's own throwaway repo root
     writeFileSync(join(wt, 'uncommitted.txt'), 'precious\n');
     await insideAsync(main, root, async () => {
       const cap = await exits(() => runGroomCommand(['--dry-run']));
@@ -381,10 +382,12 @@ describe('bro groom', () => {
 
   test('bro-dnu: the real run keeps the dirty merged worktree the plan kept', async () => {
     const { root, main, wt } = groomFixture('bro-groom-16-');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture writes inside the test's own throwaway repo root
     writeFileSync(join(wt, 'uncommitted.txt'), 'precious\n');
     await insideAsync(main, root, async () => {
       const cap = await exits(() => runGroomCommand([]));
       assert.equal(cap.code, -1);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture reads inside the test's own throwaway repo root
       assert.equal(existsSync(wt), true, 'the dirty tree survived the real run');
       assert.equal(refExists(main, 'refs/heads/work/merged'), true, 'its branch stays held too');
     });
@@ -404,6 +407,7 @@ describe('bro groom', () => {
       assert.ok(!printed.includes(`would remove worktree ${wt}`), 'no removal advertised');
       const cap2 = await exits(() => runGroomCommand([]));
       assert.equal(cap2.code, -1);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture reads inside the test's own throwaway repo root
       assert.equal(existsSync(wt), true, 'the real run keeps the locked tree too');
     });
   });
@@ -412,6 +416,7 @@ describe('bro groom', () => {
     const { root, main } = initRepo('groom-keep-');
     const dirty = join(root, 'groom-keep-dirty');
     git(['worktree', 'add', '-q', dirty, '-b', 'work/dirty'], main);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture writes inside the test's own throwaway repo root
     writeFileSync(join(dirty, 'wip.txt'), 'wip\n');
     const locked = join(root, 'groom-keep-locked');
     git(['worktree', 'add', '-q', locked, '-b', 'work/locked'], main);
