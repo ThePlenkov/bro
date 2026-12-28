@@ -1935,13 +1935,21 @@ function parseAskerEntry(raw: unknown): AskerEntry {
     entry.tool = obj.tool;
   }
   if (obj.timeoutSec !== undefined) {
-    if (typeof obj.timeoutSec !== 'number' || !Number.isInteger(obj.timeoutSec) || obj.timeoutSec <= 0) {
+    if (
+      typeof obj.timeoutSec !== 'number' ||
+      !Number.isInteger(obj.timeoutSec) ||
+      obj.timeoutSec <= 0
+    ) {
       throw new Error('timeoutSec: must be a positive integer');
     }
     entry.timeoutSec = obj.timeoutSec;
   }
   if (obj.maxAnswerChars !== undefined) {
-    if (typeof obj.maxAnswerChars !== 'number' || !Number.isInteger(obj.maxAnswerChars) || obj.maxAnswerChars <= 0) {
+    if (
+      typeof obj.maxAnswerChars !== 'number' ||
+      !Number.isInteger(obj.maxAnswerChars) ||
+      obj.maxAnswerChars <= 0
+    ) {
       throw new Error('maxAnswerChars: must be a positive integer');
     }
     entry.maxAnswerChars = obj.maxAnswerChars;
@@ -1960,14 +1968,17 @@ export const askSection: ConfigSection<AskSection> = raw => {
     events?: unknown;
     askers?: unknown;
   };
-  const askers: Record<string, AskerEntry> = {};
+  const askers: Record<string, AskerEntry> = Object.create(null);
   if (typeof obj.askers === 'object' && obj.askers !== null) {
     for (const [name, rawEntry] of Object.entries(obj.askers)) {
       // eslint-disable-next-line security/detect-object-injection -- asker names iterate the user-declared askers object
       askers[name] = parseAskerEntry(rawEntry);
     }
   }
-  const eventsObj = typeof obj.events === 'object' && obj.events !== null ? (obj.events as Record<string, unknown>) : {};
+  const eventsObj =
+    typeof obj.events === 'object' && obj.events !== null
+      ? (obj.events as Record<string, unknown>)
+      : {};
   return {
     concurrency:
       typeof obj.concurrency === 'number' &&
@@ -2572,7 +2583,7 @@ export const DEFAULT_CONFIG: BroConfig = {
     leases: { roleTtlSeconds: 60, workTtlMinutes: 360 },
   },
   query: { concurrency: 4, env: {} },
-  ask: { concurrency: 4, events: { fullAnswers: false }, askers: {} },
+  ask: { concurrency: 4, events: { fullAnswers: false }, askers: Object.create(null) },
   spawn: { externalBlock: true, externalIdleSec: 480 },
   mesh: { peers: {} },
   mcp: {},

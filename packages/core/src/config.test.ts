@@ -1284,23 +1284,53 @@ describe('fleet.routing model pin (bro-1lvvx)', () => {
 describe('ask section', () => {
   test('defaults apply when the section is absent', () => {
     const cfg = askSection(undefined);
-    assert.deepEqual(cfg, { concurrency: 4, events: { fullAnswers: false }, askers: {} });
+    assert.deepEqual(cfg, {
+      concurrency: 4,
+      events: { fullAnswers: false },
+      askers: Object.create(null),
+    });
   });
   test('asker entry parses with defaults; unknown keys dropped', () => {
-    const cfg = askSection({ askers: { g: { role: 'search', transport: 'cli', command: ['glean'], junk: 1 } } });
-    assert.deepEqual(cfg.askers.g, { role: 'search', transport: 'cli', command: ['glean'], promptIn: 'stdin', timeoutSec: 60, maxAnswerChars: 65536 });
+    const cfg = askSection({
+      askers: { g: { role: 'search', transport: 'cli', command: ['glean'], junk: 1 } },
+    });
+    assert.deepEqual(cfg.askers.g, {
+      role: 'search',
+      transport: 'cli',
+      command: ['glean'],
+      promptIn: 'stdin',
+      timeoutSec: 60,
+      maxAnswerChars: 65536,
+    });
   });
   test('role must be a non-empty token; transport survives verbatim', () => {
     assert.throws(() => askSection({ askers: { g: { role: '', transport: 'cli' } } }), /role/);
-    assert.equal(askSection({ askers: { g: { role: 'r', transport: 'carrier-pigeon' } } }).askers.g.transport, 'carrier-pigeon');
+    assert.equal(
+      askSection({ askers: { g: { role: 'r', transport: 'carrier-pigeon' } } }).askers.g.transport,
+      'carrier-pigeon'
+    );
   });
   test('timeoutSec and maxAnswerChars must be positive integers when present', () => {
-    assert.throws(() => askSection({ askers: { g: { role: 'r', transport: 'cli', timeoutSec: 0 } } }), /timeoutSec/);
-    assert.throws(() => askSection({ askers: { g: { role: 'r', transport: 'cli', maxAnswerChars: -1 } } }), /maxAnswerChars/);
+    assert.throws(
+      () => askSection({ askers: { g: { role: 'r', transport: 'cli', timeoutSec: 0 } } }),
+      /timeoutSec/
+    );
+    assert.throws(
+      () => askSection({ askers: { g: { role: 'r', transport: 'cli', maxAnswerChars: -1 } } }),
+      /maxAnswerChars/
+    );
   });
   test('events.fullAnswers coerces to boolean default false', () => {
     assert.equal(askSection({ events: { fullAnswers: true } }).events.fullAnswers, true);
     assert.equal(askSection({ events: {} }).events.fullAnswers, false);
   });
+  test('askers map is null-prototype so __proto__ key remains an own key', () => {
+    const raw = JSON.parse(
+      '{"askers": {"__proto__": {"role": "special", "transport": "cli", "command": ["true"]}}}'
+    );
+    const cfg = askSection(raw);
+    assert.equal(Object.getPrototypeOf(cfg.askers), null);
+    assert.equal(Object.hasOwn(cfg.askers, '__proto__'), true);
+    assert.equal(cfg.askers.__proto__.role, 'special');
+  });
 });
-
