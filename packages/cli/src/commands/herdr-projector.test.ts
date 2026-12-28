@@ -550,7 +550,8 @@ describe('paneLed — the pane semantic-state mapping (bro-idsat)', () => {
 describe('managed panes — discovery and process liveness', () => {
   const rows: HerdrPaneRow[] = [
     { pane_id: 'w1:p1', label: 'bro: native-1' },
-    { pane_id: 'w1:p2', label: 'scratch' },
+    { pane_id: 'w1:p2' },
+    { pane_id: 'w1:p5', label: 'scratch' },
     { pane_id: 'w1:p3', label: '✖ bro: native-2' },
     { pane_id: 'w1:p4', label: 'bro: status' },
   ];
@@ -562,9 +563,9 @@ describe('managed panes — discovery and process liveness', () => {
     );
   });
 
-  test('a ledger-recorded pane appends once for compatibility', () => {
+  test('an unlabeled ledger pane appends; a conflicting label stays excluded', () => {
     assert.deepEqual(
-      managedPaneRows(rows, ['w1:p2', 'w1:p4', 'missing']).map(r => r.pane_id),
+      managedPaneRows(rows, ['w1:p2', 'w1:p5', 'w1:p4', 'missing']).map(r => r.pane_id),
       ['w1:p1', 'w1:p3', 'w1:p4', 'w1:p2']
     );
   });

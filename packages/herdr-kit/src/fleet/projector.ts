@@ -634,15 +634,6 @@ interface PaneJob {
  *  never a herdr-reserved or builtin agent name. */
 const FLEET_PANE_IDENTITY = { source: PANE_SOURCE, agent: 'fleet' } as const;
 
-/** Projector identities that are ours to refresh. Every other non-empty
- *  agent — including the status/session panes' own self-report names —
- *  is foreign to this writer and hard-excludes `report-agent`. */
-const OWN_REPORTED_AGENTS: ReadonlySet<string> = new Set([
-  FLEET_PANE_IDENTITY.agent,
-  'bro-fleet',
-  PANE_SOURCE,
-]);
-
 /** The one presentation-metadata call the daemon owns. It deliberately
  *  does not clear labels or rewrite display-agent: status/session view
  *  processes own those richer fields, and clearing would clobber them. */
@@ -712,16 +703,17 @@ function reportRank(row: HerdrPaneRow, recorded: string[]): number {
   return 0;
 }
 
-function foreignAgent(row: HerdrPaneRow): boolean {
-  const agent = row.agent;
-  return agent !== undefined && agent !== '' && !OWN_REPORTED_AGENTS.has(agent);
+function unboundAgent(row: HerdrPaneRow): boolean {
+  return row.agent === undefined || row.agent === '';
 }
 
 /** Candidates that satisfy the ownership half of the report-agent rule:
- *  managed panes only, never a pane carrying a foreign recognized agent. */
+ *  managed panes only, and only panes carrying no recognized agent at
+ *  all. Even bro's own fleet binding is not rewritten — its presence
+ *  means the semantic report already landed. */
 function reportCandidates(rows: HerdrPaneRow[], recorded: string[]): HerdrPaneRow[] {
   return managedPaneRows(rows, recorded)
-    .filter(row => !foreignAgent(row))
+    .filter(unboundAgent)
     .sort((a, b) => reportRank(a, recorded) - reportRank(b, recorded))
     .slice(0, REPORT_PROBE_MAX);
 }

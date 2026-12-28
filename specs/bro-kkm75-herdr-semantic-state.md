@@ -66,10 +66,11 @@ Each pass may assert the semantic LED with `pane report-agent` only on
 one managed pane that satisfies all of these constraints:
 
 1. the pane is present in the workspace's live `pane list`;
-2. the pane has no foreign or independently owned agent binding (only
-   the projector/legacy fleet identities may be refreshed; `devin`,
-   `bro-status`, `bro-session`, and every other agent are hard
-   exclusions for this writer);
+2. the pane has no recognized agent binding at all — `devin`,
+   `bro-status`, `bro-session`, bro's own `fleet` report identity, and
+   every other non-empty agent are hard exclusions for this writer. An
+   existing fleet binding is proof the report already landed, not a
+   reason to rewrite it;
 3. `pane process-info` proves a live non-shell foreground process — an
    empty shell or dead pane is never reported to because herdr silently
    drops/auto-clears those reports.

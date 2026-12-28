@@ -74,6 +74,24 @@ describe('projectFleet — a live pass over a fake herdr', () => {
    *  it numerically rather than against the pass instant. */
   const seqOf = (call: string[]): number => Number(call[call.indexOf('--seq') + 1]);
 
+  interface FakeHerdrInput {
+    root: string;
+    scenarioData: Record<string, unknown>;
+  }
+
+  /** Install the executable fake and its scenario under one fixture root. */
+  const writeFakeHerdr = (
+    input: FakeHerdrInput
+  ): { fake: string; scenario: string; log: string } => {
+    const fake = join(input.root, 'fake-herdr.js');
+    const scenario = join(input.root, 'scenario.json');
+    const log = join(input.root, 'calls.jsonl');
+    writeFileSync(fake, FAKE_HERDR, { mode: 0o755 });
+    writeFileSync(scenario, JSON.stringify(input.scenarioData));
+    rmSync(log, { force: true });
+    return { fake, scenario, log };
+  };
+
   interface FleetPassInput {
     root: string;
     stateDir: string;
@@ -89,12 +107,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     input: FleetPassInput
   ): { r: ReturnType<typeof projectFleet>; calls: string[][] } => {
     const { root, stateDir, f, now = NOW } = input;
-    const fake = join(root, 'fake-herdr.js');
-    const scenario = join(root, 'scenario.json');
-    const log = join(root, 'calls.jsonl');
-    writeFileSync(fake, FAKE_HERDR, { mode: 0o755 });
-    writeFileSync(scenario, JSON.stringify(f.scenario));
-    rmSync(log, { force: true });
+    const { fake, scenario, log } = writeFakeHerdr({ root, scenarioData: f.scenario });
     const scope = createHash('sha1').update(root).digest('hex').slice(0, 12);
     writeFileSync(join(stateDir, `state-${scope}.json`), JSON.stringify(f.state));
     const r = withEnv(
@@ -124,12 +137,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     input: FleetPassDirsInput
   ): { r: ReturnType<typeof projectFleet>; calls: string[][] } => {
     const { root, stateDir, xdg, scenarioData } = input;
-    const fake = join(root, 'fake-herdr.js');
-    const scenario = join(root, 'scenario.json');
-    const log = join(root, 'calls.jsonl');
-    writeFileSync(fake, FAKE_HERDR, { mode: 0o755 });
-    writeFileSync(scenario, JSON.stringify(scenarioData));
-    rmSync(log, { force: true });
+    const { fake, scenario, log } = writeFakeHerdr({ root, scenarioData });
     const r = withEnv(
       {
         HERDR_BIN_PATH: fake,
@@ -290,11 +298,11 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       })
     );
     const stateDir = stateDirOf();
-    const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
-    writeFileSync(
-      join(stateDir, `state-${scope}.json`),
-      JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
-    );
+    writeGitLedger({
+      root,
+      stateDir,
+      workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
+    });
     const { calls } = fleetPass({
       root,
       stateDir,
@@ -414,9 +422,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     const f = statusFixture({
       root,
       ws: 'w1',
-      ...{
-        statuses: statusesOf({ root, paneId: 'p-status', ws: 'w1' }),
-      },
+      statuses: statusesOf({ root, paneId: 'p-status', ws: 'w1' }),
     });
     // the LIVE record sits in the OLDER file — its ws binding and its
     // status-pane binding are both current
@@ -464,48 +470,17 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     'an acp session owner lands lane + events + the 🤖 label (spec bro-l8wqu)',
     macosParity,
     () => {
-      const root = mkdtempSync(join(tmpdir(), 'proj-acp-'));
-      // the registry read needs a real git common dir — agentsHome and
-      // agents.json both resolve through `git rev-parse --git-common-dir`
-      execFileSync('git', ['init', '-q'], { cwd: root });
-      mkdirSync(join(root, '.git', 'bro', 'agents'), { recursive: true });
-      writeFileSync(
-        join(root, 'bro.config.json'),
-        JSON.stringify({ providers: { oc: { type: 'acp', command: 'opencode acp' } } })
-      );
-      writeFileSync(
-        join(root, '.git', 'bro', 'agents.json'),
-        JSON.stringify({
-          'mol-1': {
-            agentId: 'a1',
-            backend: 'acp',
-            worktree: root,
-            provider: 'oc',
-            acpSessionId: 'ses_1',
-            log: '/a1.log',
-            spawnedAt: new Date(NOW).toISOString(),
-          },
-        })
-      );
-      // a git root scopes the plugin ledger on the COMMON dir — the
-      // repo-less fleetPass helper's sha1(root) file is a second scope
-      // this repo never reads
-      const stateDir = stateDirOf();
-      const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
-      writeFileSync(
-        join(stateDir, `state-${scope}.json`),
-        JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
-      );
+      const { root, stateDir } = acpProjectorFixture({
+        prefix: 'proj-acp-',
+        agentId: 'a1',
+        provider: 'oc',
+        log: true,
+        providerConfig: true,
+      });
       const { calls } = fleetPass({
         root,
         stateDir,
-        f: {
-          scenario: {
-            worktrees: [{ path: root, open_workspace_id: 'w1' }],
-            workspaces: [{ workspace_id: 'w1', label: 'old' }],
-          },
-          state: {},
-        },
+        f: gitWorkspacePass({ root }),
       });
       // the doc the session pane + the plugin's lane read consume
       const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
@@ -519,37 +494,25 @@ describe('projectFleet — a live pass over a fake herdr', () => {
   );
 
   test('a CLI-provider bro agent wears the robot too (bro-2dc)', macosParity, () => {
-    const root = mkdtempSync(join(tmpdir(), 'proj-robot-'));
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    mkdirSync(join(root, '.git', 'bro', 'agents'), { recursive: true });
-    writeFileSync(
-      join(root, '.git', 'bro', 'agents.json'),
-      JSON.stringify({
-        'mol-1': {
-          agentId: 'a1',
-          backend: 'herdr',
-          worktree: root,
-          provider: 'cursor',
-          spawnedAt: new Date(NOW).toISOString(),
+    const { root, stateDir } = projectorFixture({
+      prefix: 'proj-robot-',
+      build: root => ({
+        entries: {
+          'mol-1': {
+            agentId: 'a1',
+            backend: 'herdr',
+            worktree: root,
+            provider: 'cursor',
+            spawnedAt: new Date(NOW).toISOString(),
+          },
         },
-      })
-    );
-    const stateDir = stateDirOf();
-    const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
-    writeFileSync(
-      join(stateDir, `state-${scope}.json`),
-      JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
-    );
+        workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
+      }),
+    });
     const { calls } = fleetPass({
       root,
       stateDir,
-      f: {
-        scenario: {
-          worktrees: [{ path: root, open_workspace_id: 'w1' }],
-          workspaces: [{ workspace_id: 'w1', label: 'old' }],
-        },
-        state: {},
-      },
+      f: gitWorkspacePass({ root }),
     });
     const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
     // the doc carries the ownership fact — the plugin's robotsRead reads it
@@ -561,42 +524,16 @@ describe('projectFleet — a live pass over a fake herdr', () => {
   });
 
   test('an acp agentId with path traversal cannot escape the events directory', () => {
-    const root = mkdtempSync(join(tmpdir(), 'proj-acp-traversal-'));
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    mkdirSync(join(root, '.git', 'bro', 'agents'), { recursive: true });
-    writeFileSync(
-      join(root, 'bro.config.json'),
-      JSON.stringify({ providers: { oc: { type: 'acp', command: 'opencode acp' } } })
-    );
-    writeFileSync(
-      join(root, '.git', 'bro', 'agents.json'),
-      JSON.stringify({
-        'mol-1': {
-          agentId: '../outside',
-          backend: 'acp',
-          worktree: root,
-          provider: 'oc',
-          acpSessionId: 'ses_1',
-          spawnedAt: new Date(NOW).toISOString(),
-        },
-      })
-    );
-    const stateDir = stateDirOf();
-    const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
-    writeFileSync(
-      join(stateDir, `state-${scope}.json`),
-      JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
-    );
+    const { root, stateDir } = acpProjectorFixture({
+      prefix: 'proj-acp-traversal-',
+      agentId: '../outside',
+      provider: 'oc',
+      providerConfig: true,
+    });
     fleetPass({
       root,
       stateDir,
-      f: {
-        scenario: {
-          worktrees: [{ path: root, open_workspace_id: 'w1' }],
-          workspaces: [{ workspace_id: 'w1', label: 'old' }],
-        },
-        state: {},
-      },
+      f: gitWorkspacePass({ root }),
     });
     const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
     assert.equal(st?.events, undefined);
@@ -610,21 +547,15 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     // torn write — valid ENOENT-empty is fine, corrupt JSON is degradation
     writeFileSync(join(root, '.git', 'bro', 'agents.json'), '{ "mol-1": {');
     const stateDir = stateDirOf();
-    const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
-    writeFileSync(
-      join(stateDir, `state-${scope}.json`),
-      JSON.stringify({ workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } } })
-    );
+    writeGitLedger({
+      root,
+      stateDir,
+      workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
+    });
     const { r, calls } = fleetPass({
       root,
       stateDir,
-      f: {
-        scenario: {
-          worktrees: [{ path: root, open_workspace_id: 'w1' }],
-          workspaces: [{ workspace_id: 'w1', label: 'old' }],
-        },
-        state: {},
-      },
+      f: gitWorkspacePass({ root }),
     });
     assert.equal(r.degraded, 'registry read');
     assert.equal(r.writes, 0);
@@ -645,6 +576,30 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     };
   }
 
+  interface GitLedgerInput {
+    root: string;
+    stateDir: string;
+    workspaces: Record<string, unknown>;
+  }
+
+  /** Write the plugin ledger under the git-common-dir scope the daemon
+   *  resolves for a real repository root. */
+  const writeGitLedger = (input: GitLedgerInput): void => {
+    const scope = createHash('sha1').update(join(input.root, '.git')).digest('hex').slice(0, 12);
+    writeFileSync(
+      join(input.stateDir, `state-${scope}.json`),
+      JSON.stringify({ workspaces: input.workspaces })
+    );
+  };
+
+  const gitWorkspacePass = (input: { root: string }): FleetPassInput['f'] => ({
+    scenario: {
+      worktrees: [{ path: input.root, open_workspace_id: 'w1' }],
+      workspaces: [{ workspace_id: 'w1', label: 'old' }],
+    },
+    state: {},
+  });
+
   const projectorFixture = (input: ProjectorFixtureInput): { root: string; stateDir: string } => {
     const root = mkdtempSync(join(tmpdir(), input.prefix));
     execFileSync('git', ['init', '-q'], { cwd: root });
@@ -653,10 +608,41 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     writeFileSync(join(root, 'bro.config.json'), JSON.stringify(config));
     writeFileSync(join(root, '.git', 'bro', 'agents.json'), JSON.stringify(entries));
     const stateDir = stateDirOf();
-    const scope = createHash('sha1').update(join(root, '.git')).digest('hex').slice(0, 12);
-    writeFileSync(join(stateDir, `state-${scope}.json`), JSON.stringify({ workspaces }));
+    writeGitLedger({ root, stateDir, workspaces });
     return { root, stateDir };
   };
+
+  interface AcpFixtureInput {
+    prefix: string;
+    agentId: string;
+    provider: string;
+    log?: boolean;
+    providerConfig?: boolean;
+  }
+
+  /** The shared acp registry fixture — the tests vary identity, log
+   *  presence, and whether the provider still exists in the config. */
+  const acpProjectorFixture = (input: AcpFixtureInput): { root: string; stateDir: string } =>
+    projectorFixture({
+      prefix: input.prefix,
+      build: root => ({
+        entries: {
+          'mol-1': {
+            agentId: input.agentId,
+            backend: 'acp',
+            worktree: root,
+            provider: input.provider,
+            acpSessionId: 'ses_1',
+            ...(input.log === true ? { log: '/a1.log' } : {}),
+            spawnedAt: new Date(NOW).toISOString(),
+          },
+        },
+        workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
+        ...(input.providerConfig === true
+          ? { config: { providers: { oc: { type: 'acp', command: 'opencode acp' } } } }
+          : {}),
+      }),
+    });
 
   test(
     'an acp worker whose provider left the config keeps its lane (bro-iik6m)',
@@ -664,33 +650,16 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     () => {
       // no providers section in the config — the entry's acpSessionId is
       // the only evidence the worker is an acp lane
-      const { root, stateDir } = projectorFixture({
+      const { root, stateDir } = acpProjectorFixture({
         prefix: 'proj-acp-gone-',
-        build: root => ({
-          entries: {
-            'mol-1': {
-              agentId: 'a1',
-              backend: 'acp',
-              worktree: root,
-              provider: 'oc-removed',
-              acpSessionId: 'ses_1',
-              log: '/a1.log',
-              spawnedAt: new Date(NOW).toISOString(),
-            },
-          },
-          workspaces: { [root]: { ws: 'w1', label: 'old', managed: true } },
-        }),
+        agentId: 'a1',
+        provider: 'oc-removed',
+        log: true,
       });
       fleetPass({
         root,
         stateDir,
-        f: {
-          scenario: {
-            worktrees: [{ path: root, open_workspace_id: 'w1' }],
-            workspaces: [{ workspace_id: 'w1', label: 'old' }],
-          },
-          state: {},
-        },
+        f: gitWorkspacePass({ root }),
       });
       const st = readFleetState(fleetStatusPath(join(root, '.git'), root));
       assert.equal(st?.lane, 'acp');
@@ -743,10 +712,8 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wB',
-        ...{
-          panes: [pane({ id: 'wB:p1', ws: 'wB' }), pane({ id: 'wB:p2', ws: 'wB' })],
-          statuses: statusesOf({ root, paneId: 'wB:p1', ws: 'wB' }),
-        },
+        panes: [pane({ id: 'wB:p1', ws: 'wB' }), pane({ id: 'wB:p2', ws: 'wB' })],
+        statuses: statusesOf({ root, paneId: 'wB:p1', ws: 'wB' }),
       }),
     });
     assert.equal(r.leds, 1);
@@ -778,10 +745,8 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wX',
-        ...{
-          panes: [pane({ id: 'wX:p1', ws: 'wX', agent: 'devin' })],
-          statuses: statusesOf({ root, paneId: 'wX:p1', ws: 'wX' }),
-        },
+        panes: [pane({ id: 'wX:p1', ws: 'wX', agent: 'devin' })],
+        statuses: statusesOf({ root, paneId: 'wX:p1', ws: 'wX' }),
       }),
     });
     assert.equal(r.leds, 0);
@@ -802,9 +767,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wO',
-        ...{
-          panes: [pane({ id: 'wO:p1', ws: 'wO', agent: 'bro-status', label: 'bro: status' })],
-        },
+        panes: [pane({ id: 'wO:p1', ws: 'wO', agent: 'bro-status', label: 'bro: status' })],
       }),
     });
     assert.equal(r.leds, 0);
@@ -815,6 +778,21 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     );
   });
 
+  test('a pane already carrying the fleet report identity is not rewritten', () => {
+    const root = armedRoot();
+    const { r, calls } = fleetPass({
+      root,
+      stateDir: stateDirOf(),
+      f: statusFixture({
+        root,
+        ws: 'wF',
+        panes: [pane({ id: 'wF:p1', ws: 'wF', agent: 'fleet', label: 'bro: native-1' })],
+      }),
+    });
+    assert.equal(r.leds, 0);
+    assert.ok(!calls.some(c => c[1] === 'report-agent'));
+  });
+
   test('a status pane missing from pane list gets no push', () => {
     const root = armedRoot();
     const { r, calls } = fleetPass({
@@ -823,10 +801,8 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wM',
-        ...{
-          panes: [pane({ id: 'wM:p2', ws: 'wM' })],
-          statuses: statusesOf({ root, paneId: 'wM:p1', ws: 'wM' }),
-        },
+        panes: [pane({ id: 'wM:p2', ws: 'wM' })],
+        statuses: statusesOf({ root, paneId: 'wM:p1', ws: 'wM' }),
       }),
     });
     assert.equal(r.leds, 0);
@@ -841,13 +817,11 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wL',
-        ...{
-          panes: [
-            pane({ id: 'p-mirror', ws: 'wL', label: 'bro: native-1' }),
-            pane({ id: 'p-devin', ws: 'wL', agent: 'devin', label: 'bro: session' }),
-            pane({ id: 'p-user', ws: 'wL', label: 'scratch' }),
-          ],
-        },
+        panes: [
+          pane({ id: 'p-mirror', ws: 'wL', label: 'bro: native-1' }),
+          pane({ id: 'p-devin', ws: 'wL', agent: 'devin', label: 'bro: session' }),
+          pane({ id: 'p-user', ws: 'wL', label: 'scratch' }),
+        ],
       }),
     });
     assert.equal(r.leds, 1);
@@ -872,10 +846,8 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wI',
-        ...{
-          panes: [pane({ id: 'p-idle', ws: 'wI', label: 'bro: native-1' })],
-          processInfo: { 'p-idle': idlePane },
-        },
+        panes: [pane({ id: 'p-idle', ws: 'wI', label: 'bro: native-1' })],
+        processInfo: { 'p-idle': idlePane },
       }),
     });
     assert.equal(r.leds, 0);
@@ -894,10 +866,8 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wU',
-        ...{
-          panes: [pane({ id: 'p-unknown', ws: 'wU', label: 'bro: native-1' })],
-          processInfo: {},
-        },
+        panes: [pane({ id: 'p-unknown', ws: 'wU', label: 'bro: native-1' })],
+        processInfo: {},
       }),
     });
     assert.equal(r.leds, 0);
@@ -913,9 +883,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
       f: statusFixture({
         root,
         ws: 'wS',
-        ...{
-          panes: [pane({ id: 'p-user', ws: 'wS', label: 'scratch' })],
-        },
+        panes: [pane({ id: 'p-user', ws: 'wS', label: 'scratch' })],
       }),
     });
     assert.equal(r.leds, 0);
@@ -1022,10 +990,8 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     const f = statusFixture({
       root,
       ws: 'wQ',
-      ...{
-        panes: [pane({ id: 'wQ:p1', ws: 'wQ' })],
-        statuses: statusesOf({ root, paneId: 'wQ:p1', ws: 'wQ' }),
-      },
+      panes: [pane({ id: 'wQ:p1', ws: 'wQ' })],
+      statuses: statusesOf({ root, paneId: 'wQ:p1', ws: 'wQ' }),
     });
     const seqOfReport = (calls: string[][]): number => {
       const c = calls.find(x => x[1] === 'report-agent');

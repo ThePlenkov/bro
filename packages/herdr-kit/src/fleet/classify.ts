@@ -288,6 +288,15 @@ export function broManagedPaneLabel(label: string | undefined): boolean {
   return label?.startsWith('bro: ') === true || label?.startsWith('✖ bro: ') === true;
 }
 
+/** Ledger evidence is compatible only when the live row carries no
+ *  conflicting label. Missing rows and positively relabeled panes are
+ *  both exclusions; an unlabeled row is the old-herdr compatibility case. */
+function ledgerCompatibleRow(row: HerdrPaneRow | undefined): boolean {
+  if (row === undefined) return false;
+  if (row.label === undefined) return true;
+  return row.label === '';
+}
+
 /** Live rows that are bro-managed panes — label-discovered rows plus
  *  any ledger-recorded compatibility candidates. Output order follows
  *  `pane list`; recorded extras append once. */
@@ -301,7 +310,7 @@ export function managedPaneRows(rows: HerdrPaneRow[], recorded: string[] = []): 
     const row = byId.get(id);
     // setting an already label-discovered id rewrites the same row in
     // place; Map keeps its original ordering position
-    if (row !== undefined) out.set(id, row);
+    if (ledgerCompatibleRow(row)) out.set(id, row);
   }
   return [...out.values()];
 }
