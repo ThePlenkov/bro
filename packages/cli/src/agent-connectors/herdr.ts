@@ -206,20 +206,38 @@ function herdrAgentState(name: string, cwd: string): string {
   return typeof state === 'string' ? state : 'unknown';
 }
 
+/** The states a cancelled turn settles INTO — herdr's documented
+ *  default wait match. Anything else ('working' still, 'unknown', an
+ *  unreadable shape) is not a confirmed interruption. */
+const SETTLED_STATES = new Set(['idle', 'done', 'blocked']);
+
 /** Cancel the in-flight turn and confirm the settle — true only when
- *  the agent is observed out of 'working'. The wait uses herdr's
+ *  the agent is observed IN the settled set. The wait uses herdr's
  *  documented default match (idle|done|blocked) rather than repeated
  *  explicit --until flags. A wait that never resolves is verified by
  *  one fresh read: the esc may have landed after the turn ended on
- *  its own, but when the agent still reads 'working' the interrupt
- *  is honestly unconfirmed and reported as such. */
+ *  its own, but 'unknown' is not a settle either — when the agent is
+ *  not observed idle/done/blocked the interrupt is honestly
+ *  unconfirmed and reported as such. */
 function interruptTurn(name: string, cwd: string): boolean {
   herdrCall({ args: ['agent', 'send-keys', name, 'esc'], cwd });
   try {
     herdrCall({ args: ['agent', 'wait', name, '--timeout', '15000'], cwd });
     return true;
   } catch {
-    return herdrAgentState(name, cwd) !== 'working';
+    return SETTLED_STATES.has(herdrAgentState(name, cwd));
+  }
+}
+
+/** Best-effort state re-read AFTER a proven delivery — informational
+ *  only: the prompt already landed (`--wait --until working` returned),
+ *  so a transport failure here must not reject the steer and invite a
+ *  double-submitting retry. 'unknown' is the honest printout. */
+function stateAfterDelivery(name: string, cwd: string): string {
+  try {
+    return herdrAgentState(name, cwd);
+  } catch {
+    return 'unknown';
   }
 }
 
@@ -336,9 +354,9 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         cwd: dir,
       });
       // re-read AFTER the prompt: the pre-prompt state is stale the
-      // moment the delivery wait returns, and the caller prints this
-      // as the current state
-      return { state: herdrAgentState(name, dir), interrupted };
+      // moment the delivery wait returns. Best effort — the delivery
+      // is already proven, a flaky read must not fail the steer
+      return { state: stateAfterDelivery(name, dir), interrupted };
     },
 
     capabilities: () => ({ attach: true, respawn: true, supervisor: 'none', steer: true }),
