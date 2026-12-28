@@ -44,7 +44,7 @@ const GLAB_USER = '{"id":7,"username":"u1","email":"u1@corp.example"}';
 const CORP = 'corp@biz.example';
 const RANGE_COMMIT = `abc1234567890abcdef\t${CORP}\t${CORP}`;
 const SAFE_COMMIT = `def4567890abcdef\t1234+octo@users.noreply.github.com\t1234+octo@users.noreply.github.com`;
-const REMOTE_OF: Responses = { 'git remote get-url --push origin': GITHUB_URL };
+const REMOTE_OF: Responses = { 'git remote get-url --push --all origin': GITHUB_URL };
 
 describe('hostKindOf', () => {
   const cases: [string, 'github' | 'gitlab' | undefined][] = [
@@ -90,7 +90,7 @@ describe('ghProbeArgs', () => {
 
 describe('resolveHostPolicy', () => {
   test('github stamps the noreply identity and trusts only it when private', () => {
-    const { run } = fakeRun({ 'gh api user': GH_USER });
+    const { run } = fakeRun({ 'gh api user --hostname github.com': GH_USER });
     const policy = resolveHostPolicy({ kind: 'github', host: 'github.com' }, run);
     assert.deepEqual(policy, {
       kind: 'github',
@@ -102,7 +102,7 @@ describe('resolveHostPolicy', () => {
   });
 
   test('github adds the account public email to the safe set', () => {
-    const { run } = fakeRun({ 'gh api user': GH_USER_PUBLIC });
+    const { run } = fakeRun({ 'gh api user --hostname github.com': GH_USER_PUBLIC });
     const policy = resolveHostPolicy({ kind: 'github', host: 'github.com' }, run);
     assert.deepEqual(policy?.safe, ['1234+octo@users.noreply.github.com', 'octo@public.example']);
   });
@@ -116,14 +116,14 @@ describe('resolveHostPolicy', () => {
     assert.equal(
       resolveHostPolicy(
         { kind: 'github', host: 'github.com' },
-        fakeRun({ 'gh api user': 'not json' }).run
+        fakeRun({ 'gh api user --hostname github.com': 'not json' }).run
       ),
       undefined
     );
     assert.equal(
       resolveHostPolicy(
         { kind: 'github', host: 'github.com' },
-        fakeRun({ 'gh api user': '{"login":"octo"}' }).run
+        fakeRun({ 'gh api user --hostname github.com': '{"login":"octo"}' }).run
       ),
       undefined
     );
@@ -145,13 +145,28 @@ describe('resolveHostPolicy', () => {
     const { run } = fakeRun({ 'glab api user': '{"id":7,"username":"u1","email":null}' });
     assert.equal(resolveHostPolicy({ kind: 'gitlab', host: 'gitlab.com' }, run), undefined);
   });
+
+  test('host probes carry the exact destination being judged', () => {
+    const seen: string[] = [];
+    const run: HostRun = (tool, args, host) => {
+      seen.push(`${tool}:${host ?? ''}:${args.join(' ')}`);
+      const out = tool === 'gh' ? GH_USER : GLAB_USER;
+      return { code: 0, out, err: '' };
+    };
+    assert.ok(resolveHostPolicy({ kind: 'github', host: 'github.corp.example' }, run));
+    assert.ok(resolveHostPolicy({ kind: 'gitlab', host: 'gitlab.corp.example' }, run));
+    assert.deepEqual(seen, [
+      'gh:github.corp.example:api user --hostname github.corp.example',
+      'glab:gitlab.corp.example:api user',
+    ]);
+  });
 });
 
 describe('isSafeEmail', () => {
   test('the host noreply suffix is safe, a foreign host noreply is not', () => {
     const policy = resolveHostPolicy(
       { kind: 'github', host: 'github.com' },
-      fakeRun({ 'gh api user': GH_USER }).run
+      fakeRun({ 'gh api user --hostname github.com': GH_USER }).run
     );
     assert.ok(policy !== undefined);
     assert.equal(isSafeEmail(policy, '1234+octo@users.noreply.github.com'), true);
@@ -204,7 +219,7 @@ describe('offPolicyCommits', () => {
   const githubPolicy = () =>
     resolveHostPolicy(
       { kind: 'github', host: 'github.com' },
-      fakeRun({ 'gh api user': GH_USER }).run
+      fakeRun({ 'gh api user --hostname github.com': GH_USER }).run
     );
   const gitlabPolicy = () =>
     resolveHostPolicy(
@@ -256,7 +271,7 @@ describe('guardWorkBranchPush', () => {
     'git rev-parse --verify --quiet refs/remotes/origin/main': 'deadbeef\n',
     [logKey]: log,
     'git config --get-all user.email': `${CORP}\n`,
-    'gh api user': GH_USER,
+    'gh api user --hostname github.com': GH_USER,
   });
 
   test('fails fast on a github-host pack carrying a private identity', () => {
@@ -282,7 +297,7 @@ describe('guardWorkBranchPush', () => {
       'git rev-parse --verify --quiet refs/remotes/origin/work/a;boom': 'deadbeef\n',
       'git log --format=%H%x09%ae%x09%ce refs/remotes/origin/work/a;boom..HEAD': RANGE_COMMIT,
       'git config --get-all user.email': `${CORP}\n`,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
     });
     const refusal = guardWorkBranchPush('/wt', 'origin', run);
     assert.match(refusal ?? '', /'refs\/remotes\/origin\/work\/a;boom'/);
@@ -302,7 +317,7 @@ describe('guardWorkBranchPush', () => {
   test('gitlab refuses unverified committers and never echoes emails', () => {
     const noreplyCommit = `aaa222\t1234+octo@users.noreply.github.com\t1234+octo@users.noreply.github.com`;
     const { run } = fakeRun({
-      'git remote get-url --push origin': 'https://gitlab.com/mirror/repo.git',
+      'git remote get-url --push --all origin': 'https://gitlab.com/mirror/repo.git',
       'git branch --show-current': 'work/x\n',
       'git symbolic-ref refs/remotes/origin/HEAD': 'refs/remotes/origin/main',
       'git rev-parse --verify --quiet refs/remotes/origin/main': 'deadbeef\n',
@@ -318,7 +333,7 @@ describe('guardWorkBranchPush', () => {
 
   test('an unclassified remote never spawns a host probe', () => {
     const { run, calls } = fakeRun({
-      'git remote get-url --push origin': 'https://bitbucket.org/octo/repo.git',
+      'git remote get-url --push --all origin': 'https://bitbucket.org/octo/repo.git',
     });
     assert.equal(guardWorkBranchPush('/wt', 'origin', run), undefined);
     assert.ok(calls.every(key => !key.startsWith('gh ') && !key.startsWith('glab ')));
@@ -328,7 +343,7 @@ describe('guardWorkBranchPush', () => {
     assert.equal(guardWorkBranchPush('/wt', 'origin', fakeRun(REMOTE_OF).run), undefined);
     const noRange = fakeRun({
       ...REMOTE_OF,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git branch --show-current': 'work/x\n',
     });
     assert.equal(guardWorkBranchPush('/wt', 'origin', noRange.run), undefined);
@@ -362,7 +377,7 @@ describe('alignWorktreeIdentity', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': `${CORP}\n`,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git config extensions.worktreeConfig true': '',
       'git config --worktree user.email 1234+octo@users.noreply.github.com': '',
       'git config --worktree user.name octo': '',
@@ -381,7 +396,7 @@ describe('alignWorktreeIdentity', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': '1234+octo@users.noreply.github.com\n',
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
     });
     assertSilentNoProbe({ result: alignWorktreeIdentity('/wt', 'origin', run), calls });
   });
@@ -390,7 +405,7 @@ describe('alignWorktreeIdentity', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': { code: 1, out: '', err: 'unset' },
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git config extensions.worktreeConfig true': '',
       'git config --worktree user.email 1234+octo@users.noreply.github.com': '',
       'git config --worktree user.name octo': '',
@@ -404,7 +419,7 @@ describe('alignWorktreeIdentity', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': 'octo@public.example\n',
-      'gh api user': GH_USER_PUBLIC,
+      'gh api user --hostname github.com': GH_USER_PUBLIC,
     });
     assert.equal(alignWorktreeIdentity('/wt', 'origin', run), undefined);
     assert.deepEqual(stampCalls(calls), []);
@@ -414,7 +429,7 @@ describe('alignWorktreeIdentity', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': `${CORP}\n`,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git config extensions.worktreeConfig true': '',
       'git config --worktree user.email 1234+octo@users.noreply.github.com': '',
       'git config --worktree user.name octo': { code: 1, out: '', err: 'denied' },
@@ -439,7 +454,7 @@ describe('alignWorktreeIdentity', () => {
     const { run } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': `${CORP}\n`,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git config extensions.worktreeConfig true': { code: 1, out: '', err: 'read-only' },
     });
     const line = alignWorktreeIdentity('/wt', 'origin', run);
@@ -448,7 +463,7 @@ describe('alignWorktreeIdentity', () => {
 
   test('a gitlab origin stamps without echoing the verified email', () => {
     const { run, calls } = fakeRun({
-      'git remote get-url --push origin': 'https://gitlab.com/mirror/repo.git',
+      'git remote get-url --push --all origin': 'https://gitlab.com/mirror/repo.git',
       'git config --get-all user.email': '1234+octo@users.noreply.github.com\n',
       'glab api user': GLAB_USER,
       'git config extensions.worktreeConfig true': '',
@@ -464,7 +479,7 @@ describe('alignWorktreeIdentity', () => {
 
   test('a corporate identity satisfies a gitlab origin after the policy resolves', () => {
     const { run, calls } = fakeRun({
-      'git remote get-url --push origin': 'https://gitlab.com/mirror/repo.git',
+      'git remote get-url --push --all origin': 'https://gitlab.com/mirror/repo.git',
       'git config --get-all user.email': `${CORP}\n`,
       'glab api user': '{"id":7,"username":"u1","email":"corp@biz.example"}',
     });
@@ -480,7 +495,7 @@ describe('alignWorktreeIdentity', () => {
     const { run, calls } = fakeRun({
       ...REMOTE_OF,
       'git config --get-all user.email': `${CORP}\n`,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git rev-parse --path-format=absolute --git-common-dir': '/srv/repo.git\n',
       'git config --file /srv/repo.git/config --get core.bare': 'true\n',
     });
@@ -493,14 +508,14 @@ describe('alignWorktreeIdentity', () => {
 
   test('a multi-pushurl remote judges every destination', () => {
     const { run } = fakeRun({
-      'git remote get-url --push origin':
+      'git remote get-url --push --all origin':
         'https://gitlab.com/mirror/repo.git\nhttps://github.com/octo/repo.git\n',
       'git branch --show-current': 'work/x\n',
       'git symbolic-ref refs/remotes/origin/HEAD': 'refs/remotes/origin/main',
       'git rev-parse --verify --quiet refs/remotes/origin/main': 'deadbeef\n',
       'git log --format=%H%x09%ae%x09%ce refs/remotes/origin/main..HEAD': `aaa222\t1234+octo@users.noreply.github.com\t1234+octo@users.noreply.github.com`,
       'glab api user': GLAB_USER,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
     });
     // the gitlab destination refuses the noreply committer even though
     // the github destination would accept it
@@ -510,9 +525,9 @@ describe('alignWorktreeIdentity', () => {
 
   test('the stamped host is normalized to lowercase', () => {
     const { run } = fakeRun({
-      'git remote get-url --push origin': 'https://GITHUB.COM/octo/repo.git\n',
+      'git remote get-url --push --all origin': 'https://GITHUB.COM/octo/repo.git\n',
       'git config --get-all user.email': `${CORP}\n`,
-      'gh api user': GH_USER,
+      'gh api user --hostname github.com': GH_USER,
       'git config extensions.worktreeConfig true': '',
       'git config --worktree user.email 1234+octo@users.noreply.github.com': '',
       'git config --worktree user.name octo': '',
@@ -524,7 +539,7 @@ describe('alignWorktreeIdentity', () => {
 
   test('an unclassified remote stays silent', () => {
     const { run, calls } = fakeRun({
-      'git remote get-url --push origin': 'https://bitbucket.org/octo/repo.git',
+      'git remote get-url --push --all origin': 'https://bitbucket.org/octo/repo.git',
       'git config --get-all user.email': `${CORP}\n`,
     });
     assertSilentNoProbe({ result: alignWorktreeIdentity('/wt', 'origin', run), calls });

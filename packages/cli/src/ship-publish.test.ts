@@ -6,9 +6,13 @@ import { describe, test } from 'node:test';
 import type { CreatePrInput, ReviewFacade } from '@broject/core';
 import type { SpecPullRequest, StageCall } from '@broject/pipeline';
 import type { GitRun } from './ship-drive.ts';
-import { publishSpecPr } from './ship-publish.ts';
+import { publishSpecPr, type PublishIdentitySeams } from './ship-publish.ts';
 
 const call = { ctx: Object.create(null) } as StageCall;
+const NOOP_IDENTITY: PublishIdentitySeams = {
+  align: () => undefined,
+  guard: () => undefined,
+};
 const pr: SpecPullRequest = {
   key: 'BRO-99',
   path: 'specs/BRO-99-x.spec.md',
@@ -63,11 +67,16 @@ describe('publishSpecPr', () => {
       const created: CreatePrInput[] = [];
       const gitCalls: string[][] = [];
       let copied = '';
-      const publish = publishSpecPr(dir, host([], created), (args, cwd) => {
-        gitCalls.push([...args, `@${cwd}`]);
-        if (args[0] === 'commit') copied = readFileSync(join(cwd, pr.path), 'utf8');
-        return '';
-      });
+      const publish = publishSpecPr(
+        dir,
+        host([], created),
+        (args, cwd) => {
+          gitCalls.push([...args, `@${cwd}`]);
+          if (args[0] === 'commit') copied = readFileSync(join(cwd, pr.path), 'utf8');
+          return '';
+        },
+        NOOP_IDENTITY
+      );
       assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/42' });
       assert.equal(created.length, 1);
       assert.equal(created[0]?.head, pr.branch);
@@ -93,7 +102,12 @@ describe('publishSpecPr', () => {
     try {
       const created: CreatePrInput[] = [];
       const gitCalls: string[][] = [];
-      const publish = publishSpecPr(dir, host([], created), crashedRemoteGit('# spec\n', gitCalls));
+      const publish = publishSpecPr(
+        dir,
+        host([], created),
+        crashedRemoteGit('# spec\n', gitCalls),
+        NOOP_IDENTITY
+      );
       assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/42' });
       assert.equal(created.length, 1);
       const verbs = verbsOf(gitCalls);
@@ -116,7 +130,8 @@ describe('publishSpecPr', () => {
       const publish = publishSpecPr(
         dir,
         host([], created),
-        crashedRemoteGit('# unrelated\n', gitCalls)
+        crashedRemoteGit('# unrelated\n', gitCalls),
+        NOOP_IDENTITY
       );
       assert.throws(() => publish(call, pr), /already exists with different content/);
       assert.equal(created.length, 0);
@@ -132,13 +147,18 @@ describe('publishSpecPr', () => {
   test('a worktree-add failure surfaces itself — cleanup does not mask it', () => {
     const dir = repo();
     try {
-      const publish = publishSpecPr(dir, host([], []), args => {
-        if (args[0] === 'worktree' && args[1] === 'add') throw new Error('add exploded');
-        if (args[0] === 'worktree' && args[1] === 'remove') {
-          throw new Error('fatal: not a working tree');
-        }
-        return '';
-      });
+      const publish = publishSpecPr(
+        dir,
+        host([], []),
+        args => {
+          if (args[0] === 'worktree' && args[1] === 'add') throw new Error('add exploded');
+          if (args[0] === 'worktree' && args[1] === 'remove') {
+            throw new Error('fatal: not a working tree');
+          }
+          return '';
+        },
+        NOOP_IDENTITY
+      );
       assert.throws(() => publish(call, pr), /add exploded/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -150,10 +170,15 @@ describe('publishSpecPr', () => {
     try {
       const incapable = { ...host([], []), createPr: undefined } as ReviewFacade;
       let gitCalls = 0;
-      const publish = publishSpecPr(dir, incapable, () => {
-        gitCalls += 1;
-        return '';
-      });
+      const publish = publishSpecPr(
+        dir,
+        incapable,
+        () => {
+          gitCalls += 1;
+          return '';
+        },
+        NOOP_IDENTITY
+      );
       assert.throws(() => publish(call, pr), /cannot create pull requests/);
       assert.equal(gitCalls, 0);
     } finally {
@@ -166,13 +191,79 @@ describe('publishSpecPr', () => {
     try {
       const created: CreatePrInput[] = [];
       let gitCalls = 0;
-      const publish = publishSpecPr(dir, host([17], created), () => {
-        gitCalls += 1;
-        return '';
-      });
+      const publish = publishSpecPr(
+        dir,
+        host([17], created),
+        () => {
+          gitCalls += 1;
+          return '';
+        },
+        NOOP_IDENTITY
+      );
       assert.deepEqual(publish(call, pr), { pr: 'https://github.test/owner/repo/pull/17' });
       assert.equal(gitCalls, 0);
       assert.equal(created.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('aligns the temporary worktree before committing and guards before pushing', () => {
+    const dir = repo();
+    try {
+      const events: string[] = [];
+      const publish = publishSpecPr(
+        dir,
+        host([], []),
+        args => {
+          events.push(`git:${args[0]}`);
+          return '';
+        },
+        {
+          align: () => {
+            events.push('align');
+            return undefined;
+          },
+          guard: () => {
+            events.push('guard');
+            return undefined;
+          },
+        }
+      );
+      publish(call, pr);
+      assert.deepEqual(events, [
+        'git:worktree',
+        'git:ls-remote',
+        'align',
+        'git:add',
+        'git:commit',
+        'guard',
+        'git:push',
+        'git:worktree',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an identity-guard refusal stops the publish before the network push', () => {
+    const dir = repo();
+    try {
+      const events: string[] = [];
+      const publish = publishSpecPr(
+        dir,
+        host([], []),
+        args => {
+          events.push(`git:${args[0]}`);
+          return '';
+        },
+        {
+          align: () => undefined,
+          guard: () => 'push refused by the identity guard',
+        }
+      );
+      assert.throws(() => publish(call, pr), /push refused by the identity guard/);
+      assert.ok(!events.includes('git:push'), `no push: ${events.join(', ')}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

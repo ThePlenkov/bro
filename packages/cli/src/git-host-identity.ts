@@ -22,8 +22,10 @@ export interface ProcResult {
 }
 
 /** One tolerant runner for every probe the seam makes — tests script it;
- *  production binds each tool to its codebase-owned spawn seam. */
-export type HostRun = (tool: 'git' | 'gh' | 'glab', args: string[]) => ProcResult;
+ *  production binds each tool to its codebase-owned spawn seam. The
+ *  optional host is the exact destination being judged, so a multi-pushurl
+ *  remote never borrows the first URL's account or instance. */
+export type HostRun = (tool: 'git' | 'gh' | 'glab', args: string[], host?: string) => ProcResult;
 
 export interface HostIdentity {
   readonly name: string;
@@ -113,18 +115,16 @@ export function ghProbeArgs(host: string | undefined, args: string[]): string[] 
 }
 
 /** Production runner — git probes run inside the worktree; the host CLI
- *  probes are bounded and pinned to the remote's own host: gh resolves
- *  its API host off the push URL (--hostname), glab pins GITLAB_HOST, so
- *  self-hosted instances are hit deterministically. */
-export function hostRun(cwd: string, remote: string): HostRun {
-  return (tool, args) => {
+ *  probes are bounded and pinned to the destination being judged: gh's
+ *  --hostname is already in the policy probe argv, glab pins GITLAB_HOST,
+ *  so self-hosted instances are hit deterministically. */
+export function hostRun(cwd: string): HostRun {
+  return (tool, args, host) => {
     if (tool === 'git') {
       return gitTry(['-C', cwd, ...args]);
     }
-    const url = gitTry(['-C', cwd, 'remote', 'get-url', '--push', remote]).out.trim();
-    const host = remoteHost(url);
     if (tool === 'gh') {
-      return cliProbe('gh', ghProbeArgs(host, args), cwd, undefined);
+      return cliProbe('gh', args, cwd, undefined);
     }
     return cliProbe(
       'glab',
@@ -166,8 +166,11 @@ const isName = (value: unknown): value is string => typeof value === 'string' &&
 const isEmail = (value: unknown): value is string =>
   typeof value === 'string' && value.includes('@');
 
-function githubUser(run: HostRun): { id: number; login: string; email?: string } | undefined {
-  const user = probeJson(run('gh', ['api', 'user']).out);
+function githubUser(
+  run: HostRun,
+  host: string
+): { id: number; login: string; email?: string } | undefined {
+  const user = probeJson(run('gh', ghProbeArgs(host, ['api', 'user']), host).out);
   if (user === undefined) {
     return undefined;
   }
@@ -177,8 +180,11 @@ function githubUser(run: HostRun): { id: number; login: string; email?: string }
   return { id: user.id, login: user.login, email: isEmail(user.email) ? user.email : undefined };
 }
 
-function gitlabUser(run: HostRun): { id: number; username: string; email: string } | undefined {
-  const user = probeJson(run('glab', ['api', 'user']).out);
+function gitlabUser(
+  run: HostRun,
+  host: string
+): { id: number; username: string; email: string } | undefined {
+  const user = probeJson(run('glab', ['api', 'user'], host).out);
   if (user === undefined) {
     return undefined;
   }
@@ -192,7 +198,7 @@ function gitlabUser(run: HostRun): { id: number; username: string; email: string
 }
 
 function githubPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | undefined {
-  const user = githubUser(run);
+  const user = githubUser(run, classified.host);
   if (user === undefined) {
     return undefined;
   }
@@ -207,7 +213,7 @@ function githubPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | 
 }
 
 function gitlabPolicy(classified: ClassifiedRemote, run: HostRun): HostPolicy | undefined {
-  const user = gitlabUser(run);
+  const user = gitlabUser(run, classified.host);
   if (user === undefined) {
     return undefined;
   }
@@ -347,7 +353,7 @@ function classifyRemote(run: HostRun, remote: string): ClassifiedRemote[] {
   // the push destinations classify — a fetch URL pointed at one host and
   // a pushurl pointed at another must not stamp the wrong identity; git
   // pushes to EVERY configured pushurl, so every destination judges
-  const urls = run('git', ['remote', 'get-url', '--push', remote])
+  const urls = run('git', ['remote', 'get-url', '--push', '--all', remote])
     .out.split('\n')
     .map(line => line.trim())
     .filter(line => line !== '');
@@ -365,7 +371,7 @@ function classifyRemote(run: HostRun, remote: string): ClassifiedRemote[] {
 export function guardWorkBranchPush(
   cwd: string,
   remote: string,
-  run: HostRun = hostRun(cwd, remote)
+  run: HostRun = hostRun(cwd)
 ): string | undefined {
   if (overrideAllowed()) {
     return undefined;
@@ -473,7 +479,7 @@ function stampEmail(policy: HostPolicy): string {
 export function alignWorktreeIdentity(
   cwd: string,
   remote: string,
-  run: HostRun = hostRun(cwd, remote)
+  run: HostRun = hostRun(cwd)
 ): string | undefined {
   // the stamp serves the first classified destination — the primary push
   // target; every destination is still judged at push time by the guard

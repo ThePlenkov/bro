@@ -42,6 +42,10 @@ sites consume it:
 2. **Push guard** — ship drive's `worktreePush` seam (the seam the failing
    push runs through) classifies the remote, resolves the host policy, and
    throws the conversion guidance BEFORE `git push` runs.
+3. **Spec publish** — the spec-author publish seam creates its commit in a
+   temporary worktree. That worktree is aligned BEFORE the commit and the
+   same guard runs BEFORE the branch push, so this automated commit+push
+   path cannot reintroduce the raw remote rejection.
 
 ### Host classification
 
@@ -54,7 +58,9 @@ Classification is keyword-based by design — hostname containing `github`
 name carries neither keyword (a forge with a neutral name, self-hosted or
 not) is unclassified, and both seams skip silently for it; covering such
 hosts would require probing unknown hosts and is intentionally out of
-scope.
+scope. Every configured push URL is enumerated (`git remote get-url --push
+--all`), and each host policy probe is pinned to the destination being
+judged rather than to the remote's first URL.
 
 ### Host policy resolution (best-effort, fail-open)
 
@@ -181,5 +187,8 @@ Unit tests on the seam with a scripted runner (no network, no real gh):
   no-emails-in-output invariant.
 - the worktreePush seam throws the guard's message before any push and the
   default guard stays a no-op for the existing fake-path test.
+- spec publish alignment runs before its temporary-worktree commit, the
+  guard runs before its push, a refusal performs no network push, and the
+  seams stay injectable so publish tests never probe a real host CLI.
 
 Targeted cli tests, lint, typecheck, build, format locally; no push.
