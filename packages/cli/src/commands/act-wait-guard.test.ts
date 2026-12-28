@@ -82,6 +82,10 @@ test('the guard flag lists every outstanding pr and clears for its own', () => {
 test('arming the guard flag keeps it out of git status via the local exclude', () => {
   const { dir, git } = gitFixture('bro-guard-git');
   try {
+    // local ignore rules predate the wait — they must survive the append
+    const exclude = join(dir, '.git', 'info', 'exclude');
+    writeFileSync(exclude, 'bro.config.local.*\n');
+
     armGuardFlag(dir, 7);
     // the whole point: the wait's own flag never reads as dirt — cleanup
     // keeps a "dirty" worktree, so an untracked flag would block it
@@ -89,8 +93,12 @@ test('arming the guard flag keeps it out of git status via the local exclude', (
 
     // re-arming stays idempotent in the exclude
     armGuardFlag(dir, 8);
-    const exclude = readFileSync(join(dir, '.git', 'info', 'exclude'), 'utf8');
-    assert.equal(exclude.split('\n').filter(l => l.trim() === '.bro/mr-act-open.flag').length, 1);
+    const lines = readFileSync(exclude, 'utf8')
+      .split('\n')
+      .map(l => l.trim());
+    assert.equal(lines.filter(l => l === '.bro/mr-act-open.flag').length, 1);
+    // the pre-existing local rules are still there
+    assert.equal(lines.filter(l => l === 'bro.config.local.*').length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

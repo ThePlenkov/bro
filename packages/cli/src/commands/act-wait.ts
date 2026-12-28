@@ -94,18 +94,54 @@ function readGuardPrs(path: string): number[] {
     .map(line => Number(line));
 }
 
+/** The guard flag's read-modify-write runs under one repo-scoped lock —
+ *  two concurrent waits arm or clear through the same critical section,
+ *  so neither write can resurrect a stale pr list (greptile #1878).
+ *  An unavailable lock never blocks the wait: the section runs unlocked,
+ *  last-wins on the prs it saw. */
+function withGuardLock(dir: string, section: () => void): void {
+  const common = gitCommonDir(dir);
+  if (common === null) {
+    section(); // outside a repo the flag is single-owner anyway
+    return;
+  }
+  let release: () => void;
+  try {
+    release = acquireFileLock(join(common, 'bro', 'guard-flag.lock'), {
+      label: 'guard flag lock',
+    });
+  } catch {
+    release = () => {};
+  }
+  try {
+    section();
+  } finally {
+    release();
+  }
+}
+
 export function armGuardFlag(dir: string, pr: number): void {
   const path = guardFlagPath(dir);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is bro's own cwd and the tail is a constant; the flag lives under the repo's .bro/ dir
   mkdirSync(dirname(path), { recursive: true });
-  // an unreadable flag is someone's live ownership — refusing the arm
-  // keeps it, and the spawn's error path reports the refusal
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
-  const prs = existsSync(path) ? readGuardPrs(path) : [];
-  if (!prs.includes(pr)) prs.push(pr);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is resolved pr numbers, never caller input
-  writeFileSync(path, `${prs.join('\n')}\n`);
-  excludeGuardFlagFromGit(dir);
+  withGuardLock(dir, () => {
+    let prs: number[] = [];
+    try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
+      prs = existsSync(path) ? readGuardPrs(path) : [];
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // an unreadable flag is someone's live ownership — refusing the
+        // arm keeps it, and the spawn's error path reports the refusal
+        throw err;
+      }
+      prs = []; // vanished between the probe and the read — nothing to lose (kilo #1878)
+    }
+    if (!prs.includes(pr)) prs.push(pr);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is resolved pr numbers, never caller input
+    writeFileSync(path, `${prs.join('\n')}\n`);
+    excludeGuardFlagFromGit(dir);
+  });
 }
 
 /** The flag is the wait's own runtime state — keep it out of every
@@ -125,8 +161,8 @@ function excludeGuardFlagFromGit(dir: string): void {
     const existing = readFileSync(exclude, 'utf8');
     if (existing.split('\n').some(line => line.trim() === GUARD_FLAG_RELATIVE)) return;
     const prefix = existing === '' || existing.endsWith('\n') ? '' : '\n';
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; appends the constant flag path
-    writeFileSync(exclude, `${prefix}${GUARD_FLAG_RELATIVE}\n`);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; appends the flag rule, preserving every local ignore rule
+    writeFileSync(exclude, `${existing}${prefix}${GUARD_FLAG_RELATIVE}\n`);
   } catch {
     /* exclude is polish — the flag arms either way */
   }
@@ -134,31 +170,36 @@ function excludeGuardFlagFromGit(dir: string): void {
 
 export function clearGuardFlag(dir: string, pr: number): void {
   const path = guardFlagPath(dir);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
-  if (!existsSync(path)) return;
-  let prs: number[];
-  try {
-    prs = readGuardPrs(path);
-  } catch {
-    // ownership unproven means deletion unproven — an unreadable flag
-    // stays for its owner (greptile/amazon-q #1878)
-    return;
-  }
-  if (prs.length === 0) {
-    // an ownerless flag (empty or corrupt) belongs to whoever clears first
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
-    unlinkSync(path);
-    return;
-  }
-  const rest = prs.filter(p => p !== pr);
-  if (rest.length === prs.length) return; // another watcher's prs stay untouched
-  if (rest.length === 0) {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
-    unlinkSync(path);
-    return;
-  }
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; rewrites the surviving prs
-  writeFileSync(path, `${rest.join('\n')}\n`);
+  withGuardLock(dir, () => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
+    if (!existsSync(path)) return;
+    let prs: number[];
+    try {
+      prs = readGuardPrs(path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // ownership unproven means deletion unproven — an unreadable flag
+        // stays for its owner (greptile/amazon-q #1878)
+        return;
+      }
+      return; // vanished between the probe and the read — nothing to clear
+    }
+    if (prs.length === 0) {
+      // an ownerless flag (empty or corrupt) belongs to whoever clears first
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+      unlinkSync(path);
+      return;
+    }
+    const rest = prs.filter(p => p !== pr);
+    if (rest.length === prs.length) return; // another watcher's prs stay untouched
+    if (rest.length === 0) {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+      unlinkSync(path);
+      return;
+    }
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; rewrites the surviving prs
+    writeFileSync(path, `${rest.join('\n')}\n`);
+  });
 }
 
 /** Both wait paths open the same way — authenticate the review connector,
