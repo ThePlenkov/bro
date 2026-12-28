@@ -19,8 +19,15 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ghJson } from '@broject/core';
+import {
+  baseDebtRecord,
+  dedupeByThreads as dedupeByThreadsCore,
+  fingerprint,
+  resolvedThreadIds as resolvedThreadIdsCore,
+  type DebtCollectorContext,
+  type DedupeDupe,
+} from '@broject/debt-core';
 import type { DebtPriority, DebtRecord } from './types.ts';
-import { bodyPreview, deriveArea, fingerprint } from './text.ts';
 import { collectCodacy, dedupeCodacyThreads } from './codacy.ts';
 import { collectCodescene, dedupeCodesceneThreads } from './codescene.ts';
 import { collectSonarcloud, dedupeReviewThreads } from './sonarcloud.ts';
@@ -58,18 +65,10 @@ export function parseSources(raw: unknown): DebtSourceName[] {
   return out.length > 0 ? out : ['review-threads'];
 }
 
-export interface CollectCtx {
-  repo: string;
-  runId: string;
-  harvestedAt: string;
-  /** Checkout root for source-specific config files
-   *  (sonar-project.properties). Defaults to cwd at the use site. */
-  dir?: string;
-  /** `debt.sourceConfig` from bro.config — per-source knob bags a
-   *  collector reads by its own name (`sourceConfig.sonarcloud`),
-   *  ignored by the rest. Field validation is the collector's job. */
-  sourceConfig?: Record<string, Record<string, unknown>>;
-}
+/** Collector context — the transport-neutral contract lives in
+ *  @broject/debt-core; bro's config loader is what populates it. */
+export type CollectCtx = DebtCollectorContext;
+export type { DedupeDupe } from '@broject/debt-core';
 
 /** `gh api --paginate --slurp` — all pages of a list endpoint as one flat
  *  array. Truncating at page 1 would drop real findings and falsely
@@ -127,6 +126,7 @@ export function curlJson(
   const dir = mkdtempSync(join(tmpdir(), 'bro-curl-hdr-'));
   try {
     const hdr = join(dir, 'headers');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- hdr is the fixed `headers` leaf inside the fresh mkdtemp-private curl header dir
     writeFileSync(hdr, headers.map(h => `${h}\n`).join(''), { mode: 0o600 });
     const args = [
       '-sS',
@@ -171,37 +171,16 @@ export function curlJson(
   }
 }
 
-/** One record a PR-decorating source dropped plus the open row that
- *  covers it. */
-export interface DedupeDupe {
-  record: DebtRecord;
-  coveredBy: string;
-}
-
 /** Review-thread dedupe shared by the sources whose services decorate
  *  PRs (specs: bro-huy5o.4 sonarcloud, bro-huy5o.5 codacy + codescene).
- *  A fresh record is dropped when an OPEN review-thread row — `source`
- *  absent or the PR sweep — covers it per the source's `covers`
- *  predicate. */
+ *  The implementation is the consumable core helper; this wrapper keeps
+ *  @broject/debt's established export stable. */
 export function dedupeByThreads(
   records: DebtRecord[],
   existing: DebtRecord[],
   covers: (rec: DebtRecord, thread: DebtRecord) => boolean
 ): { kept: DebtRecord[]; duped: DedupeDupe[] } {
-  const threads = existing.filter(
-    r => r.status === 'open' && (r.source === undefined || r.source === 'review-threads')
-  );
-  const kept: DebtRecord[] = [];
-  const duped: DedupeDupe[] = [];
-  for (const rec of records) {
-    const cover = threads.find(t => covers(rec, t));
-    if (cover !== undefined) {
-      duped.push({ record: rec, coveredBy: cover.thread_id });
-    } else {
-      kept.push(rec);
-    }
-  }
-  return { kept, duped };
+  return dedupeByThreadsCore(records, existing, covers);
 }
 
 /** Sources whose findings a PR-decorating bot may have already landed
@@ -232,32 +211,7 @@ export function baseRecord(
     source: DebtSource;
   }
 ): DebtRecord {
-  return {
-    thread_id: opts.threadId,
-    thread_url: opts.url,
-    status: 'open',
-    priority: opts.priority,
-    needs: 'code_change',
-    source_pr: 0,
-    source_pr_url: '',
-    source_pr_title: opts.source,
-    merged_at: opts.createdAt,
-    merged_sha: '',
-    path: opts.path,
-    line: opts.line ?? null,
-    author: opts.author,
-    body: opts.body,
-    body_preview: bodyPreview(opts.body),
-    fingerprint: fingerprint({ body: opts.body, path: opts.path }),
-    area: deriveArea(opts.path),
-    harvested_at: ctx.harvestedAt,
-    harvest_run_id: ctx.runId,
-    times_seen: 1,
-    fix_pr: null,
-    fixed_at: null,
-    notes: null,
-    source: opts.source,
-  };
+  return baseDebtRecord(ctx, opts);
 }
 
 // --- sverka ------------------------------------------------------------------
@@ -322,6 +276,7 @@ export function sarifArtifactPath(root: string, file: string): string {
 /** `.sarif` files directly inside one directory — readdir failures
  *  propagate so the caller can fail the snapshot as incomplete. */
 function sarifFilesIn(dir: string): string[] {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the SARIF scan location selected by the collector's fixed sweep table
   return readdirSync(dir, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.sarif'))
     .map(entry => join(dir, entry.name));
@@ -338,6 +293,7 @@ interface SarifScan {
 }
 
 function scanArtifactDir(dir: string): SarifScan {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is the SARIF scan location selected by the collector's fixed sweep table
   if (!existsSync(dir)) {
     return { files: [], present: false };
   }
@@ -354,6 +310,7 @@ function scanArtifactDir(dir: string): SarifScan {
 
 function scanArtifactFile(file: string): SarifScan {
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the explicit SARIF artifact path the import/scan is asked to inspect
     return existsSync(file) && statSync(file).isFile()
       ? { files: [file], present: true }
       : { files: [], present: false };
@@ -423,6 +380,7 @@ export function importSarifFiles(ctx: CollectCtx, root: string, files: string[])
 function collectSarifFile(ctx: CollectCtx, root: string, file: string): DebtRecord[] {
   let raw: string;
   try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- file is the explicit SARIF artifact path the import/scan is asked to read
     raw = readFileSync(file, 'utf8');
   } catch (err) {
     throw new SourceSkipped(
@@ -477,8 +435,11 @@ function sarifUriToPath(uri: string, root: string): string {
  *  (sverka's serialization), else the lexicographically first key — a
  *  sorted pick keeps identity stable when upstream adds fingerprint
  *  kinds over time. */
-function pickFingerprint(map: Record<string, string> | undefined): string | undefined {
-  if (map === null || typeof map !== 'object') {
+function pickFingerprint(map: unknown): string | undefined {
+  if (map === null) {
+    return undefined;
+  }
+  if (typeof map !== 'object') {
     return undefined;
   }
   const entries = Object.entries(map).filter(([, v]) => typeof v === 'string' && v !== '');
@@ -489,7 +450,9 @@ function pickFingerprint(map: Record<string, string> | undefined): string | unde
   if (primary !== undefined) {
     return primary[1];
   }
-  return entries.sort(([a], [b]) => a.localeCompare(b))[0]![1];
+  const sorted = [...entries];
+  sorted.sort(([a], [b]) => a.localeCompare(b));
+  return sorted[0]?.[1];
 }
 
 /** The finding identity the artifact itself declares (SARIF
@@ -501,20 +464,37 @@ function declaredFingerprint(res: SarifResult): string | undefined {
   return pickFingerprint(res.fingerprints) ?? pickFingerprint(res.partialFingerprints);
 }
 
+/** SARIF rows are upstream-controlled JSON: null/primitives are malformed,
+ *  not empty evidence. Centralizing that shape gate keeps both SARIF
+ *  readers small while preserving the fail-loud resolve-sweep contract. */
+function assertSarifObject(
+  value: unknown,
+  artifact: string,
+  kind: 'run' | 'result'
+): asserts value is Record<string, unknown> {
+  if (value === null) {
+    throw new SourceSkipped(
+      `SARIF ${kind} in ${artifact} is not an object — refusing partial snapshot`
+    );
+  }
+  if (typeof value !== 'object') {
+    throw new SourceSkipped(
+      `SARIF ${kind} in ${artifact} is not an object — refusing partial snapshot`
+    );
+  }
+}
+
 function sarifRunRecords(
   ctx: CollectCtx,
-  run: SarifRun,
+  rawRun: unknown,
   artifact: string,
   root: string
 ): DebtRecord[] {
   // a null/primitive run element is malformed, not a clean run — `[]`
   // here would read as "findings fixed upstream" to the resolve sweep,
   // the exact lie SourceSkipped exists to refuse
-  if (run === null || typeof run !== 'object') {
-    throw new SourceSkipped(
-      `SARIF run in ${artifact} is not an object — refusing partial snapshot`
-    );
-  }
+  assertSarifObject(rawRun, artifact, 'run');
+  const run = rawRun as SarifRun;
   const tool = run.tool?.driver?.name ?? 'sverka';
   // `results` may be absent (a clean run legitimately reports nothing) but a
   // present non-array value is malformed — silently dropping it would read
@@ -531,18 +511,15 @@ function sarifRunRecords(
 function sarifResultRecord(
   ctx: CollectCtx,
   tool: string,
-  res: SarifResult,
+  rawRes: unknown,
   artifact: string,
   root: string
 ): DebtRecord {
   // a null/primitive result element is malformed like the run/results
   // guards above — dropping it would read as "finding fixed upstream"
   // to the resolve sweep and could retire its ledger row
-  if (res === null || typeof res !== 'object') {
-    throw new SourceSkipped(
-      `SARIF result in ${artifact} is not an object — refusing partial snapshot`
-    );
-  }
+  assertSarifObject(rawRes, artifact, 'result');
+  const res = rawRes as SarifResult;
   const ruleId = typeof res.ruleId === 'string' ? res.ruleId : 'unknown';
   const loc = res.locations?.[0]?.physicalLocation;
   const uri = sarifUriToPath(loc?.artifactLocation?.uri ?? '', root);
@@ -592,7 +569,10 @@ export function sverkaArtifactOf(row: DebtRecord): string | undefined {
   if (segs.length !== 7 || segs[0] !== 'sverka') {
     return undefined;
   }
-  const enc = segs[5]!;
+  const enc = segs.at(5);
+  if (enc === undefined) {
+    return undefined;
+  }
   try {
     return decodeURIComponent(enc);
   } catch {
@@ -691,12 +671,67 @@ function dependabotOpenPrs(
  *  stem refuses both. Scoped pkgs keep their `/` (`babel/core` matches
  *  `.../babel/core-1.0`). Bias: a false keep lists debt noise, a false
  *  suppression hides a security alert. */
-const DEPENDABOT_VERSION_TAIL = /^v?\d+\.\d+([-+.][0-9A-Za-z.-]*)?$/;
+const DIGITS = '0123456789';
+const DEPENDABOT_SUFFIX_CHARS = `${DIGITS}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.`;
+
+function scanDigits(text: string, start: number): number {
+  let end = start;
+  while (end < text.length) {
+    if (!DIGITS.includes(text.charAt(end))) {
+      break;
+    }
+    end += 1;
+  }
+  return end;
+}
+
+/** End offset of the `v?\d+\.\d+` stem, or null when the tail does not
+ *  open with one. */
+function scanDependabotVersionStem(tail: string): number | null {
+  const majorStart = tail.startsWith('v') ? 1 : 0;
+  const majorEnd = scanDigits(tail, majorStart);
+  if (majorEnd === majorStart) {
+    return null;
+  }
+  if (tail.charAt(majorEnd) !== '.') {
+    return null;
+  }
+  const minorStart = majorEnd + 1;
+  const minorEnd = scanDigits(tail, minorStart);
+  return minorEnd === minorStart ? null : minorEnd;
+}
+
+function validDependabotSuffix(tail: string, start: number): boolean {
+  if (start === tail.length) {
+    return true;
+  }
+  if (!'-+.'.includes(tail.charAt(start))) {
+    return false;
+  }
+  for (let i = start + 1; i < tail.length; i += 1) {
+    if (!DEPENDABOT_SUFFIX_CHARS.includes(tail.charAt(i))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Linear equivalent of /^v?\d+\.\d+([-+.][0-9A-Za-z.-]*)?$/ — the
+ *  package-manager version tail is short, but dependabot refs are still
+ *  upstream-controlled text, so the validator does not use a regex. */
+function isDependabotVersionTail(tail: string): boolean {
+  const stemEnd = scanDependabotVersionStem(tail);
+  if (stemEnd === null) {
+    return false;
+  }
+  return validDependabotSuffix(tail, stemEnd);
+}
+
 function dependabotRefMatchesPkg(headRef: string, pkg: string): boolean {
   const needle = `/${pkg}-`;
   let i = headRef.indexOf(needle);
   while (i !== -1) {
-    if (DEPENDABOT_VERSION_TAIL.test(headRef.slice(i + needle.length))) {
+    if (isDependabotVersionTail(headRef.slice(i + needle.length))) {
       return true;
     }
     i = headRef.indexOf(needle, i + 1);
@@ -956,14 +991,5 @@ export function resolvedThreadIds(
   fresh: DebtRecord[],
   inScope?: (row: DebtRecord) => boolean
 ): string[] {
-  const live = new Set(fresh.map(r => r.thread_id));
-  return existing
-    .filter(
-      r =>
-        r.source === source &&
-        r.status === 'open' &&
-        !live.has(r.thread_id) &&
-        (inScope === undefined || inScope(r))
-    )
-    .map(r => r.thread_id);
+  return resolvedThreadIdsCore(existing, source, fresh, inScope);
 }

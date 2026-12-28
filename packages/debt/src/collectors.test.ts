@@ -70,6 +70,16 @@ const DEPENDABOT_ALERT = {
   },
 };
 
+function withBaseDependabotPr(headRefName: string, fn: () => void): void {
+  withFakeGh(
+    {
+      'dependabot/alerts': JSON.stringify([DEPENDABOT_ALERT]),
+      'pr list': JSON.stringify([{ number: 42, headRefName, url: 'u' }]),
+    },
+    fn
+  );
+}
+
 describe('collectDependabot', () => {
   test('open alert → record with source + severity priority', () => {
     withFakeGh({ 'dependabot/alerts': JSON.stringify([DEPENDABOT_ALERT]) }, () => {
@@ -84,17 +94,21 @@ describe('collectDependabot', () => {
   });
 
   test('alert with an open dependabot PR is skipped (the PR is the work item)', () => {
-    withFakeGh(
-      {
-        'dependabot/alerts': JSON.stringify([DEPENDABOT_ALERT]),
-        'pr list': JSON.stringify([
-          { number: 42, headRefName: 'dependabot/npm_and_yarn/lodash-4.17.21', url: 'u' },
-        ]),
-      },
-      () => {
-        assert.equal(collectDependabot(CTX).length, 0);
-      }
-    );
+    withBaseDependabotPr('dependabot/npm_and_yarn/lodash-4.17.21', () => {
+      assert.equal(collectDependabot(CTX).length, 0);
+    });
+  });
+
+  test('a two-part dependabot version terminates and suppresses the alert', () => {
+    withBaseDependabotPr('dependabot/npm_and_yarn/lodash-4.17', () => {
+      assert.equal(collectDependabot(CTX).length, 0);
+    });
+  });
+
+  test('an integer-only tail is not a version and does not suppress the alert', () => {
+    withBaseDependabotPr('dependabot/npm_and_yarn/lodash-4', () => {
+      assert.equal(collectDependabot(CTX).length, 1);
+    });
   });
 
   test('an open PR for a LONGER package name does not suppress this alert', () => {
