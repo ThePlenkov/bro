@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { openArgs } from './herdr-open.ts';
+import { startAgentArgs } from './herdr-start-args.ts';
 import { mainWorktreeRoot, patchAgentRegistry } from '@broject/core';
 import { assertMutableConfig } from '../config-policy.ts';
 import type { AgentConnectorEnv } from './core.ts';
@@ -136,6 +137,7 @@ interface HerdrOpenInput {
   main: string;
   parentWorkspace: string | undefined;
   kind: string;
+  model: string | undefined;
 }
 
 /** Opens the workspace, starts the agent, delivers the prompt. Returns
@@ -146,7 +148,7 @@ interface HerdrOpenInput {
 // The `worktree open` argv lives in herdr-open.ts (bro-2dc) — a leaf
 // module so tests can pin the argv without this connector graph.
 function openHerdrAgent(input: HerdrOpenInput): string | null {
-  const { spec, main, parentWorkspace, kind } = input;
+  const { spec, main, parentWorkspace, kind, model } = input;
   const opened = herdrCall({
     args: openArgs(main, spec.repoRoot, parentWorkspace),
     cwd: spec.repoRoot,
@@ -155,7 +157,7 @@ function openHerdrAgent(input: HerdrOpenInput): string | null {
   const pane = paneId(herdrCall({ args: ['pane', 'list', '--workspace', ws], cwd: spec.repoRoot }));
   const name = workId({ value: spec.molStep });
   herdrCall({
-    args: ['agent', 'start', name, '--kind', kind, '--pane', pane, ...startAgentArgs(kind)],
+    args: ['agent', 'start', name, '--kind', kind, '--pane', pane, ...startAgentArgs(kind, model)],
     cwd: spec.repoRoot,
   });
   try {
@@ -170,14 +172,8 @@ function openHerdrAgent(input: HerdrOpenInput): string | null {
   return name;
 }
 
-/** Argv appended after `--` for the started agent, per kind. `cursor`
- *  defaults to --trust: without it a fresh workspace's trust dialog
- *  races the prompt delivery and swallows the brief (bro-8zs dogfood);
- *  approval policy itself stays the user's cli-config choice. The
- *  separator is required — herdr rejects unknown options before `--`. */
-function startAgentArgs(kind: string): string[] {
-  return kind === 'cursor' ? ['--', '--trust'] : [];
-}
+/** Argv appended after `--` for the started agent, per kind — see
+ *  herdr-start-args.ts (the leaf module tests pin without this graph). */
 
 /** Best-effort stop of a herdr agent whose start outlived its spawn —
  *  the registry row it would belong to was never written, so without
@@ -252,6 +248,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
   const dir = ctx.dir;
   const knobs = knobsOrEmpty(env.agents.herdr);
   const kind = typeof knobs.kind === 'string' && knobs.kind !== '' ? knobs.kind : 'devin';
+  const model = typeof knobs.model === 'string' && knobs.model !== '' ? knobs.model : undefined;
   const parentWorkspace = typeof knobs.workspace === 'string' ? knobs.workspace : undefined;
   const find = (id: string) => findAgentEntry(dir, 'herdr', id);
 
@@ -281,7 +278,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         });
         let startedAgent: string | null = null;
         try {
-          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind });
+          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind, model });
           const hit = Object.entries(readAgentRegistry(dir)).find(
             ([step]) => step === spec.molStep
           );
