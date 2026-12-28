@@ -32,6 +32,7 @@ import {
   agentOfCommand,
   agentSilentMs,
   type HerdrWorktree,
+  type ProbeRotation,
   type ProjectResult,
   parseTs,
   providerCommand,
@@ -329,10 +330,21 @@ function treeInput(t: HerdrWorktree, p: Planes, ctx: PassCtx): TreeInput {
   };
 }
 
+/** Optional scheduler seams — production uses the defaults, tests can
+ *  make the write budget and probe rotation deterministic. */
+export interface ProjectFleetScheduler {
+  writeBudgetMs?: number;
+  reportProbeOffset?: ProbeRotation;
+}
+
 /** One projection pass over every plugin-managed open workspace of the
  *  repo — the kit runs the herdr probes and every write surface; this
  *  wrapper only assembles the bro planes and the TreeInput builder. */
-export function projectFleet(mainRoot: string, now = Date.now()): ProjectResult {
+export function projectFleet(
+  mainRoot: string,
+  now = Date.now(),
+  scheduler: ProjectFleetScheduler = {}
+): ProjectResult {
   const common = gitCommonDir(mainRoot);
   const state = stateCommonDir(mainRoot);
   const ctx: PassCtx = { root: mainRoot, common, state, now };
@@ -351,7 +363,7 @@ export function projectFleet(mainRoot: string, now = Date.now()): ProjectResult 
     };
   }
   return runFleetPass(
-    { ...ctx, armedWorktrees: armedWorktrees(ctx) },
+    { ...ctx, ...scheduler, armedWorktrees: armedWorktrees(ctx) },
     {
       planes: () => readPlanes(ctx),
       input: (t, planes) => treeInput(t, planes, ctx),

@@ -96,6 +96,15 @@ panes regardless of their agent binding because metadata does not seize
 the pane's HookAuthority. In particular, a devin-managed pane is never
 report-agent'd: devin's own authority owns its state.
 
+The probe window is capped at three eligible panes for latency, but its
+starting offset rotates randomly on every pass. Exited `✖ bro: …` mirrors
+therefore cannot permanently starve a live fourth candidate behind the
+same fixed prefix. Every herdr write fanout also observes the fleet pass's
+wall-clock deadline between calls: once the budget expires inside a
+workspace, remaining workspace tokens, pane metadata, process probes, and
+report writes are deferred to the next pass rather than multiplying one
+wedged pane across the drive tick.
+
 ## Tests
 
 Unit/integration tests exercise the projector pass over the fake herdr
@@ -108,7 +117,9 @@ CLI boundary:
 - a live unrecognized managed pane receives `report-agent`;
 - devin/foreign-agent panes, missing panes, empty shells, and panes with
   unreadable process information never receive `report-agent`;
-- user-owned workspaces remain untouched.
+- user-owned workspaces remain untouched;
+- the probe window rotates beyond a fixed three-pane prefix, and the pass
+  deadline stops the per-pane fanout after a stalled workspace write.
 
 ## Non-goals
 

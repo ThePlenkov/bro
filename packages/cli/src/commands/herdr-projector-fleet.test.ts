@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { fleetStatusPath, readFleetState } from '@broject/herdr-kit';
-import { projectFleet } from './herdr-projector.ts';
+import { projectFleet, type ProjectFleetScheduler } from './herdr-projector.ts';
 import { callsOf, withEnv } from '../agent-connectors/herdr-fake.ts';
 
 const H = 3_600_000;
@@ -32,6 +32,8 @@ if (process.env.FAKE_HERDR_LOG) {
   fs.appendFileSync(process.env.FAKE_HERDR_LOG, JSON.stringify(args) + '\\n');
 }
 const s = JSON.parse(fs.readFileSync(process.env.FAKE_HERDR_SCENARIO, 'utf8'));
+const delayEnd = Date.now() + Number(s.delayMs ?? 0);
+while (Date.now() < delayEnd) {}
 const verb = args.slice(0, 2).join(' ');
 if (verb === 'workspace rename' && process.env.FAKE_HERDR_FAIL_RENAME) {
   console.error(JSON.stringify({ error: 'rename refused' }));
@@ -97,6 +99,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     stateDir: string;
     f: { scenario: Record<string, unknown>; state: Record<string, unknown> };
     now?: number;
+    scheduler?: ProjectFleetScheduler;
   }
 
   /** One full pass over the fake herdr — scenario + plugin ledger in,
@@ -106,7 +109,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
   const fleetPass = (
     input: FleetPassInput
   ): { r: ReturnType<typeof projectFleet>; calls: string[][] } => {
-    const { root, stateDir, f, now = NOW } = input;
+    const { root, stateDir, f, now = NOW, scheduler = {} } = input;
     const { fake, scenario, log } = writeFakeHerdr({ root, scenarioData: f.scenario });
     const scope = createHash('sha1').update(root).digest('hex').slice(0, 12);
     writeFileSync(join(stateDir, `state-${scope}.json`), JSON.stringify(f.state));
@@ -117,7 +120,7 @@ describe('projectFleet — a live pass over a fake herdr', () => {
         FAKE_HERDR_SCENARIO: scenario,
         FAKE_HERDR_LOG: log,
       },
-      () => projectFleet(root, now)
+      () => projectFleet(root, now, scheduler)
     );
     // a pass that correctly refuses every write never emits a call —
     // the log then doesn't exist at all (bro-u0yjy)
@@ -845,6 +848,51 @@ describe('projectFleet — a live pass over a fake herdr', () => {
     assert.deepEqual(report?.slice(0, 3), ['pane', 'report-agent', 'p-mirror']);
     assert.ok(!calls.some(c => c.slice(0, 3).join(' ') === 'pane report-agent p-devin'));
     assert.ok(!metas.some(c => c[2] === 'p-user'), 'user-owned panes are never metadata targets');
+  });
+
+  test('the report-agent probe window rotates past the first three eligible panes', () => {
+    const root = armedRoot();
+    const { r, calls } = fleetPass({
+      root,
+      stateDir: stateDirOf(),
+      scheduler: { reportProbeOffset: () => 3 },
+      f: statusFixture({
+        root,
+        ws: 'wR',
+        panes: [1, 2, 3, 4].map(n => pane({ id: `p${n}`, ws: 'wR', label: `bro: native-${n}` })),
+      }),
+    });
+    assert.equal(r.leds, 1);
+    const report = mustCall({ calls, verb: 'pane report-agent' });
+    assert.deepEqual(report.slice(0, 3), ['pane', 'report-agent', 'p4']);
+    assert.deepEqual(
+      calls
+        .filter(c => c.slice(0, 2).join(' ') === 'pane process-info')
+        .map(c => c[c.indexOf('--pane') + 1]),
+      ['p4'],
+      'the rotated probe starts at the fourth pane instead of starving behind the first three'
+    );
+  });
+
+  test('the write deadline stops the per-pane fanout after a stalled workspace write', () => {
+    const root = armedRoot();
+    const f = statusFixture({
+      root,
+      ws: 'wB',
+      panes: [1, 2, 3, 4].map(n => pane({ id: `pb${n}`, ws: 'wB', label: `bro: native-${n}` })),
+    });
+    f.scenario.delayMs = 25;
+    const { calls } = fleetPass({
+      root,
+      stateDir: stateDirOf(),
+      scheduler: { writeBudgetMs: 30 },
+      f,
+    });
+    assert.ok(calls.some(c => c.slice(0, 2).join(' ') === 'workspace rename'));
+    assert.ok(
+      !calls.some(c => c.slice(0, 2).join(' ') === 'pane list'),
+      'once the budget expires inside the workspace write, pane fanout is deferred to the next pass'
+    );
   });
 
   test('an empty-shell managed pane gets metadata but never report-agent', () => {
