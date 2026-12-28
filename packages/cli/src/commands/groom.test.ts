@@ -302,6 +302,20 @@ describe('bro groom', () => {
     git(['remote', 'add', 'origin', bare], main);
     git(['push', '-q', '-u', 'origin', 'main'], main);
     git(['push', '-q', 'origin', 'work/merged'], main);
+    // release the local checkout: a branch hosting a worktree is never a
+    // remote-retire candidate, independent of the live-tip lease under test
+    git(['worktree', 'remove', wt], main);
+    // keep the pull leg from refreshing every branch: the fixture needs
+    // the tracking ref to stay at the proof sha while the live remote moves
+    git(
+      [
+        'config',
+        '--replace-all',
+        'remote.origin.fetch',
+        '+refs/heads/main:refs/remotes/origin/main',
+      ],
+      main
+    );
     // a concurrent contributor advances the REMOTE branch past the sha
     // the local tracking ref (and this run's proof) still carries
     const clone2 = join(root, 'clone2');
