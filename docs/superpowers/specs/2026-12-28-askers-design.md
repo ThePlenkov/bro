@@ -37,7 +37,7 @@ Spirit: advisors answer; workers do. Askers are **not** workers.
 - No act-capable askers in v1 (Rovo-class services that can perform
   actions are vetoed until a consent gate exists).
 - v1 ends at the ask surface. Wiring the orchestrator formula and skill
-  briefs to *use* it (pre-spawn research fan-out) is a named follow-on
+  briefs to _use_ it (pre-spawn research fan-out) is a named follow-on
   work unit — PR layer 5, docs + skill briefs only, no runtime code.
 
 ## Anti-goals (failure even if it technically works)
@@ -88,9 +88,30 @@ Config (rig layer of `bro.config.json`):
     "concurrency": 4,
     "events": { "fullAnswers": false },
     "askers": {
-      "glean":    { "role": "search", "transport": "cli",  "command": ["glean", "tools", "run", "--json", "{prompt}"], "promptIn": "argv", "timeoutSec": 60 },
-      "search-cli": { "role": "search", "transport": "cli", "command": ["deepsearch", "ask"], "promptIn": "stdin", "timeoutSec": 90 },
-      "deepwiki": { "role": "search", "transport": "mcp", "url": "<mcp-endpoint-url>", "tool": "ask_wiki_question", "timeoutSec": 120, "maxAnswerChars": 65536 }
+      "glean": {
+        "role": "search",
+        "transport": "cli",
+        "command": ["glean", "tools", "run", "--json", "{prompt}"],
+        "promptIn": "argv",
+        "timeoutSec": 60
+      },
+      "search-cli": {
+        "role": "search",
+        "transport": "cli",
+        "command": ["deepsearch", "ask"],
+        "promptIn": "stdin",
+        "timeoutSec": 90
+      },
+      // v1 sends { prompt }. Use a wrapper that supplies repoName and maps prompt
+      // to question; DeepWiki's ask_wiki_question cannot be bound directly.
+      "deepwiki": {
+        "role": "search",
+        "transport": "mcp",
+        "url": "<wrapper-url>",
+        "tool": "ask_repo",
+        "timeoutSec": 120,
+        "maxAnswerChars": 65536
+      }
       // …or a local stdio server instead of url: { "transport": "mcp", "command": ["npx", "-y", "some-mcp-server"], "tool": "…" }
     }
   }
@@ -119,7 +140,7 @@ asker = "deepwiki"
 prompt = "how does <repo> implement Y?"
 ```
 
-- Merge result: `{ ok, asks: { <id>: { asker, answer?, error? } } }`;
+- Merge result: `{ ok, asks: { <key>: { id, asker, answer?, error?, errorInfo? } } }`;
   `ok: false` on any step failure; partial results still print
   (machine-usable) — the same verdict `query` gives.
 - `answer` is a string [my call]: `cli` = verbatim stdout (trimmed);
@@ -129,12 +150,14 @@ prompt = "how does <repo> implement Y?"
   an attributed error — unbounded answers defeat the cost story by
   blowing context instead.
 - Output order is declaration order, never completion order.
-- Step ids are output keys: duplicates rejected; null-proto maps.
+- Step ids are unique. The null-prototype map keeps ordinary ids as keys.
+  Array-index ids and ids starting with `~` get one extra `~` prefix to
+  preserve order without collisions. Each row retains the original `id`.
 
-CLI (human twin): `bro ask [--agents a,b] [--role search] [--plan file]
-"prompt"` — one prompt to every selected asker in v1; per-asker prompts
-go through a plan. No selector at all is the same loud empty-selection
-error (naming the configured askers and roles) — an all-askers default
+CLI (human twin): `bro ask [--agents a,b] [--role search] "prompt"` —
+one prompt to every selected asker in v1; `bro ask --plan file` takes
+per-step prompts instead of selectors. A prompt without a selector is
+an error naming the configured askers and roles — an all-askers default
 is a cost/latency foot-gun [my call].
 
 MCP verb (orchestrator twin): a small `askers` plane — read `list`
@@ -158,8 +181,8 @@ identity via `BRO_AGENT_ID` when delegated — the same provenance rule
 `delegate` enforces: provenance is stamped from caller identity, never a
 self-declared field) + one `ask.step` event per asker result. Emitted
 through bro's existing hook-first event/OTel path. Payload policy [my
-call]: `ask.step` carries metadata + an answer digest (length, hash,
-first 256 chars) by default; full answer text only with
+call]: `ask.step` carries metadata + an answer digest (`length` and
+`sha256` only) by default; full answer text only with
 `ask.events.fullAnswers: true` — internal search results must not leak
 into event sinks by default.
 
@@ -198,7 +221,13 @@ none needed you. The `[my call]` markers above mark them inline; summary:
 2. `answer` is a plain string, transport-generic, size-capped with a
    truncation marker (never an error).
 3. Events ride the existing OTel/hook path; digests by default, full
-   text opt-in per config.
+   text opt-in per config. **Amended 2026-12-28 (final review, C5):** the
+   default digest is `{ length, sha256 }` only — the 256-char prefix was
+   dropped because it published short answers verbatim, contradicting
+   the no-leak anti-goal. Any textual preview is opt-in together with
+   full text (`ask.events.fullAnswers`). Transport/step error payloads
+   carry bounded structured metadata (error class, exit signal, asker
+   name), never verbatim subprocess stderr or HTTP bodies.
 4. v1 scope ends at the surface; formula adoption is follow-on layer 5.
 5. No-selector CLI invocation errors loudly (no all-askers default).
 6. New `askers` plane keeps the `bro_<plane>_<op>` MCP naming invariant
