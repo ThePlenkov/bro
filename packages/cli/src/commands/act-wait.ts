@@ -14,6 +14,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -78,13 +79,20 @@ import { SELF_ENTRY } from './self-entry.ts';
  *  without acting" rule made mechanical. */
 const GUARD_FLAG_RELATIVE = join('.bro', 'mr-act-open.flag');
 
+/** The exclude pattern covers the flag wherever the wait's cwd sat — a
+ *  `.bro/` dir is created per cwd, and a root-anchored pattern would
+ *  miss a subdirectory run; the doublestar prefix matches the worktree
+ *  root too. */
+const GUARD_FLAG_EXCLUDE_PATTERN = '**/.bro/mr-act-open.flag';
+
 export function guardFlagPath(dir: string): string {
   return join(dir, GUARD_FLAG_RELATIVE);
 }
 
-/** The flag's lines are the outstanding watched prs — a second detached
- *  wait in the same checkout adds its pr instead of replacing the first
- *  watch's ownership (greptile #1878). */
+/** The flag's lines are the outstanding WATCHED WAITS — one line per
+ *  owner, so two detached waits on the same pr are two owners and a
+ *  failed attempt's rollback removes only its own line (coderabbit
+ *  #1878). */
 function readGuardPrs(path: string): number[] {
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; reads the outstanding prs back
   return readFileSync(path, 'utf8')
@@ -94,16 +102,28 @@ function readGuardPrs(path: string): number[] {
     .map(line => Number(line));
 }
 
+/** Replace the flag atomically — tmp then rename, so a reader never
+ *  sees a torn ownership list (coderabbit #1878). */
+function writeGuardFlag(path: string, prs: number[]): void {
+  const tmp = `${path}.tmp`;
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is resolved pr numbers, never caller input
+  writeFileSync(tmp, `${prs.join('\n')}\n`);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path
+  renameSync(tmp, path);
+}
+
 /** The guard flag's read-modify-write runs under one repo-scoped lock —
  *  two concurrent waits arm or clear through the same critical section,
  *  so neither write can resurrect a stale pr list (greptile #1878).
- *  An unavailable lock never blocks the wait: the section runs unlocked,
- *  last-wins on the prs it saw. */
-function withGuardLock(dir: string, section: () => void): void {
+ *  Returns false when the lock could not be taken: callers refuse the
+ *  mutation rather than run it unlocked — proceeding unlocked defeats
+ *  the ownership protection exactly when serialization is unavailable
+ *  (coderabbit #1878). */
+function withGuardLock(dir: string, section: () => void): boolean {
   const common = gitCommonDir(dir);
   if (common === null) {
     section(); // outside a repo the flag is single-owner anyway
-    return;
+    return true;
   }
   let release: () => void;
   try {
@@ -111,37 +131,45 @@ function withGuardLock(dir: string, section: () => void): void {
       label: 'guard flag lock',
     });
   } catch {
-    release = () => {};
+    return false;
   }
   try {
     section();
   } finally {
     release();
   }
+  return true;
 }
 
 export function armGuardFlag(dir: string, pr: number): void {
   const path = guardFlagPath(dir);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is bro's own cwd and the tail is a constant; the flag lives under the repo's .bro/ dir
   mkdirSync(dirname(path), { recursive: true });
-  withGuardLock(dir, () => {
-    let prs: number[] = [];
-    try {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
-      prs = existsSync(path) ? readGuardPrs(path) : [];
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        // an unreadable flag is someone's live ownership — refusing the
-        // arm keeps it, and the spawn's error path reports the refusal
-        throw err;
+  if (
+    !withGuardLock(dir, () => {
+      let prs: number[] = [];
+      try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
+        prs = existsSync(path) ? readGuardPrs(path) : [];
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          // an unreadable flag is someone's live ownership — refusing the
+          // arm keeps it, and the spawn's error path reports the refusal
+          throw err;
+        }
+        prs = []; // vanished between the probe and the read — nothing to lose (kilo #1878)
       }
-      prs = []; // vanished between the probe and the read — nothing to lose (kilo #1878)
-    }
-    if (!prs.includes(pr)) prs.push(pr);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is resolved pr numbers, never caller input
-    writeFileSync(path, `${prs.join('\n')}\n`);
-    excludeGuardFlagFromGit(dir);
-  });
+      // always a new line — this attempt owns its own rollback
+      prs.push(pr);
+      writeGuardFlag(path, prs);
+      excludeGuardFlagFromGit(dir);
+    })
+  ) {
+    throw new CommandError(
+      'error: the guard flag lock is held — refusing to arm without serialization',
+      { kind: 'runtime' }
+    );
+  }
 }
 
 /** The flag is the wait's own runtime state — keep it out of every
@@ -157,12 +185,25 @@ function excludeGuardFlagFromGit(dir: string): void {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- bro's own repo-local git info dir, derived from the git common dir
     mkdirSync(infoDir, { recursive: true });
     const exclude = join(infoDir, 'exclude');
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; reads back before appending
-    const existing = readFileSync(exclude, 'utf8');
-    if (existing.split('\n').some(line => line.trim() === GUARD_FLAG_RELATIVE)) return;
+    let existing = '';
+    try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; reads back before appending
+      existing = readFileSync(exclude, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      // no exclude file (deleted, or a bare init) — start one fresh (coderabbit #1878)
+    }
+    if (
+      existing.split('\n').some(line => {
+        const trimmed = line.trim();
+        return trimmed === GUARD_FLAG_EXCLUDE_PATTERN || trimmed === GUARD_FLAG_RELATIVE;
+      })
+    ) {
+      return;
+    }
     const prefix = existing === '' || existing.endsWith('\n') ? '' : '\n';
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; appends the flag rule, preserving every local ignore rule
-    writeFileSync(exclude, `${existing}${prefix}${GUARD_FLAG_RELATIVE}\n`);
+    writeFileSync(exclude, `${existing}${prefix}${GUARD_FLAG_EXCLUDE_PATTERN}\n`);
   } catch {
     /* exclude is polish — the flag arms either way */
   }
@@ -170,36 +211,48 @@ function excludeGuardFlagFromGit(dir: string): void {
 
 export function clearGuardFlag(dir: string, pr: number): void {
   const path = guardFlagPath(dir);
-  withGuardLock(dir, () => {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
-    if (!existsSync(path)) return;
-    let prs: number[];
-    try {
-      prs = readGuardPrs(path);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        // ownership unproven means deletion unproven — an unreadable flag
-        // stays for its owner (greptile/amazon-q #1878)
+  if (
+    !withGuardLock(dir, () => {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
+      if (!existsSync(path)) return;
+      let prs: number[];
+      try {
+        prs = readGuardPrs(path);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          // ownership unproven means deletion unproven — an unreadable flag
+          // stays for its owner (greptile/amazon-q #1878)
+        }
+        return; // unreadable or vanished between the probe and the read — leave it
+      }
+      if (prs.length === 0) {
+        // an ownerless flag (empty or corrupt) belongs to whoever clears first
+        try {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+          unlinkSync(path);
+        } catch {
+          // best-effort — a failed remove leaves the flag for its owner (coderabbit #1878)
+        }
         return;
       }
-      return; // vanished between the probe and the read — nothing to clear
-    }
-    if (prs.length === 0) {
-      // an ownerless flag (empty or corrupt) belongs to whoever clears first
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
-      unlinkSync(path);
-      return;
-    }
-    const rest = prs.filter(p => p !== pr);
-    if (rest.length === prs.length) return; // another watcher's prs stay untouched
-    if (rest.length === 0) {
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
-      unlinkSync(path);
-      return;
-    }
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; rewrites the surviving prs
-    writeFileSync(path, `${rest.join('\n')}\n`);
-  });
+      const idx = prs.indexOf(pr); // this attempt's own line — one remove per settle
+      if (idx === -1) return; // another watcher's prs stay untouched
+      const rest = [...prs.slice(0, idx), ...prs.slice(idx + 1)];
+      try {
+        if (rest.length === 0) {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+          unlinkSync(path);
+        } else {
+          writeGuardFlag(path, rest);
+        }
+      } catch {
+        // best-effort — a failed rewrite leaves the old list; the next
+        // settle (or the TTL prune) retries (coderabbit #1878)
+      }
+    })
+  ) {
+    console.error('warning: the guard flag lock is held — the flag stays as-is');
+  }
 }
 
 /** Both wait paths open the same way — authenticate the review connector,
@@ -860,13 +913,18 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
     // is the trace that says "armed, ran, settled": a blocked settle
     // deliberately keeps the guard flag (greptile #1878).
     if (hasRecentBlockedVerdict(process.cwd(), t.pr, armedAt)) {
+      // the verdict marker proves a recent BLOCKED settle for this PR —
+      // it may be another overlapping wait's child, so the message
+      // attributes the evidence to the PR, never to this attempt
       console.error(
-        `error: detached act wait on ${link} settled blocked before its marker was ` +
-          `seen — the guard flag keeps the loop armed${logTag('; ')}`
+        `error: detached act wait on ${link} never armed its marker — a recent ` +
+          `BLOCKED verdict for this PR is on record, so the guard flag stays ` +
+          `armed${logTag('; ')}`
       );
       throw new CommandError(
-        `error: detached act wait on ${link} settled blocked before its marker was ` +
-          `seen — the guard flag keeps the loop armed${logTag('; ')}`,
+        `error: detached act wait on ${link} never armed its marker — a recent ` +
+          `BLOCKED verdict for this PR is on record, so the guard flag stays ` +
+          `armed${logTag('; ')}`,
         { kind: 'runtime' }
       );
     }

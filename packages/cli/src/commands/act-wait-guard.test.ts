@@ -50,6 +50,18 @@ test('the guard flag lists every outstanding pr and clears for its own', () => {
     clearGuardFlag(dir, 43);
     assert.equal(readFileSync(path, 'utf8').trim(), '42');
 
+    // a second wait on the SAME pr is a second owner: its failed-start
+    // rollback removes only its own line, never the live watch's (coderabbit #1878)
+    armGuardFlag(dir, 42);
+    assert.equal(
+      readFileSync(path, 'utf8')
+        .split('\n')
+        .filter(l => l.trim() === '42').length,
+      2
+    );
+    clearGuardFlag(dir, 42);
+    assert.equal(readFileSync(path, 'utf8').trim(), '42');
+
     // the last owner's clear takes the whole flag down
     clearGuardFlag(dir, 42);
     assert.equal(existsSync(path), false);
@@ -96,7 +108,7 @@ test('arming the guard flag keeps it out of git status via the local exclude', (
     const lines = readFileSync(exclude, 'utf8')
       .split('\n')
       .map(l => l.trim());
-    assert.equal(lines.filter(l => l === '.bro/mr-act-open.flag').length, 1);
+    assert.equal(lines.filter(l => l === '**/.bro/mr-act-open.flag').length, 1);
     // the pre-existing local rules are still there
     assert.equal(lines.filter(l => l === 'bro.config.local.*').length, 1);
   } finally {
