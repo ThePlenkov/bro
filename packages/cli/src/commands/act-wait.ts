@@ -38,6 +38,8 @@ import {
   watchVerdict,
   writeHandoff,
   digestGatedFetcher,
+  hasRecentBlockedVerdict,
+  type RearmResult,
 } from '@broject/act';
 import {
   acquireFileLock,
@@ -80,28 +82,83 @@ export function guardFlagPath(dir: string): string {
   return join(dir, GUARD_FLAG_RELATIVE);
 }
 
+/** The flag's lines are the outstanding watched prs — a second detached
+ *  wait in the same checkout adds its pr instead of replacing the first
+ *  watch's ownership (greptile #1878). */
+function readGuardPrs(path: string): number[] {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; reads the outstanding prs back
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => /^\d+$/.test(line))
+    .map(line => Number(line));
+}
+
 export function armGuardFlag(dir: string, pr: number): void {
   const path = guardFlagPath(dir);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- dir is bro's own cwd and the tail is a constant; the flag lives under the repo's .bro/ dir
   mkdirSync(dirname(path), { recursive: true });
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is the resolved pr number, never caller input
-  writeFileSync(path, `${String(pr)}\n`);
+  // an unreadable flag is someone's live ownership — refusing the arm
+  // keeps it, and the spawn's error path reports the refusal
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
+  const prs = existsSync(path) ? readGuardPrs(path) : [];
+  if (!prs.includes(pr)) prs.push(pr);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; content is resolved pr numbers, never caller input
+  writeFileSync(path, `${prs.join('\n')}\n`);
+  excludeGuardFlagFromGit(dir);
+}
+
+/** The flag is the wait's own runtime state — keep it out of every
+ *  dirty-file check (cleanup keeps a "dirty" worktree, never force-
+ *  removes it) via the repo-local git exclude, never the committed
+ *  .gitignore. Best-effort: outside a git repo there is nothing to
+ *  exclude, and an unwritable exclude only costs the dirtiness. */
+function excludeGuardFlagFromGit(dir: string): void {
+  const common = gitCommonDir(dir);
+  if (common === null) return;
+  try {
+    const infoDir = join(common, 'info');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- bro's own repo-local git info dir, derived from the git common dir
+    mkdirSync(infoDir, { recursive: true });
+    const exclude = join(infoDir, 'exclude');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; reads back before appending
+    const existing = readFileSync(exclude, 'utf8');
+    if (existing.split('\n').some(line => line.trim() === GUARD_FLAG_RELATIVE)) return;
+    const prefix = existing === '' || existing.endsWith('\n') ? '' : '\n';
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same repo-local git exclude; appends the constant flag path
+    writeFileSync(exclude, `${prefix}${GUARD_FLAG_RELATIVE}\n`);
+  } catch {
+    /* exclude is polish — the flag arms either way */
+  }
 }
 
 export function clearGuardFlag(dir: string, pr: number): void {
   const path = guardFlagPath(dir);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; existence probe only
   if (!existsSync(path)) return;
+  let prs: number[];
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; reads the owner pr back
-    const flagged = readFileSync(path, 'utf8').trim();
-    // another watcher's flag stays untouched
-    if (flagged !== '' && flagged !== String(pr)) return;
+    prs = readGuardPrs(path);
   } catch {
-    /* unreadable flag: leave it for its owner */
+    // ownership unproven means deletion unproven — an unreadable flag
+    // stays for its owner (greptile/amazon-q #1878)
+    return;
   }
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
-  unlinkSync(path);
+  if (prs.length === 0) {
+    // an ownerless flag (empty or corrupt) belongs to whoever clears first
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+    unlinkSync(path);
+    return;
+  }
+  const rest = prs.filter(p => p !== pr);
+  if (rest.length === prs.length) return; // another watcher's prs stay untouched
+  if (rest.length === 0) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; only the owner pr removes it
+    unlinkSync(path);
+    return;
+  }
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same bro-owned guard-flag path; rewrites the surviving prs
+  writeFileSync(path, `${rest.join('\n')}\n`);
 }
 
 /** Both wait paths open the same way — authenticate the review connector,
@@ -745,6 +802,7 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
   // arm the stop-guard before the child starts: a green settle inside the
   // spawn clears it, a spawn that never arms un-arms it below
   armGuardFlag(process.cwd(), t.pr);
+  const armedAt = Date.now();
   const supervised = await supervise({
     name: `act wait ${t.pr}`,
     detachedOnly: true,
@@ -755,6 +813,22 @@ async function cmdWaitDetach(argv: string[]): Promise<void> {
   const log = waitLogPath(process.cwd(), t.pr);
   const logTag = (sep: string): string => (log === null ? '' : `${sep}log: ${log}`);
   if (r === undefined) {
+    // A child that settled BLOCKED between two marker polls exits
+    // nonzero with its watch already down — indistinguishable from a
+    // child that never started by the marker alone. Its verdict marker
+    // is the trace that says "armed, ran, settled": a blocked settle
+    // deliberately keeps the guard flag (greptile #1878).
+    if (hasRecentBlockedVerdict(process.cwd(), t.pr, armedAt)) {
+      console.error(
+        `error: detached act wait on ${link} settled blocked before its marker was ` +
+          `seen — the guard flag keeps the loop armed${logTag('; ')}`
+      );
+      throw new CommandError(
+        `error: detached act wait on ${link} settled blocked before its marker was ` +
+          `seen — the guard flag keeps the loop armed${logTag('; ')}`,
+        { kind: 'runtime' }
+      );
+    }
     // the child never armed — nobody watches, so the guard flag would
     // block sessions for a watch that does not exist
     clearGuardFlag(process.cwd(), t.pr);
@@ -887,12 +961,7 @@ function rearmLock(dir: string): () => void {
 export async function rearmPass(
   dir: string,
   dry: boolean
-): Promise<{
-  rearmed: Array<{ pr: number; pid: number }>;
-  settled: Array<{ pr: number; bead?: string }>;
-  kept: Array<{ pr: number; reason: string }>;
-  link: (pr: number) => string;
-}> {
+): Promise<RearmResult & { link: (pr: number) => string }> {
   // dir-scoped config — a linked worktree may carry a different
   // committed bro.config than the checkout the watches live under
   const rev = reviewHost(undefined, loadBroConfig(dir).connectors);

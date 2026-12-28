@@ -57,6 +57,7 @@ export {
   deadWatchPlanAsync,
   hasLiveWatch,
   hasLiveWatchAsync,
+  hasRecentBlockedVerdict,
   listWatches,
   listWatchesAsync,
   rearmWatches,
@@ -68,7 +69,7 @@ export {
   watchRetire,
   watchVerdict,
 } from './pending-watch.ts';
-export type { ListedWatch, PendingWatch, RearmPlan } from './pending-watch.ts';
+export type { ListedWatch, PendingWatch, RearmPlan, RearmResult } from './pending-watch.ts';
 export { checkHistory, checkHistoryPath, fileCheckHistory } from './check-history.ts';
 export type { CheckHistory, CheckObservation } from './check-history.ts';
 export { bareUrl } from './wait.ts';
