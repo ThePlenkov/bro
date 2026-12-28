@@ -63,6 +63,7 @@ Root help therefore shows 17 structural rows before examples and doc-plane lines
 - Several memberships the issue left open are already shipped: `status` is in `fleet`, `sync`/`goal`/`drill` are in `work`, and `check` is top-level.
 - Aliases are not hidden entirely. They render as arrow rows in group help; whether that is correct is decision D12.
 - The issue described the second dispatch layer as verb-first. Today's doc plane is canonically noun-first (`bro task list`) with a verb-first shorthand (`bro list`) for the default task type.
+- The shorthand layer has two live collisions: plugin lookup wins argv[0], so `bro exec` reaches the work plugin and `bro update` reaches the self-update plugin even though root help also lists `exec` and `update` as task shorthand verbs. The noun-first forms (`bro task exec`, `bro task update`) remain unambiguous.
 
 ### 3.3 Complete migration map
 
@@ -275,11 +276,12 @@ Required invariants:
 - external plugins cannot take group names, existing plugin names, doc nouns, standard doc verbs, or the default doc type's verb-first shorthand words;
 - a separate group member must not unintentionally steal a host subcommand spelling. The existing `wait`/`mesh wait` split is the canonical example: `wait` stays top-level because membership in `mesh` would intercept the mesh host's own thread-wait subcommand;
 - doc nouns that collide with plugin names are rejected with a warning rather than silently shadowed;
-- a doc verb used against the wrong noun returns a noun-first redirect instead of being reinterpreted.
+- a doc verb used against the wrong noun returns a noun-first redirect instead of being reinterpreted;
+- verb-first shorthand is best-effort, never shadowing a plugin command. Root help must filter shorthand verbs that collide with plugin names rather than advertising unreachable spellings; the noun-first form remains the contract.
 
 ### 7.4 Doc-plane shorthand decision
 
-The doc plane currently accepts both canonical noun-first form (`bro task list`) and verb-first shorthand (`bro list`, `bro show <id>`). Options:
+The doc plane currently accepts both canonical noun-first form (`bro task list`) and verb-first shorthand (`bro list`, `bro show <id>`). The shorthand is intentionally subordinate to the capability plane: exact plugin names win first. That makes `bro task exec` and `bro task update` the only reliable spellings for those two task verbs today. Options:
 
 | option | policy | recommendation |
 | --- | --- | --- |
@@ -336,6 +338,7 @@ The recommended answers keep the shipped taxonomy stable. Alternatives are expli
 | D10 | admin commands (`profile`, `skills`, `update`, `plugins`, `clients`) | current mixed self/top-level / new `ops` group | **Do not add `ops` yet**; it would be a bucket, not a capability. Re-evaluate if admin surface grows |
 | D11 | doc verb-first shorthand | document both / deprecate / hide | **Document both**, noun-first canonical |
 | D12 | aliases in group tables | arrow rows visible (current) / hidden entirely | **Keep arrow rows visible**; they teach the target without pretending aliases are peers |
+| D13 | shadowed doc shorthand (`exec`, `update`) | filter unreachable shorthand from help / deprecate all shorthand / rename a plugin | **Filter help and keep noun-first as the contract**; do not rename shipped plugins for a shorthand convenience |
 
 ## 11. Phased implementation plan
 
@@ -369,6 +372,7 @@ Validation: checker green, spec lint green, no command behavior changes.
 
 - update README, site command docs, skills, examples, and onboarding to prefer grouped spelling for non-host members;
 - explain host spelling (`bro spec check`, not `bro spec spec check`) and the doc plane (`bro task list`) in one CLI overview page;
+- stop advertising shorthand verbs shadowed by plugin commands (`exec`, `update` today), or implement the D13 alternative Petr selects;
 - regenerate command docs and embedded snapshots.
 
 Validation: generated-doc freshness checks green; no dispatch changes.
@@ -413,6 +417,6 @@ A complete implementation of this design satisfies:
 5. Flat spellings continue to work silently unless an explicit per-name `flatDeprecated` entry exists.
 6. Alias entries carry `aliasOf`; ownership and command-count checks exclude them as independent capabilities.
 7. A group membership change is impossible to merge silently because the contract check requires a breaking-change ledger entry or compatibility design.
-8. The doc plane is documented in help and cannot be shadowed by plugins or external doc types.
+8. The doc plane is documented in help; plugin/doc collisions resolve deterministically, and help never advertises a shorthand spelling that dispatch cannot reach.
 9. Every visible command has exactly one behavioral owning spec, checked mechanically.
 10. The taxonomy can evolve, but only through the phased path above — not through mass refactor PRs.
