@@ -450,7 +450,9 @@ function pickFingerprint(map: unknown): string | undefined {
   if (primary !== undefined) {
     return primary[1];
   }
-  return entries.sort(([a], [b]) => a.localeCompare(b))[0]?.[1];
+  const sorted = [...entries];
+  sorted.sort(([a], [b]) => a.localeCompare(b));
+  return sorted[0]?.[1];
 }
 
 /** The finding identity the artifact itself declares (SARIF
@@ -567,7 +569,10 @@ export function sverkaArtifactOf(row: DebtRecord): string | undefined {
   if (segs.length !== 7 || segs[0] !== 'sverka') {
     return undefined;
   }
-  const enc = segs[5];
+  const enc = segs.at(5);
+  if (enc === undefined) {
+    return undefined;
+  }
   try {
     return decodeURIComponent(enc);
   } catch {

@@ -6,6 +6,8 @@
  * user's existing gh authentication, proxy, and GHES setup.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
+import { join } from 'node:path';
 
 export interface GitHubDebtItem {
   repo: string;
@@ -146,23 +148,43 @@ export function parseGitHubGraphql<T>(stdout: string): T {
   if (parsed.errors?.length) {
     throw new Error(`GraphQL errors: ${JSON.stringify(parsed.errors)}`);
   }
-  if (!parsed.data) {
+  if (parsed.data === undefined || parsed.data === null) {
     throw new Error('No data in GraphQL response');
   }
   return parsed.data;
 }
 
+/** Absolute path to the user-installed `gh` executable. Resolving the
+ *  fixed executable name against PATH before spawning avoids a shell/PATH
+ *  lookup at the subprocess boundary while preserving gh's install and
+ *  authentication contract. */
+function ghBin(): string {
+  const pathEnv = process.env.PATH ?? '';
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of pathEnv.split(process.platform === 'win32' ? ';' : ':')) {
+    if (dir === '') {
+      continue;
+    }
+    for (const ext of exts) {
+      const candidate = join(dir, `gh${ext}`);
+      try {
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      } catch {
+        // not here — keep walking PATH
+      }
+    }
+  }
+  throw new Error('gh executable not found on PATH');
+}
+
 /** Spawn `gh api graphql` synchronously and parse JSON. Suitable for a
  *  one-shot CLI; interactive consumers should use the async twin. */
 export function ghGraphql<T>(query: string, vars: GitHubGraphqlVars): T {
-  const proc = /* NOSONAR — PATH-resolved gh is the auth contract */ spawnSync(
-    'gh',
-    gitHubGraphqlArgs(query, vars),
-    {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      encoding: 'utf8',
-    }
-  );
+  const proc = spawnSync(ghBin(), gitHubGraphqlArgs(query, vars), {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+  });
   if (proc.error) {
     throw new Error(`gh api graphql failed: ${proc.error.message}`);
   }
@@ -176,11 +198,9 @@ export function ghGraphql<T>(query: string, vars: GitHubGraphqlVars): T {
 /** Async `gh api graphql` transport for interactive applications. */
 export function ghGraphqlAsync<T>(query: string, vars: GitHubGraphqlVars): Promise<T> {
   return new Promise((resolve, reject) => {
-    const proc = /* NOSONAR — PATH-resolved gh is the auth contract */ spawn(
-      'gh',
-      gitHubGraphqlArgs(query, vars),
-      { stdio: ['ignore', 'pipe', 'pipe'] }
-    );
+    const proc = spawn(ghBin(), gitHubGraphqlArgs(query, vars), {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let stdout = '';
     let stderr = '';
     proc.stdout.on('data', chunk => {
@@ -210,7 +230,7 @@ export function usableGitHubSearchNodes<
   T extends { repository?: { nameWithOwner?: string } | null },
 >(data: GitHubSearchData<T>): T[] {
   return data.search.nodes.filter(
-    (node): node is T => node !== null && node.repository?.nameWithOwner !== undefined
+    (node): node is T => node?.repository?.nameWithOwner !== undefined
   );
 }
 

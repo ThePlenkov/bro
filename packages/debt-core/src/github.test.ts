@@ -88,6 +88,7 @@ describe('gh transport helpers', () => {
   test('parse rejects GraphQL errors and missing data', () => {
     assert.throws(() => parseGitHubGraphql('{"errors":[{"message":"bad"}]}'), /GraphQL errors/);
     assert.throws(() => parseGitHubGraphql('{}'), /No data/);
+    assert.throws(() => parseGitHubGraphql('{"data":null}'), /No data/);
     assert.deepEqual(parseGitHubGraphql('{"data":{"ok":true}}'), { ok: true });
   });
 });
