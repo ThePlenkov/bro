@@ -27,6 +27,7 @@ import {
 import { runAskPlan, selectAskers, type AskPlan } from '@broject/ask';
 import { resolvePlanDoc } from './plan.ts';
 import type { BroPlugin } from '@broject/core';
+import { publishAskEvents } from './ask-events.ts';
 
 /** One asker's merged fan-out row — the shape every surface returns. */
 export interface AskFanoutRow {
@@ -67,7 +68,9 @@ export async function askFanout(
   const plan: AskPlan = {
     steps: selected.map(s => ({ id: s.name, asker: s.name, prompt: opts.prompt })),
   };
-  return await runAskPlan(plan, dir);
+  const result = await runAskPlan(plan, dir);
+  await publishAskEvents(dir, { selection: selected.map(s => s.name) }, result.asks);
+  return result;
 }
 
 const VALUE_FLAGS = new Set(['--agents', '--role', '--plan']);
