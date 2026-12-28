@@ -1,6 +1,64 @@
-export function truncateAnswer(answer: string, maxChars: number): string {
-  if (answer.length <= maxChars) {
-    return answer;
+import { MAX_TIMER_MS } from '@broject/core';
+
+/** Wire/capture ceiling independent of the operator's final answer budget. */
+export const MAX_CAPTURE = 4 * 1024 * 1024;
+export const MAX_DIAGNOSTIC = 16 * 1024;
+
+/** A streaming capture may have retained trailing whitespace or only a
+ * prefix; use the full trimmed length for both the cut and the marker. */
+export function truncateAnswer(answer: string, maxChars: number, length = answer.length): string {
+  const prefix = answer.slice(0, Math.min(length, maxChars));
+  return length > prefix.length ? `${prefix}…[truncated ${length - prefix.length} chars]` : prefix;
+}
+
+/** Only this vocabulary crosses the event boundary, never an exception's message. */
+export interface AskErrorInfo {
+  errorClass:
+    | 'ProcessExit'
+    | 'ProcessIO'
+    | 'Timeout'
+    | 'Http'
+    | 'McpTool'
+    | 'McpProtocol'
+    | 'Transport';
+  exitCode?: number;
+  signal?: NodeJS.Signals;
+  httpStatus?: number;
+}
+
+export class TransportFailure extends Error {
+  readonly info: AskErrorInfo;
+
+  constructor(message: string, info: AskErrorInfo) {
+    super(message);
+    this.info = info;
   }
-  return `${answer.slice(0, maxChars)}…[truncated ${answer.length - maxChars} chars]`;
+}
+
+/** One timer for the entire operation, including initialization and response bodies. */
+export async function withDeadline<T>(
+  label: string,
+  timeoutSec: number,
+  run: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  const deadline = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
+      once: true,
+    });
+  });
+  const timer = setTimeout(
+    () => {
+      const error = new TransportFailure(`${label}: timed out after ${timeoutSec}s`, {
+        errorClass: 'Timeout',
+      });
+      controller.abort(error);
+    },
+    Math.min(Math.ceil(timeoutSec * 1000), MAX_TIMER_MS)
+  );
+  try {
+    return await Promise.race([run(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

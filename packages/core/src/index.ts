@@ -950,6 +950,7 @@ export type {
 } from './bus.ts';
 export {
   DARWIN_SCAN_BUDGET_MS,
+  killGroup,
   pickOrphanProcs,
   readProcRows,
   sweepOrphanProcs,

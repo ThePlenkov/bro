@@ -1,4 +1,10 @@
+/**
+ * Trust boundary: operators bind trusted, read-only advisor binaries and MCP
+ * servers. `shell: false` prevents shell interpretation, not actions by the
+ * executable or server. Act-capable services are out of scope for v1.
+ */
 import type { AskSection, AskerEntry } from '@broject/core';
+import type { McpSession } from './mcp-client.ts';
 import { cliTransport } from './transports/cli.ts';
 import { mcpTransport } from './transports/mcp.ts';
 
@@ -25,6 +31,23 @@ export function registerTransport(name: string, fn: AskerTransport): void {
   registry.set(name, fn);
 }
 
+/** Keep the binding registry global but give live sessions exactly one plan's lifetime. */
+export async function withRunTransports<T>(
+  run: (transports: TransportRegistry) => Promise<T>,
+  transports = registry
+): Promise<T> {
+  const scoped = new Map(transports);
+  const sessions = new Map<string, McpSession>();
+  if (scoped.get('mcp') === mcpTransport) {
+    scoped.set('mcp', (asker, prompt) => mcpTransport(asker, prompt, sessions));
+  }
+  try {
+    return await run(scoped);
+  } finally {
+    for (const session of sessions.values()) session.close();
+  }
+}
+
 export async function dispatchTransport(
   transport: string,
   asker: ResolvedAsker,
@@ -38,10 +61,26 @@ export async function dispatchTransport(
   return await fn(asker, prompt);
 }
 
-export function selectAskers(
-  cfg: AskSection,
-  sel: { agents?: string[]; role?: string }
-): ResolvedAsker[] {
+export class AskSelectionError extends Error {
+  override name = 'AskSelectionError';
+}
+
+export interface AskSelection {
+  agents?: string[];
+  role?: string;
+}
+
+export function requireAsker(cfg: AskSection, name: string, source: string): AskerEntry {
+  const entry = Object.getOwnPropertyDescriptor(cfg.askers, name)?.value as AskerEntry | undefined;
+  if (!entry) {
+    throw new AskSelectionError(
+      `${source}: unknown asker "${name}" — configure ask.askers.${name}; configured: ${configuredAskers(cfg)}`
+    );
+  }
+  return entry;
+}
+
+export function selectAskers(cfg: AskSection, sel: AskSelection): ResolvedAsker[] {
   // no selector is never an all-askers default — an untargeted prompt
   // fanned to every advisor is an accident waiting to bill, so the
   // caller must say which askers (agents) or which role it means
@@ -49,6 +88,7 @@ export function selectAskers(
     throw emptySelection(cfg, sel);
   }
   const agentSet = sel.agents === undefined ? undefined : new Set(sel.agents);
+  for (const name of agentSet ?? []) requireAsker(cfg, name, '--agents');
   const resolved = Object.entries(cfg.askers)
     .filter(
       ([name, entry]) =>
@@ -62,8 +102,8 @@ export function selectAskers(
   return resolved;
 }
 
-function emptySelection(cfg: AskSection, sel: { agents?: string[]; role?: string }): Error {
-  return new Error(
+function emptySelection(cfg: AskSection, sel: AskSelection): AskSelectionError {
+  return new AskSelectionError(
     `no askers match — configured: ${configuredAskers(cfg)}; asked for: ${selectionText(sel)}`
   );
 }
@@ -73,7 +113,7 @@ function configuredAskers(cfg: AskSection): string {
   return entries.length === 0 ? '(none)' : entries.join(', ');
 }
 
-function selectionText(sel: { agents?: string[]; role?: string }): string {
+function selectionText(sel: AskSelection): string {
   const parts: string[] = [];
   if (sel.agents !== undefined) {
     parts.push(`agents ${sel.agents.map(a => `"${a}"`).join(', ')}`);

@@ -49,13 +49,49 @@ test('argv substitution is element-level, one argv entry per {prompt}', async ()
   assert.equal(out, 'x{prompt}|a b');
 });
 
-test('oversized answer truncates with a marker, never errors', async () => {
+test('multi-megabyte stdout drains and counts the trimmed answer past the capture limit', async () => {
+  const script = `process.stdout.write('  ' + 'x'.repeat(5 * 1024 * 1024) + '  \\n')`;
   const out = await dispatchTransport(
     'cli',
-    cliAsker(['printf', '12345678901234567890'], 'argv', { maxAnswerChars: 10 }),
-    'ignored'
+    cliAsker([process.execPath, '-e', script], 'stdin', { maxAnswerChars: 10 }),
+    ''
   );
-  assert.equal(out, '1234567890…[truncated 10 chars]');
+  assert.equal(out, 'xxxxxxxxxx…[truncated 5242870 chars]');
+});
+
+test('stdout has an independent ceiling even with an oversized answer budget', async () => {
+  const script = `process.stdout.write('x'.repeat(5 * 1024 * 1024))`;
+  const out = await dispatchTransport(
+    'cli',
+    cliAsker([process.execPath, '-e', script], 'stdin', { maxAnswerChars: 10_000_000 }),
+    ''
+  );
+  assert.ok(out.length < 5 * 1024 * 1024);
+  assert.ok(out.endsWith('…[truncated 1048576 chars]'));
+});
+
+test('a noisy failed child leaves a bounded diagnostic and its exit code', async () => {
+  const script = `process.stderr.write('x'.repeat(1024 * 1024)); process.exitCode = 7`;
+  await assert.rejects(
+    () => dispatchTransport('cli', cliAsker([process.execPath, '-e', script], 'stdin'), ''),
+    (error: Error) => {
+      assert.ok(error.message.length < 65536);
+      assert.match(error.message, /cli-one: exited 7/);
+      assert.match(error.message, /truncated/);
+      return true;
+    }
+  );
+});
+
+test('a child closing stdin mid-write fails only its own ask', async () => {
+  const closed = cliAsker([process.execPath, '-e', 'process.exit(0)'], 'stdin');
+  const [failed, sibling] = await Promise.allSettled([
+    dispatchTransport('cli', closed, 'p'.repeat(2 * 1024 * 1024)),
+    dispatchTransport('cli', asker('sibling'), 'ok'),
+  ]);
+  assert.equal(failed.status, 'rejected');
+  assert.match(String(failed.reason), /cli-one.*stdin/);
+  assert.deepEqual(sibling, { status: 'fulfilled', value: 'ok' });
 });
 
 test('timeout kills the child and names the asker and timeout', async () => {
@@ -85,6 +121,23 @@ test('timeout escalates when the child ignores SIGTERM', { timeout: 4000 }, asyn
   assert.ok(Date.now() - startedAt < 3000);
 });
 
+for (const transport of ['cli', 'mcp']) {
+  test(`${transport} timeout also terminates the wrapper's pipe-holding child`, async () => {
+    const wrapper = `require('node:child_process').spawn(
+      process.execPath, ['-e', 'setTimeout(() => {}, 3500)'], { stdio: 'inherit' }
+    )`;
+    const target = asker('wrapper', {
+      transport,
+      command: [process.execPath, '-e', wrapper],
+      tool: 'echo',
+      timeoutSec: 0.5,
+    });
+    const startedAt = Date.now();
+    await assert.rejects(() => dispatchTransport(transport, target, 'hello'), /timed out/);
+    assert.ok(Date.now() - startedAt < 2000, 'timeout must not wait for inherited pipes');
+  });
+}
+
 test('selectAskers intersects role and agents; empty selection names the config', () => {
   const cfg: AskSection = {
     concurrency: 4,
@@ -98,6 +151,11 @@ test('selectAskers intersects role and agents; empty selection names the config'
   assert.deepEqual(selectAskers(cfg, { agents: ['glean', 'planner'], role: 'search' }), [
     { name: 'glean', entry: cfg.askers.glean },
   ]);
+  assert.throws(
+    () => selectAskers(cfg, { agents: ['glean', 'missing'], role: 'search' }),
+    /unknown asker.*missing.*ask\.askers/
+  );
+  assert.throws(() => selectAskers(cfg, { agents: ['glean', 'toString'] }), /toString/);
   assert.throws(
     () => selectAskers(cfg, { role: 'ask' }),
     /no askers.*configured: glean\(search\), deepwiki\(search\), planner\(plan\).*asked for: role "ask"/i

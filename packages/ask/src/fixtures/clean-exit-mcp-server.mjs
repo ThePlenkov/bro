@@ -11,9 +11,13 @@ rl.on('line', line => {
   if (request.method === 'initialize') {
     respond(request.id, {
       protocolVersion: '2024-11-05',
-      capabilities: {},
+      capabilities: { tools: {} },
       serverInfo: { name: 'clean-exit-fixture', version: '0.0.0' },
     });
+    return;
+  }
+  if (request.method === 'tools/list') {
+    respond(request.id, { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] });
     return;
   }
   if (request.method === 'tools/call') {

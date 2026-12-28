@@ -1,15 +1,25 @@
-import { callMcpTool, type McpBinding } from '../mcp-client.ts';
+import { callMcpTool, McpSession, type McpBinding } from '../mcp-client.ts';
 import type { ResolvedAsker } from '../transports.ts';
 import { truncateAnswer } from './shared.ts';
 
-export async function mcpTransport(asker: ResolvedAsker, prompt: string): Promise<string> {
+export async function mcpTransport(
+  asker: ResolvedAsker,
+  prompt: string,
+  sessions?: Map<string, McpSession>
+): Promise<string> {
   const { entry } = asker;
   const tool = entry.tool;
   if (tool === undefined) {
     throw new Error(`${asker.name}: mcp transport requires tool`);
   }
-  const binding = bindingFor(asker);
-  const answer = await callMcpTool(binding, tool, { prompt }, entry.timeoutSec);
+  if (sessions && !sessions.has(asker.name)) {
+    sessions.set(asker.name, new McpSession(bindingFor(asker)));
+  }
+  // v1 binds tools accepting { prompt }; other argument schemas require a wrapper.
+  const client = sessions?.get(asker.name);
+  const answer = client
+    ? await client.call(tool, { prompt }, entry.timeoutSec)
+    : await callMcpTool(bindingFor(asker), tool, { prompt }, entry.timeoutSec);
   return truncateAnswer(answer, entry.maxAnswerChars);
 }
 
