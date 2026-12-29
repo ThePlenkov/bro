@@ -20,13 +20,14 @@ The review gate and review-debt ledger are the most useful entry point into bro 
 ## 2. Positioning rules
 
 1. Never describe bro as only a review gate, a review-debt tool, or a PR bot.
-2. It is honest to lead with the review gate and debt ledger as the entry wedge for the current ICP: maintainers and small teams with existing agents, a task store, and PR/CI.
+2. It is honest to lead with the review gate and debt ledger as the entry point for the current ICP: maintainers and small teams with existing agents, a task store, and PR/CI.
 3. Descriptions must distinguish:
    - the cross-host vision (core + marketplace + config + instruction-program skills);
    - what a particular host package ships today.
 4. Do not claim the CLI correction window has already happened. Where the limited core is mentioned in user-facing prose, frame it as the architecture bro is built around, not as a completed migration.
 5. Keep the vocabulary plain. No buzzwords, no claims that bro makes a model smarter, no aspirational feature claims.
 6. One word means one thing. In particular, do not use `wedge` as a synonym for product identity.
+7. Host copy must describe delivered effects, not merely fired events. Where post-tool output is discarded by the host, call it post-tool bookkeeping and gate arming rather than context.
 
 ## 3. Canonical short description
 

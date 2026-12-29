@@ -97,13 +97,13 @@ const manifest = readJson('plugin.json');
 // One vision, host-specific expressions. These strings are the generated
 // manifest/readme surface; specs/bro-vision-alignment.md owns the matrix.
 const CLAUDE_DESCRIPTION =
-  "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus lifecycle hooks that rehydrate state, contribute prompt and post-tool context, and run the stop gate.";
+  "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate.";
 const CODEX_DESCRIPTION =
   "Codex adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate.";
 const CURSOR_DESCRIPTION =
   "Cursor plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up.";
 const DEVIN_DESCRIPTION =
-  "Devin adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus Devin-native hooks for rehydration, post-compaction recovery, prompt and post-tool context, scoped bro/bd approval, and the stop gate.";
+  "Devin adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate.";
 const OMP_DESCRIPTION =
   "omp plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, instruction-program skills, lifecycle hooks, native stop gate, tool guard, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor.";
 

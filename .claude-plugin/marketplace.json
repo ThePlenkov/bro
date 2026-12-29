@@ -8,7 +8,7 @@
     {
       "name": "bro",
       "source": "./",
-      "description": "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus lifecycle hooks that rehydrate state, contribute prompt and post-tool context, and run the stop gate.",
+      "description": "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate.",
       "version": "0.3.4",
       "license": "MIT",
       "keywords": [
