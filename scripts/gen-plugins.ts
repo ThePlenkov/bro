@@ -55,6 +55,7 @@ import {
   renderReadmeTemplate,
 } from './plugin-readme-templates.ts';
 import { renderSkillCommand, SkillCommandError, skillCommands } from './skill-command.ts';
+import { coreDescription, hostDescription, SKILLS_CLAUSE } from './positioning.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const drift = [];
@@ -101,16 +102,26 @@ const manifest = readJson('plugin.json');
 
 // One vision, host-specific expressions. These strings are the generated
 // manifest/readme surface; specs/bro-vision-alignment.md owns the matrix.
-const CLAUDE_DESCRIPTION =
-  "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate. Direction: limited facade core plus unbounded plugin marketplace.";
-const CODEX_DESCRIPTION =
-  "Codex adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate. Direction: limited facade core plus unbounded plugin marketplace.";
-const CURSOR_DESCRIPTION =
-  "Cursor plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up. Direction: limited facade core plus unbounded plugin marketplace.";
-const DEVIN_DESCRIPTION =
-  "Devin adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate. Direction: limited facade core plus unbounded plugin marketplace.";
-const OMP_DESCRIPTION =
-  "omp full plugin package for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, shared skills in migration toward instruction programs, lifecycle hooks, native stop gate, tool guard, watchdog brief, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor. Direction: limited facade core plus unbounded plugin marketplace.";
+const CLAUDE_DESCRIPTION = hostDescription(
+  'Claude Code adapter',
+  `${SKILLS_CLAUSE} plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate.`
+);
+const CODEX_DESCRIPTION = hostDescription(
+  'Codex adapter',
+  `${SKILLS_CLAUSE}, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate.`
+);
+const CURSOR_DESCRIPTION = hostDescription(
+  'Cursor plugin',
+  `${SKILLS_CLAUSE} plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up.`
+);
+const DEVIN_DESCRIPTION = hostDescription(
+  'Devin adapter',
+  `${SKILLS_CLAUSE} plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate.`
+);
+const OMP_DESCRIPTION = hostDescription(
+  'omp full plugin package',
+  `live board, ${SKILLS_CLAUSE}, lifecycle hooks, native stop gate, tool guard, watchdog brief, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor.`
+);
 
 // null/array/index signature all index cleanly per-field — only a plain
 // object may reach the field checks below
@@ -236,6 +247,50 @@ if (ompEntry?.source !== './plugins/omp/bro') {
   );
   process.exit(1);
 }
+
+// positioning.ts is the single source of truth for every public
+// description string. Stamp the hand-maintained root manifests and
+// marketplace entries from it — parse/serialize is roundtrip-stable for
+// these files (verified), so only genuinely stale bytes ever churn.
+// check:plugins fails CI when any of them drifts from the source.
+function stampJson(path, mutate) {
+  const p = join(ROOT, path);
+  const current = readFileSync(p, 'utf8');
+  const parsed = JSON.parse(current);
+  mutate(parsed);
+  const stamped = `${JSON.stringify(parsed, null, 2)}\n`;
+  if (stamped === current) return;
+  if (CHECK) {
+    drift.push(path);
+    return;
+  }
+  writeFileSync(p, stamped);
+}
+
+const broEntry = (parsed) => (parsed.plugins ?? []).find((entry) => entry?.name === 'bro');
+
+stampJson('plugin.json', (parsed) => {
+  parsed.description = coreDescription();
+});
+stampJson('.claude-plugin/marketplace.json', (parsed) => {
+  parsed.description = coreDescription();
+  const entry = broEntry(parsed);
+  if (entry) entry.description = CLAUDE_DESCRIPTION;
+});
+stampJson('.agents/plugins/marketplace.json', (parsed) => {
+  const entry = broEntry(parsed);
+  if (entry) entry.description = CODEX_DESCRIPTION;
+});
+stampJson('.omp-plugin/marketplace.json', (parsed) => {
+  parsed.description = coreDescription();
+  const entry = broEntry(parsed);
+  if (entry) entry.description = OMP_DESCRIPTION;
+});
+stampJson('.cursor-plugin/marketplace.json', (parsed) => {
+  if (parsed.metadata) parsed.metadata.description = coreDescription();
+  const entry = broEntry(parsed);
+  if (entry) entry.description = CURSOR_DESCRIPTION;
+});
 
 /** Claude/Codex manifests reuse the agent-plugins fields minus $schema. */
 function clientManifest(extra = {}) {

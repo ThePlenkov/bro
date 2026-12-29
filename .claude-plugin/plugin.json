@@ -1,7 +1,7 @@
 {
   "name": "bro",
   "version": "0.3.4",
-  "description": "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate. Direction: limited facade core plus unbounded plugin marketplace.",
+  "description": "Claude Code adapter for bro. Every agent needs a bro — your agent’s best friend. Ships today: shared skills in migration toward instruction programs plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
   "author": {
     "name": "Petr Plenkov"
   },

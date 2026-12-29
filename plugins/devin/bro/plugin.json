@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "bro",
   "version": "0.3.4",
-  "description": "Devin adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate. Direction: limited facade core plus unbounded plugin marketplace.",
+  "description": "Devin adapter for bro. Every agent needs a bro — your agent’s best friend. Ships today: shared skills in migration toward instruction programs plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
   "author": {
     "name": "Petr Plenkov"
   },

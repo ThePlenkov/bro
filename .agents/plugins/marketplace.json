@@ -7,7 +7,7 @@
     {
       "name": "bro",
       "source": ".",
-      "description": "Bookkeeping core, orchestration engine, and self-correction machinery for coding agents — broad grouped CLI, plugins, config, and host adapters today; direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills. The review gate and debt ledger are the entry point, not the identity.",
+      "description": "Codex adapter for bro. Every agent needs a bro — your agent’s best friend. Ships today: shared skills in migration toward instruction programs, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
       "version": "0.3.4",
       "license": "MIT",
       "keywords": [

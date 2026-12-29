@@ -5,7 +5,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D26.4-brightgreen)](https://nodejs.org)
 
-> Bookkeeping core, orchestration engine, and self-correction machinery for coding agents — review gate and debt ledger as the way in. **bro keeps the books.**
+> Every agent needs a bro — your agent's best friend. An extendable swiss knife of hooks and skills: bookkeeping core, orchestration engine, and self-correction machinery. **bro keeps the books.**
 >
 > **Landing:** [broject.dev](https://broject.dev) · **Docs:** [broject.dev/docs](https://broject.dev/docs/)
 

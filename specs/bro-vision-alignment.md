@@ -95,3 +95,14 @@ Docs may present both paths, but must state that difference next to the table or
 6. Skill-facing copy says the tree is mixed/in migration when it talks about what ships today; it may describe instruction programs and distillation as the ratified direction.
 7. `site/content/docs/plugins.md` uses the generated `plugins/<host>/bro` package paths, includes Devin in the manifest-client story, and contains no placeholder host names.
 8. Every host claim is backed by files that exist in the checkout today.
+
+## Positioning source of truth (added in the SSOT round)
+
+`scripts/positioning.ts` is the single source of truth for every public description
+string: the punchline, the identity sentence, the skills-migration clause, the
+direction statement, and the entry-wedge framing. `scripts/gen-plugins.ts` composes
+host descriptions from it and stamps the hand-maintained root manifests
+(`plugin.json`, the four marketplace files) — parse/serialize roundtrip verified.
+`check:plugins` fails CI when any downstream file drifts, so a voice change is
+exactly one edit plus `npm run gen:plugins`. README and site prose are hand-written;
+their taglines mirror the punchline but are not machine-stamped.
