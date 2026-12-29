@@ -3,16 +3,27 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 import {
+  BUDGET_PERIODS,
   type BudgetOk,
   type BudgetUnknown,
   budgetFilter,
   budgetSnapshot,
+  dailyPeriod,
+  ledgerWindowSpend,
   monthlyPeriod,
   overBudget,
+  periodWindow,
+  weeklyPeriod,
 } from './spawn-budget.ts';
 import { scratchDir } from './test-fixtures.ts';
 
 const scratch = scratchDir('brouter-budget-');
+
+function writeLedger(rows: unknown[]): string {
+  const path = join(scratch, `window-${Math.random().toString(36).slice(2)}.jsonl`);
+  writeFileSync(path, rows.map(r => JSON.stringify(r)).join('\n'));
+  return path;
+}
 
 // 2026-12-16T00:00:00Z — mid-month, so daysLeft is a clean fraction
 const MID_MONTH = Date.UTC(2026, 11, 16, 0, 0, 0);
@@ -211,5 +222,64 @@ describe('the unknown degradation', () => {
     const verdict = budgetFilter(snap, 'jev');
     assert.equal(verdict.pass, false);
     assert.match(verdict.reason ?? '', /over budget/);
+  });
+});
+
+describe('period windows', () => {
+  const now = Date.parse('2026-12-28T15:00:00Z'); // a Monday
+  test('daily is the UTC calendar day', () => {
+    assert.deepEqual(dailyPeriod(now), {
+      start: Date.parse('2026-12-28T00:00:00Z'),
+      end: Date.parse('2026-12-29T00:00:00Z'),
+    });
+  });
+  test('weekly is the ISO week and may cross a month boundary', () => {
+    assert.deepEqual(weeklyPeriod(Date.parse('2027-01-03T23:00:00Z')), {
+      start: Date.parse('2026-12-28T00:00:00Z'),
+      end: Date.parse('2027-01-04T00:00:00Z'),
+    });
+  });
+  test('periodWindow monthly equals monthlyPeriod', () => {
+    assert.deepEqual(periodWindow('monthly', now), monthlyPeriod(now));
+  });
+});
+
+describe('ledgerWindowSpend', () => {
+  test('sums each window, optionally per provider', () => {
+    const path = writeLedger([
+      { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },
+      { ts: '2026-12-25T09:00:00Z', provider: 'provider-a', costUsd: 3 },
+      { ts: '2026-12-02T09:00:00Z', provider: 'provider-b', costUsd: 5 },
+    ]);
+    const now = Date.parse('2026-12-28T15:00:00Z');
+    assert.deepEqual(ledgerWindowSpend(path, BUDGET_PERIODS, now), {
+      daily: 2,
+      weekly: 2,
+      monthly: 10,
+    });
+    assert.deepEqual(ledgerWindowSpend(path, BUDGET_PERIODS, now, 'provider-a'), {
+      daily: 2,
+      weekly: 2,
+      monthly: 5,
+    });
+  });
+  test('a January row counts toward the crossing week, not December', () => {
+    const path = writeLedger([
+      { ts: '2027-01-02T09:00:00Z', provider: 'provider-a', costUsd: 4 },
+      { ts: '2027-01-02T10:00:00Z', provider: 'provider-a' }, // unpriced, outside December
+    ]);
+    const now = Date.parse('2026-12-31T12:00:00Z');
+    assert.deepEqual(ledgerWindowSpend(path, ['monthly'], now), { monthly: 0 });
+    const weekly = ledgerWindowSpend(path, ['weekly'], Date.parse('2027-01-03T12:00:00Z'));
+    assert.equal('state' in weekly ? weekly.state : 'ok', 'unknown'); // unpriced row inside the week
+  });
+  test('priced-only crossing week: weekly counts the January row, December monthly does not', () => {
+    const path = writeLedger([{ ts: '2027-01-02T09:00:00Z', provider: 'provider-a', costUsd: 4 }]);
+    // the week of 2026-12-28 (Mon) .. 2027-01-04 (Mon, exclusive), asked from a December day
+    const now = Date.parse('2026-12-30T12:00:00Z');
+    assert.deepEqual(ledgerWindowSpend(path, ['weekly', 'monthly'], now), {
+      weekly: 4,
+      monthly: 0,
+    });
   });
 });

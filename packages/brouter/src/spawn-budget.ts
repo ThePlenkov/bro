@@ -19,7 +19,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { SPEND_LEDGER_MAX_ROWS, spendLedgerTruncated } from '@broject/core';
 
-export type BudgetPeriodKind = 'monthly';
+export type BudgetPeriodKind = 'daily' | 'weekly' | 'monthly';
+
+/** Every period kind, in the order every period list is emitted in. */
+export const BUDGET_PERIODS: readonly BudgetPeriodKind[] = ['daily', 'weekly', 'monthly'];
 
 /** Where the budget numbers come from — the config's own declaration. */
 export interface BudgetSource {
@@ -76,6 +79,33 @@ export function monthlyPeriod(now: number): BudgetPeriod {
     start: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1),
     end: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1),
   };
+}
+
+/** The daily period containing `now` — the UTC calendar day. */
+export function dailyPeriod(now: number): BudgetPeriod {
+  const d = new Date(now);
+  const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  return { start, end: start + DAY_MS };
+}
+
+/** The weekly period containing `now` — the ISO week, Monday 00:00 UTC
+ *  inclusive to the next Monday exclusive; it may cross a month. */
+export function weeklyPeriod(now: number): BudgetPeriod {
+  const day = dailyPeriod(now).start;
+  const sinceMonday = (new Date(day).getUTCDay() + 6) % 7;
+  const start = day - sinceMonday * DAY_MS;
+  return { start, end: start + 7 * DAY_MS };
+}
+
+const PERIOD_WINDOWS: Record<BudgetPeriodKind, (now: number) => BudgetPeriod> = {
+  daily: dailyPeriod,
+  weekly: weeklyPeriod,
+  monthly: monthlyPeriod,
+};
+
+/** The window of one period kind containing `now`. */
+export function periodWindow(kind: BudgetPeriodKind, now: number): BudgetPeriod {
+  return PERIOD_WINDOWS[kind](now);
 }
 
 function periodOf(now: number): BudgetPeriod {
@@ -318,6 +348,33 @@ function ledgerSpend(
   const problem = ledgerProblem(scan);
   if (problem !== undefined) return problem;
   return periodSpend(scan);
+}
+
+/** The ledger spend inside each requested window — optionally one
+ *  provider's. One scan over the windows' union; an unpriced row shadows
+ *  only the window it could fall in, so any such window answers unknown. */
+export function ledgerWindowSpend(
+  path: string,
+  kinds: readonly BudgetPeriodKind[],
+  now: number,
+  provider?: string
+): Partial<Record<BudgetPeriodKind, number>> | BudgetUnknown {
+  const windows = kinds.map(kind => ({ kind, period: periodWindow(kind, now) }));
+  const union: BudgetPeriod = {
+    start: Math.min(...windows.map(w => w.period.start)),
+    end: Math.max(...windows.map(w => w.period.end)),
+  };
+  const scan = scanLedger(path, union);
+  if ('state' in scan) return scan;
+  const out: Partial<Record<BudgetPeriodKind, number>> = {};
+  for (const { kind, period } of windows) {
+    const windowScan = { ...scan, period };
+    const problem = ledgerProblem(windowScan);
+    if (problem !== undefined) return problem;
+    const spend = periodSpend(windowScan);
+    out[kind] = provider === undefined ? spend.spentUsd : (at(spend.byProvider, provider) ?? 0);
+  }
+  return out;
 }
 
 /** Read the configured source at `now` — `unknown` on any gap, never a
