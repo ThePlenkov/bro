@@ -52,17 +52,27 @@ interface HttpFramer {
   finish(): RpcResponse | undefined;
 }
 
+/** The non-answer byte budget for one streamed response: framing
+ * overhead (SSE fields, comments, pings) must stay capped even when the
+ * answer itself is capped separately by the document. */
+class CaptureBudget {
+  private raw = 0;
+  private text = 0;
+
+  charge(rawByteLength: number, textBytes: number): void {
+    this.raw += rawByteLength;
+    this.text = textBytes;
+    if (this.raw - this.text > MAX_CAPTURE) {
+      throw protocolError(`HTTP response exceeds ${MAX_CAPTURE} bytes`);
+    }
+  }
+}
+
 /** EOF: flush the decoder, then let framing decide whether a reply
  * completes without the stream closing first. */
 function finishReading(frames: HttpFramer, decoder: TextDecoder): RpcResponse | undefined {
   const tail = frames.append(decoder.decode());
   return tail ?? frames.finish();
-}
-
-/** Non-answer bytes streamed past the capture budget — an unbounded
- * response masquerading as framing. */
-function beyondBudget(bytes: number, textBytes: number): boolean {
-  return bytes - textBytes > MAX_CAPTURE;
 }
 
 /** JSON and SSE use the same UTF-8 decoder and non-answer byte budget.
@@ -79,17 +89,14 @@ async function readFrames(
     .startsWith('text/event-stream')
     ? new EventStream(document)
     : document;
+  const budget = new CaptureBudget();
   const decoder = new TextDecoder();
-  let bytes = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return finishReading(frames, decoder);
-      bytes += value.byteLength;
       const frame = frames.append(decoder.decode(value, { stream: true }));
-      if (beyondBudget(bytes, document.textBytes)) {
-        throw protocolError(`HTTP response exceeds ${MAX_CAPTURE} bytes`);
-      }
+      budget.charge(value.byteLength, document.textBytes);
       if (frame) return frame;
     }
   } catch (error) {
