@@ -17,6 +17,8 @@ import {
 } from '@broject/core';
 import type { NamedProbe, ProbeResult } from '@broject/guard';
 import { type ArchiveEligibleEdges, defaultArchiveEligibleEdges } from './guard-probe-edges.ts';
+
+const HOUR_MS = 3_600_000;
 import {
   driftEnv,
   driftRow,
@@ -353,6 +355,72 @@ export function archiveEligibleProbeFor(edges: ArchiveEligibleEdges): NamedProbe
   };
 }
 
+/** `live-workers` — the dormancy guard's predicate: fires while the
+ *  repo's bro agent registry holds workers that were never stopped and
+ *  are younger than `args.maxAgeHours` (default 24 — older rows are
+ *  phantoms the fleet plane should prune, not turn-end blockers; the
+ *  known false positive is a row whose `down` failed, and the detail
+ *  names it so the orchestrator prunes instead of fighting the gate).
+ *  `args.maxAgeHours` accepts hours as a number or an "12h"/"45m"/"2d"
+ *  spelling. Fail modes are `{ ok: false }` — a predicate that can't
+ *  verify does not block a turn end. */
+export const liveWorkersProbe: NamedProbe = async (args, dir) => {
+  if (dir === undefined) {
+    return { ok: false, detail: 'no dir' };
+  }
+  const path = join(dir, '.git', 'bro', 'agents.json');
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch {
+    return { ok: false, detail: 'no agent registry' };
+  }
+  let rows: Record<string, { stopped?: boolean; spawnedAt?: string; agentId?: string }>;
+  try {
+    rows = JSON.parse(raw) as typeof rows;
+  } catch (err) {
+    return {
+      ok: false,
+      detail: `unreadable registry: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const maxAgeMs = parseAgeMs(args?.maxAgeHours ?? 24);
+  const now = Date.now();
+  const live = Object.entries(rows).filter(([, row]) => {
+    if (row?.stopped === true || typeof row?.spawnedAt !== 'string') return false;
+    const born = Date.parse(row.spawnedAt);
+    return Number.isFinite(born) && born <= now && now - born < maxAgeMs;
+  });
+  if (live.length === 0) {
+    return { ok: false, detail: 'no live workers' };
+  }
+  const age = (ms: number) =>
+    ms < HOUR_MS
+      ? `${Math.max(1, Math.round(ms / 60_000))}m`
+      : ms < DAY_MS
+        ? `${Math.round(ms / HOUR_MS)}h`
+        : `${Math.round(ms / DAY_MS)}d`;
+  const detail = live
+    .map(
+      ([step, row]) =>
+        `${step} (${row.agentId ?? 'no-id'}, ${age(now - Date.parse(row.spawnedAt ?? ''))})`
+    )
+    .join('; ');
+  return { ok: true, detail: `${live.length} live worker(s): ${detail}` };
+};
+
+function parseAgeMs(raw: unknown): number {
+  const text = String(raw ?? '').trim();
+  const match = /^(\d+(?:\.\d+)?)\s*(h|m|d)?$/.exec(text);
+  if (text === '') return 24 * HOUR_MS;
+  if (match === undefined || !Number.isFinite(Number(match[1]))) {
+    throw new Error(`bad maxAgeHours: ${String(raw)}`);
+  }
+  const value = Number(match[1]);
+  const unit = match[2] ?? 'h';
+  return value * (unit === 'h' ? HOUR_MS : unit === 'm' ? 60_000 : DAY_MS);
+}
+
 /** The registry — closed on purpose (spec: unknown names fail their
  *  clause, so an engine that doesn't get this map can't silently
  *  approve a spec-drift guard). `guard test` and the hook emit paths
@@ -361,4 +429,5 @@ export const GUARD_PROBES: Readonly<Record<string, NamedProbe>> = {
   'spec-drift': specDrift,
   'core-vendor': coreVendor,
   'archive-eligible': archiveEligibleProbeFor(defaultArchiveEligibleEdges()),
+  'live-workers': liveWorkersProbe,
 };
