@@ -75,9 +75,27 @@ function finishReading(frames: HttpFramer, decoder: TextDecoder): RpcResponse | 
   return tail ?? frames.finish();
 }
 
+/** The framing pump: decode → append → charge → first completed reply.
+ * Rejections propagate to the caller's `.catch`, which types them. */
+async function pump(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  frames: HttpFramer,
+  budget: CaptureBudget,
+  document: RpcDocument,
+  decoder: TextDecoder
+): Promise<RpcResponse | undefined> {
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return finishReading(frames, decoder);
+    const frame = frames.append(decoder.decode(value, { stream: true }));
+    budget.charge(value.byteLength, document.textBytes);
+    if (frame) return frame;
+  }
+}
+
 /** JSON and SSE use the same UTF-8 decoder and non-answer byte budget.
  * Only framing determines whether a reply can complete before EOF. */
-async function readFrames(
+function readFrames(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   headers: Headers,
   maxAnswerChars: number
@@ -89,20 +107,12 @@ async function readFrames(
     .startsWith('text/event-stream')
     ? new EventStream(document)
     : document;
-  const budget = new CaptureBudget();
-  const decoder = new TextDecoder();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return finishReading(frames, decoder);
-      const frame = frames.append(decoder.decode(value, { stream: true }));
-      budget.charge(value.byteLength, document.textBytes);
-      if (frame) return frame;
+  return pump(reader, frames, new CaptureBudget(), document, new TextDecoder()).catch(
+    (error: unknown) => {
+      if (error instanceof TransportFailure) throw error;
+      throw protocolError(`HTTP stream read failed: ${String(error)}`);
     }
-  } catch (error) {
-    if (error instanceof TransportFailure) throw error;
-    throw protocolError(`HTTP stream read failed: ${String(error)}`);
-  }
+  );
 }
 
 function readResponse(
