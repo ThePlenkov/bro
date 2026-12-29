@@ -18,7 +18,7 @@ test('stop gives a ready advisor TERM grace, then kills it if it stays alive', p
   const script = `
     process.on('SIGTERM', () => require('node:fs').writeFileSync(process.argv[1], 'term'));
     setTimeout(() => process.exit(1), 6000);
-    console.log(process.pid);
+    console.log(String(process.pid));
   `;
   let output = '';
   const finished: Array<Error | undefined> = [];
