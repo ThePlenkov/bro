@@ -30,7 +30,12 @@ describe('startAgentArgs (herdr model knob)', () => {
     assert.deepEqual(startAgentArgs('devin', 'm-1'), ['--', '--model', 'm-1']);
   });
 
-  test('an empty model string is no model', () => {
+  test('an empty or whitespace model string is no model', () => {
     assert.deepEqual(startAgentArgs('claude', ''), []);
+    assert.deepEqual(startAgentArgs('claude', '   '), []);
+  });
+
+  test('the pinned model is trimmed before it reaches argv', () => {
+    assert.deepEqual(startAgentArgs('claude', '  opus-5  '), ['--', '--model', 'opus-5']);
   });
 });

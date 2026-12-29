@@ -177,6 +177,38 @@ describe('herdr connector', () => {
     }
   });
 
+  test('agents.herdr.model reaches the agent argv and the registry row', async () => {
+    const fx = fixture([], { model: ' glm-5p3-flash ' });
+    try {
+      const conn = makeHerdrConnector({ dir: fx.main }, fx.env);
+      const info = await conn.spawn(SPEC(fx.main, fx.beadsDir, 'adhoc-model'));
+      assert.equal(info.model, 'glm-5p3-flash');
+      const entry = readAgentRegistry(fx.main)['adhoc-model']!;
+      assert.equal(entry.model, 'glm-5p3-flash');
+      const start = fx.herdrCalls().find(c => c[0] === 'agent' && c[1] === 'start')!;
+      assert.deepEqual(start.slice(-4), ['--', '--trust', '--model', 'glm-5p3-flash']);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  test('an explicit spec model wins over the backend default', async () => {
+    const fx = fixture([], { model: 'config-model' });
+    try {
+      const conn = makeHerdrConnector({ dir: fx.main }, fx.env);
+      const info = await conn.spawn({
+        ...SPEC(fx.main, fx.beadsDir, 'adhoc-explicit-model'),
+        model: 'decision-model',
+      });
+      assert.equal(info.model, 'decision-model');
+      assert.equal(readAgentRegistry(fx.main)['adhoc-explicit-model']!.model, 'decision-model');
+      const start = fx.herdrCalls().find(c => c[0] === 'agent' && c[1] === 'start')!;
+      assert.deepEqual(start.slice(-4), ['--', '--trust', '--model', 'decision-model']);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
   test('a real step with an unresolvable parent still fails loud', async () => {
     const fx = fixture([]); // 'fx-1' is not adhoc and has no row
     try {

@@ -248,7 +248,8 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
   const dir = ctx.dir;
   const knobs = knobsOrEmpty(env.agents.herdr);
   const kind = typeof knobs.kind === 'string' && knobs.kind !== '' ? knobs.kind : 'devin';
-  const model = typeof knobs.model === 'string' && knobs.model !== '' ? knobs.model : undefined;
+  const configuredModel =
+    typeof knobs.model === 'string' && knobs.model.trim() !== '' ? knobs.model.trim() : undefined;
   const parentWorkspace = typeof knobs.workspace === 'string' ? knobs.workspace : undefined;
   const find = (id: string) => findAgentEntry(dir, 'herdr', id);
 
@@ -268,6 +269,10 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         throw new SpawnError(`cannot resolve ${spec.molStep}`, 'input');
       }
       return withAgentRegistryLock(dir, () => {
+        // the backend knob is a default, never an override — a routed
+        // or explicitly flagged model (spec.model) is the operator/decision
+        // verdict and must reach both the agent argv and the registry row.
+        spec.model ??= configuredModel;
         const prepared = prepareSpawn(dir, home, 'herdr', spec, {
           isLive: entry => entry.stopped !== true,
           liveDetail: entry => `herdr agent ${entry.agentId}`,
@@ -278,7 +283,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         });
         let startedAgent: string | null = null;
         try {
-          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind, model });
+          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind, model: spec.model });
           const hit = Object.entries(readAgentRegistry(dir)).find(
             ([step]) => step === spec.molStep
           );
