@@ -10,13 +10,7 @@ import {
   writeAgentRegistry,
 } from '@broject/core';
 import { fakeAcpAgent, fakeFetch } from '@broject/providers/testkit';
-import {
-  capture,
-  initRepo,
-  installFakeBd,
-  killRun,
-  scrubEnv,
-} from './testrepo.ts';
+import { capture, initRepo, installFakeBd, killRun, scrubEnv } from './testrepo.ts';
 import { delegate } from './delegate.ts';
 import type { JudgeFacade } from '@broject/core';
 import { runDelegateCommand } from './delegate-cli.ts';

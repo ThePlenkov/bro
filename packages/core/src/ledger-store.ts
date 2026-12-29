@@ -17,9 +17,11 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitTry } from './git.ts';
+import { readAgentRegistry, type AgentRegistryEntry } from './agents.ts';
 import {
   hookSpoolFiles,
   parseSpoolLine,
@@ -35,14 +37,16 @@ import type {
   LedgerRow,
   LedgerSessionRow,
   Mode,
+  RegisterSessionInput,
   SessionKey,
   SessionQuery,
+  SessionOrigin,
   SessionRow,
   SessionState,
   StatsQuery,
 } from './ledger.ts';
-import { isMode } from './ledger.ts';
-import { projectId } from './project-id.ts';
+import { isMode, isSessionOrigin } from './ledger.ts';
+import { projectProbeAsync, projectId } from './project-id.ts';
 
 /** The sqlite handle — node:sqlite's shape, narrowed to what the store
  *  uses (same narrowing as devin/usage.ts). */
@@ -90,6 +94,10 @@ CREATE TABLE IF NOT EXISTS sessions(
   started INTEGER,
   last_seen INTEGER NOT NULL,
   spawned_by TEXT,
+  parent_sid TEXT,
+  parent_host TEXT,
+  origin TEXT,
+  trace_id TEXT,
   PRIMARY KEY(host, sid)
 );
 CREATE TABLE IF NOT EXISTS events(
@@ -168,6 +176,10 @@ export interface IngestContext {
   projects: Map<string, { project?: string; branch?: string }>;
   /** pid → process start stamp, best-effort `ps`, once per drain. */
   pidStarts: Map<number, string | undefined>;
+  /** cwd → the project's agent registry, read once per drain (spec
+   *  bro-w1i's spawn-edge back-fill). Optional: a context built without
+   *  the pre-pass resolves lazily on the first spawned_by lookup. */
+  registries?: Map<string, Record<string, AgentRegistryEntry> | undefined>;
 }
 
 export interface FileBatch {
@@ -249,6 +261,10 @@ export interface ClaimDbRow {
 export interface LedgerStore extends LedgerFacade {
   ingest(batches: FileBatch[], ctx: IngestContext): IngestResult;
   loadCursor(): Record<string, number>;
+  /** Direct registration of one session row (spec bro-w1i Route 1) —
+   *  required on the store backend; the facade marks it optional so a
+   *  registration-less backend can still serve the read planes. */
+  registerSession(input: RegisterSessionInput): Promise<void>;
   /** `PRAGMA wal_checkpoint(TRUNCATE)` — folds the WAL into the main
    *  file after a drain so readers on other connections see a compact
    *  db. Best-effort: a busy checkpoint just defers to the next drain. */
@@ -258,8 +274,7 @@ export interface LedgerStore extends LedgerFacade {
 }
 
 export type LedgerStoreResult =
-  | { ok: true; store: LedgerStore; close: () => void }
-  | { ok: false; path: string; reason: string };
+  { ok: true; store: LedgerStore; close: () => void } | { ok: false; path: string; reason: string };
 
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 16);
@@ -285,6 +300,31 @@ export function sessionProject(cwd: string): string | undefined {
   }
   try {
     return digest(canonicalRealpath(cwd));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Bounded async twin of sessionProject — the serve path anchors
+ *  client-supplied cwds, where a spawnSync with no deadline could stall
+ *  the event loop; both probes carry the sync probe budget, and the
+ *  folder fallback canonicalizes asynchronously too. A slow git leaves
+ *  the project UNSET (never a folder hash the synchronous path will
+ *  disagree with — the next hook row re-anchors it); a confirmed no-git
+ *  dir falls back to the folder digest, the same identity the sync
+ *  fallback computes. An unexpected probe failure degrades the same
+ *  way — the row still registers. */
+export async function sessionProjectAsync(cwd: string): Promise<string | undefined> {
+  const probe = await projectProbeAsync(cwd).catch(() => undefined);
+  if (probe === undefined || probe.kind === 'slow') {
+    return undefined;
+  }
+  if (probe.kind === 'remote') {
+    return probe.id;
+  }
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- cwd is the caller-supplied checkout path; canonicalizing it is the fallback's purpose, same boundary as the sync twin
+    return digest(await realpath(cwd));
   } catch {
     return undefined;
   }
@@ -439,6 +479,23 @@ function insertEvent(db: SqliteDatabase, e: EventInsert): void {
   );
 }
 
+/** The tree-field SET fragments of the session upsert — built once. The
+ *  hook-enrichment variant fills only unset fields (recorded ancestry
+ *  is never replaced by a later hook row); the default lets an explicit
+ *  incoming value win. */
+const TREE_INCOMING_WINS = [
+  'parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid)',
+  'parent_host = COALESCE(excluded.parent_host, sessions.parent_host)',
+  'origin = COALESCE(excluded.origin, sessions.origin)',
+  'trace_id = COALESCE(excluded.trace_id, sessions.trace_id)',
+].join(',\n       ');
+const TREE_FILL_IF_ABSENT = [
+  'parent_sid = COALESCE(sessions.parent_sid, excluded.parent_sid)',
+  'parent_host = COALESCE(sessions.parent_host, excluded.parent_host)',
+  'origin = COALESCE(sessions.origin, excluded.origin)',
+  'trace_id = COALESCE(sessions.trace_id, excluded.trace_id)',
+].join(',\n       ');
+
 function upsertSession(
   db: SqliteDatabase,
   s: {
@@ -454,12 +511,26 @@ function upsertSession(
     lastSeen?: number;
     state?: SessionState;
     spawnedBy?: string;
-  }
+    parentSid?: string;
+    parentHost?: string;
+    origin?: SessionOrigin;
+    traceId?: string;
+  },
+  /** Hook-enrichment mode: the four tree fields FILL only when unset —
+   *  recorded ancestry is never replaced by a later hook row (the
+   *  spec's "hook ingest never overwrites them" rule). The default
+   *  (append/registration rows) lets an explicit incoming value win. */
+  opts: { enrich?: boolean } = {}
 ): void {
   const now = s.lastSeen ?? Date.now();
+  // the two tree-field fragments are constants, built once — enrich
+  // flips the COALESCE (the stored side wins over a non-null incoming
+  // value, exactly the fill-if-absent shape) without per-call SQL work
+  const tree = opts.enrich === true ? TREE_FILL_IF_ABSENT : TREE_INCOMING_WINS;
   db.prepare(
-    `INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO sessions(host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
+       parent_sid, parent_host, origin, trace_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(host, sid) DO UPDATE SET
        project = COALESCE(excluded.project, sessions.project),
        cwd = COALESCE(excluded.cwd, sessions.cwd),
@@ -471,6 +542,7 @@ function upsertSession(
          ELSE sessions.started END,
        last_seen = MAX(sessions.last_seen, excluded.last_seen),
        spawned_by = COALESCE(excluded.spawned_by, sessions.spawned_by),
+       ${tree},
        state = CASE WHEN sessions.state = 'ended' THEN sessions.state ELSE excluded.state END`
   ).run(
     s.host,
@@ -484,7 +556,11 @@ function upsertSession(
     s.pidStart ?? null,
     s.started ?? null,
     now,
-    s.spawnedBy ?? null
+    s.spawnedBy ?? null,
+    s.parentSid ?? null,
+    s.parentHost ?? null,
+    s.origin ?? null,
+    s.traceId ?? null
   );
 }
 
@@ -668,11 +744,98 @@ function renewClaimsHeartbeat(
     .run(nowMs, host, sid).changes;
 }
 
+/** The spawn-edge fields a registry entry carries into a session row
+ *  (spec bro-w1i Route 2) — the parent key, the session plane and the
+ *  trace the spawn handed down. */
+interface RegistryEdge {
+  parentSid?: string;
+  parentHost?: string;
+  origin?: SessionOrigin;
+  traceId?: string;
+}
+
+function isRegistryEdge(value: unknown): value is RegistryEdge {
+  return typeof value === 'object' && value !== null;
+}
+
+/** cwd → the project's agent registry, once per drain (lazy resolve
+ *  when the pre-pass did not prime the cache — a direct `ingest` call
+ *  still pays at most one read per distinct cwd). undefined = not a
+ *  git repo / unresolvable; a thrown read degrades the same way — the
+ *  back-fill is enrichment, never a failed drain. */
+function registryFor(
+  rec: SpoolRow,
+  ctx: IngestContext
+): Record<string, AgentRegistryEntry> | undefined {
+  if (rec.cwd === undefined) {
+    return undefined;
+  }
+  ctx.registries ??= new Map();
+  if (ctx.registries.has(rec.cwd)) {
+    return ctx.registries.get(rec.cwd);
+  }
+  let reg: Record<string, AgentRegistryEntry> | undefined;
+  try {
+    reg = readAgentRegistry(rec.cwd);
+  } catch {
+    reg = undefined;
+  }
+  ctx.registries.set(rec.cwd, reg);
+  return reg;
+}
+
+/** spawned_by (a BRO_AGENT_ID badge) → that agent's registry entry —
+ *  the one join hook ingest needs to enrich a spawned session row.
+ *  Attempts share the agentId, and a respawn re-stamps the edge, so the
+ *  entry's spawnedAt scopes the match: a hook row older than the
+ *  current attempt's stamp belongs to an earlier run and gets NO edge
+ *  (an unknown-parent root beats another attempt's ancestry). A full
+ *  attempt key on the spool wire is a v3-format change, out of scope
+ *  here. */
+function registryEdgeFor(rec: SpoolRow, ctx: IngestContext): RegistryEdge | undefined {
+  if (rec.agent === undefined || rec.agent === '') {
+    return undefined;
+  }
+  const reg = registryFor(rec, ctx);
+  if (reg === undefined) {
+    return undefined;
+  }
+  const tsMs = rec.ts * 1000;
+  for (const entry of Object.values(reg)) {
+    if (entry.agentId === rec.agent && isRegistryEdge(entry)) {
+      const spawnedAtMs = Date.parse(String(entry.spawnedAt));
+      // second precision both sides — the spool stores whole seconds, so
+      // a millisecond stamp would reject a fast worker's hooks fired in
+      // the spawn second; ambiguity inside that second is acceptable
+      const tsSec = Math.floor(tsMs / 1000);
+      if (Number.isFinite(spawnedAtMs) && tsSec < Math.floor(spawnedAtMs / 1000)) {
+        continue; // the hook predates this attempt — not its edge
+      }
+      const e = entry as AgentRegistryEntry & RegistryEdge;
+      return {
+        ...(typeof e.parentSid === 'string' && e.parentSid !== ''
+          ? { parentSid: e.parentSid }
+          : {}),
+        ...(typeof e.parentHost === 'string' && e.parentHost !== ''
+          ? { parentHost: e.parentHost }
+          : {}),
+        ...(isSessionOrigin(e.origin) ? { origin: e.origin } : {}),
+        ...(typeof e.traceId === 'string' && e.traceId !== '' ? { traceId: e.traceId } : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
 /** Session upsert for one record — only rows carrying a sid touch the
- *  sessions table (v1 rows and sid-less v2 rows skip it). */
+ *  sessions table (v1 rows and sid-less v2 rows skip it). A row whose
+ *  spawned_by resolves to a registry entry is back-filled from that
+ *  entry's spawn edge (spec bro-w1i): one row per session, keyed by the
+ *  hook-native (host, sid), enriched once the hooks land. */
 function ingestSessionRow(
   db: SqliteDatabase,
   rec: SpoolRow,
+  ctx: IngestContext,
   tsMs: number,
   resolved: { project?: string; branch?: string; pidStart?: string },
   st: IngestState
@@ -680,18 +843,27 @@ function ingestSessionRow(
   if (rec.sid === undefined || rec.sid === '') {
     return;
   }
-  upsertSession(db, {
-    host: rec.host,
-    sid: rec.sid,
-    project: resolved.project,
-    cwd: rec.cwd,
-    branch: resolved.branch,
-    pid: rec.pid,
-    pidStart: resolved.pidStart,
-    started: tsMs,
-    lastSeen: tsMs,
-    spawnedBy: rec.agent,
-  });
+  const edge = registryEdgeFor(rec, ctx);
+  upsertSession(
+    db,
+    {
+      host: rec.host,
+      sid: rec.sid,
+      project: resolved.project,
+      cwd: rec.cwd,
+      branch: resolved.branch,
+      pid: rec.pid,
+      pidStart: resolved.pidStart,
+      started: tsMs,
+      lastSeen: tsMs,
+      spawnedBy: rec.agent,
+      parentSid: edge?.parentSid,
+      parentHost: edge?.parentHost,
+      origin: edge?.origin,
+      traceId: edge?.traceId,
+    },
+    { enrich: true }
+  );
   renewClaimsHeartbeat(db, rec.host, rec.sid, tsMs);
   st.counts.sessions += 1;
 }
@@ -718,7 +890,7 @@ function ingestRecord(
   st.counts.installs += 1;
   const { project, branch } = recordProjectBranch(rec, ctx);
   const pidStartStamp = recordPidStart(rec, ctx);
-  ingestSessionRow(db, rec, tsMs, { project, branch, pidStart: pidStartStamp }, st);
+  ingestSessionRow(db, rec, ctx, tsMs, { project, branch, pidStart: pidStartStamp }, st);
   const ms = pairMs(db, rec, st.pairStarts, tsMs);
   const outcome = rec.outcome === undefined ? undefined : (OUTCOME_MAP[rec.outcome] ?? rec.outcome);
   insertEvent(db, {
@@ -765,6 +937,33 @@ function runMaintenance(
   ).run(String(ctx.nowMs));
 }
 
+/** The guarded-ALTER shape both post-freeze migrations share — PRAGMA
+ *  table_info checks each column before its ADD, so re-opening an
+ *  already-migrated ledger is a no-op, never a duplicate-column error.
+ *  Two openers can both see a column missing — the loser's ALTER fails
+ *  duplicate-column, which is the benign race, not a reason to refuse
+ *  the ledger. */
+function migrateAddedColumns(
+  db: SqliteDatabase,
+  table: string,
+  columns: ReadonlyArray<readonly [string, string]>
+): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  const have = new Set(cols.map(c => c.name));
+  for (const [name, type] of columns) {
+    if (have.has(name)) {
+      continue;
+    }
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    } catch (err) {
+      if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) {
+        throw err;
+      }
+    }
+  }
+}
+
 /** claims columns added after the F1a schema froze — ALTER TABLE for
  *  databases created before bro-izpyk.3; fresh databases get them from
  *  SCHEMA and this is a no-op. */
@@ -776,23 +975,24 @@ const CLAIMS_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 function migrateClaimsColumns(db: SqliteDatabase): void {
-  const cols = db.prepare(`PRAGMA table_info(claims)`).all() as Array<{ name: string }>;
-  const have = new Set(cols.map(c => c.name));
-  for (const [name, type] of CLAIMS_ADDED_COLUMNS) {
-    if (have.has(name)) {
-      continue;
-    }
-    try {
-      db.exec(`ALTER TABLE claims ADD COLUMN ${name} ${type}`);
-    } catch (err) {
-      // two openers can both see the column missing — the loser's
-      // ALTER fails duplicate-column, which is the benign race, not
-      // a reason to refuse the ledger
-      if (!/duplicate column name/i.test(err instanceof Error ? err.message : String(err))) {
-        throw err;
-      }
-    }
-  }
+  migrateAddedColumns(db, 'claims', CLAIMS_ADDED_COLUMNS);
+}
+
+/** Session-tree columns (spec bro-w1i) added after the F1a schema froze —
+ *  the same guarded shape as the claims migration. The parent index is
+ *  created HERE, after the columns exist — a legacy database's SCHEMA
+ *  pass cannot reference columns it is about to add, and the IF NOT
+ *  EXISTS form is idempotent for every later open. */
+const SESSION_TREE_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ['parent_sid', 'TEXT'],
+  ['parent_host', 'TEXT'],
+  ['origin', 'TEXT'],
+  ['trace_id', 'TEXT'],
+];
+
+function migrateSessionTreeColumns(db: SqliteDatabase): void {
+  migrateAddedColumns(db, 'sessions', SESSION_TREE_ADDED_COLUMNS);
+  db.exec('CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_host, parent_sid)');
 }
 
 function claimDbRow(r: Record<string, unknown>): ClaimDbRow {
@@ -1016,6 +1216,10 @@ function buildStore(db: SqliteDatabase): LedgerStore {
               lastSeen: s.lastSeen,
               state: s.state,
               spawnedBy: s.spawnedBy,
+              parentSid: s.parentSid,
+              parentHost: s.parentHost,
+              origin: s.origin,
+              traceId: s.traceId,
             });
           } else {
             const i = row as LedgerInstallRow;
@@ -1037,6 +1241,40 @@ function buildStore(db: SqliteDatabase): LedgerStore {
         throw err;
       }
     },
+    async registerSession(input: RegisterSessionInput): Promise<void> {
+      // Direct registration (spec bro-w1i Route 1) — the caller owns the
+      // (host, sid) key, so its `state` is the authoritative lifecycle
+      // verdict: a retry re-registers 'live' over a row its own close
+      // marked 'ended', which the hook-fed upsert must not do. Parent
+      // fields/origin/trace stay COALESCE — a write that omits them
+      // never blanks what an earlier registration recorded. cwd/project
+      // anchor the row for project-scoped reads (the same identity
+      // ingest computes).
+      db.prepare(
+        `INSERT INTO sessions(host, sid, mode, state, last_seen, origin, parent_sid, parent_host, trace_id, project, cwd)
+           VALUES (?, ?, 'observe', ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(host, sid) DO UPDATE SET
+             state = excluded.state,
+             last_seen = MAX(sessions.last_seen, excluded.last_seen),
+             origin = COALESCE(excluded.origin, sessions.origin),
+             parent_sid = COALESCE(excluded.parent_sid, sessions.parent_sid),
+             parent_host = COALESCE(excluded.parent_host, sessions.parent_host),
+             trace_id = COALESCE(excluded.trace_id, sessions.trace_id),
+             project = COALESCE(excluded.project, sessions.project),
+             cwd = COALESCE(excluded.cwd, sessions.cwd)`
+      ).run(
+        input.host,
+        input.sid,
+        input.state ?? 'live',
+        Date.now(),
+        input.origin ?? null,
+        input.parentSid ?? null,
+        input.parentHost ?? null,
+        input.traceId ?? null,
+        input.project ?? null,
+        input.cwd ?? null
+      );
+    },
     async sessions(q: SessionQuery = {}): Promise<SessionRow[]> {
       const where: string[] = [];
       const params: unknown[] = [];
@@ -1056,7 +1294,8 @@ function buildStore(db: SqliteDatabase): LedgerStore {
         where.push('state = ?');
         params.push(q.state);
       }
-      const sql = `SELECT host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by
+      const sql = `SELECT host, sid, project, cwd, branch, mode, state, pid, pid_start, started, last_seen, spawned_by,
+         parent_sid, parent_host, origin, trace_id
          FROM sessions${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}
          ORDER BY last_seen DESC`;
       const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
@@ -1073,6 +1312,10 @@ function buildStore(db: SqliteDatabase): LedgerStore {
         started: (r.started as number | null) ?? null,
         lastSeen: Number(r.last_seen),
         spawnedBy: (r.spawned_by as string | null) ?? null,
+        parentSid: (r.parent_sid as string | null) ?? null,
+        parentHost: (r.parent_host as string | null) ?? null,
+        origin: isSessionOrigin(r.origin) ? r.origin : null,
+        traceId: (r.trace_id as string | null) ?? null,
       }));
     },
     async installs(): Promise<InstallRow[]> {
@@ -1205,6 +1448,7 @@ export async function openLedgerStore(path: string): Promise<LedgerStoreResult> 
     client.exec('PRAGMA busy_timeout = 3000');
     client.exec(SCHEMA);
     migrateClaimsColumns(client);
+    migrateSessionTreeColumns(client);
     return { ok: true, store: buildStore(client), close: () => client.close() };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1213,8 +1457,7 @@ export async function openLedgerStore(path: string): Promise<LedgerStoreResult> 
 }
 
 export type DrainResult =
-  | ({ ok: true } & IngestResult & { files: number })
-  | { ok: false; reason: string };
+  ({ ok: true } & IngestResult & { files: number }) | { ok: false; reason: string };
 
 export interface DrainOptions {
   /** Spool file — defaults to the env-resolved hooks.spool (`.1` + live
@@ -1328,6 +1571,10 @@ export function drainIntoStore(
     watchdogSeconds: opts.watchdogSeconds ?? 8,
     projects: new Map(),
     pidStarts: new Map(),
+    // the spawn-edge registry is read outside the write transaction too —
+    // one file read per distinct cwd, primed here so ingestSessionRow's
+    // lazy path only fires for direct `ingest` callers
+    registries: new Map(),
   };
   // pre-resolve project/branch/pid_start OUTSIDE the write transaction —
   // git/ps spawns must not hold the single-writer lock
@@ -1340,6 +1587,14 @@ export function drainIntoStore(
       if (r.pid !== undefined && !ctx.pidStarts.has(r.pid)) {
         ctx.pidStarts.set(r.pid, undefined); // placeholder — batch-resolved below
         pids.push(r.pid);
+      }
+    }
+  }
+  // spawn-edge registries prime alongside — same one-read-per-cwd rule
+  for (const batch of batches) {
+    for (const r of batch.rows) {
+      if (r.agent !== undefined && r.agent !== '' && r.cwd !== undefined) {
+        registryFor(r, ctx);
       }
     }
   }
@@ -1402,6 +1657,11 @@ export function ledgerFacade(
   const store = async (): Promise<LedgerStore> => {
     const h = await open();
     if (!h.ok) {
+      // a failed open must not poison the process — a transient SQLite
+      // lock during the first open would otherwise fail every later
+      // write for the lifetime of the serve process. Clearing the cache
+      // makes the next call reopen; a successful open is unaffected.
+      opening = undefined;
       throw new Error(`ledger store unavailable at ${h.path}: ${h.reason}`);
     }
     return h.store;
@@ -1426,6 +1686,9 @@ export function ledgerFacade(
   };
   return {
     append: async rows => (await store()).append(rows),
+    registerSession: async input => {
+      await (await store()).registerSession(input);
+    },
     drainWarning: () => drainError,
     sessions: async (q?: SessionQuery) => {
       const s = await store();

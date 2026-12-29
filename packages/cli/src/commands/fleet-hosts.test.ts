@@ -47,6 +47,10 @@ function sess(partial: Partial<SessionRow> & { host: string; sid: string }): Ses
     started: null,
     lastSeen: T0 - 60_000,
     spawnedBy: null,
+    parentSid: null,
+    parentHost: null,
+    origin: null,
+    traceId: null,
     ...partial,
   };
 }

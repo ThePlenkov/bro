@@ -24,8 +24,8 @@ export const PANE_SOURCE = 'bro:fleet';
 export const STATUS_IDENTITY: PaneIdentity = { source: PANE_SOURCE, agent: 'bro-status' };
 
 /** The session pane's identity — `bro-session`, a distinct name from
- *  `bro-status` so a recycled pane id fails the status backstop's
- *  foreign check. */
+ *  `bro-status` so a recycled pane id cannot masquerade as the
+ *  session pane's own report authority. */
 export const SESSION_IDENTITY: PaneIdentity = { source: PANE_SOURCE, agent: 'bro-session' };
 
 /** The seq the envelope rides — unix-micros, monotonic per process so

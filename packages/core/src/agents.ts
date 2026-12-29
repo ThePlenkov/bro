@@ -34,6 +34,7 @@ import { acquireFileLock } from './filelock.ts';
 import { BD_NO_STORE } from './bd.ts';
 import { GIT_SYNC_PROBE_TIMEOUT_MS, gitCommonDirAsync, gitTry } from './git.ts';
 import { taskStoreAt } from './tasks.ts';
+import type { SessionOrigin } from './ledger.ts';
 
 export type AgentState = 'spawned' | 'running' | 'exited' | 'lost' | 'stopped' | 'blocked';
 
@@ -747,6 +748,9 @@ export interface AgentCapabilities {
   attach?: boolean;
   /** spawn() can rebind a dead agent's claim to a new worker. */
   respawn?: boolean;
+  /** A live worker can accept a mid-run text steer — a multiplexer
+   *  backend with an input channel; a detached native process no. */
+  steer?: boolean;
   /** spawn() can run a provider-resolved SpawnWorker — backends that own
    *  their provider session (gascity's city.toml), dispatch remotely
    *  (copilot), or never spawn (devin) report false; absent means the
@@ -776,6 +780,16 @@ export interface AgentConnector {
   status(id: string): Promise<AgentInfo>;
   /** Idempotent — a gone agent is the desired end state, not an error. */
   stop(id: string): Promise<void>;
+  /** Deliver text to a live agent mid-run. `interrupt` first cancels
+   *  the in-flight turn (the backend's key event) so the text becomes
+   *  the NEXT instruction, not a queued composer follow-up consumed
+   *  after the current turn. Declared by capabilities().steer;
+   *  backends without a live input channel never implement it. */
+  steer?(
+    id: string,
+    text: string,
+    opts?: { interrupt?: boolean }
+  ): Promise<{ state: string; interrupted: boolean }>;
   /** Supervisor lifecycle, capability-declared: `supervisor: 'none'`
    *  backends (native) never implement these — `bro agents up|down` with
    *  no target reports them as no-ops. A supervised backend WITHOUT the
@@ -897,6 +911,17 @@ export interface AgentRegistryEntry {
    *  (spec bro-xkv42.2). Absent on pre-storeDir entries — the check
    *  falls back to beadsDir(dir). */
   storeDir?: string;
+  /** Spawn edge (spec bro-w1i Route 2) — the parent session key, the
+   *  session plane and the trace the spawn handed down. Written at
+   *  commitSpawn; hook ingest back-fills the session row's
+   *  parent_sid/parent_host/origin/trace_id from it (COALESCE) once the
+   *  worker's own hooks land. The child's native sid is unknown at
+   *  spawn, so the edge waits here instead of splitting ancestry and
+   *  activity across two rows. */
+  parentSid?: string;
+  parentHost?: string;
+  origin?: SessionOrigin;
+  traceId?: string;
   [key: string]: unknown;
 }
 

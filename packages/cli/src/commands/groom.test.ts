@@ -10,6 +10,7 @@ import { describe, test } from 'node:test';
 import { exits } from './command-test-harness.ts';
 import { addAncestryEvidence, headIsMerged } from './groom-clean.ts';
 import { runGroomCommand } from './groom.ts';
+import { detachedHeadUnreachable, worktreeKeepReason, type WorktreeInfo } from './work.ts';
 import { git, initRepo, inside, insideAsync } from './testrepo.ts';
 
 const commit = (cwd: string, msg: string, file?: string): void => {
@@ -302,6 +303,20 @@ describe('bro groom', () => {
     git(['remote', 'add', 'origin', bare], main);
     git(['push', '-q', '-u', 'origin', 'main'], main);
     git(['push', '-q', 'origin', 'work/merged'], main);
+    // release the local checkout: a branch hosting a worktree is never a
+    // remote-retire candidate, independent of the live-tip lease under test
+    git(['worktree', 'remove', wt], main);
+    // keep the pull leg from refreshing every branch: the fixture needs
+    // the tracking ref to stay at the proof sha while the live remote moves
+    git(
+      [
+        'config',
+        '--replace-all',
+        'remote.origin.fetch',
+        '+refs/heads/main:refs/remotes/origin/main',
+      ],
+      main
+    );
     // a concurrent contributor advances the REMOTE branch past the sha
     // the local tracking ref (and this run's proof) still carries
     const clone2 = join(root, 'clone2');
@@ -344,6 +359,162 @@ describe('bro groom', () => {
       const kept = new Map([['work/keep', hostSeen]]);
       addAncestryEvidence(kept, 'main', { remote: 'origin', ref: hostSeen });
       assert.equal(kept.get('work/keep'), hostSeen, 'host head preserved when it proves the tip');
+    });
+  });
+
+  test('bro-dnu: dry-run keeps a dirty merged worktree the old plan advertised for removal', async () => {
+    const { root, main, wt } = groomFixture('bro-groom-15-');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture writes inside the test's own throwaway repo root
+    writeFileSync(join(wt, 'uncommitted.txt'), 'precious\n');
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand(['--dry-run']));
+      assert.equal(cap.code, -1);
+      const printed = cap.out.join('');
+      assert.ok(printed.includes(`would keep worktree ${wt}`), 'planned keep, not removal');
+      assert.ok(printed.includes('(dirty(1))'), 'the reason travels with the keep');
+      assert.ok(
+        !printed.includes(`would remove worktree ${wt}`),
+        'no unauthorized removal advertised'
+      );
+      assert.ok(printed.includes('worktrees 0 removed / 1 kept'), 'the report counts the keep');
+    });
+  });
+
+  test('bro-dnu: the real run keeps the dirty merged worktree the plan kept', async () => {
+    const { root, main, wt } = groomFixture('bro-groom-16-');
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture writes inside the test's own throwaway repo root
+    writeFileSync(join(wt, 'uncommitted.txt'), 'precious\n');
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand([]));
+      assert.equal(cap.code, -1);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture reads inside the test's own throwaway repo root
+      assert.equal(existsSync(wt), true, 'the dirty tree survived the real run');
+      assert.equal(refExists(main, 'refs/heads/work/merged'), true, 'its branch stays held too');
+    });
+  });
+
+  test('bro-dnu: dry-run keeps a locked merged worktree, and the real run agrees', async () => {
+    const { root, main, wt } = groomFixture('bro-groom-17-');
+    git(['worktree', 'lock', wt], main);
+    await insideAsync(main, root, async () => {
+      const cap = await exits(() => runGroomCommand(['--dry-run']));
+      assert.equal(cap.code, -1);
+      const printed = cap.out.join('');
+      assert.ok(
+        printed.includes(`would keep worktree ${wt} (locked)`),
+        'lock state reaches the dry run'
+      );
+      assert.ok(!printed.includes(`would remove worktree ${wt}`), 'no removal advertised');
+      const cap2 = await exits(() => runGroomCommand([]));
+      assert.equal(cap2.code, -1);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture reads inside the test's own throwaway repo root
+      assert.equal(existsSync(wt), true, 'the real run keeps the locked tree too');
+    });
+  });
+
+  test('bro-dnu: worktreeKeepReason — the keep-verdict both modes consult', () => {
+    const { root, main } = initRepo('groom-keep-');
+    const dirty = join(root, 'groom-keep-dirty');
+    git(['worktree', 'add', '-q', dirty, '-b', 'work/dirty'], main);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture writes inside the test's own throwaway repo root
+    writeFileSync(join(dirty, 'wip.txt'), 'wip\n');
+    const locked = join(root, 'groom-keep-locked');
+    git(['worktree', 'add', '-q', locked, '-b', 'work/locked'], main);
+    git(['worktree', 'lock', locked], main);
+    const dangling = git(['commit-tree', 'HEAD^{tree}', '-m', 'unreachable'], main).trim();
+    const detached = join(root, 'groom-keep-detached');
+    git(['worktree', 'add', '-q', '--detach', detached, dangling], main);
+    const reachable = join(root, 'groom-keep-reach');
+    git(['worktree', 'add', '-q', '--detach', reachable, 'HEAD'], main);
+    const clean = join(root, 'groom-keep-clean');
+    git(['worktree', 'add', '-q', clean, '-b', 'work/clean'], main);
+    inside(main, root, () => {
+      const mainInfo: WorktreeInfo = {
+        path: main,
+        head: git(['rev-parse', 'HEAD'], main).trim(),
+        branch: 'main',
+        bare: false,
+        detached: false,
+      };
+      assert.equal(
+        worktreeKeepReason(
+          dirty,
+          { path: dirty, head: '', branch: 'work/dirty', bare: false, detached: false },
+          mainInfo
+        ),
+        'dirty(1)'
+      );
+      assert.equal(
+        worktreeKeepReason(
+          locked,
+          {
+            path: locked,
+            head: '',
+            branch: 'work/locked',
+            bare: false,
+            detached: false,
+            locked: '',
+          },
+          mainInfo
+        ),
+        'locked'
+      );
+      assert.equal(
+        worktreeKeepReason(
+          detached,
+          { path: detached, head: dangling, bare: false, detached: true },
+          mainInfo
+        ),
+        'detached-unreachable'
+      );
+      assert.equal(
+        worktreeKeepReason(
+          reachable,
+          { path: reachable, head: mainInfo.head, bare: false, detached: true },
+          mainInfo
+        ),
+        undefined,
+        'detachedness alone keeps nothing — only unreachability does'
+      );
+      assert.equal(
+        worktreeKeepReason(
+          clean,
+          { path: clean, head: '', branch: 'work/clean', bare: false, detached: false },
+          mainInfo
+        ),
+        undefined
+      );
+      assert.equal(
+        detachedHeadUnreachable(join(root, 'nope'), {
+          path: join(root, 'nope'),
+          head: '',
+          bare: false,
+          detached: true,
+        }),
+        true,
+        'a tip that cannot be attributed at decision time keeps the tree — fail-closed, no snapshot fallback'
+      );
+      // the pin kilo asked for: a REACHABLE snapshot head with an
+      // unreadable fresh tip must still keep the tree — the old fallback
+      // would have returned false (removable) here
+      const corrupt = join(root, 'groom-keep-corrupt');
+      git(['worktree', 'add', '-q', '--detach', corrupt, 'HEAD'], main);
+      const snapshotTip = git(['rev-parse', 'HEAD'], main).trim();
+      writeFileSync(
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture corrupts its own throwaway worktree's admin HEAD
+        join(main, '.git', 'worktrees', 'groom-keep-corrupt', 'HEAD'),
+        'not a sha\n'
+      );
+      assert.equal(
+        detachedHeadUnreachable(corrupt, {
+          path: corrupt,
+          head: snapshotTip,
+          bare: false,
+          detached: true,
+        }),
+        true,
+        'a reachable snapshot head must not stand in for an unattributable fresh tip'
+      );
     });
   });
 });

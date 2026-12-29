@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -434,4 +435,313 @@ test('ledgerFacade resolves through facade() and reads what the drain wrote', as
     1
   );
   assert.equal(sessions.length, 0);
+});
+
+// --- session tree (spec bro-w1i) -------------------------------------------------
+
+/** A git repo whose `<git-common>/bro/agents.json` carries one spawn
+ *  edge — the registry half of the Route 2 back-fill. */
+function repoWithEdge(
+  dir: string,
+  edge: {
+    agentId: string;
+    parentSid: string;
+    parentHost?: string;
+    origin?: string;
+    traceId?: string;
+    /** ISO attempt stamp the scoping check reads — unparseable 't'
+     *  (the default) disables it, the legacy-row shape. */
+    spawnedAt?: string;
+  }
+): string {
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  // inherited GIT_DIR/GIT_WORK_TREE would redirect `git init` away from
+  // the fixture — the same scrub testrepo's git() helper applies
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
+    delete env[k];
+  }
+  const r = spawnSync('git', ['init', '-q', repo], { env });
+  if (r.status !== 0) {
+    throw new Error(`fixture git init failed — ${r.stderr?.toString() ?? ''}`);
+  }
+  mkdirSync(join(repo, '.git', 'bro'), { recursive: true });
+  writeFileSync(
+    join(repo, '.git', 'bro', 'agents.json'),
+    `${JSON.stringify({ 'bro-w1i': { ...edge, backend: 'native', spawnedAt: edge.spawnedAt ?? 't' } })}\n`
+  );
+  return repo;
+}
+
+test('hook ingest back-fills the spawn edge from the registry — one row, pin ≠ payload sid', async () => {
+  const dir = caseDir('edge-backfill');
+  const repo = repoWithEdge(dir, {
+    agentId: 'agent-9',
+    parentSid: 'parent-sess',
+    parentHost: 'claude',
+    origin: 'subagent',
+    traceId: 'a'.repeat(32),
+  });
+  const spool = join(dir, 'hooks.spool');
+  // the spawn pin (BRO_SESSION_ID/agentId) differs from the sid the
+  // client's own hooks report — the back-fill must land ONE enriched row
+  // keyed by the native (host, sid), not split ancestry from activity
+  writeFileSync(
+    spool,
+    `${v2Start('e1', {
+      host: 'codex',
+      sid: 'native-sid',
+      agent: 'agent-9',
+      cwd: repo,
+      event: 'session-start',
+    })}\n`
+  );
+  await drainHookSpool({
+    spoolPath: spool,
+    dbPath: join(dir, 'ledger.db'),
+    nowMs: (T0 + 10) * 1000,
+  });
+  const opened = await openStore(dir);
+  try {
+    const sessions = await opened.store.sessions();
+    assert.equal(sessions.length, 1);
+    const s = sessions[0]!;
+    assert.equal(s.host, 'codex');
+    assert.equal(s.sid, 'native-sid');
+    assert.equal(s.spawnedBy, 'agent-9');
+    assert.equal(s.parentSid, 'parent-sess');
+    assert.equal(s.parentHost, 'claude');
+    assert.equal(s.origin, 'subagent');
+    assert.equal(s.traceId, 'a'.repeat(32));
+  } finally {
+    opened.close();
+  }
+});
+
+test('a hook row older than the respawned edge gets no edge — attempt scoping', async () => {
+  const dir = caseDir('edge-stale-attempt');
+  // the retry re-stamped the registry edge AFTER the stale run's hooks
+  // fired — those hooks must not inherit the retry's ancestry
+  const repo = repoWithEdge(dir, {
+    agentId: 'agent-9',
+    parentSid: 'retry-parent',
+    parentHost: 'claude',
+    origin: 'subagent',
+    traceId: 'd'.repeat(32),
+    spawnedAt: new Date((T0 + 30) * 1000).toISOString(),
+  });
+  const spool = join(dir, 'hooks.spool');
+  writeFileSync(
+    spool,
+    `${v2Start('e1', {
+      ts: T0,
+      host: 'codex',
+      sid: 'stale-run-sid',
+      agent: 'agent-9',
+      cwd: repo,
+      event: 'session-start',
+    })}\n`
+  );
+  await drainHookSpool({
+    spoolPath: spool,
+    dbPath: join(dir, 'ledger.db'),
+    nowMs: (T0 + 60) * 1000,
+  });
+  const opened = await openStore(dir);
+  try {
+    const s = (await opened.store.sessions())[0]!;
+    assert.equal(s.sid, 'stale-run-sid');
+    assert.equal(s.spawnedBy, 'agent-9');
+    assert.equal(s.parentSid, null, 'the stale run keeps unknown ancestry');
+    assert.equal(s.traceId, null);
+  } finally {
+    opened.close();
+  }
+});
+
+test('hook enrichment fills only unset fields — recorded ancestry is never replaced', async () => {
+  const dir = caseDir('edge-fill-if-absent');
+  const repo = repoWithEdge(dir, {
+    agentId: 'agent-9',
+    parentSid: 'new-attempt-parent',
+    parentHost: 'claude',
+    origin: 'subagent',
+    traceId: 'e'.repeat(32),
+  });
+  const opened = await openStore(dir);
+  try {
+    // the row already carries ancestry (an earlier registration/edge)
+    await opened.store.registerSession({
+      host: 'codex',
+      sid: 'native-sid',
+      origin: 'subagent',
+      parentSid: 'first-parent',
+      parentHost: 'codex',
+      traceId: 'f'.repeat(32),
+      state: 'live',
+    });
+  } finally {
+    opened.close();
+  }
+  const spool = join(dir, 'hooks.spool');
+  writeFileSync(
+    spool,
+    `${v2Start('e1', {
+      host: 'codex',
+      sid: 'native-sid',
+      agent: 'agent-9',
+      cwd: repo,
+      event: 'post-tool',
+    })}\n`
+  );
+  await drainHookSpool({
+    spoolPath: spool,
+    dbPath: join(dir, 'ledger.db'),
+    nowMs: (T0 + 10) * 1000,
+  });
+  const reopened = await openStore(dir);
+  try {
+    const s = (await reopened.store.sessions({ host: 'codex' }))[0]!;
+    assert.equal(s.parentSid, 'first-parent', 'recorded ancestry survives the hook');
+    assert.equal(s.parentHost, 'codex');
+    assert.equal(s.traceId, 'f'.repeat(32));
+    assert.equal(s.origin, 'subagent');
+  } finally {
+    reopened.close();
+  }
+});
+
+test('hook ingest without an edge never overwrites written parent fields (COALESCE)', async () => {
+  const dir = caseDir('edge-coalesce');
+  const dbPath = join(dir, 'ledger.db');
+  const opened = await openStore(dir);
+  try {
+    // Route 1 writes the row with parent fields at registration time
+    await opened.store.registerSession({
+      host: 'acp',
+      sid: 'sess-1',
+      origin: 'acp-child',
+      parentSid: 'p-1',
+      parentHost: 'claude',
+      traceId: 'b'.repeat(32),
+      state: 'live',
+    });
+  } finally {
+    opened.close();
+  }
+  // later hook rows for the same key carry no edge — they must not blank
+  // the written fields (the spawned_by COALESCE rule, mirrored)
+  const spool = join(dir, 'hooks.spool');
+  writeFileSync(
+    spool,
+    `${v2Start('c1', { host: 'acp', sid: 'sess-1', agent: '', cwd: '/repo', event: 'post-tool' })}\n`
+  );
+  await drainHookSpool({ spoolPath: spool, dbPath, nowMs: (T0 + 10) * 1000 });
+  const reopened = await openStore(dir);
+  try {
+    const s = (await reopened.store.sessions({ host: 'acp' }))[0]!;
+    assert.equal(s.parentSid, 'p-1');
+    assert.equal(s.parentHost, 'claude');
+    assert.equal(s.origin, 'acp-child');
+    assert.equal(s.traceId, 'b'.repeat(32));
+    assert.equal(s.state, 'live');
+  } finally {
+    reopened.close();
+  }
+});
+
+test('registerSession lifecycle: spawn failure ends the row, retry re-registers live over the same key', async () => {
+  const dir = caseDir('edge-lifecycle');
+  const opened = await openStore(dir);
+  try {
+    const key = { host: 'acp', sid: 'sess-1' };
+    await opened.store.registerSession({
+      ...key,
+      origin: 'acp-child',
+      parentSid: 'p-1',
+      parentHost: 'claude',
+      traceId: 'c'.repeat(32),
+      state: 'live',
+    });
+    // the serve plane's close (or a failure at the key it owns) ends it
+    await opened.store.registerSession({ ...key, state: 'ended' });
+    assert.equal((await opened.store.sessions(key))[0]?.state, 'ended');
+    // a retry re-registers 'live' over the same key — parent fields are
+    // preserved by COALESCE, never re-asked from the caller
+    await opened.store.registerSession({ ...key, state: 'live' });
+    const s = (await opened.store.sessions(key))[0]!;
+    assert.equal(s.state, 'live');
+    assert.equal(s.parentSid, 'p-1');
+    assert.equal(s.parentHost, 'claude');
+    assert.equal(s.origin, 'acp-child');
+    assert.equal(s.traceId, 'c'.repeat(32));
+  } finally {
+    opened.close();
+  }
+});
+
+test('a failed ledger open is retried on the next call — no poisoned cache', async () => {
+  const dir = caseDir('facade-reopen');
+  const dbPath = join(dir, 'ledger.db');
+  // the first open fails (a transient lock during open/migration reads
+  // the same) — the facade must reopen on the next call, not cache the
+  // failure for the process lifetime
+  writeFileSync(dbPath, 'definitely not a sqlite database');
+  const facade = ledgerFacade({
+    dbPath,
+    env: { BRO_HOOK_SPOOL: '0', XDG_STATE_HOME: join(dir, 'xdg') } as NodeJS.ProcessEnv,
+  });
+  await assert.rejects(() => facade.sessions(), /ledger store unavailable/);
+  // the transient condition clears (the db file is replaced) — the next
+  // call must succeed through the same facade instance
+  rmSync(dbPath);
+  const sessions = await facade.sessions();
+  assert.deepEqual(sessions, []);
+});
+
+test('guarded migration: a pre-tree ledger gains the columns; re-opening is a no-op', async () => {
+  const dir = caseDir('edge-migration');
+  const dbPath = join(dir, 'ledger.db');
+  // build the F1a-era schema by hand — no parent/origin/trace columns
+  const mod = (await import('node:sqlite')) as unknown as {
+    DatabaseSync: new (
+      p: string
+    ) => {
+      exec: (sql: string) => void;
+      prepare: (sql: string) => {
+        get: (...p: unknown[]) => unknown;
+        all: (...p: unknown[]) => unknown[];
+      };
+      close: () => void;
+    };
+  };
+  const legacy = new mod.DatabaseSync(dbPath);
+  legacy.exec(`CREATE TABLE sessions(
+    host TEXT NOT NULL, sid TEXT NOT NULL, project TEXT, cwd TEXT, branch TEXT,
+    mode TEXT NOT NULL DEFAULT 'observe', state TEXT NOT NULL DEFAULT 'live',
+    pid INTEGER, pid_start TEXT, started INTEGER, last_seen INTEGER NOT NULL,
+    spawned_by TEXT, PRIMARY KEY(host, sid))`);
+  legacy.exec(`INSERT INTO sessions(host, sid, last_seen) VALUES ('claude', 'old-1', 1)`);
+  legacy.close();
+
+  // the first open migrates; the second is the no-op contract
+  const first = await openLedgerStore(dbPath);
+  assert.equal(first.ok, true, first.ok ? '' : first.reason);
+  first.close();
+  const second = await openLedgerStore(dbPath);
+  assert.equal(second.ok, true, 're-opening a migrated ledger must never duplicate columns');
+  if (second.ok) {
+    try {
+      const rows = await second.store.sessions();
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.sid, 'old-1');
+      // legacy rows read as unknown — never coerced to 'interactive'
+      assert.equal(rows[0]?.origin, null);
+      assert.equal(rows[0]?.parentSid, null);
+      assert.equal(rows[0]?.traceId, null);
+    } finally {
+      second.close();
+    }
+  }
 });

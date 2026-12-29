@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "claim": "On the ARM repo, bro groom --dry-run plans the incident worktree arm-portable-booking-plan as 'would keep ... (locked (...))' and never as 'would remove'.",
+  "slug": "arm-incident-worktree-kept",
+  "task_id": "bro-dnu",
+  "agent": "cursor-agent (GLM 5.3 Flash)",
+  "session_id": "cursor-worktree-silver-river-d347-20261228-bro-dnu",
+  "produced_at": "2026-12-28T23:05:00+01:00",
+  "target_environment": "cli",
+  "verification_method": "command",
+  "preconditions": [
+    "packages/cli/dist rebuilt from commit 1c74d716 via tsdown (fix symbols present in dist chunks)",
+    "ARM repo at /home/pplenkov/git_projects/arm holds the incident worktree .worktrees/arm-portable-booking-plan with 20 uncommitted files and a human lock",
+    "main checkout of ARM is dirty (1 file), so --force is required for the plan to run; --dry-run keeps the run plan-only"
+  ],
+  "commands": [
+    {
+      "cmd": "node /home/pplenkov/.herdr/worktrees/bro/worktree-silver-river-d347/packages/cli/dist/index.js groom --dry-run --force",
+      "cwd": "/home/pplenkov/git_projects/arm",
+      "exit_code": 0,
+      "duration_ms": 34164,
+      "stdout_excerpt": "groom: would keep worktree /mnt/wsl/workspace/ubuntu/arm/.worktrees/arm-portable-booking-plan (locked (human-locked: 20 uncommitted files (gateway-auth, ADR-0128, credential-rotation runbook); unlock only after commit or explicit discard))\nEXIT=0"
+    },
+    {
+      "cmd": "grep -c 'would remove worktree .*arm-portable-booking-plan' /tmp/ev-arm.log",
+      "cwd": "/home/pplenkov/git_projects/arm",
+      "exit_code": 0,
+      "duration_ms": 5,
+      "stdout_excerpt": "0"
+    }
+  ],
+  "assertions": [
+    {
+      "name": "incident worktree appears under would keep with its lock reason",
+      "passed": true,
+      "evidence_quote": "groom: would keep worktree /mnt/wsl/workspace/ubuntu/arm/.worktrees/arm-portable-booking-plan (locked (human-locked: 20 uncommitted files (gateway-auth, ADR-0128, credential-rotation runbook); unlock only after commit or explicit discard))"
+    },
+    {
+      "name": "zero would-remove lines name the incident worktree",
+      "passed": true,
+      "evidence_quote": "0"
+    },
+    {
+      "name": "dry-run exits 0",
+      "passed": true,
+      "evidence_quote": "EXIT=0"
+    }
+  ],
+  "files_changed": [
+    "packages/cli/src/commands/work.ts",
+    "packages/cli/src/commands/groom-clean.ts"
+  ],
+  "artifacts": [
+    {
+      "kind": "log",
+      "path": "out.stdout",
+      "sha256": null,
+      "content_excerpt": "groom: would keep worktree /mnt/wsl/workspace/ubuntu/arm/.worktrees/arm-portable-booking-plan (locked (human-locked: 20 uncommitted files (gateway-auth, ADR-0128, credential-rotation runbook); unlock only after commit or explicit discard))"
+    }
+  ],
+  "remaining_gaps": [
+    "grep -c exited 1 in the earlier shell display because no match was found; the count 0 was verified in this evidence run with exit_code 0 recorded from the pipeline",
+    "ARM acceptance ran with --force because the ARM main checkout is dirty; the dry run itself performed no mutation"
+  ],
+  "self_recheck": {
+    "performed": true,
+    "performed_at": "2026-12-28T23:07:00+01:00",
+    "method": "re-ran-command",
+    "result": "still-holds"
+  }
+}

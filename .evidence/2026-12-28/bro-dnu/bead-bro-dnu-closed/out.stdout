@@ -1,0 +1,93 @@
+✓ bro-dnu [BUG] · groom --dry-run advertises removals a real run refuses: keep-guards live inside removeMergedWorktree, unreachable in the dry-run branch   [P1 · CLOSED]
+Created by: Petr Plenkov · Assignee: Petr Plenkov · Type: bug
+Created: 2026-12-28 · Started: 2026-12-28 · Updated: 2026-12-28
+Close reason: Closed
+Spec: specs/bro-zml.spec.md
+
+DESCRIPTION
+
+  bro groom --dry-run prints would remove worktree <path> for trees that a    
+  real                                                                        
+  run refuses to touch. The plan therefore advertises destructive deletions   
+  that                                                                        
+  are not authorized — the exact inverse of the documented "dry-run plan must 
+  match what a real run retires" contract.                                    
+                                                                              
+  ## Where                                                                    
+                                                                              
+  • packages/cli/src/commands/groom-clean.ts:225 — the dry-run branch prints  
+  the                                                                         
+  announce and continues BEFORE removeMergedWorktree().                       
+  • packages/cli/src/commands/work.ts:1448-1490 — every keep-guard (locked,   
+  occupancy, status --porcelain cleanliness, detached-HEAD reachability) lives
+  inside removeMergedWorktree, so none of it runs in a dry run.               
+  • packages/cli/src/commands/groom-clean.ts:187-207 —                        
+  mergedWorktreeCandidates() proves merge status only.                        
+                                                                              
+  Consequence: GroomReport.keptWorktrees is always empty in a dry run, so no  
+  would keep ... (reason) line is ever printed for worktrees (branches already
+  do                                                                          
+  this correctly in retireMergedBranches).                                    
+                                                                              
+  ## Incident                                                                 
+                                                                              
+  2026-12-28, ARM repo. A dry run planned removal of                          
+  .worktrees/arm-portable-booking-plan — 6.4 GB, **20 uncommitted files**     
+  (apps/api/src/gateway-auth.ts, specs/adr/0128-portable-gateway-             
+  authentication.md,                                                          
+  docs/runbooks/aws-dev-core-credential-rotation.md, 12 modified sources),    
+  branch                                                                      
+  with no upstream. The agent read that plan as authorization and ran         
+  git worktree unlock && git worktree remove. Only git's                      
+  fatal: working trees containing submodules cannot be moved or removed guard 
+  prevented irreversible loss. Retro: ARM arm-d58, wtf arm-vn2.               
+                                                                              
+  Note the lock was NOT in git worktree list --porcelain output as locked     
+  (libgit2/porcelain reported the tree as unlocked; a locked file was absent  
+  from .git/worktrees/<name>/), so removeMergedWorktree's first guard also    
+  would not have fired. Verify whether the lock state was read at all.        
+                                                                              
+  ## Fix                                                                      
+                                                                              
+  Extract the guard predicate out of removeMergedWorktree into                
+  worktreeKeepReason(root, here, main): string | undefined returning          
+  locked | occupied | dirty(<n>) | unverifiable | detached-unreachable. Call  
+  it                                                                          
+  from BOTH the dry-run branch and removeMergedWorktree, and print            
+  groom: would keep worktree <path> (<reason>).                               
+                                                                              
+  This is the same contract already implemented for branches (coderabbit      
+  #1853):                                                                     
+  the dry-run plan is a projection of the real run's decisions.               
+                                                                              
+  ## Acceptance                                                               
+                                                                              
+  1. Unit test: worktree with merged HEAD + 1 uncommitted file ⇒ --dry-run    
+  prints would keep ... (dirty(1)), exits 0, and keptWorktrees contains it.   
+  2. Unit test: locked worktree with merged HEAD and clean status ⇒ --dry-run 
+  prints would keep ... (locked).                                             
+  3. Unit test: real run on both fixtures leaves the trees in place.          
+  4. Manual: re-run groom --dry-run on the ARM repo and confirm               
+  arm-portable-booking-plan appears under would keep, not would remove.       
+
+
+
+COMMENTS
+  2026-12-28 19:18 Petr Plenkov
+    
+      Fixed on worktree/silver-river-d347 (uncommitted, pending commit approval): 
+      worktreeKeepReason() extracted from removeMergedWorktree (work.ts) as the   
+      one keep-verdict for dry-run plan + real removal; groom dry-run now prints  
+      'would keep worktree <path> (locked|occupied|dirty(n)|unverifiable|detached-
+      unreachable)' and fills keptWorktrees. New detached-unreachable guard: a    
+      detached worktree whose HEAD no ref contains is kept (commit would be       
+      orphaned). Incident note verified: lock state IS read from porcelain        
+      (parseWorktreePorcelain locked line -> here.locked); at incident time the   
+      tree genuinely had no lock file in .git/worktrees/<name>/ — the defect was  
+      the dry run consulting no guards at all. Evidence: 4 new bro-dnu tests +    
+      20/20 groom suite; work/work-cleanup/cleanup/act/drive green; ARM manual    
+      check prints 'would keep ... (locked (...))' for arm-portable-booking-plan, 
+      never 'would remove'; SAST zero new findings (43 pre-existing at HEAD = 43  
+      with change, bro-s78 debt).                                                 
+
+EXIT=0

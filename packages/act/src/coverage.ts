@@ -110,10 +110,13 @@ async function debtCoverInner(dir: string, pr: number, repo: string): Promise<bo
   if (r.code !== 0 || r.out.trim() === '') {
     return false;
   }
-  const beads = JSON.parse(r.out) as Array<{ title?: string; description?: string; status?: string }>;
+  const beads = JSON.parse(r.out) as Array<{
+    title?: string;
+    description?: string;
+    status?: string;
+  }>;
   return (
-    Array.isArray(beads) &&
-    beads.some(b => b.status !== 'closed' && beadReferencesPr(b, pr, repo))
+    Array.isArray(beads) && beads.some(b => b.status !== 'closed' && beadReferencesPr(b, pr, repo))
   );
 }
 
