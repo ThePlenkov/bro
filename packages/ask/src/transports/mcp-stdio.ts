@@ -48,6 +48,12 @@ export function stdioChannel(
     if (closed && pending.size === 0) child.stop();
   }
 
+  function replyToServerRequest(response: RpcResponse): boolean {
+    if (response.request !== 'ping') return false;
+    child.write(`${JSON.stringify({ jsonrpc: '2.0', id: response.id, result: {} })}\n`);
+    return true;
+  }
+
   const child = spawnAdvisor({
     command,
     label,
@@ -62,6 +68,7 @@ export function stdioChannel(
         if (!complete) continue;
         const response = document.finish();
         if (!response || expired.delete(response.id)) continue;
+        if (replyToServerRequest(response)) continue;
         const request = pending.get(response.id);
         if (!request) throw protocolError(`unexpected JSON-RPC response id ${response.id}`);
         pending.delete(response.id);

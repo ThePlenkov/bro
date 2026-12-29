@@ -61,6 +61,11 @@ test('blank prompts are invalid but valid prompt whitespace reaches the advisor 
   assert.equal(plan.steps[0]?.prompt, ' q\n');
 });
 
+test('valid step ids and asker names are checked trimmed but preserved verbatim', () => {
+  const plan = parseAskPlan({ kind: 'ask', steps: [{ id: ' a ', asker: ' g ', prompt: 'q' }] });
+  assert.deepEqual(plan.steps[0], { id: ' a ', asker: ' g ', prompt: 'q' });
+});
+
 test('concurrency requires a positive integer without coercion', () => {
   for (const concurrency of ['2', null, 0, -1, 1.5]) {
     assert.throws(() => parseAskPlan({ kind: 'ask', concurrency, steps }), /concurrency/);

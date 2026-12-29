@@ -30,3 +30,27 @@ test('stdio retains recent cancellations but evicts the oldest unanswered id', a
   assert.deepEqual(await send(259, signal, 257), { id: 259, result: {} });
   await assert.rejects(send(260, signal, 1), /unexpected JSON-RPC response id 1/);
 });
+
+test('stdio answers MCP ping requests without failing pending calls', async t => {
+  const server = `
+    const input = require('node:readline').createInterface({ input: process.stdin });
+    let pinged = false;
+    input.on('line', line => {
+      const message = JSON.parse(line);
+      if (message.method === 'tools/call' && !pinged) {
+        pinged = true;
+        console.log(JSON.stringify({ jsonrpc: '2.0', id: 900, method: 'ping', params: {} }));
+        setTimeout(() => {
+          console.log(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { ok: true } }));
+        }, 20);
+      }
+    });
+  `;
+  const channel = stdioChannel([process.execPath, '-e', server], 100);
+  t.after(() => channel.close?.());
+  const response = await channel.send(
+    { jsonrpc: '2.0', method: 'tools/call', id: 1, params: {} },
+    AbortSignal.timeout(5_000)
+  );
+  assert.deepEqual(response, { id: 1, result: { ok: true } });
+});

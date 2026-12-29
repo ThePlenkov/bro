@@ -85,7 +85,7 @@ function parseStep(raw: unknown, i: number, errors: string[]): AskStep | undefin
     `${at}.prompt: required non-empty string — the question to ask`,
     errors
   );
-  return id ? { id: id.trim(), asker: asker.trim(), prompt } : undefined;
+  return id ? { id, asker, prompt } : undefined;
 }
 
 function stepEntries(raw: unknown, errors: string[]): unknown[] {

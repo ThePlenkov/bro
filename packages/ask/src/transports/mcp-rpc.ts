@@ -16,12 +16,18 @@ export interface RpcChannel {
   close?(): void;
 }
 
+export interface RpcRequest {
+  id: number;
+  method: string;
+}
+
 export interface RpcResponse {
   id: number;
   result?: unknown;
   /** Joined text captured separately from the JSON-RPC envelope. */
   text?: string;
   error?: Error;
+  request?: string;
 }
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -65,10 +71,17 @@ function responseOutcome(id: number, { result, error }: Record<string, unknown>)
   return { id, result };
 }
 
+function requestMessage(value: Record<string, unknown>): RpcRequest | undefined {
+  if (value.id === undefined || typeof value.method !== 'string') return undefined;
+  return { id: responseId(value.id), method: value.method };
+}
+
 /** Validate the envelope before ignoring id-less notifications. */
 export function parseResponse(text: string): RpcResponse | undefined {
   const value = parseRpcJson(text);
   if (!isObject(value) || value.jsonrpc !== '2.0') throw protocolError(MALFORMED);
+  const request = requestMessage(value);
+  if (request) return { id: request.id, request: request.method };
   if (value.id === undefined && typeof value.method === 'string') return undefined;
   return responseOutcome(responseId(value.id), value);
 }

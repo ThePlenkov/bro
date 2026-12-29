@@ -119,7 +119,8 @@ function configuredAskers(cfg: AskSection): string {
 function selectionText(sel: AskSelection): string {
   const parts: string[] = [];
   if (sel.agents !== undefined) {
-    parts.push(`agents ${sel.agents.map(a => `"${a}"`).join(', ')}`);
+    const agents = sel.agents.map(a => `"${a}"`).join(', ');
+    parts.push(`agents ${agents}`);
   }
   if (sel.role !== undefined) {
     parts.push(`role "${sel.role}"`);
