@@ -44,7 +44,7 @@ export class RpcDocument {
     this.limit = Math.min(maxAnswerChars, MAX_CAPTURE);
   }
 
-  append(chunk: string): void {
+  append(chunk: string): RpcResponse | undefined {
     for (const fragment of this.fragments.read(chunk)) {
       if (fragment.quoted) this.string(fragment);
       else this.syntax(fragment);
@@ -53,6 +53,7 @@ export class RpcDocument {
         throw protocolError(`MCP envelope exceeds ${MAX_CAPTURE} characters`);
       }
     }
+    return undefined;
   }
 
   private get blockField(): string | undefined {

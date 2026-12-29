@@ -107,22 +107,23 @@ function askEvents(
   return [fanout, ...results];
 }
 
-/** One budget, including the fanout. The async callback also isolates a
- * connector that throws synchronously before returning its promise. */
-async function publishBatch(
+/** One budget, including the fanout. The per-event capture in
+ * `publishOne` also isolates a connector that throws synchronously
+ * before returning its promise. */
+function publishBatch(
   events: EventsFacade,
   batch: EventInput[],
   timeoutMs: number
 ): Promise<boolean> {
   const deadline = Promise.withResolvers<false>();
   const timer = setTimeout(() => deadline.resolve(false), timeoutMs);
-  try {
-    const pending = batch.map(event => publishOne(events, event, timeoutMs));
-    const results = await Promise.race([Promise.allSettled(pending), deadline.promise]);
-    return results !== false && results.every(r => r.status === 'fulfilled' && r.value.published);
-  } finally {
-    clearTimeout(timer);
-  }
+  const pending = batch.map(event => publishOne(events, event, timeoutMs));
+  return Promise.race([Promise.allSettled(pending), deadline.promise])
+    .then(
+      results =>
+        results !== false && results.every(r => r.status === 'fulfilled' && r.value.published)
+    )
+    .finally(() => clearTimeout(timer));
 }
 
 /** One event publish with its rejection captured locally — a failed
