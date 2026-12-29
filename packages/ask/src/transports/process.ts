@@ -101,10 +101,9 @@ function exitFailure(status: {
   signal: NodeJS.Signals | null;
   stderr: TextCapture;
 }): TransportFailure {
-  const { label, code, signal, stderr } = status;
-  const detail = stderr.result();
+  const { label, code, signal } = status;
   const description = `${label}: exited ${signal ?? code}`;
-  return new TransportFailure(detail ? `${description}: ${detail}` : description, {
+  return new TransportFailure(description, {
     errorClass: 'ProcessExit',
     ...(code !== null ? { exitCode: code } : {}),
     ...(signal !== null ? { signal } : {}),

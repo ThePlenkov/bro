@@ -1,14 +1,12 @@
 /** askers plane — the descriptor contract: the `ask` verb fans out
- *  through the same askFanout core `bro ask` runs, the registry read
+ *  through the same askFanout core `bro ask` runs, the implicit list read
  *  exposes askers + roles, and the MCP tool surface (bro_askers_ask,
- *  bro_askers_list, bro_askers_registry) falls out of the descriptor
+ *  bro_askers_list) falls out of the descriptor
  *  fields with no special-casing. Bad args are client bugs
  *  (PlaneVerbError → 400); the loud empty-selection refusal maps to the
  *  same vocabulary. */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { PlaneVerbError } from '@broject/core';
 import type { AskPlanResult } from '@broject/ask';
 import { tmpDir } from '../commands/testrepo.ts';
@@ -25,16 +23,16 @@ describe('askers plane descriptor', () => {
   test('shape — name, one read, one wired verb, allowlists, cli twins', () => {
     const p = plane();
     assert.equal(p.name, 'askers');
-    assert.deepEqual(p.reads, ['registry']);
+    assert.deepEqual(p.reads, []);
     assert.deepEqual(p.verbs, ['ask']);
     assert.deepEqual(p.mcpVerbs, ['ask']);
     assert.deepEqual(p.restVerbs, ['ask']);
     // the transport surface is generated from these fields — the MCP
-    // tools are bro_askers_ask (verb), bro_askers_registry (read) and
-    // bro_askers_list (implicit list), no per-plane special-casing
+    // tools are bro_askers_ask (verb) and bro_askers_list (implicit
+    // list), no per-plane special-casing
     const ops = [...p.reads, ...(p.mcpVerbs ?? []), ...(p.restVerbs ?? [])];
-    assert.deepEqual([...new Set(ops)].sort(), ['ask', 'registry']);
-    assert.deepEqual(p.cli, { ask: 'ask', registry: 'ask' });
+    assert.deepEqual([...new Set(ops)].sort(), ['ask']);
+    assert.deepEqual(p.cli, { ask: 'ask' });
   });
 
   test('verbArgs.ask requires prompt via anyOf and types the selectors', () => {
@@ -54,6 +52,7 @@ describe('askers plane descriptor', () => {
     assert.equal(withAskers.ask, true);
     const emptyDir = tmpDir('bro-askers-plane-');
     const without = await plane(emptyDir).capabilities();
+    assert.equal(without.read, true);
     assert.equal(without.ask, false);
   });
 });
@@ -71,36 +70,6 @@ describe('askers plane registry', () => {
     const p = plane();
     assert.deepEqual(await p.get('g2'), { id: 'g2', role: 'advisor', transport: 'cli' });
     assert.equal(await p.get('nope'), undefined);
-  });
-
-  test('the registry read returns askers + roles, config read fresh per call', async () => {
-    const dir = askersFixture();
-    const p = plane(dir);
-    assert.deepEqual(await p.read('registry'), {
-      askers: [
-        { id: 'g1', role: 'advisor', transport: 'cli' },
-        { id: 'g2', role: 'advisor', transport: 'cli' },
-      ],
-    });
-    // config can change between calls — a later asker shows up without
-    // re-creating the plane
-    writeFileSync(
-      join(dir, 'bro.config.json'),
-      JSON.stringify({
-        ask: {
-          askers: {
-            g1: { role: 'advisor', transport: 'cli', command: ['cat'] },
-            g3: { role: 'scout', transport: 'cli', command: ['cat'] },
-          },
-        },
-      })
-    );
-    assert.deepEqual(await p.read('registry'), {
-      askers: [
-        { id: 'g1', role: 'advisor', transport: 'cli' },
-        { id: 'g3', role: 'scout', transport: 'cli' },
-      ],
-    });
   });
 });
 

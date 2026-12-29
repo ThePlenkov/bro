@@ -252,7 +252,8 @@ test('step diagnostics preserve structured exit code and signal apart from stder
   await withConfig({ exit, signal }, async dir => {
     const steps = ['exit', 'signal'].map(asker => ({ id: asker, asker, prompt: 'x' }));
     const result = await runAskPlan({ steps }, dir);
-    assert.match(result.asks.exit.error ?? '', /private/);
+    assert.doesNotMatch(result.asks.exit.error ?? '', /private/);
+    assert.match(result.asks.exit.error ?? '', /exit: exited 7/);
     assert.deepEqual(result.asks.exit.errorInfo, { errorClass: 'ProcessExit', exitCode: 7 });
     assert.deepEqual(result.asks.signal.errorInfo, {
       errorClass: 'ProcessExit',

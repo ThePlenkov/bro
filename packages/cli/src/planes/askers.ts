@@ -2,8 +2,8 @@
  *  the `kind = "ask"` plan. One wired verb — `ask` — fans a prompt over
  *  the agents×role intersection through the same askFanout core the
  *  CLI command runs, so MCP bro_askers_ask, REST POST
- *  /planes/askers/ask, and `bro ask` serve one contract. The registry
- *  read exposes askers + roles; config is read fresh on every call —
+ *  /planes/askers/ask, and `bro ask` serve one contract. The implicit
+ *  list read exposes askers + roles; config is read fresh on every call —
  *  a config change between calls is visible without re-creating the
  *  plane. */
 import { AskSelectionError } from '@broject/ask';
@@ -72,22 +72,16 @@ export function askersPlane(ctx: PlaneCtx): PlaneDescriptor {
   // fresh per call — the config can change between calls
   const rows = (): AskerRow[] =>
     Object.entries(loadConfig(dir).ask.askers).map(([id, entry]) => askerRow(id, entry));
-  const reads: Record<string, (a?: Record<string, unknown>) => unknown> = {
-    /** the advisor registry — asker names + roles + transports */
-    registry: async () => ({ askers: rows() }),
-  };
   return {
     name: 'askers',
-    reads: Object.keys(reads),
+    reads: [],
     verbs: VERBS,
     mcpVerbs: [ASK],
     restVerbs: [ASK],
-    /** CLI twins — the `ask` verb and the registry read both mirror
-     *  `bro ask` (spec: askers design). */
-    cli: { [ASK]: 'ask', registry: 'ask' },
+    /** CLI twin — the `ask` verb mirrors `bro ask` (spec: askers design). */
+    cli: { [ASK]: 'ask' },
     readArgs: {
       list: { type: 'object', properties: {} },
-      registry: { type: 'object', properties: {} },
     },
     verbArgs: { [ASK]: ASK_ARGS },
     /** read is config-backed (always answerable); `ask` is capable when
@@ -96,7 +90,7 @@ export function askersPlane(ctx: PlaneCtx): PlaneDescriptor {
     capabilities: async () => ({ read: true, ask: rows().length > 0 }),
     list: async () => rows(),
     get: async ref => rows().find(r => r.id === ref),
-    read: (name, args) => dispatchRead('askers', reads, name, args),
+    read: (name, args) => dispatchRead('askers', {}, name, args),
     exec: async (verb, args) => {
       if (verb !== ASK) {
         return verbsNotWired('askers', VERBS)(verb, args);

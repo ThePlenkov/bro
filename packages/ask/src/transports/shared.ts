@@ -1,6 +1,7 @@
 import { MAX_TIMER_MS } from '@broject/core';
 
-/** Wire/capture ceiling independent of the operator's final answer budget. */
+/** Wire/capture ceiling independent of maxAnswerChars; the effective
+ * capture budget is min(maxAnswerChars, MAX_CAPTURE). */
 export const MAX_CAPTURE = 4 * 1024 * 1024;
 export const MAX_DIAGNOSTIC = 16 * 1024;
 
