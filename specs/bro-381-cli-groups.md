@@ -139,7 +139,7 @@ The detailed classification of all 77 entries into core/facade/plugin/demote is 
 
 1. **During the window**: breaking is allowed and announced. Scripts/hooks inside the repo are migrated in the same PR as the rename they consume.
 2. **After the window**: the deprecation path from the first draft stands unchanged — usage evidence, one name at a time, `flatDeprecated`/`deprecated`, ledger entry, removal only in an announced release. No bulk deprecation; group hosts never receive `flatDeprecated`.
-3. Aliases keep their current semantics: `aliasOf` is exact; `wtf` gets resolved as either exact alias or declared facade in the window (it is the archetype of the skill-layer divergence problem — bare `bro wtf` reports status while `bro wtf <text>` captures).
+3. Aliases keep their current semantics: an `aliasOf` declaration is a claim of exact dispatch equivalence. The field itself is display/filter metadata in `packages/command/src/command.ts` — dispatch runs through `argvPrefix` and the plugin `run`, so exactness is a conformance rule the correction window enforces, not a mechanical guarantee. Entries that cannot honor it today must be resolved as either exact alias or declared facade in the window: `wtf` is the archetype of this divergence — it declares `aliasOf: 'retrospect capture'` yet bare `bro wtf` reports status while `bro wtf <text>` captures.
 4. `contract/BREAKING.md` remains the ledger. The breaking window is a ledger event series, not an excuse for unrecorded breaks.
 
 ## 8. Phased implementation plan
