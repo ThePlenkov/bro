@@ -108,12 +108,6 @@ export function periodWindow(kind: BudgetPeriodKind, now: number): BudgetPeriod 
   return PERIOD_WINDOWS[kind](now);
 }
 
-function periodOf(now: number): BudgetPeriod {
-  // monthly is the only v1 period (design §4); every spelling prices the
-  // same calendar month until a second period lands
-  return monthlyPeriod(now);
-}
-
 /** The unit rate — elapsed days floor at one, so the period's first
  *  day projects that day's own rate instead of dividing by zero. */
 function burnPerDay(spentUsd: number, period: BudgetPeriod, now: number): number {
@@ -235,7 +229,9 @@ interface LedgerRow {
 }
 
 type LedgerLine =
-  { kind: 'skip' } | { kind: 'unpriced'; ts?: number } | { kind: 'priced'; row: LedgerRow };
+  | { kind: 'skip' }
+  | { kind: 'unpriced'; ts?: number; provider?: string }
+  | { kind: 'priced'; row: LedgerRow };
 
 function ledgerTimestamp(row: Record<string, unknown>): number | undefined {
   if (typeof row.ts !== 'string') return undefined;
@@ -243,8 +239,12 @@ function ledgerTimestamp(row: Record<string, unknown>): number | undefined {
   return Number.isFinite(ts) ? ts : undefined;
 }
 
-function unpricedLine(ts: number | undefined): LedgerLine {
-  return ts === undefined ? { kind: 'unpriced' } : { kind: 'unpriced', ts };
+function unpricedLine(ts: number | undefined, provider?: string): LedgerLine {
+  return ts === undefined && provider === undefined
+    ? { kind: 'unpriced' }
+    : ts === undefined
+      ? { kind: 'unpriced', provider }
+      : { kind: 'unpriced', ts, ...(provider === undefined ? {} : { provider }) };
 }
 
 /** One JSONL line, classified once: a torn line is skipped, a parsed row
@@ -260,8 +260,9 @@ function ledgerLine(line: string): LedgerLine {
   }
   if (!isRecord(parsed)) return unpricedLine(undefined);
   const ts = ledgerTimestamp(parsed);
-  if (!finiteNonNegative(parsed.costUsd)) return unpricedLine(ts);
-  if (ts === undefined) return unpricedLine(undefined);
+  const provider = typeof parsed.provider === 'string' ? parsed.provider : undefined;
+  if (!finiteNonNegative(parsed.costUsd)) return unpricedLine(ts, provider);
+  if (ts === undefined) return unpricedLine(undefined, provider);
   return {
     kind: 'priced',
     row: {
@@ -272,13 +273,20 @@ function ledgerLine(line: string): LedgerLine {
   };
 }
 
-function ledgerRows(text: string): { rows: LedgerRow[]; unpriced: Array<{ ts?: number }> } {
+function ledgerRows(text: string): {
+  rows: LedgerRow[];
+  unpriced: Array<{ ts?: number; provider?: string }>;
+} {
   const rows: LedgerRow[] = [];
-  const unpriced: Array<{ ts?: number }> = [];
+  const unpriced: Array<{ ts?: number; provider?: string }> = [];
   for (const line of text.split('\n')) {
     const item = ledgerLine(line);
     if (item.kind === 'priced') rows.push(item.row);
-    if (item.kind === 'unpriced') unpriced.push(item.ts === undefined ? {} : { ts: item.ts });
+    if (item.kind === 'unpriced')
+      unpriced.push({
+        ...(item.ts === undefined ? {} : { ts: item.ts }),
+        ...(item.provider === undefined ? {} : { provider: item.provider }),
+      });
   }
   return { rows, unpriced };
 }
@@ -288,7 +296,10 @@ interface LedgerScan {
   resolved: string;
   period: BudgetPeriod;
   rows: LedgerRow[];
-  unpriced: Array<{ ts?: number }>;
+  unpriced: Array<{ ts?: number; provider?: string }>;
+  /** whether the file hit the row cap — computed once per scan, never
+   *  re-read per window (the single-scan contract) */
+  truncated: boolean;
 }
 
 function scanLedger(path: string, period: BudgetPeriod): LedgerScan | BudgetUnknown {
@@ -296,7 +307,8 @@ function scanLedger(path: string, period: BudgetPeriod): LedgerScan | BudgetUnkn
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- the path is the operator's configured ledger/formula, read-only
     const parsed = ledgerRows(readFileSync(resolved, 'utf8'));
-    return { path, resolved, period, ...parsed };
+    const truncated = spendLedgerTruncated(resolved);
+    return { path, resolved, period, truncated, ...parsed };
   } catch (err) {
     return unknown(
       `spend ledger ${path} is unreadable — ${err instanceof Error ? err.message : String(err)}`
@@ -304,16 +316,29 @@ function scanLedger(path: string, period: BudgetPeriod): LedgerScan | BudgetUnkn
   }
 }
 
-function ledgerProblem(scan: LedgerScan): BudgetUnknown | undefined {
-  if (spendLedgerTruncated(scan.resolved)) {
+/** An unpriced row shadows the requested provider when it carries no
+ *  parseable provider (it could belong to anyone) or carries the
+ *  requested provider's own name; another provider's row is their
+ *  problem, not this snapshot's. */
+function attributableTo(row: { provider?: string }, requested: string | undefined): boolean {
+  return requested === undefined || row.provider === undefined || row.provider === requested;
+}
+
+function ledgerProblem(scan: LedgerScan, provider?: string): BudgetUnknown | undefined {
+  if (scan.truncated) {
     return unknown(
       `spend ledger ${scan.path} is at its ${SPEND_LEDGER_MAX_ROWS}-row capacity — older spend rows are gone and the period total understates real spend`
     );
   }
   // only unpriced rows that could fall inside the period shadow the
-  // snapshot — an old month's costless row says nothing about this one
+  // snapshot — an old month's costless row says nothing about this one,
+  // and a row attributable to ANOTHER provider says nothing about the
+  // requested one; an unpriced row with no parseable provider could
+  // belong to anyone and keeps its shadow
   const count = scan.unpriced.filter(
-    r => r.ts === undefined || (r.ts >= scan.period.start && r.ts < scan.period.end)
+    r =>
+      (r.ts === undefined || (r.ts >= scan.period.start && r.ts < scan.period.end)) &&
+      attributableTo(r, provider)
   ).length;
   if (count === 0) return undefined;
   return unknown(
@@ -352,13 +377,17 @@ function ledgerSpend(
 
 /** The ledger spend inside each requested window — optionally one
  *  provider's. One scan over the windows' union; an unpriced row shadows
- *  only the window it could fall in, so any such window answers unknown. */
+ *  only the window it could fall in, and only the provider it is
+ *  attributable to: an unpriced row carrying another provider's name says
+ *  nothing about the requested provider's spend, while a row with no
+ *  parseable provider could belong to anyone and still shadows. */
 export function ledgerWindowSpend(
   path: string,
   kinds: readonly BudgetPeriodKind[],
   now: number,
   provider?: string
 ): Partial<Record<BudgetPeriodKind, number>> | BudgetUnknown {
+  if (kinds.length === 0) return {};
   const windows = kinds.map(kind => ({ kind, period: periodWindow(kind, now) }));
   const union: BudgetPeriod = {
     start: Math.min(...windows.map(w => w.period.start)),
@@ -369,7 +398,7 @@ export function ledgerWindowSpend(
   const out: Partial<Record<BudgetPeriodKind, number>> = {};
   for (const { kind, period } of windows) {
     const windowScan = { ...scan, period };
-    const problem = ledgerProblem(windowScan);
+    const problem = ledgerProblem(windowScan, provider);
     if (problem !== undefined) return problem;
     const spend = periodSpend(windowScan);
     out[kind] = provider === undefined ? spend.spentUsd : (at(spend.byProvider, provider) ?? 0);
@@ -378,9 +407,11 @@ export function ledgerWindowSpend(
 }
 
 /** Read the configured source at `now` — `unknown` on any gap, never a
- *  guessed zero. */
+ *  guessed zero. The source's own `period` picks the window (monthly by
+ *  default); a daily or weekly source is priced against ITS window, not
+ *  the calendar month. */
 export function budgetSnapshot(source: BudgetSource, now: number): BudgetSnapshot {
-  const period = periodOf(now);
+  const period = periodWindow(source.period ?? 'monthly', now);
   const base = source.kind === 'gateway' ? gatewayQuota() : ledgerSource(source, period);
   if ('state' in base) {
     return base;

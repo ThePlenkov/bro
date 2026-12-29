@@ -282,4 +282,40 @@ describe('ledgerWindowSpend', () => {
       monthly: 0,
     });
   });
+  test('an empty kinds list answers an empty map, never Infinity windows', () => {
+    const path = writeLedger([{ ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 }]);
+    assert.deepEqual(ledgerWindowSpend(path, [], Date.parse('2026-12-28T15:00:00Z')), {});
+  });
+  test("an unpriced row of another provider does not shadow the requested one's read", () => {
+    const path = writeLedger([
+      { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },
+      { ts: '2026-12-28T10:00:00Z', provider: 'provider-b' }, // unpriced — provider-b's problem
+    ]);
+    const now = Date.parse('2026-12-28T15:00:00Z');
+    assert.deepEqual(ledgerWindowSpend(path, ['daily'], now, 'provider-a'), { daily: 2 });
+    // the aggregate read has no provider to blame: the unpriced row still shadows it
+    assert.equal('state' in ledgerWindowSpend(path, ['daily'], now), true);
+  });
+  test('an unpriced row with no parseable provider shadows every provider', () => {
+    const path = writeLedger([
+      { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },
+      { ts: '2026-12-28T10:00:00Z' }, // unpriced, unattributable — could be anyone's
+    ]);
+    const r = ledgerWindowSpend(path, ['daily'], Date.parse('2026-12-28T15:00:00Z'), 'provider-a');
+    assert.equal('state' in r, true);
+  });
+  test('budgetSnapshot prices a daily source against its own window, not the month', () => {
+    const path = writeLedger([
+      { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },
+      { ts: '2026-12-01T09:00:00Z', provider: 'provider-a', costUsd: 8 },
+    ]);
+    const snap = budgetSnapshot(
+      { kind: 'ledger', path, capUsd: 5, period: 'daily' },
+      Date.parse('2026-12-28T15:00:00Z')
+    );
+    assert.ok(snap.state === 'ok');
+    assert.equal(snap.spentUsd, 2); // today's rows only — the month's 10 never enter
+    assert.equal(snap.period.start, Date.parse('2026-12-28T00:00:00Z'));
+    assert.equal(snap.period.end, Date.parse('2026-12-29T00:00:00Z'));
+  });
 });
