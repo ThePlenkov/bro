@@ -5,7 +5,7 @@ import DefaultSearchDialog from '../components/search';
 import { SiteNav } from '../components/SiteNav';
 import shellCss from '../styles/shell.css?url';
 
-const title = "bro — bookkeeping, orchestration, and self-correction for coding agents";
+const title = 'bro — bookkeeping, orchestration, and self-correction for coding agents';
 const description =
   'bro is the bookkeeping core, orchestration engine, and self-correction machinery for coding agents: broad grouped CLI, host-native plugins, shared skills in migration, and brouter.';
 

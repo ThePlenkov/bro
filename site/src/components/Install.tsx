@@ -15,7 +15,10 @@ const clients: { name: string; cmd: string; file?: boolean }[] = [
     file: true,
   },
   { name: 'Kilo · pi', cmd: 'bro clients install kilo\nbro clients install pi' },
-  { name: 'omp', cmd: 'omp plugin install bro@bro\n# loose extension only: bro clients install omp' },
+  {
+    name: 'omp',
+    cmd: 'omp plugin install bro@bro\n# loose extension only: bro clients install omp',
+  },
   { name: 'just the CLI', cmd: 'npx -y @broject/bro --help' },
 ];
 

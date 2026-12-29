@@ -23,9 +23,9 @@ function Plugins() {
           <h2>Bring the client you already use.</h2>
           <p>
             Claude Code, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP and pi. Manifest hosts
-            wire the shared skills tree (mixed today, migrating toward instruction programs) plus lifecycle hooks; native hosts load
-            in-process modules, tools, boards, or mode bridges. herdr is different again: a
-            pull-only orchestration channel for workspaces and panes.
+            wire the shared skills tree (mixed today, migrating toward instruction programs) plus
+            lifecycle hooks; native hosts load in-process modules, tools, boards, or mode bridges.
+            herdr is different again: a pull-only orchestration channel for workspaces and panes.
           </p>
           <a href={`${import.meta.env.BASE_URL}cli`}>Installation options →</a>
         </section>

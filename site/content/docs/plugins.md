@@ -59,14 +59,14 @@ so `bro clients` carries no Devin row. Install that package with
 
 The generated host packages are the packaging source of truth:
 
-| host | generated package |
-| --- | --- |
-| Cursor | `plugins/cursor/bro/` |
-| Devin | `plugins/devin/bro/` |
+| host     | generated package       |
+| -------- | ----------------------- |
+| Cursor   | `plugins/cursor/bro/`   |
+| Devin    | `plugins/devin/bro/`    |
 | OpenCode | `plugins/opencode/bro/` |
-| Kilo | `plugins/kilo/bro/` |
-| pi | `plugins/pi/bro/` |
-| omp | `plugins/omp/bro/` |
+| Kilo     | `plugins/kilo/bro/`     |
+| pi       | `plugins/pi/bro/`       |
+| omp      | `plugins/omp/bro/`      |
 
 The `omp` install paths are intentionally different. The full package in
 `plugins/omp/bro` carries the extension module plus bro's skills link, the

@@ -267,26 +267,26 @@ function stampJson(path, mutate) {
   writeFileSync(p, stamped);
 }
 
-const broEntry = (parsed) => (parsed.plugins ?? []).find((entry) => entry?.name === 'bro');
+const broEntry = parsed => (parsed.plugins ?? []).find(entry => entry?.name === 'bro');
 
-stampJson('plugin.json', (parsed) => {
+stampJson('plugin.json', parsed => {
   parsed.description = coreDescription();
 });
-stampJson('.claude-plugin/marketplace.json', (parsed) => {
+stampJson('.claude-plugin/marketplace.json', parsed => {
   parsed.description = coreDescription();
   const entry = broEntry(parsed);
   if (entry) entry.description = CLAUDE_DESCRIPTION;
 });
-stampJson('.agents/plugins/marketplace.json', (parsed) => {
+stampJson('.agents/plugins/marketplace.json', parsed => {
   const entry = broEntry(parsed);
   if (entry) entry.description = CODEX_DESCRIPTION;
 });
-stampJson('.omp-plugin/marketplace.json', (parsed) => {
+stampJson('.omp-plugin/marketplace.json', parsed => {
   parsed.description = coreDescription();
   const entry = broEntry(parsed);
   if (entry) entry.description = OMP_DESCRIPTION;
 });
-stampJson('.cursor-plugin/marketplace.json', (parsed) => {
+stampJson('.cursor-plugin/marketplace.json', parsed => {
   if (parsed.metadata) parsed.metadata.description = coreDescription();
   const entry = broEntry(parsed);
   if (entry) entry.description = CURSOR_DESCRIPTION;
