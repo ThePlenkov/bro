@@ -1,0 +1,46 @@
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/live')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+Preparing worktree (new branch 'work/merged')
+▶ bro groom
+  ✔ removes merged worktree and branch, keeps unmerged (2146.172253ms)
+  ✔ refuses when the main worktree is dirty (603.520905ms)
+  ✔ dry-run prints the plan and deletes nothing (1228.520154ms)
+  ✔ checkout false skips switch and pull (1399.483724ms)
+  ✔ switches the main checkout when run from a linked worktree (743.444906ms)
+  ✔ refuses loudly when upstream diverged (793.546787ms)
+  ✔ remote leg deletes merged remote branch, keeps unmerged (1803.134844ms)
+  ✔ sweep refusal does not fail groom (1772.033254ms)
+  ✔ force keeps unmerged branches (1183.15299ms)
+  ✔ clean false skips the clean legs entirely (533.94699ms)
+  ✔ headIsMerged — the one predicate every channel shares (312.253634ms)
+  ✔ coderabbit round: dry-run plans the branch retirements a real run performs (816.070337ms)
+  ✔ coderabbit round: remote default branch never deleted regardless of target (1225.875007ms)
+  ✔ greptile round: the configured checkout target reaches the proof (933.15051ms)
+  ✔ coderabbit round: remote delete skips a tip that moved past the proof (1691.750955ms)
+  ✔ coderabbit round: addAncestryEvidence overwrites a stale host head (349.911071ms)
+  ✔ bro-dnu: dry-run keeps a dirty merged worktree the old plan advertised for removal (1051.483643ms)
+  ✔ bro-dnu: the real run keeps the dirty merged worktree the plan kept (989.694814ms)
+  ✔ bro-dnu: dry-run keeps a locked merged worktree, and the real run agrees (1698.729125ms)
+  ✔ bro-dnu: worktreeKeepReason — the keep-verdict both modes consult (817.823191ms)
+✔ bro groom (22101.622225ms)
+ℹ tests 20
+ℹ suites 1
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 28861.012907
+EXIT=0

@@ -1,0 +1,5 @@
+packages/cli/src/commands/work-base-probe.ts: 43 problems (43 errors, 0 warnings)
+packages/cli/src/commands/work.ts: 43 problems (43 errors, 0 warnings)
+packages/cli/src/commands/groom-test-base-probe.ts: 16 problems (16 errors, 0 warnings)
+packages/cli/src/commands/groom.test.ts: 16 problems (16 errors, 0 warnings)
+packages/cli/src/commands/groom-clean.ts: 0 problems (0 errors, 0 warnings)
