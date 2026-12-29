@@ -1531,6 +1531,28 @@ export function worktreeKeepReason(
  *  safe: only ignored debris remains. The check is config-independent
  *  (`-c status.showUntrackedFiles=all` overrides a user config that
  *  would hide untracked files) and fail-closed. */
+/** The real run's keep message per reason — the dry-run plan prints its
+ *  own `would keep` line; the removal's stderr carries the operator
+ *  detail (the lock remedy, the cleanliness probe's git stderr). */
+function logWorktreeKeep(root: string, here: WorktreeInfo, verdict: WorktreeKeepVerdict): void {
+  const reason = verdict.reason;
+  if (reason.startsWith('locked')) {
+    const why = here.locked ? ` (${here.locked})` : '';
+    console.error(
+      `cleanup: ${root} is locked${why} — worktree kept; unlock with \`git worktree unlock\``
+    );
+  } else if (reason.startsWith('dirty(')) {
+    console.error(`cleanup: ${root} has uncommitted changes — worktree kept`);
+  } else if (reason === 'unverifiable') {
+    console.error(
+      `cleanup: cannot verify ${root} is clean${verdict.err ? ` (${verdict.err})` : ''} — worktree kept`
+    );
+  } else if (reason === 'detached-unreachable') {
+    console.error(`cleanup: ${root}'s detached HEAD is unreachable from any ref — worktree kept`);
+  }
+  // 'occupied': worktreeOccupied already printed the live detail
+}
+
 export function removeMergedWorktree(
   root: string,
   here: WorktreeInfo,
@@ -1539,22 +1561,7 @@ export function removeMergedWorktree(
 ): boolean {
   const verdict = worktreeKeepVerdict(root, here, main, probe);
   if (verdict !== undefined) {
-    const reason = verdict.reason;
-    if (reason.startsWith('locked')) {
-      const why = here.locked ? ` (${here.locked})` : '';
-      console.error(
-        `cleanup: ${root} is locked${why} — worktree kept; unlock with \`git worktree unlock\``
-      );
-    } else if (reason.startsWith('dirty(')) {
-      console.error(`cleanup: ${root} has uncommitted changes — worktree kept`);
-    } else if (reason === 'unverifiable') {
-      console.error(
-        `cleanup: cannot verify ${root} is clean${verdict.err ? ` (${verdict.err})` : ''} — worktree kept`
-      );
-    } else if (reason === 'detached-unreachable') {
-      console.error(`cleanup: ${root}'s detached HEAD is unreachable from any ref — worktree kept`);
-    }
-    // 'occupied': worktreeOccupied already printed the live detail
+    logWorktreeKeep(root, here, verdict);
     return false;
   }
   // deletion-time revalidation: a concurrent respawn can publish a live

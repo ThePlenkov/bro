@@ -494,6 +494,27 @@ describe('bro groom', () => {
         true,
         'a tip that cannot be attributed at decision time keeps the tree — fail-closed, no snapshot fallback'
       );
+      // the pin kilo asked for: a REACHABLE snapshot head with an
+      // unreadable fresh tip must still keep the tree — the old fallback
+      // would have returned false (removable) here
+      const corrupt = join(root, 'groom-keep-corrupt');
+      git(['worktree', 'add', '-q', '--detach', corrupt, 'HEAD'], main);
+      const snapshotTip = git(['rev-parse', 'HEAD'], main).trim();
+      writeFileSync(
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- fixture corrupts its own throwaway worktree's admin HEAD
+        join(main, '.git', 'worktrees', 'groom-keep-corrupt', 'HEAD'),
+        'not a sha\n'
+      );
+      assert.equal(
+        detachedHeadUnreachable(corrupt, {
+          path: corrupt,
+          head: snapshotTip,
+          bare: false,
+          detached: true,
+        }),
+        true,
+        'a reachable snapshot head must not stand in for an unattributable fresh tip'
+      );
     });
   });
 });
