@@ -2,6 +2,8 @@ import { RpcDocument } from './mcp-document.ts';
 import { lineParts, protocolError, type RpcChannel, type RpcResponse } from './mcp-rpc.ts';
 import { MAX_CAPTURE, TransportFailure } from './shared.ts';
 
+const DATA_FIELD = 'data:';
+
 /** A POST can return a single document or an event stream. Stop at the
  * matching response; an SSE server need not close the connection first. */
 class EventStream {
@@ -14,17 +16,26 @@ class EventStream {
 
   append(chunk: string): RpcResponse | undefined {
     for (const { part, complete } of lineParts(chunk)) {
-      const needed = 'data:'.length - this.field.length;
-      this.field += part.slice(0, needed);
-      if (this.field === 'data:') this.document.append(part.slice(needed));
+      this.appendLinePart(part);
       if (!complete) continue;
-      const field = this.field;
-      this.field = '';
-      if (field === 'data:') this.document.append('\n');
-      if (field !== '' && field !== '\r') continue;
-      const response = this.document.finish();
+      const response = this.finishLine();
       if (response) return response;
     }
+    return undefined;
+  }
+
+  // Buffer only the field prefix, even when a data line spans many chunks.
+  private appendLinePart(part: string): void {
+    const needed = DATA_FIELD.length - this.field.length;
+    this.field += part.slice(0, needed);
+    if (this.field === DATA_FIELD) this.document.append(part.slice(needed));
+  }
+
+  private finishLine(): RpcResponse | undefined {
+    const field = this.field;
+    this.field = '';
+    if (field === DATA_FIELD) this.document.append('\n');
+    if (field === '' || field === '\r') return this.document.finish();
     return undefined;
   }
 
