@@ -140,6 +140,117 @@
         "type": "object"
       }
     },
+    "ask": {
+      "type": "object",
+      "properties": {
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "events": {
+          "type": "object",
+          "properties": {
+            "fullAnswers": {
+              "type": "boolean",
+              "description": "Opt into full answer text in events. Default: length and SHA-256 only. Error diagnostics are never included."
+            }
+          },
+          "additionalProperties": false
+        },
+        "askers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "transport": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "cli for a binary or mcp for a server tool."
+              },
+              "command": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "minItems": 1,
+                "description": "Executable followed by individual non-blank arguments; never a shell string."
+              },
+              "promptIn": {
+                "enum": [
+                  "stdin",
+                  "argv"
+                ],
+                "description": "CLI input defaults to stdin. argv requires a standalone {prompt} argument after the executable."
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "tool": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "MCP tool accepting { prompt }; wrap other input schemas."
+              },
+              "timeoutSec": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "maxAnswerChars": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "transport"
+            ],
+            "if": {
+              "required": [
+                "promptIn"
+              ],
+              "properties": {
+                "promptIn": {
+                  "const": "argv"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "command"
+              ],
+              "properties": {
+                "command": {
+                  "type": "array",
+                  "items": [
+                    {
+                      "not": {
+                        "const": "{prompt}"
+                      }
+                    }
+                  ],
+                  "contains": {
+                    "const": "{prompt}"
+                  }
+                }
+              }
+            }
+          },
+          "description": "Operators must bind trusted, read-only advisor binaries or MCP servers. shell: false prevents shell interpretation, not actions by the executable or server. Act-capable services are not allowed in v1."
+        }
+      },
+      "additionalProperties": false
+    },
     "beads": {
       "type": "object",
       "properties": {

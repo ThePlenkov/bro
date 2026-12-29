@@ -30,7 +30,7 @@ import './index.ts';
 // or the code-under-test spawns — scrub once, restore after the file
 after(scrubEnv());
 
-const EXPECTED = ['work', 'agents', 'queue', 'gates', 'events', 'judge', 'debt', 'learn'];
+const EXPECTED = ['work', 'agents', 'askers', 'queue', 'gates', 'events', 'judge', 'debt', 'learn'];
 
 const tmp = (): { dir: string; rm: () => void } => {
   const dir = mkdtempSync(join(tmpdir(), 'bro-planes-'));
@@ -107,7 +107,7 @@ describe('plane catalog', () => {
     }
   });
 
-  test('the MCP write surface stays pinned to delegate — claim/resolve/spawn are never wired (spec bro-l8c4f.14)', () => {
+  test('the MCP write surface stays pinned — delegate and askers.ask only; claim/resolve/spawn are never wired (spec bro-l8c4f.14)', () => {
     const { dir, rm } = tmp();
     try {
       // the mcpVerbs allowlist IS the boundary: every other declared
@@ -116,7 +116,7 @@ describe('plane catalog', () => {
       // exists so a future verb can't ride the read planes into an ACP
       // worker's tool list by accident.
       const wired = planes(dir).flatMap(p => (p.mcpVerbs ?? []).map(v => `${p.name}.${v}`));
-      assert.deepEqual(wired, ['agents.delegate']);
+      assert.deepEqual(wired, ['agents.delegate', 'askers.ask']);
     } finally {
       rm();
     }

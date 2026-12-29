@@ -5,6 +5,7 @@ import { join, relative } from 'node:path';
 import { tmpDir } from './testtmp.ts';
 import {
   DEFAULT_CONFIG,
+  askSection,
   defineConfig,
   globalConfigDir,
   loadConfig,
@@ -13,6 +14,7 @@ import {
   decodeConfigText,
 } from './config.ts';
 import { scrubEnv, testGit } from './testkit.ts';
+import { validateSchemaValue } from './schema-validator.ts';
 
 // ambient repo/agent/store pins must not reach fixture git children
 // or the code-under-test spawns — scrub once, restore after the file
@@ -1277,5 +1279,148 @@ describe('fleet.routing model pin (bro-1lvvx)', () => {
       cfg.fleet.routing.minimax?.chain.map(e => e.provider),
       ['x', 'y']
     );
+  });
+});
+
+describe('ask section', () => {
+  const cli = { role: 'search', transport: 'cli', command: ['cat'] };
+
+  for (const [problem, binding, pattern] of [
+    ['non-array command', { command: 'echo' }, /ask\.askers\.guide\.command/],
+    ['empty command', { command: [] }, /ask\.askers\.guide\.command/],
+    ['non-string argument', { command: ['echo', 17, 'data'] }, /ask\.askers\.guide\.command/],
+    ['empty argument', { command: ['cat', ''] }, /ask\.askers\.guide\.command/],
+    ['blank executable', { command: ['  ', 'argument'] }, /ask\.askers\.guide\.command/],
+    ['unknown prompt channel', { promptIn: 'args' }, /ask\.askers\.guide\.promptIn/],
+    ['null prompt channel', { promptIn: null }, /ask\.askers\.guide\.promptIn/],
+    ['missing argv token', { promptIn: 'argv' }, /ask\.askers\.guide\.command.*\{prompt\}/],
+    [
+      'embedded token',
+      { promptIn: 'argv', command: ['echo', 'p={prompt}'] },
+      /command.*\{prompt\}/,
+    ],
+    ['executable token', { promptIn: 'argv', command: ['{prompt}'] }, /command.*\{prompt\}/],
+    ['invalid role', { role: '' }, /ask\.askers\.guide\.role/],
+    ['invalid timeout', { timeoutSec: 0 }, /ask\.askers\.guide\.timeoutSec/],
+  ] as const) {
+    test(`rejects ${problem} with the offending asker and field`, () => {
+      assert.throws(() => askSection({ askers: { guide: { ...cli, ...binding } } }), pattern);
+    });
+  }
+
+  test('rejects an array registry instead of giving its entries numeric identities', () => {
+    assert.throws(() => askSection({ askers: [cli] }), /ask\.askers.*object/);
+  });
+
+  test('real config loading diagnoses a bad binding and cannot run a filtered argv', () => {
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (message: unknown) => errors.push(String(message));
+    try {
+      const config = load({ ask: { askers: { guide: { ...cli, command: ['echo', null, 'p'] } } } });
+      assert.match(errors.join('\n'), /ask\.askers\.guide\.command/);
+      assert.deepEqual(Object.keys(config.ask.askers), []);
+    } finally {
+      console.error = original;
+    }
+  });
+
+  test('the schema validates argv and promptIn and permits HTTP bindings without a command', () => {
+    const schema = askSection.jsonSchema;
+    assert.ok(schema);
+    const check = (binding: unknown) =>
+      validateSchemaValue({ askers: { guide: binding } }, schema, 'ask');
+    const argv = { ...cli, command: ['echo', ' a b ', '{prompt}'], promptIn: 'argv' };
+    assert.deepEqual(
+      load({ ask: { askers: { guide: argv } } }).ask.askers.guide.command,
+      argv.command
+    );
+    assert.deepEqual(check(argv), []);
+    assert.deepEqual(
+      check({ role: 'r', transport: 'mcp', url: 'https://example.org', tool: 'ask' }),
+      []
+    );
+    assert.match(
+      JSON.stringify(check({ ...cli, command: ['cat', '  '] })),
+      /ask\.askers\.guide\.command/
+    );
+    assert.match(
+      JSON.stringify(check({ ...cli, promptIn: 'invalid' })),
+      /ask\.askers\.guide\.promptIn/
+    );
+  });
+
+  test('defaults apply when the section is absent', () => {
+    const cfg = askSection(undefined);
+    assert.deepEqual(cfg, {
+      concurrency: 4,
+      events: { fullAnswers: false },
+      askers: Object.create(null),
+    });
+  });
+  test('asker entry parses with defaults; unknown keys dropped', () => {
+    const cfg = askSection({
+      askers: { g: { role: 'search', transport: 'cli', command: ['glean'], junk: 1 } },
+    });
+    assert.deepEqual(cfg.askers.g, {
+      role: 'search',
+      transport: 'cli',
+      command: ['glean'],
+      promptIn: 'stdin',
+      timeoutSec: 60,
+      maxAnswerChars: 65536,
+    });
+  });
+  test('role must be a non-empty token; transport survives verbatim', () => {
+    assert.throws(() => askSection({ askers: { g: { role: '', transport: 'cli' } } }), /role/);
+    assert.equal(
+      askSection({ askers: { g: { role: 'r', transport: 'carrier-pigeon' } } }).askers.g.transport,
+      'carrier-pigeon'
+    );
+  });
+  test('timeoutSec and maxAnswerChars must be positive integers when present', () => {
+    assert.throws(
+      () => askSection({ askers: { g: { role: 'r', transport: 'cli', timeoutSec: 0 } } }),
+      /timeoutSec/
+    );
+    assert.throws(
+      () => askSection({ askers: { g: { role: 'r', transport: 'cli', maxAnswerChars: -1 } } }),
+      /maxAnswerChars/
+    );
+  });
+  test('events.fullAnswers coerces to boolean default false', () => {
+    assert.equal(askSection({ events: { fullAnswers: true } }).events.fullAnswers, true);
+    assert.equal(askSection({ events: {} }).events.fullAnswers, false);
+  });
+  test('askers map is null-prototype so __proto__ key remains an own key', () => {
+    const raw = JSON.parse(
+      '{"askers": {"__proto__": {"role": "special", "transport": "cli", "command": ["true"]}}}'
+    );
+    const cfg = askSection(raw);
+    assert.equal(Object.getPrototypeOf(cfg.askers), null);
+    assert.equal(Object.hasOwn(cfg.askers, '__proto__'), true);
+    assert.equal(cfg.askers.__proto__.role, 'special');
+  });
+  test('decoded prototype-like names are enumerable bindings, never inherited defaults', () => {
+    const { askers } = askSection(
+      decodeConfigText(`{
+        "askers": {
+          "__proto__": { "role": "one", "transport": "cli" },
+          "constructor": { "role": "two", "transport": "cli" },
+          "prototype": { "role": "three", "transport": "cli" }
+        }
+      }`)
+    );
+    assert.equal(Object.getPrototypeOf(askers), null);
+    assert.deepEqual(
+      Object.entries(askers).map(([name, entry]) => [name, entry.role]),
+      [
+        ['__proto__', 'one'],
+        ['constructor', 'two'],
+        ['prototype', 'three'],
+      ]
+    );
+    assert.equal('role' in askers, false);
+    assert.equal('toString' in askers, false);
   });
 });

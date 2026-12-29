@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://broject.dev/schemas/plans/ask.schema.json",
+  "title": "bro plan — ask",
+  "description": "Structural contract for a `kind = \"ask\"` TOML plan — the parsed document `parseAskPlan` (packages/ask/src/plan.ts) consumes. Cross-field rules stay in that validator: step ids must be unique across steps, and every step's asker must be a configured `ask.askers` entry at run time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "steps"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional schema pin — https://unpkg.com/@broject/bro/schemas/plans/ask.schema.json"
+    },
+    "kind": { "const": "ask" },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1,
+      "description": "Schema pin — must not exceed ASK_PLAN_VERSION (latest: 1)"
+    },
+    "concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Parallel fan-out cap — default comes from the ask.concurrency config"
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "asker", "prompt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Unique step id, returned verbatim in each row. JSON keys prefix array indices and ids starting with ~ with one extra ~ to preserve declaration order."
+          },
+          "asker": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The configured asker name (ask.askers.<name>)"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The question to ask this asker"
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "kind": "ask",
+      "version": 1,
+      "concurrency": 4,
+      "steps": [
+        {
+          "id": "arch-review",
+          "asker": "architect",
+          "prompt": "Review this plan for holes: <plan text>"
+        }
+      ]
+    }
+  ]
+}

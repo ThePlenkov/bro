@@ -61,12 +61,7 @@ import type {
   AcpRetainedSession,
   ProviderWireOpts,
 } from '@broject/providers';
-import {
-  LockTimeout,
-  SpawnError,
-  ledgerFacadeAsync,
-  sessionProjectAsync,
-} from '@broject/core';
+import { LockTimeout, SpawnError, ledgerFacadeAsync, sessionProjectAsync } from '@broject/core';
 import type { LedgerFacade } from '@broject/core';
 import {
   acpLinkPool,
@@ -337,7 +332,10 @@ export function acpTransport(
         const ledger =
           deps.ledger !== undefined
             ? deps.ledger
-            : await (ledgerResolved ??= ledgerFacadeAsync(cfg.cwd, loadBroConfig(cfg.cwd).connectors));
+            : await (ledgerResolved ??= ledgerFacadeAsync(
+                cfg.cwd,
+                loadBroConfig(cfg.cwd).connectors
+              ));
         await fn(ledger);
       })
       .catch(() => {
