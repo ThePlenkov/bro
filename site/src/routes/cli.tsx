@@ -6,7 +6,7 @@ import css from '../styles.css?url';
 
 export const Route = createFileRoute('/cli')({
   head: () => ({
-    meta: [{ title: 'bro CLI — deterministic lifecycle closure' }],
+    meta: [{ title: 'bro CLI — bookkeeping, orchestration, and self-correction' }],
     links: [{ rel: 'stylesheet', href: css }],
   }),
   component: Home,
@@ -24,8 +24,9 @@ const pieces = [
   },
   {
     name: 'plugins',
-    what: 'every agent',
-    gloss: 'Claude, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP, pi — same bro inside.',
+    what: 'every host',
+    gloss:
+      'Claude, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP, pi — each host gets the surface it can actually run.',
   },
   {
     name: 'hooks',
@@ -35,7 +36,8 @@ const pieces = [
   {
     name: 'skills',
     what: 'the policy',
-    gloss: 'thin wrappers: when to call bro, never how. the how lives in code.',
+    gloss:
+      'instruction programs: when to chain bro, scripts, and judgment — distilled from repeated work.',
   },
   {
     name: 'connectors',
@@ -54,7 +56,7 @@ function Home() {
           <Terminal />
           <p className="caption">real commands, dramatized agents.</p>
         </section>
-        <Wedge />
+        <EntryPoint />
         <Scenario />
         <OptionalOrchestration />
         <Dogfood />
@@ -84,10 +86,11 @@ function CliHero() {
       <p className="lede">
         <strong>ICP:</strong> maintainers and small teams with existing agents, a task store, and
         PR/CI. <strong>JTBD:</strong> deterministic lifecycle closure —{' '}
-        <code>task → agent → PR → gate → debt</code>. <strong>Wedge:</strong> portable{' '}
-        <code>task → agent → PR → gate → debt</code> contract. Start with the review gate and debt
-        ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is optional
-        and progressive, not a replacement runtime. <em>Done is a verdict, not a vibe.</em>
+        <code>task → agent → PR → gate → debt</code>. <strong>Entry point:</strong> the review gate
+        and debt ledger — no fleet, no model-gateway required. <strong>Shape:</strong> a core CLI of
+        facades, plugins that implement and extend them, and config binding the two. Skills are
+        instruction programs; orchestration and self-correction are part of the same system, adopted
+        progressively. <em>Done is a verdict, not a vibe.</em>
       </p>
       <p>
         Continue with the <a href={`${DOCS}/commands/spec`}>spec verbs</a>,{' '}
@@ -99,16 +102,18 @@ function CliHero() {
   );
 }
 
-function Wedge() {
+function EntryPoint() {
   return (
     <section className="self">
-      <h2>The wedge: gate + debt</h2>
+      <h2>The way in: gate + debt</h2>
       <p>
         One read, one verdict: <code>threads=0 ci=0 reviewers=0 sast=0</code> — that's what "ready
         to merge" means when bro says it. And merged still isn't done: reviewers' leftovers land in
         a public ledger instead of rotting in closed tabs. bro sweeps its own merged PRs —{' '}
         <a href={`${BASE_URL}debt`}>the debt ledger is live</a>. Start here with existing agents, a
-        task store, and PR/CI — no fleet, no model-gateway configuration required.
+        task store, and PR/CI — no fleet, no model-gateway configuration required. This is the entry
+        point, not the boundary: the same core carries orchestration and self-correction when you
+        need them.
       </p>
     </section>
   );
@@ -137,13 +142,13 @@ function OptionalOrchestration() {
         ))}
       </ol>
       <p>
-        It orchestrates too — as optional power, not the price of admission. Your agent keeps its
-        own session; bro's hooks rehydrate state at lifecycle boundaries and stop-gates fire at most
-        once per aspect before demoting to hints. When you do want many agents, one facade spawns
-        them — native processes, tmux panes, Gas City, ACP providers — under a fleet cap, and they
-        reach you through a mailbox, not a wait loop. Long waits go to a background shell —{' '}
-        <code>bro review act wait</code>, <code>bro review watch</code> — not even a subagent: zero
-        tokens while the gate settles, and your agent keeps working.{' '}
+        Orchestration is part of bro, not a replacement runtime you must adopt on day one. Your
+        agent keeps its own session; bro's hooks rehydrate state at lifecycle boundaries and
+        stop-gates fire at most once per aspect before demoting to hints. When you do want many
+        agents, one facade spawns them — native processes, tmux panes, Gas City, ACP providers —
+        under a fleet cap, and they reach you through a mailbox, not a wait loop. Long waits go to a
+        background shell — <code>bro review act wait</code>, <code>bro review watch</code> — not
+        even a subagent: zero tokens while the gate settles, and your agent keeps working.{' '}
         <strong>Gates, not loops.</strong>
       </p>
     </section>
@@ -153,7 +158,7 @@ function OptionalOrchestration() {
 function InstallSection() {
   return (
     <section className="install-section">
-      <h2>Pick your client — one install, same bro inside.</h2>
+      <h2>Pick your client — same books, host-native wiring.</h2>
       <Install />
     </section>
   );
@@ -165,8 +170,8 @@ function Dogfood() {
       <h2>bro writes bro</h2>
       <p>
         Agents claim beads, ship through the act gate, sweep their own review debt, and turn retros
-        into the next beads — repeated workflow steps become <code>bro</code> commands. This site,
-        the CLI, and most of the merged PRs were built that way.
+        into the next beads — repeated chains of commands and scripts distill into skills or facade
+        commands. This site, the CLI, and most of the merged PRs were built that way.
       </p>
       <p>
         The whole vocabulary — <code>bead</code>, <code>mol</code>, <code>convoy</code>,{' '}

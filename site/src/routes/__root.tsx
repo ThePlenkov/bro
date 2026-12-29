@@ -7,7 +7,7 @@ import shellCss from '../styles/shell.css?url';
 
 const title = "bro — the agent's bookkeeping sidekick";
 const description =
-  'bro keeps the receipts: deterministic PR gate, review-debt ledger, session goals and lifecycle hooks for the agents you already have. CLI, skills, portable agent plugins and brouter.';
+  'bro is the bookkeeping core, orchestration engine, and self-correction machinery for coding agents: facade CLI, host-native plugins, instruction-program skills, and brouter.';
 
 export const Route = createRootRoute({
   head: () => ({

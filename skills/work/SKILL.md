@@ -1,6 +1,6 @@
 ---
 name: work
-description: "Use when starting work in a shared repo, when parallel agent sessions fight over one checkout, or to clean up git worktrees. Thin wrapper over `bro work` — mechanics live in the CLI."
+description: "Use when starting work in a shared repo, when parallel agent sessions fight over one checkout, or to clean up git worktrees. The instruction program sequences isolation, ownership checks, and safe cleanup; `bro work` owns the mechanics."
 ---
 
 # /work (bro)

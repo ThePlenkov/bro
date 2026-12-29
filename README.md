@@ -11,7 +11,8 @@
 
 **ICP:** maintainers and small teams with existing agents, a task store, and PR/CI.  
 **JTBD:** deterministic lifecycle closure — `task → agent → PR → gate → debt`.  
-**Wedge:** portable `task → agent → PR → gate → debt` contract. Start with the review gate and debt ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is optional and progressive, not a replacement runtime.
+**Entry point:** the review gate and debt ledger on the tools you already have — no fleet, no model-gateway required.
+**Shape:** a core CLI of facades, plugins that implement and extend them, and config binding the two. Skills are instruction programs, not thin command wrappers; orchestration and self-correction are part of the same system, progressive rather than a replacement runtime.
 
 ```bash
 npx @broject/bro act status             # review gate verdict
@@ -65,18 +66,24 @@ PR merged → bro debt collect → findings land in .agents/review-debt/
 
 ## What bro does now
 
-A small control plane your agent can carry. The CLI is the
-mechanics; per-client plugins are transport; hooks put state back in
-front of the agent at every lifecycle boundary; skills carry the
-policy; connectors swap the backends (review host, task store, agent
-plane, events). What bro verifies is deterministic lifecycle
-bookkeeping: `act` reads the PR gate instead of trusting memory,
-`debt` keeps unresolved findings after the merge, `goal` survives
-compaction, `ship` records whether the landed commit's checks are
-green. bro is not a model gateway and does not make your agent
-smarter — it keeps the receipts the conversation loses. bro runs
-bro's own repo — a bead becomes a convoy becomes a PR, `act` gates
-the merge, `debt` sweeps the threads, `learn` keeps the lesson.
+bro is the bookkeeping core, orchestration engine, and self-correction
+machinery around your agent. Its shape is a core CLI of facades,
+plugins that implement and extend them, and config binding the two.
+Skills sit above that system as instruction programs: they chain CLI
+calls, scripts, judgment steps, and other skills rather than merely
+aliasing one command. Host plugins are transport; hooks put state back
+in front of the agent at every lifecycle boundary; connectors swap the
+backends (review host, task store, agent plane, events).
+
+The review gate and debt ledger are the way in because that pain is
+immediate. They are not the boundary of the system. What bro verifies
+is deterministic lifecycle bookkeeping: `act` reads the PR gate instead
+of trusting memory, `debt` keeps unresolved findings after the merge,
+`goal` survives compaction, `ship` records whether the landed commit's
+checks are green. bro is not a model gateway and does not make your
+agent smarter — it keeps the receipts the conversation loses. bro runs
+bro's own repo — a bead becomes a convoy becomes a PR, `act` gates the
+merge, `debt` sweeps the threads, `learn` keeps the lesson.
 
 - **Planning:** `next`, `spec`, `stack`, `query` — pick the work, write the contract, line up the chain, ask the providers.
 - **Orchestration:** `loop`, `convoy`, `fleet`, `notify`/`bus` — run the backlog, pour the molecules, watch the workers. Non-blocking by design: long waits (`bro act wait`, `bro watch --every`) run in a background shell, not a subagent — zero tokens while they poll, and your agent keeps working.
@@ -104,8 +111,8 @@ in `bro.config.local.json`.)
 
 ## Install as an agent plugin
 
-This repo is a plugin marketplace + registry — one `bro` plugin packaged
-per client:
+This repo is a plugin marketplace + registry. The vision is shared; the
+host adapters are not one-size-fits-all, because the hosts are not either:
 
 | Client        | Install                                                                                |
 | ------------- | -------------------------------------------------------------------------------------- |
@@ -113,36 +120,46 @@ per client:
 | Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
 | Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
 | Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
+| Devin         | `devin plugins install ThePlenkov/bro`                                                 |
 | OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode` |
 | Kilo          | `bro clients install kilo`                                                             |
 | pi            | `bro clients install pi`                                                               |
-| omp           | `omp plugin install ./integrations/omp`, or `bro clients install omp`                  |
+| omp           | `omp plugin install bro@bro`, or `bro clients install omp`                             |
 
-Every adapter ships the same skills and lifecycle hooks (session
-rehydration, review-gate stop, self-approve for `bro`/`bd`) wired through
-`hooks/run.sh` — local dist → `bro` on PATH → major-pinned `npx`, always
-fail-open. Cursor's adapter is `integrations/cursor`; its hooks speak
-Cursor's schema (`additional_context`, one `followup_message` on stop).
-Cloud agents do not run `sessionStart`, so the first prompt rehydrates
-once.
+What each adapter ships:
 
-The pi and omp adapters are **generated** from a shared core
-(`packages/cli/src/adapter/`): the core holds the bro mechanics, each
-client holds only its host's own vocabulary, and the build folds them
-into one standalone file. omp's plugin adds the mode bridges — Plan,
-Goal, Vibe, Prewalk and Advisor keep omp's own semantics, and bro
-supplies the durable state they lack (claims, specs, the judge, the
-debt ledger). See [specs/bro-omp-plugin.md](specs/bro-omp-plugin.md).
+- **Claude Code, Codex, Cursor, and Devin** — the shared instruction-program
+  skills plus host-native lifecycle hooks. Claude and Codex install the
+  repository root; Cursor and Devin carry a plugin directory with a `skills`
+  link. The shell-hook adapters resolve local dist → `bro` on PATH, with
+  no network fallback on the hook path, always fail-open. Cursor speaks
+  its own hook schema (`additional_context`, one `followup_message` on
+  stop); cloud agents do not run `sessionStart`, so the first prompt
+  rehydrates once.
+- **OpenCode** — a native catalog plugin: server hooks, tools and commands,
+  the TUI board, and the typed RPC contract both halves share. Skills register
+  through opencode's own skill plane rather than a copied skills directory.
+- **Kilo** — a native plugin module: bro subcommands as a tool, session
+  rehydration, scoped bro/bd auto-approval, and a stop-gate warning. Kilo has
+  no hard stop refusal surface.
+- **pi** — an in-process extension: live board, lifecycle hooks, `/bro`, and
+  a model-callable board read. Stop refusal arrives as one re-prompt.
+- **omp** — an in-process extension plus skills, the native stop gate, a
+  tool guard, and the mode bridges: Plan, Goal, Vibe, Prewalk and Advisor
+  keep omp's semantics while bro supplies the durable state they lack.
+- **herdr** — not a prompt adapter: a pull-only orchestration channel that
+  reconciles herdr workspaces and panes with bro's fleet, work, and PR planes.
 
-OpenCode, Kilo, and pi are native plugins the CLI installs itself —
-`bro clients install <client>` writes the adapter to the client's own
-plugin dir (`bro clients list` prints the client × scope matrix).
-OpenCode loads JS/TS modules instead of a hook manifest, and v2 loads a
-plugin as a _directory_: bro's adapter is the catalog plugin
-`packages/agent-plugins/opencode` — `index.ts` the server entrypoint,
-`tui.tsx` the terminal half, `rpc.ts` the contract both halves share.
-opencode raises the TUI half only for a package that also has a server,
-so the three land together in `plugins/bro/`. Two consequences:
+The native pi, omp, kilo, and opencode adapters are generated from the
+shared core in `packages/agent-plugins/adapter-core`: the core holds the
+bro mechanics, each client holds only its host's vocabulary, and the build
+folds them into standalone modules. See [specs/bro-omp-plugin.md](specs/bro-omp-plugin.md)
+for the omp mode-bridge contract.
+
+OpenCode v2 loads a plugin as a _directory_, and raises the TUI half only
+for a package that also has a server. bro's adapter is therefore the catalog
+plugin `plugins/opencode/bro/` — `index.ts` the server entrypoint, `tui.tsx`
+the terminal half, `rpc.ts` the contract both halves share. Two consequences:
 
 - **Install by directory.** `bro clients install opencode` materializes
   the three modules into `~/.config/opencode/plugins/bro/` (or
@@ -408,8 +425,9 @@ npm run build && npm test
 ```
 
 Workspace packages live in `packages/*` (`@broject/core`, `@broject/debt`, `@broject/act`,
-the CLI itself). Skills in `skills/` are thin wrappers — all mechanics are in
-the CLI. Nx inference comes from the published `@nx-devkit/*` plugins.
+the CLI itself). Skills in `skills/` are instruction programs — they may
+chain CLI mechanics, scripts, judgment, and other skills. Nx inference
+comes from the published `@nx-devkit/*` plugins.
 
 ## Releasing
 

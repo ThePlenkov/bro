@@ -1,7 +1,7 @@
 ---
 
 name: clients
-description: "Use when checking which agents have bro installed, installing or removing the bro adapter for a client (opencode, kilo, pi, omp), or asking why a manifest client (claude, codex, cursor) does or doesn't see bro. Thin wrapper over the bro CLI — mechanics live in `bro clients`."
+description: "Use when checking which agents have bro installed, installing or removing the bro adapter for a client (opencode, kilo, pi, omp), or asking why a manifest client (claude, codex, cursor) does or doesn't see bro. The instruction program chooses the host-native install path and verifies the surface the host can actually run; `bro clients` owns the mechanics."
 ---
 
 # /clients (bro)

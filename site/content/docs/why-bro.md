@@ -12,18 +12,25 @@ rot the moment the conversation drifts.
 bro's bet: **mechanics belong in a CLI, policy belongs in a skill, and
 neither belongs inline in a prompt.**
 
-bro is a small control plane your agent can carry. The CLI is the
-mechanics; the client plugins are transport; hooks put the state back
-in front of the agent at every lifecycle boundary; skills carry the
-policy; connectors swap the backends (review host, task store, agent
-plane, events); the judge and guards decide and nudge. Remove any
-layer and the prompt has to carry it again — that's the rot bro
-exists to prevent. bro doesn't make the model smarter and doesn't
+bro is the bookkeeping core, orchestration engine, and self-correction
+machinery around your agent. The system has three layers: a core CLI of
+facades, plugins that implement and extend those facades, and config
+that binds the two. Host plugins are transport; hooks put state back in
+front of the agent at every lifecycle boundary; connectors swap the
+backends (review host, task store, agent plane, events); the judge and
+guards decide and nudge. Skills are instruction programs, not thin
+aliases for commands: they chain CLI calls, scripts, judgment steps, and
+other skills.
+
+Remove any layer and the prompt has to carry it again — that's the rot
+bro exists to prevent. bro doesn't make the model smarter and doesn't
 claim lower cost or higher reliability — what it keeps is the
 deterministic bookkeeping the conversation can't: the PR gate, the
-review-debt ledger, the session goal, the proof the merge landed
-green. Orchestration (fleet/convoy/loop) is optional power, not the
-price of admission.
+review-debt ledger, the session goal, the proof the merge landed green.
+The review gate and debt ledger are the entry point, not the identity;
+orchestration (fleet/convoy/loop) and self-correction are part of the
+same system, adopted progressively rather than charged as the price of
+admission.
 
 And bro is developed by bro itself: a bead becomes a convoy becomes a
 PR, `act` gates the merge, `debt` sweeps what reviewers left behind,
@@ -34,7 +41,8 @@ PR, `act` gates the merge, `debt` sweeps what reviewers left behind,
 Each feature ships the same four parts:
 
 1. **a CLI subcommand** — the mechanics, testable and deterministic
-2. **an agent skill** — the policy, readable markdown the agent follows
+2. **an agent skill** — the instruction program: sequencing, policy,
+   judgment, and stop conditions in readable markdown
 3. **a config section** — the knobs, validated and defaulted
 4. **a plan schema** — structured input, validated before it runs
 

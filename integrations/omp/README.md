@@ -1,10 +1,10 @@
 # bro — omp plugin
 
-Agent's sidekick for omp: the live project board on omp's TUI plus the
-same lifecycle mechanics the shell adapters carry, over omp's in-process
-extension API. `bro.ts` is generated from
-`packages/agent-plugins/*/src/omp.ts` — the shared adapter core folded into
-one self-contained module (node builtins only) by
+bro's omp plugin carries the bookkeeping core, orchestration state, and
+self-correction machinery into omp's in-process extension API: the live
+project board, the lifecycle mechanics, and the mode bridges. `bro.ts` is
+generated from `packages/agent-plugins/*/src/omp.ts` — the shared adapter
+core folded into one self-contained module (node builtins only) by
 `npm run gen:plugins`; `check:plugins` fails when it drifts.
 
 ## What it wires

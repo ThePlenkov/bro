@@ -1,5 +1,5 @@
 {
-  "description": "bro plugin hooks for Claude Code. Claude sets CLAUDE_PLUGIN_ROOT; the shared hooks/run.sh resolves the bro binary.",
+  "description": "Claude Code lifecycle bridge for bro: rehydrates the bookkeeping planes, contributes prompt and post-tool context, and runs the stop gate through the shared hook launcher.",
   "hooks": {
     "SessionStart": [
       {

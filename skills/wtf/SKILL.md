@@ -1,7 +1,7 @@
 ---
 
 name: wtf
-description: "Use when the user invokes /wtf or vents sharp frustration at the agent's own work. Thin wrapper over the bro CLI — `bro wtf` captures the complaint as a bead, `bro self retrospect record` stores a TOML retro plan and fans prevention actions out to beads. Requires `bro` (npx -y @broject/bro@0) and bd."
+description: "Use when the user invokes /wtf or vents sharp frustration at the agent's own work. The instruction program turns the complaint into self-correction: capture it verbatim with `bro wtf`, record the retro plan, and fan prevention actions out to beads. Requires `bro` (npx -y @broject/bro@0) and bd."
 ---
 
 # /wtf (bro)

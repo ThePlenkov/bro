@@ -5,7 +5,10 @@ description: facades, connectors, agent clients, and hooks — what bro plugs in
 ---
 
 bro keeps vendor details behind facades. Commands ask for tasks, reviews,
-agents, or specs; the configured connector supplies the backend.
+agents, or specs; the configured connector supplies the backend. The shape
+is the three-layer system: a core CLI of facades, plugins that implement
+and extend them, and config binding the two. Agent host plugins are one
+side of that marketplace; connectors are the other.
 
 ## Review hosts
 
@@ -146,15 +149,17 @@ explicitly.
 
 ## Agent clients
 
-| Client        | Adapter                                                                                     |
-| ------------- | ------------------------------------------------------------------------------------------- |
-| Other clients | `integrations/<client>`                                                                     |
-| Claude Code   | repo root (`.claude-plugin/plugin.json` + `skills/`); hooks in `integrations/claude/hooks/` |
-| Codex         | repo root (`plugin.json` + `skills/`); hooks in `integrations/codex/hooks/`                 |
-| Cursor        | `integrations/cursor`                                                                       |
-| OpenCode      | `bro clients install opencode` — native plugin (server + TUI + RPC)                         |
-| Kilo          | `bro clients install kilo` — module + `kilo.json` registration                              |
-| pi            | `bro clients install pi` — extension module                                                 |
+| Client      | Adapter                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------- |
+| Claude Code | repo root (`.claude-plugin/plugin.json` + `skills/`); hooks in `plugins/claude/bro/hooks/`        |
+| Codex       | repo root (`.codex-plugin/plugin.json` + `skills/`); hooks/instructions in `plugins/codex/bro/`   |
+| Cursor      | `plugins/cursor/bro` — skills link plus Cursor-native generated hooks                             |
+| Devin       | `plugins/devin/bro` — agent-plugin manifest, skills link, and Devin-native hooks                  |
+| OpenCode    | `plugins/opencode/bro` — native catalog plugin (server + TUI + RPC)                               |
+| Kilo        | `plugins/kilo/bro` — native module + `kilo.json` registration                                     |
+| pi          | `plugins/pi/bro` — in-process extension module                                                    |
+| omp         | `plugins/omp/bro` — extension module, skills link, native stop gate, tool guard, and mode bridges |
+| herdr       | `plugins/herdr` — pull-only orchestration channel for workspaces, panes, and session views        |
 
 Cursor installs from `.cursor-plugin/marketplace.json`. The adapter's
 `hooks/hooks.json` uses Cursor event names; `bro hooks` _(0.3.0)_ translates that
@@ -218,7 +223,7 @@ adapters by `host-matrix.test.ts`. Bump `HOOK_MATRIX_VERSION` in
 `packages/cli/src/host-matrix.ts` when any cell changes; the table here
 is its rendering.
 
-| bro event       | Claude                                        | Codex                  | host-a                 | Cursor                                         | OpenCode                      | Kilo                      | pi                                | OMP                        |
+| bro event       | Claude                                        | Codex                  | Devin                  | Cursor                                         | OpenCode                      | Kilo                      | pi                                | OMP                        |
 | --------------- | --------------------------------------------- | ---------------------- | ---------------------- | ---------------------------------------------- | ----------------------------- | ------------------------- | --------------------------------- | -------------------------- |
 | session-start   | `SessionStart`                                | `SessionStart`         | `SessionStart`         | `sessionStart`                                 | `session.hook("context")`     | `chat.system.transform`   | `session_start`                   | `session_start`            |
 | post-compaction | —                                             | `PostCompact`          | `PostCompaction`       | —                                              | —                             | —                         | `session_compact`                 | `session_compact`          |
@@ -236,7 +241,7 @@ a stop turn bro's `decision:block` into UX — a follow-up prompt or a
 log line — never enforcement.
 
 **Post-tool outcome** is normalized per host: Claude splits success and
-failure into two events; host-a sends `tool_response.success`; Cursor's
+failure into two events; Devin sends `tool_response.success`; Cursor's
 translator maps its split events; the extension adapters synthesize it
 from `isError`; Codex cannot observe it (`PostToolUse` fires on
 non-zero exits), so Codex arms on the hint and the journal records no

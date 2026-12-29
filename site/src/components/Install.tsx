@@ -7,6 +7,7 @@ const clients: { name: string; cmd: string; file?: boolean }[] = [
     cmd: 'codex plugin marketplace add ThePlenkov/bro\n# then install bro from the marketplace',
   },
   { name: 'Cursor', cmd: '/add-plugin https://github.com/ThePlenkov/bro\n# then install bro' },
+  { name: 'Devin', cmd: 'devin plugins install ThePlenkov/bro' },
   { name: 'Other client', cmd: 'bro clients install <client>' },
   {
     name: 'OpenCode',
@@ -14,6 +15,7 @@ const clients: { name: string; cmd: string; file?: boolean }[] = [
     file: true,
   },
   { name: 'Kilo · pi', cmd: 'bro clients install kilo\nbro clients install pi' },
+  { name: 'omp', cmd: 'omp plugin install bro@bro\n# or: bro clients install omp' },
   { name: 'just the CLI', cmd: 'npx -y @broject/bro --help' },
 ];
 

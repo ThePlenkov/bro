@@ -4,7 +4,7 @@ import css from '../styles.css?url';
 
 export const Route = createFileRoute('/skills')({
   head: () => ({
-    meta: [{ title: 'bro skill system — policy that travels' }],
+    meta: [{ title: 'bro skill system — instruction programs that travel' }],
     links: [{ rel: 'stylesheet', href: css }],
   }),
   component: Skills,
@@ -14,15 +14,16 @@ function Skills() {
   return (
     <ProductPage
       eyebrow="02 / bro skill system"
-      title="Policy that travels."
-      intro="Skills say when and why. The CLI owns how. Stop copying workflow mechanics into prompts."
+      title="Instruction programs that travel."
+      intro="Skills say when and why, then chain the CLI, scripts, judgment, and other skills. They are distilled from repeated work — not thin aliases for commands."
     >
       <div className="feature-grid">
         <section className="feature-section">
           <h2>Markdown policy. Executable mechanics.</h2>
           <p>
             Each Agent Skill lives in <code>skills/&lt;name&gt;/SKILL.md</code>. Act, debt, drill,
-            SDD, retro — thin policy wrappers over CLI commands, not another implementation.
+            SDD, retro — instruction programs over the CLI and scripts, not another implementation
+            of the mechanics.
           </p>
           <a href={`${import.meta.env.BASE_URL}docs/skills`}>Explore the skills →</a>
         </section>

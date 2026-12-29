@@ -1,7 +1,7 @@
 {
   "name": "bro",
   "version": "0.3.0",
-  "description": "Agent's sidekick — deterministic lifecycle closure (task → agent → PR → gate → debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive — not a replacement runtime.",
+  "description": "omp plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, instruction-program skills, lifecycle hooks, native stop gate, tool guard, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor.",
   "author": {
     "name": "Petr Plenkov"
   },
