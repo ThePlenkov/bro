@@ -304,6 +304,14 @@ describe('ledgerWindowSpend', () => {
     const r = ledgerWindowSpend(path, ['daily'], Date.parse('2026-12-28T15:00:00Z'), 'provider-a');
     assert.equal('state' in r, true);
   });
+  test('an unpriced row with an empty-string provider is unattributable too', () => {
+    const path = writeLedger([
+      { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },
+      { ts: '2026-12-28T10:00:00Z', provider: '' }, // parses, names nothing
+    ]);
+    const r = ledgerWindowSpend(path, ['daily'], Date.parse('2026-12-28T15:00:00Z'), 'provider-a');
+    assert.equal('state' in r, true);
+  });
   test('budgetSnapshot prices a daily source against its own window, not the month', () => {
     const path = writeLedger([
       { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },

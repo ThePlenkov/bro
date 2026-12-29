@@ -260,7 +260,10 @@ function ledgerLine(line: string): LedgerLine {
   }
   if (!isRecord(parsed)) return unpricedLine(undefined);
   const ts = ledgerTimestamp(parsed);
-  const provider = typeof parsed.provider === 'string' ? parsed.provider : undefined;
+  // an empty-string provider is no attribution: it cannot be told apart
+  // from a missing field, so it keeps the conservative shadow
+  const provider =
+    typeof parsed.provider === 'string' && parsed.provider !== '' ? parsed.provider : undefined;
   if (!finiteNonNegative(parsed.costUsd)) return unpricedLine(ts, provider);
   if (ts === undefined) return unpricedLine(undefined, provider);
   return {
