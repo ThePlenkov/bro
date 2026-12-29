@@ -948,7 +948,7 @@ test('a trusted kind outside the chosen lane falls to the lane head, noted', asy
 });
 ```
 
-(`withLanes`, `formulaFile`, `scripted.lastLanes` are small helpers each test file adds beside its existing fixtures; `FLEET_INPUT` and `fleetJudge` are Task 3's. `spawn-decide-cmd.test.ts` already pins both XDG roots at its top (line 18), so these cases need no extra setup.) `runSpawnDecision` gains its required `site` field in Task 9, which adds it to this call too.
+(`withLanes`, `formulaFile`, `scripted.lastLanes` are small helpers each test file adds beside its existing fixtures; `FLEET_INPUT` and `fleetJudge` are Task 3's. `spawn-decide-cmd.test.ts` already pins both XDG roots at its top (line 18), so these cases need no extra setup.) `formulaFile`/`withLanes` never write the lane shorthand verbatim: the shipped parser (`parseSpawnFormulaText`, spawn-formula.ts:112) requires the full md envelope, so the helpers wrap the shorthand in the `---` frontmatter block — `kind: spawn-formula`, the five typed questions (`isolate_worthwhile`/`capacity`/`profile`/`agent_kind`/`lane`, mirroring `delegate.test.ts` `writeFormula`), the `lanes:` key holding the shorthand yaml, `filters` — plus a one-line prose body, exactly the shape `writeFormula` (delegate.test.ts:736) writes today. `runSpawnDecision` gains its required `site` field in Task 9, which adds it to this call too.
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -1379,7 +1379,7 @@ git commit -m "feat(cli): herdr spawn site and pinned spawn decisions — one de
 - Consumes: `siteSpawnVerdict`, `SiteRoute`, `boundedSpawnTask`; `resolveLoopLane`, `ResolvedClass`, `ReadyBead`.
 - Produces:
   - `export interface LoopSpawnDeps { verdict: typeof siteSpawnVerdict }`
-  - `export async function loopSpawnLane(ctx: Ctx, bead: ReadyBead, lane: LoopLane, route: ResolvedClass | undefined, deps?: LoopSpawnDeps): Promise<LoopLane>` — asks with `site: 'loop'`, `taskDigest: boundedSpawnTask(bead.title + '\n' + (bead.description ?? ''))`, `explicit: loopExplicitPick(ctx.sel)`, `route` mapped like Task 9, `molStep: bead.id`; a binding with `provider`/`model` re-resolves `resolveLoopLane(ctx.env, { ...ctx.sel, ...binding fields }, ctx.cfg, route)`; no binding fields → `lane` unchanged; a refusal propagates (the loop's existing refusal handling owns it).
+  - `export async function loopSpawnLane(ctx: Ctx, bead: ReadyBead, lane: LoopLane, route: ResolvedClass | undefined, deps?: LoopSpawnDeps): Promise<LoopLane>` — asks with `site: 'loop'`, `taskDigest: boundedSpawnTask(bead.title + '\n' + (bead.description ?? ''))`, `explicit: loopExplicitPick(ctx.sel)`, `route` mapped like Task 9, `molStep: bead.id`; a binding with `provider`/`model` re-resolves `resolveLoopLane(ctx.env, { ...ctx.sel, ...binding fields }, ctx.cfg, route)`; no binding fields → `lane` unchanged; a refusal is never read as a field-less binding — `binding.spawn === false` is checked FIRST, and `loopSpawnLane` throws `SpawnError(binding.reason ?? 'spawn refused by the decision plane', 'refused')` so the loop's existing refusal handling owns it upstream. Since Task 9's `siteSpawnVerdict` never throws for a `!binding.spawn` verdict, this check is the only path that keeps an enforce `voided`/`current` verdict from launching a loop worker.
   - `export function loopExplicitPick(sel: LoopLaneSel): ExplicitSpawnPick` — copies `provider`, `model`, `profile`, `class` (`ExplicitSpawnPick` is exported from `spawn-decide-cmd.ts` for this). `LoopLaneSel.agent` (`loop-args.ts:16`) has no `ExplicitSpawnPick` field, so passing `ctx.sel` straight through would let an enforce binding override `--agent`. Rule: an operator `--agent` (or `loop.agent` template) is a pin — when `ctx.sel.agent !== undefined`, the verdict is still asked (journaled, card rendered) and a refusal still propagates, exactly like a `--provider` pin, but its `provider`/`model` fields are never applied and `lane` returns unchanged.
   - `resolveBeadLane` calls `loopSpawnLane` on its final lane except when `opts.router === false` (dry-run never spends a judge call).
 
@@ -1423,10 +1423,14 @@ test('an operator --agent is a pin: an enforce binding never overrides it', asyn
   assert.equal(await loopSpawnLane(pinned, BEAD, STATIC_LANE, undefined, deps), STATIC_LANE);
 });
 test('an operator --agent still propagates a refusal', async () => {
+  // siteSpawnVerdict RETURNS a refusal binding, it never throws one — the mock
+  // must return `{ spawn: false }` or this test passes against a mechanism that
+  // does not exist
   const deps = {
-    verdict: async () => {
-      throw new SpawnError('spawn voided — do it in the current session', 'refused');
-    },
+    verdict: async () => ({
+      mode: 'enforce' as const,
+      binding: { spawn: false, reason: 'spawn voided — do it in the current session' },
+    }),
   };
   const pinned = { ...CTX, sel: { ...CTX.sel, agent: 'provider-b-cli {promptFile}' } };
   await assert.rejects(loopSpawnLane(pinned, BEAD, STATIC_LANE, undefined, deps), /spawn voided/);
@@ -1663,14 +1667,16 @@ test('a wall storm: three walled respawns ask the decider exactly once', async (
   const f = fx([{ id: 'fx-1', status: 'open' }]);
   await withStateHome(f.root, async () => {
     try {
-      // four candidates: round 1 re-decides to provider-c, rounds 2 and 3 walk to provider-b then provider-d,
-      // so the chain never exhausts and every round's spawn succeeds
+      // five candidates: round 1 re-decides to provider-c (index 2); the shipped walk only moves
+      // FORWARD, so rounds 2 and 3 walk to provider-d then provider-e — the chain needs the fifth
+      // candidate or round 3 exhausts before the count assertion
+      const ABCDE = [...ABCD, 'provider-e'];
       const config = { brouter: { spawn: { mode: 'enforce', formula: FLEET_FORMULA_PATH } } };
       const providers = Object.fromEntries(
-        ABCD.map(p => [p, { type: 'cli', command: 'node {promptFile}', model: `model-${p}` }])
+        ABCDE.map(p => [p, { type: 'cli', command: 'node {promptFile}', model: `model-${p}` }])
       ) as Record<string, ProviderEntry>;
       const counting = countingJudge('provider-c/model-provider-c'); // answers worker/base/provider-c, counts decide() calls
-      const route = { provider: 'provider-a', chain: ABCD, onWall: 'fallthrough' as const };
+      const route = { provider: 'provider-a', chain: ABCDE, onWall: 'fallthrough' as const };
       for (const round of [1, 2, 3]) {
         // the previous run dies walled; patchAgentRegistry is a shallow merge, so `redecides` survives the patch
         patchAgentRegistry(
@@ -1690,7 +1696,7 @@ test('a wall storm: three walled respawns ask the decider exactly once', async (
         });
         await conn(f).spawn({
           ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
-          route: routeOf(ABCD, 'fallthrough'),
+          route: routeOf(ABCDE, 'fallthrough'),
           ...(verdict.redecided === undefined ? {} : { redecided: verdict.redecided }),
         });
         assert.equal(readAgentRegistry(f.main)['fx-1']!.redecides, 1, `round ${round}`);
