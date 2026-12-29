@@ -1,7 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
+  "platformAutomerge": true,
   "packageRules": [
+    {
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "automerge": true,
+      "description": "Green minor/patch/pin/digest updates merge themselves via GitHub auto-merge once required checks pass; majors stay manual."
+    },
     {
       "matchPackageNames": ["fumadocs-core", "fumadocs-ui", "fumadocs-mdx"],
       "groupName": "fumadocs monorepo",
