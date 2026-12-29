@@ -1442,12 +1442,16 @@ function detachedHeadUnreachable(root: string, here: WorktreeInfo): boolean {
   if (!here.detached) {
     return false; // a branch-co-checked-out tree keeps its commits via the branch ref
   }
+  // fresh tip first; the porcelain's snapshot head is the fallback — and a
+  // tip we cannot attribute keeps the tree: removal would orphan a commit
+  // reachability could not be proven for (fail-closed, never fail-open)
   const head = gitTry(['-C', root, 'rev-parse', 'HEAD']);
-  if (head.code !== 0) {
-    return false;
+  const sha = head.code === 0 ? head.out.trim() : here.head;
+  if (!/^[0-9a-f]{7,64}$/.test(sha)) {
+    return true;
   }
   return (
-    gitTry(['for-each-ref', '--format=%(refname)', '--contains', head.out.trim()]).out.trim() === ''
+    gitTry(['-C', root, 'for-each-ref', '--format=%(refname)', '--contains', sha]).out.trim() === ''
   );
 }
 
