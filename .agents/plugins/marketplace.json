@@ -7,7 +7,7 @@
     {
       "name": "bro",
       "source": ".",
-      "description": "Bookkeeping core, orchestration engine, and self-correction machinery for coding agents: a core CLI of facades, plugins that implement and extend them, and config that binds the two. Skills are instruction programs; the review gate and debt ledger are the entry point, not the identity.",
+      "description": "Bookkeeping core, orchestration engine, and self-correction machinery for coding agents — broad grouped CLI, plugins, config, and host adapters today; direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills. The review gate and debt ledger are the entry point, not the identity.",
       "version": "0.3.4",
       "license": "MIT",
       "keywords": [

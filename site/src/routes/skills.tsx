@@ -4,7 +4,7 @@ import css from '../styles.css?url';
 
 export const Route = createFileRoute('/skills')({
   head: () => ({
-    meta: [{ title: 'bro skill system — instruction programs that travel' }],
+    meta: [{ title: 'bro skill system — shared skills in migration' }],
     links: [{ rel: 'stylesheet', href: css }],
   }),
   component: Skills,
@@ -14,16 +14,16 @@ function Skills() {
   return (
     <ProductPage
       eyebrow="02 / bro skill system"
-      title="Instruction programs that travel."
-      intro="Skills say when and why, then chain the CLI, scripts, judgment, and other skills. They are distilled from repeated work — not thin aliases for commands."
+      title="Shared skills, migrating toward instruction programs."
+      intro="Skills say when and why. Some already chain the CLI, scripts, judgment, and other skills; others are still legacy thin wrappers. Distillation from repeated work is the ratified direction — migration in progress, not a finished claim."
     >
       <div className="feature-grid">
         <section className="feature-section">
           <h2>Markdown policy. Executable mechanics.</h2>
           <p>
             Each Agent Skill lives in <code>skills/&lt;name&gt;/SKILL.md</code>. Act, debt, drill,
-            SDD, retro — instruction programs over the CLI and scripts, not another implementation
-            of the mechanics.
+            SDD, retro already read as instruction programs over the CLI and scripts; the legacy
+            wrapper entries are migration inventory, not the target.
           </p>
           <a href={`${import.meta.env.BASE_URL}docs/skills`}>Explore the skills →</a>
         </section>

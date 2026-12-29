@@ -37,7 +37,7 @@ const pieces = [
     name: 'skills',
     what: 'the policy',
     gloss:
-      'instruction programs: when to chain bro, scripts, and judgment — distilled from repeated work.',
+      'shared skills in migration: some chain bro, scripts, and judgment; distillation from repeated work is the direction.',
   },
   {
     name: 'connectors',
@@ -87,10 +87,10 @@ function CliHero() {
         <strong>ICP:</strong> maintainers and small teams with existing agents, a task store, and
         PR/CI. <strong>JTBD:</strong> deterministic lifecycle closure —{' '}
         <code>task → agent → PR → gate → debt</code>. <strong>Entry point:</strong> the review gate
-        and debt ledger — no fleet, no model-gateway required. <strong>Shape:</strong> a core CLI of
-        facades, plugins that implement and extend them, and config binding the two. Skills are
-        instruction programs; orchestration and self-correction are part of the same system, adopted
-        progressively. <em>Done is a verdict, not a vibe.</em>
+        and debt ledger — no fleet, no model-gateway required. <strong>Shape:</strong> today a broad
+        grouped CLI plus plugins, config, host adapters, and a mixed skill tree. Direction: a
+        limited facade core, an unbounded plugin marketplace, and instruction-program skills —
+        migration in progress, not completed. <em>Done is a verdict, not a vibe.</em>
       </p>
       <p>
         Continue with the <a href={`${DOCS}/commands/spec`}>spec verbs</a>,{' '}
@@ -170,8 +170,9 @@ function Dogfood() {
       <h2>bro writes bro</h2>
       <p>
         Agents claim beads, ship through the act gate, sweep their own review debt, and turn retros
-        into the next beads — repeated chains of commands and scripts distill into skills or facade
-        commands. This site, the CLI, and most of the merged PRs were built that way.
+        into the next beads — repeated chains of commands and scripts are the raw material for the
+        distilled skills and facade direction. This site, the CLI, and most of the merged PRs were
+        built that way.
       </p>
       <p>
         The whole vocabulary — <code>bead</code>, <code>mol</code>, <code>convoy</code>,{' '}

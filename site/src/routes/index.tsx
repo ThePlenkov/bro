@@ -97,10 +97,10 @@ function Scenario() {
         <strong>ICP:</strong> maintainers and small teams with existing agents, a task store, and
         PR/CI. <strong>JTBD:</strong> deterministic lifecycle closure —{' '}
         <code>task → agent → PR → gate → debt</code>. <strong>Entry point:</strong> the review gate
-        and debt ledger — no fleet, no model-gateway required. <strong>Shape:</strong> a core CLI of
-        facades, plugins that implement and extend them, and config binding the two. Skills are
-        instruction programs; orchestration and self-correction are part of the same system, adopted
-        progressively.
+        and debt ledger — no fleet, no model-gateway required. <strong>Shape:</strong> today a broad
+        grouped CLI plus plugins, config, host adapters, and a mixed skill tree. Direction: a
+        limited facade core, an unbounded plugin marketplace, and instruction-program skills —
+        migration in progress, not completed.
       </p>
       <ScenarioSteps />
     </section>

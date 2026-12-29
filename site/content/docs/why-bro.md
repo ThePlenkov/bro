@@ -13,14 +13,21 @@ bro's bet: **mechanics belong in a CLI, policy belongs in a skill, and
 neither belongs inline in a prompt.**
 
 bro is the bookkeeping core, orchestration engine, and self-correction
-machinery around your agent. The system has three layers: a core CLI of
-facades, plugins that implement and extend those facades, and config
-that binds the two. Host plugins are transport; hooks put state back in
-front of the agent at every lifecycle boundary; connectors swap the
-backends (review host, task store, agent plane, events); the judge and
-guards decide and nudge. Skills are instruction programs, not thin
-aliases for commands: they chain CLI calls, scripts, judgment steps, and
-other skills.
+machinery around your agent. Today it ships as a broad grouped CLI plus
+plugins, layered config, host adapters, and a mixed skill tree. The
+ratified target has three layers: a limited core CLI of facades, an
+unbounded plugin marketplace implementing and extending those facades,
+and config that binds the two. That target is direction, not a completed
+migration. Host plugins are transport; hooks put state back in front of
+the agent at every lifecycle boundary; connectors swap the backends
+(review host, task store, agent plane, events); the judge and guards
+decide and nudge.
+
+Skills are in migration. Some already behave as instruction programs:
+they chain CLI calls, scripts, judgment steps, and other skills. Others
+still describe themselves as thin wrappers. The direction is distillation
+from repeated observed work — not a claim that every shipped skill already
+fits that model.
 
 Remove any layer and the prompt has to carry it again — that's the rot
 bro exists to prevent. bro doesn't make the model smarter and doesn't
@@ -41,8 +48,9 @@ PR, `act` gates the merge, `debt` sweeps what reviewers left behind,
 Each feature ships the same four parts:
 
 1. **a CLI subcommand** — the mechanics, testable and deterministic
-2. **an agent skill** — the instruction program: sequencing, policy,
-   judgment, and stop conditions in readable markdown
+2. **an agent skill** — the sequencing, policy, judgment, and stop
+   conditions in readable markdown (the instruction-program shape the
+   mixed tree is migrating toward)
 3. **a config section** — the knobs, validated and defaulted
 4. **a plan schema** — structured input, validated before it runs
 

@@ -2,7 +2,7 @@
   "name": "bro",
   "displayName": "bro",
   "version": "0.3.4",
-  "description": "Cursor plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up.",
+  "description": "Cursor plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up. Direction: limited facade core plus unbounded plugin marketplace.",
   "author": {
     "name": "Petr Plenkov"
   },

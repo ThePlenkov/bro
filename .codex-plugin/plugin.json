@@ -1,7 +1,7 @@
 {
   "name": "bro",
   "version": "0.3.4",
-  "description": "Codex adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate.",
+  "description": "Codex adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate. Direction: limited facade core plus unbounded plugin marketplace.",
   "author": {
     "name": "Petr Plenkov"
   },

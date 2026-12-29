@@ -5,10 +5,13 @@ description: facades, connectors, agent clients, and hooks — what bro plugs in
 ---
 
 bro keeps vendor details behind facades. Commands ask for tasks, reviews,
-agents, or specs; the configured connector supplies the backend. The shape
-is the three-layer system: a core CLI of facades, plugins that implement
-and extend them, and config binding the two. Agent host plugins are one
-side of that marketplace; connectors are the other.
+agents, or specs; the configured connector supplies the backend. Today the
+CLI contract is still broad (77 command keys across 10 groups), while
+plugins and config already provide the binding seams. The ratified target
+is the three-layer system: a limited core CLI of facades, an unbounded
+plugin marketplace implementing and extending them, and config binding the
+two. Agent host plugins are one side of that marketplace; connectors are
+the other.
 
 ## Review hosts
 

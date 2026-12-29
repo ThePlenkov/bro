@@ -8,7 +8,7 @@ description: Install bro and wire it into a repo in under a minute.
 **ICP:** maintainers and small teams with existing agents, a task store, and PR/CI.  
 **JTBD:** deterministic lifecycle closure — `task → agent → PR → gate → debt`.  
 **Entry point:** the review gate and debt ledger on the tools you already have — no fleet, no model-gateway required.
-**Shape:** a core CLI of facades, plugins that implement and extend them, and config binding the two. Skills are instruction programs, not thin command wrappers; orchestration and self-correction are part of the same system, progressive rather than a replacement runtime.
+**Shape:** today bro ships a broad grouped CLI plus plugins, layered config, host adapters, and a mixed skill tree. The ratified direction is a limited facade core, an unbounded plugin marketplace, and instruction-program skills distilled from repeated work; that migration has not finished.
 
 ## Requirements
 
@@ -37,7 +37,7 @@ spellings dispatch (`bro review debt status`), and the flat names
 ```bash
 bro setup              # checks gh + bd, writes bro.config.local.json
 bro setup --beads      # also: bd init --stealth + debt-pipeline formula
-bro setup --skills     # also: instruction-program skills for your agent
+bro setup --skills     # also: shared skills for your agent (mixed tree; instruction programs are the direction)
 ```
 
 `bro setup` writes `bro.config.local.json` — the gitignored
@@ -118,14 +118,18 @@ tools, boards, or mode bridges. See the
 | OpenCode | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode` |
 | Kilo | `bro clients install kilo` |
 | pi | `bro clients install pi` |
-| omp | `omp plugin install bro@bro`, or `bro clients install omp` |
+| omp | full package: `omp plugin install bro@bro`; loose extension only: `bro clients install omp` |
 
-Claude Code, Codex, Cursor, and Devin are the shell-hook adapters: shared
-instruction-program skills plus host-native lifecycle hooks, wired through
+Claude Code, Codex, Cursor, and Devin are the shell-hook adapters: the
+shared skills tree (mixed today, migrating toward instruction programs)
+plus host-native lifecycle hooks, wired through
 `hooks/run.sh` and always fail-open. Cursor uses that bus with its own hook
 schema: context comes back as `additional_context`, and the stop gate is a
 single follow-up. OpenCode, Kilo, pi, and omp are native plugins installed
 by `bro clients install` — `bro clients list` prints the client × scope
 matrix. OpenCode adds the server/TUI/RPC catalog plugin and has no pre-stop
-hook, so its stop gate re-prompts once rather than blocking; omp adds the
-native stop gate and the Plan/Goal/Vibe/Prewalk/Advisor mode bridges.
+hook, so its stop gate re-prompts once rather than blocking. For omp, both
+install paths carry the extension's board, lifecycle wiring, and native stop
+gate; the marketplace package additionally installs skills, the tool guard,
+`WATCHDOG.md`, and the Plan/Goal/Vibe/Prewalk/Advisor mode bridges, while
+`bro clients install omp` is only the loose extension module.

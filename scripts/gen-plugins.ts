@@ -97,15 +97,15 @@ const manifest = readJson('plugin.json');
 // One vision, host-specific expressions. These strings are the generated
 // manifest/readme surface; specs/bro-vision-alignment.md owns the matrix.
 const CLAUDE_DESCRIPTION =
-  "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate.";
+  "Claude Code adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate. Direction: limited facade core plus unbounded plugin marketplace.";
 const CODEX_DESCRIPTION =
-  "Codex adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate.";
+  "Codex adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate. Direction: limited facade core plus unbounded plugin marketplace.";
 const CURSOR_DESCRIPTION =
-  "Cursor plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up.";
+  "Cursor plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up. Direction: limited facade core plus unbounded plugin marketplace.";
 const DEVIN_DESCRIPTION =
-  "Devin adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery: shared instruction-program skills plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate.";
+  "Devin adapter for bro's bookkeeping core, orchestration engine, and self-correction machinery. Ships today: shared skills in migration toward instruction programs plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate. Direction: limited facade core plus unbounded plugin marketplace.";
 const OMP_DESCRIPTION =
-  "omp plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, instruction-program skills, lifecycle hooks, native stop gate, tool guard, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor.";
+  "omp full plugin package for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, shared skills in migration toward instruction programs, lifecycle hooks, native stop gate, tool guard, watchdog brief, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor. Direction: limited facade core plus unbounded plugin marketplace.";
 
 // null/array/index signature all index cleanly per-field — only a plain
 // object may reach the field checks below
@@ -503,9 +503,13 @@ function ompManifest() {
 function ompReadme() {
   return `# bro — omp plugin
 
-bro's omp plugin carries the bookkeeping core, orchestration state, and
-self-correction machinery into omp's in-process extension API: the live
-project board, the lifecycle mechanics, and the mode bridges. \`bro.ts\` is
+bro's full omp plugin package carries the bookkeeping core, orchestration
+state, and self-correction machinery into omp's in-process extension API:
+the live project board, the lifecycle mechanics, the shared skills link,
+the pre-tool guard, \`WATCHDOG.md\`, and the mode bridges. Both install paths
+carry the extension's board, lifecycle wiring, and native stop gate; the
+difference is that \`bro clients install omp\` writes only the loose
+\`bro.ts\` extension without those package-only files. The extension itself is
 generated from \`packages/agent-plugins/*/src/omp.ts\` — the shared adapter
 core folded into one self-contained module (node builtins only) by
 \`npm run gen:plugins\`; \`check:plugins\` fails when it drifts.
@@ -563,10 +567,11 @@ never an error.
 function cursorReadme() {
   return `# bro — Cursor plugin
 
-bro's Cursor plugin connects the shared instruction-program skills to the
-bookkeeping core, orchestration state, and self-correction machinery
-through Cursor-native lifecycle hooks. This directory is the Cursor
-plugin — skills plus hooks; the mechanics stay in the \`bro\` CLI.
+bro's Cursor plugin connects the shared skills tree — mixed today,
+migrating toward instruction programs — to the bookkeeping core,
+orchestration state, and self-correction machinery through Cursor-native
+lifecycle hooks. This directory is the Cursor plugin — skills plus hooks;
+the mechanics stay in the \`bro\` CLI.
 
 ## Install
 

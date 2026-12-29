@@ -5,14 +5,14 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D26.4-brightgreen)](https://nodejs.org)
 
-> Your agent's bookkeeping sidekick. Skills are instructions — **bro keeps the books.**
+> Bookkeeping core, orchestration engine, and self-correction machinery for coding agents — review gate and debt ledger as the way in. **bro keeps the books.**
 >
 > **Landing:** [broject.dev](https://broject.dev) · **Docs:** [broject.dev/docs](https://broject.dev/docs/)
 
 **ICP:** maintainers and small teams with existing agents, a task store, and PR/CI.  
 **JTBD:** deterministic lifecycle closure — `task → agent → PR → gate → debt`.  
 **Entry point:** the review gate and debt ledger on the tools you already have — no fleet, no model-gateway required.
-**Shape:** a core CLI of facades, plugins that implement and extend them, and config binding the two. Skills are instruction programs, not thin command wrappers; orchestration and self-correction are part of the same system, progressive rather than a replacement runtime.
+**Shape:** today bro ships a broad grouped CLI plus plugins, layered config, host adapters, and a mixed skill tree. The ratified direction is a limited facade core, an unbounded plugin marketplace, and instruction-program skills distilled from repeated work; that migration has not finished.
 
 ```bash
 npx @broject/bro act status             # review gate verdict
@@ -67,13 +67,21 @@ PR merged → bro debt collect → findings land in .agents/review-debt/
 ## What bro does now
 
 bro is the bookkeeping core, orchestration engine, and self-correction
-machinery around your agent. Its shape is a core CLI of facades,
-plugins that implement and extend them, and config binding the two.
-Skills sit above that system as instruction programs: they chain CLI
-calls, scripts, judgment steps, and other skills rather than merely
-aliasing one command. Host plugins are transport; hooks put state back
-in front of the agent at every lifecycle boundary; connectors swap the
-backends (review host, task store, agent plane, events).
+machinery around your agent. Today that ships as a broad grouped CLI —
+77 command keys across 10 groups in `contract/cli.json` — plus external
+plugins, connector/facade binding, layered config, host adapters, and a
+mixed skill tree. The ratified direction is narrower at the center: a
+limited core of facade contracts, an unbounded plugin marketplace that
+implements and extends them, and config binding the two. That correction
+is documented direction, not a completed migration.
+
+Skills sit above the system. Some already act as instruction programs,
+chaining CLI calls, scripts, judgment steps, and other skills; 29 legacy
+skills still describe themselves as thin wrappers. The direction is to
+migrate and distill the tree from repeated observed work, not to pretend
+the migration already happened. Host plugins are transport; hooks put
+state back in front of the agent at every lifecycle boundary; connectors
+swap the backends (review host, task store, agent plane, events).
 
 The review gate and debt ledger are the way in because that pain is
 immediate. They are not the boundary of the system. What bro verifies
@@ -114,22 +122,22 @@ in `bro.config.local.json`.)
 This repo is a plugin marketplace + registry. The vision is shared; the
 host adapters are not one-size-fits-all, because the hosts are not either:
 
-| Client        | Install                                                                                |
-| ------------- | -------------------------------------------------------------------------------------- |
-| Other clients | `bro clients install <client>`                                                         |
-| Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                   |
-| Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                          |
-| Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                    |
-| Devin         | `devin plugins install ThePlenkov/bro`                                                 |
-| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode` |
-| Kilo          | `bro clients install kilo`                                                             |
-| pi            | `bro clients install pi`                                                               |
-| omp           | `omp plugin install bro@bro`, or `bro clients install omp`                             |
+| Client        | Install                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| Other clients | `bro clients install <client>`                                                              |
+| Claude Code   | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro`                        |
+| Codex         | `codex plugin marketplace add ThePlenkov/bro` → install `bro`                               |
+| Cursor        | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro`                         |
+| Devin         | `devin plugins install ThePlenkov/bro`                                                      |
+| OpenCode      | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode`      |
+| Kilo          | `bro clients install kilo`                                                                  |
+| pi            | `bro clients install pi`                                                                    |
+| omp           | full package: `omp plugin install bro@bro`; loose extension only: `bro clients install omp` |
 
 What each adapter ships:
 
-- **Claude Code, Codex, Cursor, and Devin** — the shared instruction-program
-  skills plus host-native lifecycle hooks. Claude and Codex install the
+- **Claude Code, Codex, Cursor, and Devin** — the shared skills tree
+  (mixed today, migrating toward instruction programs) plus host-native lifecycle hooks. Claude and Codex install the
   repository root; Cursor and Devin carry a plugin directory with a `skills`
   link. The shell-hook adapters resolve local dist → `bro` on PATH, with
   no network fallback on the hook path, always fail-open. Cursor speaks
@@ -144,9 +152,14 @@ What each adapter ships:
   no hard stop refusal surface.
 - **pi** — an in-process extension: live board, lifecycle hooks, `/bro`, and
   a model-callable board read. Stop refusal arrives as one re-prompt.
-- **omp** — an in-process extension plus skills, the native stop gate, a
-  tool guard, and the mode bridges: Plan, Goal, Vibe, Prewalk and Advisor
-  keep omp's semantics while bro supplies the durable state they lack.
+- **omp** — two different surfaces. Both paths carry the in-process
+  extension's live board, lifecycle wiring, and native stop gate. The full
+  package installed with `omp plugin install bro@bro` adds the skills link,
+  pre-tool guard, `WATCHDOG.md`, and `modes.ts` mode bridges: Plan, Goal,
+  Vibe, Prewalk and Advisor keep omp's semantics while bro supplies the
+  durable state they lack. `bro clients install omp` writes only the loose
+  generated `bro.ts` extension; it does not install those package-only
+  skills, watchdog, permission-hook, or mode-bridge files.
 - **herdr** — not a prompt adapter: a pull-only orchestration channel that
   reconciles herdr workspaces and panes with bro's fleet, work, and PR planes.
 
@@ -425,9 +438,10 @@ npm run build && npm test
 ```
 
 Workspace packages live in `packages/*` (`@broject/core`, `@broject/debt`, `@broject/act`,
-the CLI itself). Skills in `skills/` are instruction programs — they may
-chain CLI mechanics, scripts, judgment, and other skills. Nx inference
-comes from the published `@nx-devkit/*` plugins.
+the CLI itself). Skills in `skills/` are a mixed tree: some are instruction
+programs chaining CLI mechanics, scripts, judgment, and other skills, while
+legacy thin-wrapper entries remain migration inventory. Nx inference comes
+from the published `@nx-devkit/*` plugins.
 
 ## Releasing
 

@@ -1,9 +1,10 @@
 # bro — Cursor plugin
 
-bro's Cursor plugin connects the shared instruction-program skills to the
-bookkeeping core, orchestration state, and self-correction machinery
-through Cursor-native lifecycle hooks. This directory is the Cursor
-plugin — skills plus hooks; the mechanics stay in the `bro` CLI.
+bro's Cursor plugin connects the shared skills tree — mixed today,
+migrating toward instruction programs — to the bookkeeping core,
+orchestration state, and self-correction machinery through Cursor-native
+lifecycle hooks. This directory is the Cursor plugin — skills plus hooks;
+the mechanics stay in the `bro` CLI.
 
 ## Install
 

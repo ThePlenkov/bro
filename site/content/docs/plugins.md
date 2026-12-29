@@ -10,20 +10,22 @@ the same contract — command, skill, config section, plan schema.
 
 There are three distinct seams: CLI extensions add commands, connectors
 bind external systems behind facades, and **agent plugins** install bro
-into clients. The portable Agent Plugin is one root `plugin.json` plus
-`skills/`; client-specific manifests and hooks package it for each client.
-See [agent plugins](/plugins) and the [connector marketplace](/marketplace).
-The separate “Claude Code on other agents” plugin lets Claude Code act as
-a CLI client over configured agents such as OpenCode and provider-a.
+into clients. The portable Agent Plugin is the root `plugin.json` plus
+`skills/` for Claude Code and Codex. Other hosts use generated package
+directories under `plugins/<host>/bro/` because their manifest, hook, or
+module shapes differ. See [agent plugins](/plugins) and the
+[connector marketplace](/marketplace). The separate “Claude Code on other
+agents” plugin lets Claude Code act as a CLI client over a configured
+agent or ACP/provider preset; it is distinct from the bro host adapter.
 
 ## Client adapters
 
-`bro clients` installs bro _into_ agent clients — the native-plugin
-clients ship an adapter module the CLI writes to the client's own plugin
-directory. `bro plugins` is the registry — plugins FOR bro — while the
-agents that USE bro live under `bro clients`. Both mutation spellings run
-ONE shared implementation (bro-kur): `plugins.ts` owns the adapter
-surface, `clients.ts` delegates to it, so `bro plugins list`,
+`bro clients` installs bro _into_ native agent clients — the CLI writes
+the adapter module or module directory to the client's own plugin or
+extension directory. `bro plugins` is the registry — plugins FOR bro —
+while the agents that USE bro live under `bro clients`. Both mutation
+spellings run ONE shared implementation (bro-kur): `plugins.ts` owns the
+adapter surface, `clients.ts` delegates to it, so `bro plugins list`,
 `bro clients list` and `bro doctor` cannot disagree. New documentation
 uses the canonical `bro clients` spelling.
 
@@ -33,32 +35,48 @@ uses the canonical `bro clients` spelling.
 | `bro clients install <client> [--global\|--local] [--dry-run]`             | Write the adapter module (a current file is a no-op; a differing one is `updated`) |
 | `bro clients uninstall <client> [--global\|--local] [--dry-run] [--force]` | Remove it                                                                          |
 
-Clients: `opencode` (a plugin _directory_ — global
+Native clients: `opencode` (a plugin _directory_ — global
 `$XDG_CONFIG_HOME/opencode/plugins/bro/`, local `<repo>/.opencode/plugins/bro/`
 — holding the server entrypoint `index.ts`, the TUI half `tui.tsx` and the
 RPC contract `rpc.ts`), `kilo` (module plus a `file:///` entry in
 `kilo.json`'s `plugin` array on global installs), `pi`
-(`<agentDir>/extensions/bro.ts`), `omp`
+(`<agentDir>/extensions/bro.ts`), and `omp`
 (`<agentDir>/extensions/bro.ts`, or `<repo>/.omp/extensions/`). Every
 adapter carries a `bro-adapter` sentinel comment so detection survives a
 rename.
 
-Marketplace clients — Claude Code, Codex, Cursor — consume the repo-root
-plugin through their own marketplace machinery; bro emits no adapter for
-them. The matrix still answers "is it installed" for them via a read-only
-probe (marketplace registration + cached plugin copy, version-compared
-against this bro — `stale` when an update is pending), and
-`bro clients install <client>` refuses with the client's own install
-command. provider-a installs from the repo's plugin manifests too; see
-[Getting started](/docs).
+Manifest/marketplace clients — Claude Code, Codex, Cursor, and Devin —
+consume a repository or generated package through their own plugin
+machinery; `bro clients` emits no loose adapter for them. The matrix still
+answers "is it installed" for them via a read-only probe (marketplace
+registration + cached plugin copy, version-compared against this bro —
+`stale` when an update is pending), and `bro clients install <client>`
+refuses with the client's own install command.
 
-The `omp` client has a second, richer form: `integrations/omp` is a
-full omp plugin package — the adapter plus bro's skills, a pre-tool
-guard hook, and `WATCHDOG.md` (the advisor's review priorities).
-Install it with `omp plugin install ./integrations/omp`. Its mode
-bridges hand omp's native Plan, Goal, Vibe, Prewalk and Advisor the
-durable state they lack — claims, specs, the judge, the review-debt
-ledger — without reimplementing any of them. See
+The generated host packages are the packaging source of truth:
+
+| host | generated package |
+| --- | --- |
+| Cursor | `plugins/cursor/bro/` |
+| Devin | `plugins/devin/bro/` |
+| OpenCode | `plugins/opencode/bro/` |
+| Kilo | `plugins/kilo/bro/` |
+| pi | `plugins/pi/bro/` |
+| omp | `plugins/omp/bro/` |
+
+The `omp` install paths are intentionally different. The full package in
+`plugins/omp/bro` carries the extension module plus bro's skills link, the
+pre-tool guard hook, `WATCHDOG.md` (the advisor's review priorities), and
+the mode bridges. Install it with `omp plugin install bro@bro` from the
+marketplace or `omp plugin install ./plugins/omp/bro` from a checkout.
+`bro clients install omp` writes only the loose generated `bro.ts`
+extension into omp's extension directory. That file still carries the
+in-process board, lifecycle wiring, and native stop gate, but it does not
+install the package-only skills tree, watchdog brief, permission-hook
+layout, or `modes.ts` mode bridges. The mode bridges
+hand omp's native Plan, Goal, Vibe, Prewalk and Advisor the durable state
+they lack — claims, specs, the judge, the review-debt ledger — without
+reimplementing any of them. See
 [specs/bro-omp-plugin.md](https://github.com/ThePlenkov/bro/blob/main/specs/bro-omp-plugin.md).
 
 ## The contract

@@ -1,7 +1,7 @@
 {
   "name": "bro",
   "version": "0.3.0",
-  "description": "omp plugin for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, instruction-program skills, lifecycle hooks, native stop gate, tool guard, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor.",
+  "description": "omp full plugin package for bro's bookkeeping core, orchestration engine, and self-correction machinery: live board, shared skills in migration toward instruction programs, lifecycle hooks, native stop gate, tool guard, watchdog brief, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor. Direction: limited facade core plus unbounded plugin marketplace.",
   "author": {
     "name": "Petr Plenkov"
   },
