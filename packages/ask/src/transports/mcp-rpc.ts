@@ -32,26 +32,43 @@ export function protocolError(message: string): TransportFailure {
   return new TransportFailure(message, { errorClass: 'McpProtocol' });
 }
 
-/** The only id-less messages we accept are JSON-RPC notifications. */
-export function parseResponse(text: string): RpcResponse | undefined {
-  const malformed = 'malformed JSON-RPC response';
-  let value: unknown;
+const MALFORMED = 'malformed JSON-RPC response';
+
+/** Give both the retained envelope and streamed string fragments the same
+ * payload-free diagnostic when the JSON decoder rejects them. */
+export function parseRpcJson(text: string): unknown {
   try {
-    value = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
-    throw protocolError(malformed);
+    throw protocolError(MALFORMED);
   }
-  if (!isObject(value) || value.jsonrpc !== '2.0') throw protocolError(malformed);
-  if (value.id === undefined && typeof value.method === 'string') return undefined;
-  const { id, result, error } = value;
+}
+
+function responseId(id: unknown): number {
   if (typeof id !== 'number' || !Number.isSafeInteger(id)) {
-    throw protocolError(`${malformed}: invalid response id`);
+    throw protocolError(`${MALFORMED}: invalid response id`);
   }
-  if (error === undefined && result !== undefined) return { id, result };
-  if (!isObject(error) || result !== undefined) throw protocolError(malformed);
+  return id;
+}
+
+function rpcFailure(error: unknown): TransportFailure {
+  if (!isObject(error)) throw protocolError(MALFORMED);
   const reason =
     typeof error.message === 'string' ? error.message : String(error.code ?? 'unknown');
-  return { id, error: protocolError(`JSON-RPC error: ${truncateAnswer(reason, MAX_DIAGNOSTIC)}`) };
+  return protocolError(`JSON-RPC error: ${truncateAnswer(reason, MAX_DIAGNOSTIC)}`);
+}
+
+/** Only notifications may lack an id. A response has exactly one of
+ * result (including null) and error. */
+export function parseResponse(text: string): RpcResponse | undefined {
+  const value = parseRpcJson(text);
+  if (!isObject(value) || value.jsonrpc !== '2.0') throw protocolError(MALFORMED);
+  if (value.id === undefined && typeof value.method === 'string') return undefined;
+  const id = responseId(value.id);
+  const { result, error } = value;
+  if (result === undefined) return { id, error: rpcFailure(error) };
+  if (error !== undefined) throw protocolError(MALFORMED);
+  return { id, result };
 }
 
 /** Feed stdio and SSE incrementally: a single line may contain the whole answer. */

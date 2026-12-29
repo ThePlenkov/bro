@@ -86,7 +86,8 @@ function parseAskArgv(argv: string[]): AskPrompt | { plan: string } {
   const role = flag(argv, '--role');
   const positional = positionals(argv, VALUE_FLAGS, { strict: true });
   if (plan !== undefined) {
-    if (agentsArg !== undefined || role !== undefined || positional.length > 0) {
+    const promptInputs = [agentsArg, role, ...positional];
+    if (promptInputs.some(value => value !== undefined)) {
       throw new CommandError('error: --plan cannot be combined with --agents, --role or a prompt', {
         kind: 'usage',
       });

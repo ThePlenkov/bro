@@ -1401,4 +1401,26 @@ describe('ask section', () => {
     assert.equal(Object.hasOwn(cfg.askers, '__proto__'), true);
     assert.equal(cfg.askers.__proto__.role, 'special');
   });
+  test('decoded prototype-like names are enumerable bindings, never inherited defaults', () => {
+    const { askers } = askSection(
+      decodeConfigText(`{
+        "askers": {
+          "__proto__": { "role": "one", "transport": "cli" },
+          "constructor": { "role": "two", "transport": "cli" },
+          "prototype": { "role": "three", "transport": "cli" }
+        }
+      }`)
+    );
+    assert.equal(Object.getPrototypeOf(askers), null);
+    assert.deepEqual(
+      Object.entries(askers).map(([name, entry]) => [name, entry.role]),
+      [
+        ['__proto__', 'one'],
+        ['constructor', 'two'],
+        ['prototype', 'three'],
+      ]
+    );
+    assert.equal('role' in askers, false);
+    assert.equal('toString' in askers, false);
+  });
 });

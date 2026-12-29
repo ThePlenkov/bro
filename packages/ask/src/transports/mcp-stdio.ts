@@ -3,6 +3,10 @@ import { lineParts, protocolError, type RpcChannel, type RpcResponse } from './m
 import { spawnAdvisor } from './process.ts';
 import { TransportFailure } from './shared.ts';
 
+// Keep one late-reply allowance per recent cancellation. Older ids return
+// to the normal unexpected-response rule even if the server never replied.
+const MAX_EXPIRED_IDS = 256;
+
 interface Pending {
   resolve: (value: RpcResponse) => void;
   reject: (error: Error) => void;
@@ -20,6 +24,18 @@ export function stdioChannel(
   const document = new RpcDocument(maxAnswerChars);
   let closed: Error | undefined;
 
+  function cancel(id: number, reason: Error): void {
+    const request = pending.get(id);
+    if (!request) return;
+    pending.delete(id);
+    expired.add(id);
+    if (expired.size > MAX_EXPIRED_IDS) {
+      const [oldest] = expired;
+      expired.delete(oldest);
+    }
+    request.reject(reason);
+  }
+
   function retire(reason: Error): void {
     const wasOpen = !closed;
     closed = reason;
@@ -32,7 +48,9 @@ export function stdioChannel(
     if (closed && pending.size === 0) child.stop();
   }
 
-  const child = spawnAdvisor(command, label, {
+  const child = spawnAdvisor({
+    command,
+    label,
     exit() {
       if (closed) return;
       retire(new TransportFailure(`${label}: exited`, { errorClass: 'ProcessExit' }));
@@ -57,6 +75,7 @@ export function stdioChannel(
       retire(reason);
       for (const request of pending.values()) request.reject(reason);
       pending.clear();
+      expired.clear();
     },
   });
 
@@ -70,26 +89,23 @@ export function stdioChannel(
         child.write(payload);
         return;
       }
-      // A late response to this id is valid, but cannot settle a new request.
-      const cancel = () => {
-        const request = pending.get(id);
-        if (!request) return;
-        pending.delete(id);
-        expired.add(id);
-        request.reject(signal.reason);
+      const abort = () => {
+        cancel(id, signal.reason);
       };
-      signal.addEventListener('abort', cancel, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
       try {
         return await new Promise<RpcResponse>((resolve, reject) => {
           pending.set(id, { resolve, reject });
           child.write(payload);
         });
       } finally {
-        signal.removeEventListener('abort', cancel);
+        signal.removeEventListener('abort', abort);
         pending.delete(id);
         stopIfDrained();
       }
     },
-    close: () => child.stop(),
+    close() {
+      child.stop();
+    },
   };
 }

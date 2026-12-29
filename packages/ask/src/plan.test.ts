@@ -48,6 +48,38 @@ test('wrong kind / bad version rejected with the kind named', () => {
 });
 
 const steps = [{ id: 'a', asker: 'g', prompt: 'q' }];
+test('blank prompts are invalid but valid prompt whitespace reaches the advisor verbatim', () => {
+  const step = { id: 'a', asker: 'g' };
+  assert.throws(
+    () => parseAskPlan({ kind: 'ask', steps: [{ ...step, prompt: ' \n' }] }),
+    /steps\[0\]\.prompt/
+  );
+  const plan = parseAskPlan({
+    kind: 'ask',
+    steps: [{ ...step, prompt: ' q\n' }],
+  });
+  assert.equal(plan.steps[0]?.prompt, ' q\n');
+});
+
+test('concurrency requires a positive integer without coercion', () => {
+  for (const concurrency of ['2', null, 0, -1, 1.5]) {
+    assert.throws(() => parseAskPlan({ kind: 'ask', concurrency, steps }), /concurrency/);
+  }
+  assert.equal(parseAskPlan({ kind: 'ask', concurrency: 2, steps }).concurrency, 2);
+});
+
+test('plan and step diagnostics are reported together in source order', () => {
+  const doc = { kind: 'ask', env: {}, concurrency: 0, steps: [{ ...steps[0], env: {} }] };
+  assert.throws(() => parseAskPlan(doc, 'sample.toml'), {
+    message: [
+      'sample.toml:',
+      '  env: unknown key — allowed: kind, version, $schema, concurrency, steps',
+      '  concurrency: must be an integer ≥1 (got 0)',
+      '  steps[0].env: unknown key — allowed: id, asker, prompt',
+    ].join('\n'),
+  });
+});
+
 test('the exported parser requires kind without relying on CLI routing', () => {
   assert.throws(() => parseAskPlan({ steps }), /kind/);
 });

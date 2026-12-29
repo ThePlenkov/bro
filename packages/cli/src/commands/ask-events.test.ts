@@ -41,27 +41,30 @@ describe('answerDigest', () => {
   });
 });
 
+async function publishMixedRun() {
+  const { calls, facade } = eventsStub();
+  const deps: AskEventsDeps = {
+    events: facade,
+    env: { BRO_AGENT_ID: 'agent-42' },
+    fullAnswers: false,
+  };
+  const plan = { selection: ['g1', 'g2'], planSource: 'a.toml' };
+  const results: AskPlanResult['asks'] = {
+    a: { id: 'a', asker: 'g1', answer: 'answer from g1' },
+    b: {
+      id: 'b',
+      asker: 'g2',
+      error: 'boom from g2',
+      errorInfo: { errorClass: 'ProcessExit', signal: 'SIGTERM' },
+    },
+  };
+  await publishAskEvents(dir, plan, results, deps);
+  return calls;
+}
+
 describe('publishAskEvents', () => {
-  test('publishes one ask.fanout event and one ask.step event per result', async () => {
-    const { calls, facade } = eventsStub();
-    const deps: AskEventsDeps = {
-      events: facade,
-      env: { BRO_AGENT_ID: 'agent-42' },
-      fullAnswers: false,
-    };
-
-    const run = { selection: ['g1', 'g2'], planSource: 'a.toml' };
-    const results: AskPlanResult['asks'] = {
-      a: { id: 'a', asker: 'g1', answer: 'answer from g1' },
-      b: {
-        id: 'b',
-        asker: 'g2',
-        error: 'boom from g2',
-        errorInfo: { errorClass: 'ProcessExit', signal: 'SIGTERM' },
-      },
-    };
-
-    await publishAskEvents(dir, run, results, deps);
+  test('publishes one attributed ask.fanout followed by one event per result', async () => {
+    const calls = await publishMixedRun();
 
     assert.equal(calls.length, 3);
 
@@ -74,10 +77,11 @@ describe('publishAskEvents', () => {
       selection: ['g1', 'g2'],
       planSource: 'a.toml',
     });
+  });
 
+  test('successful ask.step links its digest to the fan-out', async () => {
+    const [fanout, step1] = await publishMixedRun();
     const runId = fanout.key;
-
-    const step1 = calls[1];
     assert.equal(step1.topic, 'notify');
     assert.equal(step1.kind, 'ask.step');
     assert.equal(step1.key, `${runId}:a`);
@@ -88,8 +92,11 @@ describe('publishAskEvents', () => {
       ok: true,
       digest: answerDigest('answer from g1', false),
     });
+  });
 
-    const step2 = calls[2];
+  test('failed ask.step links only structured diagnostics to the fan-out', async () => {
+    const [fanout, , step2] = await publishMixedRun();
+    const runId = fanout.key;
     assert.equal(step2.topic, 'notify');
     assert.equal(step2.kind, 'ask.step');
     assert.equal(step2.key, `${runId}:b`);

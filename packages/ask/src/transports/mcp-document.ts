@@ -1,42 +1,42 @@
-import { isObject, parseResponse, protocolError, type RpcResponse } from './mcp-rpc.ts';
+import {
+  isObject,
+  parseResponse,
+  parseRpcJson,
+  protocolError,
+  type RpcResponse,
+} from './mcp-rpc.ts';
+import { copySlice, JsonFragments, type JsonFragment } from './mcp-strings.ts';
 import { MAX_CAPTURE, MAX_DIAGNOSTIC, truncateAnswer } from './shared.ts';
 
+// Each step is a property name (empty at the root and array elements)
+// followed by its opening delimiter. Only this exact path contains answers.
+const BLOCK_PATH = ['{', 'result{', 'content[', '{'];
+const OPENERS = new Set(['{', '[']);
+const CLOSERS = new Set(['}', ']']);
 // The longest field we match, with every character encoded as \uXXXX.
 const MAX_WORD = 'content'.length * 6;
-const MAX_FRAGMENT = 64 * 1024;
 
 interface TextPrefix {
   prefix: string;
   length: number;
 }
 
-// A V8 slice can pin its entire input chunk. Copy only what survives the scan;
-// UTF-16 preserves lone surrogates at fragment and answer-budget boundaries.
-function copySlice(value: string): string {
-  return value ? Buffer.from(value, 'utf16le').toString('utf16le') : '';
-}
-
 function decodeString(fragment: string): string {
-  try {
-    return JSON.parse(`"${fragment}"`) as string;
-  } catch {
-    throw protocolError('malformed JSON-RPC response');
-  }
+  return parseRpcJson(`"${fragment}"`) as string;
 }
 
 /** Drain only result.content[].text strings as they arrive. Leave their quotes
  * in place so JSON.parse still validates the entire envelope, including an id
  * or isError that follows the answer. A block's type can follow its text too. */
 export class RpcDocument {
+  private readonly fragments = new JsonFragments();
   private readonly limit: number;
   private envelope = '';
-  private escape = '';
-  private quoted?: string;
+  private word = '';
   private key = '';
-  private depth = 0;
-  private inResult = false;
-  private inContent = false;
-  private block?: { type?: string; text?: TextPrefix };
+  private matched = 0;
+  private skipped = 0;
+  private block: { type?: string; text?: TextPrefix } = {};
   private answer?: TextPrefix;
   textBytes = 0;
 
@@ -45,92 +45,76 @@ export class RpcDocument {
   }
 
   append(chunk: string): void {
-    // Bound even temporary JSON string decoding if a reader supplies one large chunk.
-    for (let start = 0; start < chunk.length; start += MAX_FRAGMENT) {
-      this.scan(this.escape + chunk.slice(start, start + MAX_FRAGMENT));
+    for (const fragment of this.fragments.read(chunk)) {
+      if (fragment.quoted) this.string(fragment);
+      else this.syntax(fragment);
+      if (fragment.endsAtQuote) this.envelope += '"';
+      if (this.envelope.length > MAX_CAPTURE) {
+        throw protocolError(`MCP envelope exceeds ${MAX_CAPTURE} characters`);
+      }
     }
   }
 
-  private scan(input: string): void {
-    let start = 0;
-    let i = 0;
-    while (i < input.length) {
-      const char = input.charAt(i);
-      if (char === '\\' && this.quoted !== undefined) {
-        // Keep a split escape (including \uXXXX) together for JSON.parse.
-        const width = input.charAt(i + 1) === 'u' ? 6 : 2;
-        if (i + width > input.length) break;
-        i += width;
-        continue;
-      }
-      if (char === '"') {
-        this.fragment(input.slice(start, i));
-        this.quote();
-        start = i + 1;
-      }
-      i++;
+  private get blockField(): string | undefined {
+    if (this.skipped) return undefined;
+    return this.matched === BLOCK_PATH.length ? this.key : undefined;
+  }
+
+  private syntax({ raw, endsAtQuote }: JsonFragment): void {
+    this.envelope += copySlice(raw);
+    // A comma clears the current key without moving up or down the path.
+    for (const [delimiter] of raw.matchAll(/[{}[\],]/g)) {
+      if (OPENERS.has(delimiter)) this.enter(delimiter);
+      else if (CLOSERS.has(delimiter)) this.leave();
+      this.key = '';
     }
-    this.fragment(input.slice(start, i));
-    this.escape = copySlice(input.slice(i));
-    if (this.envelope.length > MAX_CAPTURE) {
-      throw protocolError(`MCP envelope exceeds ${MAX_CAPTURE} characters`);
+    if (endsAtQuote && this.blockField === 'text') {
+      this.block.text = { prefix: '', length: 0 };
     }
   }
 
-  private fragment(part: string): void {
-    if (!part) return;
-    if (this.quoted !== undefined && this.depth === 4 && this.key === 'text' && this.block?.text) {
-      const text = this.block.text;
-      const decoded = decodeString(part);
-      const space = this.limit - (this.answer?.prefix.length ?? 0) - text.prefix.length;
-      text.prefix += copySlice(decoded.slice(0, space));
-      text.length += decoded.length;
-      this.textBytes += Buffer.byteLength(part);
+  // Count unrelated subtrees instead of storing an unbounded stack of keys.
+  private enter(delimiter: string): void {
+    if (this.skipped || BLOCK_PATH.at(this.matched) !== this.key + delimiter) this.skipped++;
+    else this.matched++;
+  }
+
+  private leave(): void {
+    if (this.skipped) {
+      this.skipped--;
       return;
     }
-    const kept = copySlice(part);
-    if (this.quoted === undefined) {
-      for (const char of kept) this.delimiter(char);
+    if (this.matched === BLOCK_PATH.length) this.endBlock();
+    this.matched--;
+  }
+
+  private string({ raw, endsAtQuote }: JsonFragment): void {
+    if (this.blockField === 'text' && this.block.text) {
+      this.collect(this.block.text, raw);
     } else {
-      this.quoted += kept.slice(0, MAX_WORD + 1 - this.quoted.length);
+      const kept = copySlice(raw);
+      this.envelope += kept;
+      this.word += kept.slice(0, MAX_WORD + 1 - this.word.length);
     }
-    this.envelope += kept;
-  }
-
-  private quote(): void {
-    this.envelope += '"';
-    if (this.quoted === undefined) {
-      this.quoted = '';
-      if (this.depth === 4 && this.key === 'text' && this.block) {
-        this.block.text = { prefix: '', length: 0 };
-      }
-      return;
-    }
-    const word = this.quoted.length <= MAX_WORD ? decodeString(this.quoted) : '';
-    if (this.depth === 4 && this.key === 'type' && this.block) this.block.type = word;
+    if (!endsAtQuote) return;
+    const word = this.word.length <= MAX_WORD ? decodeString(this.word) : '';
+    if (this.blockField === 'type') this.block.type = word;
     this.key = word;
-    this.quoted = undefined;
+    this.word = '';
   }
 
-  private delimiter(char: string): void {
-    if (char === ',') this.key = '';
-    if (char === '}' || char === ']') {
-      if (this.depth === 4) this.endBlock();
-      this.depth--;
-      return;
-    }
-    if (char !== '{' && char !== '[') return;
-    this.depth++;
-    if (this.depth === 2) this.inResult = this.key === 'result' && char === '{';
-    if (this.depth === 3) this.inContent = this.inResult && this.key === 'content' && char === '[';
-    if (this.depth === 4 && this.inContent && char === '{') this.block = {};
-    this.key = '';
+  private collect(text: TextPrefix, raw: string): void {
+    const decoded = decodeString(raw);
+    const space = this.limit - (this.answer?.prefix.length ?? 0) - text.prefix.length;
+    text.prefix += copySlice(decoded.slice(0, space));
+    text.length += decoded.length;
+    this.textBytes += Buffer.byteLength(raw);
   }
 
   private endBlock(): void {
     const block = this.block;
-    this.block = undefined;
-    if (block?.type !== 'text' || !block.text) return;
+    this.block = {};
+    if (block.type !== 'text' || !block.text) return;
     if (!this.answer) {
       this.answer = block.text;
       return;
@@ -141,12 +125,14 @@ export class RpcDocument {
 
   finish(): RpcResponse | undefined {
     const response = this.envelope.trim() ? parseResponse(this.envelope) : undefined;
-    if (this.answer && isObject(response?.result) && Array.isArray(response.result.content)) {
-      const limit = response.result.isError === true ? MAX_DIAGNOSTIC : this.limit;
-      response.text = truncateAnswer(this.answer.prefix, limit, this.answer.length);
-    }
+    const answer = this.answer;
     this.envelope = '';
     this.answer = undefined;
+    if (!answer || !response) return response;
+    const { result } = response;
+    if (!isObject(result) || !Array.isArray(result.content)) return response;
+    const limit = result.isError === true ? MAX_DIAGNOSTIC : this.limit;
+    response.text = truncateAnswer(answer.prefix, limit, answer.length);
     return response;
   }
 }

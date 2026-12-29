@@ -11,6 +11,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { callMcpTool, McpSession } from './mcp-client.ts';
 import { dispatchTransport, type ResolvedAsker } from './transports.ts';
 import { mcpTransport } from './transports/mcp.ts';
+import { httpChannel } from './transports/mcp-http.ts';
 
 function fixtureCommand(): string[] {
   return [process.execPath, 'src/fixtures/echo-mcp-server.mjs'];
@@ -128,50 +129,99 @@ test('an abandoned stdio handshake retries on a fresh single-initialize connecti
   assert.ok(abandoned && fresh && fresh !== abandoned);
 });
 
+test('HTTP headers stay request-local across negotiation and concurrent sends', async t => {
+  const posts = t.mock.method(globalThis, 'fetch');
+  await withRpcServer(
+    (body, res) => {
+      if (body.method === 'initialize') res.setHeader('Mcp-Session-Id', 'one');
+      reply(res, body.id, {});
+    },
+    async url => {
+      const channel = httpChannel(url, 100);
+      const signal = AbortSignal.timeout(5_000);
+      const send = (id: number, method: string, version?: string) =>
+        channel.send({ jsonrpc: '2.0', id, method, params: {} }, signal, version);
+      await send(1, 'initialize');
+      await Promise.all([send(2, 'tools/list', '2025-03-26'), send(3, 'tools/call', '2025-11-25')]);
+      await send(4, 'tools/list');
+    }
+  );
+  // Check the original fetch inputs after all responses, not the copies made by Node.
+  const headers = posts.mock.calls.map(call => new Headers(call.arguments[1]?.headers));
+  assert.deepEqual(
+    headers.map(h => [h.get('Mcp-Session-Id'), h.get('MCP-Protocol-Version')]),
+    [
+      [null, null],
+      ['one', '2025-03-26'],
+      ['one', '2025-11-25'],
+      ['one', null],
+    ]
+  );
+});
+
+interface SdkRequest {
+  method: unknown;
+  id: unknown;
+  version?: string | string[];
+}
+
+function sdkEndpoint(
+  transport: WebStandardStreamableHTTPServerTransport,
+  requests: SdkRequest[]
+): RpcHandler {
+  return async (body, res, req) => {
+    requests.push({
+      method: body.method,
+      id: body.id,
+      version: req.headers['mcp-protocol-version'],
+    });
+    const request = new Request('http://127.0.0.1/mcp', {
+      method: 'POST',
+      headers: req.headers as Record<string, string>,
+      body: JSON.stringify(body),
+    });
+    const response = await transport.handleRequest(request);
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(await response.text());
+  };
+}
+
+async function sdkRoundTrip(enableJsonResponse: boolean) {
+  const sdk = new Server({ name: 'test', version: '1' }, { capabilities: { tools: {} } });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: () => 'test-session',
+    enableJsonResponse,
+  });
+  sdk.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: 'echo', inputSchema: { type: 'object' } }],
+  }));
+  sdk.setRequestHandler(CallToolRequestSchema, async req => ({
+    content: [
+      { type: 'text', text: req.params.name },
+      { type: 'text', text: req.params.arguments?.prompt },
+    ],
+  }));
+  await sdk.connect(transport);
+  const requests: SdkRequest[] = [];
+  try {
+    const out = await withRpcServer(sdkEndpoint(transport, requests), url =>
+      callMcpTool({ kind: 'http', url }, 'echo', { prompt: 'hello' }, 5)
+    );
+    return { out, requests };
+  } finally {
+    await sdk.close();
+  }
+}
+
 for (const enableJsonResponse of [false, true]) {
   const mode = enableJsonResponse ? 'JSON' : 'SSE';
-  test(`HTTP MCP interoperates with the stateful SDK server (${mode})`, async () => {
-    const sdk = new Server({ name: 'test', version: '1' }, { capabilities: { tools: {} } });
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: () => 'test-session',
-      enableJsonResponse,
-    });
-    sdk.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: [{ name: 'echo', inputSchema: { type: 'object' } }],
-    }));
-    sdk.setRequestHandler(CallToolRequestSchema, async req => ({
-      content: [
-        { type: 'text', text: req.params.name },
-        { type: 'text', text: req.params.arguments?.prompt },
-      ],
-    }));
-    await sdk.connect(transport);
-    const requests: Array<{ method: unknown; id: unknown; version?: string | string[] }> = [];
-    try {
-      await withRpcServer(
-        async (body, res, req) => {
-          requests.push({
-            method: body.method,
-            id: body.id,
-            version: req.headers['mcp-protocol-version'],
-          });
-          const request = new Request('http://127.0.0.1/mcp', {
-            method: 'POST',
-            headers: req.headers as Record<string, string>,
-            body: JSON.stringify(body),
-          });
-          const response = await transport.handleRequest(request);
-          res.writeHead(response.status, Object.fromEntries(response.headers));
-          res.end(await response.text());
-        },
-        async url => {
-          const out = await callMcpTool({ kind: 'http', url }, 'echo', { prompt: 'hello' }, 5);
-          assert.equal(out, 'echo\nhello');
-        }
-      );
-    } finally {
-      await sdk.close();
-    }
+  test(`HTTP MCP joins text from the stateful SDK server (${mode})`, async () => {
+    const { out } = await sdkRoundTrip(enableJsonResponse);
+    assert.equal(out, 'echo\nhello');
+  });
+
+  test(`HTTP MCP negotiates the SDK session and assigns distinct request ids (${mode})`, async () => {
+    const { requests } = await sdkRoundTrip(enableJsonResponse);
     assert.deepEqual(
       requests.map(r => r.method),
       ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']
@@ -212,6 +262,37 @@ test('MCP discovery follows nextCursor and stops when page two advertises the to
   );
   assert.deepEqual(cursors, [undefined, 'opaque/2']);
 });
+
+for (const [problem, listing] of [
+  ['missing tools array', {}],
+  ['invalid cursor', { tools: [{ name: 'echo' }], nextCursor: 3 }],
+  ['invalid tool name', { tools: [{ name: 'echo' }, {}] }],
+] as const) {
+  test(`MCP retries a malformed discovery page without partial results: ${problem}`, async () => {
+    let pages = 0;
+    const handle = onToolCall((body, res) =>
+      reply(res, body.id, { content: [{ type: 'text', text: 'ok' }] })
+    );
+    await withRpcServer(
+      (body, res, req) => {
+        if (body.method === 'tools/list' && ++pages === 1) return reply(res, body.id, listing);
+        return handle(body, res, req);
+      },
+      async url => {
+        const session = new McpSession({ kind: 'http', url });
+        try {
+          await assert.rejects(session.call('echo', {}, 5), (err: Error) =>
+            err.message.includes(`tools/list: ${problem}`)
+          );
+          assert.equal(await session.call('echo', {}, 5), 'ok');
+        } finally {
+          session.close();
+        }
+      }
+    );
+    assert.equal(pages, 2);
+  });
+}
 
 test('MCP discovery bounds a never-ending cursor chain', async () => {
   let pages = 0;

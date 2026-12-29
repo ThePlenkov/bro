@@ -143,13 +143,7 @@ import { captureLessons } from '@broject/learn';
 import { commandCliNames, commandWorkerClis, makeDevinConnector } from '@broject/devin';
 export { makeDevinConnector } from '@broject/devin';
 import { expandAgentCmd, LEARN_RETRO_CLOSEOUT, type LoopConfig, loopSection } from '@broject/loop';
-import {
-  type AcpSeam,
-  type FetchFn,
-  otelEndpoint,
-  otelEvent,
-  otelParent,
-} from '@broject/providers';
+import { type AcpSeam, type FetchFn, otelEndpoint, otelEvent, otelParent } from '@broject/providers';
 import { enterWorktree } from '../commands/work.ts';
 import { assertMutableConfig } from '../config-policy.ts';
 import { sessionParentOf } from '../hook-host.ts';

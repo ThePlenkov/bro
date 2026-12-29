@@ -1,6 +1,9 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { killGroup, trackChild } from '@broject/core';
 import { MAX_CAPTURE, MAX_DIAGNOSTIC, TransportFailure, truncateAnswer } from './shared.ts';
+
+const SIGKILL_GRACE_MS = 1_500;
 
 /** Count the trimmed stream, but only retain the portion we can return. */
 export class TextCapture {
@@ -28,16 +31,87 @@ export class TextCapture {
   }
 }
 
-interface ProcessHandlers {
+interface AdvisorOptions {
+  command: string[];
+  label: string;
   output: (chunk: string) => void;
   exit?: () => void;
   finish: (error?: Error) => void;
 }
 
-/** Both stdin users must arm stream error handlers before their first write.
- * A detached group is supervised, not fire-and-forget: even a wrapper that
- * has already exited may have descendants holding our pipes open. */
-export function spawnAdvisor(command: string[], label: string, handlers: ProcessHandlers) {
+function signalGroup(child: ChildProcessWithoutNullStreams, signal: 'SIGTERM' | 0): boolean {
+  if (child.pid === undefined) return false;
+  try {
+    return process.kill(-child.pid, signal);
+  } catch {
+    // Same direct-child fallback as killGroup on platforms without group signals.
+    return child.kill(signal);
+  }
+}
+
+/** Keep draining during grace. A wrapper's close only cancels escalation
+ * when the whole group is gone, including descendants with private pipes. */
+function terminateGroup(child: ChildProcessWithoutNullStreams): void {
+  const signalled = signalGroup(child, 'SIGTERM');
+  child.stdin.destroy();
+  const release = () => {
+    child.stdout.destroy();
+    child.stderr.destroy();
+  };
+  if (!signalled) {
+    release();
+    return;
+  }
+  const escalation = setTimeout(() => {
+    killGroup(child);
+    release();
+  }, SIGKILL_GRACE_MS);
+  child.once('close', () => {
+    if (!signalGroup(child, 0)) clearTimeout(escalation);
+  });
+}
+
+/** EPIPE can arrive as a stream error; ECANCELED may only reach the write
+ * callback. Arm both paths before either transport sends its first byte. */
+function advisorInput(stdin: Writable, fail: (error: Error) => void) {
+  let pending = 0;
+  stdin.on('error', fail);
+  function write(input: string): void {
+    pending++;
+    stdin.write(input, error => {
+      pending--;
+      if (error) fail(error);
+    });
+  }
+  return {
+    write,
+    end(input: string) {
+      if (input) write(input);
+      stdin.end();
+    },
+    get writing() {
+      return pending > 0;
+    },
+  };
+}
+
+function exitFailure(status: {
+  label: string;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stderr: TextCapture;
+}): TransportFailure {
+  const { label, code, signal, stderr } = status;
+  const detail = stderr.result();
+  const description = `${label}: exited ${signal ?? code}`;
+  return new TransportFailure(detail ? `${description}: ${detail}` : description, {
+    errorClass: 'ProcessExit',
+    ...(code !== null ? { exitCode: code } : {}),
+    ...(signal !== null ? { signal } : {}),
+  });
+}
+
+export function spawnAdvisor({ command, label, output, finish, exit }: AdvisorOptions) {
   const [file, ...argv] = command;
   const child = spawn(file, argv, {
     shell: false,
@@ -47,70 +121,43 @@ export function spawnAdvisor(command: string[], label: string, handlers: Process
   });
   trackChild(child);
   const stderr = new TextCapture(MAX_DIAGNOSTIC);
-  let settled = false;
-  let pendingWrites = 0;
+  let stopped = false;
 
-  function finish(error?: Error): void {
-    if (settled) return;
-    settled = true;
-    handlers.finish(error);
-  }
-
+  // Every terminal path, including successful close, owns group cleanup once.
   function stop(error?: Error): void {
-    if (settled) return;
+    if (stopped) return;
+    stopped = true;
+    terminateGroup(child);
     finish(error);
-    killGroup(child);
-    child.stdin.destroy();
-    child.stdout.destroy();
-    child.stderr.destroy();
   }
-
   const ioError = (stream: string) => (error: Error) => {
     stop(
       new TransportFailure(`${label}: ${stream}: ${error.message}`, { errorClass: 'ProcessIO' })
     );
   };
-  // EPIPE can arrive as a stream error; if exit destroys the pipe first,
-  // ECANCELED may reach only the write callback. Both use the same stop.
   const stdinError = ioError('stdin');
-  function write(input: string): void {
-    pendingWrites++;
-    child.stdin.write(input, error => {
-      pendingWrites--;
-      if (error) stdinError(error);
-    });
-  }
-
-  function end(input: string): void {
-    if (input) write(input);
-    child.stdin.end();
-  }
-
+  const input = advisorInput(child.stdin, stdinError);
   child.on('error', ioError('spawn'));
-  child.stdin.on('error', stdinError);
   child.stdout.on('error', ioError('stdout'));
   child.stderr.on('error', ioError('stderr'));
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => stderr.append(chunk));
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr.append(chunk);
+  });
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    if (stopped) return;
     try {
-      handlers.output(chunk);
+      output(chunk);
     } catch (error) {
       stop(error instanceof Error ? error : new Error(String(error)));
     }
   });
-  if (handlers.exit) child.once('exit', handlers.exit);
+  if (exit) child.once('exit', exit);
   child.once('close', (code, signal) => {
-    if (code === 0 && pendingWrites > 0) return stdinError(new Error('closed mid-write'));
-    if (code === 0) return finish();
-    const detail = stderr.result();
-    const description = `${label}: exited ${signal ?? code}`;
-    finish(
-      new TransportFailure(detail ? `${description}: ${detail}` : description, {
-        errorClass: 'ProcessExit',
-        ...(code !== null ? { exitCode: code } : {}),
-        ...(signal !== null ? { signal } : {}),
-      })
-    );
+    if (code === 0 && input.writing) {
+      stdinError(new Error('closed mid-write'));
+      return;
+    }
+    stop(code === 0 ? undefined : exitFailure({ label, code, signal, stderr }));
   });
-  return { write, end, stop };
+  return { write: input.write, end: input.end, stop };
 }

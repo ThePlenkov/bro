@@ -19,14 +19,21 @@ export async function cliTransport(asker: ResolvedAsker, prompt: string): Promis
     signal =>
       new Promise<string>((resolve, reject) => {
         const stdout = new TextCapture(maxAnswerChars);
-        const child = spawnAdvisor([cmd, ...argv], asker.name, {
-          output: chunk => stdout.append(chunk),
+        const child = spawnAdvisor({
+          command: [cmd, ...argv],
+          label: asker.name,
+          output(chunk) {
+            stdout.append(chunk);
+          },
           finish(error) {
             if (error) reject(error);
             else resolve(stdout.result());
           },
         });
-        signal.addEventListener('abort', () => child.stop(signal.reason), { once: true });
+        const abort = () => {
+          child.stop(signal.reason);
+        };
+        signal.addEventListener('abort', abort, { once: true });
         child.end(promptIn === 'stdin' ? prompt : '');
       })
   );

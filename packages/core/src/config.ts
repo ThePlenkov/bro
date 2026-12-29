@@ -1963,10 +1963,16 @@ export const askSection: ConfigSection<AskSection> = raw => {
   if (!isPlainObject(registry)) {
     throw new Error('ask.askers: must be an object mapping asker names to bindings');
   }
-  const askers = Object.fromEntries(
-    Object.entries(registry).map(([name, entry]) => [name, parseAskerEntry(name, entry)])
-  );
-  Object.setPrototypeOf(askers, null);
+  // Even "__proto__" is an advisor name. Define data properties on the final map.
+  const askers: Record<string, AskerEntry> = Object.create(null);
+  for (const [name, entry] of Object.entries(registry)) {
+    Object.defineProperty(askers, name, {
+      value: parseAskerEntry(name, entry),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
   return {
     concurrency:
       typeof obj.concurrency === 'number' &&

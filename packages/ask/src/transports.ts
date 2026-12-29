@@ -80,6 +80,15 @@ export function requireAsker(cfg: AskSection, name: string, source: string): Ask
   return entry;
 }
 
+/** Check every explicit binding before applying the role filter. Iterate
+ * the registry, not the selector, so duplicates never reorder or repeat work. */
+function namedAskers(cfg: AskSection, agents?: string[]): [string, AskerEntry][] {
+  if (agents === undefined) return Object.entries(cfg.askers);
+  const names = new Set(agents);
+  for (const name of names) requireAsker(cfg, name, '--agents');
+  return Object.entries(cfg.askers).filter(([name]) => names.has(name));
+}
+
 export function selectAskers(cfg: AskSection, sel: AskSelection): ResolvedAsker[] {
   // no selector is never an all-askers default — an untargeted prompt
   // fanned to every advisor is an accident waiting to bill, so the
@@ -87,14 +96,8 @@ export function selectAskers(cfg: AskSection, sel: AskSelection): ResolvedAsker[
   if (sel.agents === undefined && sel.role === undefined) {
     throw emptySelection(cfg, sel);
   }
-  const agentSet = sel.agents === undefined ? undefined : new Set(sel.agents);
-  for (const name of agentSet ?? []) requireAsker(cfg, name, '--agents');
-  const resolved = Object.entries(cfg.askers)
-    .filter(
-      ([name, entry]) =>
-        (agentSet === undefined || agentSet.has(name)) &&
-        (sel.role === undefined || entry.role === sel.role)
-    )
+  const resolved = namedAskers(cfg, sel.agents)
+    .filter(([, entry]) => sel.role === undefined || entry.role === sel.role)
     .map(([name, entry]) => ({ name, entry }));
   if (resolved.length === 0) {
     throw emptySelection(cfg, sel);

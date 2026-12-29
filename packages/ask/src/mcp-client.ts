@@ -1,3 +1,4 @@
+import { ToolDiscovery } from './mcp-discovery.ts';
 import { httpChannel } from './transports/mcp-http.ts';
 import {
   isObject,
@@ -12,23 +13,11 @@ export type McpBinding = ({ kind: 'stdio'; command: string[] } | { kind: 'http';
   maxAnswerChars?: number;
 };
 
-const MAX_TOOL_PAGES = 10;
-
-function toolName(tool: unknown): string {
-  if (!isObject(tool) || typeof tool.name !== 'string') {
-    throw protocolError('tools/list: invalid tool name');
-  }
-  return tool.name;
-}
-
 /** One session per configured advisor per run, never a process-global cache.
  * Concurrent steps share each discovery page, not their call ids or answers. */
 export class McpSession {
   private readonly channel: RpcChannel;
-  private readonly tools = new Set<string>();
-  private cursor?: string;
-  private pages = 0;
-  private discovery?: { controller: AbortController; page: Promise<void> };
+  private readonly discovery: ToolDiscovery;
   private callers = 0;
   private version?: string;
   private nextId = 1;
@@ -39,6 +28,11 @@ export class McpSession {
       binding.kind === 'http'
         ? httpChannel(binding.url, limit, onClose)
         : stdioChannel(binding.command, limit, onClose);
+    this.discovery = new ToolDiscovery(async (params, signal) => {
+      if (this.version === undefined) await this.initialize(signal);
+      const { result } = await this.request('tools/list', params, signal);
+      return result;
+    });
   }
 
   private async request(method: string, params: Record<string, unknown>, signal: AbortSignal) {
@@ -79,48 +73,12 @@ export class McpSession {
     this.version = hello.protocolVersion;
   }
 
-  private async listPage(signal: AbortSignal): Promise<void> {
-    if (this.version === undefined) await this.initialize(signal);
-    const params = this.cursor === undefined ? {} : { cursor: this.cursor };
-    const { result: listing } = await this.request('tools/list', params, signal);
-    if (!isObject(listing) || !Array.isArray(listing.tools)) {
-      throw protocolError('tools/list: missing tools array');
-    }
-    if (listing.nextCursor !== undefined && typeof listing.nextCursor !== 'string') {
-      throw protocolError('tools/list: invalid cursor');
-    }
-    for (const name of listing.tools.map(toolName)) this.tools.add(name);
-    this.cursor = listing.nextCursor;
-    this.pages++;
-  }
-
-  private async discover(tool: string, signal: AbortSignal): Promise<void> {
-    while (!this.tools.has(tool)) {
-      signal.throwIfAborted();
-      if (this.pages > 0 && this.cursor === undefined) {
-        throw protocolError(`tools/list did not advertise ${tool}`);
-      }
-      if (this.pages >= MAX_TOOL_PAGES)
-        throw protocolError(`tools/list exceeded ${MAX_TOOL_PAGES} pages`);
-      if (!this.discovery) {
-        const controller = new AbortController();
-        this.discovery = { controller, page: this.listPage(controller.signal) };
-      }
-      const current = this.discovery;
-      try {
-        await current.page;
-      } finally {
-        if (this.discovery === current) this.discovery = undefined;
-      }
-    }
-  }
-
   async call(tool: string, args: Record<string, unknown>, timeoutSec: number): Promise<string> {
     let response: RpcResponse;
     this.callers++;
     try {
       response = await withDeadline('MCP', timeoutSec, async signal => {
-        await this.discover(tool, signal);
+        await this.discovery.require(tool, signal);
         return this.request('tools/call', { name: tool, arguments: args }, signal);
       });
     } catch (error) {
@@ -130,16 +88,17 @@ export class McpSession {
         error instanceof TransportFailure ? error.info : { errorClass: 'Transport' }
       );
     } finally {
-      // Discovery belongs to all waiting steps, not the first one's timer.
-      this.callers--;
-      if (this.callers === 0 && this.discovery) {
-        this.discovery.controller.abort();
-        this.discovery = undefined;
-        // The server may have accepted initialize even if its reply never arrived.
-        if (this.version === undefined) this.close();
-      }
+      this.releaseCaller();
     }
     return extractAnswer(response, tool);
+  }
+
+  private releaseCaller(): void {
+    // Discovery belongs to all waiting steps, not the first one's timer.
+    this.callers--;
+    if (this.callers !== 0) return;
+    // The server may have accepted initialize even if its reply never arrived.
+    if (this.discovery.cancelPending() && this.version === undefined) this.close();
   }
 
   close(): void {
@@ -165,9 +124,7 @@ export async function callMcpTool(
   timeoutSec: number
 ): Promise<string> {
   const session = new McpSession(binding);
-  try {
-    return await session.call(tool, args, timeoutSec);
-  } finally {
+  return session.call(tool, args, timeoutSec).finally(() => {
     session.close();
-  }
+  });
 }

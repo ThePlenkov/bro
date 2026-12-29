@@ -7493,8 +7493,13 @@ const askSection = (raw) => {
 	const obj = isPlainObject(raw) ? raw : {};
 	const { askers: registry = {} } = obj;
 	if (!isPlainObject(registry)) throw new Error("ask.askers: must be an object mapping asker names to bindings");
-	const askers = Object.fromEntries(Object.entries(registry).map(([name, entry]) => [name, parseAskerEntry(name, entry)]));
-	Object.setPrototypeOf(askers, null);
+	const askers = Object.create(null);
+	for (const [name, entry] of Object.entries(registry)) Object.defineProperty(askers, name, {
+		value: parseAskerEntry(name, entry),
+		enumerable: true,
+		writable: true,
+		configurable: true
+	});
 	return {
 		concurrency: typeof obj.concurrency === "number" && Number.isInteger(obj.concurrency) && obj.concurrency >= 1 ? obj.concurrency : DEFAULT_CONFIG.ask.concurrency,
 		events: { fullAnswers: isPlainObject(obj.events) && obj.events.fullAnswers === true },
