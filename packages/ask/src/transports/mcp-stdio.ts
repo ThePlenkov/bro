@@ -20,7 +20,24 @@ export function stdioChannel(
   const document = new RpcDocument(maxAnswerChars);
   let closed: Error | undefined;
 
+  function retire(reason: Error): void {
+    const wasOpen = !closed;
+    closed = reason;
+    if (wasOpen) onClose?.();
+  }
+
+  // Exit rules out new writes, but buffered replies may still arrive before
+  // close. Reap pipe-holding descendants once the last request settles.
+  function stopIfDrained(): void {
+    if (closed && pending.size === 0) child.stop();
+  }
+
   const child = spawnAdvisor(command, label, {
+    exit() {
+      if (closed) return;
+      retire(new TransportFailure(`${label}: exited`, { errorClass: 'ProcessExit' }));
+      stopIfDrained();
+    },
     output(chunk) {
       for (const { part, complete } of lineParts(chunk)) {
         document.append(part);
@@ -34,12 +51,12 @@ export function stdioChannel(
       }
     },
     finish(error) {
-      closed =
+      const reason =
         error ??
         new TransportFailure(`${label}: exited 0`, { errorClass: 'ProcessExit', exitCode: 0 });
-      for (const request of pending.values()) request.reject(closed);
+      retire(reason);
+      for (const request of pending.values()) request.reject(reason);
       pending.clear();
-      onClose?.();
     },
   });
 
@@ -70,6 +87,7 @@ export function stdioChannel(
       } finally {
         signal.removeEventListener('abort', cancel);
         pending.delete(id);
+        stopIfDrained();
       }
     },
     close: () => child.stop(),

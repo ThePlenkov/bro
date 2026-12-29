@@ -30,6 +30,7 @@ export class TextCapture {
 
 interface ProcessHandlers {
   output: (chunk: string) => void;
+  exit?: () => void;
   finish: (error?: Error) => void;
 }
 
@@ -97,6 +98,7 @@ export function spawnAdvisor(command: string[], label: string, handlers: Process
       stop(error instanceof Error ? error : new Error(String(error)));
     }
   });
+  if (handlers.exit) child.once('exit', handlers.exit);
   child.once('close', (code, signal) => {
     if (code === 0 && pendingWrites > 0) return stdinError(new Error('closed mid-write'));
     if (code === 0) return finish();

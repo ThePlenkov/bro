@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { test } from 'node:test';
@@ -9,6 +10,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { callMcpTool, McpSession } from './mcp-client.ts';
 import { dispatchTransport, type ResolvedAsker } from './transports.ts';
+import { mcpTransport } from './transports/mcp.ts';
 
 function fixtureCommand(): string[] {
   return [process.execPath, 'src/fixtures/echo-mcp-server.mjs'];
@@ -109,6 +111,21 @@ test('a short stdio deadline cannot cancel another caller sharing discovery', as
   } finally {
     session.close();
   }
+});
+
+test('an abandoned stdio handshake retries on a fresh single-initialize connection', async t => {
+  const command = [...fixtureCommand(), 'slow-initialize'];
+  const sessions = new Map<string, McpSession>();
+  const call = (timeoutSec: number) =>
+    mcpTransport(asker('shared', { command, timeoutSec }), 'hello', sessions);
+  t.after(() => sessions.get('shared')?.close());
+
+  const first = call(0.1);
+  const abandoned = sessions.get('shared');
+  await assert.rejects(first, { info: { errorClass: 'Timeout' } });
+  assert.equal(await call(5), '{"prompt":"hello"}');
+  const fresh = sessions.get('shared');
+  assert.ok(abandoned && fresh && fresh !== abandoned);
 });
 
 for (const enableJsonResponse of [false, true]) {
@@ -380,6 +397,40 @@ test('stdio MCP counts decoded text past the wire limit without counting JSON es
   const target = asker('large', { command: fixtureCommand(), maxAnswerChars: 13 });
   const answer = await dispatchTransport('mcp', target, 'x'.repeat(4_194_305));
   assert.equal(answer, '{"prompt":"xx…[truncated 4194305 chars]');
+});
+
+test('annotated MCP blocks retain the envelope without pinning discarded text chunks', () => {
+  // Isolate GC from the test runner and measure while the frame is still live.
+  const probe = `
+    import { RpcDocument } from './src/transports/mcp-document.ts';
+    const doc = new RpcDocument(10);
+    const annotations = { lastModified: '2026-12-29T00:00:00Z' };
+    const block = { type: 'text', text: 'x'.repeat(64_000), annotations };
+    doc.append('{"jsonrpc":"2.0","id":1,"result":{"content":[');
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    for (let i = 0; i < 512; i++) doc.append((i ? ',' : '') + JSON.stringify(block));
+    doc.append(']}}');
+    gc();
+    const retained = process.memoryUsage().heapUsed - before;
+    const { id, result, text } = doc.finish();
+    const envelope = JSON.stringify({ jsonrpc: '2.0', id, result }).length;
+    console.log(JSON.stringify({ text, retained, envelope }));
+  `;
+  const output = execFileSync(process.execPath, ['--expose-gc', '--input-type=module'], {
+    input: probe,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  const { text, retained, envelope } = JSON.parse(output) as {
+    text: string;
+    retained: number;
+    envelope: number;
+  };
+  assert.equal(text, 'xxxxxxxxxx…[truncated 32768501 chars]');
+  assert.equal(envelope, 41_007);
+  // Allow ample per-token overhead; a pinned input chunk costs ~800x its metadata.
+  assert.ok(retained < 128 * envelope, `${retained} bytes retained for ${envelope} characters`);
 });
 
 test('MCP counts joined, escaped text and still honors isError after oversized content', async () => {

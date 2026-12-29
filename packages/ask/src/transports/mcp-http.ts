@@ -59,12 +59,13 @@ async function readResponse(
   }
 }
 
-export function httpChannel(url: string, maxAnswerChars: number): RpcChannel {
+export function httpChannel(url: string, maxAnswerChars: number, onClose?: () => void): RpcChannel {
   const headers = new Headers({
     Accept: 'application/json, text/event-stream',
     'Content-Type': 'application/json',
   });
   return {
+    close: onClose,
     async send(message, signal, version) {
       if (version) headers.set('MCP-Protocol-Version', version);
       const response = await fetch(url, {

@@ -153,6 +153,15 @@ test('a real stdio exit allows the next step to initialize a fresh child', async
   assert.match(asks.next.answer ?? '', /:next$/);
 });
 
+test('an exited stdio server is evicted even while a descendant holds stderr', async () => {
+  const { asks } = await runSerialMcp(['before', 'exit-with-stderr', 'after']);
+  assert.match(asks.before.answer ?? '', /:before$/);
+  assert.deepEqual(asks['exit-with-stderr'].errorInfo, { errorClass: 'Timeout' });
+  assert.equal(asks.after.errorInfo, undefined);
+  assert.match(asks.after.answer ?? '', /:after$/);
+  assert.notEqual(asks.after.answer, asks.before.answer?.replace(':before', ':after'));
+});
+
 const cat = { role: 'search', transport: 'cli', command: ['cat'] };
 
 test('integer-like and escaped ids survive JSON in declaration order without collisions', async () => {

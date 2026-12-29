@@ -10,6 +10,12 @@ interface TextPrefix {
   length: number;
 }
 
+// A V8 slice can pin its entire input chunk. Copy only what survives the scan;
+// UTF-16 preserves lone surrogates at fragment and answer-budget boundaries.
+function copySlice(value: string): string {
+  return value ? Buffer.from(value, 'utf16le').toString('utf16le') : '';
+}
+
 function decodeString(fragment: string): string {
   try {
     return JSON.parse(`"${fragment}"`) as string;
@@ -65,7 +71,7 @@ export class RpcDocument {
       i++;
     }
     this.fragment(input.slice(start, i));
-    this.escape = input.slice(i);
+    this.escape = copySlice(input.slice(i));
     if (this.envelope.length > MAX_CAPTURE) {
       throw protocolError(`MCP envelope exceeds ${MAX_CAPTURE} characters`);
     }
@@ -73,20 +79,22 @@ export class RpcDocument {
 
   private fragment(part: string): void {
     if (!part) return;
-    if (this.quoted === undefined) {
-      for (const char of part) this.delimiter(char);
-    } else if (this.depth === 4 && this.key === 'text' && this.block?.text) {
+    if (this.quoted !== undefined && this.depth === 4 && this.key === 'text' && this.block?.text) {
       const text = this.block.text;
       const decoded = decodeString(part);
       const space = this.limit - (this.answer?.prefix.length ?? 0) - text.prefix.length;
-      text.prefix += decoded.slice(0, space);
+      text.prefix += copySlice(decoded.slice(0, space));
       text.length += decoded.length;
       this.textBytes += Buffer.byteLength(part);
       return;
-    } else {
-      this.quoted += part.slice(0, MAX_WORD + 1 - this.quoted.length);
     }
-    this.envelope += part;
+    const kept = copySlice(part);
+    if (this.quoted === undefined) {
+      for (const char of kept) this.delimiter(char);
+    } else {
+      this.quoted += kept.slice(0, MAX_WORD + 1 - this.quoted.length);
+    }
+    this.envelope += kept;
   }
 
   private quote(): void {

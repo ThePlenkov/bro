@@ -37,7 +37,7 @@ export class McpSession {
     const limit = binding.maxAnswerChars ?? 65536;
     this.channel =
       binding.kind === 'http'
-        ? httpChannel(binding.url, limit)
+        ? httpChannel(binding.url, limit, onClose)
         : stdioChannel(binding.command, limit, onClose);
   }
 
@@ -135,6 +135,8 @@ export class McpSession {
       if (this.callers === 0 && this.discovery) {
         this.discovery.controller.abort();
         this.discovery = undefined;
+        // The server may have accepted initialize even if its reply never arrived.
+        if (this.version === undefined) this.close();
       }
     }
     return extractAnswer(response, tool);

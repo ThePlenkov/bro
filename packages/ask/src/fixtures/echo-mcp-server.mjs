@@ -1,6 +1,9 @@
+import { spawn } from 'node:child_process';
 import readline from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let initializeReceived = false;
 let initialized = false;
 let listed = false;
 const pair = [];
@@ -13,6 +16,12 @@ function respond(id, result) {
 function serial(request) {
   const { prompt } = request.params.arguments;
   if (prompt === 'exit') process.exit(0);
+  if (prompt === 'exit-with-stderr') {
+    spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    process.exit(0);
+  }
   if (prompt === 'stall') {
     lateId = request.id;
     return;
@@ -50,9 +59,11 @@ function callTool(request) {
   });
 }
 
-rl.on('line', line => {
+rl.on('line', async line => {
   const request = JSON.parse(line);
-  if (request.method === 'initialize') {
+  if (request.method === 'initialize' && !initializeReceived) {
+    initializeReceived = true;
+    if (process.argv[2] === 'slow-initialize') await delay(350);
     process.stdout.write(
       '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"ready"}}\n'
     );
