@@ -207,7 +207,8 @@ describe('bro ask', () => {
       const result = JSON.parse(out.join('\n')) as AskPlanResult;
       assert.equal(result.ok, false);
       assert.equal(result.asks.cat.answer, 'public');
-      assert.match(result.asks.bad.error ?? '', /private-stderr/);
+      assert.match(result.asks.bad.error ?? '', /bad: exited 7/);
+      assert.doesNotMatch(result.asks.bad.error ?? '', /private-stderr/);
       assert.deepEqual(calls[1].payload, { asker: 'cat', ok: true, digest: 'public' });
       assert.deepEqual(calls[2].payload, {
         asker: 'bad',
