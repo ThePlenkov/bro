@@ -38,6 +38,17 @@ function checkKeys(
   }
 }
 
+function checkEnvelope(doc: Record<string, unknown>, errors: string[]): void {
+  if (doc.kind !== PLAN_KIND) {
+    errors.push(`kind: expected "${PLAN_KIND}" (got ${JSON.stringify(doc.kind)})`);
+  }
+  if (doc.$schema !== undefined && typeof doc.$schema !== 'string') {
+    errors.push('$schema: must be a string');
+  }
+  checkKeys(doc, TOP_KEYS, errors);
+  checkPlanVersion(doc.version, PLAN_KIND, PLAN_VERSION, errors);
+}
+
 function parseConcurrency(raw: unknown, errors: string[]): number | undefined {
   if (raw === undefined) return undefined;
   const limit = typeof raw === 'number' ? raw : Number.NaN;
@@ -77,15 +88,19 @@ function parseStep(raw: unknown, i: number, errors: string[]): AskStep | undefin
   return id ? { id: id.trim(), asker: asker.trim(), prompt } : undefined;
 }
 
-function parseSteps(raw: unknown, errors: string[]): AskStep[] {
+function stepEntries(raw: unknown, errors: string[]): unknown[] {
   if (!Array.isArray(raw)) {
     errors.push('steps: required array of tables ([[steps]])');
     return [];
   }
   if (raw.length === 0) errors.push('steps: at least one step is required');
+  return raw;
+}
+
+function parseSteps(raw: unknown, errors: string[]): AskStep[] {
   const seen = new Set<string>();
   const steps: AskStep[] = [];
-  raw.forEach((value: unknown, i) => {
+  stepEntries(raw, errors).forEach((value, i) => {
     const step = parseStep(value, i, errors);
     if (!step) return;
     if (seen.has(step.id)) {
@@ -105,14 +120,7 @@ export function parseAskPlan(doc: unknown, source = 'plan'): AskPlan {
   if (!isRecord(doc)) {
     throw new Error(`${source}: plan must be a TOML table`);
   }
-  if (doc.kind !== PLAN_KIND) {
-    errors.push(`kind: expected "${PLAN_KIND}" (got ${JSON.stringify(doc.kind)})`);
-  }
-  if (doc.$schema !== undefined && typeof doc.$schema !== 'string') {
-    errors.push('$schema: must be a string');
-  }
-  checkKeys(doc, TOP_KEYS, errors);
-  checkPlanVersion(doc.version, PLAN_KIND, PLAN_VERSION, errors);
+  checkEnvelope(doc, errors);
   const concurrency = parseConcurrency(doc.concurrency, errors);
   const steps = parseSteps(doc.steps, errors);
   if (errors.length > 0) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { loadConfig, mailboxEvents, type EventPublishResult } from '@broject/core';
+import { loadConfig, mailboxEvents, type EventInput, type EventPublishResult } from '@broject/core';
 import type { AskPlanResult } from '@broject/ask';
 import { publishAskEvents, answerDigest, type AskEventsDeps } from './ask-events.ts';
 import { eventsStub, isolateAskTests } from './ask-testkit.ts';
@@ -62,6 +62,15 @@ async function publishMixedRun() {
   return calls;
 }
 
+function assertStepLink(fanout: EventInput, step: EventInput, id: string): void {
+  const runId = fanout.key;
+  assert.equal(step.topic, 'notify');
+  assert.equal(step.kind, 'ask.step');
+  assert.equal(step.key, `${runId}:${id}`);
+  assert.equal(step.cause, runId);
+  assert.equal(step.source, 'agent-42');
+}
+
 describe('publishAskEvents', () => {
   test('publishes one attributed ask.fanout followed by one event per result', async () => {
     const calls = await publishMixedRun();
@@ -81,12 +90,7 @@ describe('publishAskEvents', () => {
 
   test('successful ask.step links its digest to the fan-out', async () => {
     const [fanout, step1] = await publishMixedRun();
-    const runId = fanout.key;
-    assert.equal(step1.topic, 'notify');
-    assert.equal(step1.kind, 'ask.step');
-    assert.equal(step1.key, `${runId}:a`);
-    assert.equal(step1.cause, runId);
-    assert.equal(step1.source, 'agent-42');
+    assertStepLink(fanout, step1, 'a');
     assert.deepEqual(step1.payload, {
       asker: 'g1',
       ok: true,
@@ -96,12 +100,7 @@ describe('publishAskEvents', () => {
 
   test('failed ask.step links only structured diagnostics to the fan-out', async () => {
     const [fanout, , step2] = await publishMixedRun();
-    const runId = fanout.key;
-    assert.equal(step2.topic, 'notify');
-    assert.equal(step2.kind, 'ask.step');
-    assert.equal(step2.key, `${runId}:b`);
-    assert.equal(step2.cause, runId);
-    assert.equal(step2.source, 'agent-42');
+    assertStepLink(fanout, step2, 'b');
     assert.deepEqual(step2.payload, {
       asker: 'g2',
       ok: false,

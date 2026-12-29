@@ -58,17 +58,19 @@ function rpcFailure(error: unknown): TransportFailure {
   return protocolError(`JSON-RPC error: ${truncateAnswer(reason, MAX_DIAGNOSTIC)}`);
 }
 
-/** Only notifications may lack an id. A response has exactly one of
- * result (including null) and error. */
+/** A reply carries exactly one of result (including null) and error. */
+function responseOutcome(id: number, { result, error }: Record<string, unknown>): RpcResponse {
+  if (result === undefined) return { id, error: rpcFailure(error) };
+  if (error !== undefined) throw protocolError(MALFORMED);
+  return { id, result };
+}
+
+/** Validate the envelope before ignoring id-less notifications. */
 export function parseResponse(text: string): RpcResponse | undefined {
   const value = parseRpcJson(text);
   if (!isObject(value) || value.jsonrpc !== '2.0') throw protocolError(MALFORMED);
   if (value.id === undefined && typeof value.method === 'string') return undefined;
-  const id = responseId(value.id);
-  const { result, error } = value;
-  if (result === undefined) return { id, error: rpcFailure(error) };
-  if (error !== undefined) throw protocolError(MALFORMED);
-  return { id, result };
+  return responseOutcome(responseId(value.id), value);
 }
 
 /** Feed stdio and SSE incrementally: a single line may contain the whole answer. */

@@ -73,29 +73,36 @@ const POST_HEADERS = {
   'Content-Type': 'application/json',
 };
 
+function postHeaders(sessionId?: string, version?: string): Headers {
+  const headers = new Headers(POST_HEADERS);
+  if (sessionId) headers.set('Mcp-Session-Id', sessionId);
+  if (version) headers.set('MCP-Protocol-Version', version);
+  return headers;
+}
+
+/** Notifications and HTTP failures have no RPC reply to read. */
+async function discardResponse(response: Response): Promise<undefined> {
+  await response.body?.cancel();
+  if (response.ok) return undefined;
+  throw new TransportFailure(`HTTP ${response.status}`, {
+    errorClass: 'Http',
+    httpStatus: response.status,
+  });
+}
+
 export function httpChannel(url: string, maxAnswerChars: number, onClose?: () => void): RpcChannel {
   let sessionId: string | undefined;
   return {
     close: onClose,
     async send(message, signal, version) {
-      const headers = new Headers(POST_HEADERS);
-      if (sessionId) headers.set('Mcp-Session-Id', sessionId);
-      if (version) headers.set('MCP-Protocol-Version', version);
       const response = await fetch(url, {
         method: 'POST',
-        headers,
+        headers: postHeaders(sessionId, version),
         body: JSON.stringify(message),
         signal,
         redirect: 'error',
       });
-      if (!response.ok || message.id === undefined) {
-        await response.body?.cancel();
-        if (response.ok) return;
-        throw new TransportFailure(`HTTP ${response.status}`, {
-          errorClass: 'Http',
-          httpStatus: response.status,
-        });
-      }
+      if (!response.ok || message.id === undefined) return discardResponse(response);
       const session = response.headers.get('Mcp-Session-Id');
       if (session) sessionId = session;
       return readResponse(response, maxAnswerChars);
