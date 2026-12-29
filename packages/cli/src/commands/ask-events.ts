@@ -116,14 +116,18 @@ function publishBatch(
   timeoutMs: number
 ): Promise<boolean> {
   const deadline = Promise.withResolvers<false>();
-  const timer = setTimeout(() => deadline.resolve(false), timeoutMs);
+  const timer = setTimeout(() => {
+    deadline.resolve(false);
+  }, timeoutMs);
   const pending = batch.map(event => publishOne(events, event, timeoutMs));
   return Promise.race([Promise.allSettled(pending), deadline.promise])
     .then(
       results =>
         results !== false && results.every(r => r.status === 'fulfilled' && r.value.published)
     )
-    .finally(() => clearTimeout(timer));
+    .finally(() => {
+      clearTimeout(timer);
+    });
 }
 
 /** One event publish with its rejection captured locally — a failed

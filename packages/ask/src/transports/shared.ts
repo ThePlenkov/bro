@@ -72,5 +72,7 @@ export function withDeadline<T>(
   // observed; the race verdict below carries the winner either way.
   const running = run(controller.signal);
   running.catch(() => undefined);
-  return Promise.race([running, deadline]).finally(() => clearTimeout(timer));
+  return Promise.race([running, deadline]).finally(() => {
+    clearTimeout(timer);
+  });
 }
