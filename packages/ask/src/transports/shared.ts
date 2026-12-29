@@ -68,7 +68,12 @@ export async function withDeadline<T>(
     Math.min(Math.ceil(timeoutSec * 1000), MAX_TIMER_MS)
   );
   try {
-    return await Promise.race([run(controller.signal), deadline]);
+    // The loser of this race still rejects (an aborted run rejects after
+    // the deadline won) — the explicit handler keeps that rejection
+    // observed; the race verdict above carries the winner either way.
+    const running = run(controller.signal);
+    running.catch(() => undefined);
+    return await Promise.race([running, deadline]);
   } finally {
     clearTimeout(timer);
   }

@@ -22,6 +22,7 @@ import {
   type BroConfig,
   type EventsFacade,
   type EventInput,
+  type EventPublishResult,
 } from '@broject/core';
 
 export interface AnswerDigestObject {
@@ -116,14 +117,33 @@ async function publishBatch(
   const deadline = Promise.withResolvers<false>();
   const timer = setTimeout(() => deadline.resolve(false), timeoutMs);
   try {
-    const pending = batch.map(event => {
-      return Promise.resolve().then(() => events.publish(event, { timeoutMs }));
-    });
+    const pending = batch.map(event => publishOne(events, event, timeoutMs));
     const results = await Promise.race([Promise.allSettled(pending), deadline.promise]);
     return results !== false && results.every(r => r.status === 'fulfilled' && r.value.published);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** One event publish with its rejection captured locally — a failed
+ * publish is the batch verdict (`published: false`), never an unhandled
+ * rejection racing the deadline. */
+async function publishOne(
+  events: EventsFacade,
+  event: EventInput,
+  timeoutMs: number
+): Promise<EventPublishResult> {
+  try {
+    return await Promise.resolve().then(() => {
+      return events.publish(event, { timeoutMs });
+    });
+  } catch (error) {
+    return { published: false, reason: publishFailureReason(error) };
+  }
+}
+
+function publishFailureReason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** Publish fan-out and step events for an ask run. Fail-open and bounded. */

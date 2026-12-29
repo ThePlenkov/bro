@@ -44,6 +44,27 @@ class EventStream {
   }
 }
 
+/** The two framers over one JSON/SSE response share this shape. `append`
+ * may complete a reply mid-stream (SSE) or never (JSON replies complete
+ * at EOF via `finish`). */
+interface HttpFramer {
+  append(chunk: string): RpcResponse | undefined | void;
+  finish(): RpcResponse | undefined;
+}
+
+/** EOF: flush the decoder, then let framing decide whether a reply
+ * completes without the stream closing first. */
+function finishReading(frames: HttpFramer, decoder: TextDecoder): RpcResponse | undefined {
+  const tail = frames.append(decoder.decode());
+  return tail ?? frames.finish();
+}
+
+/** Non-answer bytes streamed past the capture budget — an unbounded
+ * response masquerading as framing. */
+function beyondBudget(bytes: number, textBytes: number): boolean {
+  return bytes - textBytes > MAX_CAPTURE;
+}
+
 /** JSON and SSE use the same UTF-8 decoder and non-answer byte budget.
  * Only framing determines whether a reply can complete before EOF. */
 async function readFrames(
@@ -52,23 +73,28 @@ async function readFrames(
   maxAnswerChars: number
 ): Promise<RpcResponse | undefined> {
   const document = new RpcDocument(maxAnswerChars);
-  const sse = headers.get('content-type')?.toLowerCase().startsWith('text/event-stream');
-  const frames = sse ? new EventStream(document) : document;
+  const frames: HttpFramer = headers
+    .get('content-type')
+    ?.toLowerCase()
+    .startsWith('text/event-stream')
+    ? new EventStream(document)
+    : document;
   const decoder = new TextDecoder();
   let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      const tail = frames.append(decoder.decode());
-      if (tail) return tail;
-      return frames.finish();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return finishReading(frames, decoder);
+      bytes += value.byteLength;
+      const frame = frames.append(decoder.decode(value, { stream: true }));
+      if (beyondBudget(bytes, document.textBytes)) {
+        throw protocolError(`HTTP response exceeds ${MAX_CAPTURE} bytes`);
+      }
+      if (frame) return frame;
     }
-    bytes += value.byteLength;
-    const frame = frames.append(decoder.decode(value, { stream: true }));
-    if (bytes - document.textBytes > MAX_CAPTURE) {
-      throw protocolError(`HTTP response exceeds ${MAX_CAPTURE} bytes`);
-    }
-    if (frame) return frame;
+  } catch (error) {
+    if (error instanceof TransportFailure) throw error;
+    throw protocolError(`HTTP stream read failed: ${String(error)}`);
   }
 }
 
