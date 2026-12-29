@@ -17,7 +17,7 @@
   - **docs and config-example neutrality test** (Task 14): asserts that the shipped formula lanes and the operator-guide config example use only placeholder names, carry no multi-segment routed model id, and name no URL host outside `.invalid`.
   - `npm run check:provider-neutral` stays green. Scope note: that script greps only `packages/**/*.ts` for one hard-coded vendor literal; it checks no docs, no config examples and no other names, so it is a regression check, not the neutrality gate.
 - Test isolation: the journal store is global (`${XDG_STATE_HOME:-~/.local/state}/brouter/router.db`, `packages/router-store/src/path.ts`). Every test file this plan creates or extends that can reach the journal, the registry or the user config points both XDG roots at a scratch dir before its first test, as `spawn-journal.test.ts:25` does: `const scratch = scratchDir('<file>-'); process.env['XDG_STATE_HOME'] = join(scratch, 'state'); process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');` (brouter has `scratchDir` in `test-fixtures.ts`; cli files use `mkdtempSync(join(tmpdir(), '<file>-'))`). Each task below names the files this applies to.
-- Design reconciliation (§2 vs Verify): design §2 says "a candidate naming an unconfigured provider stays a config error", while the design's Verify line says "fail-open edges: no spawn refusal anywhere", and the shipped formula's lanes are placeholders an operator may not have configured. This plan keeps the shipped behaviour and pins it: an unconfigured provider name, or an alias with zero routes, is an **unavailable candidate** (filtered, journaled, warned on stderr), never a thrown config error. A *malformed* formula (bad shape, `provider` and `alias` together) stays the shipped config error. Task 7 pins both with tests.
+- Design reconciliation (§2 vs Verify): design §2 says "a candidate naming an unconfigured provider stays a config error", while the design's Verify line says "fail-open edges: no spawn refusal anywhere", and the shipped formula's lanes are placeholders an operator may not have configured. This plan keeps the shipped behaviour and pins it: an unconfigured provider name, or an alias with zero routes, is an **unavailable candidate** (filtered, journaled, warned on stderr), never a thrown config error. A _malformed_ formula (bad shape, `provider` and `alias` together) stays the shipped config error. Task 7 pins both with tests.
 - Arithmetic is code: dates, period windows, spend sums and cap comparisons never reach the model as questions; the model sees facts.
 - Fail-open: no decider, a throw, a timeout, emptied lanes, an unknown spend source → the shipped `fallback` / pass-through, journaled. The only refusals are enforce-mode: a `voided` verdict, `capacity: current`, a pinned decision id that is not in the journal.
 - Shadow never acts: it decides, journals and renders a card marked `shadow`; nothing is filtered from a live spawn.
@@ -39,29 +39,29 @@
 
 ## File Structure
 
-| File | Responsibility | Task |
-| --- | --- | --- |
-| `packages/brouter/src/spawn-budget.ts` | period windows (day/week/month), ledger spend per window | 1 |
-| `packages/brouter/src/spawn-spend.ts` (new) | per-provider spend snapshots, fleet pool, stacked-cap filter | 2, 3 |
-| `packages/brouter/src/spawn-decide.ts` | consumes fleet budget, walls, failure state, chain restriction, alias guard, kind note | 3, 5, 6, 7 |
-| `packages/brouter/src/spawn-formula.ts` | `filters.walls`, lane `alias` entries | 5, 7 |
-| `packages/brouter/src/spawn-journal.ts` | payload v3 (site, parent link, attempt, notes), read surface | 8 |
-| `packages/brouter/src/index.ts` | re-exports for every new brouter name | 2, 3, 6, 8 |
-| `packages/core/src/brouter.ts` | `brouter.spawn.sites`, `.budget.periods`, `.redecide`, `spawnModeFor` | 4 |
-| `packages/core/src/providers.ts` | `providers.<name>.spend` | 4 |
-| `packages/core/src/config.ts` | JSON-schema fragments for the new keys | 4 |
-| `packages/core/src/agents.ts` | registry provenance: `spawnDecision`, `redecides`; `RedecidedPick`, `nextRedecides` (core owns the type `SpawnSpec` carries) | 10, 12 |
-| `packages/cli/src/commands/spawn-decide-cmd.ts` | wiring: fleet budget, walls, roster resolution, per-site mode, chain binding, `--journal` | 3, 5, 7, 8, 9 |
-| `packages/cli/src/commands/spawn-site.ts` (new) | `siteSpawnVerdict` — the one call every spawn path makes | 9, 10, 12 |
-| `packages/cli/src/commands/spawn-redecide.ts` (new) | failure state off a registry entry, cap check | 12 |
-| `packages/cli/src/commands/delegate.ts`, `delegate-cli.ts`, `convoy-run.ts` | call `siteSpawnVerdict` | 9, 10 |
-| `packages/cli/src/commands/agents.ts`, `agent-connectors/types.ts`, `agent-connectors/core.ts` | `--spawn-decision`, herdr site, `RedecidedPick` re-export, provenance re-stamp in `commitSpawn`, redecided pick in the chain walk | 10, 12 |
-| `packages/cli/src/commands/loop-spawn-verdict.ts` (new), `loop-routing.ts` | loop site | 11 |
-| `packages/agent-plugins/opencode/src/rpc.ts`, `opencode.ts` | `spawnDecide` RPC method | 13 |
-| `skills/herdr-orchestrate/SKILL.md` | ask-then-pin instructions (UX, not the gate) | 13 |
-| `docs/brouter-spawn.formula.md`, `docs/brouter-spawn-router.md` | fleet formula (placeholder lanes), operator docs | 14 |
-| `packages/brouter/src/spawn-formula.test.ts` | walls declared; docs and config-example neutrality test | 14 |
-| `packages/cli/src/commands/router-spawn.test.ts` | scripted replay + fail-open edges + config smoke | 15 |
+| File                                                                                           | Responsibility                                                                                                                    | Task          |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `packages/brouter/src/spawn-budget.ts`                                                         | period windows (day/week/month), ledger spend per window                                                                          | 1             |
+| `packages/brouter/src/spawn-spend.ts` (new)                                                    | per-provider spend snapshots, fleet pool, stacked-cap filter                                                                      | 2, 3          |
+| `packages/brouter/src/spawn-decide.ts`                                                         | consumes fleet budget, walls, failure state, chain restriction, alias guard, kind note                                            | 3, 5, 6, 7    |
+| `packages/brouter/src/spawn-formula.ts`                                                        | `filters.walls`, lane `alias` entries                                                                                             | 5, 7          |
+| `packages/brouter/src/spawn-journal.ts`                                                        | payload v3 (site, parent link, attempt, notes), read surface                                                                      | 8             |
+| `packages/brouter/src/index.ts`                                                                | re-exports for every new brouter name                                                                                             | 2, 3, 6, 8    |
+| `packages/core/src/brouter.ts`                                                                 | `brouter.spawn.sites`, `.budget.periods`, `.redecide`, `spawnModeFor`                                                             | 4             |
+| `packages/core/src/providers.ts`                                                               | `providers.<name>.spend`                                                                                                          | 4             |
+| `packages/core/src/config.ts`                                                                  | JSON-schema fragments for the new keys                                                                                            | 4             |
+| `packages/core/src/agents.ts`                                                                  | registry provenance: `spawnDecision`, `redecides`; `RedecidedPick`, `nextRedecides` (core owns the type `SpawnSpec` carries)      | 10, 12        |
+| `packages/cli/src/commands/spawn-decide-cmd.ts`                                                | wiring: fleet budget, walls, roster resolution, per-site mode, chain binding, `--journal`                                         | 3, 5, 7, 8, 9 |
+| `packages/cli/src/commands/spawn-site.ts` (new)                                                | `siteSpawnVerdict` — the one call every spawn path makes                                                                          | 9, 10, 12     |
+| `packages/cli/src/commands/spawn-redecide.ts` (new)                                            | failure state off a registry entry, cap check                                                                                     | 12            |
+| `packages/cli/src/commands/delegate.ts`, `delegate-cli.ts`, `convoy-run.ts`                    | call `siteSpawnVerdict`                                                                                                           | 9, 10         |
+| `packages/cli/src/commands/agents.ts`, `agent-connectors/types.ts`, `agent-connectors/core.ts` | `--spawn-decision`, herdr site, `RedecidedPick` re-export, provenance re-stamp in `commitSpawn`, redecided pick in the chain walk | 10, 12        |
+| `packages/cli/src/commands/loop-spawn-verdict.ts` (new), `loop-routing.ts`                     | loop site                                                                                                                         | 11            |
+| `packages/agent-plugins/opencode/src/rpc.ts`, `opencode.ts`                                    | `spawnDecide` RPC method                                                                                                          | 13            |
+| `skills/herdr-orchestrate/SKILL.md`                                                            | ask-then-pin instructions (UX, not the gate)                                                                                      | 13            |
+| `docs/brouter-spawn.formula.md`, `docs/brouter-spawn-router.md`                                | fleet formula (placeholder lanes), operator docs                                                                                  | 14            |
+| `packages/brouter/src/spawn-formula.test.ts`                                                   | walls declared; docs and config-example neutrality test                                                                           | 14            |
+| `packages/cli/src/commands/router-spawn.test.ts`                                               | scripted replay + fail-open edges + config smoke                                                                                  | 15            |
 
 Tests sit beside their sources as `*.test.ts` (existing files are extended; new sources get a new sibling test file).
 
@@ -70,10 +70,12 @@ Tests sit beside their sources as `*.test.ts` (existing files are extended; new 
 ### Task 1: Period windows and ledger spend per window
 
 **Files:**
+
 - Modify: `packages/brouter/src/spawn-budget.ts`
 - Test: `packages/brouter/src/spawn-budget.test.ts`
 
 **Interfaces:**
+
 - Consumes: existing `monthlyPeriod`, `scanLedger`, `ledgerProblem` internals.
 - Produces:
   - `export type BudgetPeriodKind = 'daily' | 'weekly' | 'monthly'`
@@ -113,8 +115,16 @@ describe('ledgerWindowSpend', () => {
       { ts: '2026-12-02T09:00:00Z', provider: 'provider-b', costUsd: 5 },
     ]);
     const now = Date.parse('2026-12-28T15:00:00Z');
-    assert.deepEqual(ledgerWindowSpend(path, BUDGET_PERIODS, now), { daily: 2, weekly: 2, monthly: 10 });
-    assert.deepEqual(ledgerWindowSpend(path, BUDGET_PERIODS, now, 'provider-a'), { daily: 2, weekly: 2, monthly: 5 });
+    assert.deepEqual(ledgerWindowSpend(path, BUDGET_PERIODS, now), {
+      daily: 2,
+      weekly: 2,
+      monthly: 10,
+    });
+    assert.deepEqual(ledgerWindowSpend(path, BUDGET_PERIODS, now, 'provider-a'), {
+      daily: 2,
+      weekly: 2,
+      monthly: 5,
+    });
   });
   test('a January row counts toward the crossing week, not December', () => {
     const path = writeLedger([
@@ -127,12 +137,13 @@ describe('ledgerWindowSpend', () => {
     assert.equal('state' in weekly ? weekly.state : 'ok', 'unknown'); // unpriced row inside the week
   });
   test('priced-only crossing week: weekly counts the January row, December monthly does not', () => {
-    const path = writeLedger([
-      { ts: '2027-01-02T09:00:00Z', provider: 'provider-a', costUsd: 4 },
-    ]);
+    const path = writeLedger([{ ts: '2027-01-02T09:00:00Z', provider: 'provider-a', costUsd: 4 }]);
     // the week of 2026-12-28 (Mon) .. 2027-01-04 (Mon, exclusive), asked from a December day
     const now = Date.parse('2026-12-30T12:00:00Z');
-    assert.deepEqual(ledgerWindowSpend(path, ['weekly', 'monthly'], now), { weekly: 4, monthly: 0 });
+    assert.deepEqual(ledgerWindowSpend(path, ['weekly', 'monthly'], now), {
+      weekly: 4,
+      monthly: 0,
+    });
   });
 });
 ```
@@ -165,11 +176,13 @@ git commit -m "feat(brouter): daily and weekly budget windows beside monthly"
 ### Task 2: Per-provider spend snapshots
 
 **Files:**
+
 - Create: `packages/brouter/src/spawn-spend.ts`
 - Modify: `packages/brouter/src/index.ts`
 - Test: `packages/brouter/src/spawn-spend.test.ts`
 
 **Interfaces:**
+
 - Consumes: `BudgetPeriodKind`, `BUDGET_PERIODS`, `periodWindow`, `ledgerWindowSpend`, `BudgetPeriod` (Task 1).
 - Produces:
   - `export interface PeriodCaps { daily?: number; weekly?: number; monthly?: number }`
@@ -192,7 +205,11 @@ test('ledger source: own rows, declared periods only, in BUDGET_PERIODS order', 
     { ts: '2026-12-02T09:00:00Z', provider: 'provider-a', costUsd: 3 },
     { ts: '2026-12-28T09:00:00Z', provider: 'provider-b', costUsd: 50 },
   ]);
-  const snap = providerSpendSnapshot('provider-a', { source: 'ledger', path, caps: { monthly: 20, daily: 2 } }, now);
+  const snap = providerSpendSnapshot(
+    'provider-a',
+    { source: 'ledger', path, caps: { monthly: 20, daily: 2 } },
+    now
+  );
   assert.equal(snap.state, 'ok');
   assert.deepEqual(snap.state === 'ok' && snap.periods.map(p => [p.period, p.spentUsd, p.capUsd]), [
     ['daily', 2, 2],
@@ -205,7 +222,11 @@ test('gateway source: config caps win, JSON caps fill, capless periods drop', ()
     weekly: { spent: 4, cap: 10 },
     monthly: { spent: 7 },
   });
-  const snap = providerSpendSnapshot('provider-a', { source: 'gateway', env: 'TEST_SPEND_A', caps: { daily: 3 } }, now);
+  const snap = providerSpendSnapshot(
+    'provider-a',
+    { source: 'gateway', env: 'TEST_SPEND_A', caps: { daily: 3 } },
+    now
+  );
   assert.deepEqual(snap.state === 'ok' && snap.periods.map(p => [p.period, p.spentUsd, p.capUsd]), [
     ['daily', 1, 3],
     ['weekly', 4, 10],
@@ -218,12 +239,18 @@ test('gateway source: legacy {spent,cap} is monthly', () => {
 });
 test('half-shaped or missing reads are unknown, never a zero cap', () => {
   process.env['TEST_SPEND_A'] = '{"daily":{"spent":-1,"cap":5},"weekly":{"spent":3}}';
-  assert.equal(providerSpendSnapshot('provider-a', { source: 'gateway', env: 'TEST_SPEND_A' }, now).state, 'unknown');
+  assert.equal(
+    providerSpendSnapshot('provider-a', { source: 'gateway', env: 'TEST_SPEND_A' }, now).state,
+    'unknown'
+  );
   delete process.env['TEST_SPEND_A'];
-  assert.deepEqual(providerSpendSnapshot('provider-a', { source: 'gateway', env: 'TEST_SPEND_A' }, now), {
-    state: 'unknown',
-    reason: 'TEST_SPEND_A is not set',
-  });
+  assert.deepEqual(
+    providerSpendSnapshot('provider-a', { source: 'gateway', env: 'TEST_SPEND_A' }, now),
+    {
+      state: 'unknown',
+      reason: 'TEST_SPEND_A is not set',
+    }
+  );
   assert.deepEqual(providerSpendSnapshot('provider-a', { source: 'gateway' }, now), {
     state: 'unknown',
     reason: 'providers.provider-a.spend gateway source names no env',
@@ -257,10 +284,12 @@ git commit -m "feat(brouter): per-provider spend snapshots with stacked periods"
 ### Task 3: Fleet pool, stacked-cap filter, decider consumption
 
 **Files:**
+
 - Modify: `packages/brouter/src/spawn-spend.ts`, `packages/brouter/src/spawn-decide.ts`, `packages/brouter/src/index.ts`
 - Test: `packages/brouter/src/spawn-spend.test.ts`, `packages/brouter/src/spawn-decide.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 2 names; existing `budgetFilter`, `BudgetSnapshot`, `BudgetSource`.
 - Produces:
   - `export interface FleetBudgetInput { global: BudgetSnapshot; globalSource?: BudgetSource; globalCaps?: PeriodCaps; providers: Record<string, SpendSnapshot> }`
@@ -277,32 +306,62 @@ Pool rule: a `ledger` `globalSource` → `ledgerWindowSpend` over the periods `g
 const ok = (periods: Array<[BudgetPeriodKind, number, number]>): SpendSnapshot => ({
   state: 'ok',
   source: 'ledger',
-  periods: periods.map(([period, spentUsd, capUsd]) => ({ period, window: periodWindow(period, now), spentUsd, capUsd })),
+  periods: periods.map(([period, spentUsd, capUsd]) => ({
+    period,
+    window: periodWindow(period, now),
+    spentUsd,
+    capUsd,
+  })),
 });
 test('a provider over its own daily cap is removed while the pool has room', () => {
-  const b = fleetBudget({ global: { state: 'unknown', reason: 'x' }, globalCaps: { weekly: 100 },
-    providers: { 'provider-a': ok([['daily', 2, 2]]), 'provider-b': ok([['daily', 1, 5]]) } }, now);
+  const b = fleetBudget(
+    {
+      global: { state: 'unknown', reason: 'x' },
+      globalCaps: { weekly: 100 },
+      providers: { 'provider-a': ok([['daily', 2, 2]]), 'provider-b': ok([['daily', 1, 5]]) },
+    },
+    now
+  );
   assert.deepEqual(stackedBudgetFilter(b, 'provider-a'), {
-    pass: false, reason: 'over budget — provider-a daily $2.00 of $2.00 (ledger)' });
+    pass: false,
+    reason: 'over budget — provider-a daily $2.00 of $2.00 (ledger)',
+  });
   assert.equal(stackedBudgetFilter(b, 'provider-b').pass, true);
 });
 test('an exhausted pool period removes every provider', () => {
-  const b = fleetBudget({ global: { state: 'unknown', reason: 'x' }, globalCaps: { weekly: 3 },
-    providers: { 'provider-a': ok([['weekly', 2, 10]]), 'provider-b': ok([['weekly', 1, 10]]) } }, now);
-  assert.match(stackedBudgetFilter(b, 'provider-b').reason ?? '', /^over budget — fleet weekly \$3\.00 of \$3\.00/);
+  const b = fleetBudget(
+    {
+      global: { state: 'unknown', reason: 'x' },
+      globalCaps: { weekly: 3 },
+      providers: { 'provider-a': ok([['weekly', 2, 10]]), 'provider-b': ok([['weekly', 1, 10]]) },
+    },
+    now
+  );
+  assert.match(
+    stackedBudgetFilter(b, 'provider-b').reason ?? '',
+    /^over budget — fleet weekly \$3\.00 of \$3\.00/
+  );
 });
 test('an unknown provider source passes, journaled', () => {
-  const b = fleetBudget({ global: { state: 'unknown', reason: 'x' },
-    providers: { 'provider-a': { state: 'unknown', reason: 'TEST_SPEND_A is not set' } } }, now);
+  const b = fleetBudget(
+    {
+      global: { state: 'unknown', reason: 'x' },
+      providers: { 'provider-a': { state: 'unknown', reason: 'TEST_SPEND_A is not set' } },
+    },
+    now
+  );
   assert.deepEqual(stackedBudgetFilter(b, 'provider-a'), {
-    pass: true, reason: 'provider-a spend unknown — TEST_SPEND_A is not set' });
+    pass: true,
+    reason: 'provider-a spend unknown — TEST_SPEND_A is not set',
+  });
 });
 ```
 
 In `spawn-decide.test.ts`, add one placeholder fixture that Tasks 3, 5, 6 and 7 all reuse (the file's existing fixtures stay untouched):
 
 ```ts
-const FLEET = parseSpawnFormulaText(`---
+const FLEET = parseSpawnFormulaText(
+  `---
 kind: spawn-formula
 questions:
   isolate_worthwhile: { type: bool }
@@ -318,26 +377,46 @@ lanes:
     - { provider: provider-c, model: model-3, costWeight: 9 }
 ---
 Bounded work stays close.
-`, 'fleet.md');
-const FLEET_INPUT: SpawnDecideInput = { taskDigest: 't', needs: [], candidates: [],
-  budget: { state: 'unknown', reason: 'none' }, formula: FLEET };
+`,
+  'fleet.md'
+);
+const FLEET_INPUT: SpawnDecideInput = {
+  taskDigest: 't',
+  needs: [],
+  candidates: [],
+  budget: { state: 'unknown', reason: 'none' },
+  formula: FLEET,
+};
 // The file's existing `answer(...)` and `fakeJudge(table)` helpers (spawn-decide.test.ts:40-80);
 // `fakeJudge` returns `{ judge, calls }`. Each test builds its own pair so `calls` never leaks.
 const FLEET_ANSWERS = {
   isolate_worthwhile: answer({ type: 'noul', noul: 0.81 }),
   capacity: answer({ choice: 'worker', probabilities: { worker: 0.9 } }),
   profile: answer({ choice: 'feature', probabilities: { feature: 0.75 } }),
-  agent_kind: answer({ choice: 'provider-a/model-1', probabilities: { 'provider-a/model-1': 0.9 } }),
+  agent_kind: answer({
+    choice: 'provider-a/model-1',
+    probabilities: { 'provider-a/model-1': 0.9 },
+  }),
   lane: answer({ choice: 'base', probabilities: { base: 0.9 } }),
 };
-const fleetJudge = (patch: Partial<typeof FLEET_ANSWERS> = {}) => fakeJudge({ ...FLEET_ANSWERS, ...patch });
+const fleetJudge = (patch: Partial<typeof FLEET_ANSWERS> = {}) =>
+  fakeJudge({ ...FLEET_ANSWERS, ...patch });
 
 test('decideSpawn filters on the fleet budget when one is supplied', async () => {
-  const fleet = fleetBudget({ global: { state: 'unknown', reason: 'x' },
-    providers: { 'provider-a': ok([['daily', 9, 9]]) } }, now);
+  const fleet = fleetBudget(
+    {
+      global: { state: 'unknown', reason: 'x' },
+      providers: { 'provider-a': ok([['daily', 9, 9]]) },
+    },
+    now
+  );
   const { judge } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, fleetBudget: fleet, decider: judge });
-  assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason.startsWith('over budget — provider-a daily')));
+  assert.ok(
+    d.filtered?.some(
+      f => f.name === 'provider-a/model-1' && f.reason.startsWith('over budget — provider-a daily')
+    )
+  );
   assert.equal(d.kind, 'provider-b');
 });
 ```
@@ -368,11 +447,13 @@ git commit -m "feat(brouter): stacked fleet budget filter — per provider and p
 ### Task 4: Config surface — spend, periods, sites, re-decide cap
 
 **Files:**
+
 - Modify: `packages/core/src/brouter.ts`, `packages/core/src/providers.ts`, `packages/core/src/config.ts`, `packages/core/src/index.ts`
 - Generated: `packages/cli/schemas/bro.config.schema.json` (via generator)
 - Test: `packages/core/src/brouter.test.ts`, `packages/core/src/providers.test.ts`, `packages/core/src/config-schema.test.ts`
 
 **Interfaces:**
+
 - Produces (core, exported from `index.ts`):
   - `export const SPAWN_SITES = ['delegate', 'convoy', 'loop', 'herdr'] as const; export type SpawnSite = (typeof SPAWN_SITES)[number]`
   - `export interface SpawnPeriodCaps { daily?: number; weekly?: number; monthly?: number }`
@@ -388,16 +469,27 @@ Validation (loud, matching the `rateGate` discipline): a present-but-malformed `
 
 ```ts
 test('per-site mode overrides the global mode', () => {
-  const cfg = parseBrouter({ spawn: { mode: 'shadow', sites: { herdr: 'enforce', loop: 'bogus' } } })!.spawn!;
+  const cfg = parseBrouter({
+    spawn: { mode: 'shadow', sites: { herdr: 'enforce', loop: 'bogus' } },
+  })!.spawn!;
   assert.equal(spawnModeFor(cfg, 'herdr'), 'enforce');
   assert.equal(spawnModeFor(cfg, 'loop'), 'shadow'); // bogus dropped
   assert.equal(spawnModeFor(cfg, 'delegate'), 'shadow');
 });
 test('budget periods and the re-decide cap parse', () => {
-  const s = parseBrouter({ spawn: { mode: 'off', budget: { source: 'ledger', path: 'l.jsonl', periods: { daily: 5, weekly: 20 } }, redecide: { max: 2 } } })!.spawn!;
+  const s = parseBrouter({
+    spawn: {
+      mode: 'off',
+      budget: { source: 'ledger', path: 'l.jsonl', periods: { daily: 5, weekly: 20 } },
+      redecide: { max: 2 },
+    },
+  })!.spawn!;
   assert.deepEqual(s.budget?.periods, { daily: 5, weekly: 20 });
   assert.deepEqual(s.redecide, { max: 2 });
-  assert.equal(parseBrouter({ spawn: { mode: 'off', redecide: { max: 9 } } })!.spawn!.redecide, undefined);
+  assert.equal(
+    parseBrouter({ spawn: { mode: 'off', redecide: { max: 9 } } })!.spawn!.redecide,
+    undefined
+  );
 });
 ```
 
@@ -405,11 +497,22 @@ In `providers.test.ts`:
 
 ```ts
 test('spend parses on a spawnable entry', () => {
-  const e = parseProviderEntry('provider-a', { type: 'cli', command: 'x', spend: { source: 'ledger', path: 'l.jsonl', caps: { daily: 2 } } });
+  const e = parseProviderEntry('provider-a', {
+    type: 'cli',
+    command: 'x',
+    spend: { source: 'ledger', path: 'l.jsonl', caps: { daily: 2 } },
+  });
   assert.deepEqual(e?.spend, { source: 'ledger', path: 'l.jsonl', caps: { daily: 2 } });
 });
 test('malformed spend drops the entry loudly', () => {
-  assert.equal(parseProviderEntry('provider-a', { type: 'cli', command: 'x', spend: { source: 'gateway', env: 'not a var' } }), null);
+  assert.equal(
+    parseProviderEntry('provider-a', {
+      type: 'cli',
+      command: 'x',
+      spend: { source: 'gateway', env: 'not a var' },
+    }),
+    null
+  );
 });
 ```
 
@@ -418,30 +521,69 @@ In `config-schema.test.ts` (inside the existing `describe('validateSchemaValue')
 ```ts
 test('spawn sites, budget periods, re-decide cap and provider spend are schema-valid', () => {
   const brouter = brouterSection.jsonSchema!;
-  assert.deepEqual(validateSchemaValue({ spawn: {
-    sites: { herdr: 'enforce', loop: 'shadow' },
-    redecide: { max: 2 },
-    budget: { source: 'ledger', path: 'l.jsonl', periods: { daily: 5, weekly: 20, monthly: 80 } },
-  } }, brouter, 'brouter'), []);
+  assert.deepEqual(
+    validateSchemaValue(
+      {
+        spawn: {
+          sites: { herdr: 'enforce', loop: 'shadow' },
+          redecide: { max: 2 },
+          budget: {
+            source: 'ledger',
+            path: 'l.jsonl',
+            periods: { daily: 5, weekly: 20, monthly: 80 },
+          },
+        },
+      },
+      brouter,
+      'brouter'
+    ),
+    []
+  );
   const providers = providersSection.jsonSchema!;
-  assert.deepEqual(validateSchemaValue({ 'provider-a': { type: 'cli', command: 'x',
-    spend: { source: 'gateway', env: 'PROVIDER_A_SPEND_JSON', caps: { daily: 2 } } } }, providers, 'providers'), []);
+  assert.deepEqual(
+    validateSchemaValue(
+      {
+        'provider-a': {
+          type: 'cli',
+          command: 'x',
+          spend: { source: 'gateway', env: 'PROVIDER_A_SPEND_JSON', caps: { daily: 2 } },
+        },
+      },
+      providers,
+      'providers'
+    ),
+    []
+  );
 });
 test('the new keys reject bad values by path', () => {
   const brouter = brouterSection.jsonSchema!;
-  const problems = validateSchemaValue({ spawn: {
-    sites: { herdr: 'bogus', nowhere: 'shadow' },
-    redecide: { max: 9 },
-    budget: { source: 'ledger', periods: { hourly: 1 } },
-  } }, brouter, 'brouter');
+  const problems = validateSchemaValue(
+    {
+      spawn: {
+        sites: { herdr: 'bogus', nowhere: 'shadow' },
+        redecide: { max: 9 },
+        budget: { source: 'ledger', periods: { hourly: 1 } },
+      },
+    },
+    brouter,
+    'brouter'
+  );
   const paths = problems.map(p => p.path);
   assert.ok(paths.includes('brouter.spawn.sites.herdr'), JSON.stringify(problems));
-  assert.ok(paths.some(p => p.startsWith('brouter.spawn.sites')) && /nowhere/.test(JSON.stringify(problems)));
+  assert.ok(
+    paths.some(p => p.startsWith('brouter.spawn.sites')) && /nowhere/.test(JSON.stringify(problems))
+  );
   assert.ok(paths.includes('brouter.spawn.redecide.max'), JSON.stringify(problems));
   assert.ok(/hourly/.test(JSON.stringify(problems)));
-  const spend = validateSchemaValue({ 'provider-a': { type: 'cli', command: 'x',
-    spend: { source: 'nowhere' } } }, providersSection.jsonSchema!, 'providers');
-  assert.ok(spend.some(p => p.path.startsWith('providers.provider-a.spend')), JSON.stringify(spend));
+  const spend = validateSchemaValue(
+    { 'provider-a': { type: 'cli', command: 'x', spend: { source: 'nowhere' } } },
+    providersSection.jsonSchema!,
+    'providers'
+  );
+  assert.ok(
+    spend.some(p => p.path.startsWith('providers.provider-a.spend')),
+    JSON.stringify(spend)
+  );
 });
 ```
 
@@ -475,10 +617,12 @@ git commit -m "feat(core): spawn sites, budget periods, provider spend sources, 
 ### Task 5: Walls as filter facts
 
 **Files:**
+
 - Modify: `packages/brouter/src/spawn-formula.ts`, `packages/brouter/src/spawn-decide.ts`, `packages/cli/src/commands/spawn-decide-cmd.ts`
 - Test: `packages/brouter/src/spawn-formula.test.ts`, `packages/brouter/src/spawn-decide.test.ts`, `packages/cli/src/commands/spawn-decide-cmd.test.ts`
 
 **Interfaces:**
+
 - Consumes: `ProviderWall`, `wallText`, `deriveProviderWalls`, `readAgentRegistry` from `@broject/core`.
 - Produces:
   - `SpawnFilters.walls: boolean` — formula key `filters.walls`, default `true`; the unknown-filter message lists `(budget, capability, walls)`.
@@ -495,19 +639,42 @@ test('filters.walls defaults on and can be turned off', () => {
 });
 
 // spawn-decide.test.ts
-const wall = (until?: string): ProviderWall => ({ provider: 'provider-a', cause: until === undefined ? 'quota' : 'rate_limited', ...(until === undefined ? {} : { until }) });
+const wall = (until?: string): ProviderWall => ({
+  provider: 'provider-a',
+  cause: until === undefined ? 'quota' : 'rate_limited',
+  ...(until === undefined ? {} : { until }),
+});
 test('an active wall removes the provider before the model is asked', async () => {
   const { judge } = fleetJudge();
-  const d = await decideSpawn({ ...FLEET_INPUT, now: Date.parse('2026-12-28T15:00:00Z'), walls: [wall('2026-12-28T16:00:00Z')], decider: judge });
-  assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason === 'provider-a walled — rate_limited til 2026-12-28T16:00:00Z'));
+  const d = await decideSpawn({
+    ...FLEET_INPUT,
+    now: Date.parse('2026-12-28T15:00:00Z'),
+    walls: [wall('2026-12-28T16:00:00Z')],
+    decider: judge,
+  });
+  assert.ok(
+    d.filtered?.some(
+      f =>
+        f.name === 'provider-a/model-1' &&
+        f.reason === 'provider-a walled — rate_limited til 2026-12-28T16:00:00Z'
+    )
+  );
 });
 test('a lifted wall keeps the candidate', async () => {
   const { judge } = fleetJudge();
-  const d = await decideSpawn({ ...FLEET_INPUT, now: Date.parse('2026-12-28T17:00:00Z'), walls: [wall('2026-12-28T16:00:00Z')], decider: judge });
+  const d = await decideSpawn({
+    ...FLEET_INPUT,
+    now: Date.parse('2026-12-28T17:00:00Z'),
+    walls: [wall('2026-12-28T16:00:00Z')],
+    decider: judge,
+  });
   assert.ok(!(d.filtered ?? []).some(f => f.name.startsWith('provider-a')));
 });
 test('every candidate walled → fallback with the decider never called', async () => {
-  const walls = ['provider-a', 'provider-b', 'provider-c'].map(provider => ({ provider, cause: 'quota' as const }));
+  const walls = ['provider-a', 'provider-b', 'provider-c'].map(provider => ({
+    provider,
+    cause: 'quota' as const,
+  }));
   const { judge, calls } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, walls, decider: judge });
   assert.equal(d.status, 'fallback');
@@ -515,7 +682,22 @@ test('every candidate walled → fallback with the decider never called', async 
 });
 ```
 
-(`FLEET_INPUT` and `fleetJudge` are Task 3's fixtures; `fleetJudge()` wraps the file's `fakeJudge` and returns `{ judge, calls }`.) In `spawn-decide-cmd.test.ts`: `runSpawnDecision` with an explicit `walls` array forwards it (the scripted decider's `state.lanes` omits the walled provider).
+(`FLEET_INPUT` and `fleetJudge` are Task 3's fixtures; `fleetJudge()` wraps the file's `fakeJudge` and returns `{ judge, calls }`.)
+
+```ts
+// spawn-decide-cmd.test.ts — the explicit walls array forwards to the decider state
+test('runSpawnDecision forwards an explicit walls array', async () => {
+  const { judge, calls } = fleetJudge();
+  await runSpawnDecision({
+    ...FLEET_INPUT,
+    now: Date.parse('2026-12-28T15:00:00Z'),
+    walls: [wall('2026-12-28T16:00:00Z')],
+    decider: judge,
+  });
+  const lanes = (calls[0]!.state as { lanes: Array<{ name: string }> }).lanes;
+  assert.ok(!lanes.some(l => l.name.startsWith('provider-a')), 'walled provider is not offered');
+});
+```
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -541,10 +723,12 @@ git commit -m "feat(brouter): provider walls are hard-filter facts"
 ### Task 6: Failure state and chain restriction in the decider
 
 **Files:**
+
 - Modify: `packages/brouter/src/spawn-decide.ts`, `packages/brouter/src/index.ts`
 - Test: `packages/brouter/src/spawn-decide.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - `export interface SpawnFailure { cause: 'rate_limited' | 'quota'; provider: string; model?: string; resetAt?: string; tried: readonly string[]; attempt: number; parentDecisionId?: string }` — `tried` holds candidate names (`provider/model` or bare provider); `attempt` = re-decides already spent for this step.
   - `SpawnDecideInput.failure?: SpawnFailure` — sent to the model as `state.failure = { cause, provider, model, resetAt, tried, attempt }`; candidates named in `tried` are filtered with reason `already tried — <cause>`.
@@ -555,21 +739,36 @@ git commit -m "feat(brouter): provider walls are hard-filter facts"
 
 ```ts
 test('the failure rides the model state and its candidate is filtered', async () => {
-  const failure: SpawnFailure = { cause: 'rate_limited', provider: 'provider-a', model: 'model-1',
-    resetAt: '2026-12-28T16:00:00Z', tried: ['provider-a/model-1'], attempt: 0, parentDecisionId: 'd-parent' };
+  const failure: SpawnFailure = {
+    cause: 'rate_limited',
+    provider: 'provider-a',
+    model: 'model-1',
+    resetAt: '2026-12-28T16:00:00Z',
+    tried: ['provider-a/model-1'],
+    attempt: 0,
+    parentDecisionId: 'd-parent',
+  };
   const { judge, calls } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, failure, decider: judge });
   const state = calls[0]!.state as { failure: Record<string, unknown> };
   assert.equal(state.failure['cause'], 'rate_limited');
   assert.equal(state.failure['resetAt'], '2026-12-28T16:00:00Z');
-  assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason === 'already tried — rate_limited'));
+  assert.ok(
+    d.filtered?.some(
+      f => f.name === 'provider-a/model-1' && f.reason === 'already tried — rate_limited'
+    )
+  );
   assert.equal(d.parentDecisionId, 'd-parent');
   assert.equal(d.attempt, 1);
 });
 test('restrictTo keeps only the routed chain', async () => {
   const { judge } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, restrictTo: ['provider-b'], decider: judge });
-  assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason === 'outside the routed chain'));
+  assert.ok(
+    d.filtered?.some(
+      f => f.name === 'provider-a/model-1' && f.reason === 'outside the routed chain'
+    )
+  );
 });
 ```
 
@@ -597,10 +796,12 @@ git commit -m "feat(brouter): spawn decider reads failure context and chain boun
 ### Task 7: Static fleet roster — aliases, api metadata, unclassified kinds
 
 **Files:**
+
 - Modify: `packages/brouter/src/spawn-formula.ts`, `packages/brouter/src/spawn-decide.ts`, `packages/cli/src/commands/spawn-decide-cmd.ts`
 - Test: `packages/brouter/src/spawn-formula.test.ts`, `packages/brouter/src/spawn-decide.test.ts`, `packages/cli/src/commands/spawn-decide-cmd.test.ts`
 
 **Interfaces:**
+
 - Consumes: `resolveModelRoute`, `brouterStaticCatalog`, `BrouterConfig`, `BrouterConfigError`, `ProviderSurfaceError` from `@broject/core`.
 - Produces:
   - `SpawnLaneCandidate.alias?: string` — formula entry `{ alias: "<brouter.models id>", costWeight? }`; `alias` and `provider` are exclusive (problem text `provider and alias are exclusive`); alias entries parse with `provider: ''`.
@@ -617,43 +818,109 @@ git commit -m "feat(brouter): spawn decider reads failure context and chain boun
 test('a lane entry may name a brouter.models alias', () => {
   const f = parseSpawnFormulaText(withLanes('base: [{ alias: fast, costWeight: 2 }]'), 't');
   assert.deepEqual(f.lanes['base'], [{ provider: '', alias: 'fast', costWeight: 2 }]);
-  assert.throws(() => parseSpawnFormulaText(withLanes('base: [{ alias: fast, provider: x }]'), 't'), /provider and alias are exclusive/);
+  assert.throws(
+    () => parseSpawnFormulaText(withLanes('base: [{ alias: fast, provider: x }]'), 't'),
+    /provider and alias are exclusive/
+  );
 });
 
 // spawn-decide-cmd.test.ts
 test('aliases resolve through the static index; api entries are metadata only', async () => {
   const providers = {
     'provider-a': { type: 'cli', command: 'run {model}' },
-    'decider-a': { type: 'api', baseUrl: 'https://decider.example.invalid', models: { 'decider-model': API_WIRES[0] } },
+    'decider-a': {
+      type: 'api',
+      baseUrl: 'https://decider.example.invalid',
+      models: { 'decider-model': API_WIRES[0] },
+    },
   } as Record<string, ProviderEntry>;
-  const config = { brouter: { models: { fast: [{ provider: 'provider-a', model: 'model-1' }] },
-    spawn: { mode: 'shadow', formula: formulaFile('base: [{ alias: fast }, { provider: decider-a }]') } } };
-  const run = await runSpawnDecision({ dir, taskDigest: 't', config, providers, decider: scripted, journal: false });
-  assert.ok(scripted.lastLanes()['base'].some(c => c.provider === 'provider-a' && c.model === 'model-1'));
-  assert.ok(run.decision.filtered?.some(f => f.name === 'decider-a' && /decision metadata only/.test(f.reason)));
+  const config = {
+    brouter: {
+      models: { fast: [{ provider: 'provider-a', model: 'model-1' }] },
+      spawn: {
+        mode: 'shadow',
+        formula: formulaFile('base: [{ alias: fast }, { provider: decider-a }]'),
+      },
+    },
+  };
+  const run = await runSpawnDecision({
+    dir,
+    taskDigest: 't',
+    config,
+    providers,
+    decider: scripted,
+    journal: false,
+  });
+  assert.ok(
+    scripted.lastLanes()['base'].some(c => c.provider === 'provider-a' && c.model === 'model-1')
+  );
+  assert.ok(
+    run.decision.filtered?.some(
+      f => f.name === 'decider-a' && /decision metadata only/.test(f.reason)
+    )
+  );
 });
 test('an unconfigured provider or a zero-route alias is an unavailable candidate, never a refusal', async t => {
   const warned: string[] = [];
   t.mock.method(console, 'error', (line: string) => warned.push(line));
-  const providers = { 'provider-a': { type: 'cli', command: 'run {model}', model: 'model-1' } } as Record<string, ProviderEntry>;
-  const config = { brouter: { models: { ghost: [{ provider: 'provider-z', model: 'model-9' }] },
-    spawn: { mode: 'enforce', formula: formulaFile('base: [{ provider: provider-a }, { provider: provider-y }, { alias: ghost }]') } } };
-  const run = await runSpawnDecision({ dir, taskDigest: 't', config, providers, decider: scripted, journal: false });
+  const providers = {
+    'provider-a': { type: 'cli', command: 'run {model}', model: 'model-1' },
+  } as Record<string, ProviderEntry>;
+  const config = {
+    brouter: {
+      models: { ghost: [{ provider: 'provider-z', model: 'model-9' }] },
+      spawn: {
+        mode: 'enforce',
+        formula: formulaFile(
+          'base: [{ provider: provider-a }, { provider: provider-y }, { alias: ghost }]'
+        ),
+      },
+    },
+  };
+  const run = await runSpawnDecision({
+    dir,
+    taskDigest: 't',
+    config,
+    providers,
+    decider: scripted,
+    journal: false,
+  });
   const reasons = Object.fromEntries((run.decision.filtered ?? []).map(f => [f.name, f.reason]));
-  assert.equal(reasons['provider-y'], 'providers.provider-y is not configured — name a configured provider entry');
-  assert.equal(reasons['alias:ghost'], 'brouter.models alias ghost resolves to no configured provider');
+  assert.equal(
+    reasons['provider-y'],
+    'providers.provider-y is not configured — name a configured provider entry'
+  );
+  assert.equal(
+    reasons['alias:ghost'],
+    'brouter.models alias ghost resolves to no configured provider'
+  );
   assert.equal(run.decision.status, 'decided');
   assert.equal(run.decision.kind, 'provider-a');
-  assert.ok(warned.includes('bro: spawn formula lane base: providers.provider-y is not configured — name a configured provider entry — candidate dropped'));
-  assert.ok(warned.includes('bro: spawn formula lane base: brouter.models alias ghost resolves to no configured provider — candidate dropped'));
+  assert.ok(
+    warned.includes(
+      'bro: spawn formula lane base: providers.provider-y is not configured — name a configured provider entry — candidate dropped'
+    )
+  );
+  assert.ok(
+    warned.includes(
+      'bro: spawn formula lane base: brouter.models alias ghost resolves to no configured provider — candidate dropped'
+    )
+  );
 });
 
 // spawn-decide.test.ts
 test('a trusted kind outside the chosen lane falls to the lane head, noted', async () => {
-  const { judge } = fleetJudge({ lane: answer({ choice: 'base', probabilities: { base: 0.9 } }),
-    agent_kind: answer({ choice: 'provider-c/model-3', probabilities: { 'provider-c/model-3': 0.9 } }) });
+  const { judge } = fleetJudge({
+    lane: answer({ choice: 'base', probabilities: { base: 0.9 } }),
+    agent_kind: answer({
+      choice: 'provider-c/model-3',
+      probabilities: { 'provider-c/model-3': 0.9 },
+    }),
+  });
   const d = await decideSpawn({ ...FLEET_INPUT, decider: judge });
-  assert.deepEqual(d.notes, ["agent_kind provider-c/model-3 is not in lane base — the lane's cheapest candidate stands"]);
+  assert.deepEqual(d.notes, [
+    "agent_kind provider-c/model-3 is not in lane base — the lane's cheapest candidate stands",
+  ]);
   assert.equal(d.kind, 'provider-a');
 });
 ```
@@ -686,10 +953,12 @@ git commit -m "feat(brouter): static fleet roster — aliases, api metadata, kin
 ### Task 8: Journal v3 and the read surface
 
 **Files:**
+
 - Modify: `packages/brouter/src/spawn-journal.ts`, `packages/brouter/src/index.ts`, `packages/cli/src/commands/spawn-decide-cmd.ts`, `packages/cli/src/commands/router.ts`
 - Test: `packages/brouter/src/spawn-journal.test.ts`, `packages/cli/src/commands/router-spawn.test.ts`
 
 **Interfaces:**
+
 - Consumes: `openStore`, `routerStorePath`, `migrateStore`, `listDecisions`, `DecisionRow` from `@broject/router-store`; `decisionContextId` (brouter `context.ts`); `card`, `sessionLine`.
 - Produces:
   - `SpawnJournalPayload.version: 3`; new optional fields `site?: SpawnSite`, `parentDecisionId?: string`, `attempt?: number`, `notes?: string[]`. Readers accept versions 2 and 3.
@@ -705,8 +974,15 @@ git commit -m "feat(brouter): static fleet roster — aliases, api metadata, kin
 ```ts
 // spawn-journal.test.ts
 test('a v3 row round-trips with its site and parent link', async () => {
-  const { decisionId } = await journalSpawnDecision({ dir, taskDigest: 'task one', decision: DECISION,
-    mode: 'shadow', site: 'herdr', parentDecisionId: 'd-parent', attempt: 1 });
+  const { decisionId } = await journalSpawnDecision({
+    dir,
+    taskDigest: 'task one',
+    decision: DECISION,
+    mode: 'shadow',
+    site: 'herdr',
+    parentDecisionId: 'd-parent',
+    attempt: 1,
+  });
   const row = await readSpawnRow(dir, decisionId);
   assert.equal(row?.payload.version, 3);
   assert.equal(row?.payload.site, 'herdr');
@@ -715,7 +991,8 @@ test('a v3 row round-trips with its site and parent link', async () => {
   assert.equal(decisionFromPayload(row!.payload).kind, DECISION.kind);
 });
 test('listSpawnRows returns only spawn rows, newest last, bounded', async () => {
-  for (const t of ['a', 'b', 'c']) await journalSpawnDecision({ dir, taskDigest: t, decision: DECISION, mode: 'shadow' });
+  for (const t of ['a', 'b', 'c'])
+    await journalSpawnDecision({ dir, taskDigest: t, decision: DECISION, mode: 'shadow' });
   const rows = await listSpawnRows({ dir, last: 2 });
   assert.equal(rows.length, 2);
   assert.ok(rows[0]!.createdAt <= rows[1]!.createdAt);
@@ -724,16 +1001,30 @@ test('listSpawnRows returns only spawn rows, newest last, bounded', async () => 
 // router-spawn.test.ts
 test('--journal renders one card per seeded row; a bad --last exits 2', async t => {
   const dir = scratchRepo(t); // see below: tmp dir, both XDG roots pinned, chdir, restored in t.after
-  const seeded = { status: 'fallback', reason: 'seeded', probabilities: {}, filtersFired: [], ms: 1 } as SpawnDecision;
+  const seeded = {
+    status: 'fallback',
+    reason: 'seeded',
+    probabilities: {},
+    filtersFired: [],
+    ms: 1,
+  } as SpawnDecision;
   for (const task of ['seed one', 'seed two'])
-    await journalSpawnDecision({ dir, taskDigest: task, decision: seeded, mode: 'shadow', site: 'delegate' });
+    await journalSpawnDecision({
+      dir,
+      taskDigest: task,
+      decision: seeded,
+      mode: 'shadow',
+      site: 'delegate',
+    });
   const lines: string[] = [];
   t.mock.method(console, 'log', (line: string) => lines.push(line));
   await runRouterCommand(['spawn-decide', '--journal', '--last', '5']);
   const out = lines.join('\n');
   assert.equal((out.match(/brouter spawn — fallback/g) ?? []).length, 2);
   assert.equal((out.match(/\(shadow\)/g) ?? []).length, 2);
-  t.mock.method(process, 'exit', (code: number) => { throw new Error(`exit ${code}`); });
+  t.mock.method(process, 'exit', (code: number) => {
+    throw new Error(`exit ${code}`);
+  });
   await assert.rejects(runRouterCommand(['spawn-decide', '--journal', '--last', '0']), /exit 2/);
 });
 ```
@@ -764,14 +1055,17 @@ git commit -m "feat(brouter): spawn journal v3 and the --journal read surface"
 ### Task 9: `siteSpawnVerdict` — per-site mode, chain precedence, one binder
 
 **Files:**
+
 - Create: `packages/cli/src/commands/spawn-site.ts`
 - Modify: `packages/cli/src/commands/spawn-decide-cmd.ts`, `packages/cli/src/commands/delegate.ts`, `packages/cli/src/commands/convoy-run.ts`
 - Test: `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/commands/spawn-decide-cmd.test.ts`, `packages/cli/src/commands/delegate.test.ts`, `packages/cli/src/commands/convoy-run.test.ts`
 
 **Interfaces:**
+
 - Consumes: `spawnModeFor`, `SpawnSite`, `OnWall` (core); Task 3 `fleetBudget`/`providerSpendSnapshot`; Task 8 journal input.
 - Produces:
   - `SpawnAskInput.site: SpawnSite` (required); `SpawnAskInput.failure?`, `restrictTo?`, `decisionId?`, `walls?` pass through to `decideSpawn` / the journal.
+  - `SpawnAskInput.timeoutMs?: number` and `SiteSpawnInput.timeoutMs?: number` — forwarded to `decideSpawn`'s existing deadline seam. Task 15's never-settling-judge case passes `timeoutMs: 20`; no other behaviour change.
   - `export function effectiveSpawnMode(config: unknown, site: SpawnSite): { mode: SpawnMode; demoted?: string }` — `spawnModeFor`, then: `enforce` while `fleet.matrix` is armed at `enforce` (provider set, models non-empty) → `{ mode: 'shadow', demoted: 'fleet.matrix enforce binds this spawn — the spawn decider stays shadow' }`.
   - `SpawnRun.demoted?: string`; `SpawnRun.site: SpawnSite`.
   - `finishRun` (`spawn-decide-cmd.ts:300`) forwards the ask's `site`, plus `decision.parentDecisionId` and `decision.attempt` (Task 6; set when the ask carries a failure, which Task 12 supplies) and `decision.notes` (Task 7), into its `journalSpawnDecision` call, so the v3 payload's `site` / `parentDecisionId` / `attempt` / `notes` are set on every journaled ask. Task 15's replay asserts `payload.site`; this task's `spawn-site.test.ts` pins it first (below).
@@ -786,11 +1080,27 @@ git commit -m "feat(brouter): spawn journal v3 and the --journal read surface"
 
 ```ts
 // spawn-decide-cmd.test.ts
-const decided = { status: 'decided', capacity: 'worker', kind: 'provider-a', model: 'model-1', probabilities: {}, filtersFired: [], ms: 1 } as SpawnDecision;
+const decided = {
+  status: 'decided',
+  capacity: 'worker',
+  kind: 'provider-a',
+  model: 'model-1',
+  probabilities: {},
+  filtersFired: [],
+  ms: 1,
+} as SpawnDecision;
 test('a declared chain binds only the model inside its head provider', () => {
-  assert.deepEqual(spawnBinding(decided, 'enforce', {}, { provider: 'provider-a' }), { spawn: true, model: 'model-1' });
-  assert.deepEqual(spawnBinding(decided, 'enforce', {}, { provider: 'provider-b' }), { spawn: true });
-  assert.deepEqual(spawnBinding(decided, 'enforce', {}, { provider: 'provider-a', model: 'pinned' }), { spawn: true });
+  assert.deepEqual(spawnBinding(decided, 'enforce', {}, { provider: 'provider-a' }), {
+    spawn: true,
+    model: 'model-1',
+  });
+  assert.deepEqual(spawnBinding(decided, 'enforce', {}, { provider: 'provider-b' }), {
+    spawn: true,
+  });
+  assert.deepEqual(
+    spawnBinding(decided, 'enforce', {}, { provider: 'provider-a', model: 'pinned' }),
+    { spawn: true }
+  );
   assert.deepEqual(spawnBinding(decided, 'shadow', {}, undefined), { spawn: true });
 });
 test('fleet.matrix enforce demotes the spawn decider to shadow', () => {
@@ -798,25 +1108,50 @@ test('fleet.matrix enforce demotes the spawn decider to shadow', () => {
   // (provider set, one models row) — copy its shape from the existing fleet.matrix tests
   const config = { brouter: { spawn: { mode: 'enforce' } }, fleet: { matrix: ARMED_MATRIX } };
   assert.deepEqual(effectiveSpawnMode(config, 'delegate'), {
-    mode: 'shadow', demoted: 'fleet.matrix enforce binds this spawn — the spawn decider stays shadow' });
+    mode: 'shadow',
+    demoted: 'fleet.matrix enforce binds this spawn — the spawn decider stays shadow',
+  });
 });
 
 // spawn-site.test.ts — new file; opens with the Global Constraints scratch pin
 // (`mkdtempSync(join(tmpdir(), 'bro-spawn-site-'))`, both XDG roots) before its first test,
 // and every test uses a fresh repo dir under that scratch root
 test('off never decides', async () => {
-  const p = await siteSpawnVerdict({ dir, site: 'loop', taskDigest: 't', config: { brouter: { spawn: { mode: 'off' } } }, decider: counting });
+  const p = await siteSpawnVerdict({
+    dir,
+    site: 'loop',
+    taskDigest: 't',
+    config: { brouter: { spawn: { mode: 'off' } } },
+    decider: counting,
+  });
   assert.deepEqual(p, { mode: 'off', binding: { spawn: true } });
   assert.equal(counting.calls, 0);
 });
 test('per-site enforce binds while the global mode is shadow', async () => {
-  const config = { ...CONFIG, brouter: { spawn: { mode: 'shadow', sites: { delegate: 'enforce' } } } };
-  const p = await siteSpawnVerdict({ dir, site: 'delegate', taskDigest: 't', config, providers: PROVIDERS, decider: scripted });
+  const config = {
+    ...CONFIG,
+    brouter: { spawn: { mode: 'shadow', sites: { delegate: 'enforce' } } },
+  };
+  const p = await siteSpawnVerdict({
+    dir,
+    site: 'delegate',
+    taskDigest: 't',
+    config,
+    providers: PROVIDERS,
+    decider: scripted,
+  });
   assert.equal(p.mode, 'enforce');
   assert.equal(p.binding.provider, 'provider-a');
 });
 test('the site reaches the journal row', async () => {
-  const p = await siteSpawnVerdict({ dir, site: 'convoy', taskDigest: 't', config: SHADOW, providers: PROVIDERS, decider: scripted });
+  const p = await siteSpawnVerdict({
+    dir,
+    site: 'convoy',
+    taskDigest: 't',
+    config: SHADOW,
+    providers: PROVIDERS,
+    decider: scripted,
+  });
   assert.equal((await readSpawnRow(dir, p.decisionId!))?.payload.site, 'convoy');
 });
 
@@ -824,7 +1159,13 @@ test('the site reaches the journal row', async () => {
 test('enforce fills the model of a chain head that pins none', async () => {
   // config = spawnConfig('enforce') + fleet.routing.pinned.chain = [{ provider: LANE_PROVIDER }]
   // where LANE_PROVIDER/LANE_MODEL are the provider and model the file's writeFormula lane
-  // and scriptedDecider already use; run delegate --detach --class pinned
+  // and scriptedDecider already use.
+  const result = await delegate(
+    fx.main,
+    loadAgentEnv(fx.main),
+    { mode: 'detach', class: 'pinned', prompt: LONG_RUN, beadsDir: fx.beads },
+    { config: spawnConfig('enforce'), spawnDecider: scriptedDecider(LANE_MODEL), quiet: true }
+  );
   assert.equal(result.agent.provider, LANE_PROVIDER);
   assert.equal(result.agent.model, LANE_MODEL);
 });
@@ -858,10 +1199,12 @@ git commit -m "feat(cli): one site binder for spawn verdicts — per-site mode, 
 ### Task 10: Herdr site and the pinned decision
 
 **Files:**
+
 - Modify: `packages/cli/src/commands/spawn-site.ts`, `packages/cli/src/commands/spawn-decide-cmd.ts`, `packages/cli/src/commands/agents.ts`, `packages/cli/src/commands/delegate-cli.ts`, `packages/cli/src/commands/delegate.ts`, `packages/cli/src/agent-connectors/types.ts`, `packages/cli/src/agent-connectors/core.ts`, `packages/core/src/agents.ts`
 - Test: `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/commands/agents.test.ts`, `packages/cli/src/commands/router-spawn.test.ts`
 
 **Interfaces:**
+
 - Consumes: `readSpawnRow`, `decisionFromPayload` (Task 8); `siteSpawnVerdict` (Task 9).
 - Produces:
   - Flag `--spawn-decision <id>` on `bro agents run`, `bro agents up <step>`, and `bro fleet delegate --detach` (detach-only, added to `DETACH_ONLY`).
@@ -876,18 +1219,46 @@ git commit -m "feat(cli): one site binder for spawn verdicts — per-site mode, 
 ```ts
 // spawn-site.test.ts
 test('a pinned id binds from its row without re-deciding', async () => {
-  const first = await siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: scripted });
-  const again = await siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, providers: PROVIDERS,
-    decider: counting, pinnedDecisionId: first.decisionId });
+  const first = await siteSpawnVerdict({
+    dir,
+    site: 'herdr',
+    taskDigest: 't',
+    config: ENFORCE,
+    providers: PROVIDERS,
+    decider: scripted,
+  });
+  const again = await siteSpawnVerdict({
+    dir,
+    site: 'herdr',
+    taskDigest: 't',
+    config: ENFORCE,
+    providers: PROVIDERS,
+    decider: counting,
+    pinnedDecisionId: first.decisionId,
+  });
   assert.equal(counting.calls, 0);
   assert.equal(again.decisionId, first.decisionId);
   assert.deepEqual(again.binding, first.binding);
   assert.equal((await listSpawnRows({ dir })).length, 1);
 });
 test('a missing pinned id refuses under enforce and warns under shadow', async () => {
-  await assert.rejects(siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, pinnedDecisionId: 'no-such-id' }),
-    /spawn decision no-such-id is not in the journal/);
-  const p = await siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: SHADOW, pinnedDecisionId: 'no-such-id' });
+  await assert.rejects(
+    siteSpawnVerdict({
+      dir,
+      site: 'herdr',
+      taskDigest: 't',
+      config: ENFORCE,
+      pinnedDecisionId: 'no-such-id',
+    }),
+    /spawn decision no-such-id is not in the journal/
+  );
+  const p = await siteSpawnVerdict({
+    dir,
+    site: 'herdr',
+    taskDigest: 't',
+    config: SHADOW,
+    pinnedDecisionId: 'no-such-id',
+  });
   assert.deepEqual(p.binding, { spawn: true });
 });
 test('an unwritable journal never becomes a refusal', async () => {
@@ -897,10 +1268,24 @@ test('an unwritable journal never becomes a refusal', async () => {
   const prev = process.env['XDG_STATE_HOME'];
   process.env['XDG_STATE_HOME'] = join(blocked, 'state');
   try {
-    const run = await runSpawnDecision({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: scripted });
+    const run = await runSpawnDecision({
+      dir,
+      site: 'herdr',
+      taskDigest: 't',
+      config: ENFORCE,
+      providers: PROVIDERS,
+      decider: scripted,
+    });
     assert.equal(run.journaled, false);
     assert.equal(run.decisionId, undefined);
-    const p = await siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: scripted });
+    const p = await siteSpawnVerdict({
+      dir,
+      site: 'herdr',
+      taskDigest: 't',
+      config: ENFORCE,
+      providers: PROVIDERS,
+      decider: scripted,
+    });
     assert.equal(p.decisionId, undefined);
     assert.equal(p.binding.spawn, true);
     assert.equal(p.binding.provider, 'provider-a'); // decided in-path, unpinned
@@ -914,7 +1299,10 @@ test('the ask --json omits decisionId when the row did not land', async t => {
   const dir = scratchRepo(t);
   writeFileSync(join(dir, 'blocker'), '');
   process.env['XDG_STATE_HOME'] = join(dir, 'blocker', 'state'); // scratchRepo's t.after restores it
-  writeFileSync(join(dir, 'bro.config.json'), JSON.stringify({ brouter: { spawn: { mode: 'enforce' } } }));
+  writeFileSync(
+    join(dir, 'bro.config.json'),
+    JSON.stringify({ brouter: { spawn: { mode: 'enforce' } } })
+  );
   const lines: string[] = [];
   t.mock.method(console, 'log', (line: string) => lines.push(line));
   await runRouterCommand(['spawn-decide', '--task', 'Verify a route', '--json']);
@@ -925,9 +1313,11 @@ test('the ask --json omits decisionId when the row did not land', async t => {
 
 // agents.test.ts — with the file's existing spawn fixture (already XDG-pinned)
 test('--spawn-decision is stamped on the registry entry and re-stamped on respawn', async () => {
-  // run `agents run --spawn-decision d-1 <prompt>` through the fixture's command runner
+  const before = Object.keys(readAgentRegistry(dir));
+  await agents(['run', '--spawn-decision', 'd-1', 'say hi']); // the fixture's in-process run path
+  const molStep = Object.keys(readAgentRegistry(dir)).find(k => !before.includes(k))!;
   assert.equal(readAgentRegistry(dir)[molStep]?.spawnDecision, 'd-1');
-  // respawn the same step with no --spawn-decision through the same runner
+  await agents(['up', molStep]); // respawn, no --spawn-decision
   assert.equal(readAgentRegistry(dir)[molStep]?.spawnDecision, undefined);
 });
 ```
@@ -956,11 +1346,13 @@ git commit -m "feat(cli): herdr spawn site and pinned spawn decisions — one de
 ### Task 11: Loop site
 
 **Files:**
+
 - Create: `packages/cli/src/commands/loop-spawn-verdict.ts`
 - Modify: `packages/cli/src/commands/loop-routing.ts`
 - Test: `packages/cli/src/commands/loop-spawn-verdict.test.ts`
 
 **Interfaces:**
+
 - Consumes: `siteSpawnVerdict`, `SiteRoute`, `boundedSpawnTask`; `resolveLoopLane`, `ResolvedClass`, `ReadyBead`.
 - Produces:
   - `export interface LoopSpawnDeps { verdict: typeof siteSpawnVerdict }`
@@ -974,7 +1366,12 @@ New file `loop-spawn-verdict.test.ts` opens with the Global Constraints scratch 
 
 ```ts
 test('an enforce binding re-resolves the lane with the bound provider', async () => {
-  const deps = { verdict: async () => ({ mode: 'enforce' as const, binding: { spawn: true, provider: 'provider-a', model: 'model-1' } }) };
+  const deps = {
+    verdict: async () => ({
+      mode: 'enforce' as const,
+      binding: { spawn: true, provider: 'provider-a', model: 'model-1' },
+    }),
+  };
   const out = await loopSpawnLane(CTX, BEAD, STATIC_LANE, undefined, deps);
   assert.equal(out.provider, 'provider-a');
 });
@@ -984,23 +1381,45 @@ test('a shadow or field-less binding leaves the lane untouched', async () => {
 });
 test('the bead text, bounded, is the task digest', async () => {
   let seen = '';
-  await loopSpawnLane(CTX, { ...BEAD, title: 'T', description: 'D' }, STATIC_LANE, undefined,
-    { verdict: async i => { seen = i.taskDigest; return { mode: 'off', binding: { spawn: true } }; } });
+  await loopSpawnLane(CTX, { ...BEAD, title: 'T', description: 'D' }, STATIC_LANE, undefined, {
+    verdict: async i => {
+      seen = i.taskDigest;
+      return { mode: 'off', binding: { spawn: true } };
+    },
+  });
   assert.equal(seen, 'T\nD');
 });
 test('an operator --agent is a pin: an enforce binding never overrides it', async () => {
-  const deps = { verdict: async () => ({ mode: 'enforce' as const, binding: { spawn: true, provider: 'provider-a', model: 'model-1' } }) };
+  const deps = {
+    verdict: async () => ({
+      mode: 'enforce' as const,
+      binding: { spawn: true, provider: 'provider-a', model: 'model-1' },
+    }),
+  };
   const pinned = { ...CTX, sel: { ...CTX.sel, agent: 'provider-b-cli {promptFile}' } };
   assert.equal(await loopSpawnLane(pinned, BEAD, STATIC_LANE, undefined, deps), STATIC_LANE);
 });
 test('an operator --agent still propagates a refusal', async () => {
-  const deps = { verdict: async () => { throw new SpawnError('spawn voided — do it in the current session', 'refused'); } };
+  const deps = {
+    verdict: async () => {
+      throw new SpawnError('spawn voided — do it in the current session', 'refused');
+    },
+  };
   const pinned = { ...CTX, sel: { ...CTX.sel, agent: 'provider-b-cli {promptFile}' } };
   await assert.rejects(loopSpawnLane(pinned, BEAD, STATIC_LANE, undefined, deps), /spawn voided/);
 });
 test('loopExplicitPick carries the four pick fields and never the agent template', () => {
-  assert.deepEqual(loopExplicitPick({ agent: 'x {promptFile}', provider: 'provider-b', model: 'model-2', profile: 'p', class: 'c', autoApprove: true }),
-    { provider: 'provider-b', model: 'model-2', profile: 'p', class: 'c' });
+  assert.deepEqual(
+    loopExplicitPick({
+      agent: 'x {promptFile}',
+      provider: 'provider-b',
+      model: 'model-2',
+      profile: 'p',
+      class: 'c',
+      autoApprove: true,
+    }),
+    { provider: 'provider-b', model: 'model-2', profile: 'p', class: 'c' }
+  );
 });
 ```
 
@@ -1030,11 +1449,13 @@ git commit -m "feat(cli): loop spawns ask the decision plane"
 ### Task 12: Re-decision with failure context
 
 **Files:**
+
 - Create: `packages/cli/src/commands/spawn-redecide.ts`
 - Modify: `packages/cli/src/commands/spawn-site.ts`, `packages/cli/src/commands/agents.ts`, `packages/cli/src/agent-connectors/types.ts`, `packages/cli/src/agent-connectors/core.ts`, `packages/core/src/agents.ts`, `packages/core/src/index.ts`
 - Test: `packages/cli/src/commands/spawn-redecide.test.ts`, `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/agent-connectors.test.ts`, `packages/core/src/agents.test.ts`
 
 **Interfaces:**
+
 - Consumes: `SpawnFailure` (Task 6), `AgentRegistryEntry`, `SPAWN_REDECIDE_DEFAULT` (Task 4), `walkChain` / `applySpawnRoute`.
 - Produces:
   - `export interface RedecidedPick { provider: string; model?: string; decisionId: string; attempt: number }` — declared in **`packages/core/src/agents.ts`** beside `SpawnSpec` (`agents.ts:609`) and exported from `packages/core/src/index.ts`, because `SpawnSpec.redecided?: RedecidedPick` lives in core and core never imports from cli. `packages/cli/src/agent-connectors/types.ts` adds `RedecidedPick` to its existing `export type { … } from '@broject/core'` re-export list; cli code imports it from there as it does `SpawnSpec`.
@@ -1054,7 +1475,12 @@ New file `spawn-redecide.test.ts` opens with the Global Constraints scratch pin 
 // packages/core/src/agents.test.ts
 test('nextRedecides: a new pick stamps, a walled respawn carries, a clean exit resets', () => {
   const pick = { provider: 'provider-c', decisionId: 'd-2', attempt: 1 };
-  const walled = { agentId: 'x', backend: 'native', cause: 'rate_limited', redecides: 1 } as AgentRegistryEntry;
+  const walled = {
+    agentId: 'x',
+    backend: 'native',
+    cause: 'rate_limited',
+    redecides: 1,
+  } as AgentRegistryEntry;
   assert.equal(nextRedecides({ redecided: pick }, undefined), 1);
   assert.equal(nextRedecides({}, walled), 1);
   assert.equal(nextRedecides({}, { ...walled, cause: 'quota' }), 1);
@@ -1063,12 +1489,27 @@ test('nextRedecides: a new pick stamps, a walled respawn carries, a clean exit r
   assert.equal(nextRedecides({}, undefined), undefined);
 });
 
-// spawn-redecide.test.ts
-const entry = { id: 'a', molStep: 's', backend: 'native', state: 'dead', cause: 'rate_limited', provider: 'provider-a',
-  model: 'model-1', resetAt: '2026-12-28T16:00:00Z', spawnDecision: 'd-parent' } as AgentRegistryEntry;
+// spawn-redecide.test.ts — real AgentRegistryEntry fields (packages/core/src/agents.ts:842)
+const entry = {
+  agentId: 'herdr-a1',
+  backend: 'herdr',
+  spawnedAt: '2026-12-28T15:00:00Z',
+  cause: 'rate_limited',
+  provider: 'provider-a',
+  model: 'model-1',
+  resetAt: '2026-12-28T16:00:00Z',
+  spawnDecision: 'd-parent',
+} as AgentRegistryEntry;
 test('a walled death becomes failure state', () => {
-  assert.deepEqual(spawnFailureOf(entry), { cause: 'rate_limited', provider: 'provider-a', model: 'model-1',
-    resetAt: '2026-12-28T16:00:00Z', tried: ['provider-a/model-1'], attempt: 0, parentDecisionId: 'd-parent' });
+  assert.deepEqual(spawnFailureOf(entry), {
+    cause: 'rate_limited',
+    provider: 'provider-a',
+    model: 'model-1',
+    resetAt: '2026-12-28T16:00:00Z',
+    tried: ['provider-a/model-1'],
+    attempt: 0,
+    parentDecisionId: 'd-parent',
+  });
   assert.equal(spawnFailureOf({ ...entry, cause: 'crash' }), undefined);
   assert.equal(spawnFailureOf({ ...entry, provider: undefined }), undefined);
 });
@@ -1077,13 +1518,24 @@ test('the cap and an operator park both stop the re-decide', () => {
   assert.equal(redecideAllowed(f, { mode: 'enforce' }), true);
   assert.equal(redecideAllowed({ ...f, attempt: 1 }, { mode: 'enforce' }), false);
   assert.equal(redecideAllowed(f, { mode: 'enforce', redecide: { max: 0 } }), false);
-  assert.equal(redecideAllowed(f, { mode: 'enforce' }, { provider: 'provider-a', onWall: 'park' }), false);
+  assert.equal(
+    redecideAllowed(f, { mode: 'enforce' }, { provider: 'provider-a', onWall: 'park' }),
+    false
+  );
 });
 
 // spawn-site.test.ts
 test('a walled respawn re-decides once, linked to its parent row', async () => {
   seedRegistry(dir, 's', entry);
-  const p = await siteSpawnVerdict({ dir, site: 'convoy', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: scripted, molStep: 's' });
+  const p = await siteSpawnVerdict({
+    dir,
+    site: 'convoy',
+    taskDigest: 't',
+    config: ENFORCE,
+    providers: PROVIDERS,
+    decider: scripted,
+    molStep: 's',
+  });
   const row = await readSpawnRow(dir, p.decisionId!);
   assert.equal(row?.payload.parentDecisionId, 'd-parent');
   assert.equal(row?.payload.attempt, 1);
@@ -1091,7 +1543,15 @@ test('a walled respawn re-decides once, linked to its parent row', async () => {
 });
 test('a spent cap never asks the decider', async () => {
   seedRegistry(dir, 's', { ...entry, redecides: 1 });
-  const p = await siteSpawnVerdict({ dir, site: 'convoy', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: counting, molStep: 's' });
+  const p = await siteSpawnVerdict({
+    dir,
+    site: 'convoy',
+    taskDigest: 't',
+    config: ENFORCE,
+    providers: PROVIDERS,
+    decider: counting,
+    molStep: 's',
+  });
   assert.equal(counting.calls, 0);
   assert.deepEqual(p.binding, { spawn: true });
 });
@@ -1100,29 +1560,44 @@ test('a spent cap never asks the decider', async () => {
 // reusing its fx, conn, death, future, SPEC, cleanup and withStateHome helpers
 const ABC = ['provider-a', 'provider-b', 'provider-c'];
 const ABCD = [...ABC, 'provider-d'];
-const routeOf = (names: readonly string[], onWall: 'park' | 'fallthrough'): NonNullable<SpawnSpec['route']> => ({
+const routeOf = (
+  names: readonly string[],
+  onWall: 'park' | 'fallthrough'
+): NonNullable<SpawnSpec['route']> => ({
   class: 'free',
   onWall,
   candidates: names.map(provider => ({
-    provider, account: provider, model: `model-${provider}`,
+    provider,
+    account: provider,
+    model: `model-${provider}`,
     worker: { kind: 'template', command: 'node {promptFile}' },
   })),
 });
-const pick = (provider: string): RedecidedPick => ({ provider, model: `model-${provider}`, decisionId: 'd-2', attempt: 1 });
+const pick = (provider: string): RedecidedPick => ({
+  provider,
+  model: `model-${provider}`,
+  decisionId: 'd-2',
+  attempt: 1,
+});
 
 test('applySpawnRoute takes an un-walled redecided pick', async () => {
   const f = fx([{ id: 'fx-1', status: 'open' }]);
   await withStateHome(f.root, async () => {
     try {
       patchAgentRegistry(f.main, 'fx-1', death('provider-a'));
-      await conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
-        route: routeOf(ABC, 'fallthrough'), redecided: pick('provider-c') });
+      await conn(f).spawn({
+        ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
+        route: routeOf(ABC, 'fallthrough'),
+        redecided: pick('provider-c'),
+      });
       const e = readAgentRegistry(f.main)['fx-1']!;
       assert.equal(e.provider, 'provider-c');
       assert.equal(e.model, 'model-provider-c');
       assert.equal(e.routeIndex, 2);
       assert.equal(e.redecides, 1);
-    } finally { cleanup(f); }
+    } finally {
+      cleanup(f);
+    }
   });
 });
 test('a walled redecided pick falls back to the shipped walk', async () => {
@@ -1130,12 +1605,17 @@ test('a walled redecided pick falls back to the shipped walk', async () => {
   await withStateHome(f.root, async () => {
     try {
       patchAgentRegistry(f.main, 'fx-1', death('provider-a'));
-      await conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
-        route: routeOf(ABC, 'fallthrough'), redecided: pick('provider-a') });
+      await conn(f).spawn({
+        ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
+        route: routeOf(ABC, 'fallthrough'),
+        redecided: pick('provider-a'),
+      });
       const e = readAgentRegistry(f.main)['fx-1']!;
       assert.equal(e.provider, 'provider-b');
       assert.equal(e.routeIndex, 1);
-    } finally { cleanup(f); }
+    } finally {
+      cleanup(f);
+    }
   });
 });
 test('with no redecided pick, park is byte-identical to the shipped refusal', async () => {
@@ -1151,7 +1631,9 @@ test('with no redecided pick, park is byte-identical to the shipped refusal', as
           /provider-a walled — rate_limited til/.test(err.message) &&
           /held by fx-1/.test(err.message)
       );
-    } finally { cleanup(f); }
+    } finally {
+      cleanup(f);
+    }
   });
 });
 test('a wall storm: three walled respawns ask the decider exactly once', async () => {
@@ -1161,21 +1643,39 @@ test('a wall storm: three walled respawns ask the decider exactly once', async (
       // four candidates: round 1 re-decides to provider-c, rounds 2 and 3 walk to provider-b then provider-d,
       // so the chain never exhausts and every round's spawn succeeds
       const config = { brouter: { spawn: { mode: 'enforce', formula: FLEET_FORMULA_PATH } } };
-      const providers = Object.fromEntries(ABCD
-        .map(p => [p, { type: 'cli', command: 'node {promptFile}', model: `model-${p}` }])) as Record<string, ProviderEntry>;
+      const providers = Object.fromEntries(
+        ABCD.map(p => [p, { type: 'cli', command: 'node {promptFile}', model: `model-${p}` }])
+      ) as Record<string, ProviderEntry>;
       const counting = countingJudge('provider-c/model-provider-c'); // answers worker/base/provider-c, counts decide() calls
       const route = { provider: 'provider-a', chain: ABCD, onWall: 'fallthrough' as const };
       for (const round of [1, 2, 3]) {
         // the previous run dies walled; patchAgentRegistry is a shallow merge, so `redecides` survives the patch
-        patchAgentRegistry(f.main, 'fx-1', death(round === 1 ? 'provider-a' : readAgentRegistry(f.main)['fx-1']!.provider!));
-        const verdict = await siteSpawnVerdict({ dir: f.main, site: 'convoy', taskDigest: 't', config, providers,
-          route, molStep: 'fx-1', decider: counting.judge });
-        await conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
-          route: routeOf(ABCD, 'fallthrough'), ...(verdict.redecided === undefined ? {} : { redecided: verdict.redecided }) });
+        patchAgentRegistry(
+          f.main,
+          'fx-1',
+          death(round === 1 ? 'provider-a' : readAgentRegistry(f.main)['fx-1']!.provider!)
+        );
+        const verdict = await siteSpawnVerdict({
+          dir: f.main,
+          site: 'convoy',
+          taskDigest: 't',
+          config,
+          providers,
+          route,
+          molStep: 'fx-1',
+          decider: counting.judge,
+        });
+        await conn(f).spawn({
+          ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
+          route: routeOf(ABCD, 'fallthrough'),
+          ...(verdict.redecided === undefined ? {} : { redecided: verdict.redecided }),
+        });
         assert.equal(readAgentRegistry(f.main)['fx-1']!.redecides, 1, `round ${round}`);
       }
       assert.equal(counting.calls, 1);
-    } finally { cleanup(f); }
+    } finally {
+      cleanup(f);
+    }
   });
 });
 ```
@@ -1206,11 +1706,13 @@ git commit -m "feat(cli): bounded contextual re-decide on a walled respawn"
 ### Task 13: OpenCode phase 1 — RPC ask and the orchestrator instructions
 
 **Files:**
+
 - Modify: `packages/agent-plugins/opencode/src/rpc.ts`, `packages/agent-plugins/opencode/src/opencode.ts`, `skills/herdr-orchestrate/SKILL.md`
 - Generated: `plugins/opencode/bro/*` (via `npm run gen:plugins`)
 - Test: `packages/agent-plugins/opencode/src/opencode.rpc.test.ts`
 
 **Interfaces:**
+
 - Consumes: the ask's `--json` output (`mode`, `status`, `decisionId`, `line`, `card` — Task 8).
 - Produces:
   - RPC method `spawnDecide`: input `{ task: string (required, non-empty), needs?: string[] }`, `additionalProperties: false`; output `{ status: string; mode: string; decisionId?: string; line: string; card: string }`; declared error `unavailable: { reason: string }`.
@@ -1228,8 +1730,22 @@ test('spawnDecide shells to the CLI surface and returns line + card', async () =
   // the existing 'rpc registration' fixture, with core.exec scripted to return
   // { code: 0, out: JSON.stringify({ mode: 'shadow', status: 'decided', decisionId: 'd-1', line: 'L', card: 'C' }) }
   const out = await impl.spawnDecide({ task: 'do the thing', needs: ['net'] });
-  assert.deepEqual(execArgs, ['router', 'spawn-decide', '--task', 'do the thing', '--needs', 'net', '--json']);
-  assert.deepEqual(out, { mode: 'shadow', status: 'decided', decisionId: 'd-1', line: 'L', card: 'C' });
+  assert.deepEqual(execArgs, [
+    'router',
+    'spawn-decide',
+    '--task',
+    'do the thing',
+    '--needs',
+    'net',
+    '--json',
+  ]);
+  assert.deepEqual(out, {
+    mode: 'shadow',
+    status: 'decided',
+    decisionId: 'd-1',
+    line: 'L',
+    card: 'C',
+  });
 });
 ```
 
@@ -1263,11 +1779,13 @@ git commit -m "feat(opencode): spawnDecide RPC — the orchestrator asks bro bef
 ### Task 14: Fleet formula and operator docs
 
 **Files:**
+
 - Modify: `docs/brouter-spawn.formula.md`, `docs/brouter-spawn-router.md`
 - Generated: the embedded `SPAWN_FORMULA` (via `npm run build`)
 - Test: `packages/brouter/src/spawn-formula.test.ts`
 
 **Interfaces:**
+
 - Consumes: every config key from Task 4; `filters.walls` and `alias` from Tasks 5/7.
 - Produces:
   - The shipped formula declares `filters: { budget: true, capability: true, walls: true }`.
@@ -1278,16 +1796,41 @@ git commit -m "feat(opencode): spawnDecide RPC — the orchestrator asks bro bef
 ```json
 {
   "providers": {
-    "decider-a": { "type": "api", "baseUrl": "https://decider.example.invalid",
-                   "models": { "decider-model": null }, "apiKeyCommand": "secret-tool lookup service decider-a" },
-    "provider-a": { "type": "cli", "command": "provider-a run {model}", "model": "model-1",
-                    "spend": { "source": "ledger", "path": "~/.local/state/bro/spend.jsonl", "caps": { "daily": 5, "weekly": 25 } } },
-    "provider-b": { "type": "acp", "command": "provider-b --acp",
-                    "spend": { "source": "gateway", "env": "PROVIDER_B_SPEND_JSON" } }
+    "decider-a": {
+      "type": "api",
+      "baseUrl": "https://decider.example.invalid",
+      "models": { "decider-model": null },
+      "apiKeyCommand": "secret-tool lookup service decider-a"
+    },
+    "provider-a": {
+      "type": "cli",
+      "command": "provider-a run {model}",
+      "model": "model-1",
+      "spend": {
+        "source": "ledger",
+        "path": "~/.local/state/bro/spend.jsonl",
+        "caps": { "daily": 5, "weekly": 25 }
+      }
+    },
+    "provider-b": {
+      "type": "acp",
+      "command": "provider-b --acp",
+      "spend": { "source": "gateway", "env": "PROVIDER_B_SPEND_JSON" }
+    }
   },
-  "brouter": { "spawn": { "mode": "shadow", "provider": "decider-a",
-    "sites": { "herdr": "enforce" }, "redecide": { "max": 1 },
-    "budget": { "source": "ledger", "path": "~/.local/state/bro/spend.jsonl", "periods": { "weekly": 60, "monthly": 200 } } } }
+  "brouter": {
+    "spawn": {
+      "mode": "shadow",
+      "provider": "decider-a",
+      "sites": { "herdr": "enforce" },
+      "redecide": { "max": 1 },
+      "budget": {
+        "source": "ledger",
+        "path": "~/.local/state/bro/spend.jsonl",
+        "periods": { "weekly": 60, "monthly": 200 }
+      }
+    }
+  }
 }
 ```
 
@@ -1314,7 +1857,8 @@ test('shipped formula lanes are placeholders — no operator or internal names',
     for (const c of entries) {
       if (c.alias !== undefined) continue;
       assert.match(c.provider, PLACEHOLDER_PROVIDER, `lanes.${lane} provider ${c.provider}`);
-      if (c.model !== undefined) assert.match(c.model, PLACEHOLDER_MODEL, `lanes.${lane} model ${c.model}`);
+      if (c.model !== undefined)
+        assert.match(c.model, PLACEHOLDER_MODEL, `lanes.${lane} model ${c.model}`);
     }
   }
 });
@@ -1324,7 +1868,9 @@ test('the operator guide config example is placeholder-only and names no real ho
   const section = text.slice(text.indexOf('## Fleet decision plane'));
   const block = /`{3}json\n([\s\S]*?)\n`{3}/.exec(section)?.[1];
   assert.ok(block !== undefined, 'the Fleet decision plane section carries a json example');
-  const example = JSON.parse(block) as { providers: Record<string, { model?: string; models?: Record<string, unknown> }> };
+  const example = JSON.parse(block) as {
+    providers: Record<string, { model?: string; models?: Record<string, unknown> }>;
+  };
   for (const [name, entry] of Object.entries(example.providers)) {
     assert.match(name, PLACEHOLDER_PROVIDER, `providers.${name}`);
     for (const m of [entry.model, ...Object.keys(entry.models ?? {})].filter(m => m !== undefined))
@@ -1363,9 +1909,11 @@ git commit -m "docs: placeholder fleet spawn formula and decision-plane operator
 ### Task 15: Verify — scripted replay, fail-open edges, operator config smoke
 
 **Files:**
+
 - Test: `packages/cli/src/commands/router-spawn.test.ts`
 
 **Interfaces:**
+
 - Consumes: `runSpawnDecision`, `siteSpawnVerdict`, `listSpawnRows`, `card`, `spawnDecider`, `API_WIRES`.
 - Produces: no new code — tests only.
 
@@ -1377,7 +1925,14 @@ Every test added here starts with `const dir = scratchRepo(t);` (the Task 8 help
 test('replay: five shadow asks journal five self-describing rows, each renders a shadow card', async t => {
   const dir = scratchRepo(t);
   for (const task of ['t1', 't2', 't3', 't4', 't5'])
-    await runSpawnDecision({ dir, site: 'delegate', taskDigest: task, config: SHADOW, providers: PROVIDERS, decider: scripted });
+    await runSpawnDecision({
+      dir,
+      site: 'delegate',
+      taskDigest: task,
+      config: SHADOW,
+      providers: PROVIDERS,
+      decider: scripted,
+    });
   const rows = await listSpawnRows({ dir, last: 5 });
   assert.equal(rows.length, 5);
   for (const r of rows) {
@@ -1391,24 +1946,41 @@ for (const [name, input] of [
   ['no decider', { decider: undefined }],
   ['timeout', { decider: never }],
   ['emptied lanes', { walls: ALL_WALLED }],
+  ['unconfigured lane providers', { providers: {} }], // §2 deviation end-to-end: lanes name providers no config defines
 ] as const) {
   test(`fail-open: ${name} falls back and never refuses`, async t => {
     const dir = scratchRepo(t);
-    const p = await siteSpawnVerdict({ dir, site: 'delegate', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, ...input });
+    const p = await siteSpawnVerdict({
+      dir,
+      site: 'delegate',
+      taskDigest: 't',
+      config: ENFORCE,
+      providers: PROVIDERS,
+      ...input,
+    });
     assert.equal(p.run?.decision.status, 'fallback');
     assert.equal(p.binding.spawn, true);
   });
 }
 test('operator smoke: a pure-config api decider entry resolves with no network', t => {
   const dir = scratchRepo(t);
-  const providers = { 'decider-a': { type: 'api', baseUrl: 'https://decider.example.invalid',
-    models: { 'decider-model': API_WIRES[0] }, model: 'decider-model', apiKeyCommand: 'printf test-key' } } as Record<string, ProviderEntry>;
-  const d = spawnDecider(dir, { mode: 'shadow', provider: 'decider-a' }, providers, { fetch: refuseFetch });
+  const providers = {
+    'decider-a': {
+      type: 'api',
+      baseUrl: 'https://decider.example.invalid',
+      models: { 'decider-model': API_WIRES[0] },
+      model: 'decider-model',
+      apiKeyCommand: 'printf test-key',
+    },
+  } as Record<string, ProviderEntry>;
+  const d = spawnDecider(dir, { mode: 'shadow', provider: 'decider-a' }, providers, {
+    fetch: refuseFetch,
+  });
   assert.ok(d.judge !== undefined, d.unavailable);
 });
 ```
 
-(`never` is a judge whose `decide` returns a promise that never settles; the timeout case needs a short deadline, so this task adds `timeoutMs?: number` to `SpawnAskInput` and `SiteSpawnInput`, forwarded to `decideSpawn`'s existing `timeoutMs` seam, and the case passes `timeoutMs: 20`. `refuseFetch` throws if called. `ALL_WALLED` walls every provider in `PROVIDERS`.)
+(`never` is a judge whose `decide` returns a promise that never settles; the timeout case passes the `timeoutMs: 20` seam **Task 9 added** to `SpawnAskInput` and `SiteSpawnInput` — this task adds no code. `refuseFetch` throws if called. `ALL_WALLED` walls every provider in `PROVIDERS`.)
 
 - [ ] **Step 2: Run them**
 
@@ -1422,8 +1994,8 @@ Expected: all exit 0.
 
 Then the two neutrality gates `check:provider-neutral` does not cover (Global Constraints):
 
-Run: `npm run build && node packages/cli/dist/index.js guard test core-vendor-boundary --event stop | tee "$TMPDIR/core-vendor.txt"; grep -P '^\s+probe:core-vendor\tmiss' "$TMPDIR/core-vendor.txt"`
-Expected: the `grep` prints the `probe:core-vendor` line with `miss` (no vendor term in `packages/core/src`) and exits 0; the guard verdict line is `SKIP`. A `FIRE` names the offending `file:line` — fix it in the owning task.
+Run: `npm run build && node packages/cli/dist/index.js guard test core-vendor-boundary --event stop | tee "$TMPDIR/core-vendor.txt"; grep -P '^\s+probe:core-vendor\tmiss$' "$TMPDIR/core-vendor.txt"`
+Expected: the anchored `grep` prints the `probe:core-vendor` line whose verdict is exactly `miss` (no vendor term in `packages/core/src`) and exits 0; the guard verdict line is `SKIP`. The `$` anchor matters: a clause line of `miss` **with a detail** (e.g. `miss\targs.terms (string[]) required`, a filesystem failure) means the probe could not verify — it must NOT pass this step. A `FIRE` names the offending `file:line` — fix it in the owning task.
 
 Run: `(cd packages/brouter && npx tsx --test src/spawn-formula.test.ts)`
 Expected: PASS — the docs and config-example neutrality tests from Task 14 still hold over the final docs.
