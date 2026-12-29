@@ -1521,16 +1521,6 @@ export function worktreeKeepReason(
   return worktreeKeepVerdict(root, here, main, probe)?.reason;
 }
 
-/** Remove the linked worktree the merged branch was checked out in,
- *  via the main checkout. Returns false when the tree must be kept —
- *  locked (explicit human intent; `work leave` holds the same line even
- *  under --force), dirty/unverifiable, or the removal itself failed.
- *  `worktree remove` refuses trees with ANY extra files (even ignored
- *  ones like node_modules), so a clean porcelain status — no tracked
- *  modifications, no untracked files — is the guard for --force being
- *  safe: only ignored debris remains. The check is config-independent
- *  (`-c status.showUntrackedFiles=all` overrides a user config that
- *  would hide untracked files) and fail-closed. */
 /** The real run's keep message per reason — the dry-run plan prints its
  *  own `would keep` line; the removal's stderr carries the operator
  *  detail (the lock remedy, the cleanliness probe's git stderr). */
@@ -1553,6 +1543,16 @@ function logWorktreeKeep(root: string, here: WorktreeInfo, verdict: WorktreeKeep
   // 'occupied': worktreeOccupied already printed the live detail
 }
 
+/** Remove the linked worktree the merged branch was checked out in,
+ *  via the main checkout. Returns false when the tree must be kept —
+ *  locked (explicit human intent; `work leave` holds the same line even
+ *  under --force), dirty/unverifiable, or the removal itself failed.
+ *  `worktree remove` refuses trees with ANY extra files (even ignored
+ *  ones like node_modules), so a clean porcelain status — no tracked
+ *  modifications, no untracked files — is the guard for --force being
+ *  safe: only ignored debris remains. The check is config-independent
+ *  (`-c status.showUntrackedFiles=all` overrides a user config that
+ *  would hide untracked files) and fail-closed. */
 export function removeMergedWorktree(
   root: string,
   here: WorktreeInfo,
