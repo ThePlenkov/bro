@@ -685,17 +685,40 @@ test('every candidate walled → fallback with the decider never called', async 
 (`FLEET_INPUT` and `fleetJudge` are Task 3's fixtures; `fleetJudge()` wraps the file's `fakeJudge` and returns `{ judge, calls }`.)
 
 ```ts
-// spawn-decide-cmd.test.ts — the explicit walls array forwards to the decider state
+// spawn-decide-cmd.test.ts — the explicit walls array forwards to the decider state.
+// The wiring input is the CLI ask shape (`dir`/`config`/`providers`/`decider`/`journal`),
+// not the pure-decider FLEET_INPUT; the formula comes from the configured file (the file's
+// existing `formulaFile`/`writeFormula` helper), never an inline field.
 test('runSpawnDecision forwards an explicit walls array', async () => {
-  const { judge, calls } = fleetJudge();
+  const providers = {
+    'provider-a': { type: 'cli', command: 'run {model}', model: 'model-1' },
+    'provider-b': { type: 'cli', command: 'run {model}', model: 'model-1' },
+  } as Record<string, ProviderEntry>;
+  const config = {
+    brouter: {
+      spawn: {
+        mode: 'shadow',
+        formula: formulaFile('base: [{ provider: provider-a }, { provider: provider-b }]'),
+      },
+    },
+  };
   await runSpawnDecision({
-    ...FLEET_INPUT,
+    dir,
+    taskDigest: 't',
+    config,
+    providers,
     now: Date.parse('2026-12-28T15:00:00Z'),
     walls: [wall('2026-12-28T16:00:00Z')],
-    decider: judge,
+    decider: scripted,
+    journal: false,
   });
-  const lanes = (calls[0]!.state as { lanes: Array<{ name: string }> }).lanes;
-  assert.ok(!lanes.some(l => l.name.startsWith('provider-a')), 'walled provider is not offered');
+  // state.lanes is the lane map Record<lane, candidates[]> — a walled provider
+  // is absent from every lane's candidate list
+  const lanes = scripted.lastLanes()['base'] as Array<{ provider: string }>;
+  assert.ok(
+    lanes.some(c => c.provider === 'provider-b') && !lanes.some(c => c.provider === 'provider-a'),
+    'walled provider is not offered'
+  );
 });
 ```
 
@@ -1716,8 +1739,9 @@ git commit -m "feat(cli): bounded contextual re-decide on a walled respawn"
 - Consumes: the ask's `--json` output (`mode`, `status`, `decisionId`, `line`, `card` — Task 8).
 - Produces:
   - RPC method `spawnDecide`: input `{ task: string (required, non-empty), needs?: string[] }`, `additionalProperties: false`; output `{ status: string; mode: string; decisionId?: string; line: string; card: string }`; declared error `unavailable: { reason: string }`.
-  - Server impl: `core.exec(['router', 'spawn-decide', '--task', task, ...(needs?.length ? ['--needs', needs.join(',')] : []), '--json'])`; non-zero exit or unparseable JSON → the declared `unavailable` error with the stderr/parse reason.
-  - Skill text (UX, not the gate): before each herdr spawn, run `bro router spawn-decide --task "<digest>" --json`, append its `line` to your visible output, and pass `--spawn-decision <decisionId>` to the `bro agents run` spawn; a `voided`/`current` verdict means do it yourself, no spawn.
+  - The ask surface gains `--site <name>` (parsed in `spawnDecideArgs`, forwarded as `SpawnAskInput.site`): when present the ask resolves the mode through `spawnModeFor` for that site; when absent the ask resolves the global mode only, so a per-site `enforce` never leaks into a site-less ask. The RPC and the skill always pass `--site herdr`, so the ask and the pinned spawn are priced under the same site's mode.
+  - Server impl: `core.exec(['router', 'spawn-decide', '--task', task, ...(needs?.length ? ['--needs', needs.join(',')] : []), '--site', 'herdr', '--json'])`; non-zero exit or unparseable JSON → the declared `unavailable` error with the stderr/parse reason.
+  - Skill text (UX, not the gate): before each herdr spawn, run `bro router spawn-decide --task "<digest>" --site herdr --json`, append its `line` to your visible output, and pass `--spawn-decision <decisionId>` to the `bro agents run` spawn; under `enforce` a `voided`/`current` verdict means do it yourself, no spawn — in `shadow` the verdict is advisory only (shadow never acts): render the line and spawn as originally planned.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1737,6 +1761,8 @@ test('spawnDecide shells to the CLI surface and returns line + card', async () =
     'do the thing',
     '--needs',
     'net',
+    '--site',
+    'herdr',
     '--json',
   ]);
   assert.deepEqual(out, {

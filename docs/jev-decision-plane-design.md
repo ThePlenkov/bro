@@ -26,7 +26,7 @@ ladder are kept exactly as designed and shipped.
 | Unified roster mechanism                                                                      | `providers` registry + `brouter.models` + `bro providers models`    |
 | Judge chain (systemone → llm-judge), wire adapters                                            | `packages/judge`, `packages/providers`                              |
 | herdr as a spawn backend + fleet projector                                                    | `bro agents`, `packages/cli/src/commands/drive.ts`                  |
-| bro ↔ opencode RPC (bro pushes into opencode sessions)                                        | opencode bro adapter (`plugins/bro`)                                |
+| bro ↔ opencode RPC (bro pushes into opencode sessions)                                        | opencode bro adapter (`plugins/opencode/bro`)                       |
 
 Operator-side (config layer only — never bro core): a per-turn skill-router
 plugin in the orchestrating client stays the **fast local path** (no roundtrip).
@@ -40,7 +40,7 @@ It does not decide spawns; bro does.
   provider (`cli`, `acp`) — codex, claude, cursor, opencode, provider-a, … —
   filtered by the capability matrix, not by who happens to be asking; `api`
   entries ride along as decision metadata only.
-- **Budget v2.** Periods `day | week | month`, stacked; global + per-provider
+- **Budget v2.** Periods `daily | weekly | monthly`, stacked; global + per-provider
   caps; **per-provider spend sources** — agents bring their own gateways, each
   entry declares its own (usage read or the local ledger); unknown =
   pass-through, journaled — unchanged.
@@ -97,7 +97,9 @@ It does not decide spawns; bro does.
    never classified fall to the lane's cheapest surviving candidate,
    journaled. Lane candidates may name `brouter.models` aliases; resolution
    goes through the static index; a candidate naming an unconfigured provider
-   stays a config error.
+   is an unavailable candidate — filtered, journaled, warned on stderr —
+   never a thrown refusal (the shipped `resolveCandidate` behavior; only a
+   malformed formula stays a config error).
 3. **Capability matrix.** The task's declared `needs` match against declared
    provider capabilities (connectors, tools, isolation). Source of truth: a
    `capabilities` field on provider entries (builder decision below); an
@@ -140,8 +142,10 @@ It does not decide spawns; bro does.
    - **Enforce binds in bro, not in the client.** bro owns the spawn path, so
      enforcement is mechanical regardless of what the orchestrating client
      does: a voided verdict or `current` launches no child, and an unasked
-     spawn under enforce is refused (or falls back per the ladder),
-     journaled. The skill text telling the agent to ask is UX, not the gate.
+     (unpinned) spawn under enforce decides in-path in bro — one row, the
+     gate holds whatever the client does. The only refusal is a supplied
+     pinned decision id missing from the journal. The skill text telling
+     the agent to ask is UX, not the gate.
 7. **Mode ladder.** Off → shadow → enforce, per call site, exactly as the spawn
    router shipped: **shadow never acts** — it decides, journals, and renders a
    card marked `shadow` while the caller's pick stands; nothing is filtered
@@ -163,8 +167,9 @@ It does not decide spawns; bro does.
     links to its parent decision row. The fleet-routing spec's waste ("a
     rate-limited worker idles until reset while a free-tier provider could run
     the step now") becomes a contextual re-decide instead of a fixed
-    fallthrough. Bounded by design: a capped number of re-decides per task,
-    journaled; `onWall` park/fallthrough keeps its shipped meaning whenever the
+    fallthrough. Bounded by design: a capped number of re-decides per task
+    (operator-configured — `brouter.spawn.redecide.max`, default 1 in the
+    plan), journaled; `onWall` park/fallthrough keeps its shipped meaning whenever the
     decider is off, unavailable, or the cap is spent — the chain walk remains
     the deterministic fallback, never a second routing mechanism.
 
