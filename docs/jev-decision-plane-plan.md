@@ -12,7 +12,12 @@
 
 ## Global Constraints
 
-- Vendor-neutral, OSS-safe: no company names, internal URLs, endpoints or internal model names in code, tests, docs or config examples. Operator specifics are placeholders (`provider-a`, `provider-b`, `decider-a`, `https://decider.example.invalid`). `npm run check:provider-neutral` stays green.
+- Vendor-neutral, OSS-safe: no company names, internal URLs, endpoints or internal model names in code, tests, docs or config examples. Operator specifics are placeholders (`provider-a`, `provider-b`, `decider-a`, `model-1`, `https://decider.example.invalid`). Three gates enforce this, and none of them stands in for another:
+  - **core-vendor probe** (the design's gate for `packages/core`): the `core-vendor` guard probe (`packages/cli/src/guard-probes.ts:166`), armed by the `core-vendor-boundary` guard in `bro.config.json` with that guard's term list. Run it with `npm run build && node packages/cli/dist/index.js guard test core-vendor-boundary --event stop`; every clause line is printed, and the `probe:core-vendor` line must read `miss` (no vendor term in `packages/core/src`). A `FIRE` names the offending `file:line`.
+  - **docs and config-example neutrality test** (Task 14): asserts that the shipped formula lanes and the operator-guide config example use only placeholder names, carry no multi-segment routed model id, and name no URL host outside `.invalid`.
+  - `npm run check:provider-neutral` stays green. Scope note: that script greps only `packages/**/*.ts` for one hard-coded vendor literal; it checks no docs, no config examples and no other names, so it is a regression check, not the neutrality gate.
+- Test isolation: the journal store is global (`${XDG_STATE_HOME:-~/.local/state}/brouter/router.db`, `packages/router-store/src/path.ts`). Every test file this plan creates or extends that can reach the journal, the registry or the user config points both XDG roots at a scratch dir before its first test, as `spawn-journal.test.ts:25` does: `const scratch = scratchDir('<file>-'); process.env['XDG_STATE_HOME'] = join(scratch, 'state'); process.env['XDG_CONFIG_HOME'] = join(scratch, 'config');` (brouter has `scratchDir` in `test-fixtures.ts`; cli files use `mkdtempSync(join(tmpdir(), '<file>-'))`). Each task below names the files this applies to.
+- Design reconciliation (§2 vs Verify): design §2 says "a candidate naming an unconfigured provider stays a config error", while the design's Verify line says "fail-open edges: no spawn refusal anywhere", and the shipped formula's lanes are placeholders an operator may not have configured. This plan keeps the shipped behaviour and pins it: an unconfigured provider name, or an alias with zero routes, is an **unavailable candidate** (filtered, journaled, warned on stderr), never a thrown config error. A *malformed* formula (bad shape, `provider` and `alias` together) stays the shipped config error. Task 7 pins both with tests.
 - Arithmetic is code: dates, period windows, spend sums and cap comparisons never reach the model as questions; the model sees facts.
 - Fail-open: no decider, a throw, a timeout, emptied lanes, an unknown spend source → the shipped `fallback` / pass-through, journaled. The only refusals are enforce-mode: a `voided` verdict, `capacity: current`, a pinned decision id that is not in the journal.
 - Shadow never acts: it decides, journals and renders a card marked `shadow`; nothing is filtered from a live spawn.
@@ -25,10 +30,10 @@
 ## Review Focus
 
 1. **Two deciders armed on one spawn** — `fleet.matrix` at `enforce` and a spawn site at `enforce` on the same spawn. Expected: the spawn decider demotes itself to shadow for that spawn and journals why; exactly one mechanism binds. (Test in Task 9.)
-2. **A week that crosses a month boundary** — 2026-12-28 → 2027-01-04. Expected: weekly spend counts January rows, monthly does not; an unpriced row dated in January does not mark December's monthly spend unknown. (Test in Task 1.)
+2. **A week that crosses a month boundary** — 2026-12-28 → 2027-01-04. Expected: weekly spend counts January rows, monthly does not (priced-only case: a $4 row on 2027-01-02 gives `weekly: 4` for the week of 2026-12-28 and December's `monthly` excludes it); an unpriced row dated in January does not mark December's monthly spend unknown. (Tests in Task 1.)
 3. **A gateway spend read that is half-shaped** — `spent` without any cap, a negative or non-finite number. Expected: that period is dropped (or the source is `unknown`), never read as a zero cap that rejects every candidate. (Test in Task 2.)
-4. **A pinned decision id the journal cannot find** — wrong repo context or an unwritable store. Expected: enforce refuses with a message naming the id; shadow warns and spawns unbound. (Test in Task 10.)
-5. **A wall storm** — the same step dies walled on every respawn. Expected: the re-decide cap holds across respawns because the count lives on the registry entry, then the shipped `onWall` walk takes over unchanged. (Test in Task 12.)
+4. **A pinned decision id the journal cannot find, and a journal that cannot write.** Expected: when the ask's own journal write does not land (`recorded: false`, e.g. an unwritable store), the ask's JSON carries **no** `decisionId`, so the client spawns unpinned and bro decides in-path (fail-open, no refusal). A pin that still misses (wrong repo context, a typo) refuses under enforce with a message naming the id; shadow warns and spawns unbound. (Tests in Task 10.)
+5. **A wall storm** — the same step dies walled on every respawn. Expected: the re-decide cap holds across respawns because `redecides` lives on the registry entry and `commitSpawn` carries it forward on a walled respawn that has no new re-decided pick (it resets only after a non-walled exit); once the cap is spent the shipped `onWall` walk takes over unchanged. Three sequential walled respawns ask the decider exactly once. (Tests in Task 12.)
 
 ---
 
@@ -45,16 +50,17 @@
 | `packages/core/src/brouter.ts` | `brouter.spawn.sites`, `.budget.periods`, `.redecide`, `spawnModeFor` | 4 |
 | `packages/core/src/providers.ts` | `providers.<name>.spend` | 4 |
 | `packages/core/src/config.ts` | JSON-schema fragments for the new keys | 4 |
-| `packages/core/src/agents.ts` | registry provenance: `spawnDecision`, `redecides` | 10, 12 |
+| `packages/core/src/agents.ts` | registry provenance: `spawnDecision`, `redecides`; `RedecidedPick`, `nextRedecides` (core owns the type `SpawnSpec` carries) | 10, 12 |
 | `packages/cli/src/commands/spawn-decide-cmd.ts` | wiring: fleet budget, walls, roster resolution, per-site mode, chain binding, `--journal` | 3, 5, 7, 8, 9 |
 | `packages/cli/src/commands/spawn-site.ts` (new) | `siteSpawnVerdict` — the one call every spawn path makes | 9, 10, 12 |
 | `packages/cli/src/commands/spawn-redecide.ts` (new) | failure state off a registry entry, cap check | 12 |
 | `packages/cli/src/commands/delegate.ts`, `delegate-cli.ts`, `convoy-run.ts` | call `siteSpawnVerdict` | 9, 10 |
-| `packages/cli/src/commands/agents.ts`, `agent-connectors/types.ts`, `agent-connectors/core.ts` | `--spawn-decision`, herdr site, redecided pick in the chain walk | 10, 12 |
+| `packages/cli/src/commands/agents.ts`, `agent-connectors/types.ts`, `agent-connectors/core.ts` | `--spawn-decision`, herdr site, `RedecidedPick` re-export, provenance re-stamp in `commitSpawn`, redecided pick in the chain walk | 10, 12 |
 | `packages/cli/src/commands/loop-spawn-verdict.ts` (new), `loop-routing.ts` | loop site | 11 |
 | `packages/agent-plugins/opencode/src/rpc.ts`, `opencode.ts` | `spawnDecide` RPC method | 13 |
 | `skills/herdr-orchestrate/SKILL.md` | ask-then-pin instructions (UX, not the gate) | 13 |
-| `docs/brouter-spawn.formula.md`, `docs/brouter-spawn-router.md` | fleet formula, operator docs | 14 |
+| `docs/brouter-spawn.formula.md`, `docs/brouter-spawn-router.md` | fleet formula (placeholder lanes), operator docs | 14 |
+| `packages/brouter/src/spawn-formula.test.ts` | walls declared; docs and config-example neutrality test | 14 |
 | `packages/cli/src/commands/router-spawn.test.ts` | scripted replay + fail-open edges + config smoke | 15 |
 
 Tests sit beside their sources as `*.test.ts` (existing files are extended; new sources get a new sibling test file).
@@ -120,10 +126,18 @@ describe('ledgerWindowSpend', () => {
     const weekly = ledgerWindowSpend(path, ['weekly'], Date.parse('2027-01-03T12:00:00Z'));
     assert.equal('state' in weekly ? weekly.state : 'ok', 'unknown'); // unpriced row inside the week
   });
+  test('priced-only crossing week: weekly counts the January row, December monthly does not', () => {
+    const path = writeLedger([
+      { ts: '2027-01-02T09:00:00Z', provider: 'provider-a', costUsd: 4 },
+    ]);
+    // the week of 2026-12-28 (Mon) .. 2027-01-04 (Mon, exclusive), asked from a December day
+    const now = Date.parse('2026-12-30T12:00:00Z');
+    assert.deepEqual(ledgerWindowSpend(path, ['weekly', 'monthly'], now), { weekly: 4, monthly: 0 });
+  });
 });
 ```
 
-`writeLedger(rows)` is a test helper writing JSONL into the file's existing scratch dir.
+`writeLedger(rows)` is a test helper writing JSONL into the file's existing scratch dir. This file reads only explicit ledger paths, never the journal, so it needs no XDG pin.
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -167,6 +181,8 @@ git commit -m "feat(brouter): daily and weekly budget windows beside monthly"
 Rules the tests pin: a `ledger` source reads only rows whose `provider` equals the entry name and emits only periods `caps` declares (no caps → `unknown`, reason `providers.<name>.spend declares no caps`). A `gateway` source reads the env var `src.env` as JSON shaped `{ "<period>": { "spent": n, "cap"?: n } }`, or the legacy `{ "spent": n, "cap": n }` meaning monthly; a period's cap is `caps[period]` when declared, else the JSON `cap`; a period with no cap from either side, or a non-finite/negative number, is dropped; no periods left → `unknown`.
 
 - [ ] **Step 1: Write the failing tests**
+
+New file `spawn-spend.test.ts` opens with the Global Constraints scratch pin (`scratchDir('brouter-spawn-spend-')`, both XDG roots) before its first test; Task 3 adds a `decideSpawn` case to this package, so the pin is in place from the start.
 
 ```ts
 const now = Date.parse('2026-12-28T15:00:00Z');
@@ -305,12 +321,21 @@ Bounded work stays close.
 `, 'fleet.md');
 const FLEET_INPUT: SpawnDecideInput = { taskDigest: 't', needs: [], candidates: [],
   budget: { state: 'unknown', reason: 'none' }, formula: FLEET };
-// `judge`: the file's existing scripted-judge helper, answering capacity=worker, lane=base,
-// agent_kind=provider-a/model-1 at 0.9 — extend its table if it cannot name these ids.
+// The file's existing `answer(...)` and `fakeJudge(table)` helpers (spawn-decide.test.ts:40-80);
+// `fakeJudge` returns `{ judge, calls }`. Each test builds its own pair so `calls` never leaks.
+const FLEET_ANSWERS = {
+  isolate_worthwhile: answer({ type: 'noul', noul: 0.81 }),
+  capacity: answer({ choice: 'worker', probabilities: { worker: 0.9 } }),
+  profile: answer({ choice: 'feature', probabilities: { feature: 0.75 } }),
+  agent_kind: answer({ choice: 'provider-a/model-1', probabilities: { 'provider-a/model-1': 0.9 } }),
+  lane: answer({ choice: 'base', probabilities: { base: 0.9 } }),
+};
+const fleetJudge = (patch: Partial<typeof FLEET_ANSWERS> = {}) => fakeJudge({ ...FLEET_ANSWERS, ...patch });
 
 test('decideSpawn filters on the fleet budget when one is supplied', async () => {
   const fleet = fleetBudget({ global: { state: 'unknown', reason: 'x' },
     providers: { 'provider-a': ok([['daily', 9, 9]]) } }, now);
+  const { judge } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, fleetBudget: fleet, decider: judge });
   assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason.startsWith('over budget — provider-a daily')));
   assert.equal(d.kind, 'provider-b');
@@ -388,7 +413,39 @@ test('malformed spend drops the entry loudly', () => {
 });
 ```
 
-In `config-schema.test.ts`: the `brouter` schema lists `sites`, `redecide` and `budget.periods`; the providers entry schema lists `spend`.
+In `config-schema.test.ts` (inside the existing `describe('validateSchemaValue')`, beside 'spawn budget requires its source…'; the file already pins `XDG_CONFIG_HOME` to a tmp dir and touches no journal; add `providersSection` to its `./config.ts` import):
+
+```ts
+test('spawn sites, budget periods, re-decide cap and provider spend are schema-valid', () => {
+  const brouter = brouterSection.jsonSchema!;
+  assert.deepEqual(validateSchemaValue({ spawn: {
+    sites: { herdr: 'enforce', loop: 'shadow' },
+    redecide: { max: 2 },
+    budget: { source: 'ledger', path: 'l.jsonl', periods: { daily: 5, weekly: 20, monthly: 80 } },
+  } }, brouter, 'brouter'), []);
+  const providers = providersSection.jsonSchema!;
+  assert.deepEqual(validateSchemaValue({ 'provider-a': { type: 'cli', command: 'x',
+    spend: { source: 'gateway', env: 'PROVIDER_A_SPEND_JSON', caps: { daily: 2 } } } }, providers, 'providers'), []);
+});
+test('the new keys reject bad values by path', () => {
+  const brouter = brouterSection.jsonSchema!;
+  const problems = validateSchemaValue({ spawn: {
+    sites: { herdr: 'bogus', nowhere: 'shadow' },
+    redecide: { max: 9 },
+    budget: { source: 'ledger', periods: { hourly: 1 } },
+  } }, brouter, 'brouter');
+  const paths = problems.map(p => p.path);
+  assert.ok(paths.includes('brouter.spawn.sites.herdr'), JSON.stringify(problems));
+  assert.ok(paths.some(p => p.startsWith('brouter.spawn.sites')) && /nowhere/.test(JSON.stringify(problems)));
+  assert.ok(paths.includes('brouter.spawn.redecide.max'), JSON.stringify(problems));
+  assert.ok(/hourly/.test(JSON.stringify(problems)));
+  const spend = validateSchemaValue({ 'provider-a': { type: 'cli', command: 'x',
+    spend: { source: 'nowhere' } } }, providersSection.jsonSchema!, 'providers');
+  assert.ok(spend.some(p => p.path.startsWith('providers.provider-a.spend')), JSON.stringify(spend));
+});
+```
+
+(The `sites` object is closed over `SPAWN_SITES`; `redecide.max` is `{ type: 'integer', minimum: 0, maximum: 3 }`; `periods` is closed over `daily|weekly|monthly`; `spend.source` is an enum of `gateway|ledger` — the shapes these assertions read.)
 
 (`parseBrouter` is the existing parser the `brouter.test.ts` `describe('parseBrouter')` block already calls — match its import.)
 
@@ -440,22 +497,25 @@ test('filters.walls defaults on and can be turned off', () => {
 // spawn-decide.test.ts
 const wall = (until?: string): ProviderWall => ({ provider: 'provider-a', cause: until === undefined ? 'quota' : 'rate_limited', ...(until === undefined ? {} : { until }) });
 test('an active wall removes the provider before the model is asked', async () => {
+  const { judge } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, now: Date.parse('2026-12-28T15:00:00Z'), walls: [wall('2026-12-28T16:00:00Z')], decider: judge });
   assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason === 'provider-a walled — rate_limited til 2026-12-28T16:00:00Z'));
 });
 test('a lifted wall keeps the candidate', async () => {
+  const { judge } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, now: Date.parse('2026-12-28T17:00:00Z'), walls: [wall('2026-12-28T16:00:00Z')], decider: judge });
   assert.ok(!(d.filtered ?? []).some(f => f.name.startsWith('provider-a')));
 });
 test('every candidate walled → fallback with the decider never called', async () => {
   const walls = ['provider-a', 'provider-b', 'provider-c'].map(provider => ({ provider, cause: 'quota' as const }));
+  const { judge, calls } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, walls, decider: judge });
   assert.equal(d.status, 'fallback');
-  assert.equal(judge.calls.length, 0);
+  assert.equal(calls.length, 0);
 });
 ```
 
-(`FLEET_INPUT` and `judge` are Task 3's fixtures.) In `spawn-decide-cmd.test.ts`: `runSpawnDecision` with an explicit `walls` array forwards it (the scripted decider's `state.lanes` omits the walled provider).
+(`FLEET_INPUT` and `fleetJudge` are Task 3's fixtures; `fleetJudge()` wraps the file's `fakeJudge` and returns `{ judge, calls }`.) In `spawn-decide-cmd.test.ts`: `runSpawnDecision` with an explicit `walls` array forwards it (the scripted decider's `state.lanes` omits the walled provider).
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -497,8 +557,9 @@ git commit -m "feat(brouter): provider walls are hard-filter facts"
 test('the failure rides the model state and its candidate is filtered', async () => {
   const failure: SpawnFailure = { cause: 'rate_limited', provider: 'provider-a', model: 'model-1',
     resetAt: '2026-12-28T16:00:00Z', tried: ['provider-a/model-1'], attempt: 0, parentDecisionId: 'd-parent' };
+  const { judge, calls } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, failure, decider: judge });
-  const state = judge.calls[0]!.state as { failure: Record<string, unknown> };
+  const state = calls[0]!.state as { failure: Record<string, unknown> };
   assert.equal(state.failure['cause'], 'rate_limited');
   assert.equal(state.failure['resetAt'], '2026-12-28T16:00:00Z');
   assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason === 'already tried — rate_limited'));
@@ -506,6 +567,7 @@ test('the failure rides the model state and its candidate is filtered', async ()
   assert.equal(d.attempt, 1);
 });
 test('restrictTo keeps only the routed chain', async () => {
+  const { judge } = fleetJudge();
   const d = await decideSpawn({ ...FLEET_INPUT, restrictTo: ['provider-b'], decider: judge });
   assert.ok(d.filtered?.some(f => f.name === 'provider-a/model-1' && f.reason === 'outside the routed chain'));
 });
@@ -543,7 +605,8 @@ git commit -m "feat(brouter): spawn decider reads failure context and chain boun
 - Produces:
   - `SpawnLaneCandidate.alias?: string` — formula entry `{ alias: "<brouter.models id>", costWeight? }`; `alias` and `provider` are exclusive (problem text `provider and alias are exclusive`); alias entries parse with `provider: ''`.
   - Decider guard: an entry still carrying `alias` at `decideSpawn` time is filtered `brouter.models alias <id> is unresolved`.
-  - `resolveCandidates(formula, providers, brouter?: BrouterConfig)` (internal, now takes the brouter section) — expands each alias through `resolveModelRoute(providers, brouter, brouterStaticCatalog(providers), alias)` into concrete candidates with the alias's `costWeight`, in route order; zero routes → unavailable `brouter.models alias <id> resolves to no configured provider`; a thrown `BrouterConfigError` → unavailable with its message.
+  - `resolveCandidates(formula, providers, brouter?: BrouterConfig)` (internal, now takes the brouter section) — expands each alias through `resolveModelRoute(providers, brouter, brouterStaticCatalog(providers), alias)` into concrete candidates with the alias's `costWeight`, in route order, keeping only routes whose provider is configured; zero routes left → unavailable `brouter.models alias <id> resolves to no configured provider`; a thrown `BrouterConfigError` → unavailable with its message. An unresolved alias candidate is named `alias:<id>` in `unavailableCandidates` / `filtered`.
+  - Unconfigured provider name (the Global Constraints reconciliation of design §2): a lane entry naming a provider absent from `providers` stays the shipped unavailable candidate, reason = the `UnknownProviderError` text `providers.<name> is not configured — name a configured provider entry`. It is never thrown, under shadow or enforce. To stay loud, `runSpawnDecision` writes one stderr line per unconfigured-provider or zero-route-alias candidate: `bro: spawn formula lane <lane>: <reason> — candidate dropped`.
   - An `api` entry as a lane candidate → unavailable with reason `providers.<name> is an api entry — decision metadata only, never an offered kind`.
   - `SpawnDecision.notes?: string[]` — a trusted `agent_kind` naming no candidate in the chosen lane appends `agent_kind <kind> is not in lane <lane> — the lane's cheapest candidate stands`.
 
@@ -569,16 +632,33 @@ test('aliases resolve through the static index; api entries are metadata only', 
   assert.ok(scripted.lastLanes()['base'].some(c => c.provider === 'provider-a' && c.model === 'model-1'));
   assert.ok(run.decision.filtered?.some(f => f.name === 'decider-a' && /decision metadata only/.test(f.reason)));
 });
+test('an unconfigured provider or a zero-route alias is an unavailable candidate, never a refusal', async t => {
+  const warned: string[] = [];
+  t.mock.method(console, 'error', (line: string) => warned.push(line));
+  const providers = { 'provider-a': { type: 'cli', command: 'run {model}', model: 'model-1' } } as Record<string, ProviderEntry>;
+  const config = { brouter: { models: { ghost: [{ provider: 'provider-z', model: 'model-9' }] },
+    spawn: { mode: 'enforce', formula: formulaFile('base: [{ provider: provider-a }, { provider: provider-y }, { alias: ghost }]') } } };
+  const run = await runSpawnDecision({ dir, taskDigest: 't', config, providers, decider: scripted, journal: false });
+  const reasons = Object.fromEntries((run.decision.filtered ?? []).map(f => [f.name, f.reason]));
+  assert.equal(reasons['provider-y'], 'providers.provider-y is not configured — name a configured provider entry');
+  assert.equal(reasons['alias:ghost'], 'brouter.models alias ghost resolves to no configured provider');
+  assert.equal(run.decision.status, 'decided');
+  assert.equal(run.decision.kind, 'provider-a');
+  assert.ok(warned.includes('bro: spawn formula lane base: providers.provider-y is not configured — name a configured provider entry — candidate dropped'));
+  assert.ok(warned.includes('bro: spawn formula lane base: brouter.models alias ghost resolves to no configured provider — candidate dropped'));
+});
 
 // spawn-decide.test.ts
 test('a trusted kind outside the chosen lane falls to the lane head, noted', async () => {
-  const d = await decideSpawn({ ...FLEET_INPUT, decider: scriptedWith({ lane: 'base', agent_kind: 'provider-c/model-3' }) });
+  const { judge } = fleetJudge({ lane: answer({ choice: 'base', probabilities: { base: 0.9 } }),
+    agent_kind: answer({ choice: 'provider-c/model-3', probabilities: { 'provider-c/model-3': 0.9 } }) });
+  const d = await decideSpawn({ ...FLEET_INPUT, decider: judge });
   assert.deepEqual(d.notes, ["agent_kind provider-c/model-3 is not in lane base — the lane's cheapest candidate stands"]);
   assert.equal(d.kind, 'provider-a');
 });
 ```
 
-(`withLanes`, `formulaFile`, `scripted.lastLanes`, `scriptedWith` are small helpers each test file adds beside its existing fixtures; `FLEET_INPUT` is Task 3's.) `runSpawnDecision` gains its required `site` field in Task 9, which adds it to this call too.
+(`withLanes`, `formulaFile`, `scripted.lastLanes` are small helpers each test file adds beside its existing fixtures; `FLEET_INPUT` and `fleetJudge` are Task 3's. `spawn-decide-cmd.test.ts` already pins both XDG roots at its top (line 18), so these cases need no extra setup.) `runSpawnDecision` gains its required `site` field in Task 9, which adds it to this call too.
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -587,7 +667,7 @@ Expected: FAIL — `alias` is an unknown key.
 
 - [ ] **Step 3: Implement the parser branch, the alias guard, the note, and alias/api handling in `resolveCandidate`**
 
-`resolveCandidate` dispatches on `candidate.alias === undefined`; every expanded alias route goes through the same concrete path (surface check, `candidateModel`, `capabilities` copied into the matrix), so the capability filter sees aliased candidates exactly like named ones; the api reason is produced by catching `ProviderSurfaceError` where `getProvider(...).type === 'api'`. `runSpawnDecision` reads `brouter` off the loaded config and passes it to `resolveCandidates`.
+`resolveCandidate` dispatches on `candidate.alias === undefined`; every expanded alias route goes through the same concrete path (surface check, `candidateModel`, `capabilities` copied into the matrix), so the capability filter sees aliased candidates exactly like named ones; the api reason is produced by catching `ProviderSurfaceError` where `getProvider(...).type === 'api'`. `runSpawnDecision` reads `brouter` off the loaded config and passes it to `resolveCandidates`, then emits the stderr lines for the unconfigured-provider and zero-route-alias rejections (and only those — an `api` entry or a surface miss is a configured choice, journaled but not warned).
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -613,7 +693,7 @@ git commit -m "feat(brouter): static fleet roster — aliases, api metadata, kin
 - Consumes: `openStore`, `routerStorePath`, `migrateStore`, `listDecisions`, `DecisionRow` from `@broject/router-store`; `decisionContextId` (brouter `context.ts`); `card`, `sessionLine`.
 - Produces:
   - `SpawnJournalPayload.version: 3`; new optional fields `site?: SpawnSite`, `parentDecisionId?: string`, `attempt?: number`, `notes?: string[]`. Readers accept versions 2 and 3.
-  - `JournalSpawnInput` gains `site?: SpawnSite`, `decisionId?: string` (pinned id passed through to `journalDecision`).
+  - `JournalSpawnInput` gains `site?: SpawnSite`, `parentDecisionId?: string`, `attempt?: number`, `notes?: string[]` — copied into the payload. No `decisionId` input: the pinned path (Task 10) writes no row, so nothing would consume one.
   - `export interface SpawnJournalView { decisionId: string; createdAt: number; payload: SpawnJournalPayload }`
   - `export async function listSpawnRows(opts: { dir: string; last?: number }): Promise<SpawnJournalView[]>` — current repo context, spawn rows only (`isSpawnRow`), oldest-first, the newest `last` (default 20).
   - `export async function readSpawnRow(dir: string, decisionId: string): Promise<SpawnJournalView | undefined>`
@@ -625,29 +705,40 @@ git commit -m "feat(brouter): static fleet roster — aliases, api metadata, kin
 ```ts
 // spawn-journal.test.ts
 test('a v3 row round-trips with its site and parent link', async () => {
-  const { decisionId } = await journalSpawnDecision({ dir, taskDigest: 'task one', decision: DECIDED,
-    mode: 'shadow', site: 'herdr' });
+  const { decisionId } = await journalSpawnDecision({ dir, taskDigest: 'task one', decision: DECISION,
+    mode: 'shadow', site: 'herdr', parentDecisionId: 'd-parent', attempt: 1 });
   const row = await readSpawnRow(dir, decisionId);
   assert.equal(row?.payload.version, 3);
   assert.equal(row?.payload.site, 'herdr');
-  assert.equal(decisionFromPayload(row!.payload).kind, DECIDED.kind);
+  assert.equal(row?.payload.parentDecisionId, 'd-parent');
+  assert.equal(row?.payload.attempt, 1);
+  assert.equal(decisionFromPayload(row!.payload).kind, DECISION.kind);
 });
 test('listSpawnRows returns only spawn rows, newest last, bounded', async () => {
-  for (const t of ['a', 'b', 'c']) await journalSpawnDecision({ dir, taskDigest: t, decision: DECIDED, mode: 'shadow' });
+  for (const t of ['a', 'b', 'c']) await journalSpawnDecision({ dir, taskDigest: t, decision: DECISION, mode: 'shadow' });
   const rows = await listSpawnRows({ dir, last: 2 });
   assert.equal(rows.length, 2);
   assert.ok(rows[0]!.createdAt <= rows[1]!.createdAt);
 });
 
 // router-spawn.test.ts
-test('--journal renders a card per row; a bad --last exits 2', async () => {
-  const out = await runRouter(['spawn-decide', '--journal', '--last', '2']);
-  assert.equal((out.stdout.match(/shadow/g) ?? []).length >= 2, true);
-  assert.equal((await runRouter(['spawn-decide', '--journal', '--last', '0'])).code, 2);
+test('--journal renders one card per seeded row; a bad --last exits 2', async t => {
+  const dir = scratchRepo(t); // see below: tmp dir, both XDG roots pinned, chdir, restored in t.after
+  const seeded = { status: 'fallback', reason: 'seeded', probabilities: {}, filtersFired: [], ms: 1 } as SpawnDecision;
+  for (const task of ['seed one', 'seed two'])
+    await journalSpawnDecision({ dir, taskDigest: task, decision: seeded, mode: 'shadow', site: 'delegate' });
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: string) => lines.push(line));
+  await runRouterCommand(['spawn-decide', '--journal', '--last', '5']);
+  const out = lines.join('\n');
+  assert.equal((out.match(/brouter spawn — fallback/g) ?? []).length, 2);
+  assert.equal((out.match(/\(shadow\)/g) ?? []).length, 2);
+  t.mock.method(process, 'exit', (code: number) => { throw new Error(`exit ${code}`); });
+  await assert.rejects(runRouterCommand(['spawn-decide', '--journal', '--last', '0']), /exit 2/);
 });
 ```
 
-(`DECIDED`, `runRouter` are the files' existing fixtures; if `router-spawn.test.ts` has no runner helper, follow its current invocation pattern.)
+(`DECISION` is `spawn-journal.test.ts`'s existing fixture, and that file already pins both XDG roots at line 25. In `router-spawn.test.ts`, extract the existing test's inline setup — `mkdtempSync`, both XDG roots, `chdir`, the `t.after` restore — into a `scratchRepo(t)` helper that returns the dir, and use it in the existing test and in every test this plan adds to the file. The `brouter spawn — <status>` header and the `(shadow)` marker are the strings the existing test already asserts on the card. `journalSpawnDecision` comes from `@broject/brouter`.)
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -683,6 +774,7 @@ git commit -m "feat(brouter): spawn journal v3 and the --journal read surface"
   - `SpawnAskInput.site: SpawnSite` (required); `SpawnAskInput.failure?`, `restrictTo?`, `decisionId?`, `walls?` pass through to `decideSpawn` / the journal.
   - `export function effectiveSpawnMode(config: unknown, site: SpawnSite): { mode: SpawnMode; demoted?: string }` — `spawnModeFor`, then: `enforce` while `fleet.matrix` is armed at `enforce` (provider set, models non-empty) → `{ mode: 'shadow', demoted: 'fleet.matrix enforce binds this spawn — the spawn decider stays shadow' }`.
   - `SpawnRun.demoted?: string`; `SpawnRun.site: SpawnSite`.
+  - `finishRun` (`spawn-decide-cmd.ts:300`) forwards the ask's `site`, plus `decision.parentDecisionId` and `decision.attempt` (Task 6; set when the ask carries a failure, which Task 12 supplies) and `decision.notes` (Task 7), into its `journalSpawnDecision` call, so the v3 payload's `site` / `parentDecisionId` / `attempt` / `notes` are set on every journaled ask. Task 15's replay asserts `payload.site`; this task's `spawn-site.test.ts` pins it first (below).
   - `export function spawnFleetBudget(cfg: BrouterSpawnConfig, providers: Record<string, ProviderEntry>, now: number): FleetBudget` — replaces the bare `spawnBudgetOf` input to `decideSpawn` (the bare snapshot stays as `fleet.global`).
   - `export interface SiteRoute { provider: string; model?: string; chain?: readonly string[]; onWall?: OnWall }`
   - `spawnBinding(decision, mode, explicit = {}, route?: SiteRoute): SpawnBinding` — with `route`: never binds `provider`; binds `model` only when `decision.kind === route.provider`, `route.model === undefined` and `explicit.model === undefined`. `explicit.class` alone no longer blocks (the route carries the class's chain); `model`/`profile` pins still block.
@@ -709,7 +801,9 @@ test('fleet.matrix enforce demotes the spawn decider to shadow', () => {
     mode: 'shadow', demoted: 'fleet.matrix enforce binds this spawn — the spawn decider stays shadow' });
 });
 
-// spawn-site.test.ts
+// spawn-site.test.ts — new file; opens with the Global Constraints scratch pin
+// (`mkdtempSync(join(tmpdir(), 'bro-spawn-site-'))`, both XDG roots) before its first test,
+// and every test uses a fresh repo dir under that scratch root
 test('off never decides', async () => {
   const p = await siteSpawnVerdict({ dir, site: 'loop', taskDigest: 't', config: { brouter: { spawn: { mode: 'off' } } }, decider: counting });
   assert.deepEqual(p, { mode: 'off', binding: { spawn: true } });
@@ -720,6 +814,10 @@ test('per-site enforce binds while the global mode is shadow', async () => {
   const p = await siteSpawnVerdict({ dir, site: 'delegate', taskDigest: 't', config, providers: PROVIDERS, decider: scripted });
   assert.equal(p.mode, 'enforce');
   assert.equal(p.binding.provider, 'provider-a');
+});
+test('the site reaches the journal row', async () => {
+  const p = await siteSpawnVerdict({ dir, site: 'convoy', taskDigest: 't', config: SHADOW, providers: PROVIDERS, decider: scripted });
+  assert.equal((await readSpawnRow(dir, p.decisionId!))?.payload.site, 'convoy');
 });
 
 // delegate.test.ts (beside 'enforce preserves both fields of an explicit class route')
@@ -732,7 +830,7 @@ test('enforce fills the model of a chain head that pins none', async () => {
 });
 ```
 
-(`CONFIG`, `PROVIDERS`, `scripted`, `counting`, `ENFORCE`, `SHADOW` are new fixtures in `spawn-site.test.ts`: a one-lane formula on `provider-a/model-1`, a scripted judge answering it, a judge that counts calls, and the two mode configs. The delegate test reuses that file's `fixture`, `spawnConfig`, `writeFormula`, `scriptedDecider`; bind `LANE_PROVIDER`/`LANE_MODEL` to its existing literals rather than restating them.) The shipped delegate and convoy tests must stay green unchanged.
+(`CONFIG`, `PROVIDERS`, `scripted`, `counting`, `ENFORCE`, `SHADOW` are new fixtures in `spawn-site.test.ts`: a one-lane formula on `provider-a/model-1`, a scripted judge answering it, a judge that counts calls, and the two mode configs. The delegate test reuses that file's `fixture`, `spawnConfig`, `writeFormula`, `scriptedDecider`; bind `LANE_PROVIDER`/`LANE_MODEL` to its existing literals rather than restating them.) The shipped delegate and convoy tests must stay green unchanged. Isolation: `delegate.test.ts` and `convoy-run.test.ts` pin neither XDG root today, and after this task every delegate/convoy spawn under shadow or enforce journals a row — add the Global Constraints scratch pin at the top of both files (before the first test; it changes no existing assertion).
 
 - [ ] **Step 2: Run to verify failure**
 
@@ -760,14 +858,15 @@ git commit -m "feat(cli): one site binder for spawn verdicts — per-site mode, 
 ### Task 10: Herdr site and the pinned decision
 
 **Files:**
-- Modify: `packages/cli/src/commands/spawn-site.ts`, `packages/cli/src/commands/agents.ts`, `packages/cli/src/commands/delegate-cli.ts`, `packages/cli/src/commands/delegate.ts`, `packages/cli/src/agent-connectors/types.ts`, `packages/cli/src/agent-connectors/core.ts`, `packages/core/src/agents.ts`
-- Test: `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/commands/agents.test.ts`
+- Modify: `packages/cli/src/commands/spawn-site.ts`, `packages/cli/src/commands/spawn-decide-cmd.ts`, `packages/cli/src/commands/agents.ts`, `packages/cli/src/commands/delegate-cli.ts`, `packages/cli/src/commands/delegate.ts`, `packages/cli/src/agent-connectors/types.ts`, `packages/cli/src/agent-connectors/core.ts`, `packages/core/src/agents.ts`
+- Test: `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/commands/agents.test.ts`, `packages/cli/src/commands/router-spawn.test.ts`
 
 **Interfaces:**
 - Consumes: `readSpawnRow`, `decisionFromPayload` (Task 8); `siteSpawnVerdict` (Task 9).
 - Produces:
   - Flag `--spawn-decision <id>` on `bro agents run`, `bro agents up <step>`, and `bro fleet delegate --detach` (detach-only, added to `DETACH_ONLY`).
-  - `StepSpawnRequest.spawnDecision?: string`, `SpawnSpec.spawnDecision?: string`, `AgentRegistryEntry.spawnDecision?: string` (core) — stamped at `commitSpawn` beside `routeIndex`; cleared on respawn only by a new stamp.
+  - `StepSpawnRequest.spawnDecision?: string`, `SpawnSpec.spawnDecision?: string`, `AgentRegistryEntry.spawnDecision?: string` (core) — written in `commitSpawn` (`agent-connectors/core.ts:3560-3590`) as `spawnDecision: spec.spawnDecision`, beside `routeIndex: spec.routeIndex`, following the same re-stamp convention as every other provenance field: every spawn and respawn re-stamps it from the spec, so a respawn with no decision clears a stale id instead of keeping the previous run's. Task 12's `spawnFailureOf` therefore always reads the id of the run that actually died walled.
+  - Journal-write failure is fail-open: `finishRun` sets `SpawnRun.decisionId` only when `row.recorded` is true (today it returns `row.decisionId` regardless, `spawn-decide-cmd.ts:313`); the ask's `--json` output omits `decisionId` when the row did not land, and the card renders the id as `unrecorded`. A client that follows the skill text then spawns **unpinned**, and the herdr site decides in-path — no refusal. `siteSpawnVerdict` likewise returns no `decisionId` for an unrecorded row.
   - `siteSpawnVerdict` with `pinnedDecisionId`: reads the row; found → binding computed from `decisionFromPayload(row.payload)` under the site's current mode, **no** `decideSpawn` call, **no** new row, `decisionId` = the pinned id; not found → enforce throws `SpawnError('spawn decision <id> is not in the journal — ask bro router spawn-decide first', 'refused')`, shadow warns on stderr and returns `{ spawn: true }`.
   - Every test in this task uses a fresh repo dir, so `listSpawnRows({ dir })` counts only that test's rows (rows are scoped by the dir's context id).
   - `cmdRun`/`cmdUp` throw the shipped `SpawnError(…, 'config')` for a `!binding.spawn` verdict, and call `siteSpawnVerdict` with `site: 'herdr'` only when the resolved connector name is `herdr`; other connectors are untouched. An unpinned herdr spawn under enforce decides in bro (one row), so the gate holds whatever the client does.
@@ -791,24 +890,58 @@ test('a missing pinned id refuses under enforce and warns under shadow', async (
   const p = await siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: SHADOW, pinnedDecisionId: 'no-such-id' });
   assert.deepEqual(p.binding, { spawn: true });
 });
+test('an unwritable journal never becomes a refusal', async () => {
+  // point the store at a path under a regular file, so the router-store mkdir fails
+  const blocked = join(dir, 'blocker');
+  writeFileSync(blocked, '');
+  const prev = process.env['XDG_STATE_HOME'];
+  process.env['XDG_STATE_HOME'] = join(blocked, 'state');
+  try {
+    const run = await runSpawnDecision({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: scripted });
+    assert.equal(run.journaled, false);
+    assert.equal(run.decisionId, undefined);
+    const p = await siteSpawnVerdict({ dir, site: 'herdr', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, decider: scripted });
+    assert.equal(p.decisionId, undefined);
+    assert.equal(p.binding.spawn, true);
+    assert.equal(p.binding.provider, 'provider-a'); // decided in-path, unpinned
+  } finally {
+    process.env['XDG_STATE_HOME'] = prev;
+  }
+});
 
-// agents.test.ts — with the file's existing spawn fixture
-test('--spawn-decision is stamped on the registry entry', async () => {
+// router-spawn.test.ts
+test('the ask --json omits decisionId when the row did not land', async t => {
+  const dir = scratchRepo(t);
+  writeFileSync(join(dir, 'blocker'), '');
+  process.env['XDG_STATE_HOME'] = join(dir, 'blocker', 'state'); // scratchRepo's t.after restores it
+  writeFileSync(join(dir, 'bro.config.json'), JSON.stringify({ brouter: { spawn: { mode: 'enforce' } } }));
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: string) => lines.push(line));
+  await runRouterCommand(['spawn-decide', '--task', 'Verify a route', '--json']);
+  const out = JSON.parse(lines.join('\n')) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(out, 'decisionId'), false);
+  assert.equal(typeof out['line'], 'string');
+});
+
+// agents.test.ts — with the file's existing spawn fixture (already XDG-pinned)
+test('--spawn-decision is stamped on the registry entry and re-stamped on respawn', async () => {
   // run `agents run --spawn-decision d-1 <prompt>` through the fixture's command runner
   assert.equal(readAgentRegistry(dir)[molStep]?.spawnDecision, 'd-1');
+  // respawn the same step with no --spawn-decision through the same runner
+  assert.equal(readAgentRegistry(dir)[molStep]?.spawnDecision, undefined);
 });
 ```
 
 - [ ] **Step 2: Run to verify failure**
 
-Run: `(cd packages/cli && npx tsx --test src/commands/spawn-site.test.ts src/commands/agents.test.ts)`
-Expected: FAIL — pinned id ignored (a second row lands); `--spawn-decision` is an unknown positional.
+Run: `(cd packages/cli && npx tsx --test src/commands/spawn-site.test.ts src/commands/agents.test.ts src/commands/router-spawn.test.ts)`
+Expected: FAIL — pinned id ignored (a second row lands); `--spawn-decision` is an unknown positional; an unrecorded ask still reports a `decisionId`.
 
-- [ ] **Step 3: Implement the pinned branch, the flags, the provenance fields and the herdr gate in `cmdRun`/`cmdUp`**
+- [ ] **Step 3: Implement the pinned branch, the flags, the provenance fields (re-stamped in `commitSpawn`), the recorded-only `decisionId` in `finishRun` and the ask's JSON, and the herdr gate in `cmdRun`/`cmdUp`**
 
 - [ ] **Step 4: Run to verify pass**
 
-Run: `(cd packages/cli && npx tsx --test src/commands/spawn-site.test.ts src/commands/agents.test.ts src/commands/delegate.test.ts) && npx nx run core:test`
+Run: `(cd packages/cli && npx tsx --test src/commands/spawn-site.test.ts src/commands/agents.test.ts src/commands/delegate.test.ts src/commands/router-spawn.test.ts) && npx nx run core:test`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -831,10 +964,13 @@ git commit -m "feat(cli): herdr spawn site and pinned spawn decisions — one de
 - Consumes: `siteSpawnVerdict`, `SiteRoute`, `boundedSpawnTask`; `resolveLoopLane`, `ResolvedClass`, `ReadyBead`.
 - Produces:
   - `export interface LoopSpawnDeps { verdict: typeof siteSpawnVerdict }`
-  - `export async function loopSpawnLane(ctx: Ctx, bead: ReadyBead, lane: LoopLane, route: ResolvedClass | undefined, deps?: LoopSpawnDeps): Promise<LoopLane>` — asks with `site: 'loop'`, `taskDigest: boundedSpawnTask(bead.title + '\n' + (bead.description ?? ''))`, `explicit: ctx.sel`, `route` mapped like Task 9, `molStep: bead.id`; a binding with `provider`/`model` re-resolves `resolveLoopLane(ctx.env, { ...ctx.sel, ...binding fields }, ctx.cfg, route)`; no binding fields → `lane` unchanged; a refusal propagates (the loop's existing refusal handling owns it).
+  - `export async function loopSpawnLane(ctx: Ctx, bead: ReadyBead, lane: LoopLane, route: ResolvedClass | undefined, deps?: LoopSpawnDeps): Promise<LoopLane>` — asks with `site: 'loop'`, `taskDigest: boundedSpawnTask(bead.title + '\n' + (bead.description ?? ''))`, `explicit: loopExplicitPick(ctx.sel)`, `route` mapped like Task 9, `molStep: bead.id`; a binding with `provider`/`model` re-resolves `resolveLoopLane(ctx.env, { ...ctx.sel, ...binding fields }, ctx.cfg, route)`; no binding fields → `lane` unchanged; a refusal propagates (the loop's existing refusal handling owns it).
+  - `export function loopExplicitPick(sel: LoopLaneSel): ExplicitSpawnPick` — copies `provider`, `model`, `profile`, `class` (`ExplicitSpawnPick` is exported from `spawn-decide-cmd.ts` for this). `LoopLaneSel.agent` (`loop-args.ts:16`) has no `ExplicitSpawnPick` field, so passing `ctx.sel` straight through would let an enforce binding override `--agent`. Rule: an operator `--agent` (or `loop.agent` template) is a pin — when `ctx.sel.agent !== undefined`, the verdict is still asked (journaled, card rendered) and a refusal still propagates, exactly like a `--provider` pin, but its `provider`/`model` fields are never applied and `lane` returns unchanged.
   - `resolveBeadLane` calls `loopSpawnLane` on its final lane except when `opts.router === false` (dry-run never spends a judge call).
 
 - [ ] **Step 1: Write the failing tests**
+
+New file `loop-spawn-verdict.test.ts` opens with the Global Constraints scratch pin (`mkdtempSync(join(tmpdir(), 'bro-loop-spawn-verdict-'))`, both XDG roots) before its first test.
 
 ```ts
 test('an enforce binding re-resolves the lane with the bound provider', async () => {
@@ -851,6 +987,20 @@ test('the bead text, bounded, is the task digest', async () => {
   await loopSpawnLane(CTX, { ...BEAD, title: 'T', description: 'D' }, STATIC_LANE, undefined,
     { verdict: async i => { seen = i.taskDigest; return { mode: 'off', binding: { spawn: true } }; } });
   assert.equal(seen, 'T\nD');
+});
+test('an operator --agent is a pin: an enforce binding never overrides it', async () => {
+  const deps = { verdict: async () => ({ mode: 'enforce' as const, binding: { spawn: true, provider: 'provider-a', model: 'model-1' } }) };
+  const pinned = { ...CTX, sel: { ...CTX.sel, agent: 'provider-b-cli {promptFile}' } };
+  assert.equal(await loopSpawnLane(pinned, BEAD, STATIC_LANE, undefined, deps), STATIC_LANE);
+});
+test('an operator --agent still propagates a refusal', async () => {
+  const deps = { verdict: async () => { throw new SpawnError('spawn voided — do it in the current session', 'refused'); } };
+  const pinned = { ...CTX, sel: { ...CTX.sel, agent: 'provider-b-cli {promptFile}' } };
+  await assert.rejects(loopSpawnLane(pinned, BEAD, STATIC_LANE, undefined, deps), /spawn voided/);
+});
+test('loopExplicitPick carries the four pick fields and never the agent template', () => {
+  assert.deepEqual(loopExplicitPick({ agent: 'x {promptFile}', provider: 'provider-b', model: 'model-2', profile: 'p', class: 'c', autoApprove: true }),
+    { provider: 'provider-b', model: 'model-2', profile: 'p', class: 'c' });
 });
 ```
 
@@ -881,22 +1031,38 @@ git commit -m "feat(cli): loop spawns ask the decision plane"
 
 **Files:**
 - Create: `packages/cli/src/commands/spawn-redecide.ts`
-- Modify: `packages/cli/src/commands/spawn-site.ts`, `packages/cli/src/commands/agents.ts`, `packages/cli/src/agent-connectors/types.ts`, `packages/cli/src/agent-connectors/core.ts`, `packages/core/src/agents.ts`
-- Test: `packages/cli/src/commands/spawn-redecide.test.ts`, `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/agent-connectors.test.ts`
+- Modify: `packages/cli/src/commands/spawn-site.ts`, `packages/cli/src/commands/agents.ts`, `packages/cli/src/agent-connectors/types.ts`, `packages/cli/src/agent-connectors/core.ts`, `packages/core/src/agents.ts`, `packages/core/src/index.ts`
+- Test: `packages/cli/src/commands/spawn-redecide.test.ts`, `packages/cli/src/commands/spawn-site.test.ts`, `packages/cli/src/agent-connectors.test.ts`, `packages/core/src/agents.test.ts`
 
 **Interfaces:**
 - Consumes: `SpawnFailure` (Task 6), `AgentRegistryEntry`, `SPAWN_REDECIDE_DEFAULT` (Task 4), `walkChain` / `applySpawnRoute`.
 - Produces:
-  - `AgentRegistryEntry.redecides?: number` (core) — stamped at `commitSpawn` from `SpawnSpec.redecided?.attempt`.
-  - `export interface RedecidedPick { provider: string; model?: string; decisionId: string; attempt: number }` in `agent-connectors/types.ts`; `SpawnSpec.redecided?: RedecidedPick`; `StepSpawnRequest.redecided?: RedecidedPick`; `SiteSpawnPick.redecided?: RedecidedPick`.
-  - `export function spawnFailureOf(entry: AgentRegistryEntry | undefined): SpawnFailure | undefined` — only `cause` `rate_limited` | `quota` with a `provider`; `tried` = `[provider/model]` (bare provider when no model); `attempt` = `entry.redecides ?? 0`; `parentDecisionId` = `entry.spawnDecision`.
+  - `export interface RedecidedPick { provider: string; model?: string; decisionId: string; attempt: number }` — declared in **`packages/core/src/agents.ts`** beside `SpawnSpec` (`agents.ts:609`) and exported from `packages/core/src/index.ts`, because `SpawnSpec.redecided?: RedecidedPick` lives in core and core never imports from cli. `packages/cli/src/agent-connectors/types.ts` adds `RedecidedPick` to its existing `export type { … } from '@broject/core'` re-export list; cli code imports it from there as it does `SpawnSpec`.
+  - `SpawnSpec.redecided?: RedecidedPick`; `StepSpawnRequest.redecided?: RedecidedPick`; `SiteSpawnPick.redecided?: RedecidedPick`.
+  - `AgentRegistryEntry.redecides?: number` (core) — re-decides already spent on this step.
+  - `export function nextRedecides(spec: Pick<SpawnSpec, 'redecided'>, existing: AgentRegistryEntry | undefined): number | undefined` (core, `agents.ts`, pure) — the stamp rule `commitSpawn` uses: `spec.redecided !== undefined` → `spec.redecided.attempt`; else the existing entry died walled (`existing.cause` is `rate_limited` | `quota`) → `existing.redecides` carried forward unchanged; else (no entry, or a non-walled exit: clean exit, crash, operator stop) → `undefined` (reset). `commitSpawn` (`agent-connectors/core.ts:3560-3590`) writes `redecides: nextRedecides(spec, existing)` in the same provenance block as `routeIndex`; it must be computed from `existing` before that block clears `cause`/`resetAt`. Without the carry, a cap-spent spawn that walks the chain would stamp `undefined`, the count would reset to 0, and a wall storm would alternate re-decide and walk forever.
+  - `export function spawnFailureOf(entry: AgentRegistryEntry | undefined): SpawnFailure | undefined` — only `cause` `rate_limited` | `quota` with a `provider` (design §10 also names "a capability miss discovered at runtime"; no shipped classifier stamps such a cause on a registry entry, so it is out of this slice — `SpawnFailure.cause` and `nextRedecides`' walled set widen together when one exists); `tried` = `[provider/model]` (bare provider when no model); `attempt` = `entry.redecides ?? 0`; `parentDecisionId` = `entry.spawnDecision`.
   - `export function redecideAllowed(failure: SpawnFailure, cfg: BrouterSpawnConfig, route?: SiteRoute): boolean` — `failure.attempt < (cfg.redecide?.max ?? SPAWN_REDECIDE_DEFAULT)` and `route?.onWall !== 'park'` (an operator `park` is honored; the re-decide only replaces a `fallthrough` walk or an unrouted spawn).
   - `siteSpawnVerdict`, when `molStep` is set and `redecideAllowed`: decides with `failure` and, if `route.chain` is set, `restrictTo: route.chain`; under enforce a decided verdict returns `redecided = { provider: kind, model, decisionId, attempt: failure.attempt + 1 }`. Cap spent or decider off → no decide, `{ spawn: true }`, the shipped walk.
   - `applySpawnRoute`: when `spec.redecided` names an un-walled candidate of `route.candidates`, that index is taken; otherwise `walkChain` runs exactly as shipped.
 
 - [ ] **Step 1: Write the failing tests**
 
+New file `spawn-redecide.test.ts` opens with the Global Constraints scratch pin (`mkdtempSync(join(tmpdir(), 'bro-spawn-redecide-'))`, both XDG roots). `spawn-site.test.ts` is pinned since Task 9; `agent-connectors.test.ts` cases below run inside the file's `withStateHome`/`withLedgerFixture` helpers (`agent-connectors.test.ts:5041-5060`), which pin `XDG_STATE_HOME` per test.
+
 ```ts
+// packages/core/src/agents.test.ts
+test('nextRedecides: a new pick stamps, a walled respawn carries, a clean exit resets', () => {
+  const pick = { provider: 'provider-c', decisionId: 'd-2', attempt: 1 };
+  const walled = { agentId: 'x', backend: 'native', cause: 'rate_limited', redecides: 1 } as AgentRegistryEntry;
+  assert.equal(nextRedecides({ redecided: pick }, undefined), 1);
+  assert.equal(nextRedecides({}, walled), 1);
+  assert.equal(nextRedecides({}, { ...walled, cause: 'quota' }), 1);
+  assert.equal(nextRedecides({}, { ...walled, cause: 'crash' }), undefined);
+  assert.equal(nextRedecides({}, { ...walled, cause: undefined }), undefined);
+  assert.equal(nextRedecides({}, undefined), undefined);
+});
+
 // spawn-redecide.test.ts
 const entry = { id: 'a', molStep: 's', backend: 'native', state: 'dead', cause: 'rate_limited', provider: 'provider-a',
   model: 'model-1', resetAt: '2026-12-28T16:00:00Z', spawnDecision: 'd-parent' } as AgentRegistryEntry;
@@ -930,28 +1096,98 @@ test('a spent cap never asks the decider', async () => {
   assert.deepEqual(p.binding, { spawn: true });
 });
 
-// agent-connectors.test.ts
-test('applySpawnRoute takes an un-walled redecided pick, else walks as shipped', () => {
-  // route.candidates = [provider-a, provider-b, provider-c], wall on provider-a, onWall fallthrough
-  // redecided { provider: 'provider-c' } → spec.provider 'provider-c', spec.routeIndex 2
-  // redecided { provider: 'provider-a' } (walled) → spec.provider 'provider-b' (shipped walk)
+// agent-connectors.test.ts — inside describe('fleet chain walk spawn integration'),
+// reusing its fx, conn, death, future, SPEC, cleanup and withStateHome helpers
+const ABC = ['provider-a', 'provider-b', 'provider-c'];
+const ABCD = [...ABC, 'provider-d'];
+const routeOf = (names: readonly string[], onWall: 'park' | 'fallthrough'): NonNullable<SpawnSpec['route']> => ({
+  class: 'free',
+  onWall,
+  candidates: names.map(provider => ({
+    provider, account: provider, model: `model-${provider}`,
+    worker: { kind: 'template', command: 'node {promptFile}' },
+  })),
 });
-test('with no redecided pick, park and fallthrough are byte-identical to the shipped walk', () => {
-  // park: wall on the head → assert.throws(..., { message }) where `message` is the literal the
-  //   existing park test in this file already pins for the same fixture
-  // fallthrough: wall on the head → assert.deepEqual of spec.{provider, model, routeIndex} to the
-  //   values the existing fallthrough test pins
+const pick = (provider: string): RedecidedPick => ({ provider, model: `model-${provider}`, decisionId: 'd-2', attempt: 1 });
+
+test('applySpawnRoute takes an un-walled redecided pick', async () => {
+  const f = fx([{ id: 'fx-1', status: 'open' }]);
+  await withStateHome(f.root, async () => {
+    try {
+      patchAgentRegistry(f.main, 'fx-1', death('provider-a'));
+      await conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
+        route: routeOf(ABC, 'fallthrough'), redecided: pick('provider-c') });
+      const e = readAgentRegistry(f.main)['fx-1']!;
+      assert.equal(e.provider, 'provider-c');
+      assert.equal(e.model, 'model-provider-c');
+      assert.equal(e.routeIndex, 2);
+      assert.equal(e.redecides, 1);
+    } finally { cleanup(f); }
+  });
+});
+test('a walled redecided pick falls back to the shipped walk', async () => {
+  const f = fx([{ id: 'fx-1', status: 'open' }]);
+  await withStateHome(f.root, async () => {
+    try {
+      patchAgentRegistry(f.main, 'fx-1', death('provider-a'));
+      await conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
+        route: routeOf(ABC, 'fallthrough'), redecided: pick('provider-a') });
+      const e = readAgentRegistry(f.main)['fx-1']!;
+      assert.equal(e.provider, 'provider-b');
+      assert.equal(e.routeIndex, 1);
+    } finally { cleanup(f); }
+  });
+});
+test('with no redecided pick, park is byte-identical to the shipped refusal', async () => {
+  const f = fx([{ id: 'fx-1', status: 'open' }]);
+  await withStateHome(f.root, async () => {
+    try {
+      patchAgentRegistry(f.main, 'fx-1', death('provider-a'));
+      await assert.rejects(
+        conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'true'), route: routeOf(ABC, 'park') }),
+        (err: unknown) =>
+          err instanceof SpawnError &&
+          /fx-1 class "free" parked — onWall park/.test(err.message) &&
+          /provider-a walled — rate_limited til/.test(err.message) &&
+          /held by fx-1/.test(err.message)
+      );
+    } finally { cleanup(f); }
+  });
+});
+test('a wall storm: three walled respawns ask the decider exactly once', async () => {
+  const f = fx([{ id: 'fx-1', status: 'open' }]);
+  await withStateHome(f.root, async () => {
+    try {
+      // four candidates: round 1 re-decides to provider-c, rounds 2 and 3 walk to provider-b then provider-d,
+      // so the chain never exhausts and every round's spawn succeeds
+      const config = { brouter: { spawn: { mode: 'enforce', formula: FLEET_FORMULA_PATH } } };
+      const providers = Object.fromEntries(ABCD
+        .map(p => [p, { type: 'cli', command: 'node {promptFile}', model: `model-${p}` }])) as Record<string, ProviderEntry>;
+      const counting = countingJudge('provider-c/model-provider-c'); // answers worker/base/provider-c, counts decide() calls
+      const route = { provider: 'provider-a', chain: ABCD, onWall: 'fallthrough' as const };
+      for (const round of [1, 2, 3]) {
+        // the previous run dies walled; patchAgentRegistry is a shallow merge, so `redecides` survives the patch
+        patchAgentRegistry(f.main, 'fx-1', death(round === 1 ? 'provider-a' : readAgentRegistry(f.main)['fx-1']!.provider!));
+        const verdict = await siteSpawnVerdict({ dir: f.main, site: 'convoy', taskDigest: 't', config, providers,
+          route, molStep: 'fx-1', decider: counting.judge });
+        await conn(f).spawn({ ...SPEC(f.main, f.beadsDir, 'fx-1', 'setTimeout(() => {}, 30000)'),
+          route: routeOf(ABCD, 'fallthrough'), ...(verdict.redecided === undefined ? {} : { redecided: verdict.redecided }) });
+        assert.equal(readAgentRegistry(f.main)['fx-1']!.redecides, 1, `round ${round}`);
+      }
+      assert.equal(counting.calls, 1);
+    } finally { cleanup(f); }
+  });
 });
 ```
 
-(`seedRegistry` writes one entry through the file's registry helper; reuse whatever the existing spawn tests use. The two `agent-connectors.test.ts` cases extend the file's existing `applySpawnRoute` fixtures — copy their route/wall setup; the second case's expected message is the literal the existing park test already pins, which proves the decider-off path is byte-identical.)
+(`seedRegistry` writes one entry through the file's registry helper; reuse whatever the existing spawn tests use. `FLEET_FORMULA_PATH` and `countingJudge` are small helpers this file gains: the first writes a one-lane `base` formula (the Task 3 `FLEET` questions) whose lane lists `provider-a` … `provider-d` (models `model-provider-a` … `model-provider-d`) into the fixture repo and returns its path; the second wraps a fixed answer table in a judge that increments `calls` on every `decide()`. The park case's message assertions are the literals the shipped test `'onWall park refuses the step and points to agents down'` (`agent-connectors.test.ts:5285-5300`) pins, with the walled provider renamed from `A` to the fixture's `provider-a` — proving the decider-off path is the shipped walk. The storm case fails before the `nextRedecides` carry: round 2 stamps `undefined`, round 3 re-decides, and `counting.calls` is 2.)
 
 - [ ] **Step 2: Run to verify failure**
 
-Run: `(cd packages/cli && npx tsx --test src/commands/spawn-redecide.test.ts src/commands/spawn-site.test.ts src/agent-connectors.test.ts)`
-Expected: FAIL — module not found; `redecided` ignored by `applySpawnRoute`.
+Run: `(cd packages/core && npx tsx --test src/agents.test.ts) ; (cd packages/cli && npx tsx --test src/commands/spawn-redecide.test.ts src/commands/spawn-site.test.ts src/agent-connectors.test.ts)`
+Expected: FAIL — `nextRedecides` not exported; module not found; `redecided` ignored by `applySpawnRoute`.
 
-- [ ] **Step 3: Implement `spawn-redecide.ts`, the re-decide branch in `siteSpawnVerdict`, `redecided` plumbing (`delegate`/`convoy`/`agents` pass `pick.redecided` into `StepSpawnRequest`), and the `applySpawnRoute` index pick**
+- [ ] **Step 3: Implement `RedecidedPick` and `nextRedecides` in core (plus the cli re-export), `spawn-redecide.ts`, the re-decide branch in `siteSpawnVerdict`, the `redecides: nextRedecides(spec, existing)` stamp in `commitSpawn`, `redecided` plumbing (`delegate`/`convoy`/`agents` pass `pick.redecided` into `StepSpawnRequest`), and the `applySpawnRoute` index pick**
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -961,7 +1197,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add packages/cli/src packages/core/src/agents.ts
+git add packages/cli/src packages/core/src/agents.ts packages/core/src/agents.test.ts packages/core/src/index.ts
 git commit -m "feat(cli): bounded contextual re-decide on a walled respawn"
 ```
 
@@ -997,6 +1233,8 @@ test('spawnDecide shells to the CLI surface and returns line + card', async () =
 });
 ```
 
+(These cases script `core.exec`; no journal, registry or user config is reached, so the file needs no XDG pin.)
+
 - [ ] **Step 2: Run to verify failure**
 
 Run: `(cd packages/agent-plugins/opencode && npx tsx --test src/opencode.rpc.test.ts)`
@@ -1031,9 +1269,13 @@ git commit -m "feat(opencode): spawnDecide RPC — the orchestrator asks bro bef
 
 **Interfaces:**
 - Consumes: every config key from Task 4; `filters.walls` and `alias` from Tasks 5/7.
-- Produces: the shipped formula declares `filters: { budget: true, capability: true, walls: true }`; its lanes list this repository's own configured spawnable (`cli`/`acp`) entries with cost weights (names taken from the repo's `bro.config.json`, never an `api` entry); the frontmatter comments describe stacked periods and the `alias` form; the prose keeps its three rules and gains one paragraph: a walled respawn is re-decided once with the failure in view, inside the operator's chain. `docs/brouter-spawn-router.md` gains a "Fleet decision plane" section: sites and `brouter.spawn.sites`, the stacked budget (`budget.periods`, `providers.<name>.spend`), walls as facts, chains as precedence, the pinned id (`--spawn-decision`), `--journal`, the re-decide cap, and a config example using only placeholders:
+- Produces:
+  - The shipped formula declares `filters: { budget: true, capability: true, walls: true }`.
+  - Its lanes use **placeholders only** — `provider-a`/`model-1`, `provider-b`/`model-2` on `base`, `provider-c`/`model-3` on `smart`, plus one `{ alias: fast }` entry to show the alias form — never names copied from this repository's `bro.config.json` (that file holds operator-internal model ids) and never an `api` entry. This also removes the pre-existing internal, gateway-routed model id the shipped `lanes.smart` carries today (the multi-segment `model:` value on its first entry) and the other repository-specific provider names in both lanes. The comment above `lanes` changes from "These IDs match this repository's providers" to "Placeholders — replace them with your own configured `cli`/`acp` entries, or point `brouter.spawn.formula` at a local copy"; an unconfigured placeholder is an unavailable candidate (Task 7), so an untouched install falls back and never refuses.
+  - The frontmatter comments describe stacked periods and the `alias` form; the prose keeps its three rules and gains one paragraph: a walled respawn is re-decided once with the failure in view, inside the operator's chain.
+  - `docs/brouter-spawn-router.md` gains a "Fleet decision plane" section: sites and `brouter.spawn.sites`, the stacked budget (`budget.periods`, `providers.<name>.spend`), walls as facts, chains as precedence, the pinned id (`--spawn-decision`), `--journal`, the re-decide cap, unconfigured candidates as unavailable (the §2 reconciliation), and a config example in a `json`-tagged fence (plain JSON, no comments, so the test parses it with `JSON.parse`) using only placeholders:
 
-```jsonc
+```json
 {
   "providers": {
     "decider-a": { "type": "api", "baseUrl": "https://decider.example.invalid",
@@ -1049,33 +1291,71 @@ git commit -m "feat(opencode): spawnDecide RPC — the orchestrator asks bro bef
 }
 ```
 
-- [ ] **Step 1: Write the failing test**
+Operator note (not a code step): design §8's "lanes list the fleet's real candidates" is met by the operator's formula, not the shipped one — this repository's own live lanes move to a gitignored local formula that `bro.config.local.json` names under `brouter.spawn.formula`; the shipped copy stays placeholder-only (Global Constraints: no internal model names in docs).
+
+- [ ] **Step 1: Write the failing tests**
 
 ```ts
+// `shipped` is the docs path this file already builds (~line 181); `routerDoc` is its sibling
+const routerDoc = join(dirname(shipped), 'brouter-spawn-router.md');
+const PLACEHOLDER_PROVIDER = /^(provider|decider)-[a-z]$/;
+const PLACEHOLDER_MODEL = /^(model-\d+|decider-model)$/;
+
 test('the shipped formula declares the walls filter explicitly', () => {
-  // `shipped` is the docs path this file already builds (~line 181)
   assert.match(readFileSync(shipped, 'utf8'), /^\s+walls: true$/m);
   assert.equal(readSpawnFormula(shipped).filters.walls, true);
 });
+
+test('shipped formula lanes are placeholders — no operator or internal names', () => {
+  const text = readFileSync(shipped, 'utf8');
+  // no gateway-routed, multi-segment model id (the shape of the internal id this task removes)
+  assert.doesNotMatch(text, /^\s*-?\s*model:\s*\S*\/\S*\/\S*\s*$/m);
+  for (const [lane, entries] of Object.entries(readSpawnFormula(shipped).lanes)) {
+    for (const c of entries) {
+      if (c.alias !== undefined) continue;
+      assert.match(c.provider, PLACEHOLDER_PROVIDER, `lanes.${lane} provider ${c.provider}`);
+      if (c.model !== undefined) assert.match(c.model, PLACEHOLDER_MODEL, `lanes.${lane} model ${c.model}`);
+    }
+  }
+});
+
+test('the operator guide config example is placeholder-only and names no real host', () => {
+  const text = readFileSync(routerDoc, 'utf8');
+  const section = text.slice(text.indexOf('## Fleet decision plane'));
+  const block = /`{3}json\n([\s\S]*?)\n`{3}/.exec(section)?.[1];
+  assert.ok(block !== undefined, 'the Fleet decision plane section carries a json example');
+  const example = JSON.parse(block) as { providers: Record<string, { model?: string; models?: Record<string, unknown> }> };
+  for (const [name, entry] of Object.entries(example.providers)) {
+    assert.match(name, PLACEHOLDER_PROVIDER, `providers.${name}`);
+    for (const m of [entry.model, ...Object.keys(entry.models ?? {})].filter(m => m !== undefined))
+      assert.match(m!, PLACEHOLDER_MODEL, `providers.${name} model ${m}`);
+  }
+  for (const doc of [readFileSync(shipped, 'utf8'), text]) {
+    for (const [, host] of doc.matchAll(/https?:\/\/([^/\s"'`)]+)/g))
+      assert.match(host!, /\.invalid$/, `URL host ${host} is not a reserved placeholder`);
+  }
+});
 ```
+
+This is the docs and config-example half of the Global Constraints neutrality gates: an allowlist (placeholder shapes, `.invalid` hosts), so the test itself names no vendor. The Task 15 gate runs it with the core-vendor probe.
 
 - [ ] **Step 2: Run to verify failure**
 
 Run: `(cd packages/brouter && npx tsx --test src/spawn-formula.test.ts)`
-Expected: FAIL — the regex finds no `walls: true` line (the default is on, so only the raw-text assertion proves the doc declares it).
+Expected: FAIL — the regex finds no `walls: true` line (the default is on, so only the raw-text assertion proves the doc declares it); the lanes carry non-placeholder providers and the routed internal id; the router doc has no "Fleet decision plane" section.
 
 - [ ] **Step 3: Edit both docs**
 
 - [ ] **Step 4: Run to verify pass and the embed/doc gates**
 
-Run: `(cd packages/brouter && npx tsx --test src/spawn-formula.test.ts) && npm run build && npm run check:embedded && npm run check:docs && npm run check:provider-neutral`
-Expected: all exit 0.
+Run: `(cd packages/brouter && npx tsx --test src/spawn-formula.test.ts) && npm run build && npm run check:embedded && npm run check:docs && npm run check:provider-neutral && (cd packages/cli && npx tsx --test src/commands/spawn-decide-cmd.test.ts)`
+Expected: all exit 0. The last run keeps `'the shipped embedded formula answers when the repo ships no copy'` green: the placeholder lanes are unconfigured in that fixture, so the outcome is still the candidate fallback with `run.unavailable` undefined.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add docs/brouter-spawn.formula.md docs/brouter-spawn-router.md
-git commit -m "docs: fleet spawn formula and decision-plane operator guide"
+git add docs/brouter-spawn.formula.md docs/brouter-spawn-router.md packages/brouter/src/spawn-formula.test.ts
+git commit -m "docs: placeholder fleet spawn formula and decision-plane operator guide"
 ```
 
 ---
@@ -1091,8 +1371,11 @@ git commit -m "docs: fleet spawn formula and decision-plane operator guide"
 
 - [ ] **Step 1: Write the tests**
 
+Every test added here starts with `const dir = scratchRepo(t);` (the Task 8 helper: tmp dir, both XDG roots pinned, `chdir`, restored in `t.after`), so no case reaches the real journal at `~/.local/state/brouter/router.db`, and each test's rows are scoped to its own dir.
+
 ```ts
-test('replay: five shadow asks journal five self-describing rows, each renders a shadow card', async () => {
+test('replay: five shadow asks journal five self-describing rows, each renders a shadow card', async t => {
+  const dir = scratchRepo(t);
   for (const task of ['t1', 't2', 't3', 't4', 't5'])
     await runSpawnDecision({ dir, site: 'delegate', taskDigest: task, config: SHADOW, providers: PROVIDERS, decider: scripted });
   const rows = await listSpawnRows({ dir, last: 5 });
@@ -1100,7 +1383,7 @@ test('replay: five shadow asks journal five self-describing rows, each renders a
   for (const r of rows) {
     assert.equal(r.payload.kind, 'spawn');
     assert.equal(r.payload.mode, 'shadow');
-    assert.equal(r.payload.site, 'delegate');
+    assert.equal(r.payload.site, 'delegate'); // forwarded by finishRun (Task 9)
     assert.match(card(decisionFromPayload(r.payload), r.decisionId, { shadow: true }), /shadow/);
   }
 });
@@ -1109,13 +1392,15 @@ for (const [name, input] of [
   ['timeout', { decider: never }],
   ['emptied lanes', { walls: ALL_WALLED }],
 ] as const) {
-  test(`fail-open: ${name} falls back and never refuses`, async () => {
+  test(`fail-open: ${name} falls back and never refuses`, async t => {
+    const dir = scratchRepo(t);
     const p = await siteSpawnVerdict({ dir, site: 'delegate', taskDigest: 't', config: ENFORCE, providers: PROVIDERS, ...input });
     assert.equal(p.run?.decision.status, 'fallback');
     assert.equal(p.binding.spawn, true);
   });
 }
-test('operator smoke: a pure-config api decider entry resolves with no network', () => {
+test('operator smoke: a pure-config api decider entry resolves with no network', t => {
+  const dir = scratchRepo(t);
   const providers = { 'decider-a': { type: 'api', baseUrl: 'https://decider.example.invalid',
     models: { 'decider-model': API_WIRES[0] }, model: 'decider-model', apiKeyCommand: 'printf test-key' } } as Record<string, ProviderEntry>;
   const d = spawnDecider(dir, { mode: 'shadow', provider: 'decider-a' }, providers, { fetch: refuseFetch });
@@ -1132,8 +1417,16 @@ Expected: PASS. A failure here is a defect in the owning task — fix it there, 
 
 - [ ] **Step 3: Run the full gate**
 
-Run: `npm test && npm run check:provider-neutral && npm run check:plugins && npm run check:config-schema && npm run check:embedded && npm run check:sast`
+Run: `npm test && npm run check:provider-neutral && npm run check:plugins && npm run check:config-schema && npm run check:embedded && npm run check:command-docs && npm run check:sast`
 Expected: all exit 0.
+
+Then the two neutrality gates `check:provider-neutral` does not cover (Global Constraints):
+
+Run: `npm run build && node packages/cli/dist/index.js guard test core-vendor-boundary --event stop | tee "$TMPDIR/core-vendor.txt"; grep -P '^\s+probe:core-vendor\tmiss' "$TMPDIR/core-vendor.txt"`
+Expected: the `grep` prints the `probe:core-vendor` line with `miss` (no vendor term in `packages/core/src`) and exits 0; the guard verdict line is `SKIP`. A `FIRE` names the offending `file:line` — fix it in the owning task.
+
+Run: `(cd packages/brouter && npx tsx --test src/spawn-formula.test.ts)`
+Expected: PASS — the docs and config-example neutrality tests from Task 14 still hold over the final docs.
 
 - [ ] **Step 4: Commit**
 
@@ -1145,6 +1438,7 @@ git commit -m "test(cli): decision-plane replay, fail-open edges and config smok
 ## Completion gate
 
 - Every task's tests pass; `npm test` green; the generator checks (`check:plugins`, `check:config-schema`, `check:embedded`, `check:command-docs`) clean.
-- `npm run check:provider-neutral` green — no vendor name in `packages/core`.
+- Vendor neutrality, all three gates from Global Constraints: the `core-vendor` guard probe reports `miss` for `packages/core/src` (`guard test core-vendor-boundary`), the Task 14 docs and config-example neutrality tests pass, and `npm run check:provider-neutral` is green (a single-literal regression check over `packages/**/*.ts`, not the neutrality gate on its own).
+- No test reaches the real journal: every new or extended test file pins `XDG_STATE_HOME`/`XDG_CONFIG_HOME` to a scratch dir as Global Constraints requires.
 - Before any push (not part of this plan): `npm run check:sast`, then `npm run check:codescene` over the commit range, per `AGENTS.md`.
 - Promotion of any site from shadow to enforce happens only after a `bro router spawn-decide --journal` review of its rows — an operator step, not code.
