@@ -36,6 +36,44 @@ test('ledger source: own rows, declared periods only, in BUDGET_PERIODS order', 
   ]);
 });
 
+test('ledger source: one unknown window leaves completed windows usable and explicit', () => {
+  const path = writeLedger([
+    { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 },
+    { ts: '2027-01-02T10:00:00Z', provider: 'provider-a' }, // shadows the crossing week only
+  ]);
+  const snap = providerSpendSnapshot(
+    'provider-a',
+    { source: 'ledger', path, caps: { weekly: 10, monthly: 20 } },
+    Date.parse('2026-12-30T12:00:00Z')
+  );
+  assert.equal(snap.state, 'ok');
+  if (snap.state !== 'ok') return;
+  assert.deepEqual(
+    snap.periods.map(p => [p.period, p.spentUsd, p.capUsd]),
+    [['monthly', 2, 20]]
+  );
+  assert.deepEqual(
+    snap.unknownPeriods.map(p => p.period),
+    ['weekly']
+  );
+  assert.match(snap.unknownPeriods[0]?.reason ?? '', /without a usable costUsd/);
+});
+
+test('ledger source: an overflowing spend sum is unknown, never an empty ok snapshot', () => {
+  const path = writeLedger([
+    { ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: Number.MAX_VALUE },
+    { ts: '2026-12-28T10:00:00Z', provider: 'provider-a', costUsd: Number.MAX_VALUE },
+  ]);
+  const snap = providerSpendSnapshot(
+    'provider-a',
+    { source: 'ledger', path, caps: { daily: 10 } },
+    now
+  );
+  assert.equal(snap.state, 'unknown');
+  if (snap.state !== 'unknown') return;
+  assert.match(snap.reason, /finite total/);
+});
+
 test('ledger source without caps is unknown', () => {
   const path = writeLedger([{ ts: '2026-12-28T09:00:00Z', provider: 'provider-a', costUsd: 2 }]);
   assert.deepEqual(providerSpendSnapshot('provider-a', { source: 'ledger', path }, now), {

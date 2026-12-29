@@ -33,7 +33,7 @@ export interface BudgetSource {
   capUsd?: number;
   /** per-provider caps — an entry may be over while the total is not */
   providerCapsUsd?: Record<string, number>;
-  /** the period — monthly is the only v1 period */
+  /** the period this source prices — monthly when omitted */
   period?: BudgetPeriodKind;
 }
 
@@ -105,7 +105,9 @@ const PERIOD_WINDOWS: Record<BudgetPeriodKind, (now: number) => BudgetPeriod> = 
 
 /** The window of one period kind containing `now`. */
 export function periodWindow(kind: BudgetPeriodKind, now: number): BudgetPeriod {
-  return PERIOD_WINDOWS[kind](now);
+  const window = at(PERIOD_WINDOWS, kind);
+  if (window === undefined) throw new Error(`unknown budget period kind: ${String(kind)}`);
+  return window(now);
 }
 
 /** The unit rate — elapsed days floor at one, so the period's first
@@ -209,13 +211,27 @@ function perProviderQuota(providers: Record<string, unknown>): Quota | BudgetUnk
   }
   const byProvider = Object.fromEntries([...rows].map(([name, row]) => [name, row.spentUsd]));
   const providerCapsUsd = Object.fromEntries([...rows].map(([name, row]) => [name, row.capUsd]));
+  const spentUsd = finiteSum(Object.values(byProvider));
+  const capUsd = finiteSum(Object.values(providerCapsUsd));
+  if (spentUsd === undefined || capUsd === undefined) {
+    return unknown('BROUTER_BUDGET_QUOTA_JSON provider totals do not sum to finite numbers');
+  }
   return {
     scope: 'provider',
-    spentUsd: Object.values(byProvider).reduce((sum, v) => sum + v, 0),
-    capUsd: Object.values(providerCapsUsd).reduce((sum, v) => sum + v, 0),
+    spentUsd,
+    capUsd,
     byProvider,
     providerCapsUsd,
   };
+}
+
+function finiteSum(values: readonly number[]): number | undefined {
+  let sum = 0;
+  for (const value of values) {
+    sum += value;
+    if (!Number.isFinite(sum)) return undefined;
+  }
+  return sum;
 }
 
 /** One parsed ledger row that carries a cost. Rows without a usable
@@ -375,7 +391,39 @@ function ledgerSpend(
   if ('state' in scan) return scan;
   const problem = ledgerProblem(scan);
   if (problem !== undefined) return problem;
-  return periodSpend(scan);
+  const spend = periodSpend(scan);
+  const amount = finiteWindowAmount(scan, spend.spentUsd);
+  return typeof amount === 'number' ? spend : amount;
+}
+
+/** One requested window's spend: either the finite total or the reason
+ *  that total cannot be trusted. Keeping the outcome per window lets one
+ *  shadowed period leave the others usable. */
+export type LedgerWindowSpend = Partial<Record<BudgetPeriodKind, number | BudgetUnknown>>;
+
+function finiteWindowAmount(scan: LedgerScan, amount: number): number | BudgetUnknown {
+  return Number.isFinite(amount)
+    ? amount
+    : unknown(`spend ledger ${scan.path} rows in the period do not sum to a finite total`);
+}
+
+function windowAmount(scan: LedgerScan, provider?: string): number | BudgetUnknown {
+  const spend = periodSpend(scan);
+  const amount = provider === undefined ? spend.spentUsd : (at(spend.byProvider, provider) ?? 0);
+  return finiteWindowAmount(scan, amount);
+}
+
+function defineWindow(
+  out: LedgerWindowSpend,
+  kind: BudgetPeriodKind,
+  amount: number | BudgetUnknown
+): void {
+  Object.defineProperty(out, kind, {
+    value: amount,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 /** The ledger spend inside each requested window — optionally one
@@ -383,13 +431,15 @@ function ledgerSpend(
  *  only the window it could fall in, and only the provider it is
  *  attributable to: an unpriced row carrying another provider's name says
  *  nothing about the requested provider's spend, while a row with no
- *  parseable provider could belong to anyone and still shadows. */
+ *  parseable provider could belong to anyone and still shadows. A
+ *  shadowed window carries its own `unknown`; completed windows keep
+ *  their totals. */
 export function ledgerWindowSpend(
   path: string,
   kinds: readonly BudgetPeriodKind[],
   now: number,
   provider?: string
-): Partial<Record<BudgetPeriodKind, number>> | BudgetUnknown {
+): LedgerWindowSpend | BudgetUnknown {
   if (kinds.length === 0) return {};
   const windows = kinds.map(kind => ({ kind, period: periodWindow(kind, now) }));
   const union: BudgetPeriod = {
@@ -398,13 +448,11 @@ export function ledgerWindowSpend(
   };
   const scan = scanLedger(path, union);
   if ('state' in scan) return scan;
-  const out: Partial<Record<BudgetPeriodKind, number>> = {};
+  const out: LedgerWindowSpend = {};
   for (const { kind, period } of windows) {
     const windowScan = { ...scan, period };
     const problem = ledgerProblem(windowScan, provider);
-    if (problem !== undefined) return problem;
-    const spend = periodSpend(windowScan);
-    out[kind] = provider === undefined ? spend.spentUsd : (at(spend.byProvider, provider) ?? 0);
+    defineWindow(out, kind, problem ?? windowAmount(windowScan, provider));
   }
   return out;
 }

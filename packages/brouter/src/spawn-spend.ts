@@ -12,8 +12,10 @@
  *
  * A period without a cap from either side, or with a non-finite or
  * negative number, is dropped — never read as a zero cap that rejects
- * every candidate. No periods left answers `unknown`: the filter passes
- * through and the journal records why.
+ * every candidate. A ledger window whose rows cannot be priced is named
+ * in `unknownPeriods` while the other windows keep their totals. No
+ * usable periods left answers `unknown`: the filter passes through and
+ * the journal records why.
  */
 import {
   BUDGET_PERIODS,
@@ -46,8 +48,20 @@ export interface PeriodSpend {
   capUsd: number;
 }
 
+export interface PeriodSpendUnknown {
+  period: BudgetPeriodKind;
+  window: BudgetPeriod;
+  reason: string;
+}
+
 export type SpendSnapshot =
-  | { state: 'ok'; source: 'gateway' | 'ledger'; periods: PeriodSpend[] }
+  | {
+      state: 'ok';
+      source: 'gateway' | 'ledger';
+      periods: PeriodSpend[];
+      /** ledger windows that could not be priced; completed windows stay usable */
+      unknownPeriods: PeriodSpendUnknown[];
+    }
   | { state: 'unknown'; reason: string };
 
 /** One period's raw read before the cap is settled. */
@@ -71,6 +85,10 @@ function own(map: object | undefined, key: string): unknown {
 
 function unknown(reason: string): BudgetUnknown {
   return { state: 'unknown', reason };
+}
+
+function isBudgetUnknown(value: unknown): value is BudgetUnknown {
+  return isRecord(value) && value.state === 'unknown' && typeof value.reason === 'string';
 }
 
 /** The config cap for a period when declared, else the source's own. */
@@ -123,7 +141,15 @@ function readGatewayJson(
   return isRecord(parsed) ? { state: 'read', json: parsed } : unknown(`${env} is not an object`);
 }
 
-function gatewaySnapshot(provider: string, src: ProviderSpendSource, now: number): SpendSnapshot {
+/** The one spend-read context — source declaration, provider identity,
+ *  and the clock reading travel together instead of as loose primitives. */
+interface SnapshotQuery {
+  provider: string;
+  src: ProviderSpendSource;
+  now: number;
+}
+
+function gatewaySnapshot({ provider, src, now }: SnapshotQuery): SpendSnapshot {
   const env = src.env;
   if (env === undefined || env.trim() === '') {
     return unknown(`providers.${provider}.spend gateway source names no env`);
@@ -134,10 +160,30 @@ function gatewaySnapshot(provider: string, src: ProviderSpendSource, now: number
   if (periods.length === 0) {
     return unknown(`${env} carries no period with a finite spent and cap`);
   }
-  return { state: 'ok', source: 'gateway', periods };
+  return { state: 'ok', source: 'gateway', periods, unknownPeriods: [] };
 }
 
-function ledgerSnapshot(provider: string, src: ProviderSpendSource, now: number): SpendSnapshot {
+/** Split the ledger's per-window outcomes into priceable amounts and the
+ *  windows that stay explicitly unknown. */
+function ledgerAmounts(
+  spend: Partial<Record<BudgetPeriodKind, unknown>>,
+  kinds: readonly BudgetPeriodKind[],
+  now: number
+): { raw: RawAmounts; unknownPeriods: PeriodSpendUnknown[] } {
+  const raw: RawAmounts = new Map();
+  const unknownPeriods: PeriodSpendUnknown[] = [];
+  for (const period of kinds) {
+    const amount = own(spend, period);
+    if (isBudgetUnknown(amount)) {
+      unknownPeriods.push({ period, window: periodWindow(period, now), reason: amount.reason });
+    } else {
+      raw.set(period, { spent: amount, cap: undefined });
+    }
+  }
+  return { raw, unknownPeriods };
+}
+
+function ledgerSnapshot({ provider, src, now }: SnapshotQuery): SpendSnapshot {
   const path = src.path;
   if (path === undefined || path.trim() === '') {
     return unknown(`providers.${provider}.spend ledger source names no path`);
@@ -146,20 +192,20 @@ function ledgerSnapshot(provider: string, src: ProviderSpendSource, now: number)
   if (kinds.length === 0) return unknown(`providers.${provider}.spend declares no caps`);
   const spend = ledgerWindowSpend(path, kinds, now, provider);
   if ('state' in spend) return spend;
-  const raw: RawAmounts = new Map(
-    kinds.map(period => [period, { spent: own(spend, period), cap: undefined }])
-  );
-  return {
-    state: 'ok',
-    source: 'ledger',
-    periods: settledPeriods(raw, src.caps, now),
-  };
+  const { raw, unknownPeriods } = ledgerAmounts(spend, kinds, now);
+  const periods = settledPeriods(raw, src.caps, now);
+  if (periods.length === 0) {
+    return unknown(
+      unknownPeriods[0]?.reason ?? `providers.${provider}.spend has no usable period totals`
+    );
+  }
+  return { state: 'ok', source: 'ledger', periods, unknownPeriods };
 }
 
-const SNAPSHOTS: Record<
-  ProviderSpendSource['source'],
-  (provider: string, src: ProviderSpendSource, now: number) => SpendSnapshot
-> = { gateway: gatewaySnapshot, ledger: ledgerSnapshot };
+const SNAPSHOTS: Record<ProviderSpendSource['source'], (query: SnapshotQuery) => SpendSnapshot> = {
+  gateway: gatewaySnapshot,
+  ledger: ledgerSnapshot,
+};
 
 /** One provider's spend per declared period at `now` — `unknown` on any
  *  gap, never a guessed zero. */
@@ -171,5 +217,5 @@ export function providerSpendSnapshot(
   const snapshot = Object.hasOwn(SNAPSHOTS, src.source) ? SNAPSHOTS[src.source] : undefined;
   return snapshot === undefined
     ? unknown(`providers.${provider}.spend names an unknown source`)
-    : snapshot(provider, src, now);
+    : snapshot({ provider, src, now });
 }
