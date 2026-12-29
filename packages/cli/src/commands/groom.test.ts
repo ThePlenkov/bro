@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import { exits } from './command-test-harness.ts';
 import { addAncestryEvidence, headIsMerged } from './groom-clean.ts';
 import { runGroomCommand } from './groom.ts';
-import { worktreeKeepReason, type WorktreeInfo } from './work.ts';
+import { detachedHeadUnreachable, worktreeKeepReason, type WorktreeInfo } from './work.ts';
 import { git, initRepo, inside, insideAsync } from './testrepo.ts';
 
 const commit = (cwd: string, msg: string, file?: string): void => {
@@ -483,6 +483,16 @@ describe('bro groom', () => {
           mainInfo
         ),
         undefined
+      );
+      assert.equal(
+        detachedHeadUnreachable(join(root, 'nope'), {
+          path: join(root, 'nope'),
+          head: '',
+          bare: false,
+          detached: true,
+        }),
+        true,
+        'a tip that cannot be attributed at decision time keeps the tree — fail-closed, no snapshot fallback'
       );
     });
   });

@@ -1437,22 +1437,70 @@ function worktreeOccupied(root: string, main: WorktreeInfo, probe: ProcRootOverr
 
 /** A detached worktree holds no branch ref — its commits survive removal
  *  only while some ref reaches them; an unreachable tip would be orphaned
- *  the moment the tree is deleted. */
-function detachedHeadUnreachable(root: string, here: WorktreeInfo): boolean {
+ *  the moment the tree is deleted. Exported for tests — the invariant it
+ *  pins: a tip that cannot be attributed at decision time keeps the tree
+ *  (fail-closed, never fail-open). */
+export function detachedHeadUnreachable(root: string, here: WorktreeInfo): boolean {
   if (!here.detached) {
     return false; // a branch-co-checked-out tree keeps its commits via the branch ref
   }
-  // fresh tip first; the porcelain's snapshot head is the fallback — and a
-  // tip we cannot attribute keeps the tree: removal would orphan a commit
-  // reachability could not be proven for (fail-closed, never fail-open)
   const head = gitTry(['-C', root, 'rev-parse', 'HEAD']);
-  const sha = head.code === 0 ? head.out.trim() : here.head;
-  if (!/^[0-9a-f]{7,64}$/.test(sha)) {
+  if (head.code !== 0) {
+    // no verified tip — a stale listing snapshot must not stand in for it:
+    // the real HEAD may have moved to a commit the snapshot cannot see
     return true;
   }
   return (
-    gitTry(['-C', root, 'for-each-ref', '--format=%(refname)', '--contains', sha]).out.trim() === ''
+    gitTry([
+      '-C',
+      root,
+      'for-each-ref',
+      '--format=%(refname)',
+      '--contains',
+      head.out.trim(),
+    ]).out.trim() === ''
   );
+}
+
+/** The keep-verdict with the detail the real run's keep message carries —
+ *  `err` is git's own stderr when the cleanliness probe itself failed;
+ *  the dry-run plan travels on the bare reason string (below). */
+interface WorktreeKeepVerdict {
+  reason: string;
+  err?: string;
+}
+
+function worktreeKeepVerdict(
+  root: string,
+  here: WorktreeInfo,
+  main: WorktreeInfo,
+  probe: ProcRootOverride = {}
+): WorktreeKeepVerdict | undefined {
+  if (here.locked !== undefined) {
+    return { reason: here.locked === '' ? 'locked' : `locked (${here.locked})` };
+  }
+  if (worktreeOccupied(root, main, probe)) {
+    return { reason: 'occupied' };
+  }
+  const status = gitTry([
+    '-c',
+    'status.showUntrackedFiles=all',
+    '-C',
+    root,
+    'status',
+    '--porcelain',
+  ]);
+  if (status.code !== 0) {
+    return { reason: 'unverifiable', err: status.err };
+  }
+  const dirty = status.out.split('\n').filter(Boolean).length;
+  if (dirty > 0) {
+    return { reason: `dirty(${dirty})` };
+  }
+  if (detachedHeadUnreachable(root, here)) {
+    return { reason: 'detached-unreachable' };
+  }
+  return undefined;
 }
 
 /** The ONE keep-guard verdict for a merged worktree — the dry-run plan
@@ -1470,31 +1518,7 @@ export function worktreeKeepReason(
   main: WorktreeInfo,
   probe: ProcRootOverride = {}
 ): string | undefined {
-  if (here.locked !== undefined) {
-    return here.locked === '' ? 'locked' : `locked (${here.locked})`;
-  }
-  if (worktreeOccupied(root, main, probe)) {
-    return 'occupied';
-  }
-  const status = gitTry([
-    '-c',
-    'status.showUntrackedFiles=all',
-    '-C',
-    root,
-    'status',
-    '--porcelain',
-  ]);
-  if (status.code !== 0) {
-    return 'unverifiable';
-  }
-  const dirty = status.out.split('\n').filter(Boolean).length;
-  if (dirty > 0) {
-    return `dirty(${dirty})`;
-  }
-  if (detachedHeadUnreachable(root, here)) {
-    return 'detached-unreachable';
-  }
-  return undefined;
+  return worktreeKeepVerdict(root, here, main, probe)?.reason;
 }
 
 /** Remove the linked worktree the merged branch was checked out in,
@@ -1513,8 +1537,9 @@ export function removeMergedWorktree(
   main: WorktreeInfo,
   probe: ProcRootOverride = {}
 ): boolean {
-  const reason = worktreeKeepReason(root, here, main, probe);
-  if (reason !== undefined) {
+  const verdict = worktreeKeepVerdict(root, here, main, probe);
+  if (verdict !== undefined) {
+    const reason = verdict.reason;
     if (reason.startsWith('locked')) {
       const why = here.locked ? ` (${here.locked})` : '';
       console.error(
@@ -1523,7 +1548,9 @@ export function removeMergedWorktree(
     } else if (reason.startsWith('dirty(')) {
       console.error(`cleanup: ${root} has uncommitted changes — worktree kept`);
     } else if (reason === 'unverifiable') {
-      console.error(`cleanup: cannot verify ${root} is clean — worktree kept`);
+      console.error(
+        `cleanup: cannot verify ${root} is clean${verdict.err ? ` (${verdict.err})` : ''} — worktree kept`
+      );
     } else if (reason === 'detached-unreachable') {
       console.error(`cleanup: ${root}'s detached HEAD is unreachable from any ref — worktree kept`);
     }
