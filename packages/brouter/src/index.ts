@@ -106,6 +106,14 @@ export {
 } from './spawn-decide.ts';
 export { card, type RenderOpts, sessionLine } from './spawn-card.ts';
 export {
+  type PeriodCaps,
+  type PeriodSpend,
+  type PeriodSpendUnknown,
+  providerSpendSnapshot,
+  type ProviderSpendSource,
+  type SpendSnapshot,
+} from './spawn-spend.ts';
+export {
   isSpawnRow,
   journalSpawnDecision,
   type JournalSpawnInput,
