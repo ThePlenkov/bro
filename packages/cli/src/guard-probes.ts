@@ -17,6 +17,7 @@ import {
 } from '@broject/core';
 import type { NamedProbe, ProbeResult } from '@broject/guard';
 import { type ArchiveEligibleEdges, defaultArchiveEligibleEdges } from './guard-probe-edges.ts';
+import { liveWorkersProbe } from './guard-probe-live-workers.ts';
 import {
   driftEnv,
   driftRow,
@@ -151,14 +152,14 @@ const specDrift: NamedProbe = async (args, dir): Promise<ProbeResult> => {
   const specArg = typeof args?.spec === 'string' ? args.spec : undefined;
   const idArg = typeof args?.id === 'string' ? args.id : undefined;
   const ref = typeof args?.ref === 'string' ? args.ref : undefined;
-  if (specArg === undefined && idArg === undefined) {
-    return { ok: false, detail: 'args.spec or args.id required' };
-  }
   const spec = specsOrDegraded(dir);
   if (specArg !== undefined) {
     return probeSpecArg(dir, specArg, idArg ?? specArg, ref, spec);
   }
-  return probeIdArg(dir, idArg!, ref, spec);
+  if (idArg !== undefined) {
+    return probeIdArg(dir, idArg, ref, spec);
+  }
+  return { ok: false, detail: 'args.spec or args.id required' };
 };
 
 /** `core-vendor` — the REVIEW.md layering rule as a guard predicate:
@@ -183,22 +184,25 @@ const coreVendor: NamedProbe = (args, dir): ProbeResult => {
   }
   const base = join(dir, root);
   const hits: string[] = [];
+  // eslint-disable-next-line security/detect-non-literal-regexp -- every config term is regexp-escaped before joining; the operator-controlled scan root is confined above and no user text enters the pattern unescaped
   const re = new RegExp(
     `\\b(${terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`,
     'i'
   );
   const walk = (d: string): void => {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- d starts at the repo-confined scan root above and descends only through directory entries readdir returned
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name);
       if (e.isDirectory()) {
         walk(p);
       } else if (e.name.endsWith('.ts') && !e.name.includes('.test.')) {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- p is a .ts entry beneath the same repo-confined scan root; reading it is the probe's whole subject
         const lines = readFileSync(p, 'utf8').split('\n');
-        for (let i = 0; i < lines.length; i++) {
-          const m = re.exec(lines[i]!);
-          if (m !== null) {
-            hits.push(`${p.slice(dir.length + 1)}:${i + 1} ${m[1]}`);
-            break; // one hit per file-line suffices for the say
+        for (const [i, line] of lines.entries()) {
+          const hit = re.exec(line);
+          if (hit !== null) {
+            hits.push(`${p.slice(dir.length + 1)}:${i + 1} ${hit[1]}`);
+            break; // one hit per file suffices for the say
           }
         }
       }
@@ -361,4 +365,5 @@ export const GUARD_PROBES: Readonly<Record<string, NamedProbe>> = {
   'spec-drift': specDrift,
   'core-vendor': coreVendor,
   'archive-eligible': archiveEligibleProbeFor(defaultArchiveEligibleEdges()),
+  'live-workers': liveWorkersProbe,
 };

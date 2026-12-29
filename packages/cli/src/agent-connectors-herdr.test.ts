@@ -145,6 +145,32 @@ const SPEC = (main: string, beadsDir: string, molStep: string) => ({
   prompt: 'do the work',
 });
 
+interface ModelPinCase {
+  step: string;
+  specModel?: string;
+  expected: string;
+}
+
+/** Pin the full connector contract for one model case: AgentInfo, the
+ *  registry row herdr later steers by, and the argv herdr receives must
+ *  all carry the same normalized model. */
+async function assertModelPin(input: ModelPinCase): Promise<void> {
+  const fx = fixture([], { model: 'config-model' });
+  try {
+    const conn = makeHerdrConnector({ dir: fx.main }, fx.env);
+    const info = await conn.spawn({
+      ...SPEC(fx.main, fx.beadsDir, input.step),
+      model: input.specModel,
+    });
+    assert.equal(info.model, input.expected);
+    assert.equal(readAgentRegistry(fx.main)[input.step]!.model, input.expected);
+    const start = fx.herdrCalls().find(c => c[0] === 'agent' && c[1] === 'start')!;
+    assert.deepEqual(start.slice(-4), ['--', '--trust', '--model', input.expected]);
+  } finally {
+    cleanup(fx);
+  }
+}
+
 describe('herdr connector', () => {
   test('minted adhoc phantom spawns skip parent resolution (spec bro-8zs)', async () => {
     const fx = fixture([]); // empty store — the adhoc step has no bd row
@@ -175,6 +201,33 @@ describe('herdr connector', () => {
     } finally {
       cleanup(fx);
     }
+  });
+
+  test('agents.herdr.model reaches the agent argv and the registry row', async () => {
+    const fx = fixture([], { model: ' glm-5p3-flash ' });
+    try {
+      const conn = makeHerdrConnector({ dir: fx.main }, fx.env);
+      const info = await conn.spawn(SPEC(fx.main, fx.beadsDir, 'adhoc-model'));
+      assert.equal(info.model, 'glm-5p3-flash');
+      const entry = readAgentRegistry(fx.main)['adhoc-model']!;
+      assert.equal(entry.model, 'glm-5p3-flash');
+      const start = fx.herdrCalls().find(c => c[0] === 'agent' && c[1] === 'start')!;
+      assert.deepEqual(start.slice(-4), ['--', '--trust', '--model', 'glm-5p3-flash']);
+    } finally {
+      cleanup(fx);
+    }
+  });
+
+  test('a blank spec model normalizes instead of splitting argv and registry', async () => {
+    await assertModelPin({ step: 'adhoc-blank-model', specModel: '   ', expected: 'config-model' });
+  });
+
+  test('an explicit spec model wins over the backend default', async () => {
+    await assertModelPin({
+      step: 'adhoc-explicit-model',
+      specModel: 'decision-model',
+      expected: 'decision-model',
+    });
   });
 
   test('a real step with an unresolvable parent still fails loud', async () => {
