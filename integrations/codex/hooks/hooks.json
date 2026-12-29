@@ -1,5 +1,5 @@
 {
-  "description": "bro plugin hooks. Codex sets PLUGIN_ROOT; hooks/run.sh resolves the bro binary.",
+  "description": "Codex lifecycle bridge for bro: rehydrates the bookkeeping planes, carries context across compaction, answers scoped bro/bd permission requests, and runs the stop gate through the shared hook launcher.",
   "hooks": {
     "SessionStart": [
       {

@@ -1,10 +1,11 @@
 # bro — opencode plugin
 
-Agent's sidekick for opencode, over opencode's native V2 plugin bus
+bro's opencode adapter carries the bookkeeping core, orchestration state,
+and self-correction machinery into opencode's native V2 plugin bus
 (`https://opencode.ai/docs/build/plugins`). This directory is a **catalog
-plugin** — opencode loads a plugin as a DIRECTORY, and it raises the TUI
-half only for a package that also has a server, so the three modules here
-belong together:
+plugin** — server, TUI, and RPC in one directory. opencode loads a plugin
+as a DIRECTORY, and it raises the TUI half only for a package that also
+has a server, so the three modules here belong together:
 
 `index.ts` — the server half, a verbatim copy of
 `packages/agent-plugins/opencode/src/opencode.ts`. A `Plugin.define({ id,

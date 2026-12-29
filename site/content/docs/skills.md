@@ -1,15 +1,19 @@
 ---
 
 title: Skills
-description: Skills are policy; the CLI is mechanics.
+description: Shared agent skills — a mixed tree migrating toward instruction programs.
 ---
 
-Each bro capability ships a skill: a markdown policy file that says when
-and why to use the command. The CLI owns how.
+Each bro capability ships a markdown skill. Today the tree is mixed: some
+skills are instruction programs that sequence CLI calls, scripts, judgment,
+and stop conditions; others are still thin wrappers that point at one CLI
+surface. The ratified direction is distillation — repeated observed chains
+become convenient invocations — but that migration is future work, not a
+completed fact.
 
 ## Shipped skills
 
-| Skill         | Trigger                                                                                                | Policy it carries                                                                                      |
+| Skill         | Trigger                                                                                                | What it governs                                                                                        |
 | ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
 | `act`         | `/act` or a `bro: PR #N …` status ping                                                                 | Run the review gate until green; fix or defer findings; merge through `bro review act merge`           |
 | `agents`      | Supervise bro-managed agents: respawn a lost worker, stop one, or inspect the agent plane              | Preserve the agent's identity and handles                                                              |
@@ -44,16 +48,21 @@ and why to use the command. The CLI owns how.
 
 The portable package is the repo root: `plugin.json`
 ([Agent Plugins](https://agent-plugins.org/)) and `skills/<name>/SKILL.md`
-([Agent Skills](https://agentskills.io/)). Every agent reads that pair.
-Claude and Codex install that root. Their extras are a client manifest
-and a hook map (`integrations/claude/hooks/hooks.json`,
-`integrations/codex/hooks/hooks.json`), not a second `skills/`
-tree. Cursor and provider-a still add those extras under `integrations/<client>`. OpenCode, Kilo, and pi are
-different: they're native plugins installed by `bro clients install <client>`
-— a self-contained module (`integrations/<client>/bro.ts`) carrying hooks
-inline, with no skills tree beside it.
+([Agent Skills](https://agentskills.io/)). Claude Code and Codex install
+that root. Their host extras live in `plugins/claude/bro/` and
+`plugins/codex/bro/` — hook maps and instructions, not a second `skills/`
+tree.
 
-`scripts/gen-plugins.ts` keeps those host extras in step. The CLI bundle
+Cursor and Devin install generated package directories:
+`plugins/cursor/bro/` and `plugins/devin/bro/`. Each carries its host
+manifest/hook surface and a `skills` link back to the same root tree.
+OpenCode, Kilo, pi, and omp are different: their generated native packages
+under `plugins/<host>/bro/` load in-process modules. OpenCode registers
+skills through its own plane; Kilo and pi ship no skills tree; omp's full
+marketplace package does carry the shared `skills` link, unlike the loose
+`bro.ts` written by `bro clients install omp`.
+
+`scripts/gen-plugins.ts` keeps those host packages in step. The CLI bundle
 embeds a snapshot of skills and formulas at build time. Edit `skills/`,
 then use the repository freshness checks before committing generated output.
 

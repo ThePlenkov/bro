@@ -49,7 +49,13 @@ import { fileURLToPath } from 'node:url';
 import { CURSOR_SELF_TOOL_MATCHER } from '../packages/cli/src/cursor-hook.ts';
 import { providerHooksJson } from '../packages/devin/src/plugin.ts';
 import { bundleAdapter } from './bundle-adapter.ts';
+import {
+  OMP_README_TEMPLATE,
+  OPENCODE_README_TEMPLATE,
+  renderReadmeTemplate,
+} from './plugin-readme-templates.ts';
 import { renderSkillCommand, SkillCommandError, skillCommands } from './skill-command.ts';
+import { coreDescription, hostDescription, SKILLS_CLAUSE } from './positioning.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const drift = [];
@@ -93,6 +99,30 @@ if (SYNC_VERSION) {
 }
 
 const manifest = readJson('plugin.json');
+
+// One vision, host-specific expressions. These strings are the generated
+// manifest/readme surface; specs/bro-vision-alignment.md owns the matrix.
+const CLAUDE_DESCRIPTION = hostDescription(
+  'Claude Code adapter',
+  `${SKILLS_CLAUSE} plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate.`
+);
+const CODEX_DESCRIPTION = hostDescription(
+  'Codex adapter',
+  `${SKILLS_CLAUSE}, Codex operating instructions, and lifecycle hooks that rehydrate state, handle compaction, answer bro/bd permission requests, and run the stop gate.`
+);
+const CURSOR_DESCRIPTION = hostDescription(
+  'Cursor plugin',
+  `${SKILLS_CLAUSE} plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up.`
+);
+const DEVIN_DESCRIPTION = hostDescription(
+  'Devin adapter',
+  `${SKILLS_CLAUSE} plus Devin-native hooks for rehydration, post-compaction recovery, prompt context, post-tool bookkeeping and gate arming, scoped bro/bd approval, and the stop gate.`
+);
+const OMP_DESCRIPTION = hostDescription(
+  'omp full plugin package',
+  `live board, ${SKILLS_CLAUSE}, lifecycle hooks, native stop gate, tool guard, watchdog brief, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor.`
+);
+
 // null/array/index signature all index cleanly per-field — only a plain
 // object may reach the field checks below
 if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
@@ -218,10 +248,60 @@ if (ompEntry?.source !== './plugins/omp/bro') {
   process.exit(1);
 }
 
+// positioning.ts is the single source of truth for every public
+// description string. Stamp the hand-maintained root manifests and
+// marketplace entries from it — parse/serialize is roundtrip-stable for
+// these files (verified), so only genuinely stale bytes ever churn.
+// check:plugins fails CI when any of them drifts from the source.
+function stampJson(path, mutate) {
+  const p = join(ROOT, path);
+  const current = readFileSync(p, 'utf8');
+  const parsed = JSON.parse(current);
+  mutate(parsed);
+  const stamped = `${JSON.stringify(parsed, null, 2)}\n`;
+  if (stamped === current) return;
+  if (CHECK) {
+    drift.push(path);
+    return;
+  }
+  writeFileSync(p, stamped);
+}
+
+const broEntry = (parsed) => (parsed.plugins ?? []).find((entry) => entry?.name === 'bro');
+
+stampJson('plugin.json', (parsed) => {
+  parsed.description = coreDescription();
+});
+stampJson('.claude-plugin/marketplace.json', (parsed) => {
+  parsed.description = coreDescription();
+  const entry = broEntry(parsed);
+  if (entry) entry.description = CLAUDE_DESCRIPTION;
+});
+stampJson('.agents/plugins/marketplace.json', (parsed) => {
+  const entry = broEntry(parsed);
+  if (entry) entry.description = CODEX_DESCRIPTION;
+});
+stampJson('.omp-plugin/marketplace.json', (parsed) => {
+  parsed.description = coreDescription();
+  const entry = broEntry(parsed);
+  if (entry) entry.description = OMP_DESCRIPTION;
+});
+stampJson('.cursor-plugin/marketplace.json', (parsed) => {
+  if (parsed.metadata) parsed.metadata.description = coreDescription();
+  const entry = broEntry(parsed);
+  if (entry) entry.description = CURSOR_DESCRIPTION;
+});
+
 /** Claude/Codex manifests reuse the agent-plugins fields minus $schema. */
 function clientManifest(extra = {}) {
   const { $schema: _drop, ...fields } = manifest;
   return `${JSON.stringify({ ...fields, ...extra }, null, 2)}\n`;
+}
+
+/** Devin consumes the agent-plugins shape verbatim, with only the host
+ *  expression of the shared vision swapped in. */
+function devinManifest() {
+  return `${JSON.stringify({ ...manifest, description: DEVIN_DESCRIPTION }, null, 2)}\n`;
 }
 
 function cursorAuthorName(author) {
@@ -242,7 +322,7 @@ function cursorManifest() {
     name: manifest.name,
     displayName: 'bro',
     version: manifest.version,
-    description: manifest.description,
+    description: CURSOR_DESCRIPTION,
     ...(authorName ? { author: { name: authorName } } : {}),
     homepage: manifest.homepage,
     repository: manifest.repository,
@@ -302,79 +382,19 @@ function cursorHooksJson() {
 }
 
 function opencodeReadme() {
-  return `# bro — opencode plugin
-
-Agent's sidekick for opencode, over opencode's native V2 plugin bus
-(\`https://opencode.ai/docs/build/plugins\`). This directory is a **catalog
-plugin** — opencode loads a plugin as a DIRECTORY, and it raises the TUI
-half only for a package that also has a server, so the three modules here
-belong together:
-
-\`index.ts\` — the server half, a bundle of
-\`packages/agent-plugins/opencode/src/opencode.ts\` with the shared
-adapter core folded in (same build as the pi/omp extensions). A
-\`Plugin.define({ id,
-setup })\` default export: the context/compaction/prompt session hooks, the
-tool guard + result enrichment, the permission evaluate hook, the shell env,
-the bro tool namespace (\`bro_status\`, \`bro_convoy_status\`, \`bro_act_status\`,
-\`bro_fleet\`, \`bro_next\`, \`bro_drill_status\`, \`bro_review_threads\`), the
-\`/bro\` and \`/act\` commands, bro's skills registered into opencode's skill
-registry, and the RPC registration (the \`bro\` contract: the \`board\`,
-\`notify\` and \`prompt\` methods plus the \`changed\` and \`attention\` events —
-the channel bro pushes state INTO opencode through).
-
-Skills: the plugin registers the skills it finds beside itself (the checkout
-layout). Installed as a directory, bro's skills reach opencode through
-opencode's own plane — \`~/.agents/skills/\`, where \`bro skills sync\` puts
-them — so the two paths never double-register.
-
-\`tui.tsx\` — the terminal half, a verbatim copy of
-\`packages/agent-plugins/opencode/src/tui.tsx\`. A SolidJS/OpenTUI module: the
-\`sidebar.content\` slot carries a collapsible \`bro\` board (in-work beads, the
-ready set, live fleet agents, the watch heartbeat), the \`session.panel\` slot
-the same board full width, \`bro.status\`/\`bro.board\` keymap commands, and the
-\`attention\` event renders a toast with a sound. The board arrives over RPC —
-the TUI never spawns bro itself, so the widget and the model tools can never
-disagree.
-
-\`rpc.ts\` — the typed contract both halves share, a verbatim copy of
-\`packages/agent-plugins/opencode/src/rpc.ts\`. The server registers it, the
-TUI calls it (\`context.client.rpc(Bro)\`), and any client can reach it over
-HTTP: \`POST /api/rpc/bro/<method>\` with \`{"input": {...}}\`.
-
-All three are generated by \`npm run gen:plugins\`; \`check:plugins\` fails when
-they drift.
-
-## Install
-
-\`\`\`sh
-bro plugins install opencode            # one scope — opencode can't dedupe project+global copies
-bro plugins install opencode --global   # ~/.config/opencode/plugins/bro/
-bro plugins install opencode --local    # <repo>/.opencode/plugins/bro/
-\`\`\`
-
-Repo-distributed: this directory inside a bro clone is itself the adapter —
-point opencode at it, or let \`bro plugins install --local\` copy the three
-modules into the project's \`.opencode/plugins/bro/\`.
-
-The in-process TypeScript module resolves the CLI as local dist (bundled sibling or the
-checkout's \`packages/cli/dist/index.js\` found walking up), then \`bro\`
-on PATH passing the \`bro hooks\` probe, then \`npx -y --prefer-offline
-@broject/bro@${manifest.version}\`. Every hook call is async and
-fail-open — a missing CLI means no context, never an error.
-`;
+  return renderReadmeTemplate(OPENCODE_README_TEMPLATE, manifest.version);
 }
 
 function kiloReadme() {
   return `# bro — kilo plugin
 
-Agent's sidekick for kilo: bro subcommands as a tool, session-start
-rehydration, a stop-gate warn on \`session.idle\`, and auto-approve for
-bro/bd shell calls — over kilo's native plugin bus. \`bro.ts\` is a
-bundle of \`packages/agent-plugins/kilo/src/kilo.ts\` with the shared
-adapter core folded in (same build as the pi/omp extensions),
-generated by \`npm run gen:plugins\`; \`check:plugins\` fails when it
-drifts.
+bro's kilo adapter carries the bookkeeping core, orchestration state, and
+self-correction machinery into kilo's native plugin bus: bro subcommands
+as a tool, session-start rehydration, a stop-gate warn on \`session.idle\`,
+and auto-approve for bro/bd shell calls. \`bro.ts\` is a bundle of
+\`packages/agent-plugins/kilo/src/kilo.ts\` with the shared adapter core
+folded in (same build as the pi/omp extensions), generated by
+\`npm run gen:plugins\`; \`check:plugins\` fails when it drifts.
 
 ## Install
 
@@ -401,12 +421,13 @@ error.
 function piReadme() {
   return `# bro — pi extension
 
-Agent's sidekick for pi: the live project board on pi's TUI plus the
-same lifecycle mechanics the shell adapters carry, over pi's in-process
-extension API. \`bro.ts\` is generated from
-\`packages/agent-plugins/*/src/pi.ts\` — the shared adapter core folded into
-one self-contained module (node builtins only) by
-\`npm run gen:plugins\`; \`check:plugins\` fails when it drifts.
+bro's pi extension carries the bookkeeping core, orchestration state, and
+self-correction machinery into pi's in-process extension API: the live
+project board on pi's TUI plus the lifecycle mechanics the shell adapters
+carry. \`bro.ts\` is generated from \`packages/agent-plugins/*/src/pi.ts\` —
+the shared adapter core folded into one self-contained module (node
+builtins only) by \`npm run gen:plugins\`; \`check:plugins\` fails when it
+drifts.
 
 ## What it wires
 
@@ -450,8 +471,7 @@ function ompManifest() {
     {
       name: 'bro',
       version: manifest.version,
-      description:
-        "Agent's sidekick — deterministic lifecycle closure (task → agent → PR → gate → debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive — not a replacement runtime.",
+      description: OMP_DESCRIPTION,
       author: { name: 'Petr Plenkov' },
       homepage: 'https://broject.dev',
       repository: {
@@ -480,71 +500,17 @@ function ompManifest() {
 }
 
 function ompReadme() {
-  return `# bro — omp plugin
-
-Agent's sidekick for omp: the live project board on omp's TUI plus the
-same lifecycle mechanics the shell adapters carry, over omp's in-process
-extension API. \`bro.ts\` is generated from
-\`packages/agent-plugins/*/src/omp.ts\` — the shared adapter core folded into
-one self-contained module (node builtins only) by
-\`npm run gen:plugins\`; \`check:plugins\` fails when it drifts.
-
-## What it wires
-
-- **board widget** — \`bro status --json\` rendered via
-  \`ctx.ui.setWidget\`/\`setStatus\`, refreshed on session start, turn
-  end, and after a gate.
-- **lifecycle** — omp events → \`bro hooks <event>\`: session-start and
-  post-compaction rehydration injected once as a hidden context message,
-  pre-compact carried across, prompt-submit nudges, post-tool arming,
-  and \`session_stop\` → the stop gate.
-- **the stop gate is native** — omp's \`session_stop\` accepts
-  \`{decision:"block", reason}\` and re-fires with
-  \`stop_hook_active: true\`. bro's gate maps straight onto it, and
-  omp's flag goes straight back into bro's hook payload. No synthetic
-  re-prompt, no hand-rolled continuation.
-- **\`/bro\`** — bare refreshes the board; \`/bro act|next|fleet|…\`
-  runs the CLI and drops the output into the transcript.
-- **\`bro_status\` tool** — the board JSON as a model-callable read.
-
-## The mode bridges
-
-omp already has Plan, Goal, Vibe, Prewalk and Advisor. bro does not
-reimplement them — it supplies the state they cannot have. See
-\`modes.ts\` for the full mapping; the short version:
-
-| omp mode | what bro adds |
-| --- | --- |
-| Plan | the bead and spec the plan must answer, plus the claims in flight |
-| Goal | the bead the objective belongs to, and the judge that says "met" |
-| Vibe | the claims — who owns which bead, so two workers never edit one |
-| Prewalk | the provider routing that says which model is fast *here* |
-| Advisor | \`WATCHDOG.md\` — bro's review priorities, plus the debt ledger |
-
-## Install
-
-\`\`\`sh
-omp plugin install ./plugins/omp/bro     # from a checkout
-omp plugin install bro@bro               # from the marketplace
-\`\`\`
-
-Or load it ad hoc: \`omp --extension ./plugins/omp/bro/bro.ts\`.
-
-The in-process TypeScript module resolves the CLI as local dist (bundled sibling or the
-checkout's \`packages/cli/dist/index.js\` found walking up), then \`bro\`
-on PATH passing the \`bro hooks\` probe, then \`npx -y --prefer-offline
-@broject/bro@${manifest.version}\`. Every call is async and fail-open —
-a missing CLI or a non-bro directory means no widget and no context,
-never an error.
-`;
+  return renderReadmeTemplate(OMP_README_TEMPLATE, manifest.version);
 }
 
 function cursorReadme() {
   return `# bro — Cursor plugin
 
-Agent's sidekick for Cursor: review debt, the PR review loop, drill frames,
-and wtf→retro. Mechanics live in the \`bro\` CLI. This directory is the
-Cursor plugin — skills plus lifecycle hooks.
+bro's Cursor plugin connects the shared skills tree — mixed today,
+migrating toward instruction programs — to the bookkeeping core,
+orchestration state, and self-correction machinery through Cursor-native
+lifecycle hooks. This directory is the Cursor plugin — skills plus hooks;
+the mechanics stay in the \`bro\` CLI.
 
 ## Install
 
@@ -723,7 +689,7 @@ const ADAPTERS = {
     'README.md': [ompReadme()],
   },
   'plugins/devin/bro': {
-    'plugin.json': 'plugin.json',
+    'plugin.json': [devinManifest()],
     'hooks.json': [providerHooksJson()],
   },
   'plugins/claude/bro': {
@@ -925,12 +891,16 @@ function ensureSkillsLink(adapterRel) {
 
 emit(
   '.claude-plugin/plugin.json',
-  clientManifest({ hooks: './plugins/claude/bro/hooks/hooks.json' })
+  clientManifest({
+    description: CLAUDE_DESCRIPTION,
+    hooks: './plugins/claude/bro/hooks/hooks.json',
+  })
 );
 
 emit(
   '.codex-plugin/plugin.json',
   clientManifest({
+    description: CODEX_DESCRIPTION,
     interface: { displayName: 'bro' },
     skills: './skills/',
     hooks: './plugins/codex/bro/hooks/hooks.json',

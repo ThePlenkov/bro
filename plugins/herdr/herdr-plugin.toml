@@ -20,7 +20,7 @@ id = "bro.fleet"
 name = "bro fleet"
 version = "0.1.0"
 min_herdr_version = "0.9.5"
-description = "bro fleet channel — reconciles herdr workspaces/panes with bro's read planes (pull-only)"
+description = "herdr channel for bro's orchestration plane — pull-only reconciliation of workspaces/panes with fleet, work, and PR state"
 platforms = ["linux", "macos"]
 
 # one converge pass at server start (one-shot, not a daemon)

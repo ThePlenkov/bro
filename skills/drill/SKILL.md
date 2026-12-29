@@ -1,7 +1,7 @@
 ---
 
 name: drill
-description: "Use when the user invokes /drill or /unwind, or when a task needs scoped descent — narrower investigation frames with mandatory result+prevention memos. Thin wrapper over the bro CLI: drill frames are beads; bd owns storage, `bro work drill` owns the invariants. Requires `bro` (npx -y @broject/bro@0) and bd."
+description: "Use when the user invokes /drill or /unwind, or when a task needs scoped descent — narrower investigation frames with mandatory result+prevention memos. The instruction program governs when to descend, how narrow each frame must be, and what evidence closes it; bd owns storage and `bro work drill` owns the invariants. Requires `bro` (npx -y @broject/bro@0) and bd."
 ---
 
 # /drill (bro)

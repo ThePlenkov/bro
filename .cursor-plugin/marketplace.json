@@ -4,13 +4,13 @@
     "name": "Petr Plenkov"
   },
   "metadata": {
-    "description": "Agent's sidekick \u2014 deterministic lifecycle closure (task \u2192 agent \u2192 PR \u2192 gate \u2192 debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive."
+    "description": "Every agent needs a bro — your agent’s best friend. An extendable swiss knife of hooks and skills: bookkeeping core, orchestration engine, and self-correction machinery for coding agents. The review gate and debt ledger are the entry point, not the identity. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills."
   },
   "plugins": [
     {
       "name": "bro",
       "source": "plugins/cursor/bro",
-      "description": "Agent's sidekick \u2014 deterministic lifecycle closure (task \u2192 agent \u2192 PR \u2192 gate \u2192 debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive."
+      "description": "Cursor plugin for bro. Every agent needs a bro — your agent’s best friend. Ships today: shared skills in migration toward instruction programs plus Cursor-native hooks for rehydration, prompt context, post-tool arming, scoped bro/bd approval, and one stop-gate follow-up. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills."
     }
   ]
 }
