@@ -132,6 +132,27 @@ test('one discovery per run; concurrent tool results are correlated by id, not a
   });
 });
 
+function runSerialMcp(prompts: string[]) {
+  const command = [process.execPath, 'src/fixtures/echo-mcp-server.mjs'];
+  const shared = { role: 'search', transport: 'mcp', command, tool: 'serial', timeoutSec: 3 };
+  const steps = prompts.map(id => ({ id, asker: 'shared', prompt: id }));
+  return withConfig({ shared }, dir => runAskPlan({ concurrency: 1, steps }, dir));
+}
+
+test('a stdio timeout rejects only that step and ignores its late reply on the same child', async () => {
+  const { asks } = await runSerialMcp(['before', 'stall', 'after']);
+  assert.match(asks.before.answer ?? '', /:before$/);
+  assert.deepEqual(asks.stall.errorInfo, { errorClass: 'Timeout' });
+  assert.match(asks.stall.error ?? '', /shared: .*timed out.*serial/);
+  assert.equal(asks.after.answer, asks.before.answer?.replace(':before', ':after'));
+});
+
+test('a real stdio exit allows the next step to initialize a fresh child', async () => {
+  const { asks } = await runSerialMcp(['exit', 'next']);
+  assert.deepEqual(asks.exit.errorInfo, { errorClass: 'ProcessExit', exitCode: 0 });
+  assert.match(asks.next.answer ?? '', /:next$/);
+});
+
 const cat = { role: 'search', transport: 'cli', command: ['cat'] };
 
 test('integer-like and escaped ids survive JSON in declaration order without collisions', async () => {

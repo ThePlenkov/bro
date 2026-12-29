@@ -4,9 +4,50 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 let initialized = false;
 let listed = false;
 const pair = [];
+let lateId;
 
 function respond(id, result) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`);
+}
+
+function serial(request) {
+  const { prompt } = request.params.arguments;
+  if (prompt === 'exit') process.exit(0);
+  if (prompt === 'stall') {
+    lateId = request.id;
+    return;
+  }
+  if (lateId !== undefined) {
+    respond(lateId, { content: [{ type: 'text', text: 'too late' }] });
+    lateId = undefined;
+  }
+  respond(request.id, { content: [{ type: 'text', text: `${process.pid}:${prompt}` }] });
+}
+
+function callTool(request) {
+  if (request.params?.name === 'serial') return serial(request);
+  if (request.params?.name === 'pair') {
+    pair.push(request);
+    if (pair.length === 2) {
+      for (const pending of pair.reverse()) {
+        respond(pending.id, {
+          content: [{ type: 'text', text: pending.params.arguments.prompt }],
+        });
+      }
+    }
+    return;
+  }
+  if (request.params?.name === 'no-text') {
+    respond(request.id, { content: [] });
+    return;
+  }
+  if (request.params?.name === 'failed') {
+    respond(request.id, { isError: true, content: [{ type: 'text', text: 'tool unavailable' }] });
+    return;
+  }
+  respond(request.id, {
+    content: [{ type: 'text', text: JSON.stringify(request.params?.arguments ?? {}) }],
+  });
 }
 
 rl.on('line', line => {
@@ -33,38 +74,14 @@ rl.on('line', line => {
       process.stdin.destroy();
       setTimeout(() => process.exit(0), 300);
     }
-    const tools = ['echo', 'no-text', 'failed', 'pair'].map(name => ({
+    const tools = ['echo', 'no-text', 'failed', 'pair', 'serial'].map(name => ({
       name,
       inputSchema: { type: 'object' },
     }));
     respond(request.id, { tools });
     return;
   }
-  if (request.method === 'tools/call' && listed) {
-    if (request.params?.name === 'pair') {
-      pair.push(request);
-      if (pair.length === 2) {
-        for (const pending of pair.reverse()) {
-          respond(pending.id, {
-            content: [{ type: 'text', text: pending.params.arguments.prompt }],
-          });
-        }
-      }
-      return;
-    }
-    if (request.params?.name === 'no-text') {
-      respond(request.id, { content: [] });
-      return;
-    }
-    if (request.params?.name === 'failed') {
-      respond(request.id, { isError: true, content: [{ type: 'text', text: 'tool unavailable' }] });
-      return;
-    }
-    respond(request.id, {
-      content: [{ type: 'text', text: JSON.stringify(request.params?.arguments ?? {}) }],
-    });
-    return;
-  }
+  if (request.method === 'tools/call' && listed) return callTool(request);
   process.stdout.write(
     `${JSON.stringify({
       jsonrpc: '2.0',

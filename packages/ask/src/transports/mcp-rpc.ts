@@ -1,4 +1,4 @@
-import { MAX_CAPTURE, MAX_DIAGNOSTIC, TransportFailure, truncateAnswer } from './shared.ts';
+import { MAX_DIAGNOSTIC, TransportFailure, truncateAnswer } from './shared.ts';
 
 export interface RpcMessage {
   jsonrpc: '2.0';
@@ -8,13 +8,19 @@ export interface RpcMessage {
 }
 
 export interface RpcChannel {
-  send(message: RpcMessage, signal: AbortSignal, version?: string): Promise<unknown>;
+  send(
+    message: RpcMessage,
+    signal: AbortSignal,
+    version?: string
+  ): Promise<RpcResponse | undefined>;
   close?(): void;
 }
 
 export interface RpcResponse {
   id: number;
   result?: unknown;
+  /** Joined text captured separately from the JSON-RPC envelope. */
+  text?: string;
   error?: Error;
 }
 
@@ -48,23 +54,13 @@ export function parseResponse(text: string): RpcResponse | undefined {
   return { id, error: protocolError(`JSON-RPC error: ${truncateAnswer(reason, MAX_DIAGNOSTIC)}`) };
 }
 
-/** Bound incomplete frames before a peer can force readline-sized allocations. */
-export class RpcLines {
-  private partial = '';
-
-  *feed(chunk: string): Generator<string> {
-    let start = 0;
-    while (start < chunk.length) {
-      const end = chunk.indexOf('\n', start);
-      const part = chunk.slice(start, end < 0 ? chunk.length : end);
-      if (this.partial.length + part.length > MAX_CAPTURE) {
-        throw protocolError(`MCP line exceeds ${MAX_CAPTURE} characters`);
-      }
-      this.partial += part;
-      if (end < 0) return;
-      yield this.partial.endsWith('\r') ? this.partial.slice(0, -1) : this.partial;
-      this.partial = '';
-      start = end + 1;
-    }
+/** Feed stdio and SSE incrementally: a single line may contain the whole answer. */
+export function* lineParts(chunk: string) {
+  let start = 0;
+  while (start < chunk.length) {
+    const end = chunk.indexOf('\n', start);
+    yield { part: chunk.slice(start, end < 0 ? chunk.length : end), complete: end >= 0 };
+    if (end < 0) return;
+    start = end + 1;
   }
 }

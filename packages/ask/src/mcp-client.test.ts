@@ -7,7 +7,7 @@ import type { AskerEntry } from '@broject/core';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { callMcpTool } from './mcp-client.ts';
+import { callMcpTool, McpSession } from './mcp-client.ts';
 import { dispatchTransport, type ResolvedAsker } from './transports.ts';
 
 function fixtureCommand(): string[] {
@@ -96,6 +96,21 @@ test('stdio MCP ignores status notifications, initializes, discovers and calls t
   assert.equal(out, '{"prompt":"hello"}');
 });
 
+test('a short stdio deadline cannot cancel another caller sharing discovery', async () => {
+  const session = new McpSession({ kind: 'stdio', command: fixtureCommand() });
+  try {
+    const [first, second] = await Promise.allSettled([
+      session.call('echo', {}, 0.001),
+      session.call('echo', { prompt: 'second' }, 5),
+    ]);
+    assert.equal(first.status, 'rejected');
+    assert.match(String(first.reason), /timed out/);
+    assert.deepEqual(second, { status: 'fulfilled', value: '{"prompt":"second"}' });
+  } finally {
+    session.close();
+  }
+});
+
 for (const enableJsonResponse of [false, true]) {
   const mode = enableJsonResponse ? 'JSON' : 'SSE';
   test(`HTTP MCP interoperates with the stateful SDK server (${mode})`, async () => {
@@ -149,6 +164,55 @@ for (const enableJsonResponse of [false, true]) {
     assert.ok(requests.slice(1).every(r => typeof r.version === 'string'));
   });
 }
+
+test('MCP discovery follows nextCursor and stops when page two advertises the tool', async () => {
+  const cursors: unknown[] = [];
+  const handle = onToolCall((body, res) => {
+    const { name } = body.params as { name: string };
+    reply(res, body.id, { content: [{ type: 'text', text: `called ${name}` }] });
+  });
+  await withRpcServer(
+    (body, res, req) => {
+      if (body.method !== 'tools/list') return handle(body, res, req);
+      const { cursor } = body.params as { cursor?: string };
+      cursors.push(cursor);
+      const name = cursor === 'opaque/2' ? 'echo' : 'first';
+      const tools = [{ name, inputSchema: { type: 'object' } }];
+      reply(res, body.id, { tools, nextCursor: cursor ? 'unused' : 'opaque/2' });
+    },
+    async url => {
+      const session = new McpSession({ kind: 'http', url });
+      try {
+        const replies = await Promise.all([
+          session.call('first', {}, 5),
+          session.call('echo', {}, 5),
+        ]);
+        assert.deepEqual(replies, ['called first', 'called echo']);
+      } finally {
+        session.close();
+      }
+    }
+  );
+  assert.deepEqual(cursors, [undefined, 'opaque/2']);
+});
+
+test('MCP discovery bounds a never-ending cursor chain', async () => {
+  let pages = 0;
+  const handle = onToolCall(() => assert.fail('unadvertised tool called'));
+  await withRpcServer(
+    (body, res, req) => {
+      if (body.method !== 'tools/list') return handle(body, res, req);
+      reply(res, body.id, { tools: [], nextCursor: String(++pages) });
+    },
+    async url => {
+      await assert.rejects(
+        () => callMcpTool({ kind: 'http', url }, 'echo', {}, 5),
+        /tools\/list.*echo/
+      );
+    }
+  );
+  assert.equal(pages, 10);
+});
 
 test('an unadvertised tool is never called', async () => {
   let calls = 0;
@@ -290,6 +354,55 @@ test('mcp transport maps command entries, passes prompt args, and truncates answ
     'hello'
   );
   assert.equal(out, '{"prompt":"he…[truncated 5 chars]');
+});
+
+for (const sse of [false, true]) {
+  test(`HTTP MCP truncates a valid 4,194,305-character answer (${sse ? 'SSE' : 'JSON'})`, async () => {
+    await withRpcServer(
+      onToolCall((body, res) => {
+        res.writeHead(200, { 'Content-Type': sse ? 'text/event-stream' : 'application/json' });
+        if (sse) res.write('event: message\ndata: ');
+        res.write('{"result":{"content":[{"type":"text","text":"');
+        const chunk = 'x'.repeat(65536);
+        for (let i = 0; i < 64; i++) res.write(chunk);
+        res.end(`x"}]},"jsonrpc":"2.0","id":${body.id}}${sse ? '\n\n' : ''}`);
+      }),
+      async url => {
+        const target = asker('large', { url, maxAnswerChars: 10 });
+        const answer = await dispatchTransport('mcp', target, 'p');
+        assert.equal(answer, 'xxxxxxxxxx…[truncated 4194295 chars]');
+      }
+    );
+  });
+}
+
+test('stdio MCP counts decoded text past the wire limit without counting JSON escapes', async () => {
+  const target = asker('large', { command: fixtureCommand(), maxAnswerChars: 13 });
+  const answer = await dispatchTransport('mcp', target, 'x'.repeat(4_194_305));
+  assert.equal(answer, '{"prompt":"xx…[truncated 4194305 chars]');
+});
+
+test('MCP counts joined, escaped text and still honors isError after oversized content', async () => {
+  const content = [
+    { type: 'resource', resource: { uri: 'file:///ignored', text: 'not an answer' } },
+    { text: 'a"\\é', type: 'text' },
+    { text: '\n'.repeat(2_097_153), type: 'text' },
+  ];
+  await withRpcServer(
+    onToolCall((body, res) => {
+      const { arguments: args } = body.params as { arguments: { prompt: string } };
+      reply(res, body.id, { content, isError: args.prompt === 'fail' });
+    }),
+    async url => {
+      const target = asker('large', { url, maxAnswerChars: 6 });
+      const answer = await dispatchTransport('mcp', target, 'ok');
+      assert.equal(answer, 'a"\\é\n\n…[truncated 2097152 chars]');
+      await assert.rejects(() => dispatchTransport('mcp', target, 'fail'), {
+        info: { errorClass: 'McpTool' },
+        message: /echo.*failed/,
+      });
+    }
+  );
 });
 
 test('mcp transport maps url entries and rejects ambiguous bindings naming asker', async () => {

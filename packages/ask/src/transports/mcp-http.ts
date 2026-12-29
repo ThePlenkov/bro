@@ -1,39 +1,33 @@
-import {
-  parseResponse,
-  protocolError,
-  RpcLines,
-  type RpcChannel,
-  type RpcResponse,
-} from './mcp-rpc.ts';
+import { RpcDocument } from './mcp-document.ts';
+import { lineParts, protocolError, type RpcChannel, type RpcResponse } from './mcp-rpc.ts';
 import { MAX_CAPTURE, TransportFailure } from './shared.ts';
 
 /** A POST can return a single document or an event stream. Stop at the
  * matching response; an SSE server need not close the connection first. */
 class EventStream {
-  private readonly lines = new RpcLines();
-  private data: string[] = [];
+  private field = '';
 
-  read(chunk: string): RpcResponse | undefined {
-    for (const line of this.lines.feed(chunk)) {
-      if (line.startsWith('data:')) this.data.push(line.slice(5).trimStart());
-      if (line !== '') continue;
-      const text = this.data.join('\n');
-      this.data = [];
-      if (!text) continue;
-      const response = parseResponse(text);
+  read(chunk: string, document: RpcDocument): RpcResponse | undefined {
+    for (const { part, complete } of lineParts(chunk)) {
+      const needed = 'data:'.length - this.field.length;
+      this.field += part.slice(0, needed);
+      if (this.field === 'data:') document.append(part.slice(needed));
+      if (!complete) continue;
+      const field = this.field;
+      this.field = '';
+      if (field === 'data:') document.append('\n');
+      if (field !== '' && field !== '\r') continue;
+      const response = document.finish();
       if (response) return response;
     }
     return undefined;
   }
 }
 
-function resultFor(response: RpcResponse | undefined, id: number): unknown {
-  if (response?.id !== id) throw protocolError(`expected JSON-RPC response id ${id}`);
-  if (response.error) throw response.error;
-  return response.result;
-}
-
-async function readResponse(response: Response, id: number): Promise<unknown> {
+async function readResponse(
+  response: Response,
+  maxAnswerChars: number
+): Promise<RpcResponse | undefined> {
   const reader = response.body?.getReader();
   if (!reader) throw protocolError('missing JSON-RPC response body');
   const contentType = response.headers.get('content-type') ?? '';
@@ -41,30 +35,31 @@ async function readResponse(response: Response, id: number): Promise<unknown> {
     ? new EventStream()
     : undefined;
   const decoder = new TextDecoder();
+  const document = new RpcDocument(maxAnswerChars);
   let bytes = 0;
-  let json = '';
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_CAPTURE) throw protocolError(`HTTP response exceeds ${MAX_CAPTURE} bytes`);
       const chunk = decoder.decode(value, { stream: true });
-      if (events) {
-        const frame = events.read(chunk);
-        if (frame) return resultFor(frame, id);
-      } else {
-        json += chunk;
+      const frame = events?.read(chunk, document);
+      if (!events) document.append(chunk);
+      if (bytes - document.textBytes > MAX_CAPTURE) {
+        throw protocolError(`HTTP response exceeds ${MAX_CAPTURE} bytes`);
       }
+      if (frame) return frame;
     }
     const tail = decoder.decode();
-    return resultFor(events ? events.read(`${tail}\n\n`) : parseResponse(json + tail), id);
+    if (events) return events.read(`${tail}\n\n`, document);
+    document.append(tail);
+    return document.finish();
   } finally {
     await reader.cancel().catch(() => undefined);
   }
 }
 
-export function httpChannel(url: string): RpcChannel {
+export function httpChannel(url: string, maxAnswerChars: number): RpcChannel {
   const headers = new Headers({
     Accept: 'application/json, text/event-stream',
     'Content-Type': 'application/json',
@@ -89,7 +84,7 @@ export function httpChannel(url: string): RpcChannel {
       }
       const session = response.headers.get('Mcp-Session-Id');
       if (session) headers.set('Mcp-Session-Id', session);
-      return readResponse(response, message.id);
+      return readResponse(response, maxAnswerChars);
     },
   };
 }

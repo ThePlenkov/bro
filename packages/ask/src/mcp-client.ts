@@ -1,36 +1,61 @@
 import { httpChannel } from './transports/mcp-http.ts';
-import { isObject, protocolError, type RpcChannel } from './transports/mcp-rpc.ts';
-import { stdioChannel } from './transports/mcp-stdio.ts';
 import {
-  MAX_DIAGNOSTIC,
-  TransportFailure,
-  truncateAnswer,
-  withDeadline,
-} from './transports/shared.ts';
+  isObject,
+  protocolError,
+  type RpcChannel,
+  type RpcResponse,
+} from './transports/mcp-rpc.ts';
+import { stdioChannel } from './transports/mcp-stdio.ts';
+import { TransportFailure, withDeadline } from './transports/shared.ts';
 
-export type McpBinding = { kind: 'stdio'; command: string[] } | { kind: 'http'; url: string };
+export type McpBinding = ({ kind: 'stdio'; command: string[] } | { kind: 'http'; url: string }) & {
+  maxAnswerChars?: number;
+};
+
+const MAX_TOOL_PAGES = 10;
+
+function toolName(tool: unknown): string {
+  if (!isObject(tool) || typeof tool.name !== 'string') {
+    throw protocolError('tools/list: invalid tool name');
+  }
+  return tool.name;
+}
 
 /** One session per configured advisor per run, never a process-global cache.
- * Concurrent steps share the discovery promise, not their call ids or answers. */
+ * Concurrent steps share each discovery page, not their call ids or answers. */
 export class McpSession {
   private readonly channel: RpcChannel;
-  private discovery?: Promise<Set<string>>;
+  private readonly tools = new Set<string>();
+  private cursor?: string;
+  private pages = 0;
+  private discovery?: { controller: AbortController; page: Promise<void> };
+  private callers = 0;
   private version?: string;
   private nextId = 1;
 
-  constructor(binding: McpBinding) {
+  constructor(binding: McpBinding, onClose?: () => void) {
+    const limit = binding.maxAnswerChars ?? 65536;
     this.channel =
-      binding.kind === 'http' ? httpChannel(binding.url) : stdioChannel(binding.command);
+      binding.kind === 'http'
+        ? httpChannel(binding.url, limit)
+        : stdioChannel(binding.command, limit, onClose);
   }
 
-  private request(method: string, params: Record<string, unknown>, signal: AbortSignal) {
+  private async request(method: string, params: Record<string, unknown>, signal: AbortSignal) {
     signal.throwIfAborted();
     const id = this.nextId++;
-    return this.channel.send({ jsonrpc: '2.0', id, method, params }, signal, this.version);
+    const response = await this.channel.send(
+      { jsonrpc: '2.0', id, method, params },
+      signal,
+      this.version
+    );
+    if (response?.id !== id) throw protocolError(`expected JSON-RPC response id ${id}`);
+    if (response.error) throw response.error;
+    return response;
   }
 
-  private async discover(signal: AbortSignal): Promise<Set<string>> {
-    const hello = await this.request(
+  private async initialize(signal: AbortSignal): Promise<void> {
+    const { result: hello } = await this.request(
       'initialize',
       {
         protocolVersion: '2025-11-25',
@@ -42,7 +67,6 @@ export class McpSession {
     if (!isObject(hello) || typeof hello.protocolVersion !== 'string') {
       throw protocolError('initialize: missing MCP protocolVersion');
     }
-    this.version = hello.protocolVersion;
     await this.channel.send(
       {
         jsonrpc: '2.0',
@@ -50,28 +74,53 @@ export class McpSession {
         params: {},
       },
       signal,
-      this.version
+      hello.protocolVersion
     );
-    const listing = await this.request('tools/list', {}, signal);
+    this.version = hello.protocolVersion;
+  }
+
+  private async listPage(signal: AbortSignal): Promise<void> {
+    if (this.version === undefined) await this.initialize(signal);
+    const params = this.cursor === undefined ? {} : { cursor: this.cursor };
+    const { result: listing } = await this.request('tools/list', params, signal);
     if (!isObject(listing) || !Array.isArray(listing.tools)) {
       throw protocolError('tools/list: missing tools array');
     }
-    return new Set(
-      listing.tools.map((tool: unknown) => {
-        if (!isObject(tool) || typeof tool.name !== 'string')
-          throw protocolError('tools/list: invalid tool name');
-        return tool.name;
-      })
-    );
+    if (listing.nextCursor !== undefined && typeof listing.nextCursor !== 'string') {
+      throw protocolError('tools/list: invalid cursor');
+    }
+    for (const name of listing.tools.map(toolName)) this.tools.add(name);
+    this.cursor = listing.nextCursor;
+    this.pages++;
+  }
+
+  private async discover(tool: string, signal: AbortSignal): Promise<void> {
+    while (!this.tools.has(tool)) {
+      signal.throwIfAborted();
+      if (this.pages > 0 && this.cursor === undefined) {
+        throw protocolError(`tools/list did not advertise ${tool}`);
+      }
+      if (this.pages >= MAX_TOOL_PAGES)
+        throw protocolError(`tools/list exceeded ${MAX_TOOL_PAGES} pages`);
+      if (!this.discovery) {
+        const controller = new AbortController();
+        this.discovery = { controller, page: this.listPage(controller.signal) };
+      }
+      const current = this.discovery;
+      try {
+        await current.page;
+      } finally {
+        if (this.discovery === current) this.discovery = undefined;
+      }
+    }
   }
 
   async call(tool: string, args: Record<string, unknown>, timeoutSec: number): Promise<string> {
-    let result: unknown;
+    let response: RpcResponse;
+    this.callers++;
     try {
-      result = await withDeadline('MCP', timeoutSec, async signal => {
-        this.discovery ??= this.discover(signal);
-        const tools = await this.discovery;
-        if (!tools.has(tool)) throw protocolError(`tools/list did not advertise ${tool}`);
+      response = await withDeadline('MCP', timeoutSec, async signal => {
+        await this.discover(tool, signal);
         return this.request('tools/call', { name: tool, arguments: args }, signal);
       });
     } catch (error) {
@@ -80,8 +129,15 @@ export class McpSession {
         `${reason} calling ${tool}`,
         error instanceof TransportFailure ? error.info : { errorClass: 'Transport' }
       );
+    } finally {
+      // Discovery belongs to all waiting steps, not the first one's timer.
+      this.callers--;
+      if (this.callers === 0 && this.discovery) {
+        this.discovery.controller.abort();
+        this.discovery = undefined;
+      }
     }
-    return extractAnswer(result, tool);
+    return extractAnswer(response, tool);
   }
 
   close(): void {
@@ -89,26 +145,14 @@ export class McpSession {
   }
 }
 
-function textContent(content: unknown): string {
-  if (!Array.isArray(content)) return '';
-  return content
-    .flatMap((block: unknown) =>
-      isObject(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []
-    )
-    .join('\n');
-}
-
-function extractAnswer(result: unknown, tool: string): string {
-  if (!isObject(result)) throw protocolError(`no text content in response from ${tool}`);
-  if (result.isError === true) {
-    const reason = truncateAnswer(textContent(result.content), MAX_DIAGNOSTIC);
+function extractAnswer({ result, text }: RpcResponse, tool: string): string {
+  if (isObject(result) && result.isError === true) {
     const failure = `MCP tool "${tool}" failed`;
-    throw new TransportFailure(reason ? `${failure}: ${reason}` : failure, {
+    throw new TransportFailure(text ? `${failure}: ${text}` : failure, {
       errorClass: 'McpTool',
     });
   }
-  const text = textContent(result.content);
-  if (text === '') throw protocolError(`no text content in response from ${tool}`);
+  if (!text) throw protocolError(`no text content in response from ${tool}`);
   return text;
 }
 
