@@ -1,0 +1,7 @@
+interface:
+  display_name: "Bro Ask"
+  short_description: "Ask read-only advisors in parallel and compare attributed answers"
+  brand_color: "#0E8A16"
+  default_prompt: "Use $ask to ask configured advisors a question and compare their answers."
+policy:
+  allow_implicit_invocation: true

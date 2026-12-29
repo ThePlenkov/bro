@@ -1,7 +1,7 @@
 ---
 
 name: learn
-description: "Use when a lesson should outlive the session — 'remember this for next time', capturing a drill/retro/review finding, or asking whether the store already knows the answer. Thin wrapper over the bro CLI: `bro self learn` is the lesson store; the learn connector injects matched lessons at session-start, prompt-submit, and post-tool. Requires `bro` (npx -y @broject/bro@0) and bd."
+description: "Use when a lesson should outlive the session — 'remember this for next time', capturing a drill/retro/review finding, or asking whether the store already knows the answer. The instruction program covers capture, probing before re-investigation, and promotion of durable lessons; `bro self learn` is the store and its connector injects matched lessons at lifecycle boundaries. Requires `bro` (npx -y @broject/bro@0) and bd."
 ---
 
 # /learn (bro)

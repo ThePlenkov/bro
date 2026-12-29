@@ -1,7 +1,7 @@
 {
   "name": "@broject/bro",
   "version": "0.3.4",
-  "description": "bro — the agent's bookkeeping sidekick: deterministic lifecycle receipts for agent workflows — PR review gate, review-debt ledger, session goals, lifecycle hooks; orchestration optional",
+  "description": "bro — bookkeeping core, orchestration engine, and self-correction machinery for coding agents: PR review gate, review-debt ledger, session goals, lifecycle hooks; broad CLI today, limited facade core direction",
   "keywords": [
     "agent-rig",
     "orchestration",
@@ -95,6 +95,7 @@
     "@broject/acpx": "^0.3.4",
     "@broject/act": "^0.3.4",
     "@broject/ahp-session-store": "^0.3.4",
+    "@broject/ask": "^0.3.4",
     "@broject/bro-pack": "^0.3.4",
     "@broject/brose": "^0.3.4",
     "@broject/brotocol": "^0.3.4",

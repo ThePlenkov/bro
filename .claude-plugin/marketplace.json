@@ -1,6 +1,6 @@
 {
   "name": "bro",
-  "description": "Agent's sidekick — deterministic lifecycle closure (task → agent → PR → gate → debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive — not a replacement runtime.",
+  "description": "Every agent needs a bro — your agent’s best friend. An extendable swiss knife of hooks and skills: bookkeeping core, orchestration engine, and self-correction machinery for coding agents. The review gate and debt ledger are the entry point, not the identity. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
   "owner": {
     "name": "Petr Plenkov"
   },
@@ -8,7 +8,7 @@
     {
       "name": "bro",
       "source": "./",
-      "description": "Agent's sidekick — deterministic lifecycle closure (task → agent → PR → gate → debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive — not a replacement runtime.",
+      "description": "Claude Code adapter for bro. Every agent needs a bro — your agent’s best friend. Ships today: shared skills in migration toward instruction programs plus lifecycle hooks for rehydration, prompt context, post-tool bookkeeping and gate arming, and the stop gate. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
       "version": "0.3.4",
       "license": "MIT",
       "keywords": [

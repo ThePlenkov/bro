@@ -1,7 +1,7 @@
 {
   "$schema": "https://omp.sh/schemas/marketplace.json",
   "name": "bro",
-  "description": "Agent's sidekick \u2014 deterministic lifecycle closure (task \u2192 agent \u2192 PR \u2192 gate \u2192 debt). Wedge: review gate + debt ledger with existing agents, task store, and PR/CI. Orchestration (fleet/convoy) is optional and progressive \u2014 not a replacement runtime.",
+  "description": "Every agent needs a bro — your agent’s best friend. An extendable swiss knife of hooks and skills: bookkeeping core, orchestration engine, and self-correction machinery for coding agents. The review gate and debt ledger are the entry point, not the identity. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
   "owner": {
     "name": "Petr Plenkov"
   },
@@ -9,7 +9,7 @@
     {
       "name": "bro",
       "source": "./plugins/omp/bro",
-      "description": "Agent's sidekick for omp \u2014 the project board, the lifecycle mechanics, and the mode bridges: bro's durable state handed to omp's native Plan, Goal, Vibe, Prewalk and Advisor.",
+      "description": "omp full plugin package for bro. Every agent needs a bro — your agent’s best friend. Ships today: live board, shared skills in migration toward instruction programs, lifecycle hooks, native stop gate, tool guard, watchdog brief, and mode bridges into Plan, Goal, Vibe, Prewalk and Advisor. Direction: a limited facade core, an unbounded plugin marketplace, and instruction-program skills.",
       "version": "0.3.4",
       "license": "MIT",
       "keywords": [

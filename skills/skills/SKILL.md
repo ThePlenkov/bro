@@ -1,7 +1,7 @@
 ---
 
 name: skills
-description: "Use when the repo declares agent-skill dependencies (`skills.install` in bro.config.json) or asks how vendored skills land in .agents/skills/. Thin wrapper over `bro skills` — mechanics live in the CLI; this skill carries policy only."
+description: "Use when the repo declares agent-skill dependencies (`skills.install` in bro.config.json) or asks how vendored skills land in .agents/skills/. The instruction program covers when to install or sync skills and how to verify the result; `bro skills` owns the mechanics."
 ---
 
 # /skills (bro)

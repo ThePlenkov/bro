@@ -5,7 +5,7 @@ import css from '../styles.css?url';
 
 export const Route = createFileRoute('/plugins')({
   head: () => ({
-    meta: [{ title: 'bro agent plugins — one portable package' }],
+    meta: [{ title: 'bro agent plugins — one vision, host-native packages' }],
     links: [{ rel: 'stylesheet', href: css }],
   }),
   component: Plugins,
@@ -15,16 +15,17 @@ function Plugins() {
   return (
     <ProductPage
       eyebrow="03 / bro agent plugins"
-      title="Same bro. Every client."
-      intro="One portable Agent Plugin: plugin.json + skills/. Client-specific packaging on top, not a separate policy tree."
+      title="One vision. Host-native packages."
+      intro="The same bookkeeping core, orchestration engine, and self-correction machinery — packaged as hooks plus skills where the host has them, server/TUI/RPC or mode bridges where it has those instead."
     >
       <div className="feature-grid">
         <section className="feature-section">
           <h2>Bring the client you already use.</h2>
           <p>
-            Claude Code, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP and pi. Native plugin
-            manifests or adapter modules carry bro into the client's lifecycle. Shared policy stays
-            in the root skills tree; the client gets the hooks and packaging it needs.
+            Claude Code, Codex, Cursor, Devin, Herdr, OpenCode, Kilo, OMP and pi. Manifest hosts
+            wire the shared skills tree (mixed today, migrating toward instruction programs) plus
+            lifecycle hooks; native hosts load in-process modules, tools, boards, or mode bridges.
+            herdr is different again: a pull-only orchestration channel for workspaces and panes.
           </p>
           <a href={`${import.meta.env.BASE_URL}cli`}>Installation options →</a>
         </section>
@@ -42,7 +43,7 @@ function Plugins() {
           <p>
             A separate plugin for using Claude Code as a CLI client over another configured agent or
             ACP/provider preset. Keep Claude Code as the client while that configured execution
-            surface does the work. It is a separate plugin from the portable bro plugin above.
+            surface does the work. It is a separate plugin from the bro host adapter above.
           </p>
           <a href="https://github.com/ThePlenkov/bro/blob/main/specs/bro-0ykhg.6.md">
             Read the design →
@@ -50,7 +51,7 @@ function Plugins() {
         </section>
       </div>
       <section className="install-section">
-        <h2>Install once. Run everywhere.</h2>
+        <h2>Pick the host. Keep the same books.</h2>
         <Install />
       </section>
     </ProductPage>

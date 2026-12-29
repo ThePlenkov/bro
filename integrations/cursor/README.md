@@ -1,8 +1,10 @@
 # bro — Cursor plugin
 
-Agent's sidekick for Cursor: review debt, the PR review loop, drill frames,
-and wtf→retro. Mechanics live in the `bro` CLI. This directory is the
-Cursor plugin — skills plus lifecycle hooks.
+bro's Cursor plugin connects the shared skills tree — mixed today,
+migrating toward instruction programs — to the bookkeeping core,
+orchestration state, and self-correction machinery through Cursor-native
+lifecycle hooks. This directory is the Cursor plugin — skills plus hooks;
+the mechanics stay in the `bro` CLI.
 
 ## Install
 

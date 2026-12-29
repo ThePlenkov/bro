@@ -7,10 +7,12 @@ import { createRequire } from 'node:module';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ACT_PLAN_VERSION, type ActPlan, parseActPlan } from '@broject/act';
+import { parseAskPlan, PLAN_VERSION as ASK_PLAN_VERSION } from '@broject/ask';
 import { CONVOY_PLAN_VERSION, type ConvoyPlan, parseConvoyPlan } from '@broject/convoy';
 import {
   actSection,
   agentsSection,
+  askSection,
   type BroPlugin,
   beadsSection,
   CommandError,
@@ -61,6 +63,7 @@ import { runAcpCommand } from './commands/acp.ts';
 import { runAcpWorkerCommand } from './commands/acp-worker.ts';
 import { applyActPlan, runActCommand } from './commands/act.ts';
 import { runAgentsCommand } from './commands/agents.ts';
+import { printAsk, runAskCommand, type SourcedAskPlan } from './commands/ask.ts';
 import { archivePlugin } from './plugin-archive.ts';
 import { runStampCommand } from './commands/buildstamp.ts';
 import { runBusCommand } from './commands/bus.ts';
@@ -1300,6 +1303,21 @@ export const PLUGINS: BroPlugin[] = [
     },
   }),
   definePlugin({
+    name: 'ask',
+    group: 'plan',
+    summary: 'Ask advisors — `bro ask --role search "prompt"` or `kind = "ask"` via `bro run`',
+    run: argv => runAskCommand(argv, PLUGINS),
+    skill: 'ask',
+    configKey: 'ask',
+    configSchema: askSection,
+    planSchema: (doc, source): SourcedAskPlan => ({
+      ...parseAskPlan(doc, source),
+      planSource: source,
+    }),
+    planVersion: ASK_PLAN_VERSION,
+    runPlan: plan => printAsk(plan as SourcedAskPlan),
+  }),
+  definePlugin({
     name: 'mesh',
     group: 'mesh',
     summary:
@@ -1549,6 +1567,7 @@ function isDenseArray(v: unknown, ok: (item: unknown) => boolean): boolean {
     return false;
   }
   for (let i = 0; i < v.length; i++) {
+    // eslint-disable-next-line security/detect-object-injection -- index iterates bounded array length to reject sparse plugin arrays by position
     if (!ok(v[i])) {
       return false;
     }
@@ -1742,6 +1761,7 @@ function optInFacadesProblem(v: unknown, path: string): string | undefined {
     return field(path, 'must be an array of facade names');
   }
   for (let i = 0; i < v.length; i++) {
+    // eslint-disable-next-line security/detect-object-injection -- index iterates bounded optInFacades array length for validation diagnostics
     if (!isValidFacadeKey(v[i])) {
       return field(`${path}[${i}]`, 'is not a facade name');
     }
@@ -1766,6 +1786,7 @@ function activeInKindProblem(v: Record<string, unknown>, path: string): string |
  *  read dispatch makes, so an inherited `stopGate: 5` cannot slip past
  *  `Object.keys`/`entries` (own keys only). */
 function activeInModesProblem(v: Record<string, unknown>, path: string): string | undefined {
+  // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed CONNECTOR_HOOK_KEYS allowlist
   const bad = CONNECTOR_HOOK_KEYS.find(kind => !isModeList(v[kind]));
   return bad === undefined ? undefined : field(`${path}.${bad}`, 'must be an array of modes');
 }
@@ -1788,6 +1809,7 @@ function activeInProblem(v: unknown, path: string): string | undefined {
  *  value is a delayed TypeError at facade/hook dispatch. */
 function connectorFunctionProblem(c: Record<string, unknown>, path: string): string | undefined {
   for (const key of CONNECTOR_FUNCTION_KEYS) {
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed CONNECTOR_FUNCTION_KEYS allowlist
     const v = c[key];
     if (v !== undefined && typeof v !== 'function') {
       return field(`${path}.${key}`, 'must be a function');
@@ -1829,6 +1851,7 @@ function connectorsProblem(v: unknown): string | undefined {
     return field('connectors', 'must be an array');
   }
   for (let i = 0; i < v.length; i++) {
+    // eslint-disable-next-line security/detect-object-injection -- index iterates bounded connectors array length for validation diagnostics
     const why = connectorProblem(v[i], `connectors[${i}]`);
     if (why !== undefined) {
       return why;
@@ -1863,6 +1886,7 @@ function docTypeProblem(d: unknown, path: string): string | undefined {
     return field(`${path}.adapter`, 'must be a function');
   }
   for (const [key, why, ok] of DOCTYPE_FIELD_CHECKS) {
+    // eslint-disable-next-line security/detect-object-injection -- keys iterate the fixed DOCTYPE_FIELD_CHECKS allowlist
     const v = d[key];
     if (v !== undefined && !ok(v)) {
       return field(`${path}.${key}`, why);
@@ -1879,6 +1903,7 @@ function docsProblem(v: unknown): string | undefined {
     return field('docs', 'must be an array');
   }
   for (let i = 0; i < v.length; i++) {
+    // eslint-disable-next-line security/detect-object-injection -- index iterates bounded docs array length for validation diagnostics
     const why = docTypeProblem(v[i], `docs[${i}]`);
     if (why !== undefined) {
       return why;

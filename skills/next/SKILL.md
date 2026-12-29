@@ -1,7 +1,7 @@
 ---
 
 name: next
-description: "Use when the user says 'work the backlog', 'clean the queue', invokes /next, or sets a /goal over open beads — the autonomous backlog loop. Thin wrapper over the bro CLI: `bro flow next` is the scheduler as code — it claims the top ready bead and emits the work order. Requires `bro` (npx -y @broject/bro@0) and bd."
+description: "Use when the user says 'work the backlog', 'clean the queue', invokes /next, or sets a /goal over open beads. The instruction program performs one scheduling step deliberately: `bro flow next` claims the top ready bead and emits the work order, then the agent follows the work policy rather than improvising branch, PR, and closeout steps. Requires `bro` (npx -y @broject/bro@0) and bd."
 ---
 
 # /next (bro)

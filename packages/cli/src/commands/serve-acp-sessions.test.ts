@@ -194,7 +194,7 @@ describe('serve /api/v1/acp — Route 1 session-tree registration (spec bro-w1i)
     }
   });
 
-  test('a prompt refreshes the row\'s last_seen — an active session reads active', async () => {
+  test("a prompt refreshes the row's last_seen — an active session reads active", async () => {
     const f = ledgerFixture();
     const s = await openAcpSession(fakeAcpAgent({ replyText: 'ok' }), f.ledger);
     try {

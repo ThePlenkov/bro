@@ -120,10 +120,7 @@ export function projectId(dir: string): string {
  *  the synchronous path will never agree with (spec bro-w1i review — a
  *  timeout-resolved folder hash would hide the session from
  *  `--project` listings once git responds). */
-export type ProjectProbe =
-  | { kind: 'remote'; id: string }
-  | { kind: 'no-git' }
-  | { kind: 'slow' };
+export type ProjectProbe = { kind: 'remote'; id: string } | { kind: 'no-git' } | { kind: 'slow' };
 
 /** The conventional timeout exit code gitTryAsync reports on its bound
  *  (git's own 124), distinct from a confirmed answer. */

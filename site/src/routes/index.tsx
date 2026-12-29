@@ -62,12 +62,14 @@ function AgentHero({ base }: { base: string }) {
     <section className="agent-hero" aria-labelledby="hero-title">
       <div className="hero-pitch">
         <h1 id="hero-title">
-          A toolkit for <em>agent workflows.</em>
+          Bookkeeping, orchestration, and <em>self-correction for agents.</em>
         </h1>
         <p className="lede">
-          bro keeps the books your agent can't: a deterministic PR gate, a review-debt ledger that
-          survives the merge, session goals that survive compaction. Your agents, your task store,
-          your review host — connectors at the edge, bookkeeping at the core.
+          bro is the bookkeeping core, orchestration engine, and self-correction machinery around
+          your agent: a deterministic PR gate, a review-debt ledger that survives the merge, session
+          goals that survive compaction, and fleet machinery when one worker is not enough. Your
+          agents, your task store, your review host — connectors at the edge, a core CLI in the
+          middle.
         </p>
         <div className="hero-actions">
           <a className="button-primary" href={`${base}cli`}>
@@ -94,10 +96,11 @@ function Scenario() {
       <p className="hub-intro">
         <strong>ICP:</strong> maintainers and small teams with existing agents, a task store, and
         PR/CI. <strong>JTBD:</strong> deterministic lifecycle closure —{' '}
-        <code>task → agent → PR → gate → debt</code>. <strong>Wedge:</strong> portable{' '}
-        <code>task → agent → PR → gate → debt</code> contract. Start with the review gate and debt
-        ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is optional
-        and progressive, not a replacement runtime.
+        <code>task → agent → PR → gate → debt</code>. <strong>Entry point:</strong> the review gate
+        and debt ledger — no fleet, no model-gateway required. <strong>Shape:</strong> today a broad
+        grouped CLI plus plugins, config, host adapters, and a mixed skill tree. Direction: a
+        limited facade core, an unbounded plugin marketplace, and instruction-program skills —
+        migration in progress, not completed.
       </p>
       <ScenarioSteps />
     </section>

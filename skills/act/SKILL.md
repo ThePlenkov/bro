@@ -1,7 +1,7 @@
 ---
 
 name: act
-description: "Use when the user invokes /act on an open PR or a 'bro: PR #N ...' status ping arrives — the review-fix loop. Thin wrapper over the bro CLI: `bro review act status` is the exit gate as code and the only source for user-facing PR-state claims; resolve/reply are mutations. Requires `bro` (npx -y @broject/bro@0) and gh."
+description: "Use when the user invokes /act on an open PR or a 'bro: PR #N ...' status ping arrives — the review-fix loop. The instruction program uses `bro review act status` as the only source for user-facing PR-state claims, works threads deliberately, replies or resolves, and re-checks the gate; the CLI owns the mutations. Requires `bro` (npx -y @broject/bro@0) and gh."
 ---
 
 # /act (bro)

@@ -1,7 +1,7 @@
 ---
 
 name: ship
-description: "Use when the user invokes /bro:ship (Claude Code owns the bare /ship — never hijack it) or asks to ship a PR with proof that it works on the default branch. Thin wrapper over the bro CLI: `bro ship <PR>` composes the act-gated `bro merge` with post-merge evidence and writes a proof bundle; questions and resume go through `bro pipeline`. Requires `bro` (npx -y @broject/bro@0) and gh."
+description: "Use when the user invokes /bro:ship (Claude Code owns the bare /ship — never hijack it) or asks to ship a PR with proof that it works on the default branch. The instruction program composes the act-gated merge, post-merge evidence, proof-bundle inspection, and pipeline resume instead of treating merge as the end of work. Requires `bro` (npx -y @broject/bro@0) and gh."
 ---
 
 # /bro:ship (bro)

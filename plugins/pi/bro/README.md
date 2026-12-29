@@ -1,11 +1,12 @@
 # bro — pi extension
 
-Agent's sidekick for pi: the live project board on pi's TUI plus the
-same lifecycle mechanics the shell adapters carry, over pi's in-process
-extension API. `bro.ts` is generated from
-`packages/agent-plugins/*/src/pi.ts` — the shared adapter core folded into
-one self-contained module (node builtins only) by
-`npm run gen:plugins`; `check:plugins` fails when it drifts.
+bro's pi extension carries the bookkeeping core, orchestration state, and
+self-correction machinery into pi's in-process extension API: the live
+project board on pi's TUI plus the lifecycle mechanics the shell adapters
+carry. `bro.ts` is generated from `packages/agent-plugins/*/src/pi.ts` —
+the shared adapter core folded into one self-contained module (node
+builtins only) by `npm run gen:plugins`; `check:plugins` fails when it
+drifts.
 
 ## What it wires
 

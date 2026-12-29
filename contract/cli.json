@@ -92,6 +92,7 @@
       "summary": "versioned plans",
       "members": [
         "query",
+        "ask",
         "run",
         "plan"
       ]
@@ -1726,6 +1727,23 @@
       "plan": true,
       "planVersion": 1,
       "planSchema": "schemas/plans/query.schema.json",
+      "external": false
+    },
+    "ask": {
+      "name": "ask",
+      "group": "plan",
+      "summary": "Ask advisors — `bro ask --role search \"prompt\"` or `kind = \"ask\"` via `bro run`",
+      "spellings": [
+        "ask",
+        "plan ask"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "skill": "ask",
+      "configKey": "ask",
+      "plan": true,
+      "planVersion": 1,
+      "planSchema": "schemas/plans/ask.schema.json",
       "external": false
     },
     "mesh": {

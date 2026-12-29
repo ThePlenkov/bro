@@ -1,6 +1,6 @@
 # bro on Codex
 
-In this chat, Codex commands own the session. Bro owns the durable plane.
+In this chat, Codex commands own the session. bro keeps the books: durable tasks, claims, PR gates, review debt, drill frames, and fleet state.
 
 | When                             | Codex                 | Bro                                                   |
 | -------------------------------- | --------------------- | ----------------------------------------------------- |

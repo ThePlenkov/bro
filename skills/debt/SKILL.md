@@ -1,7 +1,7 @@
 ---
 
 name: debt
-description: "Use when the user invokes /debt or asks about review debt on merged PRs. Thin wrapper over the bro CLI — all mechanics live in `bro review debt *` commands; this skill carries policy only. Requires `bro` (npx -y @broject/bro@0) and gh."
+description: "Use when the user invokes /debt or asks about review debt on merged PRs. The instruction program covers harvesting, triaging, and working the ledger in the right order; `bro review debt *` owns the mechanics. Requires `bro` (npx -y @broject/bro@0) and gh."
 ---
 
 # /debt (bro)

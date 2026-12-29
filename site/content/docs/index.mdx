@@ -7,7 +7,8 @@ description: Install bro and wire it into a repo in under a minute.
 
 **ICP:** maintainers and small teams with existing agents, a task store, and PR/CI.  
 **JTBD:** deterministic lifecycle closure — `task → agent → PR → gate → debt`.  
-**Wedge:** portable `task → agent → PR → gate → debt` contract. Start with the review gate and debt ledger — no fleet, no model-gateway required. Orchestration (fleet/convoy/loop) is optional and progressive, not a replacement runtime.
+**Entry point:** the review gate and debt ledger on the tools you already have — no fleet, no model-gateway required.
+**Shape:** today bro ships a broad grouped CLI plus plugins, layered config, host adapters, and a mixed skill tree. The ratified direction is a limited facade core, an unbounded plugin marketplace, and instruction-program skills distilled from repeated work; that migration has not finished.
 
 ## Requirements
 
@@ -36,7 +37,7 @@ spellings dispatch (`bro review debt status`), and the flat names
 ```bash
 bro setup              # checks gh + bd, writes bro.config.local.json
 bro setup --beads      # also: bd init --stealth + debt-pipeline formula
-bro setup --skills     # also: thin skill wrappers for your agent
+bro setup --skills     # also: shared skills for your agent (mixed tree; instruction programs are the direction)
 ```
 
 `bro setup` writes `bro.config.local.json` — the gitignored
@@ -101,9 +102,11 @@ npx @broject/bro debt next
 
 ## As an agent plugin
 
-The repo is a plugin marketplace — one `bro` plugin packaged per client.
-The skills tree is identical everywhere; the hook surface differs per
-host — see the [capability matrix](/docs/integrations#capability-matrix):
+The repo is a plugin marketplace. The vision is shared, but the host
+packages differ because the hosts differ: manifest clients wire the shared
+skills plus lifecycle hooks, while native clients load in-process modules,
+tools, boards, or mode bridges. See the
+[capability matrix](/docs/integrations#capability-matrix):
 
 | Client | Install |
 | ------ | ------- |
@@ -111,15 +114,22 @@ host — see the [capability matrix](/docs/integrations#capability-matrix):
 | Claude Code | `/plugin marketplace add ThePlenkov/bro` → `/plugin install bro@bro` |
 | Codex | `codex plugin marketplace add ThePlenkov/bro` → install `bro` |
 | Cursor | `/add-plugin https://github.com/ThePlenkov/bro`, then install `bro` |
+| Devin | `devin plugins install ThePlenkov/bro` |
 | OpenCode | add `"plugin": ["@broject/bro"]` to `opencode.json`, or `bro clients install opencode` |
 | Kilo | `bro clients install kilo` |
 | pi | `bro clients install pi` |
+| omp | full package: `omp plugin install bro@bro`; loose extension only: `bro clients install omp` |
 
-The shell adapters ship session rehydration, the review-gate stop hook,
-and self-approve for `bro`/`bd` — wired through `hooks/run.sh`, always
-fail-open. Cursor uses that bus with its own hook schema: context comes
-back as `additional_context`, and the stop gate is a single follow-up.
-OpenCode, Kilo, and pi are native plugins installed by `bro clients
-install` — `bro clients list` prints the client × scope matrix. OpenCode
-has no pre-stop hook, so its stop gate re-prompts once rather than
-blocking.
+Claude Code, Codex, Cursor, and Devin are the shell-hook adapters: the
+shared skills tree (mixed today, migrating toward instruction programs)
+plus host-native lifecycle hooks, wired through
+`hooks/run.sh` and always fail-open. Cursor uses that bus with its own hook
+schema: context comes back as `additional_context`, and the stop gate is a
+single follow-up. OpenCode, Kilo, pi, and omp are native plugins installed
+by `bro clients install` — `bro clients list` prints the client × scope
+matrix. OpenCode adds the server/TUI/RPC catalog plugin and has no pre-stop
+hook, so its stop gate re-prompts once rather than blocking. For omp, both
+install paths carry the extension's board, lifecycle wiring, and native stop
+gate; the marketplace package additionally installs skills, the tool guard,
+`WATCHDOG.md`, and the Plan/Goal/Vibe/Prewalk/Advisor mode bridges, while
+`bro clients install omp` is only the loose extension module.
