@@ -244,6 +244,63 @@ function knobsOrEmpty(bag: Record<string, unknown> | undefined): Record<string, 
   return bag ?? {};
 }
 
+type PreparedHerdrSpawn = ReturnType<typeof prepareSpawn>;
+
+/** Normalize the pin before the spawn machinery snapshots it. Blank and
+ *  padded pins mean "no explicit verdict" here; the backend config is a
+ *  default, so a non-empty explicit or routed spec model still wins. */
+function normalizeSpecModel(spec: SpawnSpec, configuredModel: string | undefined): void {
+  const specModel = spec.model?.trim();
+  spec.model = specModel === '' || specModel === undefined ? configuredModel : specModel;
+}
+
+interface FailedHerdrSpawnInput {
+  dir: string;
+  spec: SpawnSpec;
+  lease: PreparedHerdrSpawn['lease'];
+  startedAgent: string | null;
+  error: unknown;
+}
+
+/** A failed attempt must not leave either an untracked pane agent or a
+ *  live-looking registry row behind. The stop is keyed on the name this
+ *  attempt started, never the molStep-derived name of a concurrent row. */
+function cleanupFailedHerdrSpawn(input: FailedHerdrSpawnInput): void {
+  if (input.startedAgent !== null) {
+    stopHerdrAgent(input.startedAgent, input.spec.repoRoot);
+  }
+  releaseSpawnLease(input.dir, input.lease);
+  patchAgentRegistry(input.dir, input.spec.molStep, {
+    spawnError: input.error instanceof Error ? input.error.message : String(input.error),
+    stopped: true,
+  });
+}
+
+interface FinishHerdrSpawnInput {
+  spec: SpawnSpec;
+  main: string;
+  parentWorkspace: string | undefined;
+  kind: string;
+  prepared: PreparedHerdrSpawn;
+  dir: string;
+}
+
+function finishHerdrSpawn(input: FinishHerdrSpawnInput): AgentInfo {
+  const { spec, main, parentWorkspace, kind, prepared, dir } = input;
+  let startedAgent: string | null = null;
+  try {
+    startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind, model: spec.model });
+    const hit = Object.entries(readAgentRegistry(dir)).find(([step]) => step === spec.molStep);
+    if (hit === undefined) {
+      throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
+    }
+    return agentInfo({ step: hit[0], entry: hit[1] });
+  } catch (error) {
+    cleanupFailedHerdrSpawn({ dir, spec, lease: prepared.lease, startedAgent, error });
+    throw error;
+  }
+}
+
 export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): AgentConnector {
   const dir = ctx.dir;
   const knobs = knobsOrEmpty(env.agents.herdr);
@@ -269,10 +326,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
         throw new SpawnError(`cannot resolve ${spec.molStep}`, 'input');
       }
       return withAgentRegistryLock(dir, () => {
-        // the backend knob is a default, never an override — a routed
-        // or explicitly flagged model (spec.model) is the operator/decision
-        // verdict and must reach both the agent argv and the registry row.
-        spec.model ??= configuredModel;
+        normalizeSpecModel(spec, configuredModel);
         const prepared = prepareSpawn(dir, home, 'herdr', spec, {
           isLive: entry => entry.stopped !== true,
           liveDetail: entry => `herdr agent ${entry.agentId}`,
@@ -281,33 +335,7 @@ export function makeHerdrConnector(ctx: ConnectorCtx, env: AgentConnectorEnv): A
           env,
           external: externalGuardOf(env),
         });
-        let startedAgent: string | null = null;
-        try {
-          startedAgent = openHerdrAgent({ spec, main, parentWorkspace, kind, model: spec.model });
-          const hit = Object.entries(readAgentRegistry(dir)).find(
-            ([step]) => step === spec.molStep
-          );
-          if (hit === undefined) {
-            throw new SpawnError(`herdr agent ${spec.molStep} was not registered`, 'unavailable');
-          }
-          return agentInfo({ step: hit[0], entry: hit[1] });
-        } catch (error) {
-          // stop ONLY an agent this attempt actually started — a
-          // molStep-derived stop against a not-yet-started attempt
-          // could hit an earlier broken run's live agent
-          if (startedAgent !== null) {
-            stopHerdrAgent(startedAgent, spec.repoRoot);
-          }
-          releaseSpawnLease(dir, prepared.lease);
-          // the row prepareSpawn wrote reads live unless stopped — mark
-          // it terminal so the fleet neither counts it against the cap
-          // nor refuses a respawn over it
-          patchAgentRegistry(dir, spec.molStep, {
-            spawnError: error instanceof Error ? error.message : String(error),
-            stopped: true,
-          });
-          throw error;
-        }
+        return finishHerdrSpawn({ spec, main, parentWorkspace, kind, prepared, dir });
       });
     },
 
