@@ -104,6 +104,8 @@ Within the core surface, every term has exactly one meaning, independent of posi
 The policy is worthless without enforcement. Required checks:
 
 1. **Term-collision checker** (new, contract-level): scan the machine contract plus command flag schemas; fail on any core term used with two meanings, any command/verb noun reuse, any flag with divergent semantics.
+   - **Comparison input**: meanings are compared as normalized machine-readable declarations, never as prose. Today `CliSubContract` carries flag semantics only as free text, so phase 2 introduces a meaning declaration (a normalized term key, e.g. `wait: block-until-exit-gate`) into the contract for every command/flag/positional term in core, with the prose `description` remaining display-only. The checker fails on: same spelling with two different meaning keys, and same meaning key claimed by two spellings inside one namespace.
+   - The exact normalization rules plus worked examples of allowed reuse vs. conflicting meanings are a phase-2 deliverable reviewed alongside the checker itself — the spec fixes the input contract, the checker PR fixes the judgment details.
 2. **Core-budget checker**: fail when root help rows exceed the budget (8 groups + 5 singletons, or whatever the final ratified numbers are).
 3. **Ownership checker** (carried from the first draft): every visible non-meta command has exactly one behavioral owning spec, machine-readable.
 
