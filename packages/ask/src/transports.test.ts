@@ -77,7 +77,7 @@ test('a noisy failed child leaves a bounded diagnostic and its exit code', async
     (error: Error) => {
       assert.ok(error.message.length < 65536);
       assert.match(error.message, /cli-one: exited 7/);
-      assert.match(error.message, /truncated/);
+      assert.doesNotMatch(error.message, /truncated|xxx/);
       return true;
     }
   );

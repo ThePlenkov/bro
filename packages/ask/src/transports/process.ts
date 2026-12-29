@@ -158,5 +158,13 @@ export function spawnAdvisor({ command, label, output, finish, exit }: AdvisorOp
     }
     stop(code === 0 ? undefined : exitFailure({ label, code, signal, stderr }));
   });
-  return { write: input.write, end: input.end, stop };
+  return {
+    write: (chunk: string) => {
+      input.write(chunk);
+    },
+    end: (chunk: string) => {
+      input.end(chunk);
+    },
+    stop,
+  };
 }

@@ -58,7 +58,11 @@ async function readFrames(
   let bytes = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return frames.append(decoder.decode()) ?? frames.finish();
+    if (done) {
+      const tail = frames.append(decoder.decode());
+      if (tail) return tail;
+      return frames.finish();
+    }
     bytes += value.byteLength;
     const frame = frames.append(decoder.decode(value, { stream: true }));
     if (bytes - document.textBytes > MAX_CAPTURE) {
@@ -74,9 +78,9 @@ function readResponse(
 ): Promise<RpcResponse | undefined> {
   const reader = response.body?.getReader();
   if (!reader) throw protocolError('missing JSON-RPC response body');
-  return readFrames(reader, response.headers, maxAnswerChars).finally(() =>
-    reader.cancel().catch(() => undefined)
-  );
+  return readFrames(reader, response.headers, maxAnswerChars).finally(() => {
+    void reader.cancel().catch(() => undefined);
+  });
 }
 
 const POST_HEADERS = {

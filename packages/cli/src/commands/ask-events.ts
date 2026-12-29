@@ -116,7 +116,9 @@ async function publishBatch(
   const deadline = Promise.withResolvers<false>();
   const timer = setTimeout(() => deadline.resolve(false), timeoutMs);
   try {
-    const pending = batch.map(async event => events.publish(event, { timeoutMs }));
+    const pending = batch.map(event => {
+      return Promise.resolve().then(() => events.publish(event, { timeoutMs }));
+    });
     const results = await Promise.race([Promise.allSettled(pending), deadline.promise]);
     return results !== false && results.every(r => r.status === 'fulfilled' && r.value.published);
   } finally {

@@ -43,10 +43,20 @@ export async function withDeadline<T>(
   run: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
   const controller = new AbortController();
+  const abortReason = () =>
+    controller.signal.reason instanceof Error
+      ? controller.signal.reason
+      : new Error(String(controller.signal.reason));
   const deadline = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
-      once: true,
-    });
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        reject(abortReason());
+      },
+      {
+        once: true,
+      }
+    );
   });
   const timer = setTimeout(
     () => {
