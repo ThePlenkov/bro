@@ -47,11 +47,15 @@ rename.
 
 Manifest/marketplace clients — Claude Code, Codex, Cursor, and Devin —
 consume a repository or generated package through their own plugin
-machinery; `bro clients` emits no loose adapter for them. The matrix still
-answers "is it installed" for them via a read-only probe (marketplace
+machinery; `bro clients` emits no loose adapter for them. For the three
+local install surfaces it can probe — Claude Code, Codex, and Cursor — the
+matrix still answers "is it installed" via a read-only probe (marketplace
 registration + cached plugin copy, version-compared against this bro —
 `stale` when an update is pending), and `bro clients install <client>`
-refuses with the client's own install command.
+refuses with the client's own install command. Devin is different: its
+sessions are cloud-side and bro has no local Devin install slot to probe,
+so `bro clients` carries no Devin row. Install that package with
+`devin plugins install ThePlenkov/bro`.
 
 The generated host packages are the packaging source of truth:
 
