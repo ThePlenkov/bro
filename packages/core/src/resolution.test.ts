@@ -312,7 +312,7 @@ test('an exact approved distilled tree hash passes the quarantine gate', () => {
       schema: 'bro.approved-distilled.v1',
       approvals: {
         [artifact.treeHash]: {
-          approvedAt: '2026-01-01T00:00:00Z',
+          approvedAt: '2026-01-01T00:00:00.123456789Z',
           approvedBy: 'operator',
           source: 'run-1',
         },

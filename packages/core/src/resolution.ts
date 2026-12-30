@@ -479,11 +479,11 @@ function validRfc3339Offset(offset: string): boolean {
 function validFraction(fraction: string): boolean {
   if (fraction === '') return true;
   const digits = fraction.slice(1);
-  return fraction[0] === '.' && digits.length >= 1 && digits.length <= 6 && isDigits(digits);
+  return fraction[0] === '.' && digits.length >= 1 && isDigits(digits);
 }
 
 function rfc3339Parts(value: string): { local: string; offset: string } | null {
-  if (value.length < 20 || value.length > 40) return null;
+  if (value.length < 20) return null;
   const offsetStart = value.endsWith('Z') ? value.length - 1 : value.length - 6;
   if (offsetStart < 19) return null;
   return { local: value.slice(0, offsetStart), offset: value.slice(offsetStart) };
