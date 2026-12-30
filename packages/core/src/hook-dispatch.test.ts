@@ -534,6 +534,40 @@ test('validate context has no emit while transform emission is queued with prove
   });
 });
 
+test('emission to a locked slot without an event contract fails closed', async () => {
+  const target = '@broject/event.uncontracted';
+  const handlers = new Map<string, HookPluginHandlers>([
+    [
+      'emitter',
+      {
+        transform: context => {
+          context.emit?.({ slotId: target, payload: {} });
+        },
+      },
+    ],
+  ]);
+  const lock = lockWith(
+    Object.fromEntries([
+      [EVENT_ID, ordering({ transform: ['emitter'] })],
+      [target, ordering()],
+    ])
+  );
+  const dispatcherUnderTest = new HookDispatcher({
+    lock,
+    contracts: new Map([[EVENT_ID, EVENT]]),
+    handlers,
+    repoStateHash: 'repo-state',
+  });
+  const result = await dispatcherUnderTest.dispatch({
+    slotId: EVENT_ID,
+    payload: commandPayload(),
+  });
+  assert.equal(result.emitted.length, 0);
+  assert.equal(result.emissionRejections.length, 1);
+  assert.equal(result.emissionRejections[0]?.code, 'hook.event_depth_rejected');
+  assert.match(result.emissionRejections[0]?.reason ?? '', /no event slot contract/);
+});
+
 test('repoStateHash is one acceptance-time envelope fact across all phases', async () => {
   let probes = 0;
   const seen: string[] = [];

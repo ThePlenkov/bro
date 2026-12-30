@@ -221,6 +221,13 @@ function emissionCapable(phase: HookPhase): boolean {
   return phase === 'transform' || phase === 'observe';
 }
 
+function requiredProvenancePluginId(pluginId: string | undefined): string {
+  if (pluginId === undefined) throw new Error('emission-capable hook context requires pluginId');
+  if (pluginId === '')
+    throw new Error('emission-capable hook context requires a non-empty pluginId');
+  return pluginId;
+}
+
 /** Construct one immutable invocation envelope. `randomUUID` is lowercase
  *  RFC 4122 v4 by Node's contract; tests may pass a fixed id through the
  *  optional seam. Validate receives no emit capability structurally. */
@@ -244,7 +251,7 @@ export function createHookContext(input: HookContextInput): HookContext {
   }
   if (emissionCapable(input.phase) && input.onEmit !== undefined) {
     const emittedBy = Object.freeze({
-      pluginId: input.pluginId ?? '',
+      pluginId: requiredProvenancePluginId(input.pluginId),
       eventId,
     });
     const onEmit = input.onEmit;

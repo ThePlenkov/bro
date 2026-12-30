@@ -17,15 +17,26 @@ import { tmpDir } from './testtmp.ts';
 
 after(scrubEnv());
 
-function writeFixtureFile(repo: string, path: string, content: string): void {
-  const file = join(repo, path);
-  ioEnsureParent(file);
-  ioWriteText(file, content);
+interface FixtureFileInput {
+  repo: string;
+  path: string;
+  content: string;
 }
 
-function commitAll(repo: string, message: string): void {
-  testGit(['-C', repo, 'add', '--all']);
-  testGit(['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', message], {
+function writeFixtureFile(input: FixtureFileInput): void {
+  const file = join(input.repo, input.path);
+  ioEnsureParent(file);
+  ioWriteText(file, input.content);
+}
+
+interface CommitInput {
+  repo: string;
+  message: string;
+}
+
+function commitAll(input: CommitInput): void {
+  testGit(['-C', input.repo, 'add', '--all']);
+  testGit(['-C', input.repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', input.message], {
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: 't',
@@ -40,9 +51,14 @@ function sha256Text(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function expectedRepoHash(head: string, entries: [string, string][]): string {
-  const hash = createHash('sha256').update(head, 'utf8');
-  for (const [path, entry] of entries) {
+interface ExpectedRepoHashInput {
+  head: string;
+  entries: [string, string][];
+}
+
+function expectedRepoHash(input: ExpectedRepoHashInput): string {
+  const hash = createHash('sha256').update(input.head, 'utf8');
+  for (const [path, entry] of input.entries) {
     hash.update(path, 'utf8');
     hash.update('\0', 'utf8');
     hash.update(entry, 'utf8');
@@ -51,16 +67,30 @@ function expectedRepoHash(head: string, entries: [string, string][]): string {
   return hash.digest('hex');
 }
 
-function committedFileHashFixture(prefix: string, content: string): { repo: string; head: string } {
-  const repo = tmpDir(prefix);
+interface CommittedFileFixtureInput {
+  prefix: string;
+  content: string;
+}
+
+function committedFileHashFixture(input: CommittedFileFixtureInput): {
+  repo: string;
+  head: string;
+} {
+  const repo = tmpDir(input.prefix);
   testRepoInit(repo);
-  writeFixtureFile(repo, 'tracked.txt', content);
-  commitAll(repo, 'track file');
+  writeFixtureFile({ repo, path: 'tracked.txt', content: input.content });
+  commitAll({ repo, message: 'track file' });
   return { repo, head: testGit(['-C', repo, 'rev-parse', 'HEAD']).trim() };
 }
 
-function assertRepoHash(repo: string, head: string, entries: [string, string][]): void {
-  assert.equal(computeRepoStateHash(repo), expectedRepoHash(head, entries));
+interface RepoHashAssertion {
+  repo: string;
+  head: string;
+  entries: [string, string][];
+}
+
+function assertRepoHash(input: RepoHashAssertion): void {
+  assert.equal(computeRepoStateHash(input.repo), expectedRepoHash(input));
 }
 
 test('isJsonValue admits only the closed JSON algebra', () => {
@@ -141,6 +171,15 @@ test('createHookContext enforces the depth/provenance invariant', () => {
     })
   );
   assert.throws(() => createHookContext({ ...base, depth: 1 }));
+  assert.throws(
+    () =>
+      createHookContext({
+        ...base,
+        depth: 0,
+        onEmit: () => undefined,
+      }),
+    /requires pluginId/
+  );
   const valid = createHookContext({
     ...base,
     depth: 1,
@@ -159,45 +198,56 @@ test('computeRepoStateHash of a clean worktree hashes only the HEAD commit id', 
 test('computeRepoStateHash is content-sensitive for an already-dirty file', () => {
   const repo = tmpDir('bro-hook-hash-content-');
   testRepoInit(repo);
-  writeFixtureFile(repo, 'tracked.txt', 'one\n');
-  commitAll(repo, 'track file');
+  writeFixtureFile({ repo, path: 'tracked.txt', content: 'one\n' });
+  commitAll({ repo, message: 'track file' });
   const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
 
-  writeFixtureFile(repo, 'tracked.txt', 'two\n');
+  writeFixtureFile({ repo, path: 'tracked.txt', content: 'two\n' });
   const first = computeRepoStateHash(repo);
-  writeFixtureFile(repo, 'tracked.txt', 'three\n');
+  writeFixtureFile({ repo, path: 'tracked.txt', content: 'three\n' });
   const second = computeRepoStateHash(repo);
   assert.notEqual(first, second);
-  assert.equal(first, expectedRepoHash(head, [['tracked.txt', sha256Text('two\n')]]));
+  assert.equal(first, expectedRepoHash({ head, entries: [['tracked.txt', sha256Text('two\n')]] }));
 });
 
 test('computeRepoStateHash uses the literal deletion marker for tracked deletions', () => {
-  const fixture = committedFileHashFixture('bro-hook-hash-delete-', 'gone\n');
+  const fixture = committedFileHashFixture({ prefix: 'bro-hook-hash-delete-', content: 'gone\n' });
   testGit(['-C', fixture.repo, 'rm', '-q', 'tracked.txt']);
-  assertRepoHash(fixture.repo, fixture.head, [['tracked.txt', TRACKED_DELETION_MARKER]]);
+  assertRepoHash({
+    repo: fixture.repo,
+    head: fixture.head,
+    entries: [['tracked.txt', TRACKED_DELETION_MARKER]],
+  });
 });
 
 test('computeRepoStateHash includes a rename source as a tracked deletion', () => {
   const content = 'renamed content\n';
-  const fixture = committedFileHashFixture('bro-hook-hash-rename-', content);
+  const fixture = committedFileHashFixture({ prefix: 'bro-hook-hash-rename-', content });
   testGit(['-C', fixture.repo, 'mv', 'tracked.txt', 'renamed.txt']);
-  assertRepoHash(fixture.repo, fixture.head, [
-    ['renamed.txt', sha256Text(content)],
-    ['tracked.txt', TRACKED_DELETION_MARKER],
-  ]);
+  assertRepoHash({
+    repo: fixture.repo,
+    head: fixture.head,
+    entries: [
+      ['renamed.txt', sha256Text(content)],
+      ['tracked.txt', TRACKED_DELETION_MARKER],
+    ],
+  });
 });
 
 test('computeRepoStateHash includes untracked file bytes in UTF-8 byte-path order', () => {
   const repo = tmpDir('bro-hook-hash-untracked-');
   testRepoInit(repo);
   const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
-  writeFixtureFile(repo, 'z.txt', 'z');
-  writeFixtureFile(repo, 'a.txt', 'a');
+  writeFixtureFile({ repo, path: 'z.txt', content: 'z' });
+  writeFixtureFile({ repo, path: 'a.txt', content: 'a' });
   assert.equal(
     computeRepoStateHash(repo),
-    expectedRepoHash(head, [
-      ['a.txt', sha256Text('a')],
-      ['z.txt', sha256Text('z')],
-    ])
+    expectedRepoHash({
+      head,
+      entries: [
+        ['a.txt', sha256Text('a')],
+        ['z.txt', sha256Text('z')],
+      ],
+    })
   );
 });

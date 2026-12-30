@@ -438,19 +438,23 @@ function replacementIssue(state: DispatchState, replacement: unknown): string | 
   return null;
 }
 
+interface EmissionRejectionDetail {
+  targetSlotId: string;
+  code: HookEmissionRejection['code'];
+  reason: string;
+}
+
 function emissionRejection(
   state: DispatchState,
   emittedBy: { pluginId: string; eventId: string },
-  targetSlotId: string,
-  code: HookEmissionRejection['code'],
-  reason: string
+  rejection: EmissionRejectionDetail
 ): void {
   state.emissionRejections.push({
-    code,
+    code: rejection.code,
     pluginId: emittedBy.pluginId,
     parentEventId: emittedBy.eventId,
-    targetSlotId,
-    reason,
+    targetSlotId: rejection.targetSlotId,
+    reason: rejection.reason,
   });
 }
 
@@ -465,20 +469,27 @@ function admitEmissionPayload(
 ): JsonValue | null {
   const admitted = admitJsonPayload(event.payload);
   if (!admitted.ok) {
-    emissionRejection(state, emittedBy, event.slotId, admitted.code, admitted.reason);
+    emissionRejection(state, emittedBy, {
+      targetSlotId: event.slotId,
+      code: admitted.code,
+      reason: admitted.reason,
+    });
     return null;
   }
   const catalog = state.options.catalog?.get(event.slotId);
   const issues = phaseContractIssues(catalog, admitted.payload.value);
   if (issues.length === 0) return admitted.payload.value;
-  emissionRejection(
-    state,
-    emittedBy,
-    event.slotId,
-    'hook.payload_invalid',
-    issues[0] ?? 'payload violates the catalog contract'
-  );
+  emissionRejection(state, emittedBy, {
+    targetSlotId: event.slotId,
+    code: 'hook.payload_invalid',
+    reason: issues[0] ?? 'payload violates the catalog contract',
+  });
   return null;
+}
+
+function depthRejectionReason(contract: EventSlotContract | undefined): string {
+  if (contract === undefined) return 'target slot has no event slot contract';
+  return 'target slot admits only depth-0 events';
 }
 
 /** Structural emission admission. Draining the accepted FIFO is bro-snveh;
@@ -490,34 +501,28 @@ function acceptEmission(
   emittedBy: { pluginId: string; eventId: string }
 ): void {
   if (state.depth === 1) {
-    emissionRejection(
-      state,
-      emittedBy,
-      event.slotId,
-      'hook.reentrancy_depth_exceeded',
-      'a depth-1 emission would create depth 2'
-    );
+    emissionRejection(state, emittedBy, {
+      targetSlotId: event.slotId,
+      code: 'hook.reentrancy_depth_exceeded',
+      reason: 'a depth-1 emission would create depth 2',
+    });
     return;
   }
   if (!lockedSlotKnown(state, event.slotId)) {
-    emissionRejection(
-      state,
-      emittedBy,
-      event.slotId,
-      'hook.event_unknown_slot',
-      'target slot is absent from the locked hook table'
-    );
+    emissionRejection(state, emittedBy, {
+      targetSlotId: event.slotId,
+      code: 'hook.event_unknown_slot',
+      reason: 'target slot is absent from the locked hook table',
+    });
     return;
   }
   const contract = state.options.contracts.get(event.slotId);
-  if (contract !== undefined && contract.maxReentrancyDepth < 1) {
-    emissionRejection(
-      state,
-      emittedBy,
-      event.slotId,
-      'hook.event_depth_rejected',
-      'target slot admits only depth-0 events'
-    );
+  if (contract === undefined || contract.maxReentrancyDepth < 1) {
+    emissionRejection(state, emittedBy, {
+      targetSlotId: event.slotId,
+      code: 'hook.event_depth_rejected',
+      reason: depthRejectionReason(contract),
+    });
     return;
   }
   const payload = admitEmissionPayload(state, event, emittedBy);
