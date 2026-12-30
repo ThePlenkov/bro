@@ -138,6 +138,7 @@ import { runSyncCommand } from './commands/sync.ts';
 import { runTestCommand } from './commands/test.ts';
 import { runTraceCommand } from './commands/trace.ts';
 import { telemetrySection } from './commands/trace-config.ts';
+import { trustPlugin } from './commands/trust-plugin.ts';
 import { runWaitCommand } from './commands/wait.ts';
 import { runWatchCommand } from './commands/watch.ts';
 import { watchSection } from './commands/watch-config.ts';
@@ -1194,6 +1195,7 @@ export const PLUGINS: BroPlugin[] = [
     summary: 'Wire bro into the current repo',
     run: runSetupCommand,
   }),
+  trustPlugin,
   definePlugin({
     name: 'doctor',
     summary: 'Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]',

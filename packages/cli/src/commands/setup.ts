@@ -984,7 +984,7 @@ export async function runSetupCommand(argv: string[]): Promise<void> {
   // skills lock. Until BRO-64 config evaluation exists, BRO-63 resolution
   // runs here without imposing gh/bd repo-wiring prerequisites.
   if (args.facadeLock !== false) {
-    runFacadeLockResolution(args.facadeLock, args.checkOnly, args.dryRun);
+    await runFacadeLockResolution(args.facadeLock, args.checkOnly, args.dryRun);
     return;
   }
   runLegacySetupCommand(args);

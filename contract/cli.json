@@ -1585,6 +1585,28 @@
       "plan": false,
       "external": false
     },
+    "trust": {
+      "name": "trust",
+      "summary": "Approve or revoke project config trust-on-first-use content hashes",
+      "spellings": [
+        "trust"
+      ],
+      "aliases": [],
+      "hidden": false,
+      "plan": false,
+      "contract": {
+        "flags": {
+          "--ci": "pipeline spelling of explicit approval (never prompts)",
+          "--revoke": "delete this repository approval instead of recording it"
+        },
+        "exits": {
+          "0": "approval hash printed, revocation completed, or no approval existed to revoke",
+          "1": "project config absent, store corrupt, or config unscannable/forbidden",
+          "2": "usage — unknown flag or multiple paths"
+        }
+      },
+      "external": false
+    },
     "doctor": {
       "name": "doctor",
       "summary": "Environment diagnostics: node, git, gh auth, bd, hooks, config, remotes [--json]",

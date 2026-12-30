@@ -30,6 +30,17 @@ async function quiet<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+async function captureError<T>(fn: () => Promise<T>): Promise<{ result: T; stderr: string[] }> {
+  const original = console.error;
+  const stderr: string[] = [];
+  console.error = (line?: unknown) => stderr.push(String(line));
+  try {
+    return { result: await fn(), stderr };
+  } finally {
+    console.error = original;
+  }
+}
+
 test('bro setup --facade-lock writes a valid zero-plugin lock without legacy gh/bd prerequisites', async () => {
   const { root, main } = initRepo('bro-facade-lock-zero-');
   await insideFacadeRepo(main, root, async () => {
@@ -109,6 +120,66 @@ test('bare --facade-lock consumes BRO-64 layer hashes without executing untruste
   });
 });
 
+test('non-interactive untrusted project config emits one exact warning and still writes global/local resolution', async () => {
+  const { root, main } = initRepo('bro-facade-lock-untrusted-');
+  await insideFacadeRepo(main, root, async () => {
+    writeFileSync(join(main, 'bro.config.ts'), 'throw new Error("untrusted project executed")\n');
+    const { stderr } = await captureError(() => runSetupCommand(['--facade-lock']));
+    const warnings = stderr
+      .map(line => {
+        try {
+          return JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      })
+      .filter(row => row.code === 'config.project_untrusted');
+    assert.deepEqual(warnings, [
+      {
+        code: 'config.project_untrusted',
+        path: join(main, 'bro.config.ts'),
+        fix: `bro trust ${main}`,
+      },
+    ]);
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      projectConfigTrusted: boolean;
+    };
+    assert.equal(lock.projectConfigTrusted, false);
+  });
+});
+
+test('CI opt-in evaluates project config for one invocation, logs the opt-in, and writes no trust store', async () => {
+  const { root, main } = initRepo('bro-facade-lock-ci-');
+  await insideFacadeRepo(main, root, async () => {
+    writeFileSync(
+      join(main, 'bro.config.ts'),
+      'process.env.BRO64_CI_CONFIG_EXECUTED = "yes"\nexport default {}\n'
+    );
+    process.env.BRO_TRUST_PROJECT_CONFIG = '1';
+    let stderr: string[] = [];
+    try {
+      ({ stderr } = await captureError(() => runSetupCommand(['--facade-lock'])));
+    } finally {
+      delete process.env.BRO_TRUST_PROJECT_CONFIG;
+    }
+    assert.equal(process.env.BRO64_CI_CONFIG_EXECUTED, 'yes');
+    delete process.env.BRO64_CI_CONFIG_EXECUTED;
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      projectConfigTrusted: boolean;
+    };
+    assert.equal(lock.projectConfigTrusted, true);
+    const events = stderr
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+      .filter(row => row.event === 'bro.setup.resolution');
+    assert.deepEqual(events[0]?.projectConfigTrust, {
+      status: 'ci-opt-in',
+      env: 'BRO_TRUST_PROJECT_CONFIG=1',
+    });
+    const store = join(process.env.HOME ?? '', '.local', 'state', 'bro', 'trusted-configs.json');
+    assert.equal(existsSync(store), false);
+  });
+});
+
 test('bare --facade-lock rejects layered slots against the zero-plugin input with a named diagnostic', async () => {
   const { root, main } = initRepo('bro-facade-lock-unknown-slot-', checkout => {
     writeFileSync(join(checkout, '.gitignore'), '.bro/\n');
@@ -119,14 +190,9 @@ test('bare --facade-lock rejects layered slots against the zero-plugin input wit
       join(main, '.bro', 'bro.local.config.ts'),
       'export default { slots: { "@broject/search.provider": { mode: "multi", active: [] } } }\n'
     );
-    const stderr: string[] = [];
-    const original = console.error;
-    console.error = (line?: unknown) => stderr.push(String(line));
-    try {
+    const { stderr } = await captureError(async () => {
       await assert.rejects(() => runSetupCommand(['--facade-lock']), CommandError);
-    } finally {
-      console.error = original;
-    }
+    });
     assert.match(stderr.join('\n'), /config\.unknown_slot/);
   });
 });
