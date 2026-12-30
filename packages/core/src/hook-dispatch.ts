@@ -832,21 +832,29 @@ function invocationBoundaryFailure(err: unknown): Invocation {
 }
 
 async function runObservePhase(state: DispatchState): Promise<void> {
-  for (const pluginId of state.ordering.observe) {
-    let invocation: Invocation;
-    try {
-      invocation = await invokePhase(state, 'observe', pluginId);
-    } catch (err) {
-      invocation = invocationBoundaryFailure(err);
-    }
-    const row = baseRow(state, 'observe', pluginId, invocation);
-    if (invocation.failed) {
-      row.code = 'hook.observe_error';
+  let boundaryPluginId = 'bootstrap-core';
+  try {
+    for (const pluginId of state.ordering.observe) {
+      boundaryPluginId = pluginId;
+      let invocation: Invocation;
+      try {
+        invocation = await invokePhase(state, 'observe', pluginId);
+      } catch (err) {
+        invocation = invocationBoundaryFailure(err);
+      }
+      const row = baseRow(state, 'observe', pluginId, invocation);
+      if (invocation.failed) {
+        row.code = 'hook.observe_error';
+        state.rows.push(row);
+        continue;
+      }
+      collectAttention(state, invocation.result);
+      row.outcome = 'observed';
       state.rows.push(row);
-      continue;
     }
-    collectAttention(state, invocation.result);
-    row.outcome = 'observed';
+  } catch (err) {
+    const row = baseRow(state, 'observe', boundaryPluginId, invocationBoundaryFailure(err));
+    row.code = 'hook.observe_error';
     state.rows.push(row);
   }
 }
