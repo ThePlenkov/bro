@@ -158,3 +158,70 @@ test('validateSlotContract checks event phases, reentrancy, timeout, shims', () 
     true
   );
 });
+
+test('validateSlotContract rejects non-string values that stringify to valid tokens', () => {
+  // String() conversion must never validate a malformed type: an array
+  // shape stringifies to a valid token but is not the contract's type.
+  const arrayShape = validateSlotContract({ ...command, shape: ['command'] });
+  assert.equal(
+    arrayShape.some(i => i.path === 'shape'),
+    true
+  );
+  const nestedModes = validateSlotContract({ ...command, supportedModes: [['single']] });
+  assert.equal(
+    nestedModes.some(i => i.path === 'supportedModes'),
+    true
+  );
+  const numericShape = validateSlotContract({ ...command, shape: 0 });
+  assert.equal(
+    numericShape.some(i => i.path === 'shape'),
+    true
+  );
+});
+
+test('validateSlotContract rejects non-string merge, onError, and phase items', () => {
+  const queryBase = {
+    shape: 'query',
+    id: 'search.provider',
+    semver: '1.0.0',
+    supportedModes: ['multi'],
+    timeoutMs: 100,
+  };
+  const arrayMerge = validateSlotContract({
+    ...queryBase,
+    merge: ['tagged-union'],
+    onError: 'fail-closed',
+  });
+  assert.equal(
+    arrayMerge.some(i => i.path === 'merge'),
+    true
+  );
+  const arrayOnError = validateSlotContract({
+    ...queryBase,
+    merge: 'concat-dedupe',
+    onError: ['fail-closed'],
+  });
+  assert.equal(
+    arrayOnError.some(i => i.path === 'onError'),
+    true
+  );
+  const eventBase = {
+    shape: 'event',
+    id: 'hooks.signal',
+    semver: '1.0.0',
+    supportedModes: ['multi'],
+    maxReentrancyDepth: 0,
+    timeoutMs: 10,
+  };
+  const nestedPhases = validateSlotContract({ ...eventBase, phases: [['validate']] });
+  assert.equal(
+    nestedPhases.some(i => i.path === 'phases'),
+    true
+  );
+  // the string-typed originals still pass — the strictness is about type, not value
+  assert.deepEqual(
+    validateSlotContract({ ...queryBase, merge: 'concat-dedupe', onError: 'fail-closed' }),
+    []
+  );
+  assert.deepEqual(validateSlotContract({ ...eventBase, phases: ['validate'] }), []);
+});

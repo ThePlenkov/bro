@@ -20,10 +20,8 @@
  * are later beads; a zero-plugin resolution already produces a valid
  * empty lockfile here.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { compareCodeUnits } from './compare.ts';
-import type { ManifestEntry } from './tree-manifest.ts';
+import { ioEnsureParent, ioReadText, ioRename, ioWriteText } from './io.ts';
+import { comparePathBytes, type ManifestEntry } from './tree-manifest.ts';
 import type { SlotMode, TrustTier } from './slot-contract.ts';
 
 export interface LockedPlugin {
@@ -88,7 +86,7 @@ function sortedDeep(value: unknown): unknown {
   }
   return Object.fromEntries(
     Object.entries(value)
-      .sort(([a], [b]) => compareCodeUnits(a, b))
+      .sort(([a], [b]) => comparePathBytes(a, b))
       .map(([key, val]) => [key, sortedDeep(val)])
   );
 }
@@ -134,13 +132,10 @@ export function createEmptyLock(coreVersion: string, generatedAt?: string): BroL
  *  it into place. A crash anywhere before the rename leaves the previous
  *  lockfile untouched; the temp file is the only debris. */
 export function writeBroLockAtomic(path: string, lock: BroLock): void {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the lockfile path is operator-owned setup plumbing (`.bro/bro.lock` under the caller-resolved root), never plugin-controlled input
-  mkdirSync(dirname(path), { recursive: true });
+  ioEnsureParent(path);
   const tmp = `${path}.tmp-${process.pid}`;
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- tmp derives from that same operator-owned path plus a fixed suffix
-  writeFileSync(tmp, serializeBroLock(lock), 'utf8');
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- both ends of the rename are the operator-owned lockfile and its own temp sibling; same-directory rename is the atomicity contract
-  renameSync(tmp, path);
+  ioWriteText(tmp, serializeBroLock(lock));
+  ioRename(tmp, path);
 }
 
 /** Read a lockfile back. Returns null when the file is absent or not a
@@ -150,8 +145,7 @@ export function writeBroLockAtomic(path: string, lock: BroLock): void {
 export function readBroLock(path: string): BroLock | null {
   let text: string;
   try {
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- same operator-owned lockfile path as the writer
-    text = readFileSync(path, 'utf8');
+    text = ioReadText(path);
   } catch {
     return null;
   }

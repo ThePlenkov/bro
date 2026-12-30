@@ -133,10 +133,17 @@ const isPositiveFiniteNumber = (v: unknown): boolean =>
 const isNonNegativeIntList = (v: unknown): boolean =>
   Array.isArray(v) && v.every(n => Number.isInteger(n) && (n as number) >= 0);
 
+// membership tests compare the ORIGINAL value, never a String() conversion —
+// an array like ["command"] stringifies to a valid token and would pass a
+// converted check although the contract's type is wrong. A non-string item
+// is malformed, full stop.
 const isNonEmptyListOf = (v: unknown, allowed: readonly string[]): boolean =>
-  Array.isArray(v) && v.length > 0 && v.every(item => allowed.includes(String(item)));
+  Array.isArray(v) &&
+  v.length > 0 &&
+  v.every(item => typeof item === 'string' && allowed.includes(item));
 
-const isOneOf = (v: unknown, allowed: readonly string[]): boolean => allowed.includes(String(v));
+const isOneOf = (v: unknown, allowed: readonly string[]): boolean =>
+  typeof v === 'string' && allowed.includes(v);
 
 interface ContractRule {
   path: string;
@@ -211,11 +218,11 @@ export function validateSlotContract(value: unknown): SlotContractIssue[] {
   if (!isPlainObject(value)) {
     return [{ path: '', message: 'contract must be an object' }];
   }
-  if (!SHAPES.has(String(value.shape))) {
+  if (typeof value.shape !== 'string' || !SHAPES.has(value.shape)) {
     return [
       { path: 'shape', message: 'must be exactly "command" | "query" | "event" — no fourth shape' },
     ];
   }
-  const shapeRules = Object.getOwnPropertyDescriptor(SHAPE_RULES, String(value.shape))?.value ?? [];
+  const shapeRules = Object.getOwnPropertyDescriptor(SHAPE_RULES, value.shape)?.value ?? [];
   return [...runRules(value, BASE_RULES), ...runRules(value, shapeRules)];
 }

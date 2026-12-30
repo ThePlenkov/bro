@@ -16,8 +16,9 @@
  * no environment, no iteration-order dependence.
  */
 import { createHash } from 'node:crypto';
-import { type Dirent, readdirSync, readFileSync, statSync } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import { join } from 'node:path';
+import { ioReadBytes, ioReadDirRaw, ioStatMode } from './io.ts';
 
 export interface ManifestEntry {
   /** relative POSIX-style path — `/` separators, no leading `./`. */
@@ -107,11 +108,31 @@ function checkEntryPath(entry: ManifestEntry): void {
 }
 
 function inspectFile(full: string): { sha256: string; mode: '644' | '755' } {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- `full` joins the caller-owned plugin root with segments readdir itself returned; symlinks are rejected before traversal, so the path cannot escape the tree
-  const mode = statSync(full).mode & 0o111 ? ('755' as const) : ('644' as const);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- same in-tree guarantee as the stat above
-  const sha256 = createHash('sha256').update(readFileSync(full)).digest('hex');
+  const mode = ioStatMode(full) & 0o111 ? ('755' as const) : ('644' as const);
+  const sha256 = createHash('sha256').update(ioReadBytes(full)).digest('hex');
   return { sha256, mode };
+}
+
+/** The type predicates are all the walker needs of a directory entry —
+ *  the name arrives separately, already validated and decoded. */
+type DirentKind = Pick<Dirent<Buffer>, 'isSymbolicLink' | 'isDirectory' | 'isFile'>;
+
+/** One shared decoder — `decode` without `stream` resets state per
+ *  call, so reuse is safe. Fatal mode is the whole point: a name whose
+ *  bytes are not valid UTF-8 must throw HERE, on the bytes, because
+ *  lossy decoding would collapse it onto U+FFFD — and onto any genuine
+ *  U+FFFD sibling, whose file would then be read twice while the
+ *  invalid file is never hashed. The fault's path is unrepresentable
+ *  as a string, so provenance carries the raw bytes hex instead. */
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+
+function decodeEntryName(walk: Walk, bytes: Buffer): string {
+  try {
+    return UTF8_FATAL.decode(bytes);
+  } catch {
+    const rel = [...walk.segments, `<invalid-utf8:${bytes.toString('hex')}>`].join('/');
+    throw new PluginTreeError({ code: 'plugin.path_invalid', treePath: rel, detail: DETAILS.notUtf8 });
+  }
 }
 
 interface Walk {
@@ -121,8 +142,16 @@ interface Walk {
   entries: ManifestEntry[];
 }
 
-function visitEntry(walk: Walk, dirent: Dirent): void {
-  const segments = [...walk.segments, dirent.name];
+/** One directory entry, normalized: the name is validated and decoded,
+ *  the kind predicates come straight from the raw dirent. */
+interface WalkEntry {
+  kind: DirentKind;
+  name: string;
+}
+
+function visitEntry(walk: Walk, entry: WalkEntry): void {
+  const dirent = entry.kind;
+  const segments = [...walk.segments, entry.name];
   const rel = segments.join('/');
   if (dirent.isSymbolicLink()) {
     throw new PluginTreeError({ code: 'plugin.symlink', treePath: rel, detail: DETAILS.symlink });
@@ -142,16 +171,15 @@ function visitEntry(walk: Walk, dirent: Dirent): void {
     });
   }
   const full = join(walk.root, ...segments);
-  const entry: ManifestEntry = { path: rel, ...inspectFile(full) };
-  checkEntryPath(entry);
-  walk.entries.push(entry);
+  const hashed: ManifestEntry = { path: rel, ...inspectFile(full) };
+  checkEntryPath(hashed);
+  walk.entries.push(hashed);
 }
 
 function walkTree(walk: Walk): void {
   const dir = walk.segments.length === 0 ? walk.root : join(walk.root, ...walk.segments);
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- the walk starts at the caller-owned plugin root and only descends into directories discovered inside it
-  for (const dirent of readdirSync(dir, { withFileTypes: true })) {
-    visitEntry(walk, dirent);
+  for (const dirent of ioReadDirRaw(dir)) {
+    visitEntry(walk, { kind: dirent, name: decodeEntryName(walk, dirent.name) });
   }
 }
 

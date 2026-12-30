@@ -10504,6 +10504,7 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
+new TextDecoder("utf-8", { fatal: true });
 // packages/core/src/slot-contract.ts
 const MERGE_STRATEGIES = [
 	"tagged-union",
@@ -10516,8 +10517,8 @@ const EVENT_PHASES = [
 	"transform",
 	"observe"
 ];
-const isNonEmptyListOf = (v, allowed) => Array.isArray(v) && v.length > 0 && v.every((item) => allowed.includes(String(item)));
-const isOneOf = (v, allowed) => allowed.includes(String(v));
+const isNonEmptyListOf = (v, allowed) => Array.isArray(v) && v.length > 0 && v.every((item) => typeof item === "string" && allowed.includes(item));
+const isOneOf = (v, allowed) => typeof v === "string" && allowed.includes(v);
 const rule = (path, message, ok) => ({
 	path,
 	message,

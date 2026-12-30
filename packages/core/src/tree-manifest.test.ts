@@ -98,6 +98,45 @@ test('a delimiter byte in a path fails setup with plugin.path_invalid', () => {
   );
 });
 
+test('a lone filename with invalid UTF-8 bytes fails setup before any decoding', () => {
+  const root = tmpDir('bro-tree-badbytes-');
+  writeFileSync(join(root, 'ok.txt'), 'x');
+  // POSIX filenames are raw bytes — 0xFF is never valid UTF-8. The walk
+  // must reject it on the bytes; lossy decoding would hide the defect.
+  writeFileSync(Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0xff, 0x2e, 0x74])]), 'x');
+  assert.throws(
+    () => hashPluginTree(root),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginTreeError);
+      assert.equal(err.code, 'plugin.path_invalid');
+      // provenance carries the raw bytes hex — the name has no string form
+      assert.equal(err.treePath.includes('invalid-utf8:ff2e74'), true);
+      return true;
+    }
+  );
+});
+
+test('an invalid-UTF-8 name beside its U+FFFD sibling still fails — no collapse', () => {
+  const root = tmpDir('bro-tree-fffd-');
+  // the genuine U+FFFD file is legitimate UTF-8 (EF BF BD) and must not
+  // shadow the invalid 0xFF byte — lossy decoding makes both the same
+  // string, hashing the sibling twice and skipping the invalid file.
+  writeFileSync(join(root, '\uFFFD'), 'genuine');
+  writeFileSync(Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0xff])]), 'impostor');
+  assert.throws(
+    () => hashPluginTree(root),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginTreeError);
+      assert.equal(err.code, 'plugin.path_invalid');
+      return true;
+    }
+  );
+  // and the genuine sibling alone hashes fine — U+FFFD is valid UTF-8
+  const clean = tmpDir('bro-tree-fffd-clean-');
+  writeFileSync(join(clean, '\uFFFD'), 'genuine');
+  assert.equal(hashPluginTree(clean).entries.length, 1);
+});
+
 test('an empty tree produces an empty manifest with a well-defined hash', () => {
   const root = tmpDir('bro-tree-empty-');
   mkdirSync(join(root, 'empty-dir'), { recursive: true });
