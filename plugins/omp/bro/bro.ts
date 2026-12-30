@@ -10504,7 +10504,10 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
-new TextDecoder("utf-8", { fatal: true });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 // packages/core/src/slot-contract.ts
 const MERGE_STRATEGIES = [
 	"tagged-union",
