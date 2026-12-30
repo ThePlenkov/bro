@@ -34,3 +34,5 @@ drills/
 
 # spec KEY-N reservations (allocateKey, `bro spec key`)
 .sverka-key-reservations/
+.sverka/
+hooks-latency.json
