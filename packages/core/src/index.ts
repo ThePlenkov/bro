@@ -622,6 +622,55 @@ export {
 export { readResolutionInputFile } from './resolution-input.ts';
 export type { ResolutionInputFile } from './resolution-input.ts';
 export {
+  admitJsonPayload,
+  canonicalJson,
+  canonicalPayloadHash,
+  computeRepoStateHash,
+  createHookContext,
+  deepFreezeJson,
+  HOOK_PAYLOAD_MAX_BYTES,
+  isJsonValue,
+  TRACKED_DELETION_MARKER,
+} from './hook-event.ts';
+export type {
+  AttentionCandidate,
+  HookContext,
+  HookContextInput,
+  HookDepth,
+  HookEmission,
+  HookHandler,
+  HookPhase,
+  JsonValue as HookJsonValue,
+  ObserveResult,
+  PayloadAdmission,
+  TransformResult,
+  ValidateResult,
+} from './hook-event.ts';
+export {
+  classifyAttentionCandidate,
+  HookDispatchError,
+  HookDispatcher,
+  InMemoryHookJournal,
+} from './hook-dispatch.ts';
+export type {
+  AttentionClass,
+  ClassifiedAttentionCandidate,
+  HookCatalogEntry,
+  HookDispatchRequest,
+  HookDispatchResult,
+  HookDispatcherOptions,
+  HookEmissionRejection,
+  HookEventJournal,
+  HookEventOccurrence,
+  HookEventStatus,
+  HookFailure,
+  HookHandlerJournalEntry,
+  HookHandlerOutcome,
+  HookPluginHandlers,
+  HookVeto,
+  QueuedHookEmission,
+} from './hook-dispatch.ts';
+export {
   composeConfig,
   layerSetupConfigs,
   validateSetupConfigShape,

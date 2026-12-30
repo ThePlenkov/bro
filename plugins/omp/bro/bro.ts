@@ -10533,6 +10533,11 @@ const SHAPE_RULES = {
 	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
 };
 new Set(Object.keys(SHAPE_RULES));
+new TextDecoder("utf-8", { ignoreBOM: true });
+new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause
