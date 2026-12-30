@@ -414,18 +414,20 @@ function manifestRefs(json: unknown, key: string): string[] {
   return stringArray(value);
 }
 
+function marketplacePluginLabel(plugin: unknown): string | null {
+  if (!isRecord(plugin)) return null;
+  const name = stringOrNull(own(plugin, 'name'));
+  if (name === null) return null;
+  const source = stringOrNull(own(plugin, 'source'));
+  if (source === null) return name;
+  return `${name} (${source})`;
+}
+
 function marketplacePlugins(json: unknown): string[] {
   if (!isRecord(json)) return [];
   const plugins = own(json, 'plugins');
   if (!Array.isArray(plugins)) return [];
-  return plugins
-    .map(plugin => {
-      if (!isRecord(plugin)) return null;
-      const name = stringOrNull(own(plugin, 'name'));
-      const source = stringOrNull(own(plugin, 'source'));
-      return name === null ? null : `${name}${source === null ? '' : ` (${source})`}`;
-    })
-    .filter((plugin): plugin is string => plugin !== null);
+  return plugins.map(marketplacePluginLabel).filter((plugin): plugin is string => plugin !== null);
 }
 
 function contributionCount(json: unknown, key: 'commands' | 'agents'): number {
@@ -746,12 +748,16 @@ const cell = (value: unknown): string => {
   if (value === null) return '—';
   if (value === undefined) return '—';
   if (value === '') return '—';
-  if (Array.isArray(value)) return value.length === 0 ? '—' : value.map(cell).join(', ');
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '—';
+    return value.map(cell).join(', ');
+  }
+  if (typeof value === 'object') return JSON.stringify(value);
   return String(value)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('|', '\\|')
+    .replaceAll('|', String.raw`\|`)
     .replaceAll('\n', ' ');
 };
 
@@ -779,6 +785,10 @@ function commandSummaryRows(inventory: SurfaceInventory): unknown[][] {
   ]);
 }
 
+function subcommandList(subcommands: string[]): string {
+  return subcommands.map(sub => `\`${sub}\``).join(', ');
+}
+
 function treeLines(inventory: SurfaceInventory): string[] {
   const lines: string[] = [];
   for (const node of inventory.commands.tree) {
@@ -787,9 +797,7 @@ function treeLines(inventory: SurfaceInventory): string[] {
     for (const command of node.commands) {
       const hidden = command.hidden ? ' (hidden)' : '';
       const subs =
-        command.subcommands.length === 0
-          ? ''
-          : ` — ${command.subcommands.map(sub => `\`${sub}\``).join(', ')}`;
+        command.subcommands.length === 0 ? '' : ` — ${subcommandList(command.subcommands)}`;
       lines.push(`  - \`${command.name}\`${hidden}${subs}`);
     }
   }

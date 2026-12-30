@@ -181,7 +181,7 @@ function commandMarkdownFiles(spec: (typeof COMMAND_FILE_DIRS)[number]) {
   if (!existsRepo(repoRel(spec.dir))) return [];
   return listRepo(repoRel(spec.dir))
     .filter(name => name.endsWith('.md'))
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .map(name => {
       const path = `${spec.dir}/${name}`;
       return {
@@ -206,7 +206,7 @@ function ompHookPhase(phase: 'pre' | 'post') {
   if (!existsRepo(repoRel(relDir))) return [];
   return listRepo(repoRel(relDir))
     .filter(isOmpHookModule)
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .map(name => ({
       host: 'omp',
       plugin: 'bro',
