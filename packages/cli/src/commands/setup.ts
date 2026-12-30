@@ -52,6 +52,7 @@ import {
   installPostMergeHook,
   installRefGuardHook,
 } from './githooks.ts';
+import { parseFacadeLockArg, runFacadeLockResolution } from './setup-facade-lock.ts';
 
 /** Probe commands get a wall-clock bound — a hung `bd --version` or
  *  stalled `gh auth status` must not freeze setup before a single file
@@ -612,6 +613,8 @@ interface SetupArgs {
   dryRun: boolean;
   /** Verify the installed skills against the lock, without installing. */
   checkOnly: boolean;
+  /** BRO-63 facade resolution: false off, '' zero-plugin/default input, otherwise JSON input path. */
+  facadeLock: false | string;
 }
 
 function parseSetupArgs(argv: string[]): SetupArgs {
@@ -640,6 +643,7 @@ function parseSetupArgs(argv: string[]): SetupArgs {
     lock: argv.includes('--lock'),
     dryRun: argv.includes('--dry-run'),
     checkOnly: argv.includes('--check'),
+    facadeLock: parseFacadeLockArg(argv),
   };
 }
 
@@ -970,11 +974,24 @@ function runSetupMutations(m: SetupMutations): void {
 export async function runSetupCommand(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) {
     printUsage(
-      'usage: bro setup [--beads] [--skills] [--pack <name|off>] [--personality <name>] [--lock] [--dry-run] [--check]',
+      'usage: bro setup [--beads] [--skills] [--pack <name|off>] [--personality <name>] [--lock] [--facade-lock [input.json]] [--dry-run] [--check]',
       0
     );
   }
-  const { beads, skills, pack, personality, lock, dryRun, checkOnly } = parseSetupArgs(argv);
+  const args = parseSetupArgs(argv);
+  // Facade-lock mode is deliberately a separate setup surface: legacy
+  // `bro setup` owns repo wiring and already uses --lock/--check for the
+  // skills lock. Until BRO-64 config evaluation exists, BRO-63 resolution
+  // runs here without imposing gh/bd repo-wiring prerequisites.
+  if (args.facadeLock !== false) {
+    runFacadeLockResolution(args.facadeLock, args.checkOnly, args.dryRun);
+    return;
+  }
+  runLegacySetupCommand(args);
+}
+
+function runLegacySetupCommand(args: SetupArgs): void {
+  const { beads, skills, pack, personality, lock, dryRun, checkOnly } = args;
   // A malformed config file must fail BEFORE any mutation (bd init,
   // file installs) — readExistingConfig exits on a parse error; loadConfig
   // alone would silently fall back to defaults and setup would init beads

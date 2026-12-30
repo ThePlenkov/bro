@@ -1,0 +1,1114 @@
+/**
+ * resolution — BRO-63 setup-time resolution steps 1–7.
+ *
+ * The pipeline is deliberately pure-ish: artifact bytes and the approval
+ * store enter through the guarded io seam (indirectly through
+ * tree-manifest/bro-lock), while config trust evaluation, registry fetch,
+ * and facade discovery stay outside this module. Callers pass resolved
+ * install records and facade contracts as data; the same data produces a
+ * byte-identical lock modulo generatedAt.
+ */
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import {
+  type BroLock,
+  canonicalLockJson,
+  createEmptyLock,
+  readBroLock,
+  writeBroLockAtomic,
+} from './bro-lock.ts';
+import { broStateDir } from './modes.ts';
+import { mainWorktreeRoot } from './git.ts';
+import { ioReadText } from './io.ts';
+import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
+import { validateSlotContract } from './slot-contract.ts';
+import {
+  comparePathBytes,
+  hashPluginTree,
+  type ManifestEntry,
+  PluginTreeError,
+} from './tree-manifest.ts';
+
+export type EventPhase = 'validate' | 'transform' | 'observe';
+
+export interface PluginImplementationFact {
+  /** fully-namespaced slot id. */
+  slot: string;
+  /** caret-major declaration, exactly `^N` for v1 resolution. */
+  semver: string;
+  /** event bindings declare the phases they implement. */
+  phases?: EventPhase[];
+}
+
+export type PluginArtifactOrigin =
+  | { type: 'file'; path: string; treeHash: string; untrusted?: boolean }
+  | {
+      type: 'registry';
+      registry: 'official' | 'private' | 'wild';
+      source: string;
+      treeHash: string;
+      /** Already-fetched tree. Absent means BRO-65 network fetch is required. */
+      artifactPath?: string;
+      signature?: string;
+      untrusted?: boolean;
+    }
+  | { type: 'distilled'; path: string; treeHash: string };
+
+export interface ResolutionPlugin {
+  /** fully-namespaced plugin ref, `@<ns>/<name>`. */
+  ref: string;
+  version: string;
+  origin: PluginArtifactOrigin;
+  implements: PluginImplementationFact[];
+  /** host-adapter hook surfaces this artifact registers, when any. */
+  hostAdapterHooks?: string[];
+}
+
+export interface HookOrderHints {
+  before?: Record<string, string[]>;
+  after?: Record<string, string[]>;
+}
+
+export interface SlotResolutionConfig {
+  mode: SlotMode;
+  active: string | string[];
+  exclusiveWith?: Record<string, string[]>;
+  order?: Record<string, HookOrderHints | undefined>;
+}
+
+export interface VerifiedSignaturePayload {
+  pluginRef: string;
+  version: string;
+  treeHash: string;
+  signature: string | undefined;
+}
+
+export type VerifiedSignatureResult = { ok: true } | { ok: false; reason: string };
+
+/** BRO-66's Ed25519 verification seam. The cryptographic implementation
+ *  is intentionally outside this slice; deployments inject it here. */
+export interface VerifiedSignatureVerifier {
+  verifyVerifiedSignature(payload: VerifiedSignaturePayload): VerifiedSignatureResult;
+}
+
+export interface SetupResolutionInput {
+  coreVersion: string;
+  generatedAt?: string;
+  contracts?: SlotContract[];
+  plugins?: ResolutionPlugin[];
+  slots?: Record<string, SlotResolutionConfig>;
+  aliases?: Record<string, string>;
+  configHashes?: BroLock['configHashes'];
+  projectConfigTrusted?: boolean;
+  projections?: Record<string, unknown>;
+}
+
+export interface SetupDiagnostic {
+  code: string;
+  severity: 'error' | 'warning';
+  message: string;
+  plugin?: string;
+  slot?: string;
+  details?: Record<string, unknown>;
+}
+
+export class SetupResolutionError extends Error {
+  readonly diagnostics: SetupDiagnostic[];
+  constructor(diagnostic: SetupDiagnostic) {
+    super(`${diagnostic.code}: ${diagnostic.message}`);
+    this.diagnostics = [diagnostic];
+  }
+}
+
+export interface ResolutionSummary {
+  pluginsResolved: number;
+  slotsFilled: number;
+  slotsUnfilled: number;
+  implementationsDisabled: { slot: string; plugin: string; code: string; reason: string }[];
+}
+
+export interface SetupResolutionResult {
+  lock: BroLock;
+  diagnostics: SetupDiagnostic[];
+  summary: ResolutionSummary;
+}
+
+interface VerifiedPlugin {
+  input: ResolutionPlugin;
+  ref: string;
+  version: string;
+  originLabel: string;
+  trustTier: TrustTier;
+  treeHash: string;
+  manifest: ManifestEntry[];
+}
+
+interface Candidate {
+  plugin: VerifiedPlugin;
+  fact: PluginImplementationFact;
+}
+
+interface SlotWork {
+  id: string;
+  contract: SlotContract;
+  config: SlotResolutionConfig;
+  configuredActive: string[];
+  active: string[];
+  disabled: { plugin: string; code: string; reason: string }[];
+}
+
+const EVENT_PHASES: readonly EventPhase[] = ['validate', 'transform', 'observe'];
+
+function fatal(diagnostic: SetupDiagnostic): never {
+  throw new SetupResolutionError({ ...diagnostic, severity: 'error' });
+}
+
+const diagnostic = (
+  code: string,
+  message: string,
+  extra: Partial<SetupDiagnostic> = {}
+): SetupDiagnostic => ({ code, severity: 'error', message, ...extra });
+
+const byBytes = <T>(rows: T[], key: (row: T) => string): T[] =>
+  [...rows].sort((a, b) => comparePathBytes(key(a), key(b)));
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Plugin references are namespaced in v1; expansion of operator aliases
+ *  happens before they reach lock emission. The namespace/name grammar is
+ *  BRO-65's — this check owns only the qualified/unqualified boundary. */
+function isQualifiedPluginRef(ref: string): boolean {
+  if (!ref.startsWith('@')) return false;
+  const slash = ref.indexOf('/');
+  return slash > 1 && slash < ref.length - 1 && ref.indexOf('/', slash + 1) < 0;
+}
+
+const DIGITS = new Set('0123456789');
+
+function isDigits(value: string): boolean {
+  return value.length > 0 && [...value].every(ch => DIGITS.has(ch));
+}
+
+function majorOf(version: string): number | null {
+  const end = version.indexOf('.');
+  const head = end < 0 ? version : version.slice(0, end);
+  return isDigits(head) ? Number.parseInt(head, 10) : null;
+}
+
+function caretMajor(semver: string): number | null {
+  if (!semver.startsWith('^')) return null;
+  const major = semver.slice(1);
+  return isDigits(major) ? Number.parseInt(major, 10) : null;
+}
+
+function validateContracts(contracts: SlotContract[]): SlotContract[] {
+  const sorted = byBytes(contracts, c => c.id);
+  const seen = new Set<string>();
+  for (const contract of sorted) {
+    const issues = validateSlotContract(contract);
+    if (issues.length > 0 || majorOf(contract.semver) === null) {
+      fatal(
+        diagnostic('contract.invalid', `slot contract ${contract.id} is invalid`, {
+          slot: contract.id,
+          details: { issues: issues.map(i => `${i.path}: ${i.message}`) },
+        })
+      );
+    }
+    if (seen.has(contract.id)) {
+      fatal(
+        diagnostic('contract.duplicate_slot', `two facades declare slot ${contract.id}`, {
+          slot: contract.id,
+        })
+      );
+    }
+    seen.add(contract.id);
+  }
+  return sorted;
+}
+
+const LEGISLATIVE_KEYS = [
+  'mode',
+  'before',
+  'after',
+  'priority',
+  'position',
+  'order',
+  'exclusiveWith',
+  'remove',
+] as const;
+
+function validatePluginFacts(plugin: ResolutionPlugin): void {
+  if (!isQualifiedPluginRef(plugin.ref)) {
+    fatal(
+      diagnostic(
+        'registry.unqualified_reference',
+        `plugin reference ${plugin.ref} is unqualified`,
+        {
+          plugin: plugin.ref,
+        }
+      )
+    );
+  }
+  const legislative: string[] = LEGISLATIVE_KEYS.filter(key => key in plugin);
+  for (const fact of plugin.implements) {
+    legislative.push(
+      ...LEGISLATIVE_KEYS.filter(key => key in fact).map(key => `implements.${key}`)
+    );
+  }
+  if (legislative.length > 0) {
+    fatal(
+      diagnostic('plugin.legislative_fact', `${plugin.ref} declares ordering or policy facts`, {
+        plugin: plugin.ref,
+        details: { fields: legislative },
+      })
+    );
+  }
+}
+
+function artifactPath(origin: PluginArtifactOrigin): string | null {
+  if (origin.type === 'file' || origin.type === 'distilled') return origin.path;
+  return origin.artifactPath ?? null;
+}
+
+function originLabel(origin: PluginArtifactOrigin): string {
+  if (origin.type === 'registry') return origin.source;
+  return origin.path;
+}
+
+function validateOrigin(plugin: ResolutionPlugin): void {
+  const origin = plugin.origin;
+  if (origin.type === 'file' || origin.type === 'distilled') return;
+  if (['official', 'private', 'wild'].includes(origin.registry)) return;
+  fatal(
+    diagnostic('trust.origin_unmapped', `${plugin.ref} has an origin that maps to no trust tier`, {
+      plugin: plugin.ref,
+      details: { origin },
+    })
+  );
+}
+
+function verifyOneArtifact(
+  plugin: ResolutionPlugin,
+  verifier: VerifiedSignatureVerifier | undefined
+): VerifiedPlugin {
+  const path = artifactPath(plugin.origin);
+  if (path === null) {
+    fatal(
+      diagnostic(
+        'fetch.registry_unsupported',
+        `${plugin.ref} requires registry fetch, which is BRO-65 scope in v1`,
+        {
+          plugin: plugin.ref,
+          details: { source: plugin.origin.type === 'registry' ? plugin.origin.source : '' },
+        }
+      )
+    );
+  }
+  validateOrigin(plugin);
+  const tree = hashPinnedArtifact(plugin, path);
+  verifySignatureIfRequired(plugin, tree.treeHash, verifier);
+  return {
+    input: plugin,
+    ref: plugin.ref,
+    version: plugin.version,
+    originLabel: originLabel(plugin.origin),
+    trustTier: 'local',
+    treeHash: tree.treeHash,
+    manifest: tree.entries,
+  };
+}
+
+function hashPinnedArtifact(
+  plugin: ResolutionPlugin,
+  path: string
+): ReturnType<typeof hashPluginTree> {
+  try {
+    const tree = hashPluginTree(path);
+    if (tree.treeHash === plugin.origin.treeHash) return tree;
+    fatal(
+      diagnostic('fetch.hash_mismatch', `${plugin.ref} artifact tree hash does not match its pin`, {
+        plugin: plugin.ref,
+        details: { expected: plugin.origin.treeHash, actual: tree.treeHash },
+      })
+    );
+  } catch (err) {
+    if (err instanceof PluginTreeError) {
+      fatal(
+        diagnostic(err.code, `${plugin.ref} artifact tree is invalid: ${err.message}`, {
+          plugin: plugin.ref,
+          details: { treePath: err.treePath },
+        })
+      );
+    }
+    throw err;
+  }
+}
+
+type RegistryArtifactOrigin = Extract<PluginArtifactOrigin, { type: 'registry' }>;
+
+function isOfficialRegistryArtifact(
+  origin: PluginArtifactOrigin
+): origin is RegistryArtifactOrigin {
+  return origin.type === 'registry' && origin.registry === 'official';
+}
+
+function requiresVerifiedSignature(origin: PluginArtifactOrigin): origin is RegistryArtifactOrigin {
+  if (!isOfficialRegistryArtifact(origin)) return false;
+  return origin.untrusted !== true;
+}
+
+function verifySignatureIfRequired(
+  plugin: ResolutionPlugin,
+  treeHash: string,
+  verifier: VerifiedSignatureVerifier | undefined
+): void {
+  const origin = plugin.origin;
+  if (!requiresVerifiedSignature(origin)) {
+    return;
+  }
+  if (verifier === undefined) {
+    fatal(
+      diagnostic(
+        'fetch.signature_unimplemented',
+        `${plugin.ref} is verified-tier but no BRO-66 signature verifier is installed`,
+        { plugin: plugin.ref, details: { notImplemented: 'verified-signature-ed25519' } }
+      )
+    );
+  }
+  const result = verifier.verifyVerifiedSignature({
+    pluginRef: plugin.ref,
+    version: plugin.version,
+    treeHash,
+    signature: origin.signature,
+  });
+  if (!result.ok) {
+    fatal(
+      diagnostic('fetch.signature_invalid', `${plugin.ref} verified-tier signature is invalid`, {
+        plugin: plugin.ref,
+        details: { reason: result.reason },
+      })
+    );
+  }
+}
+
+function assignTier(plugin: ResolutionPlugin): TrustTier {
+  const origin = plugin.origin;
+  if ('untrusted' in origin && origin.untrusted === true) return 'untrusted';
+  if (origin.type === 'distilled') return 'distilled';
+  if (origin.type === 'file') return 'local';
+  const tiers = { official: 'verified', private: 'org', wild: 'untrusted' } as const;
+  return tiers[origin.registry];
+}
+
+function verifyAndTierPlugins(
+  plugins: ResolutionPlugin[],
+  verifier: VerifiedSignatureVerifier | undefined
+): VerifiedPlugin[] {
+  const sorted = byBytes(plugins, p => p.ref);
+  const refs = new Set<string>();
+  return sorted.map(plugin => {
+    validatePluginFacts(plugin);
+    if (refs.has(plugin.ref)) {
+      fatal(
+        diagnostic('plugin.duplicate_ref', `duplicate plugin reference ${plugin.ref}`, {
+          plugin: plugin.ref,
+        })
+      );
+    }
+    refs.add(plugin.ref);
+    const verified = verifyOneArtifact(plugin, verifier);
+    return { ...verified, trustTier: assignTier(plugin) };
+  });
+}
+
+interface ApprovalStore {
+  approved: Set<string>;
+  malformed: boolean;
+}
+
+function readApprovalStore(path: string): ApprovalStore {
+  let text: string;
+  try {
+    text = ioReadText(path);
+  } catch {
+    return { approved: new Set(), malformed: false };
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const approvals = isObject(parsed) && isObject(parsed.approvals) ? parsed.approvals : {};
+    return { approved: new Set(Object.keys(approvals)), malformed: !isObject(parsed) };
+  } catch {
+    return { approved: new Set(), malformed: true };
+  }
+}
+
+function defaultApprovalStorePath(): string {
+  const state = broStateDir();
+  return join(
+    state ?? join(process.env.HOME ?? '', '.local', 'state', 'bro'),
+    'approved-distilled.json'
+  );
+}
+
+function applyTierGate(
+  plugins: VerifiedPlugin[],
+  contracts: Map<string, SlotContract>,
+  approvalStorePath: string | undefined,
+  warnings: SetupDiagnostic[]
+): Set<string> {
+  for (const plugin of plugins) {
+    denyUntrustedPlugin(plugin, contracts);
+  }
+  const store = readApprovalStore(approvalStorePath ?? defaultApprovalStorePath());
+  if (store.malformed) {
+    warnings.push({
+      code: 'trust.approval_store_invalid',
+      severity: 'warning',
+      message:
+        'approved-distilled.json is malformed; treating every distilled artifact as unapproved',
+    });
+  }
+  const quarantined = new Set<string>();
+  for (const plugin of plugins.filter(
+    p => p.trustTier === 'distilled' && !store.approved.has(p.treeHash)
+  )) {
+    quarantined.add(plugin.ref);
+    warnings.push({
+      code: 'trust.distilled_quarantined',
+      severity: 'warning',
+      message: `${plugin.ref} is quarantined pending review — run bro distill review ${plugin.treeHash}`,
+      plugin: plugin.ref,
+      details: {
+        treeHash: plugin.treeHash,
+        reviewCommand: `bro distill review ${plugin.treeHash}`,
+      },
+    });
+  }
+  return quarantined;
+}
+
+function denyUntrustedPlugin(plugin: VerifiedPlugin, contracts: Map<string, SlotContract>): void {
+  if (plugin.trustTier !== 'untrusted') return;
+  const event = plugin.input.implements.find(fact => contracts.get(fact.slot)?.shape === 'event');
+  if (event !== undefined) {
+    fatal(
+      diagnostic(
+        'trust.tier_denied',
+        `${plugin.ref} is untrusted and cannot fill event slot ${event.slot}`,
+        {
+          plugin: plugin.ref,
+          slot: event.slot,
+          details: { requiredTier: 'local', actualTier: 'untrusted' },
+        }
+      )
+    );
+  }
+  if ((plugin.input.hostAdapterHooks ?? []).length > 0) {
+    fatal(
+      diagnostic(
+        'trust.tier_denied',
+        `${plugin.ref} is untrusted and cannot register host-adapter hooks`,
+        {
+          plugin: plugin.ref,
+          details: {
+            requiredTier: 'local',
+            actualTier: 'untrusted',
+            hooks: plugin.input.hostAdapterHooks,
+          },
+        }
+      )
+    );
+  }
+}
+
+type AliasMap = ReadonlyMap<string, string>;
+
+function expandRef(ref: string, aliases: AliasMap): string {
+  if (ref.startsWith('@')) return ref;
+  const target = aliases.get(ref);
+  if (target === undefined) {
+    fatal(
+      diagnostic(
+        'registry.unqualified_reference',
+        `${ref} does not expand to a qualified reference`,
+        {
+          details: { reference: ref },
+        }
+      )
+    );
+  }
+  return target;
+}
+
+/** exclusivity and hint entries naming absent plugins are inert or earn
+ *  their own hook diagnostic — they must not die early as unqualified
+ *  references before the policy/step-6 check that owns them runs. */
+function expandRefIfAliased(ref: string, aliases: AliasMap): string {
+  return ref.startsWith('@') ? ref : (aliases.get(ref) ?? ref);
+}
+
+function validateAliases(aliases: Record<string, string>): AliasMap {
+  const map = new Map(Object.entries(aliases));
+  for (const [key, target] of byBytes(Object.entries(aliases), ([x]) => x)) {
+    if (!target.startsWith('@') || map.has(target)) {
+      fatal(
+        diagnostic(
+          'registry.alias_dangling',
+          `alias ${key} does not target a qualified reference`,
+          {
+            details: { alias: key, target },
+          }
+        )
+      );
+    }
+  }
+  return map;
+}
+
+function normalizeActive(active: string | string[]): string[] {
+  const list = typeof active === 'string' ? [active] : active;
+  return [...new Set(list)];
+}
+
+function buildSlotWork(
+  slots: Record<string, SlotResolutionConfig>,
+  contracts: Map<string, SlotContract>,
+  aliases: AliasMap
+): SlotWork[] {
+  return byBytes(Object.entries(slots), ([id]) => id).map(([rawId, config]) => {
+    const id = rawId.startsWith('@') ? rawId : expandRef(rawId, aliases);
+    const contract = contracts.get(id);
+    if (contract === undefined) {
+      fatal(
+        diagnostic('config.unknown_slot', `configured slot ${id} has no facade contract`, {
+          slot: id,
+        })
+      );
+    }
+    const configuredActive = normalizeActive(config.active).map(ref => expandRef(ref, aliases));
+    const exclusiveWith = Object.fromEntries(
+      Object.entries(config.exclusiveWith ?? {}).map(([plugin, others]) => [
+        expandRefIfAliased(plugin, aliases),
+        others.map(other => expandRefIfAliased(other, aliases)),
+      ])
+    );
+    const normalized = { ...config, active: configuredActive, exclusiveWith };
+    return { id, contract, config: normalized, configuredActive, active: [], disabled: [] };
+  });
+}
+
+function findBinding(plugin: VerifiedPlugin, slot: string): PluginImplementationFact | undefined {
+  return plugin.input.implements.find(fact => fact.slot === slot);
+}
+
+function compatible(fact: PluginImplementationFact, contract: SlotContract): boolean {
+  const declared = caretMajor(fact.semver);
+  const current = majorOf(contract.semver);
+  if (declared === null || current === null) return false;
+  return declared === current || (contract.shimMajors ?? []).includes(declared);
+}
+
+function disable(work: SlotWork, plugin: string, code: string, reason: string): void {
+  if (!work.disabled.some(row => row.plugin === plugin && row.code === code)) {
+    work.disabled.push({ plugin, code, reason });
+  }
+}
+
+function excludeCandidates(
+  work: SlotWork,
+  pluginMap: Map<string, VerifiedPlugin>,
+  quarantined: Set<string>
+): Candidate[] {
+  const candidates: Candidate[] = [];
+  for (const ref of work.configuredActive) {
+    const plugin = pluginMap.get(ref);
+    if (plugin === undefined) {
+      fatal(
+        diagnostic(
+          'config.unresolved_plugin',
+          `active plugin ${ref} is not in the resolved plugin set`,
+          {
+            plugin: ref,
+            slot: work.id,
+          }
+        )
+      );
+    }
+    if (quarantined.has(ref)) {
+      disable(
+        work,
+        ref,
+        'trust.distilled_quarantined',
+        'artifact is absent from approved-distilled.json'
+      );
+      continue;
+    }
+    const fact = findBinding(plugin, work.id);
+    if (fact === undefined) {
+      disable(work, ref, 'resolve.not_implemented', `plugin does not implement ${work.id}`);
+      continue;
+    }
+    if (!compatible(fact, work.contract)) {
+      const current = majorOf(work.contract.semver);
+      disable(
+        work,
+        ref,
+        'resolve.semver_disabled',
+        `declares ${fact.semver}; facade contract major is ${current} with shims ${(work.contract.shimMajors ?? []).join(',') || 'none'}`
+      );
+      continue;
+    }
+    candidates.push({ plugin, fact });
+  }
+  return candidates;
+}
+
+function checkPolicies(work: SlotWork): void {
+  if (!work.contract.supportedModes.includes(work.config.mode)) {
+    fatal(
+      diagnostic(
+        'config.mode_unsupported',
+        `slot ${work.id} does not support mode ${work.config.mode}`,
+        {
+          slot: work.id,
+          details: {
+            supportedModes: work.contract.supportedModes,
+            configuredMode: work.config.mode,
+          },
+        }
+      )
+    );
+  }
+  if (work.config.mode === 'single' && work.active.length > 1) {
+    fatal(
+      diagnostic(
+        'config.single_violation',
+        `slot ${work.id} is single-mode but has multiple active implementations`,
+        {
+          slot: work.id,
+          details: { active: work.active },
+        }
+      )
+    );
+  }
+  checkExclusivity(work);
+}
+
+function checkExclusivity(work: SlotWork): void {
+  const active = new Set(work.active);
+  for (const [plugin, others] of byBytes(
+    Object.entries(work.config.exclusiveWith ?? {}),
+    ([p]) => p
+  )) {
+    if (!active.has(plugin)) continue;
+    const hit = byBytes(others, x => x).find(other => active.has(other));
+    if (hit !== undefined) {
+      fatal(
+        diagnostic(
+          'config.exclusivity_violation',
+          `${plugin} and ${hit} are mutually exclusive in slot ${work.id}`,
+          {
+            plugin,
+            slot: work.id,
+            details: { other: hit },
+          }
+        )
+      );
+    }
+  }
+}
+
+function implementsPhase(fact: PluginImplementationFact, phase: EventPhase): boolean {
+  return (fact.phases ?? []).includes(phase);
+}
+
+function validateEventFacts(work: SlotWork, candidates: Candidate[]): void {
+  if (work.contract.shape !== 'event') return;
+  const contract: EventSlotContract = work.contract;
+  for (const candidate of candidates) {
+    const phases = candidate.fact.phases ?? [];
+    const invalid = phases.filter(
+      phase => !EVENT_PHASES.includes(phase) || !contract.phases.includes(phase)
+    );
+    if (phases.length === 0 || invalid.length > 0) {
+      fatal(
+        diagnostic(
+          'plugin.invalid_fact',
+          `${candidate.plugin.ref} declares invalid phases for ${work.id}`,
+          {
+            plugin: candidate.plugin.ref,
+            slot: work.id,
+            details: { phases, invalid },
+          }
+        )
+      );
+    }
+  }
+}
+
+function orderHints(config: SlotResolutionConfig): HookOrderHints {
+  const order = config.order ?? {};
+  const unknown = byBytes(Object.keys(order), x => x).filter(key => key !== 'transform');
+  if (unknown.length > 0) {
+    fatal(
+      diagnostic(
+        'hook.order_unknown_phase',
+        `ordering hints exist for unsupported phase ${unknown[0]}`,
+        {
+          details: { phases: unknown },
+        }
+      )
+    );
+  }
+  return order.transform ?? {};
+}
+
+interface Edge {
+  from: string;
+  to: string;
+}
+
+function mappedHintEdges(
+  entries: [string, string[]][],
+  edgeFor: (left: string, right: string) => Edge
+): Edge[] {
+  return entries.flatMap(([left, rights]) =>
+    byBytes(rights, x => x).map(right => edgeFor(left, right))
+  );
+}
+
+function hintEdges(hints: HookOrderHints): Edge[] {
+  const before = byBytes(Object.entries(hints.before ?? {}), ([x]) => x);
+  const after = byBytes(Object.entries(hints.after ?? {}), ([x]) => x);
+  return [
+    ...mappedHintEdges(before, (from, to) => ({ from, to })),
+    ...mappedHintEdges(after, (to, from) => ({ from, to })),
+  ];
+}
+
+function validateHintPlugin(
+  work: SlotWork,
+  ref: string,
+  activeFacts: Map<string, PluginImplementationFact>
+): void {
+  if (!work.active.includes(ref)) {
+    fatal(
+      diagnostic(
+        'hook.order_unknown_plugin',
+        `ordering hint names ${ref}, which is not active in ${work.id}`,
+        {
+          plugin: ref,
+          slot: work.id,
+        }
+      )
+    );
+  }
+  const fact = activeFacts.get(ref);
+  if (fact === undefined || !implementsPhase(fact, 'transform')) {
+    fatal(
+      diagnostic(
+        'hook.order_phase_not_implemented',
+        `${ref} does not implement transform for ${work.id}`,
+        {
+          plugin: ref,
+          slot: work.id,
+        }
+      )
+    );
+  }
+}
+
+function validateHintEdges(
+  work: SlotWork,
+  edges: Edge[],
+  activeFacts: Map<string, PluginImplementationFact>,
+  aliases: AliasMap
+): Edge[] {
+  return edges.map(edge => {
+    const from = expandRefIfAliased(edge.from, aliases);
+    const to = expandRefIfAliased(edge.to, aliases);
+    validateHintPlugin(work, from, activeFacts);
+    validateHintPlugin(work, to, activeFacts);
+    return { from, to };
+  });
+}
+
+function topoSortTransform(vertices: string[], edges: Edge[], slot: string): string[] {
+  const position = new Map(vertices.map((ref, index) => [ref, index]));
+  const compareActive = (a: string, b: string): number =>
+    (position.get(a) ?? 0) - (position.get(b) ?? 0);
+  const outgoing = new Map<string, string[]>();
+  const indegree = new Map(vertices.map(ref => [ref, 0]));
+  for (const edge of [...new Map(edges.map(e => [`${e.from}${e.to}`, e])).values()]) {
+    outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
+    indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1);
+  }
+  const frontier = vertices.filter(ref => indegree.get(ref) === 0).sort(compareActive);
+  const result: string[] = [];
+  while (frontier.length > 0) {
+    const ref = frontier.shift() ?? '';
+    result.push(ref);
+    for (const next of (outgoing.get(ref) ?? []).sort(compareActive)) {
+      indegree.set(next, (indegree.get(next) ?? 0) - 1);
+      if (indegree.get(next) === 0) {
+        frontier.push(next);
+        frontier.sort(compareActive);
+      }
+    }
+  }
+  if (result.length !== vertices.length) {
+    const remaining = vertices.filter(ref => !result.includes(ref)).sort(compareActive);
+    fatal(
+      diagnostic('hook.order_cycle', `transform ordering for ${slot} contains a cycle`, {
+        slot,
+        details: { remaining, cycle: extractCycle(remaining, edges) },
+      })
+    );
+  }
+  return result;
+}
+
+interface CycleSearch {
+  outgoing: Map<string, string[]>;
+  visiting: Set<string>;
+  path: string[];
+}
+
+function extractCycle(remaining: string[], edges: Edge[]): string[] {
+  const nodes = new Set(remaining);
+  const local = edges.filter(edge => nodes.has(edge.from) && nodes.has(edge.to));
+  const outgoing = new Map<string, string[]>();
+  for (const edge of local) {
+    outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
+  }
+  for (const start of remaining) {
+    const search = { outgoing, visiting: new Set<string>(), path: [] };
+    const cycle = findCycleFrom(start, search);
+    if (cycle.length > 0) return cycle;
+  }
+  return remaining;
+}
+
+function findCycleFrom(node: string, search: CycleSearch): string[] {
+  if (search.visiting.has(node)) {
+    const at = search.path.indexOf(node);
+    return at < 0 ? [] : [...search.path.slice(at), node];
+  }
+  search.visiting.add(node);
+  search.path.push(node);
+  for (const next of search.outgoing.get(node) ?? []) {
+    const found = findCycleFrom(next, search);
+    if (found.length > 0) return found;
+  }
+  search.path.pop();
+  search.visiting.delete(node);
+  return [];
+}
+
+function hookOrdering(
+  work: SlotWork,
+  candidates: Candidate[],
+  aliases: AliasMap
+): { validate: string[]; transform: string[]; observe: string[] } {
+  const activeFacts = new Map(candidates.map(c => [c.plugin.ref, c.fact]));
+  const phaseOrder = (phase: EventPhase): string[] =>
+    work.active.filter(ref => {
+      const fact = activeFacts.get(ref);
+      return fact !== undefined && implementsPhase(fact, phase);
+    });
+  const empty = {
+    validate: phaseOrder('validate'),
+    transform: phaseOrder('transform'),
+    observe: phaseOrder('observe'),
+  };
+  if (work.contract.shape !== 'event') return empty;
+  const hints = orderHints(work.config);
+  const edges = validateHintEdges(work, hintEdges(hints), activeFacts, aliases);
+  return { ...empty, transform: topoSortTransform(empty.transform, edges, work.id) };
+}
+
+interface ConfiguredSlotResolution {
+  slots: BroLock['slots'];
+  hooks: BroLock['hooks'];
+  implementationsDisabled: ResolutionSummary['implementationsDisabled'];
+}
+
+function resolveConfiguredSlots(
+  works: SlotWork[],
+  pluginMap: Map<string, VerifiedPlugin>,
+  quarantined: Set<string>,
+  aliases: AliasMap
+): ConfiguredSlotResolution {
+  const hooks: BroLock['hooks'] = {};
+  const slots: BroLock['slots'] = {};
+  const implementationsDisabled: ResolutionSummary['implementationsDisabled'] = [];
+  for (const work of works) {
+    const candidates = excludeCandidates(work, pluginMap, quarantined);
+    validateEventFacts(work, candidates);
+    work.active = candidates.map(c => c.plugin.ref);
+    checkPolicies(work);
+    slots[work.id] = { mode: work.config.mode, active: work.active, disabled: work.disabled };
+    if (work.contract.shape === 'event') {
+      hooks[work.id] = hookOrdering(work, candidates, aliases);
+    }
+    implementationsDisabled.push(...work.disabled.map(row => ({ slot: work.id, ...row })));
+  }
+  return { slots, hooks, implementationsDisabled };
+}
+
+/** Resolve the complete setup input into a bro.lock value. This is the
+ *  deterministic core of BRO-63: no clock except the caller-controllable
+ *  generatedAt, no registry order dependence, and byte-order sorting at
+ *  every boundary where input iteration order is not semantic. */
+export function resolveBroLock(
+  input: SetupResolutionInput,
+  env: {
+    approvalStorePath?: string;
+    signatureVerifier?: VerifiedSignatureVerifier;
+  } = {}
+): SetupResolutionResult {
+  const contracts = validateContracts(input.contracts ?? []);
+  const plugins = input.plugins ?? [];
+  const contractMap = new Map(contracts.map(c => [c.id, c]));
+  const aliases = validateAliases(input.aliases ?? {});
+  const verified = verifyAndTierPlugins(plugins, env.signatureVerifier);
+  const pluginMap = new Map(verified.map(p => [p.ref, p]));
+  const warnings: SetupDiagnostic[] = [];
+  const quarantined = applyTierGate(verified, contractMap, env.approvalStorePath, warnings);
+  const works = buildSlotWork(input.slots ?? {}, contractMap, aliases);
+  const resolvedSlots = resolveConfiguredSlots(works, pluginMap, quarantined, aliases);
+  const lock = createEmptyLock(input.coreVersion, input.generatedAt);
+  lock.plugins = Object.fromEntries(
+    verified.map(p => [
+      p.ref,
+      {
+        version: p.version,
+        origin: p.originLabel,
+        trustTier: p.trustTier,
+        treeHash: p.treeHash,
+        manifest: p.manifest,
+      },
+    ])
+  );
+  lock.slots = resolvedSlots.slots;
+  lock.hooks = resolvedSlots.hooks;
+  lock.aliases = Object.fromEntries(aliases);
+  lock.configHashes = input.configHashes ?? {};
+  lock.projectConfigTrusted = input.projectConfigTrusted ?? false;
+  lock.projections = input.projections ?? {};
+  return {
+    lock,
+    diagnostics: warnings,
+    summary: {
+      pluginsResolved: verified.length,
+      slotsFilled: works.filter(w => w.active.length > 0).length,
+      slotsUnfilled: works.filter(w => w.active.length === 0).length,
+      implementationsDisabled: resolvedSlots.implementationsDisabled,
+    },
+  };
+}
+
+/** Resolve the lock path BRO-63 owns: `<repo>/.bro/bro.lock` in a
+ *  worktree, otherwise the machine state lock outside repositories. */
+export function defaultBroLockPath(cwd = process.cwd()): string {
+  const repo = mainWorktreeRoot(cwd);
+  if (repo !== null) return join(repo, '.bro', 'bro.lock');
+  const state = broStateDir();
+  if (state === null) {
+    fatal(
+      diagnostic(
+        'lockfile.path_unavailable',
+        'neither a repository nor a machine state dir is available'
+      )
+    );
+  }
+  return join(state, 'bro.lock');
+}
+
+export interface EmittedResolution extends SetupResolutionResult {
+  lockPath: string;
+  outcome: 'written' | 'check-ok' | 'planned';
+}
+
+/** Step 7's filesystem half: write atomically, or compare canonical
+ *  content excluding generatedAt in --check mode. Failed resolution never
+ *  reaches this function, so the previous lockfile stays untouched. */
+export function emitBroLockResolution(
+  result: SetupResolutionResult,
+  lockPath: string,
+  options: { check?: boolean; dryRun?: boolean } = {}
+): EmittedResolution {
+  if (options.dryRun === true) {
+    return { ...result, lockPath, outcome: 'planned' };
+  }
+  if (options.check === true) {
+    const existing = readBroLock(lockPath);
+    if (existing === null) {
+      fatal(
+        diagnostic('lockfile.missing', `${lockPath} does not contain a readable bro.lock`, {
+          details: { lockPath },
+        })
+      );
+    }
+    if (canonicalLockJson(existing) !== canonicalLockJson(result.lock)) {
+      fatal(
+        diagnostic('lockfile.check_failed', `${lockPath} differs from a fresh resolution`, {
+          details: { lockPath },
+        })
+      );
+    }
+    return { ...result, lockPath, outcome: 'check-ok' };
+  }
+  writeBroLockAtomic(lockPath, result.lock);
+  return { ...result, lockPath, outcome: 'written' };
+}
+
+/** Convenience composition used by the CLI and tests: resolve steps 1–6,
+ *  then atomically emit or check step 7. */
+export function runBroLockSetup(
+  input: SetupResolutionInput,
+  env: {
+    approvalStorePath?: string;
+    signatureVerifier?: VerifiedSignatureVerifier;
+    lockPath?: string;
+    check?: boolean;
+    dryRun?: boolean;
+    cwd?: string;
+  } = {}
+): EmittedResolution {
+  const result = resolveBroLock(input, env);
+  const lockPath = env.lockPath ?? defaultBroLockPath(env.cwd ?? process.cwd());
+  const previous = readBroLock(lockPath);
+  if (previous !== null) {
+    // Unknown projection keys are preserved verbatim across setups; the
+    // owning child spec's fresh output, when present, replaces its own key.
+    result.lock.projections = { ...previous.projections, ...result.lock.projections };
+  }
+  return emitBroLockResolution(result, lockPath, { check: env.check, dryRun: env.dryRun });
+}
+
+/** Read the explicit JSON resolution input used by the transitional CLI
+ *  surface. This is operator-named setup plumbing, so it goes through the
+ *  same guarded io seam as the lockfile itself. */
+function anchorArtifactPaths(input: SetupResolutionInput, base: string): SetupResolutionInput {
+  const anchor = (path: string): string => (isAbsolute(path) ? path : resolve(base, path));
+  const plugins = (input.plugins ?? []).map(plugin => {
+    const origin = plugin.origin;
+    if (origin.type === 'file' || origin.type === 'distilled') {
+      return { ...plugin, origin: { ...origin, path: anchor(origin.path) } };
+    }
+    if (origin.artifactPath !== undefined) {
+      return { ...plugin, origin: { ...origin, artifactPath: anchor(origin.artifactPath) } };
+    }
+    return plugin;
+  });
+  return { ...input, plugins };
+}
+
+export function readResolutionInputFile(path: string): SetupResolutionInput {
+  const parsed: unknown = JSON.parse(ioReadText(path));
+  if (!isObject(parsed)) {
+    fatal(diagnostic('config.input_invalid', `${path} must contain a JSON object`));
+  }
+  return anchorArtifactPaths(parsed as unknown as SetupResolutionInput, dirname(resolve(path)));
+}

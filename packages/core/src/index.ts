@@ -581,6 +581,30 @@ export type {
   SlotMode,
   TrustTier,
 } from './slot-contract.ts';
+export {
+  defaultBroLockPath,
+  emitBroLockResolution,
+  readResolutionInputFile,
+  resolveBroLock,
+  runBroLockSetup,
+  SetupResolutionError,
+} from './resolution.ts';
+export type {
+  EmittedResolution,
+  EventPhase,
+  HookOrderHints,
+  PluginArtifactOrigin,
+  PluginImplementationFact,
+  ResolutionPlugin,
+  ResolutionSummary,
+  SetupDiagnostic,
+  SetupResolutionInput,
+  SetupResolutionResult,
+  SlotResolutionConfig,
+  VerifiedSignaturePayload,
+  VerifiedSignatureResult,
+  VerifiedSignatureVerifier,
+} from './resolution.ts';
 export { claimsFacade } from './claims-store.ts';
 export type { ClaimsFacadeOptions } from './claims-store.ts';
 export {
