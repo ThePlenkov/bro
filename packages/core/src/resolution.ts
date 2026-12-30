@@ -505,20 +505,22 @@ function validRfc3339Ranges(value: string): boolean {
 }
 
 function validRfc3339Day(value: string): boolean {
-  const maxDay = new Date(
-    Date.UTC(Number(value.slice(0, 4)), Number(value.slice(5, 7)), 0)
-  ).getUTCDate();
-  return Number(value.slice(8, 10)) <= maxDay;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return Number(value.slice(8, 10)) <= (monthDays[month - 1] ?? 0);
 }
 
 function validRfc3339(value: string): boolean {
-  const parts = rfc3339Parts(value);
+  const normalized = value.toUpperCase();
+  const parts = rfc3339Parts(normalized);
   return (
     parts !== null &&
     validRfc3339Offset(parts.offset) &&
     validRfc3339Local(parts.local) &&
-    validRfc3339Ranges(value) &&
-    validRfc3339Day(value)
+    validRfc3339Ranges(normalized) &&
+    validRfc3339Day(normalized)
   );
 }
 
