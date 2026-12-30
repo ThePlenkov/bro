@@ -556,13 +556,44 @@ export {
   canonicalLockJson,
   createEmptyLock,
   readBroLock,
+  readBroLockDetailed,
   serializeBroLock,
   writeBroLockAtomic,
 } from './bro-lock.ts';
-export type { BroLock, LockedHookOrdering, LockedPlugin, LockedSlot } from './bro-lock.ts';
+export type {
+  BroLock,
+  BroLockReadRequest,
+  BroLockReadResult,
+  LockedHookOrdering,
+  LockedPlugin,
+  LockedSlot,
+} from './bro-lock.ts';
+export {
+  configDriftDiagnostic,
+  PluginIntegrityError,
+  verifyPluginFileIntegrity,
+  verifyPluginTreeIntegrity,
+  verifyRuntimeLock,
+} from './runtime-integrity.ts';
+export { validateBroLockShape } from './runtime-lock-shape.ts';
+export type { BroLockValidationIssue } from './runtime-lock-shape.ts';
+export type {
+  ConfigLayer,
+  IntegrityFailureReason,
+  PluginFileVerificationRequest,
+  PluginTreeVerificationRequest,
+  RuntimeIntegrityCode,
+  RuntimeIntegrityDiagnostic,
+  RuntimeConfigHashProbe,
+  RuntimeLockVerificationOptions,
+  VerifiedPluginFile,
+  VerifiedPluginTree,
+  VerifiedRuntimeLock,
+} from './runtime-integrity.ts';
 export {
   comparePathBytes,
   hashPluginTree,
+  isManifestRelativePath,
   manifestLine,
   PluginTreeError,
   serializeManifest,

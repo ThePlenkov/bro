@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { join } from 'node:path';
-import { ioReadBytes, ioReadDirRaw, ioStatMode } from './io.ts';
+import { ioReadDirRaw, ioReadRegularFileBytes } from './io.ts';
 
 export interface ManifestEntry {
   /** relative POSIX-style path — `/` separators, no leading `./`. */
@@ -79,37 +79,52 @@ const DETAILS = {
  *  as two lines and collide with a two-file tree). */
 const PATH_DELIMITERS = ['\n', '\r', '\0'];
 
-/** A manifest entry's path must be valid UTF-8 — Node strings can carry
- *  lone surrogates (raw byte filenames decode lossily), and a lone
- *  surrogate is not valid UTF-8. TextEncoder replaces them with U+FFFD
- *  on encode, so a lossless round-trip is exactly the well-formedness
- *  probe — the repo's ES2022 target predates
- *  String.prototype.isWellFormed (ES2024). Genuine U+FFFD chars encode
- *  and decode as themselves, so they pass, correctly. The delimiters are
- *  refused for a different reason: valid UTF-8, but they break the
- *  line-based serialization's injectivity. The check is a property of
- *  the entry, not of bare strings — the manifest is the domain. */
+type ManifestPathTextDefect = 'notUtf8' | 'delimiter';
+
+/** Node strings can carry lone surrogates, which are not valid UTF-8.
+ *  TextEncoder replaces them with U+FFFD on encode, so a lossless
+ *  round-trip is exactly the well-formedness probe — the repo's ES2022
+ *  target predates String.prototype.isWellFormed (ES2024). Genuine
+ *  U+FFFD chars encode and decode as themselves, so they pass, correctly.
+ *  Delimiters are valid UTF-8 but break the line format's injectivity. */
+function manifestPathTextDefect(value: string): ManifestPathTextDefect | null {
+  const roundTrip = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+    new TextEncoder().encode(value)
+  );
+  if (roundTrip !== value) return 'notUtf8';
+  if (PATH_DELIMITERS.some(d => value.includes(d))) return 'delimiter';
+  return null;
+}
+
+/** A manifest path is POSIX-style, relative, and contained by construction:
+ *  no absolute prefix, empty segment, dot segment, or parent traversal. */
+export function isManifestRelativePath(path: string): boolean {
+  const textual = [path !== '', !path.startsWith('/'), manifestPathTextDefect(path) === null];
+  const segments = path
+    .split('/')
+    .map(segment => segment !== '' && segment !== '.' && segment !== '..');
+  return [...textual, ...segments].every(pass => pass);
+}
+
+/** A manifest entry's path must be valid UTF-8 and must not contain a
+ *  line-format delimiter. The check is a property of the entry, not of
+ *  bare strings — the manifest is the domain. */
 function checkEntryPath(entry: ManifestEntry): void {
   const rel = entry.path;
-  if (new TextDecoder('utf-8',{ignoreBOM:true}).decode(new TextEncoder().encode(rel)) !== rel) {
+  const defect = manifestPathTextDefect(rel);
+  if (defect !== null) {
     throw new PluginTreeError({
       code: 'plugin.path_invalid',
       treePath: rel,
-      detail: DETAILS.notUtf8,
-    });
-  }
-  if (PATH_DELIMITERS.some(d => rel.includes(d))) {
-    throw new PluginTreeError({
-      code: 'plugin.path_invalid',
-      treePath: rel,
-      detail: DETAILS.delimiter,
+      detail: defect === 'notUtf8' ? DETAILS.notUtf8 : DETAILS.delimiter,
     });
   }
 }
 
 function inspectFile(full: string): { sha256: string; mode: '644' | '755' } {
-  const mode = ioStatMode(full) & 0o111 ? ('755' as const) : ('644' as const);
-  const sha256 = createHash('sha256').update(ioReadBytes(full)).digest('hex');
+  const opened = ioReadRegularFileBytes(full);
+  const mode = opened.mode & 0o111 ? ('755' as const) : ('644' as const);
+  const sha256 = createHash('sha256').update(opened.bytes).digest('hex');
   return { sha256, mode };
 }
 
@@ -131,7 +146,11 @@ function decodeEntryName(walk: Walk, bytes: Buffer): string {
     return UTF8_FATAL.decode(bytes);
   } catch {
     const rel = [...walk.segments, `invalid-utf8:${bytes.toString('hex')}`].join('/');
-    throw new PluginTreeError({ code: 'plugin.path_invalid', treePath: rel, detail: DETAILS.notUtf8 });
+    throw new PluginTreeError({
+      code: 'plugin.path_invalid',
+      treePath: rel,
+      detail: DETAILS.notUtf8,
+    });
   }
 }
 

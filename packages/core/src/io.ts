@@ -3,7 +3,7 @@
  *  that code funnels through this module so the dynamic-path surface is
  *  auditable in one place instead of spread across consumers.
  *
- *  Two path classes reach this seam, and both are safe by construction:
+ *  Three path classes reach this seam, and all are safe by construction:
  *
  *  1. Operator-named setup plumbing — the `.bro/bro.lock` path and its
  *     temporary sibling under a caller-resolved root. The operator (or
@@ -13,17 +13,25 @@
  *     caller-owned plugin root and only descends into entries readdir
  *     itself returned. Symlinks are rejected before traversal, so a
  *     walked path cannot escape the tree.
+ *  3. Manifest-relative runtime reads — the runtime verifier rejects
+ *     absolute paths and dot segments before joining below the plugin
+ *     root, then uses the non-following lstat view on every tree
+ *     component so a symlink cannot redirect the read outside the tree.
  *
  *  The legacy fs calls elsewhere in core predate this seam and migrate
  *  into it as their slices are touched — do not replicate the old
  *  inline-waiver pattern in new code.
  */
 import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
-  statSync,
   writeFileSync,
   type Dirent,
 } from 'node:fs';
@@ -54,17 +62,52 @@ export function ioReadText(path: string): string {
   return readFileSync(path, 'utf8');
 }
 
-/** Raw bytes of a root-contained tree file — byte identity matters to
- *  callers that hash the exact file before decoding it. */
-export function ioReadBytes(path: string): Buffer {
-  // NOSONAR tssecurity:S8707 — root-contained walk path; symlinks rejected before traversal
-  return readFileSync(path);
+export class IoNotRegularFileError extends Error {
+  constructor() {
+    super('not a regular file');
+    this.name = 'IoNotRegularFileError';
+  }
 }
 
-/** Stat mode bits of a root-contained tree file. */
-export function ioStatMode(path: string): number {
+/** Bytes and mode bits of one opened regular file. Opening once — with
+ *  final-symlink following disabled and nonblocking semantics — then
+ *  fstatting that descriptor keeps the type/mode check tied to the bytes
+ *  being hashed. A replacement final symlink is refused by the open, and
+ *  a replacement FIFO cannot block the invocation while its type is
+ *  inspected. */
+export function ioReadRegularFileBytes(path: string): { bytes: Buffer; mode: number } {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  // NOSONAR tssecurity:S8707 — root-contained walk path; symlinks rejected before traversal
+  const fd = openSync(path, flags);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new IoNotRegularFileError();
+    return { bytes: readFileSync(fd), mode: stat.mode };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export interface IoLstatKind {
+  mode: number;
+  regularFile: boolean;
+  directory: boolean;
+  symbolicLink: boolean;
+}
+
+/** Type and mode bits of a root-contained tree file without following a
+ *  final symlink. Runtime hash-on-read needs the non-following view: the
+ *  tree contract forbids symlinks, so following one would silently hash
+ *  content outside the manifest boundary. */
+export function ioLstatKind(path: string): IoLstatKind {
   // NOSONAR tssecurity:S8707 — same in-tree guarantee as ioReadBytes
-  return statSync(path).mode;
+  const stat = lstatSync(path);
+  return {
+    mode: stat.mode,
+    regularFile: stat.isFile(),
+    directory: stat.isDirectory(),
+    symbolicLink: stat.isSymbolicLink(),
+  };
 }
 
 /** Directory entries of a root-contained walk directory, with filenames
