@@ -819,9 +819,8 @@ async function runTransformPhase(state: DispatchState): Promise<Terminal | null>
   return null;
 }
 
-function invocationBoundaryFailure(state: DispatchState, err: unknown): Invocation {
-  const now = state.options.now ?? Date.now;
-  const instantMs = now();
+function invocationBoundaryFailure(err: unknown): Invocation {
+  const instantMs = Date.now();
   return {
     result: undefined,
     failed: true,
@@ -832,17 +831,14 @@ function invocationBoundaryFailure(state: DispatchState, err: unknown): Invocati
   };
 }
 
-async function invokeObserveFailOpen(state: DispatchState, pluginId: string): Promise<Invocation> {
-  try {
-    return await invokePhase(state, 'observe', pluginId);
-  } catch (err) {
-    return invocationBoundaryFailure(state, err);
-  }
-}
-
 async function runObservePhase(state: DispatchState): Promise<void> {
   for (const pluginId of state.ordering.observe) {
-    const invocation = await invokeObserveFailOpen(state, pluginId);
+    let invocation: Invocation;
+    try {
+      invocation = await invokePhase(state, 'observe', pluginId);
+    } catch (err) {
+      invocation = invocationBoundaryFailure(err);
+    }
     const row = baseRow(state, 'observe', pluginId, invocation);
     if (invocation.failed) {
       row.code = 'hook.observe_error';
