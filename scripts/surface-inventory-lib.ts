@@ -415,12 +415,14 @@ function manifestRefs(json: unknown, key: string): string[] {
 }
 
 function marketplacePlugins(json: unknown): string[] {
-  if (!isRecord(json) || !Array.isArray(json.plugins)) return [];
-  return json.plugins
+  if (!isRecord(json)) return [];
+  const plugins = own(json, 'plugins');
+  if (!Array.isArray(plugins)) return [];
+  return plugins
     .map(plugin => {
       if (!isRecord(plugin)) return null;
-      const name = stringOrNull(plugin.name);
-      const source = stringOrNull(plugin.source);
+      const name = stringOrNull(own(plugin, 'name'));
+      const source = stringOrNull(own(plugin, 'source'));
       return name === null ? null : `${name}${source === null ? '' : ` (${source})`}`;
     })
     .filter((plugin): plugin is string => plugin !== null);
@@ -442,10 +444,7 @@ function manifestInventory(input: SurfaceInput): AgentManifestInventoryEntry[] {
     role: manifest.role,
     skills: manifestRefs(manifest.json, 'skills'),
     hooks: manifestRefs(manifest.json, 'hooks'),
-    extensions:
-      isRecord(manifest.json) && isRecord(manifest.json.omp)
-        ? stringArray(manifest.json.omp.extensions)
-        : [],
+    extensions: manifestExtensions(manifest.json),
     marketplacePlugins: marketplacePlugins(manifest.json),
     declaredCommandCount: contributionCount(manifest.json, 'commands'),
     declaredAgentCount: contributionCount(manifest.json, 'agents'),
@@ -459,6 +458,13 @@ interface ContributionBase {
   section: 'commands' | 'agents';
 }
 
+function manifestExtensions(json: unknown): string[] {
+  if (!isRecord(json)) return [];
+  const omp = own(json, 'omp');
+  if (!isRecord(omp)) return [];
+  return stringArray(own(omp, 'extensions'));
+}
+
 function contributionName(
   key: string | null,
   value: unknown
@@ -467,8 +473,12 @@ function contributionName(
     return { name: key ?? value, path: value };
   }
   if (isRecord(value)) {
-    const explicit = stringOrNull(value.name) ?? stringOrNull(value.invocation) ?? key;
-    const path = stringOrNull(value.path) ?? stringOrNull(value.source) ?? stringOrNull(value.file);
+    const explicit =
+      stringOrNull(own(value, 'name')) ?? stringOrNull(own(value, 'invocation')) ?? key;
+    const path =
+      stringOrNull(own(value, 'path')) ??
+      stringOrNull(own(value, 'source')) ??
+      stringOrNull(own(value, 'file'));
     return { name: explicit ?? 'unnamed', path };
   }
   return { name: key ?? 'unnamed', path: null };
@@ -496,7 +506,7 @@ function contributionRow(
 }
 
 function itemDescription(item: unknown): string | null {
-  return isRecord(item) ? stringOrNull(item.description) : null;
+  return isRecord(item) ? stringOrNull(own(item, 'description')) : null;
 }
 
 function sectionContributions(
@@ -562,19 +572,24 @@ function frontmatterDescription(text: string): string | null {
   return null;
 }
 
-function commandFileEntries(input: SurfaceInput): AgentCommandInventoryEntry[] {
-  return input.commandFiles.map(file => ({
+function commandFileEntry(file: AgentCommandFileInput): AgentCommandInventoryEntry {
+  const invocation = invocationFromCommandMarkdown(file.path, file.text);
+  return {
     host: file.host,
     plugin: file.plugin,
-    invocation: invocationFromCommandMarkdown(file.path, file.text),
-    name: invocationFromCommandMarkdown(file.path, file.text).replace(/^\//, ''),
+    invocation,
+    name: invocation.replace(/^\//, ''),
     path: file.path,
     manifest: null,
     section: 'command-file',
     source: 'conventional-file',
     sourceSkill: generatedSkillSource(file.text),
     description: frontmatterDescription(file.text),
-  }));
+  };
+}
+
+function commandFileEntries(input: SurfaceInput): AgentCommandInventoryEntry[] {
+  return input.commandFiles.map(commandFileEntry);
 }
 
 function sortAgentCommands(rows: AgentCommandInventoryEntry[]): AgentCommandInventoryEntry[] {
@@ -594,12 +609,20 @@ function timeoutOf(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function looksLikeHookEntry(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (typeof own(value, 'command') === 'string') return true;
+  return Array.isArray(own(value, 'hooks'));
+}
+
 function hookEventEntries(json: unknown): Array<[string, unknown[]]> {
   if (!isRecord(json)) return [];
-  const map = isRecord(json.hooks) ? json.hooks : json;
+  const nested = own(json, 'hooks');
+  const map = isRecord(nested) ? nested : json;
   return Object.entries(map).filter(
-    ([key, value]) => key !== 'description' && key !== 'version' && Array.isArray(value)
-  ) as Array<[string, unknown[]]>;
+    (entry): entry is [string, unknown[]] =>
+      Array.isArray(entry[1]) && entry[1].some(looksLikeHookEntry)
+  );
 }
 
 interface HookRowSeed {
@@ -610,14 +633,14 @@ interface HookRowSeed {
 }
 
 function directHookSeed(event: string, entry: Record<string, unknown>): HookRowSeed[] {
-  const command = stringOrNull(entry.command);
+  const command = stringOrNull(own(entry, 'command'));
   if (command === null) return [];
   return [
     {
       event,
-      matcher: stringOrNull(entry.matcher),
+      matcher: stringOrNull(own(entry, 'matcher')),
       command,
-      timeout: timeoutOf(entry.timeout),
+      timeout: timeoutOf(own(entry, 'timeout')),
     },
   ];
 }
@@ -628,22 +651,23 @@ function nestedHookSeed(
   nested: unknown
 ): HookRowSeed[] {
   if (!isRecord(nested)) return [];
-  const command = stringOrNull(nested.command);
+  const command = stringOrNull(own(nested, 'command'));
   if (command === null) return [];
   return [
     {
       event,
-      matcher: stringOrNull(nested.matcher) ?? stringOrNull(parent.matcher),
+      matcher: stringOrNull(own(nested, 'matcher')) ?? stringOrNull(own(parent, 'matcher')),
       command,
-      timeout: timeoutOf(nested.timeout) ?? timeoutOf(parent.timeout),
+      timeout: timeoutOf(own(nested, 'timeout')) ?? timeoutOf(own(parent, 'timeout')),
     },
   ];
 }
 
 function hookEntrySeeds(event: string, entry: unknown): HookRowSeed[] {
   if (!isRecord(entry)) return [];
-  const nested = Array.isArray(entry.hooks)
-    ? entry.hooks.flatMap(row => nestedHookSeed(event, entry, row))
+  const nestedRows = own(entry, 'hooks');
+  const nested = Array.isArray(nestedRows)
+    ? nestedRows.flatMap(row => nestedHookSeed(event, entry, row))
     : [];
   return [...directHookSeed(event, entry), ...nested];
 }
@@ -772,15 +796,17 @@ function treeLines(inventory: SurfaceInventory): string[] {
   return lines;
 }
 
-/** Human rendering of the same machine inventory — no hand-written rows. */
-export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
-  const facadeRows = inventory.facades.map(entry => [
+function facadeRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.facades.map(entry => [
     `\`${entry.name}\``,
     entry.group,
     entry.aliasOf,
     entry.argvShapeEvidence,
   ]);
-  const groupRows = inventory.groups.flatMap(group =>
+}
+
+function groupRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.groups.flatMap(group =>
     group.members.map(member => [
       `\`${group.name}\``,
       group.hostPlugin === null ? '—' : `\`${group.hostPlugin}\``,
@@ -791,7 +817,10 @@ export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
       yesNo(member.hidden),
     ])
   );
-  const skillRows = inventory.skills.entries.map(skill => [
+}
+
+function skillRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.skills.entries.map(skill => [
     skill.kind,
     `\`${skill.name}\``,
     skill.path,
@@ -799,7 +828,10 @@ export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
     skill.commandRefs.map(name => `\`${name}\``),
     skill.source,
   ]);
-  const manifestRows = inventory.agentCommands.manifests.map(manifest => [
+}
+
+function manifestRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.agentCommands.manifests.map(manifest => [
     manifest.host,
     manifest.plugin,
     manifest.path,
@@ -808,7 +840,10 @@ export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
     manifest.declaredAgentCount,
     [...manifest.skills, ...manifest.hooks, ...manifest.extensions],
   ]);
-  const agentRows = inventory.agentCommands.entries.map(entry => [
+}
+
+function agentRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.agentCommands.entries.map(entry => [
     entry.host,
     `\`${entry.invocation}\``,
     entry.section,
@@ -816,7 +851,10 @@ export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
     entry.sourceSkill,
     entry.description,
   ]);
-  const hookRows = inventory.hooks.map(hook => [
+}
+
+function hookRows(inventory: SurfaceInventory): unknown[][] {
+  return inventory.hooks.map(hook => [
     hook.host,
     hook.plugin,
     hook.event,
@@ -825,6 +863,10 @@ export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
     hook.path,
     hook.activation,
   ]);
+}
+
+/** Human rendering of the same machine inventory — no hand-written rows. */
+export function renderSurfaceMarkdown(inventory: SurfaceInventory): string {
   const missingRows = inventory.skills.missingCommandSkillRefs.map(row => [row.command, row.skill]);
 
   return `<!-- GENERATED by scripts/gen-surface-inventory.ts — do not hand-edit; run \`npm run gen:surface\` -->
@@ -845,15 +887,15 @@ ${treeLines(inventory).join('\n')}
 
 ## 2. Facades
 
-${table(['facade', 'group', 'aliasOf', 'machine-readable evidence'], facadeRows)}
+${table(['facade', 'group', 'aliasOf', 'machine-readable evidence'], facadeRows(inventory))}
 
 ## 3. Groups and member edges
 
-${table(['group', 'host plugin', 'contributing plugin entry', 'edge', 'modifies group namespace', 'modifies host namespace', 'hidden'], groupRows)}
+${table(['group', 'host plugin', 'contributing plugin entry', 'edge', 'modifies group namespace', 'modifies host namespace', 'hidden'], groupRows(inventory))}
 
 ## 4. Skills
 
-${table(['kind', 'skill', 'path', 'present', 'CLI entries declaring it', 'external source'], skillRows)}
+${table(['kind', 'skill', 'path', 'present', 'CLI entries declaring it', 'external source'], skillRows(inventory))}
 
 ${missingRows.length === 0 ? 'All CLI skill references resolve to a local or locked skill row.' : `### Missing skill references\n\n${table(['command', 'missing skill'], missingRows)}`}
 
@@ -861,14 +903,14 @@ ${missingRows.length === 0 ? 'All CLI skill references resolve to a local or loc
 
 ### Plugin manifests
 
-${table(['host', 'plugin', 'manifest', 'role', 'commands declared', 'agents declared', 'surface refs'], manifestRows)}
+${table(['host', 'plugin', 'manifest', 'role', 'commands declared', 'agents declared', 'surface refs'], manifestRows(inventory))}
 
 ### Command and agent contributions
 
-${table(['host', 'invocation', 'section', 'path / manifest', 'source skill', 'description'], agentRows)}
+${table(['host', 'invocation', 'section', 'path / manifest', 'source skill', 'description'], agentRows(inventory))}
 
 ## 6. Hook activation edges
 
-${table(['host', 'plugin', 'host event', 'bro hook', 'matcher', 'manifest path', 'activation'], hookRows)}
+${table(['host', 'plugin', 'host event', 'bro hook', 'matcher', 'manifest path', 'activation'], hookRows(inventory))}
 `;
 }

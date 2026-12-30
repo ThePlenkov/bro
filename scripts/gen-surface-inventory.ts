@@ -94,6 +94,7 @@ function readJson(rel: RepoRelPath): unknown {
     console.error(`${rel}: failed to read or parse — ${err instanceof Error ? err.message : err}`);
     process.exit(1);
   }
+  return undefined;
 }
 
 const MANIFESTS = [
