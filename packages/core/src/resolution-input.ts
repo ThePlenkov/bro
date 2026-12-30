@@ -99,21 +99,30 @@ function validObjectOf(spec: InputSpec, value: unknown): boolean {
   );
 }
 
-const specHandlers: Record<InputSpec['kind'], SpecHandler> = {
-  string: validString,
-  boolean: validBoolean,
-  nonEmptyString: validNonEmptyString,
-  literal: validLiteral,
-  oneOf: validOneOf,
-  anyOf: validAnyOf,
-  optional: validOptional,
-  arrayOf: validArrayOf,
-  recordOf: validRecordOf,
-  objectOf: validObjectOf,
-};
+/** Map dispatch keeps the validator scanner-auditable: input data chooses a
+ *  declared shape, never an object property key. The shapes and handlers both
+ *  remain data-driven. */
+const specHandlers = new Map<InputSpec['kind'], SpecHandler>([
+  ['string', validString],
+  ['boolean', validBoolean],
+  ['nonEmptyString', validNonEmptyString],
+  ['literal', validLiteral],
+  ['oneOf', validOneOf],
+  ['anyOf', validAnyOf],
+  ['optional', validOptional],
+  ['arrayOf', validArrayOf],
+  ['recordOf', validRecordOf],
+  ['objectOf', validObjectOf],
+]);
+
+function specHandler(spec: InputSpec): SpecHandler {
+  const handler = specHandlers.get(spec.kind);
+  if (handler === undefined) throw new Error(`unhandled input spec kind: ${spec.kind}`);
+  return handler;
+}
 
 function validInput(spec: InputSpec, value: unknown): boolean {
-  return specHandlers[spec.kind](spec, value);
+  return specHandler(spec)(spec, value);
 }
 
 const stringSpec: InputSpec = { kind: 'string' };
