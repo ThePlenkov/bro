@@ -552,6 +552,35 @@ export type {
   SessionState,
   StatsQuery,
 } from './ledger.ts';
+export {
+  canonicalLockJson,
+  createEmptyLock,
+  readBroLock,
+  serializeBroLock,
+  writeBroLockAtomic,
+} from './bro-lock.ts';
+export type { BroLock, LockedHookOrdering, LockedPlugin, LockedSlot } from './bro-lock.ts';
+export {
+  comparePathBytes,
+  hashPluginTree,
+  manifestLine,
+  PluginTreeError,
+  serializeManifest,
+  treeHashOf,
+} from './tree-manifest.ts';
+export type { ManifestEntry, PluginTreeErrorCode, TreeManifest } from './tree-manifest.ts';
+export { isSlotId, validateSlotContract } from './slot-contract.ts';
+export type {
+  BaseSlotContract,
+  CommandSlotContract,
+  EventSlotContract,
+  MergeStrategy,
+  QuerySlotContract,
+  SlotContract,
+  SlotContractIssue,
+  SlotMode,
+  TrustTier,
+} from './slot-contract.ts';
 export { claimsFacade } from './claims-store.ts';
 export type { ClaimsFacadeOptions } from './claims-store.ts';
 export {
