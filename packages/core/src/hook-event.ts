@@ -32,16 +32,18 @@ export interface AttentionCandidate {
 }
 
 export type ValidateResult =
-  | void
+  | undefined
   | { decision: 'allow'; attention?: AttentionCandidate[] }
   | { decision: 'veto'; code: string; message: string; details?: JsonValue };
 
-export type TransformResult = void | {
-  payload: JsonValue;
-  attention?: AttentionCandidate[];
-};
+export type TransformResult =
+  | undefined
+  | {
+      payload: JsonValue;
+      attention?: AttentionCandidate[];
+    };
 
-export type ObserveResult = void | { attention?: AttentionCandidate[] };
+export type ObserveResult = undefined | { attention?: AttentionCandidate[] };
 export type HookHandler<R> = (context: HookContext) => R | Promise<R>;
 
 export interface HookEmission {
@@ -270,7 +272,9 @@ export function createHookContext(input: HookContextInput): HookContext {
       eventId,
     });
     const onEmit = input.onEmit;
-    base.emit = event => onEmit(event, emittedBy);
+    base.emit = event => {
+      onEmit(event, emittedBy);
+    };
   }
   return Object.freeze(base);
 }

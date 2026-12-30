@@ -506,14 +506,18 @@ function lockedSlotKnown(state: DispatchState, slotId: string): boolean {
 
 type EmissionPayloadAdmission = { ok: true; payload: JsonValue } | { ok: false };
 
+interface EmissionPayloadRejection {
+  code: HookEmissionRejection['code'];
+  reason: string;
+}
+
 function rejectEmissionPayload(
   state: DispatchState,
   event: HookEmission,
   emittedBy: { pluginId: string; eventId: string },
-  code: HookEmissionRejection['code'],
-  reason: string
+  rejection: EmissionPayloadRejection
 ): { ok: false } {
-  emissionRejection(state, emittedBy, { targetSlotId: event.slotId, code, reason });
+  emissionRejection(state, emittedBy, { targetSlotId: event.slotId, ...rejection });
   return { ok: false };
 }
 
@@ -524,18 +528,18 @@ function admitEmissionPayload(
 ): EmissionPayloadAdmission {
   const admitted = admitJsonPayload(event.payload);
   if (!admitted.ok) {
-    return rejectEmissionPayload(state, event, emittedBy, admitted.code, admitted.reason);
+    return rejectEmissionPayload(state, event, emittedBy, {
+      code: admitted.code,
+      reason: admitted.reason,
+    });
   }
   const catalog = state.options.catalog?.get(event.slotId);
   const issues = phaseContractIssues(catalog, admitted.payload.value);
   if (issues.length === 0) return { ok: true, payload: admitted.payload.value };
-  return rejectEmissionPayload(
-    state,
-    event,
-    emittedBy,
-    'hook.payload_invalid',
-    issues[0] ?? 'payload violates the catalog contract'
-  );
+  return rejectEmissionPayload(state, event, emittedBy, {
+    code: 'hook.payload_invalid',
+    reason: issues[0] ?? 'payload violates the catalog contract',
+  });
 }
 
 function depthRejectionReason(contract: EventSlotContract | undefined): string {
@@ -815,9 +819,30 @@ async function runTransformPhase(state: DispatchState): Promise<Terminal | null>
   return null;
 }
 
+function invocationBoundaryFailure(state: DispatchState, err: unknown): Invocation {
+  const now = state.options.now ?? Date.now;
+  const instantMs = now();
+  return {
+    result: undefined,
+    failed: true,
+    message: `observe invocation boundary failed open: ${errorText(err)}`,
+    startedAt: new Date(instantMs).toISOString(),
+    finishedAt: new Date(instantMs).toISOString(),
+    durationMs: 0,
+  };
+}
+
+async function invokeObserveFailOpen(state: DispatchState, pluginId: string): Promise<Invocation> {
+  try {
+    return await invokePhase(state, 'observe', pluginId);
+  } catch (err) {
+    return invocationBoundaryFailure(state, err);
+  }
+}
+
 async function runObservePhase(state: DispatchState): Promise<void> {
   for (const pluginId of state.ordering.observe) {
-    const invocation = await invokePhase(state, 'observe', pluginId);
+    const invocation = await invokeObserveFailOpen(state, pluginId);
     const row = baseRow(state, 'observe', pluginId, invocation);
     if (invocation.failed) {
       row.code = 'hook.observe_error';
