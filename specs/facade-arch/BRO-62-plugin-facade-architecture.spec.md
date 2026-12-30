@@ -79,6 +79,7 @@ of adversarial fusion audit, verdict "ready for spec-writing, zero blockers").
 | BRO-70 arena-facade | arena.agent slot, pinned runner, statistics (extends BRO-20) |
 | BRO-71 work-facades | task/project/coordinate/workflow/memory/audit facade contracts |
 | BRO-72 tracker-mirror | observe-phase push-only sync to GitHub sub-issues/Projects |
+| BRO-73 server-api-mcp | server endpoints + MCP tools as lockfile projections; CLI-first; network of bro |
 
 ## Explicit bets (working assumptions, triggers to revisit)
 

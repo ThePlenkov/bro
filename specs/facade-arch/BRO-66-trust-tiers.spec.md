@@ -34,7 +34,7 @@ decision, steps 1–3.
 
 ```ts
 export type TrustTier =
-| "core" | "verified" | "org" | "local" | "untrusted" | "distilled"; |
+| "core" | "verified" | "org" | "local" | "untrusted" | "distilled";
 ```
 
 The tier is a fact about **origin**, assigned at setup time — never
@@ -66,9 +66,10 @@ computes the file-tree hash, and compares it against the registry-recorded
 or install-time-recorded hash. This is the only hash that participates in
 verification, quarantine keys, and the lockfile; entrypoint-only hashing is
 forbidden because tampered sibling files would evade it (round-3 hardening
-note, adopted). *Bet:* one canonical serialization (UTF-8 relative paths,
-`\n`-joined `sha256␣␣path` lines) is sufficient; no plugin needs exotic
-filenames that break canonicalization.
+note, adopted). The canonical serialization is owned by BRO-63 (file-tree manifest:
+`<sha256-hex> <mode> <path>\n` lines, sorted, hashed as one concatenation)
+— this spec does not define a second format, and any divergence is a spec
+bug to be fixed here, never in implementations.
 
 ### Enforcement step 1 — fetch and verify
 

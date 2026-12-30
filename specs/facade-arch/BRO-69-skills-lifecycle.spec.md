@@ -231,8 +231,10 @@ noise filter, not quality proof, and human review remains mandatory.
 Quarantine and approval use the exact artifact tree hash. Compute it by
 rejecting symlinks and non-regular files, sorting UTF-8 relative paths
 lexicographically, and hashing the concatenation of
-`<path>\0<octal-mode>\0<size>\0<file-sha256>\n` records in that order. The same
-hash is used for approval, lockfile pinning, and runtime verification.
+the canonical serialization owned by BRO-63 (`<sha256-hex> <mode> <path>\n`
+lines, sorted, hashed as one concatenation). The same hash is used for
+approval, lockfile pinning, and runtime verification — one format, owned by
+BRO-63, referenced everywhere else.
 
 `bro setup` treats a distilled artifact whose exact tree hash is absent from
 `~/.local/state/bro/approved-distilled.json` as quarantined. Such an artifact
@@ -244,7 +246,9 @@ descriptor solely to make the quarantine visible — and any bit-level
 modification returns it to quarantine because the new hash is unapproved.
 
 The approval file is mode `0600` and has shape
-`{ "schema": "bro.approved-distilled.v1", "approvals": { "<sha256>": { "sha256": "<sha256>", "approvedAt": "<rfc3339>" } } }`.
+`{ "schema": "bro.approved-distilled.v1", "approvals": { "<sha256>": { "approvedAt": "<rfc3339>", "approvedBy": "<identity>", "source": "<distillation-run-ref>" } } }`
+— the value shape is owned by BRO-66 (`{ approvedAt, approvedBy, source }`);
+the key is the exact artifact tree hash, so re-distillation re-quarantines.
 `bro skills approve <artifactSha256>` must display the converge bundle and
 the diff against the prior approved version, or the empty baseline for a new
 skill, then require an affirmative human prompt before writing the exact-hash
