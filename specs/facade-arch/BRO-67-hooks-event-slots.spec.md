@@ -81,10 +81,14 @@ mutation of envelope fields. Handlers express mutation only through transform
 results. `emit` is the only event-emission capability and is present only for
 transform and observe handlers. Validate handlers receive no `emit`.
 `repoStateHash` is computed by bootstrap-core as the SHA-256 of the
-canonical concatenation of the HEAD commit id and the sorted dirty-path
-list of the worktree; it is deterministic per identical worktree state and
-exists so attention caches (BRO-68) key decisions to repository reality
-rather than to time.
+canonical concatenation of the HEAD commit id and, for every dirty path in
+sorted order, `<path>\0<sha256(file bytes)>\0` — content-sensitive, not
+just path-sensitive: editing an already-dirty file changes the hash, so an
+attention cache can never reuse a decision made for different repository
+content. Hashing cost is bounded by the dirty-file set, which is small in
+agent worktrees; untracked files count as dirty. The hash is deterministic
+per identical worktree state and exists so attention caches (BRO-68) key
+decisions to repository reality rather than to time.
 
 ```ts
 type AttentionCandidate = {
@@ -131,7 +135,13 @@ Phases execute in exactly this order when supported and filled: `validate`,
 `transform`, `observe`. Handlers within a phase execute sequentially in the
 locked order. There is no parallel dispatch in v1. With no active handler in
 any phase, dispatch completes successfully with the original payload; this is
-the zero-plugin safe-mode path.
+the zero-plugin safe-mode path, and it is a designed default, not a failure:
+an empty phase means no operator chose to fill it, and the zero-plugin boot
+invariant (BRO-62) requires the system to be fully operational in exactly
+this state. Absence of a handler must never be conflated with failure of a
+handler: a registered validate or transform handler that errors or times out
+fails closed (the operation is refused) — fail-open is limited to observe,
+as the failure section below specifies.
 
 Validation runs against the original payload. The first veto stops validation,
 skips transform and observe, and completes the event as `vetoed` with plugin
