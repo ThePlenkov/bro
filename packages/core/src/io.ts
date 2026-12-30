@@ -40,6 +40,7 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   type Dirent,
 } from 'node:fs';
@@ -91,12 +92,22 @@ export function ioWritePrivateTextAtomic(input: IoPrivateTextWrite): void {
     (constants.O_NOFOLLOW ?? 0);
   const fd = openSync(temporary, flags, 0o600);
   try {
-    fchmodSync(fd, 0o600);
-    writeFileSync(fd, content, 'utf8');
-  } finally {
-    closeSync(fd);
+    try {
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, content, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    ioRename(temporary, path);
+  } catch (err) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Best-effort cleanup: a cleanup failure must not mask the write or
+      // rename failure already propagating to the caller.
+    }
+    throw err;
   }
-  ioRename(temporary, path);
 }
 
 export class IoNotRegularFileError extends Error {
