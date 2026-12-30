@@ -679,6 +679,8 @@ test('an observe invocation boundary failure is fail-open', async () => {
   const row = result.journal.handlers.find(entry => entry.phase === 'observe');
   assert.equal(row?.code, 'hook.observe_error');
   assert.match(row?.message ?? '', /invocation boundary failed open/);
+  assert.equal(row?.startedAt, '2025-12-29T09:20:00.000Z');
+  assert.equal(row?.finishedAt, row?.startedAt);
 });
 
 test('dispatch admission enforces the depth/provenance invariant even without handlers', async () => {
