@@ -145,3 +145,11 @@ test('an empty tree produces an empty manifest with a well-defined hash', () => 
   // empty directories are not represented; the hash is sha256 of zero lines
   assert.equal(treeHash, createHash('sha256').update('', 'utf8').digest('hex'));
 });
+test('a leading U+FEFF is part of the filename, not a stripped BOM', () => {
+  const root = tmpDir('bro-tree-bom-');
+  writeFileSync(join(root, 'module.js'), 'plain');
+  writeFileSync(join(root, '\uFEFFmodule.js'), 'prefixed');
+  const { entries } = hashPluginTree(root);
+  const paths = entries.map((e) => e.path).sort();
+  assert.deepEqual(paths, ['module.js', '\uFEFFmodule.js']);
+});

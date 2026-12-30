@@ -91,7 +91,7 @@ const PATH_DELIMITERS = ['\n', '\r', '\0'];
  *  the entry, not of bare strings — the manifest is the domain. */
 function checkEntryPath(entry: ManifestEntry): void {
   const rel = entry.path;
-  if (new TextDecoder().decode(new TextEncoder().encode(rel)) !== rel) {
+  if (new TextDecoder('utf-8',{ignoreBOM:true}).decode(new TextEncoder().encode(rel)) !== rel) {
     throw new PluginTreeError({
       code: 'plugin.path_invalid',
       treePath: rel,
@@ -124,7 +124,7 @@ type DirentKind = Pick<Dirent<Buffer>, 'isSymbolicLink' | 'isDirectory' | 'isFil
  *  U+FFFD sibling, whose file would then be read twice while the
  *  invalid file is never hashed. The fault's path is unrepresentable
  *  as a string, so provenance carries the raw bytes hex instead. */
-const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeEntryName(walk: Walk, bytes: Buffer): string {
   try {
