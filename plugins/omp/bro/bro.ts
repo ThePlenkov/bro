@@ -10504,6 +10504,31 @@ function taskStoreFromPick(pick, dir) {
 		slotHolder: s.slot === void 0 ? void 0 : (name) => Promise.resolve(s.slot(name)?.holder() ?? null)
 	};
 }
+// packages/core/src/slot-contract.ts
+const MERGE_STRATEGIES = [
+	"tagged-union",
+	"first-non-empty",
+	"concat-dedupe"
+];
+const ON_ERROR = ["fail-open-with-provenance", "fail-closed"];
+const EVENT_PHASES = [
+	"validate",
+	"transform",
+	"observe"
+];
+const isNonEmptyListOf = (v, allowed) => Array.isArray(v) && v.length > 0 && v.every((item) => allowed.includes(String(item)));
+const isOneOf = (v, allowed) => allowed.includes(String(v));
+const rule = (path, message, ok) => ({
+	path,
+	message,
+	ok
+});
+const SHAPE_RULES = {
+	command: [],
+	query: [rule("merge", `must be one of ${MERGE_STRATEGIES.join(" | ")}`, (c) => isOneOf(c.merge, MERGE_STRATEGIES)), rule("onError", `must be one of ${ON_ERROR.join(" | ")}`, (c) => isOneOf(c.onError, ON_ERROR))],
+	event: [rule("phases", `must be a non-empty list drawn from ${EVENT_PHASES.join(" | ")}`, (c) => isNonEmptyListOf(c.phases, EVENT_PHASES)), rule("maxReentrancyDepth", "must be 0 or 1", (c) => c.maxReentrancyDepth === 0 || c.maxReentrancyDepth === 1)]
+};
+new Set(Object.keys(SHAPE_RULES));
 /*!
 * Copyright (c) Squirrel Chat et al., All rights reserved.
 * SPDX-License-Identifier: BSD-3-Clause
