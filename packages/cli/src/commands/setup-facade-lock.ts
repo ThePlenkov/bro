@@ -7,6 +7,7 @@
  */
 import { resolve } from 'node:path';
 import {
+  loadSetupConfig,
   readResolutionInputFile,
   type ResolutionInputFile,
   runBroLockSetup,
@@ -23,14 +24,24 @@ export function parseFacadeLockArg(argv: string[]): false | string {
   return index < 0 ? false : value !== undefined && !value.startsWith('--') ? value : '';
 }
 
+function facadeResolutionInput(inputPath: string): ResolutionInputFile {
+  if (inputPath !== '') return readResolutionInputFile(resolve(process.cwd(), inputPath));
+  const setupConfig = loadSetupConfig({ cwd: process.cwd() });
+  return {
+    ...(setupConfig.config.slots === undefined ? {} : { slots: setupConfig.config.slots }),
+    ...(setupConfig.config.aliases === undefined ? {} : { aliases: setupConfig.config.aliases }),
+    configHashes: setupConfig.configHashes,
+    projectConfigTrusted: setupConfig.projectConfigTrusted,
+  };
+}
+
 export function runFacadeLockResolution(
   inputPath: string,
   checkOnly: boolean,
   dryRun = false
 ): void {
   try {
-    const loaded: ResolutionInputFile =
-      inputPath === '' ? {} : readResolutionInputFile(resolve(process.cwd(), inputPath));
+    const loaded = facadeResolutionInput(inputPath);
     const input = {
       ...loaded,
       coreVersion: loaded.coreVersion ?? cliVersion(),

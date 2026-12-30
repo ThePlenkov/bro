@@ -2679,12 +2679,10 @@ function normalizeStores(raw: RawConfig): StoreBackend[] {
   return [...DEFAULT_CONFIG.stores];
 }
 
-/** Identity helper for bro.config.ts: `export default defineConfig({…})`
- *  gives typed sections when @broject/core is a local dep; a plain object
- *  works without it. Extra keys are plugin sections (see bro-akl). */
-export function defineConfig<T extends Partial<BroConfig> & Record<string, unknown>>(config: T): T {
-  return config;
-}
+/** Identity helper for bro.config.ts: `export default defineConfig({…})`.
+ *  BRO-64 owns the implementation and exact facade-setup overload in
+ *  setup-config.ts; this re-export preserves the legacy import surface. */
+export { defineConfig } from './setup-config.ts';
 
 // Unwrap the default export — a real ESM namespace (Module tag) OR tsx's
 // plain {default: …} shape — while `export default null` must still hit

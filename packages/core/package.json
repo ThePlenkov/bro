@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1",
-    "smol-toml": "^1.9.0"
+    "smol-toml": "^1.9.0",
+    "typescript": "6.0.3"
   },
   "files": [
     "dist"

@@ -19,6 +19,7 @@ import {
 import { broStateDir } from './modes.ts';
 import { gitTry } from './git.ts';
 import { ioReadText } from './io.ts';
+import { SetupResolutionError, type SetupDiagnostic } from './setup-error.ts';
 import type { EventSlotContract, SlotContract, SlotMode, TrustTier } from './slot-contract.ts';
 import { validateSlotContract } from './slot-contract.ts';
 import {
@@ -102,22 +103,8 @@ export interface SetupResolutionInput {
   projections?: Record<string, unknown>;
 }
 
-export interface SetupDiagnostic {
-  code: string;
-  severity: 'error' | 'warning';
-  message: string;
-  plugin?: string;
-  slot?: string;
-  details?: Record<string, unknown>;
-}
-
-export class SetupResolutionError extends Error {
-  readonly diagnostics: SetupDiagnostic[];
-  constructor(diagnostic: SetupDiagnostic) {
-    super(`${diagnostic.code}: ${diagnostic.message}`);
-    this.diagnostics = [diagnostic];
-  }
-}
+export { SetupResolutionError } from './setup-error.ts';
+export type { SetupDiagnostic } from './setup-error.ts';
 
 export interface ResolutionSummary {
   pluginsResolved: number;
@@ -161,15 +148,21 @@ interface SlotWork {
 
 const EVENT_PHASES: readonly EventPhase[] = ['validate', 'transform', 'observe'];
 
-function fatal(diagnostic: SetupDiagnostic): never {
-  throw new SetupResolutionError({ ...diagnostic, severity: 'error' });
+type FatalDiagnostic = Omit<SetupDiagnostic, 'severity'>;
+
+function resolutionError(diagnostic: FatalDiagnostic): SetupResolutionError {
+  return new SetupResolutionError({ ...diagnostic, severity: 'error' });
+}
+
+function fatal(diagnostic: FatalDiagnostic): never {
+  throw resolutionError(diagnostic);
 }
 
 const diagnostic = (
   code: string,
   message: string,
   extra: Partial<SetupDiagnostic> = {}
-): SetupDiagnostic => ({ code, severity: 'error', message, ...extra });
+): FatalDiagnostic => ({ code, message, ...extra });
 
 const byBytes = <T>(rows: T[], key: (row: T) => string): T[] =>
   [...rows].sort((a, b) => comparePathBytes(key(a), key(b)));
