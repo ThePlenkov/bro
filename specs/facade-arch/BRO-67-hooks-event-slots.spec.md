@@ -60,7 +60,7 @@ keys in lexicographic order by UTF-16 code unit and numbers serialized by
 type JsonValue =
 | string | number | boolean | null |
 | JsonValue[] |
-| { [key: string]: JsonValue }; |
+| { [key: string]: JsonValue };
 
 interface HookContext {
   eventId: string;
@@ -69,6 +69,7 @@ interface HookContext {
   depth: 0 | 1;
   emittedBy?: { pluginId: string; eventId: string }; // absent at depth 0
   occurredAt: string;                                // RFC 3339
+  repoStateHash: string;        // deterministic hash of worktree state, owned by bootstrap-core
   payload: JsonValue;                                // deep-frozen
   emit?(event: { slotId: string; payload: JsonValue }): void;
 }
@@ -79,15 +80,26 @@ event is accepted. The bus must deep-freeze the payload and must not allow
 mutation of envelope fields. Handlers express mutation only through transform
 results. `emit` is the only event-emission capability and is present only for
 transform and observe handlers. Validate handlers receive no `emit`.
+`repoStateHash` is computed by bootstrap-core as the SHA-256 of the
+canonical concatenation of the HEAD commit id and the sorted dirty-path
+list of the worktree; it is deterministic per identical worktree state and
+exists so attention caches (BRO-68) key decisions to repository reality
+rather than to time.
 
 ```ts
+type AttentionCandidate = {
+  messageId: string;                 // stable per logical message, not per emission
+  severity: "info" | "warn" | "urgent";  // emitter-declared, closed set (BRO-68)
+  text: string;                      // canonical-size bounded
+};
+
 type ValidateResult =
 | void |
-| { decision: "allow" } |
-| { decision: "veto"; code: string; message: string; details?: JsonValue }; |
+| { decision: "allow"; attention?: AttentionCandidate[] } |
+| { decision: "veto"; code: string; message: string; details?: JsonValue };
 
-type TransformResult = void | { payload: JsonValue }; // complete replacement
-type ObserveResult = void;
+type TransformResult = void | { payload: JsonValue; attention?: AttentionCandidate[] };
+type ObserveResult = void | { attention?: AttentionCandidate[] };
 type HookHandler<R> = (context: HookContext) => R | Promise<R>;
 ```
 
@@ -95,6 +107,23 @@ Validate handlers must not mutate the payload or perform externally visible
 side effects. Because v1 has no operating-system sandbox, the side-effect ban
 is a conformance contract; immutable payload and no-emission are structural.
 Observe results are ignored.
+
+### Attention classification — the blocking/advisory boundary
+
+Every attention candidate is classified by the **event type**, never by the
+emitting plugin: the hook event catalog (below) declares
+`attention: "blocking" | "advisory"` per catalog event as a required field.
+Candidates produced while handling a blocking-class event are blocking;
+all others are advisory. A plugin cannot elevate its own output to
+blocking, and a plugin cannot demote a blocking-class event's candidates —
+the class is catalog law, owned here, and consumed by BRO-68's attention
+mechanisms: blocking candidates pass every attention mechanism
+unconditionally, advisory candidates are ordered and capped.
+
+Attention candidates are inputs to the attention system, not output to the
+agent: what the agent finally sees is decided by BRO-68's mechanism
+(static priority table in v1), and the shadow log records the decision
+inputs `(eventType, repoStateHash, candidateIds)` per BRO-68.
 
 ### Dispatch pipeline
 
@@ -247,14 +276,20 @@ Fail-open behavior is limited to observe.
 The core catalog uses the `@broject` namespace required for everything
 shipping in bro itself. Each id is both event name and canonical slot id.
 
-| slot id | phases | depth cap | payload contract | veto effect |
-| --- | --- | ---: | --- | --- |
-| `@broject/event.session.start` | validate, transform, observe | 0 | `{ session: { id, host }, invocation: { argv, cwd, repoPath? }, extensions? }` | session initialization is refused |
-| `@broject/event.session.end` | observe | 0 | `{ session: { id }, reason: "completed" \|"failed" \|"aborted", exitCode?, extensions? }` | none |
-| `@broject/event.command.pre` | validate, transform, observe | 0 | `{ command: { id, name, argv, cwd }, sessionId?, extensions? }` | command is not executed |
-| `@broject/event.command.post` | transform, observe | 0 | `{ command: { id, name, argv, cwd }, sessionId?, result: { exitCode, durationMs }, error?: { code, message }, extensions? }` | none |
-| `@broject/event.gate.pre` | validate, transform, observe | 0 | `{ gate: { id, kind, action, target? }, sessionId?, extensions? }` | gate action is not attempted |
-| `@broject/event.gate.post` | observe | 0 | `{ gate: { id, kind, action, target? }, sessionId?, result: { decision: "pass" \|"fail" \|"blocked", reasons: string[] }, durationMs, extensions? }` | none |
+| slot id | phases | depth cap | attention | payload contract | veto effect |
+| --- | --- | ---: | --- | --- | --- |
+| `@broject/event.session.start` | validate, transform, observe | 0 | blocking | `{ session: { id, host }, invocation: { argv, cwd, repoPath? }, extensions? }` | session initialization is refused |
+| `@broject/event.session.end` | observe | 0 | advisory | `{ session: { id }, reason: "completed" \|"failed" \|"aborted", exitCode?, extensions? }` | none |
+| `@broject/event.command.pre` | validate, transform, observe | 0 | blocking | `{ command: { id, name, argv, cwd }, sessionId?, extensions? }` | command is not executed |
+| `@broject/event.command.post` | transform, observe | 0 | advisory | `{ command: { id, name, argv, cwd }, sessionId?, result: { exitCode, durationMs }, error?: { code, message }, extensions? }` | none |
+| `@broject/event.gate.pre` | validate, transform, observe | 0 | blocking | `{ gate: { id, kind, action, target? }, sessionId?, extensions? }` | gate action is not attempted |
+| `@broject/event.gate.post` | observe | 0 | advisory | `{ gate: { id, kind, action, target? }, sessionId?, result: { decision: "pass" \|"fail" \|"blocked", reasons: string[] }, durationMs, extensions? }` | none |
+
+The v1 classification rule: validate-capable events are blocking-class —
+their handlers can stop the agent's work, so their candidates are exactly
+the messages the attention system must never lose; post/observe-only events
+are advisory. New catalog events declare their class explicitly; the rule
+above is the default reasoning, not a derivable mechanical test.
 
 Scalar fields are strings unless numeric type is explicit; `exitCode` is an
 integer and `durationMs` is a non-negative number. `argv` and `reasons` are

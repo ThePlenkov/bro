@@ -99,11 +99,11 @@ type TaskCommandInput =
 | { op:"claim" | "release" | "reopen" | "delete"; id:ID; actor:Actor } |
 | { op:"close"; id:ID; resolution:CloseResolution; actor:Actor; idempotencyKey:string } |
 | { op:"comment"; id:ID; body:string; actor:Actor; idempotencyKey:string } |
-| { op:"link" | "unlink"; link:TaskLink; actor:Actor }; |
+| { op:"link" | "unlink"; link:TaskLink; actor:Actor };
 type TaskQueryInput =
 | { op:"get"; id:ID } | { op:"ready"; actor?:string; limit:number } |
 | { op:"list"; status?:TaskStatus[]; labels?:string[]; assignee?:string; limit:number } |
-| { op:"dependencies"; id:ID; direction:"incoming" | "outgoing" | "both"; depth:number }; |
+| { op:"dependencies"; id:ID; direction:"incoming" | "outgoing" | "both"; depth:number };
 ```
 
 Create defaults are type `task`, priority `2`, status `open`, and no labels.
@@ -202,7 +202,7 @@ type CoordinateCommandInput =
 | { op:"merge.heartbeat"; lane:string; token:string; ttlMs:number; actor:Actor } |
 | { op:"merge.release"; lane:string; token:string; actor:Actor } |
 | { op:"state.get"; dimension:string; key:string; actor:Actor } |
-| { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor }; |
+| { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor };
 ```
 
 `capabilities` returns `{gateKinds:GateKind[], maxStateBytes:number}`. Human,
@@ -257,7 +257,7 @@ type WorkflowInstance = { id:ID; templateName:string; templateHash:string; varia
 type WorkflowCommandInput =
 | { op:"instantiate"; template?:WorkflowTemplate; templateRef?:string; variables:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
 | { op:"status"; instance:ID; actor:Actor } |
-| { op:"cancel"; instance:ID; actor:Actor; reason?:string }; |
+| { op:"cancel"; instance:ID; actor:Actor; reason?:string };
 ```
 
 Exactly one of `template` or `templateRef` is present. Inline templates use the
@@ -311,10 +311,10 @@ type MemoryKind = "note"|"kv"|"episode"|"lesson";
 type MemoryRecord = { id:ID; revision:string; key?:string; kind:MemoryKind; content:string; tags:string[]; scope:MemoryScope; createdAt:string; updatedAt:string; forgottenAt?:string };
 type MemoryWriteInput =
 | { op:"remember"; key?:string; kind:"note" | "kv" | "episode"; content:string; tags?:string[]; scope:MemoryScope; baseRevision?:string; actor:Actor; idempotencyKey:string } |
-| { op:"forget"; id:ID; actor:Actor; reason?:string }; |
+| { op:"forget"; id:ID; actor:Actor; reason?:string };
 type MemoryQueryInput =
 | { op:"get"; id:ID; includeForgotten?:boolean } | { op:"get-key"; key:string; scope?:MemoryScope; includeForgotten?:boolean } |
-| { op:"recall"; text:string; match?:"substring" | "semantic"; kinds?:MemoryKind[]; tags?:string[]; scope?:MemoryScope; includeForgotten?:boolean; limit:number }; |
+| { op:"recall"; text:string; match?:"substring" | "semantic"; kinds?:MemoryKind[]; tags?:string[]; scope?:MemoryScope; includeForgotten?:boolean; limit:number };
 ```
 
 `remember` is upsert when `key` is present and create otherwise; `kv` requires
@@ -359,7 +359,7 @@ type AuditObjectKind = "task"|"gate"|"lease"|"merge_slot"|"state"|"workflow"|"me
 type AuditEvent = { id:ID; at:string; sequence?:number; actor:Actor; action:string; object:{kind:AuditObjectKind; id:ID}; details:{before?:unknown; after?:unknown; reason?:string; [key:string]:unknown}; nativeEventId?:string };
 type AuditQueryInput =
 | { op:"tail"; since?:string; until?:string; actions?:string[]; objectKind?:AuditObjectKind; objectId?:ID; limit:number } |
-| { op:"history" | "provenance"; objectKind:AuditObjectKind; objectId:ID; limit:number }; |
+| { op:"history" | "provenance"; objectKind:AuditObjectKind; objectId:ID; limit:number };
 ```
 
 Every implementation filling a mutating work slot must record enough normalized

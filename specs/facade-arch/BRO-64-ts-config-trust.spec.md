@@ -41,9 +41,13 @@ Three layers, fixed order, no others:
 Global and local are implicitly trusted because they are operator-controlled
 files outside version control (or excluded from it); project is untrusted
 because its content arrives via `git pull` from anyone with push access.
-`bro setup` must verify that `<repo>/.bro/` is covered by `.gitignore` before
-treating local config as trusted; if it is not ignored, local config is
-treated as project config for trust purposes. *(Bet: reusing the project
+`bro setup` must verify two things before treating local config as trusted:
+that `<repo>/.bro/` is covered by `.gitignore`, AND that the file is not
+tracked in git (`git ls-files` empty for the path) — a repository can commit
+`.bro/bro.local.config.ts` while also ignoring `.bro/`, and ignore-coverage
+alone would then grant repository-supplied code implicit trust. If either
+check fails, local config is treated as project config for trust purposes
+(full TOFU rules). *(Bet: reusing the project
 trust path for an unignored local file is acceptable friction; the
 alternative — a second TOFU store — doubles the surface.)*
 
@@ -232,8 +236,15 @@ hostile (exfiltrating-on-import) `bro.config.ts` present must both pass.
   key present in two layers yields exactly the higher layer's value, with no
   field bleed.
 - Hash test: modifying any transitively imported relative file changes
-  `configHash` and invalidates trust; modifying a verified-preset package
-  does not (its integrity is BRO-63 artifact verification).
+  `configHash` and invalidates trust.
+- Import restriction test: project config may import only (a) relative files
+  within the same repository — covered by `configHash` — and (b) preset
+  packages resolved as verified plugin artifacts through `bro setup`, so
+  their integrity IS covered by BRO-63 artifact verification (pinned in
+  `bro.lock` with treeHash). Bare `node_modules` imports outside the
+  artifact-resolution path are forbidden in project config; a tampered
+  preset package must invalidate either config trust or artifact
+  verification, never neither.
 - TOFU test: fresh clone → interactive setup prompts; `N` exits 2;
   non-interactive setup in the same clone emits `config.project_untrusted`
   and runs on global+local only.

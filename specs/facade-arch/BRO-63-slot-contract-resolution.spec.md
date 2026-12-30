@@ -66,9 +66,12 @@ export type SlotContract = CommandSlotContract | QuerySlotContract | EventSlotCo
 
 Normative field semantics:
 
-- `id` must match `^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$` and is unique within a
-  resolved plugin set after namespace expansion (cross-registry collision
-  handling is owned by BRO-65). One facade declares a given slot id; no two
+- `id` in unqualified form must match `^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$`.
+  The qualified form prefixes a registry namespace: `@<ns>/<unqualified-id>`
+  (e.g. `@broject/arena.agent`), where `<ns>` matches `^[a-z][a-z0-9]*$` per
+  BRO-65. Contracts may declare either form; validation applies to the form
+  as written, and uniqueness is judged after namespace expansion
+  (cross-registry collision handling is owned by BRO-65). One facade declares a given slot id; no two
   facades in one lockfile may declare the same resolved id.
 - `supportedModes` is exhaustive. `"single"` means exactly one active
   implementation and **is** the exclusivity mechanism — the token
@@ -123,7 +126,11 @@ setup (`plugin.legislative_fact`).
 
 `bro setup` runs these seven steps in order, after config layers are loaded
 and trusted per BRO-64. Resolution must be deterministic: the same plugin
-set, config, and registry state must produce a byte-identical `bro.lock`.
+set, config, and registry state must produce a byte-identical `bro.lock`,
+with exactly one exemption: `generatedAt` is volatile metadata. Byte-identity
+is defined over the canonical serialization with `generatedAt` excluded;
+implementations must offer `bro setup --check` comparing content excluding
+`generatedAt`.
 The algorithm is all-or-nothing — the new lockfile is written to a temporary
 file and atomically renamed into place; a setup that fails at any step must
 leave the previous lockfile untouched.
@@ -202,8 +209,18 @@ interface BroLock {
   aliases: Record<string, string>;        // operator rebinding, per BRO-65
   configHashes: { global?: string; project?: string; local?: string };
   projectConfigTrusted: boolean;
+  projections: Record<string, unknown>;   // namespaced child-spec outputs
 }
 ```
+
+`projections` is the extension point by which child specs store their
+setup-time outputs without breaking lockfile-only runtime: keys are
+namespaced by owning spec (`"bro-68.priorityTable"`, `"bro-69.skillIndex"`,
+`"bro-72.mirror"`, registry resolution metadata as `"bro-65.registries"`).
+A child spec that needs runtime-visible setup output must declare its
+projection key and value schema in its own spec; inventing ad-hoc top-level
+lockfile fields is forbidden. Unknown projection keys are preserved verbatim
+across setups.
 
 The per-plugin `manifest` is embedded in full: the lockfile is self-contained
 and runtime never needs the registry to verify integrity. **Bet:** embedding
@@ -221,7 +238,12 @@ tampered sibling files — is closed by hashing the whole tree:
   symlinks outright is simpler than hashing link targets and closes the
   escape-out-of-tree vector.
 - Paths are relative POSIX-style (`/` separators, no leading `./`), must be
-  valid UTF-8, and entries are sorted by byte order of the path.
+  valid UTF-8, and entries are sorted by byte order of the path. Paths must
+  not contain `\n`, `\r`, or NUL: such a path is valid UTF-8 but breaks the
+  line-based serialization's injectivity (one file could serialize as two
+  lines and collide with a two-file tree). Setup refuses a tree containing
+  one (`plugin.path_invalid`) — line-format canonicalization is only sound
+  over a path alphabet that excludes its delimiters.
 - Each entry is one line: `<sha256-hex> <mode> <path>\n`, where `mode` is
   `755` if any execute bit is set, else `644`, and the file hash is over raw
   file bytes.
@@ -245,9 +267,13 @@ a file is first read from a plugin tree during a session, runtime verifies:
    safe mode remain fully operational.
 4. Config file hashes are recomputed (hashing only — never evaluating) and
    compared to `configHashes`. A mismatch means the resolution is stale:
-   runtime refuses plugin loads with `lockfile.stale_config` (fix: re-run
-   `bro setup`). Safe-mode commands are exempt; they never depend on
-   resolution.
+   runtime keeps using the last locked `bro.lock` and emits one structured
+   stderr warning `config.drift` (fix: `bro setup`) per invocation — it never
+   fails mid-skill and never auto-runs setup. This asymmetry is deliberate:
+   artifact divergence (item 2) is potential tampering and refuses load,
+   while config drift is the operator's own edit on their own machine, where
+   availability with a loud warning wins. The policies must not converge:
+   integrity refuses, drift warns.
 
 Verification is hash-on-read with no caching of trust across invocations:
 correctness first, and no mtime/size shortcut is permitted in v1. **Bet:**
@@ -291,7 +317,7 @@ mechanism's protection; see Open points.
 
 ## Verify
 
-- A resolver implemented from this spec alone produces byte-identical
+- A resolver implemented from this spec alone produces byte-identical (`generatedAt` excluded)
   `bro.lock` for identical inputs, and atomically replaces the lockfile.
 - Each of the seven steps has a named failure code and the spec says for each
   whether it is fatal to setup or degrades with a recorded diagnostic.

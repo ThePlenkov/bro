@@ -87,7 +87,7 @@ type DormantReason =
 | { code: "slot_unfilled"; slot: string } |
 | { code: "slot_version_incompatible"; slot: string; range: string; actual: string } |
 | { code: "implementation_inactive"; slot: string; detail: string } |
-| { code: "artifact_quarantined"; artifactSha256: string }; |
+| { code: "artifact_quarantined"; artifactSha256: string };
 ```
 
 The lockfile skill projection must contain `id`, `version`, `summary`,
@@ -153,7 +153,7 @@ interface SkillTelemetryEvent {
   seq: number;                    // per-file monotonic sequence
   ts: string;                     // RFC 3339
   event: "skill_invoked" | "skill_finished" | "command_observed"
-| "candidate_created" | "artifact_wrapped" | "artifact_approved"; |
+| "candidate_created" | "artifact_wrapped" | "artifact_approved";
   sessionId?: string;
   repoKey?: string;               // keyed local hash, never a raw path
   skillId?: string; skillVersion?: string; artifactSha256?: string;

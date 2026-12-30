@@ -151,9 +151,12 @@ neither wild nor reviewed — the tier exists because machine-generated code
 must not silently acquire the privileges of its generator.
 
 - The approval store is `~/.local/state/bro/approved-distilled.json`
-  (mode `0600`, outside any repo): a JSON object mapping exact artifact
-  SHA-256 → `{ approvedAt, approvedBy, source }`. The key is the hash, so
-  any re-distillation that changes one byte re-quarantines the artifact.
+  (mode `0600`, outside any repo), with shape
+  `{ "schema": "bro.approved-distilled.v1", "approvals": { "<sha256>": { "approvedAt": "<rfc3339>", "approvedBy": "<identity>", "source": "<distillation-run-ref>" } } }`.
+  The key is the exact artifact tree hash, so any re-distillation that
+  changes one byte re-quarantines the artifact. The schema-tagged wrapper
+  (not a bare mapping) is the owned shape — BRO-69 references this shape,
+  and readers must tolerate unknown keys for forward compatibility.
 - Setup with an unapproved distilled artifact does not fail: the artifact
   is recorded in `bro.lock` as **quarantined** — present, pinned, disabled
   — and setup emits one loud structured diagnostic

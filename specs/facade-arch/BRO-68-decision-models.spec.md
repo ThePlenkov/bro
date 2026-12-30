@@ -52,8 +52,13 @@ Standing constraints for all four roles, regardless of version:
    mechanism unconditionally — the arbiter (or the table) may order or
    demote advisory messages, never suppress, delay, or reorder blocking
    ones. The blocking/advisory class is a property of the event type in the
-   hook event catalog (owned by BRO-67), never a fact an emitting plugin can
-   self-declare; a plugin cannot elevate its own output to blocking.
+   hook event catalog (owned by BRO-67, declared per catalog event), never
+   a fact an emitting plugin can self-declare; a plugin cannot elevate its
+   own output to blocking. Candidates arrive through the attention channel
+   BRO-67 defines on hook results (`AttentionCandidate` with stable
+   `messageId` and closed severity set), keyed to repository reality by the
+   `repoStateHash` BRO-67 places in `HookContext` — shadow-log cache keys
+   are `(eventType, repoStateHash, candidateIds)`, never wall-clock time.
 3. **Judge ≠ verdicts on goals.** Decision models allocate attention and
    select. Goal achievement belongs to the working agent; no decision model
    may declare a task complete, mergeable, or correct. The scorer produces
