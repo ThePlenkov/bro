@@ -53,6 +53,13 @@ exclude_paths:
   # untrusted input reaches these reads. Same intentional-boundary class
   # as review-policy.ts/pack-cli.ts.
   - 'packages/cli/src/commands/update.ts'
+  # setup.ts is the legacy repo-wiring mutation boundary: every fs path is
+  # bro-owned repo plumbing (.git info/exclude, bro.config.local.json,
+  # .agents skill materialisation, pack trees) selected by the operator's
+  # cwd, never request input. New BRO-63 lockfile/input access does not use
+  # this boundary — it goes through packages/core/src/io.ts — so the
+  # exclusion is scoped to the legacy mutation surface pending its migration.
+  - 'packages/cli/src/commands/setup.ts'
   # published-surface.ts carries legacy nested-alternation help-grammar
   # regexes (ALT_SIG, SPACED_SLOT) that predate the safe-regex rule and only
   # surfaced when the file entered the bro-msah5 diff. They parse bro's own
