@@ -138,24 +138,61 @@ export function writeBroLockAtomic(path: string, lock: BroLock): void {
   ioRename(tmp, path);
 }
 
-/** Read a lockfile back. Returns null when the file is absent or not a
- *  lockfile at all — a missing lockfile is a runtime state
- *  (`lockfile.missing`), not a crash. Shape validation beyond
- *  `lockVersion` belongs to the runtime-verifier slice. */
-export function readBroLock(path: string): BroLock | null {
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Lockfile reads are request-shaped like the runtime verifier's other
+ *  artifact operations: the path is operator input, and future location
+ *  provenance can join the request without another positional signature. */
+export interface BroLockReadRequest {
+  path: string;
+}
+
+export type BroLockReadResult =
+  { status: 'ok'; lock: BroLock } | { status: 'missing' } | { status: 'invalid'; reason: string };
+
+function readErrorStatus(err: unknown): BroLockReadResult {
+  const code =
+    typeof err === 'object' && err !== null
+      ? Object.getOwnPropertyDescriptor(err, 'code')?.value
+      : undefined;
+  return code === 'ENOENT'
+    ? { status: 'missing' }
+    : { status: 'invalid', reason: `unreadable lockfile: ${errorMessage(err)}` };
+}
+
+/** Read a lockfile with the missing/invalid distinction intact. Runtime
+ *  needs that distinction: absence is the specced zero-plugin state, while
+ *  malformed or unreadable JSON is a corrupt local artifact. Validation here
+ *  is intentionally limited to the lock envelope; the runtime verifier owns
+ *  the full v1 shape. */
+export function readBroLockDetailed(request: BroLockReadRequest): BroLockReadResult {
   let text: string;
   try {
-    text = ioReadText(path);
-  } catch {
-    return null;
+    text = ioReadText(request.path);
+  } catch (err) {
+    return readErrorStatus(err);
   }
   try {
     const parsed: unknown = JSON.parse(text);
     if (isPlainObject(parsed) && parsed.lockVersion === 1) {
-      return parsed as unknown as BroLock;
+      return { status: 'ok', lock: parsed as unknown as BroLock };
     }
-    return null;
+    return { status: 'invalid', reason: 'not a lockVersion 1 bro.lock object' };
   } catch {
-    return null;
+    // Parser diagnostics may quote the malicious or corrupt input. The
+    // public invalid-lock reason deliberately carries only the defect
+    // class; byte provenance belongs in an operator-local debug artifact,
+    // not in a diagnostic that a host may render or forward.
+    return { status: 'invalid', reason: 'invalid JSON' };
   }
+}
+
+/** Read a lockfile back. Returns null when the file is absent or not a
+ *  lockfile at all — both are zero-plugin runtime states, never crashes.
+ *  Shape validation beyond `lockVersion` belongs to the runtime verifier. */
+export function readBroLock(path: string): BroLock | null {
+  const result = readBroLockDetailed({ path });
+  return result.status === 'ok' ? result.lock : null;
 }
