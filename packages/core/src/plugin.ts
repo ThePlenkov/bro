@@ -75,6 +75,10 @@ export interface BroPlugin {
    *  never as independent commands, and are excluded from command
    *  counts and ownership checks. */
   aliasOf?: string
+  /** Declares this command is a facade — dispatch depends on the argv
+   *  shape rather than exact alias equivalence. `wtf` is the archetype:
+   *  bare invocation reports status while `wtf <text>` captures. */
+  facade?: true
   /** Deprecation advice ("use `bro drill up`") — dispatch prints one
    *  stderr warning and still runs the command. Pair with `hidden:
    *  true` to drop it from `--help`; removal lands in a later release. */

@@ -26,6 +26,8 @@
     "check:sast": "node scripts/check-sast.ts",
     "gen:plugins": "node scripts/gen-plugins.ts",
     "check:plugins": "node scripts/gen-plugins.ts --check",
+    "gen:surface": "node scripts/gen-surface-inventory.ts",
+    "check:surface": "node scripts/gen-surface-inventory.ts --check",
     "check:pack": "node scripts/check-pack.ts",
     "test": "node scripts/nx-parallel.ts run-many -t test --exclude=skills-*,plugins-*-skills-*,.devin-* && npm run test:scripts",
     "test:scripts": "tsx --test \"scripts/**/*.test.ts\"",

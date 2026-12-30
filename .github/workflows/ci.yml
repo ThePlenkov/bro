@@ -30,6 +30,9 @@ jobs:
       - name: Check generated files are fresh
         run: npm run check:plugins
 
+      - name: Check surface inventory is fresh
+        run: npm run check:surface
+
       - name: Check command boundaries
         run: npm run check:command-boundaries
 

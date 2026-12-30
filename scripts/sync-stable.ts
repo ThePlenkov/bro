@@ -61,6 +61,7 @@ interface Check {
  */
 const CHECKS: Check[] = [
   { name: 'check:plugins', args: ['run', 'check:plugins'] },
+  { name: 'check:surface', args: ['run', 'check:surface'] },
   { name: 'check:docs', args: ['run', 'check:docs'] },
   { name: 'build', args: ['run', 'build'] },
   { name: 'check:embedded', args: ['run', 'check:embedded'] },
@@ -115,7 +116,7 @@ export class UnknownOption extends Error {
 export function parseArgs(argv: string[]): Options {
   const opts: Options = { sync: false, dryRun: false, push: false, skipE2e: false, help: false };
   for (const arg of argv) {
-    const set = OPTIONS[arg];
+    const set = OPTIONS.get(arg);
     // the caller prints the usage — a parse that exits would take the
     // whole process with it (a test importing this module would die on
     // an unknown option)
@@ -129,26 +130,44 @@ export function parseArgs(argv: string[]): Options {
 
 /** The option table — one entry per flag, so the parse stays a table
  *  walk instead of a branch per flag. */
-const OPTIONS: Record<string, (opts: Options) => void> = {
-  '--sync': o => {
-    o.sync = true;
-  },
-  '--dry-run': o => {
-    o.dryRun = true;
-  },
-  '--push': o => {
-    o.push = true;
-  },
-  '--skip-e2e': o => {
-    o.skipE2e = true;
-  },
-  '--help': o => {
-    o.help = true;
-  },
-  '-h': o => {
-    o.help = true;
-  },
-};
+const OPTIONS = new Map<string, (opts: Options) => void>([
+  [
+    '--sync',
+    o => {
+      o.sync = true;
+    },
+  ],
+  [
+    '--dry-run',
+    o => {
+      o.dryRun = true;
+    },
+  ],
+  [
+    '--push',
+    o => {
+      o.push = true;
+    },
+  ],
+  [
+    '--skip-e2e',
+    o => {
+      o.skipE2e = true;
+    },
+  ],
+  [
+    '--help',
+    o => {
+      o.help = true;
+    },
+  ],
+  [
+    '-h',
+    o => {
+      o.help = true;
+    },
+  ],
+]);
 
 interface GitResult {
   ok: boolean;
@@ -174,6 +193,7 @@ function npmArgv(args: string[]): { cmd: string; argv: string[] } {
     '/usr/lib/node_modules/npm/bin/npm-cli.js',
     '/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js',
   ];
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- candidates are fixed npm install locations, not caller input
   const cli = candidates.find(c => existsSync(c));
   return cli === undefined
     ? { cmd: 'npm', argv: args }
