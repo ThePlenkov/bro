@@ -840,10 +840,8 @@ function invocationBoundaryFailure(state: DispatchState, err: unknown): Invocati
 }
 
 async function runObservePhase(state: DispatchState): Promise<void> {
-  let boundaryPluginId = 'bootstrap-core';
   try {
     for (const pluginId of state.ordering.observe) {
-      boundaryPluginId = pluginId;
       let invocation: Invocation;
       try {
         invocation = await invokePhase(state, 'observe', pluginId);
@@ -861,9 +859,7 @@ async function runObservePhase(state: DispatchState): Promise<void> {
       state.rows.push(row);
     }
   } catch (err) {
-    const row = baseRow(state, 'observe', boundaryPluginId, invocationBoundaryFailure(state, err));
-    row.code = 'hook.observe_error';
-    state.rows.push(row);
+    throw new Error(`observe dispatch invariant failed: ${errorText(err)}`, { cause: err });
   }
 }
 
