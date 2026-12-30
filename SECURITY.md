@@ -18,7 +18,8 @@ reports.
   content-hash approval. Non-interactive workers in untrusted repos
   never evaluate project config. Safe mode never evaluates any config.
 - **Runtime integrity.** Plugin artifacts are hash-verified against
-  `bro.lock` before load (file-tree manifest, not entrypoint only);
+  `bro.lock` before load — the manifest must cover every file in
+  the plugin's file tree, never the entrypoint alone;
   a mismatch refuses load. Trust decisions are setup-time; runtime
   enforcement is verification, not evaluation.
 

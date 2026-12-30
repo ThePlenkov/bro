@@ -68,8 +68,8 @@ Normative field semantics:
 
 - `id` in unqualified form must match `^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$`.
   The qualified form prefixes a registry namespace: `@<ns>/<unqualified-id>`
-  (e.g. `@broject/arena.agent`), where `<ns>` matches `^[a-z][a-z0-9]*$` per
-  BRO-65. Contracts may declare either form; validation applies to the form
+  (e.g. `@broject/arena.agent`), where `<ns>` follows the registry namespace
+  grammar owned by BRO-65. Contracts may declare either form; validation applies to the form
   as written, and uniqueness is judged after namespace expansion
   (cross-registry collision handling is owned by BRO-65). One facade declares a given slot id; no two
   facades in one lockfile may declare the same resolved id.
