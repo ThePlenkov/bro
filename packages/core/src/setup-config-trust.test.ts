@@ -182,7 +182,7 @@ describe('BRO-64 TOFU trust lifecycle', () => {
       interactive: true,
       prompt: () => 'y',
     });
-    const layerHashes = { ...(trust.layerHashes ?? {}) };
+    const layerHashes = { ...trust.layerHashes };
     delete layerHashes.project;
     const code = await errorCode(async () =>
       loadSetupConfig({
