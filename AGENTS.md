@@ -8,6 +8,30 @@ declaring done; use `bro review debt collect`/`next`, close drill frames with
 Hooks rehydrate state and stop once for touched dirty work, open claims,
 unresolved threads, or drill frames; ambient state is context, not a block.
 
+## Restructuring mode — facade architecture
+
+This branch carries the facade-architecture restructuring
+(`specs/facade-arch/`, root spec BRO-62). While it is active, every change
+is reviewed against the new-system rules, not only the current behavior:
+
+- **Setup-time resolution only.** Code that resolves plugins, slots, or
+  config bindings at runtime violates the architecture, even when it works.
+  Resolution output belongs in `bro.lock`; runtime reads and verifies.
+- **Plugins declare facts, config legislates.** A plugin must never decide
+  exclusivity, ordering policy, or activation for itself or others.
+- **Trust before execution.** New plugin/config/agent-hook surfaces must
+  state their trust tier and enforcement point. Untrusted never fills
+  agent-hooks or core-hooks; distilled output is quarantined until review.
+- **Agents never touch trackers directly.** Task/project/memory/coordinate
+  work goes through facades, not raw bd/gh/tracker calls in shared logic.
+- **Cost honesty.** No "cheaper"/"smarter" claims without 3-arm repeated
+  arena numbers; say "designed to" until measured.
+- **Fail loud with provenance.** Fan-out must tag which implementations
+  answered, timed out, or returned empty. Silent degradation is a defect.
+
+Where current code violates these rules, that is legacy under migration —
+record it as a bead; do not replicate the pattern in new code.
+
 ## Consumer conventions
 
 - Keep changes small; use independently green PR layers for large work.

@@ -1,0 +1,445 @@
+---
+template: brotocol/spec@2
+id: BRO-71
+title: Work facades
+status: draft
+area: facade-arch
+owns:
+  - specs/facade-arch/BRO-71-work-facades.spec.md
+beads: []
+aliases: []
+---
+
+## Problem
+
+Agents must never touch trackers or work databases directly. Their daily work
+surface — claiming and closing work, reading project shape, coordinating with
+other workers, instantiating recurring workflows, remembering facts, and
+inspecting provenance — must be stable facade contracts. bd is the first useful
+backend for several of those contracts, but it is one implementation, not a
+requirement. A Linear, GitHub Issues, file-backed, or corporate backend must be
+implementable without importing bd, emulating its storage layout, or exposing
+its administration commands.
+
+This spec owns the six work facades identified by the beads inventory analysis:
+`task`, `project`, `coordinate`, `workflow`, `memory`, and `audit`. Tracker
+mirroring is owned by BRO-72. **Facades cover the agent-facing work surface,
+not storage admin.** Compaction, Dolt synchronization, JSONL import/export, SQL
+access, garbage collection, backup/restore, and backend worktree maintenance are
+backend implementation details and must never become facade operations.
+
+## Design
+
+### Machine surface and common envelope
+
+Each facade is a plugin and each capability below is a slot governed by
+BRO-62/BRO-63. Setup selects implementations into `bro.lock`; runtime must not
+rediscover or rebind them. Config legislates whether multi-capable query slots
+run as `single` or `multi`. The canonical machine interface is
+`bro <facade> <op> --json <payload>`; stdout is one JSON result envelope and
+diagnostics go to stderr. Human command sugar is non-normative. Implementations
+consume the typed slot contract, not CLI text.
+
+Identifiers are opaque strings, timestamps RFC 3339, durations milliseconds.
+Every mutating operation carries `actor`; creation and non-naturally-idempotent
+mutations carry `idempotencyKey`. Reusing a key with identical canonical input
+returns the original result; reusing it with different input fails with
+`conflict.idempotency`.
+
+```ts
+type ID = string;
+type Actor = { kind:"agent"|"human"|"system"; id:ID; host?:string; session?:string };
+type Provenance = { implementation:string; backend:string; latencyMs:number };
+type Failure = { code:string; message:string; retryable:boolean };
+type CommandResult<T> = { status:"ok"; value:T; provenance:Provenance } | { status:"error"; error:Failure; provenance:Provenance };
+type QuerySource<T> = { provenance:Provenance; status:"ok"|"empty"|"error"|"timeout"; items:T[]; error?:Failure; nextCursor?:string };
+type QueryResult<T> = { sources:QuerySource<T>[]; incomplete:boolean };
+type ImplResult<T> = { status:"ok"; value:T } | { status:"error"; error:Failure };
+```
+
+At the implementation boundary, a command implementation returns
+`ImplResult<T>` for the operation's documented `T`; a query implementation
+returns `ImplResult<{items:T[],nextCursor?:string}>`. Implementations never see
+other sources. The facade adds implementation/backend identity and latency,
+performs configured fan-out, converts transport failure to `timeout` or
+`unavailable`, and constructs the `CommandResult`/`QueryResult` envelopes.
+
+`Failure.code` uses `not_found`, `invalid`, `conflict`, `unsupported`,
+`unavailable`, `timeout`, a facade-owned refinement such as `conflict.revision`,
+or a backend-prefixed extension. Multi-slot query
+results use tagged union only: the facade must not merge, deduplicate, or rank
+records across sources. Follow-up queries may pass per-source cursors as
+`cursors: Record<string,string>` keyed by implementation id. Empty, error, and
+timeout are distinct; a missing answer is never empty success, and `incomplete`
+is true on error, timeout, or known partial page. Query `limit` always applies
+per source before tagged-union fan-out, never as a cross-source merged limit.
+
+### `task` facade
+
+`task` is the agent's daily mutation and read surface for discrete work.
+
+| slot | contract |
+| --- | --- |
+| `task.command` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
+| `task.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
+
+```ts
+type TaskType = "task"|"bug"|"feature"|"epic"|"chore";
+type TaskStatus = "open"|"in_progress"|"deferred"|"closed";
+type TaskLinkType = "blocks"|"parent"|"related"|"duplicate"|"supersedes";
+type CloseResolution = "done"|"wontdo"|"duplicate"|"superseded";
+type TaskLink = { from:ID; to:ID; type:TaskLinkType };
+type Note = { id:ID; actor:Actor; at:string; body:string };
+type Task = { id:ID; revision:string; title:string; body?:string; type:TaskType; priority:0|1|2|3|4; labels:string[]; status:TaskStatus; resolution?:CloseResolution; assignee?:Actor; deferUntil?:string; createdAt:string; updatedAt:string; links:TaskLink[]; notes:Note[] };
+type NewTask = { title:string; body?:string; type?:TaskType; priority?:0|1|2|3|4; labels?:string[]; parent?:ID; deferUntil?:string };
+type TaskPatch = { title?:string; body?:string|null; type?:TaskType; priority?:0|1|2|3|4; labels?:string[]; parent?:ID|null; deferUntil?:string|null };
+type TaskCommandInput =
+| { op:"create"; task:NewTask; actor:Actor; idempotencyKey:string } |
+| { op:"update"; id:ID; patch:TaskPatch; baseRevision:string; actor:Actor } |
+| { op:"claim" | "release" | "reopen" | "delete"; id:ID; actor:Actor } |
+| { op:"close"; id:ID; resolution:CloseResolution; actor:Actor; idempotencyKey:string } |
+| { op:"comment"; id:ID; body:string; actor:Actor; idempotencyKey:string } |
+| { op:"link" | "unlink"; link:TaskLink; actor:Actor };
+type TaskQueryInput =
+| { op:"get"; id:ID } | { op:"ready"; actor?:string; limit:number } |
+| { op:"list"; status?:TaskStatus[]; labels?:string[]; assignee?:string; limit:number } |
+| { op:"dependencies"; id:ID; direction:"incoming" | "outgoing" | "both"; depth:number };
+```
+
+Create defaults are type `task`, priority `2`, status `open`, and no labels.
+In `TaskPatch`, absent fields are unchanged, `null` clears nullable fields, and
+`labels` replaces the entire label set. In a `Task`, `links` contains exactly
+the edges touching that task. Link direction is explicit: `blocks` means `from` blocks `to`; `parent` means
+`from` is parent of `to`; `duplicate` means `from` is a duplicate of `to`;
+`supersedes` means `from` supersedes `to`; `related` is semantically undirected
+but stored directed. A task has at most one parent (`invalid.parent`). `blocks`,
+`parent`, and `supersedes` graphs must remain acyclic (`invalid.cycle`).
+
+`update` compare-and-swaps on `baseRevision` (`conflict.revision`). `claim`
+atomically assigns an open task, moves it to `in_progress`, is idempotent for
+the same actor, and fails for another active assignee (`conflict.claimed`).
+`release` succeeds only for the current assignee and returns the task to `open`.
+Link, unlink, close, reopen, and delete are idempotent for the same end state;
+changing a closed task's resolution requires reopen then close. `delete` makes
+subsequent `get` return `not_found` but never erases audit. In `dependencies`,
+`outgoing` follows edges `from` the id, `incoming` follows edges pointing to it,
+`both` is their union, depth `1` is direct only, and depth `0` returns the empty
+neighborhood; negative depth is `invalid`. `list` statuses are a union and labels are conjunctive. `ready`
+returns non-deferred, unclosed tasks with no unclosed transitive blocker:
+unassigned tasks when `actor` is absent, otherwise tasks assigned to that actor.
+`blocked` is derived dependency information, never a stored status.
+
+Mutating commands return the updated `Task`; `delete` returns `{id}`. Query
+`get`, `list`, and `ready` yield `Task` items; `dependencies` yields one
+`{nodes:ID[], edges:TaskLink[]}` item. bd directly provides CRUD, lifecycle,
+types, priorities, labels, comments, defer, dependency links,
+duplicate/supersede links, and blocked computation. A bd implementation is a
+mapping layer; no bd-only field may be required.
+
+### `project` facade
+
+`project` is the read-mostly structural surface. It must not create, mutate,
+or close tasks. The bd inventory also maps cluster-10 read intelligence here;
+its boundary is visibly unresolved in Open points rather than silently absorbed.
+
+| slot | contract |
+| --- | --- |
+| `project.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
+
+```ts
+type ProjectQueryInput = { op:"tree"; root?:ID; depth?:number } | { op:"rollup"; root:ID } | { op:"graph"; root?:ID; ids?:ID[] } | { op:"blocked"; root?:ID };
+type Rollup = { total:number; closed:number; inProgress:number; blocked:number };
+type ProjectNode = { taskId:ID; children:ProjectNode[]; rollup:Rollup };
+type ProjectGraph = { nodes:ID[]; edges:TaskLink[]; cycles:ID[][] };
+type BlockedAnalysis = { blocked:{ taskId:ID; blockedBy:ID[] }[]; actionable:ID[] };
+```
+
+`tree` follows parent links; `graph` includes hierarchy and dependency edges;
+`rollup` counts each distinct descendant once even when multiple paths reach it.
+Rollup dimensions are independent counts: `closed` and `inProgress` count stored
+status, while `blocked` counts unclosed nodes with unclosed transitive blockers
+and may overlap `inProgress`. `actionable` is the set of unclosed, non-deferred,
+unblocked leaves. A backend that cannot compute an operation returns
+`unsupported` rather than fabricating an approximation.
+
+Omitting `tree.root` yields one `ProjectNode` item per parentless root; omitted
+depth is unlimited. For `graph`, `root` and `ids` are mutually exclusive and
+both absent means all visible tasks; omitted `blocked.root` also means all
+visible tasks. `tree` yields `ProjectNode` items, `rollup` one `Rollup`, `graph`
+one `ProjectGraph`, and `blocked` one `BlockedAnalysis`. bd provides epics/parents,
+graph/dependency reads, rollup inputs, and blocked analysis. Its search and
+intelligence features may improve root/id selection but are not required for
+base conformance.
+
+### `coordinate` facade
+
+`coordinate` is the orchestration backbone for concurrent workers. State
+mutations are commands; observers attach to the event slot. Event observers are
+not the backend implementation and are never required for a mutation to commit.
+
+| slot | contract |
+| --- | --- |
+| `coordinate.command` | `command` 1.0.0; modes `["single"]`; timeout 10,000 ms |
+| `coordinate.events` | `event` 1.0.0; modes `["multi"]`; phases `["observe"]`; maxReentrancyDepth `0`; timeout 2,000 ms |
+
+```ts
+type GateKind = "human"|"timer"|"task"|"github_run"|"github_pr";
+type GateStatus = "pending"|"satisfied"|"failed"|"cancelled";
+type Gate = { id:ID; kind:GateKind; target:Record<string,unknown>; status:GateStatus; createdAt:string; detail?:Record<string,unknown> };
+type Lease = { key:string; owner:Actor; token:string; acquiredAt:string; expiresAt:string };
+type MergeLease = Lease & { lane:string };
+type CoordinateEvent = { type:"coordinate.gate_changed"|"coordinate.lease_changed"|"coordinate.merge_slot_changed"|"coordinate.state_changed"; at:string; actor:Actor; objectId:string; after:unknown };
+type CoordinateCommandInput =
+| { op:"capabilities" } |
+| { op:"gate.create"; kind:GateKind; target:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
+| { op:"gate.check"; id:ID; actor:Actor } |
+| { op:"gate.satisfy" | "gate.fail" | "gate.cancel"; id:ID; actor:Actor; reason?:string } |
+| { op:"lease.acquire"; key:string; ttlMs:number; actor:Actor } |
+| { op:"lease.heartbeat"; key:string; token:string; ttlMs:number; actor:Actor } |
+| { op:"lease.release"; key:string; token:string; actor:Actor } |
+| { op:"lease.reclaim"; key:string; ttlMs:number; evidence:string; actor:Actor } |
+| { op:"merge.acquire"; lane:string; ttlMs:number; actor:Actor } |
+| { op:"merge.heartbeat"; lane:string; token:string; ttlMs:number; actor:Actor } |
+| { op:"merge.release"; lane:string; token:string; actor:Actor } |
+| { op:"state.get"; dimension:string; key:string; actor:Actor } |
+| { op:"state.put"; dimension:string; key:string; value:unknown; baseRevision?:string; actor:Actor };
+```
+
+`capabilities` returns `{gateKinds:GateKind[], maxStateBytes:number}`. Human,
+timer, and task gates are mandatory. GitHub gate kinds are optional; unsupported
+creation fails with `unsupported` and must never be emulated as a human gate.
+Targets are fixed: timer `{notBefore:RFC3339}`, task `{taskId:string}`, human
+`{}`, GitHub run `{repo:string,runId:string}`, GitHub PR `{repo:string,pr:number}`.
+Created gates begin `pending`; `gate.check` reevaluates derived gates. Manual
+satisfy/fail applies only to human gates. Terminal gate states are immutable.
+
+Leases are mutual exclusion with fencing tokens encoded as decimal integers
+that strictly increase per key, including across expiry and reclaim. Acquire
+succeeds only when no unexpired lease exists. Heartbeat extends expiry;
+heartbeat and release fail on owner/token mismatch. Reclaim succeeds only after expiry, records
+`evidence`, and never steals an unexpired lease. Merge lanes use the same fencing
+rules in a separate key space; exactly one active holder per lane is guaranteed
+and queue ordering is not v1. `state.put` stores JSON up to the advertised
+maximum, which must be at least 64 KiB. With `baseRevision` it compare-and-swaps;
+without it the write is an unconditional upsert.
+
+After a durable state change, the facade emits `coordinate.gate_changed`,
+`coordinate.lease_changed`, `coordinate.merge_slot_changed`, or
+`coordinate.state_changed` with actor, object key/id, and after-state. Observer
+failure does not roll back the mutation; it is surfaced in diagnostics and
+audit. Delivery is at-most-once in v1 and ordered per key only when the backend
+provides ordering.
+
+Command results are typed by operation: `capabilities` returns its advertised
+object; all gate operations return `Gate`; lease acquire/heartbeat/reclaim
+return `Lease`; merge acquire/heartbeat return `MergeLease`; lease release
+returns `{key,released:true}` and merge release `{lane,released:true}`;
+`state.get` returns `{value,revision}` or `not_found`; `state.put` returns
+`{revision}`. bd directly provides gates (including GitHub-oriented types),
+heartbeat/leases, dead-worker reclaim, merge slots, and state dimensions. This
+is the strongest bd mapping and a primary dogfood target.
+
+### `workflow` facade
+
+`workflow` instantiates and tracks parameterized DAGs of work. A bd formula is
+one template encoding, not the contract and never a requirement.
+
+| slot | contract |
+| --- | --- |
+| `workflow.command` | `command` 1.0.0; modes `["single"]`; timeout 30,000 ms |
+
+```ts
+type VarType = "string"|"number"|"boolean";
+type WorkflowTemplate = { format:"bro.workflow/v1"; name:string; variables:Record<string,{type:VarType; required:boolean; default?:string|number|boolean}>; nodes:WorkflowNode[] };
+type WorkflowNode = { key:string; title:string; body?:string; type?:TaskType; priority?:0|1|2|3|4; labels?:string[]; dependsOn:string[] };
+type WorkRef = { backend:string; id:ID; kind:"task"|"external" };
+type WorkflowInstance = { id:ID; templateName:string; templateHash:string; variables:Record<string,string|number|boolean>; status:"running"|"complete"|"cancelled"; nodes:{key:string; work?:WorkRef; state:"pending"|"created"|"closed"|"cancelled"}[] };
+type WorkflowCommandInput =
+| { op:"instantiate"; template?:WorkflowTemplate; templateRef?:string; variables:Record<string,unknown>; actor:Actor; idempotencyKey:string } |
+| { op:"status"; instance:ID; actor:Actor } |
+| { op:"cancel"; instance:ID; actor:Actor; reason?:string };
+```
+
+Exactly one of `template` or `templateRef` is present. Inline templates use the
+normalized format; references are backend-local and non-portable. String fields
+interpolate `{{variable}}` after defaults; `\{{` emits a literal marker,
+replacement is single-pass, booleans/numbers use JSON spelling. Missing required
+variables, unknown input variables, variable type mismatch, unknown dependencies,
+and cycles fail with `invalid`. `templateHash` is lowercase hex SHA-256 of the
+RFC 8785 canonical JSON template before interpolation.
+
+Instantiation creates the initial frontier — dependency-free nodes — in input
+order. The backing work store must record the dependency edge for every
+template edge. A pending node is created when every dependency is closed;
+closure unlocks dependents regardless of close resolution because workflow
+tracks scheduling, not goal success. Deletion is not closure. Every `status` or
+`cancel` invocation must first reconcile closed dependencies and create any
+newly eligible nodes; backends may also progress eagerly, but no background
+runner is required by the contract. Retrying the same idempotency key and
+canonical input returns the same instance without duplicate nodes. `cancel`
+commits a terminal cancellation preventing all still-pending nodes from being
+created; it neither deletes nor rewrites already-created work. `status` reports
+recorded node states after reconciliation and does not judge goal achievement.
+
+A `WorkRef` is portable only as provenance. If the same implementation also
+fills the active task slots, referenced work must be visible through
+`task.query`; this spec does not claim cross-backend visibility when workflow
+and task slots are filled by different implementations.
+
+All three workflow commands return the current `WorkflowInstance`. bd provides
+formulas, cooking/prototypes, pouring/wisp molecules, bonding, distillation,
+squashing, and variables. Those capabilities can implement the contract richly,
+but conformance must not parse or require bd formula files.
+
+### `memory` facade
+
+`memory` is durable recall and small key-value state. The resolution is fixed:
+`memory.write` is a single slot — one configured write store — and
+`memory.query` is multi-capable fan-out across several sources with provenance.
+The facade must not silently add the write backend to query fan-out. Setup
+must warn when the write implementation is inactive for query; that is visible
+operator configuration, not a gap to hide.
+
+| slot | contract |
+| --- | --- |
+| `memory.write` | `command` 1.0.0; modes `["single"]`; timeout 5,000 ms |
+| `memory.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
+
+```ts
+type MemoryScope = "global"|"project"|"local"|"session";
+type MemoryKind = "note"|"kv"|"episode"|"lesson";
+type MemoryRecord = { id:ID; revision:string; key?:string; kind:MemoryKind; content:string; tags:string[]; scope:MemoryScope; createdAt:string; updatedAt:string; forgottenAt?:string };
+type MemoryWriteInput =
+| { op:"remember"; key?:string; kind:"note" | "kv" | "episode"; content:string; tags?:string[]; scope:MemoryScope; baseRevision?:string; actor:Actor; idempotencyKey:string } |
+| { op:"forget"; id:ID; actor:Actor; reason?:string };
+type MemoryQueryInput =
+| { op:"get"; id:ID; includeForgotten?:boolean } | { op:"get-key"; key:string; scope?:MemoryScope; includeForgotten?:boolean } |
+| { op:"recall"; text:string; match?:"substring" | "semantic"; kinds?:MemoryKind[]; tags?:string[]; scope?:MemoryScope; includeForgotten?:boolean; limit:number };
+```
+
+`remember` is upsert when `key` is present and create otherwise; `kv` requires
+`key`. Keys are unique within `(scope,key)`, not globally. `baseRevision` is
+valid only for an existing keyed record and then compare-and-swaps
+(`conflict.revision`, or `not_found` when the key is absent); without it the
+upsert is unconditional last-write-wins. `get-key` without `scope` returns all
+matching scopes. `forget` creates a tombstone, is idempotent for the same `id`,
+and returns `not_found` for an unknown id. Tombstones are excluded unless
+`includeForgotten` is true; deletion never erases audit. Default recall is
+case-insensitive substring matching over `key`, `content`, and `tags`, ordered
+by `updatedAt` descending then `id` ascending. Tag filters are conjunctive and
+kind filters are a union. `semantic` is optional, may use backend ranking, must
+be deterministic for identical input, and unsupported providers return
+`unsupported`. Multi-source duplicates remain separately tagged records. Scope
+means `global` across projects, `project` for the current canonical repository,
+`local` for this machine/clone, and `session` potentially expiring with the
+session.
+
+bro's lessons and drill machinery are explicitly split rather than duplicated:
+lessons are instructional artifacts and drill frames are process state, not the
+memory write store. A lessons store may fill `memory.query` as a read-only
+provider returning `kind:"lesson"`, but `memory.write` must never write lesson
+or drill state. Drill remains outside this facade.
+
+`remember` and `forget` return the written or tombstoned `MemoryRecord`; all
+query operations yield `MemoryRecord` items. bd provides
+remember/recall/forget/memories and a kv store. Hindsight or another semantic
+store can be an additional query provider without becoming the write store.
+
+### `audit` facade
+
+`audit` is the provenance and history read surface. It is query-only; this spec
+does not create a storage-administration or log-management API.
+
+| slot | contract |
+| --- | --- |
+| `audit.query` | `query` 1.0.0; modes `["single","multi"]`; merge `tagged-union`; timeout 5,000 ms; onError `fail-open-with-provenance` |
+
+```ts
+type AuditObjectKind = "task"|"gate"|"lease"|"merge_slot"|"state"|"workflow"|"memory";
+type AuditEvent = { id:ID; at:string; sequence?:number; actor:Actor; action:string; object:{kind:AuditObjectKind; id:ID}; details:{before?:unknown; after?:unknown; reason?:string; [key:string]:unknown}; nativeEventId?:string };
+type AuditQueryInput =
+| { op:"tail"; since?:string; until?:string; actions?:string[]; objectKind?:AuditObjectKind; objectId?:ID; limit:number } |
+| { op:"history" | "provenance"; objectKind:AuditObjectKind; objectId:ID; limit:number };
+```
+
+Every implementation filling a mutating work slot must record enough normalized
+audit information to reconstruct actor, action, object, time, and resulting
+transition for each successful mutation it performs. When it also fills
+`audit.query`, it must expose those records. It must not claim coverage outside
+its backend. Setup must warn when an active mutating implementation has no
+corresponding active audit provider; absence is visible configuration, not empty
+history. Events are append-only and must not be rewritten or deleted through
+this facade. Ordering is guaranteed only within one source; cross-source
+correlation uses timestamps and object ids, never an invented total order.
+`action` must be `<facade>.<op>` for facade-mediated mutations. `tail` treats
+`since` as inclusive and `until` as exclusive. Within each source, returned
+array order is authoritative backend/journal order. `history` returns the object
+event sequence; `provenance` returns that sequence with backend/native identity
+details.
+
+All audit query operations yield `AuditEvent` items. bd provides an events
+journal, provenance log, audit JSONL, and per-issue history. A non-bd backend
+can satisfy the contract with its own append-only JSONL journal; it needs
+neither Dolt nor bd's journal format.
+
+### Replaceability conformance
+
+Conformance is slot-contract level and backend-neutral. It must run in a
+temporary directory without the bd binary, a Dolt database, tracker network
+access, or inspection of backend-private files. The harness invokes the typed
+slot API and compares semantic results, not output formatting. Audit vectors
+use an implementation that fills both the exercised mutating slot and
+`audit.query`; they must not inspect private journal files. Coordinate
+capabilities are discovered through `capabilities`; other optional behavior is
+probed only through documented inputs and must fail `unsupported` when absent.
+Passing one facade's tests never substitutes for another's.
+
+| facade | mandatory non-bd vectors |
+| --- | --- |
+| `task` | create/get/defaults; stale revision; same-actor and double-actor claim; release; close/reopen; idempotent retry; link direction; cycle rejection; ready exclusion; comments; delete making `get` miss; tagged multi-source provenance |
+| `project` | fixed two-level tree, diamond dependency, blocked leaf; exact rollup counts; descendant deduplication; legacy cycle reporting; blocked/actionable partition |
+| `coordinate` | truthful capabilities; one winner in competing acquire; wrong-token heartbeat; wrong-owner release; reclaim before/after expiry; merge exclusion; state CAS; timer/human gates; terminal immutability; event names and payloads |
+| `workflow` | interpolation and escaping; validation failures; initial frontier; progressive diamond creation; dependency edges; exact idempotent retry; pending-only cancellation; instance status |
+| `memory` | exactly one write store; key upsert and CAS; substring recall; two-provider tagged fan-out with forced timeout; tombstone; read-only lesson provider; timeout distinct from empty |
+| `audit` | scripted mutations visible in tail/history/provenance; source ordering; actor/object/action/transition fidelity; deletion preserving prior events; no failed mutation in transition history; multi-source provenance |
+
+### Explicit bets
+
+- Canonical machine CLI `bro <facade> <op> --json` is sufficient; human sugar can evolve.
+- `blocked` is derived dependency state rather than a stored task status.
+- A single-parent hierarchy is sufficient for v1; graph reads remain available for non-tree relations.
+- Lessons may be read-only memory query providers while drill remains separate.
+- Backend-scoped audit duties plus setup warnings are sufficient for v1; no universal cross-backend audit log is invented.
+- Lazy reconciliation on workflow `status`/`cancel` is sufficient for v1; no background-runner slot is invented.
+- At-most-once coordination observer events are acceptable in v1 because durable state is primary and observer failure is audit-visible.
+
+## Verify
+
+- `bro spec lint` accepts this document and the facade-architecture index remains valid.
+- Every slot carries shape, semver, modes, timeout, and query merge/error policy.
+- Each facade conformance suite passes without bd, Dolt, or tracker network access.
+- Multi-source output preserves empty, error, timeout, and result provenance distinctly.
+- No facade operation exposes storage administration, SQL, compaction, import/export, synchronization, backup/restore, or backend worktree control.
+
+## Open points
+
+1. **Cross-facade work references.** BRO-62 forbids implementation dependencies
+   but does not define whether a facade may compose another facade. Consequently
+   this spec cannot guarantee that workflow-created work appears in the active
+   `task` view, or that a coordinate task gate can resolve `target.taskId`, when
+   the relevant slots are filled by different implementations. The root
+   architecture or BRO-63 must choose one mechanism: facade-level composition,
+   config-visible pairing requirements, or portable work-reference redirection.
+2. **Provider-originated coordination events.** The v1 slot taxonomy has observer
+   event hooks but no subscription/stream shape by which a backend can originate
+   asynchronous events. This spec therefore guarantees events only for
+   facade-mediated mutations and checks; timer expiry or external GitHub state
+   changes may remain unobserved until `gate.check`. The slot architecture must
+   either accept polling-derived events for v1 or add a provider-event contract.
+3. **Project versus intelligence boundary.** The bd analysis maps cluster-10
+   reads (search/query language, lint, stale, duplicate finding) to `project`,
+   while its own notes describe `project` as tree/rollup/graph/blocked analysis.
+   This spec implements the explicit structural note and does not invent an
+   intelligence contract. The facade family must decide whether those reads are
+   mandatory `project` operations, optional capabilities, or a separate
+   intelligence/search facade before conformance can cover them.
