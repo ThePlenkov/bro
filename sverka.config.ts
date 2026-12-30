@@ -42,6 +42,14 @@ const pack = new ShellStep(ci, 'pack', {
   dependsOn: [genPlugins.node.id],
 });
 
+// Capability-pack freshness: verifies @broject/bro-pack metadata and that
+// its tarball actually includes pack.json — distinct from the cli tarball.
+const checkPack = new ShellStep(ci, 'check-pack', {
+  command: 'npm run check:pack',
+  dependsOn: [build.node.id],
+  job: 'verify',
+});
+
 // The e2e tail: same packed artifact, onboarding dispatched on it.
 const testE2e = new ShellStep(ci, 'test-e2e', {
   command:
@@ -110,6 +118,7 @@ const benchHooks = new ShellStep(ci, 'bench-hooks', {
 
 const roots = [
   typecheckTest.node.id,
+  checkPack.node.id,
   testE2e.node.id,
   lint.node.id,
   formatCheck.node.id,
