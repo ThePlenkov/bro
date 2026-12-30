@@ -510,7 +510,8 @@ test('validate context has no emit while transform emission is queued with prove
       'transform',
       {
         transform: context => {
-          context.emit?.({ slotId: SIGNAL_ID, payload: { signal: true } });
+          context.emit?.({ slotId: SIGNAL_ID, payload: { signal: { nested: true } } });
+          context.emit?.({ slotId: SIGNAL_ID, payload: null });
         },
       },
     ],
@@ -526,8 +527,11 @@ test('validate context has no emit while transform emission is queued with prove
     payload: commandPayload(),
   });
   assert.equal(validateEmit, undefined);
-  assert.equal(result.emitted.length, 1);
+  assert.equal(result.emitted.length, 2);
   assert.equal(result.emitted[0]?.depth, 1);
+  assert.equal(result.emitted[1]?.payload, null);
+  assert.equal(Object.isFrozen(result.emitted[0]?.payload), true);
+  assert.equal(Object.isFrozen((result.emitted[0]?.payload as { signal: object }).signal), true);
   assert.deepEqual(result.emitted[0]?.emittedBy, {
     pluginId: 'transform',
     eventId: result.eventId,
@@ -566,6 +570,90 @@ test('emission to a locked slot without an event contract fails closed', async (
   assert.equal(result.emissionRejections.length, 1);
   assert.equal(result.emissionRejections[0]?.code, 'hook.event_depth_rejected');
   assert.match(result.emissionRejections[0]?.reason ?? '', /no event slot contract/);
+});
+
+test('a timed-out handler emission capability is closed before late resumption', async () => {
+  let lateError: unknown;
+  const handlers = new Map<string, HookPluginHandlers>([
+    [
+      'slow',
+      {
+        transform: context =>
+          new Promise<void>(resolve => {
+            setTimeout(() => {
+              try {
+                context.emit?.({ slotId: SIGNAL_ID, payload: {} });
+              } catch (err) {
+                lateError = err;
+              }
+              resolve();
+            }, 40);
+          }),
+      },
+    ],
+  ]);
+  const lock = lockWith(
+    Object.fromEntries([
+      [EVENT_ID, ordering({ transform: ['slow'] })],
+      [SIGNAL_ID, ordering()],
+    ])
+  );
+  const result = await dispatcher({ handlers, lock }).dispatch({
+    slotId: EVENT_ID,
+    payload: commandPayload(),
+  });
+  assert.equal(result.status, 'failed');
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.equal((lateError as Error).message, 'hook emission capability is closed');
+  assert.equal(result.emitted.length, 0);
+});
+
+test('an observe result getter failure is fail-open and later observers still run', async () => {
+  const malformed = {};
+  Object.defineProperty(malformed, 'attention', {
+    enumerable: true,
+    get: () => {
+      throw new Error('attention getter exploded');
+    },
+  });
+  const seen: string[] = [];
+  const handlers = new Map<string, HookPluginHandlers>([
+    ['malformed', { observe: () => malformed }],
+    [
+      'after',
+      {
+        observe: () => {
+          seen.push('after');
+        },
+      },
+    ],
+  ]);
+  const result = await dispatchForTest(ordering({ observe: ['malformed', 'after'] }), handlers);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(seen, ['after']);
+  const rows = result.journal.handlers.filter(row => row.phase === 'observe');
+  assert.equal(rows[0]?.code, 'hook.observe_error');
+  assert.match(rows[0]?.message ?? '', /could not be inspected/);
+  assert.equal(rows[1]?.outcome, 'observed');
+});
+
+test('dispatch admission enforces the depth/provenance invariant even without handlers', async () => {
+  await assert.rejects(
+    dispatcher().dispatch({
+      slotId: SIGNAL_ID,
+      payload: commandPayload(),
+      depth: 1,
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    dispatcher().dispatch({
+      slotId: EVENT_ID,
+      payload: commandPayload(),
+      emittedBy: { pluginId: 'p', eventId: 'e' },
+    }),
+    TypeError
+  );
 });
 
 test('repoStateHash is one acceptance-time envelope fact across all phases', async () => {
@@ -635,6 +723,7 @@ test('initial payload admission fails loudly before dispatch', async () => {
       slotId: EVENT_ID,
       payload: commandPayload(),
       depth: 1,
+      emittedBy: { pluginId: 'p', eventId: 'e' },
     }),
     (err: unknown) => err instanceof HookDispatchError && err.code === 'hook.event_depth_rejected'
   );

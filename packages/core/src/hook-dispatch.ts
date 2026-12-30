@@ -364,6 +364,48 @@ function validResultForPhase(phase: HookPhase, value: unknown): boolean {
   return validObserveResult(value);
 }
 
+function copyAttentionCandidate(candidate: AttentionCandidate): AttentionCandidate {
+  return {
+    messageId: candidate.messageId,
+    severity: candidate.severity,
+    text: candidate.text,
+  };
+}
+
+function optionalAttention(row: Record<string, unknown>): { attention?: AttentionCandidate[] } {
+  if (row.attention === undefined) return {};
+  const candidates = row.attention as AttentionCandidate[];
+  return { attention: candidates.map(copyAttentionCandidate) };
+}
+
+function normalizeValidateResult(row: Record<string, unknown>): unknown {
+  if (row.decision === 'veto') {
+    return {
+      decision: 'veto',
+      code: row.code,
+      message: row.message,
+      ...(row.details === undefined ? {} : { details: row.details }),
+    };
+  }
+  return { decision: 'allow', ...optionalAttention(row) };
+}
+
+function normalizeResultForPhase(phase: HookPhase, value: unknown): unknown {
+  if (value === undefined) return undefined;
+  const row = value as Record<string, unknown>;
+  if (phase === 'validate') return normalizeValidateResult(row);
+  if (phase === 'transform') return { payload: row.payload, ...optionalAttention(row) };
+  return { ...optionalAttention(row) };
+}
+
+function inspectResultForPhase(
+  phase: HookPhase,
+  value: unknown
+): { ok: true; result: unknown } | { ok: false } {
+  if (!validResultForPhase(phase, value)) return { ok: false };
+  return { ok: true, result: normalizeResultForPhase(phase, value) };
+}
+
 function resultAttention(result: unknown): AttentionCandidate[] {
   if (!plainResultObject(result)) return [];
   const attention = result.attention;
@@ -462,29 +504,38 @@ function lockedSlotKnown(state: DispatchState, slotId: string): boolean {
   return recordValue(state.options.lock.hooks, slotId) !== undefined;
 }
 
+type EmissionPayloadAdmission = { ok: true; payload: JsonValue } | { ok: false };
+
+function rejectEmissionPayload(
+  state: DispatchState,
+  event: HookEmission,
+  emittedBy: { pluginId: string; eventId: string },
+  code: HookEmissionRejection['code'],
+  reason: string
+): { ok: false } {
+  emissionRejection(state, emittedBy, { targetSlotId: event.slotId, code, reason });
+  return { ok: false };
+}
+
 function admitEmissionPayload(
   state: DispatchState,
   event: HookEmission,
   emittedBy: { pluginId: string; eventId: string }
-): JsonValue | null {
+): EmissionPayloadAdmission {
   const admitted = admitJsonPayload(event.payload);
   if (!admitted.ok) {
-    emissionRejection(state, emittedBy, {
-      targetSlotId: event.slotId,
-      code: admitted.code,
-      reason: admitted.reason,
-    });
-    return null;
+    return rejectEmissionPayload(state, event, emittedBy, admitted.code, admitted.reason);
   }
   const catalog = state.options.catalog?.get(event.slotId);
   const issues = phaseContractIssues(catalog, admitted.payload.value);
-  if (issues.length === 0) return admitted.payload.value;
-  emissionRejection(state, emittedBy, {
-    targetSlotId: event.slotId,
-    code: 'hook.payload_invalid',
-    reason: issues[0] ?? 'payload violates the catalog contract',
-  });
-  return null;
+  if (issues.length === 0) return { ok: true, payload: admitted.payload.value };
+  return rejectEmissionPayload(
+    state,
+    event,
+    emittedBy,
+    'hook.payload_invalid',
+    issues[0] ?? 'payload violates the catalog contract'
+  );
 }
 
 function depthRejectionReason(contract: EventSlotContract | undefined): string {
@@ -525,13 +576,23 @@ function acceptEmission(
     });
     return;
   }
-  const payload = admitEmissionPayload(state, event, emittedBy);
-  if (payload !== null) {
-    state.emitted.push({ slotId: event.slotId, payload, depth: 1, emittedBy });
+  const admission = admitEmissionPayload(state, event, emittedBy);
+  if (admission.ok) {
+    state.emitted.push({
+      slotId: event.slotId,
+      payload: deepFreezeJson(admission.payload),
+      depth: 1,
+      emittedBy,
+    });
   }
 }
 
-function contextFor(state: DispatchState, phase: HookPhase, pluginId: string): HookContext {
+function contextFor(
+  state: DispatchState,
+  phase: HookPhase,
+  pluginId: string,
+  emissionOpen: () => boolean
+): HookContext {
   return createHookContext({
     slotId: state.slotId,
     phase,
@@ -542,7 +603,10 @@ function contextFor(state: DispatchState, phase: HookPhase, pluginId: string): H
     repoStateHash: state.repoStateHash,
     payload: state.payload,
     pluginId,
-    onEmit: (event, emittedBy) => acceptEmission(state, event, emittedBy),
+    onEmit: (event, emittedBy) => {
+      if (!emissionOpen()) throw new Error('hook emission capability is closed');
+      acceptEmission(state, event, emittedBy);
+    },
   });
 }
 
@@ -591,16 +655,27 @@ async function invokePhase(
   if (handler === undefined) {
     return finish(undefined, true, 'locked handler has no registered implementation');
   }
-  const invoked = await invokeWithTimeout(
-    handler,
-    contextFor(state, phase, pluginId),
-    state.contract.timeoutMs
-  );
-  if (!invoked.ok) return finish(undefined, true, invoked.message, invoked.timedOut);
-  if (!validResultForPhase(phase, invoked.result)) {
-    return finish(undefined, true, `${phase} handler returned a malformed result`);
+  let emissionOpen = true;
+  const context = contextFor(state, phase, pluginId, () => emissionOpen);
+  try {
+    const invoked = await invokeWithTimeout(handler, context, state.contract.timeoutMs);
+    if (!invoked.ok) return finish(undefined, true, invoked.message, invoked.timedOut);
+    let inspected: ReturnType<typeof inspectResultForPhase>;
+    try {
+      inspected = inspectResultForPhase(phase, invoked.result);
+    } catch (err) {
+      return finish(
+        undefined,
+        true,
+        `${phase} handler result could not be inspected: ${errorText(err)}`
+      );
+    }
+    if (!inspected.ok)
+      return finish(undefined, true, `${phase} handler returned a malformed result`);
+    return finish(inspected.result, false);
+  } finally {
+    emissionOpen = false;
   }
-  return finish(invoked.result, false);
 }
 
 function baseRow(
@@ -888,6 +963,9 @@ export class HookDispatcher {
       admissionFailure('hook.event_unknown_slot', `${request.slotId} has no event slot contract`);
     }
     const depth = request.depth ?? 0;
+    if ((depth === 0) !== (request.emittedBy === undefined)) {
+      throw new TypeError('hook dispatch causal invariant: emittedBy exists exactly at depth 1');
+    }
     if (depth > contract.maxReentrancyDepth) {
       admissionFailure(
         'hook.event_depth_rejected',

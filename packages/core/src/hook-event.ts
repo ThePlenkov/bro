@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { compareCodeUnits } from './compare.ts';
 import { git } from './git.ts';
 import { gitBytes } from './git-bytes.ts';
-import { ioReadRegularFileBytes } from './io.ts';
+import { ioLstatKind, ioPathKind, ioReadRegularFileBytes } from './io.ts';
 import { comparePathBytes } from './tree-manifest.ts';
 
 export type JsonValue =
@@ -85,10 +85,25 @@ function primitiveJsonValue(value: unknown): value is string | number | boolean 
   );
 }
 
+function arrayElementDescriptors(value: unknown[]): PropertyDescriptor[] | null {
+  if (Object.getPrototypeOf(value) !== Array.prototype) return null;
+  if (Object.getOwnPropertySymbols(value).length > 0) return null;
+  const names = Object.getOwnPropertyNames(value).filter(name => name !== 'length');
+  if (names.length !== value.length) return null;
+  const descriptors: PropertyDescriptor[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (descriptor === undefined || !('value' in descriptor)) return null;
+    descriptors.push(descriptor);
+  }
+  return descriptors;
+}
+
 function arrayJsonValue(value: unknown[], active: Set<object>): boolean {
-  if (active.has(value)) return false;
+  const descriptors = arrayElementDescriptors(value);
+  if (descriptors === null || active.has(value)) return false;
   active.add(value);
-  const valid = value.every(item => jsonValueWithActive(item, active));
+  const valid = descriptors.every(descriptor => jsonValueWithActive(descriptor.value, active));
   active.delete(value);
   return valid;
 }
@@ -349,14 +364,28 @@ function dirtyRows(output: Buffer): DirtyPathRow[] {
   return [...byPath.values()].sort((left, right) => comparePathBytes(left.path, right.path));
 }
 
+function sha256Bytes(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function missingTrackedDeletion(err: unknown, row: DirtyPathRow): boolean {
+  const code = (err as NodeJS.ErrnoException).code;
+  return (code === 'ENOENT' || code === 'ENOTDIR') && row.xy.includes('D');
+}
+
 function readDirtyEntry(repoPath: string, row: DirtyPathRow): string {
+  const path = join(repoPath, row.path);
   try {
-    const opened = ioReadRegularFileBytes(join(repoPath, row.path));
-    return createHash('sha256').update(opened.bytes).digest('hex');
+    const kind = ioLstatKind(path);
+    if (kind.directory) {
+      if (ioPathKind(join(path, '.git')) === null) {
+        throw new Error(`dirty gitlink is not an initialized worktree: ${row.path}`);
+      }
+      return computeRepoStateHash(path);
+    }
+    return sha256Bytes(ioReadRegularFileBytes(path).bytes);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    const missing = code === 'ENOENT' || code === 'ENOTDIR';
-    if (missing && row.xy.includes('D')) return TRACKED_DELETION_MARKER;
+    if (missingTrackedDeletion(err, row)) return TRACKED_DELETION_MARKER;
     throw err;
   }
 }
@@ -366,8 +395,11 @@ function readDirtyEntry(repoPath: string, row: DirtyPathRow): string {
  * the HEAD commit id followed, for every dirty path sorted by UTF-8 bytes, by
  * exactly `<path>\0<sha256(file bytes)>\0`. A tracked deletion contributes
  * `<path>\0deleted\0`; that literal cannot collide with lowercase hex.
- * Untracked files are dirty. An unchanged clean worktree therefore hashes
- * only the fixed-length HEAD id.
+ * Untracked files are dirty. A dirty gitlink directory contributes the
+ * recursive repository-state hash of that initialized nested worktree. Other
+ * non-regular entries fail loudly rather than inventing bytes the spec does
+ * not define. An unchanged clean worktree therefore hashes only the
+ * fixed-length HEAD id.
  */
 export function computeRepoStateHash(repoPath: string): string {
   const head = git(['-C', repoPath, 'rev-parse', 'HEAD']).trim();

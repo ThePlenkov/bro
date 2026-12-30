@@ -105,6 +105,13 @@ test('isJsonValue admits only the closed JSON algebra', () => {
   const cyclic: Record<string, unknown> = {};
   cyclic.self = cyclic;
   assert.equal(isJsonValue(cyclic), false);
+  assert.equal(isJsonValue(new Array(2)), false);
+  const accessorArray: unknown[] = [1];
+  Object.defineProperty(accessorArray, '0', { enumerable: true, get: () => 1 });
+  assert.equal(isJsonValue(accessorArray), false);
+  const extraPropertyArray: unknown[] = [1];
+  Object.defineProperty(extraPropertyArray, 'extra', { value: 2 });
+  assert.equal(isJsonValue(extraPropertyArray), false);
 });
 
 test('canonicalJson sorts object keys by UTF-16 code unit and drops whitespace', () => {
@@ -250,4 +257,19 @@ test('computeRepoStateHash includes untracked file bytes in UTF-8 byte-path orde
       ],
     })
   );
+});
+
+test('computeRepoStateHash recurses into a dirty submodule worktree', () => {
+  const inner = tmpDir('bro-hook-hash-inner-');
+  testRepoInit(inner);
+  writeFixtureFile({ repo: inner, path: 'inner.txt', content: 'one\n' });
+  commitAll({ repo: inner, message: 'inner initial' });
+  const repo = tmpDir('bro-hook-hash-submodule-');
+  testRepoInit(repo);
+  testGit(['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'sub']);
+  commitAll({ repo, message: 'add submodule' });
+  const head = testGit(['-C', repo, 'rev-parse', 'HEAD']).trim();
+  const subrepo = join(repo, 'sub');
+  writeFixtureFile({ repo: subrepo, path: 'inner.txt', content: 'two\n' });
+  assertRepoHash({ repo, head, entries: [['sub', computeRepoStateHash(subrepo)]] });
 });
