@@ -428,9 +428,105 @@ interface ApprovalStore {
   malformed: boolean;
 }
 
+type TimestampLayoutPart = { at: number; digits: number } | { at: number; char: string };
+
+function fixedDigits(value: string, start: number, count: number): boolean {
+  const part = value.slice(start, start + count);
+  return part.length === count && isDigits(part);
+}
+
+function matchesLayout(value: string, layout: readonly TimestampLayoutPart[]): boolean {
+  return layout.every(part =>
+    'digits' in part ? fixedDigits(value, part.at, part.digits) : value[part.at] === part.char
+  );
+}
+
+function numericInRange(value: string, min: number, max: number): boolean {
+  const parsed = Number.parseInt(value, 10);
+  return parsed >= min && parsed <= max;
+}
+
+const RFC3339_LOCAL_LAYOUT: readonly TimestampLayoutPart[] = [
+  { at: 0, digits: 4 },
+  { at: 4, char: '-' },
+  { at: 5, digits: 2 },
+  { at: 7, char: '-' },
+  { at: 8, digits: 2 },
+  { at: 10, char: 'T' },
+  { at: 11, digits: 2 },
+  { at: 13, char: ':' },
+  { at: 14, digits: 2 },
+  { at: 16, char: ':' },
+  { at: 17, digits: 2 },
+];
+
+const RFC3339_OFFSET_LAYOUT: readonly TimestampLayoutPart[] = [
+  { at: 1, digits: 2 },
+  { at: 3, char: ':' },
+  { at: 4, digits: 2 },
+];
+
+function validRfc3339Offset(offset: string): boolean {
+  if (offset === 'Z') return true;
+  if (offset.length !== 6 || !['+', '-'].includes(offset[0])) return false;
+  return (
+    matchesLayout(offset, RFC3339_OFFSET_LAYOUT) &&
+    numericInRange(offset.slice(1, 3), 0, 23) &&
+    numericInRange(offset.slice(4, 6), 0, 59)
+  );
+}
+
+function validFraction(fraction: string): boolean {
+  if (fraction === '') return true;
+  const digits = fraction.slice(1);
+  return fraction[0] === '.' && digits.length >= 1 && digits.length <= 6 && isDigits(digits);
+}
+
+function rfc3339Parts(value: string): { local: string; offset: string } | null {
+  if (value.length < 20 || value.length > 40) return null;
+  const offsetStart = value.endsWith('Z') ? value.length - 1 : value.length - 6;
+  if (offsetStart < 19) return null;
+  return { local: value.slice(0, offsetStart), offset: value.slice(offsetStart) };
+}
+
+function validRfc3339Local(local: string): boolean {
+  return matchesLayout(local, RFC3339_LOCAL_LAYOUT) && validFraction(local.slice(19));
+}
+
+function validRfc3339Ranges(value: string): boolean {
+  const ranges: [string, number, number][] = [
+    [value.slice(5, 7), 1, 12],
+    [value.slice(8, 10), 1, 31],
+    [value.slice(11, 13), 0, 23],
+    [value.slice(14, 16), 0, 59],
+    [value.slice(17, 19), 0, 59],
+  ];
+  return ranges.every(row => numericInRange(...row));
+}
+
+function validRfc3339Day(value: string): boolean {
+  const maxDay = new Date(
+    Date.UTC(Number(value.slice(0, 4)), Number(value.slice(5, 7)), 0)
+  ).getUTCDate();
+  return Number(value.slice(8, 10)) <= maxDay;
+}
+
+function validRfc3339(value: string): boolean {
+  const parts = rfc3339Parts(value);
+  return (
+    parts !== null &&
+    validRfc3339Offset(parts.offset) &&
+    validRfc3339Local(parts.local) &&
+    validRfc3339Ranges(value) &&
+    validRfc3339Day(value)
+  );
+}
+
 function validApprovalRecord(value: unknown): boolean {
   if (!isObject(value)) return false;
-  return ['approvedAt', 'approvedBy', 'source'].every(key => {
+  const approvedAt = Object.getOwnPropertyDescriptor(value, 'approvedAt')?.value;
+  if (typeof approvedAt !== 'string' || !validRfc3339(approvedAt)) return false;
+  return ['approvedBy', 'source'].every(key => {
     const field = Object.getOwnPropertyDescriptor(value, key)?.value;
     return typeof field === 'string' && field !== '';
   });

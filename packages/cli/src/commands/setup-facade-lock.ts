@@ -8,8 +8,8 @@
 import { resolve } from 'node:path';
 import {
   readResolutionInputFile,
+  type ResolutionInputFile,
   runBroLockSetup,
-  type SetupResolutionInput,
   SetupResolutionError,
 } from '@broject/core';
 import { runtimeFailure } from './command-failure.ts';
@@ -29,12 +29,12 @@ export function runFacadeLockResolution(
   dryRun = false
 ): void {
   try {
-    const loaded: Partial<SetupResolutionInput> =
+    const loaded: ResolutionInputFile =
       inputPath === '' ? {} : readResolutionInputFile(resolve(process.cwd(), inputPath));
     const input = {
       ...loaded,
       coreVersion: loaded.coreVersion ?? cliVersion(),
-    } as SetupResolutionInput;
+    };
     const emitted = runBroLockSetup(input, { check: checkOnly, dryRun, cwd: process.cwd() });
     console.error(
       JSON.stringify({

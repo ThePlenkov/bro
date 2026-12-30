@@ -589,6 +589,7 @@ export {
   SetupResolutionError,
 } from './resolution.ts';
 export { readResolutionInputFile } from './resolution-input.ts';
+export type { ResolutionInputFile } from './resolution-input.ts';
 export type {
   EmittedResolution,
   EventPhase,

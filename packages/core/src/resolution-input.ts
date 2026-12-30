@@ -8,6 +8,12 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { ioReadText } from './io.ts';
 import { SetupResolutionError, type SetupResolutionInput } from './resolution.ts';
 
+/** The transitional file may omit coreVersion: the CLI owns filling that
+ *  deployment fact after loading. Keeping it optional in the return type is
+ *  what makes the unsafe-cast boundary explicit and type-honest. */
+export type ResolutionInputFile = Omit<SetupResolutionInput, 'coreVersion'> &
+  Partial<Pick<SetupResolutionInput, 'coreVersion'>>;
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -208,7 +214,7 @@ function parseInputJson(text: string, path: string): unknown {
   }
 }
 
-function anchorArtifactPaths(input: SetupResolutionInput, base: string): SetupResolutionInput {
+function anchorArtifactPaths(input: ResolutionInputFile, base: string): ResolutionInputFile {
   const anchor = (path: string): string => (isAbsolute(path) ? path : resolve(base, path));
   const plugins = (input.plugins ?? []).map(plugin => {
     const origin = plugin.origin;
@@ -223,9 +229,9 @@ function anchorArtifactPaths(input: SetupResolutionInput, base: string): SetupRe
   return { ...input, plugins };
 }
 
-export function readResolutionInputFile(path: string): SetupResolutionInput {
+export function readResolutionInputFile(path: string): ResolutionInputFile {
   const parsed = parseInputJson(readInputText(path), path);
   if (!isObject(parsed)) invalidInput(path, 'must contain a JSON object');
   validateResolutionInputShape(parsed);
-  return anchorArtifactPaths(parsed as unknown as SetupResolutionInput, dirname(resolve(path)));
+  return anchorArtifactPaths(parsed as unknown as ResolutionInputFile, dirname(resolve(path)));
 }

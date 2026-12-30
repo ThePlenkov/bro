@@ -330,20 +330,26 @@ test('an exact approved distilled tree hash passes the quarantine gate', () => {
 test('approval entries without the owned approval record shape do not approve artifacts', () => {
   const artifact = makeArtifact('invalid-approval-distilled');
   const storeDir = tmpDir('bro-invalid-approvals-');
-  writeFileSync(
-    join(storeDir, 'approved-distilled.json'),
-    JSON.stringify({
-      schema: 'bro.approved-distilled.v1',
-      approvals: { [artifact.treeHash]: null },
-    })
-  );
+  const approvalPath = join(storeDir, 'approved-distilled.json');
   const p = distilledPlugin('@broject/distilled-search', artifact);
-  const result = resolveBroLock(activeQueryInput(p), {
-    approvalStorePath: join(storeDir, 'approved-distilled.json'),
-  });
-  assert.equal(result.diagnostics[0]?.code, 'trust.approval_store_invalid');
-  assert.equal(result.diagnostics[1]?.code, 'trust.distilled_quarantined');
-  assert.deepEqual(result.lock.slots[QUERY.id]?.active, []);
+  for (const record of [
+    null,
+    {},
+    { approvedAt: 'now', approvedBy: 'u', source: 's' },
+    { approvedAt: '2024-02-30T00:00:00Z', approvedBy: 'u', source: 's' },
+  ]) {
+    writeFileSync(
+      approvalPath,
+      JSON.stringify({
+        schema: 'bro.approved-distilled.v1',
+        approvals: { [artifact.treeHash]: record },
+      })
+    );
+    const result = resolveBroLock(activeQueryInput(p), { approvalStorePath: approvalPath });
+    assert.equal(result.diagnostics[0]?.code, 'trust.approval_store_invalid');
+    assert.equal(result.diagnostics[1]?.code, 'trust.distilled_quarantined');
+    assert.deepEqual(result.lock.slots[QUERY.id]?.active, []);
+  }
 });
 
 test('resolution input files fail malformed JSON and malformed plugin shapes structurally', () => {
