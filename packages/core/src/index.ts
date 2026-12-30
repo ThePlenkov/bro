@@ -640,6 +640,7 @@ export type {
 export {
   discoverSetupConfigFiles,
   globalSetupConfigPath,
+  hashSetupConfigLayers,
   loadSetupConfig,
   setupRepoRoot,
 } from './setup-config-load.ts';
@@ -651,7 +652,30 @@ export type {
   SetupConfigLayer,
   SetupConfigLoadResult,
   SetupConfigTrustClass,
+  SetupProjectTrustProof,
 } from './setup-config-load.ts';
+export {
+  approveProjectConfigTrust,
+  canonicalTrustRepoRoot,
+  readTrustedConfigsStore,
+  resolveProjectConfigTrust,
+  revokeProjectConfigTrust,
+  TRUST_PROJECT_CONFIG_ENV,
+  trustedConfigsStorePath,
+} from './setup-config-trust.ts';
+export type {
+  ApproveProjectConfigTrustOptions,
+  ProjectConfigTrustResolution,
+  ProjectConfigTrustStatus,
+  ProjectTrustApproval,
+  ProjectTrustRevocation,
+  ProjectUntrustedWarning,
+  ResolveProjectConfigTrustOptions,
+  SetupTrustPrompt,
+  TrustedConfigEntry,
+  TrustedConfigsStore,
+  TrustStoreLocation,
+} from './setup-config-trust.ts';
 export type {
   EmittedResolution,
   EventPhase,

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { CommandError, hashPluginTree } from '@broject/core';
+import { canonicalTrustRepoRoot, CommandError, hashPluginTree } from '@broject/core';
 import { runSetupCommand } from './setup.ts';
 import { initRepo, insideAsync, tmpDir } from './testrepo.ts';
 
@@ -25,6 +28,17 @@ async function quiet<T>(fn: () => Promise<T>): Promise<T> {
   console.error = () => {};
   try {
     return await fn();
+  } finally {
+    console.error = original;
+  }
+}
+
+async function captureError<T>(fn: () => Promise<T>): Promise<{ result: T; stderr: string[] }> {
+  const original = console.error;
+  const stderr: string[] = [];
+  console.error = (line?: unknown) => stderr.push(String(line));
+  try {
+    return { result: await fn(), stderr };
   } finally {
     console.error = original;
   }
@@ -109,6 +123,90 @@ test('bare --facade-lock consumes BRO-64 layer hashes without executing untruste
   });
 });
 
+test('non-interactive untrusted project config emits one exact warning and still writes global/local resolution', async () => {
+  const { root, main } = initRepo('bro-facade-lock-untrusted-');
+  await insideFacadeRepo(main, root, async () => {
+    writeFileSync(join(main, 'bro.config.ts'), 'throw new Error("untrusted project executed")\n');
+    const { stderr } = await captureError(() => runSetupCommand(['--facade-lock']));
+    const warnings = stderr
+      .map(line => {
+        try {
+          return JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      })
+      .filter(row => row.code === 'config.project_untrusted');
+    const canonicalRoot = canonicalTrustRepoRoot(main);
+    assert.deepEqual(warnings, [
+      {
+        code: 'config.project_untrusted',
+        path: join(canonicalRoot, 'bro.config.ts'),
+        fix: `bro trust ${canonicalRoot}`,
+      },
+    ]);
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      projectConfigTrusted: boolean;
+    };
+    assert.equal(lock.projectConfigTrusted, false);
+  });
+});
+
+test('CI=true disables the approval prompt even when stdin is marked interactive', async () => {
+  const { root, main } = initRepo('bro-facade-lock-ci-tty-');
+  await insideFacadeRepo(main, root, async () => {
+    writeFileSync(join(main, 'bro.config.ts'), 'throw new Error("untrusted project executed")\n');
+    const previousCi = process.env.CI;
+    const previousTty = process.stdin.isTTY;
+    process.env.CI = 'true';
+    process.stdin.isTTY = true;
+    try {
+      const { stderr } = await captureError(() => runSetupCommand(['--facade-lock']));
+      assert.equal(stderr.filter(line => line.includes('config.project_untrusted')).length, 1);
+      assert.equal(existsSync(join(main, '.bro', 'bro.lock')), true);
+    } finally {
+      if (previousCi === undefined) {
+        delete process.env.CI;
+      } else {
+        process.env.CI = previousCi;
+      }
+      process.stdin.isTTY = previousTty;
+    }
+  });
+});
+
+test('CI opt-in evaluates project config for one invocation, logs the opt-in, and writes no trust store', async () => {
+  const { root, main } = initRepo('bro-facade-lock-ci-');
+  await insideFacadeRepo(main, root, async () => {
+    writeFileSync(
+      join(main, 'bro.config.ts'),
+      'process.env.BRO64_CI_CONFIG_EXECUTED = "yes"\nexport default {}\n'
+    );
+    process.env.BRO_TRUST_PROJECT_CONFIG = '1';
+    let stderr: string[] = [];
+    try {
+      ({ stderr } = await captureError(() => runSetupCommand(['--facade-lock'])));
+    } finally {
+      delete process.env.BRO_TRUST_PROJECT_CONFIG;
+    }
+    assert.equal(process.env.BRO64_CI_CONFIG_EXECUTED, 'yes');
+    delete process.env.BRO64_CI_CONFIG_EXECUTED;
+    const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
+      projectConfigTrusted: boolean;
+    };
+    assert.equal(lock.projectConfigTrusted, true);
+    const events = stderr
+      .map(line => JSON.parse(line) as Record<string, unknown>)
+      .filter(row => row.event === 'bro.setup.resolution');
+    assert.deepEqual(events[0]?.projectConfigTrust, {
+      status: 'ci-opt-in',
+      env: 'BRO_TRUST_PROJECT_CONFIG=1',
+    });
+    const store = join(process.env.HOME ?? '', '.local', 'state', 'bro', 'trusted-configs.json');
+    assert.equal(existsSync(store), false);
+  });
+});
+
 test('bare --facade-lock rejects layered slots against the zero-plugin input with a named diagnostic', async () => {
   const { root, main } = initRepo('bro-facade-lock-unknown-slot-', checkout => {
     writeFileSync(join(checkout, '.gitignore'), '.bro/\n');
@@ -119,14 +217,9 @@ test('bare --facade-lock rejects layered slots against the zero-plugin input wit
       join(main, '.bro', 'bro.local.config.ts'),
       'export default { slots: { "@broject/search.provider": { mode: "multi", active: [] } } }\n'
     );
-    const stderr: string[] = [];
-    const original = console.error;
-    console.error = (line?: unknown) => stderr.push(String(line));
-    try {
+    const { stderr } = await captureError(async () => {
       await assert.rejects(() => runSetupCommand(['--facade-lock']), CommandError);
-    } finally {
-      console.error = original;
-    }
+    });
     assert.match(stderr.join('\n'), /config\.unknown_slot/);
   });
 });
@@ -137,4 +230,22 @@ test('--dry-run reports the resolution plan without touching the lock path', asy
     await quiet(() => runSetupCommand(['--facade-lock', '--dry-run']));
     assert.equal(existsSync(join(main, '.bro', 'bro.lock')), false);
   });
+});
+
+test('the real CLI reaches facade setup without executing untrusted project config during startup', () => {
+  const { main } = initRepo('bro-facade-entrypoint-', checkout => {
+    writeFileSync(join(checkout, 'bro.config.ts'), 'process.exit(42)\nexport default {}\n');
+  });
+  const cli = fileURLToPath(new URL('../index.ts', import.meta.url));
+  const tsx = createRequire(import.meta.url).resolve('tsx');
+  const result = spawnSync(process.execPath, ['--import', tsx, cli, 'setup', '--facade-lock'], {
+    cwd: main,
+    env: { ...process.env, HOME: tmpDir('bro-facade-entrypoint-home-'), BRO_TELEMETRY: '0' },
+    encoding: 'utf8',
+    input: '',
+    timeout: 20_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /config\.project_untrusted/);
+  assert.equal(existsSync(join(main, '.bro', 'bro.lock')), true);
 });

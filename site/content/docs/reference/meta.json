@@ -80,6 +80,7 @@
     "check",
     "router",
     "setup",
+    "trust",
     "doctor",
     "wait",
     "plugins",

@@ -2,10 +2,11 @@
  * setup-config-load — BRO-64 fixed-layer discovery and setup-time loading.
  *
  * This module composes the pure layering rule with the evaluator. It does
- * not implement TOFU: the caller supplies the trust decision as
- * `projectTrusted`. That keeps this slice honest — an untrusted
- * project-trust-class file is never executed here, while the next slice can
- * decide that bit through the trust store, prompt, or CI opt-in.
+ * not own the TOFU decision: the caller supplies `projectTrusted` plus the
+ * exact content proof produced by the trust store, prompt, or CI opt-in.
+ * That keeps the boundary honest — an untrusted project-trust-class file is
+ * never executed here, and a trusted file executes only at the hash that was
+ * approved for this setup invocation.
  */
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,8 @@ import {
   type VerifiedPresetResolver,
 } from './setup-config-eval.ts';
 import { layerSetupConfigs, type BroSetupConfig } from './setup-config.ts';
+import { setupConfigTrustDigest } from './setup-config-trust-digest.ts';
+import { SetupResolutionError } from './setup-error.ts';
 
 export type SetupConfigLayer = 'global' | 'project' | 'local';
 export type SetupConfigTrustClass = 'implicit' | 'project';
@@ -37,12 +40,29 @@ export interface SetupConfigDiscoveryOptions {
   repoRoot?: string;
   /** test/operator home override; defaults to os.homedir(). */
   homeDir?: string;
+  /** Bootstrap trust maintenance sets this true because it needs only
+   *  project-trust-class bytes; safe-mode commands must not even stat an
+   *  implicitly trusted layer. Normal setup/drift discovery omits this flag
+   *  and therefore discovers every fixed layer. */
+  projectTrustClassOnly?: boolean;
+}
+
+export interface SetupProjectTrustProof {
+  /** Repository-level digest approved by TOFU or the one-invocation CI opt-in. */
+  sha256: string;
+  /** Per-layer transitive hashes captured before approval. Evaluation compares
+   *  each scanned graph before executing it, closing the approval/exec race. */
+  layerHashes: Partial<Record<SetupConfigLayer, string>>;
 }
 
 export interface LoadSetupConfigOptions extends SetupConfigDiscoveryOptions {
   /** The trust decision owned by BRO-64's TOFU slice. Default false:
    *  project-trust-class config is hashed/discovered but never executed. */
   projectTrusted?: boolean;
+  /** Optional proof binding that decision to exact content. When present,
+   *  every project-trust-class layer must exist at its approved hash and the
+   *  layer set must still combine to the approved repository digest. */
+  projectTrust?: SetupProjectTrustProof;
   verifiedPresets?: VerifiedPresetResolver;
 }
 
@@ -117,16 +137,25 @@ export function discoverSetupConfigFiles(
   const cwd = options.cwd ?? process.cwd();
   const repoRoot = options.repoRoot ?? setupRepoRoot(cwd);
   const globalPath = globalSetupConfigPath(options.homeDir);
-  const layers = [
-    hit({ layer: 'global', path: globalPath, trustClass: 'implicit', root: dirname(globalPath) }),
-  ];
+  const trustMaintenance = options.projectTrustClassOnly === true;
+  const layers: SetupConfigFileHit[] = trustMaintenance
+    ? []
+    : [
+        hit({
+          layer: 'global',
+          path: globalPath,
+          trustClass: 'implicit',
+          root: dirname(globalPath),
+        }),
+      ];
   if (repoRoot === null) return layers;
   const projectPath = join(repoRoot, 'bro.config.ts');
   const localPath = join(repoRoot, '.bro', 'bro.local.config.ts');
-  layers.push(
-    hit({ layer: 'project', path: projectPath, trustClass: 'project', root: repoRoot }),
-    hit({ layer: 'local', path: localPath, trustClass: localTrustClass(repoRoot), root: repoRoot })
-  );
+  const localClass = localTrustClass(repoRoot);
+  layers.push(hit({ layer: 'project', path: projectPath, trustClass: 'project', root: repoRoot }));
+  if (!trustMaintenance || localClass === 'project') {
+    layers.push(hit({ layer: 'local', path: localPath, trustClass: localClass, root: repoRoot }));
+  }
   return layers;
 }
 
@@ -142,12 +171,14 @@ function layerTrusted(input: LayerTrustInput): boolean {
 interface EvalOptionsInput {
   layer: SetupConfigFileHit;
   resolver: VerifiedPresetResolver | undefined;
+  expectedHash?: string;
 }
 
 function evalOptions(input: EvalOptionsInput): SetupConfigEvalOptions {
   return {
     root: input.layer.root,
     restricted: input.layer.trustClass === 'project',
+    ...(input.expectedHash === undefined ? {} : { expectedHash: input.expectedHash }),
     ...(input.resolver === undefined ? {} : { verifiedPresets: input.resolver }),
   };
 }
@@ -156,10 +187,15 @@ interface LoadOneLayerInput {
   layer: SetupConfigFileHit;
   trusted: boolean;
   resolver: VerifiedPresetResolver | undefined;
+  expectedHash?: string;
 }
 
 function loadOneLayer(input: LoadOneLayerInput): LoadedSetupConfigLayer {
-  const options = evalOptions({ layer: input.layer, resolver: input.resolver });
+  const options = evalOptions({
+    layer: input.layer,
+    resolver: input.resolver,
+    ...(input.expectedHash === undefined ? {} : { expectedHash: input.expectedHash }),
+  });
   if (!input.trusted) {
     const hashed = hashSetupConfigFile(input.layer.path, options);
     return { ...layerShape({ ...input, evaluated: false }), ...hashed };
@@ -207,16 +243,84 @@ function absorbLoadedLayer(loaded: LoadedSetupConfigLayer, acc: SetupConfigAccum
   if (loaded.config !== undefined) acc.configs.push(loaded.config);
 }
 
+function expectedProofHash(
+  proof: SetupProjectTrustProof | undefined,
+  layer: SetupConfigFileHit
+): string | undefined {
+  if (proof === undefined || layer.trustClass !== 'project') return undefined;
+  const value = Object.getOwnPropertyDescriptor(proof.layerHashes, layer.layer)?.value;
+  return typeof value === 'string' ? value : undefined;
+}
+
+interface ProvenTrustInput {
+  layer: SetupConfigFileHit;
+  projectTrusted: boolean;
+  proof: SetupProjectTrustProof | undefined;
+  expectedHash: string | undefined;
+}
+
+function provenLayerTrusted(input: ProvenTrustInput): boolean {
+  if (!layerTrusted({ layer: input.layer, projectTrusted: input.projectTrusted })) return false;
+  if (input.layer.trustClass !== 'project' || input.proof === undefined) return true;
+  return input.expectedHash !== undefined;
+}
+
+function verifyProjectTrustProof(
+  proof: SetupProjectTrustProof,
+  hits: SetupConfigFileHit[],
+  resolver: VerifiedPresetResolver | undefined
+): void {
+  const rows = hits
+    .filter(hit => hit.exists && hit.trustClass === 'project')
+    .map(hit => {
+      const expected = Object.getOwnPropertyDescriptor(proof.layerHashes, hit.layer)?.value;
+      return {
+        layer: hit.layer,
+        hash: hashSetupConfigFile(hit.path, evalOptions({ layer: hit, resolver })).hash,
+        expected: typeof expected === 'string' ? expected : undefined,
+      };
+    });
+  const mismatchedLayers = rows.filter(row => row.expected !== row.hash).map(row => row.layer);
+  const extraLayers = Object.keys(proof.layerHashes).filter(
+    layer => !rows.some(row => row.layer === layer)
+  );
+  const actual = setupConfigTrustDigest(rows);
+  const proofComplete = [
+    mismatchedLayers.length === 0,
+    extraLayers.length === 0,
+    actual === proof.sha256,
+  ].every(Boolean);
+  if (proofComplete) return;
+  throw new SetupResolutionError({
+    code: 'config.trust_mismatch',
+    severity: 'error',
+    message:
+      'project-trust-class config changed after its trust decision; refusing setup resolution',
+    details: { expected: proof.sha256, actual, mismatchedLayers, extraLayers },
+  });
+}
+
 export function loadSetupConfig(options: LoadSetupConfigOptions = {}): SetupConfigLoadResult {
   const projectTrusted = options.projectTrusted ?? false;
   const acc: SetupConfigAccumulator = { layers: [], configs: [], configHashes: {} };
-  for (const layer of discoverSetupConfigFiles(options)) {
+  const discovered = discoverSetupConfigFiles(options);
+  if (options.projectTrust !== undefined && projectTrusted) {
+    verifyProjectTrustProof(options.projectTrust, discovered, options.verifiedPresets);
+  }
+  for (const layer of discovered) {
     if (!layer.exists) continue;
+    const expectedHash = expectedProofHash(options.projectTrust, layer);
     absorbLoadedLayer(
       loadOneLayer({
         layer,
-        trusted: layerTrusted({ layer, projectTrusted }),
+        trusted: provenLayerTrusted({
+          layer,
+          projectTrusted,
+          proof: options.projectTrust,
+          expectedHash,
+        }),
         resolver: options.verifiedPresets,
+        ...(expectedHash === undefined ? {} : { expectedHash }),
       }),
       acc
     );
@@ -226,6 +330,22 @@ export function loadSetupConfig(options: LoadSetupConfigOptions = {}): SetupConf
     layers: acc.layers,
     configHashes: acc.configHashes,
     projectConfigTrusted:
-      projectTrusted && acc.layers.some(layer => layer.trustClass === 'project'),
+      projectTrusted && acc.layers.some(layer => layer.trustClass === 'project' && layer.evaluated),
   };
+}
+
+/** Recompute every fixed layer's transitive content hash without evaluating
+ *  config. Runtime drift verification uses this probe; it is byte-level and
+ *  scanner-only even for implicitly trusted operator layers. */
+export function hashSetupConfigLayers(
+  options: SetupConfigDiscoveryOptions & { verifiedPresets?: VerifiedPresetResolver } = {}
+): SetupConfigLoadResult['configHashes'] {
+  const entries = discoverSetupConfigFiles(options)
+    .filter(layer => layer.exists)
+    .map(layer => [
+      layer.layer,
+      hashSetupConfigFile(layer.path, evalOptions({ layer, resolver: options.verifiedPresets }))
+        .hash,
+    ]);
+  return Object.fromEntries(entries) as SetupConfigLoadResult['configHashes'];
 }

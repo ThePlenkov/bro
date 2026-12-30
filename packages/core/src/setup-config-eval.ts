@@ -57,6 +57,10 @@ export interface SetupConfigEvalOptions {
   /** Project-trust-class config is restricted. This defaults true so a
    *  caller must explicitly choose the operator-trusted unrestricted path. */
   restricted?: boolean;
+  /** When set, the exact transitive content hash that approved this scan.
+   *  Comparison happens after graph scan and before execution against the
+   *  same in-memory bytes, closing the approve/hash→execute race. */
+  expectedHash?: string;
   verifiedPresets?: VerifiedPresetResolver;
 }
 
@@ -755,6 +759,18 @@ export function evaluateSetupConfigFile(
   options: SetupConfigEvalOptions = {}
 ): SetupConfigEvaluation {
   const graph = scanGraph({ entry: path, options });
+  const hashed = hashClosure(graph);
+  if (options.expectedHash !== undefined && hashed.hash !== options.expectedHash) {
+    configError({
+      code: 'config.trust_mismatch',
+      message: `${graph.entry} changed after its trust decision; refusing to execute it`,
+      details: {
+        path: graph.entry,
+        expected: options.expectedHash,
+        actual: hashed.hash,
+      },
+    });
+  }
   if (graph.hasDynamicImport) {
     configError({
       code: 'config.dynamic_import',
@@ -767,5 +783,5 @@ export function evaluateSetupConfigFile(
     exportDefault({ record, path: graph.entry }),
     graph.entry
   );
-  return { path: graph.entry, config, ...hashClosure(graph) };
+  return { path: graph.entry, config, ...hashed };
 }

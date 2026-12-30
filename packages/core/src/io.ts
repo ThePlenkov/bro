@@ -26,9 +26,11 @@
  *  into it as their slices are touched — do not replicate the old
  *  inline-waiver pattern in new code.
  */
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -38,6 +40,7 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   type Dirent,
 } from 'node:fs';
@@ -66,6 +69,45 @@ export function ioRename(from: string, to: string): void {
 export function ioReadText(path: string): string {
   // NOSONAR tssecurity:S8707 — operator-named input is the documented contract
   return readFileSync(path, 'utf8');
+}
+
+export interface IoPrivateTextWrite {
+  path: string;
+  content: string;
+}
+
+/** Atomically replace an operator-owned private state file. The temporary
+ *  file is created with mode 0600 and the mode is reasserted on the open
+ *  descriptor before content is written, so replacement never widens the
+ *  permissions of an existing state file. */
+export function ioWritePrivateTextAtomic(input: IoPrivateTextWrite): void {
+  const { path, content } = input;
+  ioEnsureParent(path);
+  const temporary = `${path}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
+  const flags =
+    constants.O_WRONLY |
+    constants.O_CREAT |
+    constants.O_EXCL |
+    constants.O_TRUNC |
+    (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(temporary, flags, 0o600);
+  try {
+    try {
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, content, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    ioRename(temporary, path);
+  } catch (err) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Best-effort cleanup: a cleanup failure must not mask the write or
+      // rename failure already propagating to the caller.
+    }
+    throw err;
+  }
 }
 
 export class IoNotRegularFileError extends Error {
