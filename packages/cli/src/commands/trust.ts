@@ -11,6 +11,7 @@ import {
   revokeProjectConfigTrust,
   SetupResolutionError,
 } from '@broject/core';
+import { flagZone, positionals } from './args.ts';
 import { runtimeFailure, usageFailure } from './command-failure.ts';
 
 interface TrustArgs {
@@ -18,23 +19,18 @@ interface TrustArgs {
   revoke: boolean;
 }
 
+const TRUST_BOOL_FLAGS = new Set(['--ci', '--revoke']);
+
 function parseTrustArgs(argv: string[]): TrustArgs {
-  const positional: string[] = [];
-  let revoke = false;
-  for (const arg of argv) {
-    if (arg === '--revoke') {
-      revoke = true;
-    } else if (arg === '--ci') {
-      // Pipelines use the same explicit approval operation; the flag names
-      // intent and never changes the command into a prompt.
-    } else if (arg.startsWith('--')) {
-      usageFailure();
-    } else {
-      positional.push(arg);
-    }
+  for (const arg of flagZone(argv)) {
+    if (arg.startsWith('-') && !TRUST_BOOL_FLAGS.has(arg)) usageFailure();
   }
-  if (positional.length > 1) usageFailure();
-  return { path: resolve(process.cwd(), positional[0] ?? '.'), revoke };
+  const positional = positionals(argv, new Set(), { boolFlags: TRUST_BOOL_FLAGS, strict: true });
+  if (positional.length > 1 || positional.some(path => path === '')) usageFailure();
+  return {
+    path: resolve(process.cwd(), positional[0] ?? '.'),
+    revoke: flagZone(argv).includes('--revoke'),
+  };
 }
 
 function reportSetupError(err: SetupResolutionError): never {
@@ -47,7 +43,7 @@ function reportSetupError(err: SetupResolutionError): never {
  *  pipeline can capture it without parsing decoration. */
 export function runTrustCommand(argv: string[]): void {
   if (hasHelpFlag(argv)) {
-    printUsage('usage: bro trust [--ci] [--revoke] [<repo-path>]', 0);
+    printUsage('usage: bro trust [--ci] [--revoke] [repo-path]', 0);
   }
   const args = parseTrustArgs(argv);
   try {
@@ -56,7 +52,7 @@ export function runTrustCommand(argv: string[]): void {
       return;
     }
     const approval = approveProjectConfigTrust({ cwd: args.path });
-    console.error(approval.sha256);
+    process.stderr.write(`${approval.sha256}\n`);
   } catch (err) {
     if (err instanceof SetupResolutionError) reportSetupError(err);
     throw err;

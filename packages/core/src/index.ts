@@ -662,7 +662,6 @@ export {
   revokeProjectConfigTrust,
   TRUST_PROJECT_CONFIG_ENV,
   trustedConfigsStorePath,
-  writeTrustedConfigsStore,
 } from './setup-config-trust.ts';
 export type {
   ApproveProjectConfigTrustOptions,

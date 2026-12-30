@@ -24,6 +24,15 @@ import { VERSION } from './version.ts';
 
 installLogTimestamps();
 
+const CONFIG_FREE_STARTUP_COMMANDS: ReadonlySet<string | undefined> = new Set(['hooks', 'trust']);
+
+function configFreeStartup(argv: string[]): boolean {
+  const cmd = argv.at(0);
+  return (
+    CONFIG_FREE_STARTUP_COMMANDS.has(cmd) || (cmd === 'setup' && argv.includes('--facade-lock'))
+  );
+}
+
 const EXAMPLES = [
   'bro review debt collect             # harvest merged-PR findings → ledger + labels',
   'bro review debt prs                 # merged PRs still unprocessed',
@@ -79,10 +88,10 @@ const cli = defineCommand({
         // only an alphabetic second token is a subcommand — a positional
         // (a PR number, a bead id, free text) is noise, not latency shape
         const sub = typeof argv[1] === 'string' && /^[a-z-]+$/.test(argv[1]) ? argv[1] : undefined;
-        journalCommand(cmd as string, Date.now() - t0, code ?? 0, sub);
+        journalCommand(cmd as string, Date.now() - t0, code, sub);
         cmdSpan.endDetached(
-          { 'cmd.exit_code': code ?? 0, 'cmd.duration_ms': Date.now() - t0 },
-          (code ?? 0) === 0 ? 'ok' : 'error'
+          { 'cmd.exit_code': code, 'cmd.duration_ms': Date.now() - t0 },
+          code === 0 ? 'ok' : 'error'
         );
       });
     }
@@ -94,7 +103,11 @@ const cli = defineCommand({
     // Hook events resolve their project from stdin after prepare runs. Let
     // runHooksCommand load external connectors against that resolved root;
     // loading here would bind them to the host cwd before the payload exists.
-    if (cmd !== 'hooks') {
+    // Trust maintenance is likewise bootstrap-core: it must recover from a
+    // hostile config, so startup must not execute config to reach it. The
+    // facade-lock setup path is the same bootstrap boundary; legacy setup keeps
+    // its existing config behavior during migration.
+    if (!configFreeStartup(argv)) {
       await loadExternalPlugins(
         undefined,
         undefined,

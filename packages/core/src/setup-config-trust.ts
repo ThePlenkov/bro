@@ -11,7 +11,8 @@
  */
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ioPathKind, ioReadText, ioRealpath, ioWritePrivateTextAtomic } from './io.ts';
+import { withFileLock } from './filelock.ts';
+import { ioReadRegularFileBytes, ioRealpath, ioWritePrivateTextAtomic } from './io.ts';
 import {
   discoverSetupConfigFiles,
   setupRepoRoot,
@@ -225,13 +226,27 @@ function parseStoreText(input: StoreTextInput): TrustedConfigsStore {
 /** Read the TOFU store strictly. A missing store is an empty store; malformed
  *  content is never interpreted as either trust or absence because ambiguity
  *  at this boundary must fail loudly instead of silently rewriting state. */
-export function readTrustedConfigsStore(options: TrustStoreLocation = {}): TrustedConfigsStore {
-  const path = storePath(options);
-  if (ioPathKind(path) !== 'file') return { version: 1, entries: {} };
-  return parseStoreText({ path, text: ioReadText(path) });
+function storeTextOrNull(path: string): string | null {
+  try {
+    return ioReadRegularFileBytes(path).bytes.toString('utf8');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    trustStoreError({
+      path,
+      reason: `cannot be read as a regular no-follow file — ${(err as Error).message}`,
+    });
+  }
 }
 
-export function writeTrustedConfigsStore(
+export function readTrustedConfigsStore(options: TrustStoreLocation = {}): TrustedConfigsStore {
+  const path = storePath(options);
+  const text = storeTextOrNull(path);
+  if (text === null) return { version: 1, entries: {} };
+  return parseStoreText({ path, text });
+}
+
+function writeTrustedConfigsStore(
   store: TrustedConfigsStore,
   options: TrustStoreLocation = {}
 ): void {
@@ -307,17 +322,38 @@ function entryFor(store: TrustedConfigsStore, repoRoot: string): TrustedConfigEn
   return Object.getOwnPropertyDescriptor(store.entries, repoRoot)?.value;
 }
 
-function writeEntry(
+function lockedStoreMutation<T>(
+  location: TrustStoreLocation,
+  mutate: (store: TrustedConfigsStore) => { store: TrustedConfigsStore; result: T; write?: boolean }
+): T {
+  return withFileLock(
+    `${storePath(location)}.lock`,
+    () => {
+      const mutated = mutate(readTrustedConfigsStore(location));
+      if (mutated.write !== false) writeTrustedConfigsStore(mutated.store, location);
+      return mutated.result;
+    },
+    { label: 'trusted-configs store lock' }
+  );
+}
+
+function entriesWithout(
   store: TrustedConfigsStore,
+  repoRoot: string
+): Record<string, TrustedConfigEntry> {
+  return Object.fromEntries(Object.entries(store.entries).filter(([repo]) => repo !== repoRoot));
+}
+
+function writeEntry(
   repoRoot: string,
   entry: TrustedConfigEntry,
   location: TrustStoreLocation
 ): void {
-  const entries = Object.fromEntries(
-    Object.entries(store.entries).filter(([repo]) => repo !== repoRoot)
-  );
-  Object.defineProperty(entries, repoRoot, { value: entry, enumerable: true });
-  writeTrustedConfigsStore({ version: 1, entries }, location);
+  lockedStoreMutation(location, store => {
+    const entries = entriesWithout(store, repoRoot);
+    Object.defineProperty(entries, repoRoot, { value: entry, enumerable: true });
+    return { store: { version: 1, entries }, result: undefined };
+  });
 }
 
 export interface ProjectTrustApproval {
@@ -351,7 +387,7 @@ export function approveProjectConfigTrust(
   }
   const approvedAt = (options.now ?? (() => new Date()))().toISOString();
   const entry = { sha256: target.digest, approvedAt };
-  writeEntry(readTrustedConfigsStore(options), target.repoRoot, entry, options);
+  writeEntry(target.repoRoot, entry, options);
   return {
     repoRoot: target.repoRoot,
     path: target.promptPath,
@@ -371,13 +407,11 @@ export function revokeProjectConfigTrust(
   options: SetupConfigDiscoveryOptions & TrustStoreLocation = {}
 ): ProjectTrustRevocation {
   const repoRoot = canonicalRepoRoot(options.repoRoot ?? options.cwd ?? process.cwd());
-  const store = readTrustedConfigsStore(options);
-  if (entryFor(store, repoRoot) === undefined) return { repoRoot, revoked: false };
-  const entries = Object.fromEntries(
-    Object.entries(store.entries).filter(([repo]) => repo !== repoRoot)
-  );
-  writeTrustedConfigsStore({ version: 1, entries }, options);
-  return { repoRoot, revoked: true };
+  const revoked = lockedStoreMutation(options, store => {
+    if (entryFor(store, repoRoot) === undefined) return { store, result: false, write: false };
+    return { store: { version: 1, entries: entriesWithout(store, repoRoot) }, result: true };
+  });
+  return { repoRoot, revoked };
 }
 
 export type ProjectConfigTrustStatus =
@@ -467,12 +501,7 @@ async function promptedTrust(
     };
   }
   const approvedAt = (options.now ?? (() => new Date()))().toISOString();
-  writeEntry(
-    readTrustedConfigsStore(options),
-    target.repoRoot,
-    { sha256: target.digest, approvedAt },
-    options
-  );
+  writeEntry(target.repoRoot, { sha256: target.digest, approvedAt }, options);
   return trustedResolution(target, 'approved', false);
 }
 

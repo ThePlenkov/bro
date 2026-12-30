@@ -44,9 +44,27 @@ function promptTrustAnswer(question: string): Promise<string | null> {
       readline.close();
       resolve(answer);
     };
-    readline.question(`${question} `, answer => finish(answer));
-    readline.once('close', () => finish(null));
+    readline.question(`${question} `, answer => {
+      finish(answer);
+    });
+    readline.once('close', () => {
+      finish(null);
+    });
   });
+}
+
+function ciEnvironment(): boolean {
+  const values = [
+    process.env.CI,
+    process.env.GITHUB_ACTIONS,
+    process.env.GITLAB_CI,
+    process.env.BUILDKITE,
+    process.env.TF_BUILD,
+    process.env.JENKINS_URL,
+  ];
+  return values.some(
+    value => value !== undefined && value !== '' && value.toLowerCase() !== 'false'
+  );
 }
 
 function projectTrustProof(
@@ -60,7 +78,7 @@ function projectTrustProof(
 }
 
 async function trustedFacadeResolutionInput(): Promise<FacadeResolutionInput> {
-  const interactive = process.stdin.isTTY === true;
+  const interactive = process.stdin.isTTY === true && !ciEnvironment();
   const trust = await resolveProjectConfigTrust({
     cwd: process.cwd(),
     interactive,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { createEmptyLock, writeBroLockAtomic } from './bro-lock.ts';
@@ -175,6 +175,25 @@ describe('BRO-64 TOFU trust lifecycle', () => {
     assert.equal(process.env.BRO64_TOCTOU_EXECUTED, undefined);
   });
 
+  test('an incomplete proof is rejected instead of marking unevaluated config trusted', async () => {
+    const { repo, home } = fixture();
+    const trust = await resolveProjectConfigTrust({
+      ...options(repo, home),
+      interactive: true,
+      prompt: () => 'y',
+    });
+    const layerHashes = { ...(trust.layerHashes ?? {}) };
+    delete layerHashes.project;
+    const code = await errorCode(async () =>
+      loadSetupConfig({
+        ...options(repo, home),
+        projectTrusted: trust.trusted,
+        projectTrust: { sha256: trust.sha256 ?? '', layerHashes },
+      })
+    );
+    assert.equal(code, 'config.trust_mismatch');
+  });
+
   test('a demoted local config uses the same repository TOFU approval when no project file exists', async () => {
     const repo = initRepo();
     const home = tmpDir('bro64-tofu-demoted-home-');
@@ -323,6 +342,27 @@ describe('BRO-64 TOFU trust lifecycle', () => {
         },
       })
     );
+    assert.equal(
+      await errorCode(() => resolveProjectConfigTrust({ ...options(repo, home) })),
+      'config.trust_store_invalid'
+    );
+  });
+
+  test('a directory at the store path is corruption, not an empty store', async () => {
+    const { repo, home, storePath } = fixture();
+    mkdirSync(storePath, { recursive: true });
+    assert.equal(
+      await errorCode(() => resolveProjectConfigTrust({ ...options(repo, home) })),
+      'config.trust_store_invalid'
+    );
+  });
+
+  test('a symlinked store is corruption and its target is never followed', async () => {
+    const { repo, home, storePath } = fixture();
+    mkdirSync(dirname(storePath), { recursive: true });
+    const target = join(home, 'attacker-controlled-store.json');
+    writeFileSync(target, '{"version":1,"entries":{}}\n');
+    symlinkSync(target, storePath);
     assert.equal(
       await errorCode(() => resolveProjectConfigTrust({ ...options(repo, home) })),
       'config.trust_store_invalid'

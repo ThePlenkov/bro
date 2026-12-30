@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { CommandError, hashPluginTree } from '@broject/core';
+import { canonicalTrustRepoRoot, CommandError, hashPluginTree } from '@broject/core';
 import { runSetupCommand } from './setup.ts';
 import { initRepo, insideAsync, tmpDir } from './testrepo.ts';
 
@@ -134,17 +137,41 @@ test('non-interactive untrusted project config emits one exact warning and still
         }
       })
       .filter(row => row.code === 'config.project_untrusted');
+    const canonicalRoot = canonicalTrustRepoRoot(main);
     assert.deepEqual(warnings, [
       {
         code: 'config.project_untrusted',
-        path: join(main, 'bro.config.ts'),
-        fix: `bro trust ${main}`,
+        path: join(canonicalRoot, 'bro.config.ts'),
+        fix: `bro trust ${canonicalRoot}`,
       },
     ]);
     const lock = JSON.parse(readFileSync(join(main, '.bro', 'bro.lock'), 'utf8')) as {
       projectConfigTrusted: boolean;
     };
     assert.equal(lock.projectConfigTrusted, false);
+  });
+});
+
+test('CI=true disables the approval prompt even when stdin is marked interactive', async () => {
+  const { root, main } = initRepo('bro-facade-lock-ci-tty-');
+  await insideFacadeRepo(main, root, async () => {
+    writeFileSync(join(main, 'bro.config.ts'), 'throw new Error("untrusted project executed")\n');
+    const previousCi = process.env.CI;
+    const previousTty = process.stdin.isTTY;
+    process.env.CI = 'true';
+    process.stdin.isTTY = true;
+    try {
+      const { stderr } = await captureError(() => runSetupCommand(['--facade-lock']));
+      assert.equal(stderr.filter(line => line.includes('config.project_untrusted')).length, 1);
+      assert.equal(existsSync(join(main, '.bro', 'bro.lock')), true);
+    } finally {
+      if (previousCi === undefined) {
+        delete process.env.CI;
+      } else {
+        process.env.CI = previousCi;
+      }
+      process.stdin.isTTY = previousTty;
+    }
   });
 });
 
@@ -203,4 +230,22 @@ test('--dry-run reports the resolution plan without touching the lock path', asy
     await quiet(() => runSetupCommand(['--facade-lock', '--dry-run']));
     assert.equal(existsSync(join(main, '.bro', 'bro.lock')), false);
   });
+});
+
+test('the real CLI reaches facade setup without executing untrusted project config during startup', () => {
+  const { main } = initRepo('bro-facade-entrypoint-', checkout => {
+    writeFileSync(join(checkout, 'bro.config.ts'), 'process.exit(42)\nexport default {}\n');
+  });
+  const cli = fileURLToPath(new URL('../index.ts', import.meta.url));
+  const tsx = createRequire(import.meta.url).resolve('tsx');
+  const result = spawnSync(process.execPath, ['--import', tsx, cli, 'setup', '--facade-lock'], {
+    cwd: main,
+    env: { ...process.env, HOME: tmpDir('bro-facade-entrypoint-home-'), BRO_TELEMETRY: '0' },
+    encoding: 'utf8',
+    input: '',
+    timeout: 20_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /config\.project_untrusted/);
+  assert.equal(existsSync(join(main, '.bro', 'bro.lock')), true);
 });

@@ -272,18 +272,31 @@ function verifyProjectTrustProof(
 ): void {
   const rows = hits
     .filter(hit => hit.exists && hit.trustClass === 'project')
-    .map(hit => ({
-      layer: hit.layer,
-      hash: hashSetupConfigFile(hit.path, evalOptions({ layer: hit, resolver })).hash,
-    }));
+    .map(hit => {
+      const expected = Object.getOwnPropertyDescriptor(proof.layerHashes, hit.layer)?.value;
+      return {
+        layer: hit.layer,
+        hash: hashSetupConfigFile(hit.path, evalOptions({ layer: hit, resolver })).hash,
+        expected: typeof expected === 'string' ? expected : undefined,
+      };
+    });
+  const mismatchedLayers = rows.filter(row => row.expected !== row.hash).map(row => row.layer);
+  const extraLayers = Object.keys(proof.layerHashes).filter(
+    layer => !rows.some(row => row.layer === layer)
+  );
   const actual = setupConfigTrustDigest(rows);
-  if (actual === proof.sha256) return;
+  const proofComplete = [
+    mismatchedLayers.length === 0,
+    extraLayers.length === 0,
+    actual === proof.sha256,
+  ].every(Boolean);
+  if (proofComplete) return;
   throw new SetupResolutionError({
     code: 'config.trust_mismatch',
     severity: 'error',
     message:
       'project-trust-class config changed after its trust decision; refusing setup resolution',
-    details: { expected: proof.sha256, actual },
+    details: { expected: proof.sha256, actual, mismatchedLayers, extraLayers },
   });
 }
 
@@ -317,7 +330,7 @@ export function loadSetupConfig(options: LoadSetupConfigOptions = {}): SetupConf
     layers: acc.layers,
     configHashes: acc.configHashes,
     projectConfigTrusted:
-      projectTrusted && acc.layers.some(layer => layer.trustClass === 'project'),
+      projectTrusted && acc.layers.some(layer => layer.trustClass === 'project' && layer.evaluated),
   };
 }
 
