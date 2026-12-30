@@ -819,35 +819,10 @@ async function runTransformPhase(state: DispatchState): Promise<Terminal | null>
   return null;
 }
 
-function boundaryNow(state: DispatchState): number {
-  try {
-    return (state.options.now ?? Date.now)();
-  } catch {
-    return Date.now();
-  }
-}
-
-function invocationBoundaryFailure(state: DispatchState, err: unknown): Invocation {
-  const instantMs = boundaryNow(state);
-  return {
-    result: undefined,
-    failed: true,
-    message: `observe invocation boundary failed open: ${errorText(err)}`,
-    startedAt: new Date(instantMs).toISOString(),
-    finishedAt: new Date(instantMs).toISOString(),
-    durationMs: 0,
-  };
-}
-
 async function runObservePhase(state: DispatchState): Promise<void> {
   try {
     for (const pluginId of state.ordering.observe) {
-      let invocation: Invocation;
-      try {
-        invocation = await invokePhase(state, 'observe', pluginId);
-      } catch (err) {
-        invocation = invocationBoundaryFailure(state, err);
-      }
+      const invocation = await invokePhase(state, 'observe', pluginId);
       const row = baseRow(state, 'observe', pluginId, invocation);
       if (invocation.failed) {
         row.code = 'hook.observe_error';

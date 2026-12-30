@@ -663,26 +663,6 @@ test('an observe result getter failure is fail-open and later observers still ru
   assert.equal(rows[1]?.outcome, 'observed');
 });
 
-test('an observe invocation boundary failure is fail-open', async () => {
-  const handlers = new Map<string, HookPluginHandlers>([
-    [
-      '',
-      {
-        observe: () => {
-          throw new Error('handler must never run');
-        },
-      },
-    ],
-  ]);
-  const result = await dispatchForTest(ordering({ observe: [''] }), handlers);
-  assert.equal(result.status, 'completed');
-  const row = result.journal.handlers.find(entry => entry.phase === 'observe');
-  assert.equal(row?.code, 'hook.observe_error');
-  assert.match(row?.message ?? '', /invocation boundary failed open/);
-  assert.equal(row?.startedAt, '2025-12-29T09:20:00.000Z');
-  assert.equal(row?.finishedAt, row?.startedAt);
-});
-
 test('dispatch admission enforces the depth/provenance invariant even without handlers', async () => {
   await assert.rejects(
     dispatcher().dispatch({
